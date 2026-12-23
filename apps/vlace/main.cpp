@@ -10,9 +10,13 @@
 #include <argparse/argparse.hpp>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
+#include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
@@ -20,6 +24,10 @@
 namespace {
 
 using xanadu::vlace::Driver;
+using xanadu::vlace::DriverResult;
+
+/// How the renderer writes the value of an action that returns nothing.
+constexpr std::string_view kUnitText = "Unit";
 
 std::string readFile(const std::string &path) {
   std::ifstream f(path);
@@ -31,37 +39,62 @@ std::string readFile(const std::string &path) {
   return ss.str();
 }
 
-// Runs a single source string once. If the program's type is an IO action, it
-// is PERFORMED at the boundary (console wired to stdin/stdout) and the final
-// wrapped value is printed; otherwise the pure value is rendered. Returns the
-// process exit code.
+// Runs a single source string once. A program whose type is an IO action is
+// PERFORMED at the boundary (console wired to stdin/stdout), not rendered: the
+// pure run would force every operand of the description and could fault before
+// an earlier effect happened. The action's final value is then printed, as the
+// REPL of a typed IO language does, except `()` (Unit), which every
+// putStrLn-style program ends in and which carries nothing. Any other program
+// is evaluated and its value rendered. Returns the process exit code.
 int runOnce(Driver &driver, const std::string &source) {
-  auto result = driver.run(source);
-  if (!result) {
-    std::cerr << Driver::formatError(result.error()) << "\n";
+  const auto report = [&driver](const xanadu::vlace::DriverError &error) {
+    std::cerr << xanadu::namingTheRow(Driver::formatError(error),
+                                      driver.limitsInForce())
+              << "\n";
+  };
+  const auto type = driver.typeOf(source);
+  if (!type) {
+    report(type.error());
     return 1;
   }
-  // An IO-typed program is a description; perform it (§6.5). The type is
-  // "IO ..." when type-checking ran; when it is off, fall back to detecting the
-  // rendered description's IO. prefix.
-  const bool isIO =
-      result->type.rfind("IO ", 0) == 0 || result->type == "IO" ||
-      (result->type.empty() && result->value.rfind("IO.", 0) == 0);
+  // With type checking off there is no type to ask; the rendered description's
+  // IO. prefix is then the only sign, so the pure run is unavoidable.
+  std::optional<DriverResult> pure;
+  bool isIO = type->rfind("IO ", 0) == 0 || *type == "IO";
+  if (type->empty()) {
+    auto result = driver.run(source);
+    if (!result) {
+      report(result.error());
+      return 1;
+    }
+    isIO = result->value.rfind("IO.", 0) == 0;
+    pure = std::move(*result);
+  }
   if (isIO) {
     auto done = driver.runIO(source, std::cin, std::cout);
     if (!done) {
-      std::cerr << Driver::formatError(done.error()) << "\n";
+      report(done.error());
       return 1;
     }
+    if (done->value != kUnitText) std::cout << done->value << "\n";
     return 0;
   }
-  std::cout << result->value << "\n";
+  if (!pure) {
+    auto result = driver.run(source);
+    if (!result) {
+      report(result.error());
+      return 1;
+    }
+    pure = std::move(*result);
+  }
+  std::cout << pure->value << "\n";
   return 0;
 }
 
-void runREPL(Driver &driver) {
+void runREPL(Driver &driver, xanadu::ProgramLimits &limits) {
   std::cout << "vlace 0.1.0 (functional language on Vortex)\n"
-            << "Type an expression; :quit, :q, :exit or EOF to leave.\n\n";
+            << "Type an expression; :limits shows the limits; :quit, :q, "
+               ":exit or EOF to leave.\n\n";
 
   std::string line;
   zigzag::LensRepl lensRepl;
@@ -82,6 +115,11 @@ void runREPL(Driver &driver) {
     if (trimmed == ":quit" || trimmed == ":q" || trimmed == ":exit") {
       break;
     }
+    if (xanadu::isLimitsCommand(trimmed)) {
+      if (limits.refresh()) driver.withLimits(limits.get());
+      std::cout << limits.table();
+      continue;
+    }
     // vlace holds no open store, so meta: has no fold to bind -- the
     // reply says so.
     if (zigzag::LensRepl::handles(trimmed)) {
@@ -89,9 +127,12 @@ void runREPL(Driver &driver) {
       continue;
     }
 
+    if (limits.refresh()) driver.withLimits(limits.get());
     auto result = driver.run(trimmed);
     if (!result) {
-      std::cout << Driver::formatError(result.error()) << "\n";
+      std::cout << xanadu::namingTheRow(Driver::formatError(result.error()),
+                                        driver.limitsInForce())
+                << "\n";
       continue;
     }
     std::cout << result->value << " : " << result->type << "\n";
@@ -106,7 +147,8 @@ void runREPL(Driver &driver) {
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
   if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
-          zigzag::vortex::mesh::Frontend::Vlace, argc, argv))
+          zigzag::vortex::mesh::Frontend::Vlace,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
     return *mesh;
   argparse::ArgumentParser program("vlace", "0.1.0");
   program.add_description("vlace — a lazy functional language on Vortex");
@@ -133,6 +175,8 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
 
+  xanadu::addLimitArguments(program);
+
   try {
     program.parse_args(argc, argv);
   } catch (const std::exception &err) {
@@ -147,8 +191,14 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  auto started = xanadu::startLimits("vlace", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
+
   Driver driver;
-  driver.withTypeChecking(!program.get<bool>("--no-typecheck"));
+  driver.withTypeChecking(!program.get<bool>("--no-typecheck"))
+      ->withLimits(limits.get());
 
   const auto evalExpr = program.get<std::string>("-e");
   const auto file     = program.get<std::string>("file");
@@ -172,6 +222,6 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
-  runREPL(driver);
+  runREPL(driver, limits);
   return 0;
 }

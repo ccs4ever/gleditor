@@ -20,6 +20,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -177,7 +178,7 @@ TEST(CommunicationReadJobTest, ReturnsPrefixPageAndPaginationGap) {
 
 TEST(CommunicationReadRetentionTest,
      CombinedRecordAndByteLimitsRejectBeforeAppending) {
-  const auto parent = std::filesystem::temp_directory_path() /
+  const auto parent = test_support::scratchRoot() /
                       ("communication-read-preflight-" +
                        xanadu::UserPermascroll::generateUniqueDeviceId());
   const auto path = parent / "case";
@@ -215,7 +216,7 @@ TEST(CommunicationReadRetentionTest,
 
 TEST(CommunicationReadRetentionTest,
      RetainsAnnotateablePageAndGapAcrossReopen) {
-  const auto parent = std::filesystem::temp_directory_path() /
+  const auto parent = test_support::scratchRoot() /
                       ("communication-read-retain-" +
                        xanadu::UserPermascroll::generateUniqueDeviceId());
   const auto path = parent / "case";
@@ -265,7 +266,7 @@ TEST(CommunicationReadRetentionTest,
 
 TEST(CommunicationReadControllerTest,
      ExplicitReadRetainsPageGapAndImmutableConnectionOffline) {
-  const auto directory = std::filesystem::temp_directory_path() /
+  const auto directory = test_support::scratchRoot() /
                          ("communication-read-controller-" +
                           xanadu::UserPermascroll::generateUniqueDeviceId());
   std::filesystem::create_directories(directory);
@@ -320,7 +321,7 @@ TEST(CommunicationReadControllerTest,
 
 TEST(CommunicationReadControllerTest,
      InvalidRemoteCleartextOriginIsRefusedBeforeConnectionPersistence) {
-  const auto directory = std::filesystem::temp_directory_path() /
+  const auto directory = test_support::scratchRoot() /
                          ("communication-read-invalid-origin-" +
                           xanadu::UserPermascroll::generateUniqueDeviceId());
   std::filesystem::create_directories(directory);
@@ -344,7 +345,7 @@ TEST(CommunicationReadControllerTest,
 
 TEST(CommunicationReadControllerTest,
      ClosingAndOpeningReplacementDiscardsPendingNativeResult) {
-  const auto directory = std::filesystem::temp_directory_path() /
+  const auto directory = test_support::scratchRoot() /
                          ("communication-read-stale-" +
                           xanadu::UserPermascroll::generateUniqueDeviceId());
   std::filesystem::create_directories(directory);

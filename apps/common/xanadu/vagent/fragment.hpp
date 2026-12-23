@@ -12,6 +12,7 @@
 #include <expected>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "common/xanadu/vagent/checker.hpp"
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu::vagent {
@@ -28,15 +30,16 @@ namespace xanadu::vagent {
 // Names match meta.cpp's mintMetaBindSet table exactly — both sides
 // file through findOrMintDimension, so whichever runs first files and
 // the other resolves the same DimRef. `entry`/`refs`/`ref`/`recipe`/
-// `refFor`/`meshRelocation` are the phase-3 set fragment objects use;
-// the remaining apparatus dims are phase-4 surfaces.
+// `refFor` are the phase-3 set fragment objects use;
+// the remaining apparatus dims are phase-4 surfaces. `records` are the
+// descriptor and image fields, VAgent's own rather than core genesis's.
 struct FragmentDims {
-  zigzag::DimRef entry{};          ///< d.entry — head → entry op
-  zigzag::DimRef refs{};           ///< d.refs — marking inventory rank
-  zigzag::DimRef ref{};            ///< d.ref — record → marked cell
-  zigzag::DimRef recipe{};         ///< d.recipe — replay template rank
-  zigzag::DimRef refFor{};         ///< d.refFor — ref-capture → slot
-  zigzag::DimRef meshRelocation{}; ///< d.mesh.relocation — "cell" mark
+  zigzag::DimRef entry{};       ///< d.entry — head → entry op
+  zigzag::DimRef refs{};        ///< d.refs — marking inventory rank
+  zigzag::DimRef ref{};         ///< d.ref — record → marked cell
+  zigzag::DimRef recipe{};      ///< d.recipe — replay template rank
+  zigzag::DimRef refFor{};      ///< d.refFor — ref-capture → slot
+  FragmentRecordDims records{}; ///< d.fragment-* and d.image-* fields
 };
 
 // The arena-resident fragment object compileFragment hangs on one
@@ -51,14 +54,18 @@ struct FragmentObject {
   zigzag::CellRef produced{};
 };
 
-// A member `def`'s callsite target: the module `+d.vars` symbol the
-// call resolves through — its `+d.values → head` edge lands when the
-// method's own walk finishes, so a caller lowered before its callee
-// still resolves at run — and the declared result type the callsite
-// reports.
+// A member `def`'s callsite target: the method's fragment head, minted
+// before any body lowers so a caller lowered before its callee binds it
+// directly as RunCall's head, and the declared result type the callsite
+// reports. The VM follows no symbol: the module `+d.symbols` symbol's
+// `+d.values` edge names this same head for the host's own lookups.
 struct MethodTarget {
-  zigzag::CellRef sym{};
+  zigzag::CellRef head{};
   Type result{};
+  // §5.2: the body holds a host verb, so the method lowers as a `+d.step`
+  // spine (sym +d.values → spine root) rather than a `+d.entry` fragment —
+  // statement-position calls dispatch through runSpine, not RunCall.
+  bool spine{};
 };
 
 // A closed `let` carried into a deferred `static` eval: the name bound
@@ -75,8 +82,8 @@ struct ClosedLocal {
 };
 
 // A `static` operand whose evaluation is deferred to the end of the
-// member walk — when every member `def` head's `sym +d.values` edge
-// exists, so calls resolve order-independently and `var` initializers
+// member walk — when every member `def` head carries its body, so
+// calls run order-independently and `var` initializers
 // fold member results. The eval restates `target`'s content (an op
 // operand literal, or a var holder); the placeholder's opaque literal
 // record was already appended at emit, since a body's refs/literals
@@ -108,15 +115,38 @@ struct FragmentContext {
   // against — flat member names (an agent's `def`s); capacity or
   // qualified calls are not in it and refuse as before.
   const std::map<std::string, MethodTarget, std::less<>> *methods{};
+  // Positional constructor patterns `S(p1,…,pn)` resolve parameter
+  // names through the record/event declarations — collected before
+  // the lowering walk so a pattern may precede its declaration in
+  // program order. Kept apart from the lowerer's `signatures` table:
+  // that one feeds arity checks whose lookups are order-sensitive,
+  // and populating it early would change which decls they see.
+  const std::map<std::string, std::vector<Parameter>, std::less<>>
+      *ctorParams{};
   // §5.5's deferred-eval sink — set by the program lowerer so `static`
   // operands evaluate once after the member walk, when every `def`
-  // head's `sym +d.values` edge exists, rather than at their emission
+  // head carries its body, rather than at their emission
   // site. Absent, `static` evaluates eagerly at emit — the statement-
   // level path's behavior.
   std::vector<PendingStatic> *pendingStatics{};
   // The compiling unit's module name — the `src:<module>:<line>:<col>`
   // head label's first segment (§6.7); absent for a module-less unit.
   std::optional<std::string> module;
+  // Import-qualifier → module-path resolution for `Alias.export(...)`
+  // callees. The checker resolves these for typing via program.imports;
+  // the emitter needs the same map or a qualified call through an `as`
+  // alias (`zz.make_cell`) misses moduleCallee's `std:`-prefix test and
+  // lowers to emitRun instead of its `#` host op. Keys are both the
+  // canonical `std:` path and any `as` alias; values are the path
+  // moduleCall keys on. Absent, only literal `std:`-qualified bases
+  // resolve — the pre-alias behavior.
+  const std::map<std::string, std::string, std::less<>> *moduleAliases{};
+  // §5.2's spine-let frame — set by the spine lowerer only while it
+  // compiles one +d.step scalar segment, so the segment resolves the
+  // body's accumulated `let` bindings and (when exportLets) publishes
+  // its own top-level lets for later segments. Null for every other
+  // fragment, leaving their bindings untouched.
+  const SpineFrame *spineFrame{};
   mutable std::map<FragmentKey, FragmentObject> emitted;
 };
 
@@ -133,18 +163,21 @@ struct FragmentContext {
 //     +d.recipe  → first recipe member; +d.step chains the rest
 //
 //   descriptor
-//     +d.vars    → rank of field records; each record's *content* is
-//                  the key verbatim, its +d.values edge the value:
-//                  "result" → the body's published result cell
-//                    (+d.name on the same record → result type name)
-//                  "produced" → the body's published produced cell
-//                  "pure" → bool cell (checker FragmentInfo.pure)
-//                  "closed" → bool cell (FragmentInfo.closed)
-//                  "arity" → int64 cell (declared parameter count)
-//                  one per declared parameter: [param name] → typeName
+//     +d.fragment-result → result record: +d.values → the body's
+//                  published result cell, +d.name → result type name
+//     +d.fragment-produced → produced record (+d.values)
+//     +d.fragment-pure → purity record (+d.values, bool)
+//     +d.fragment-closed → closed record (+d.values, bool)
+//     +d.fragment-arity → arity record (+d.values, int64)
+//     +d.fragment-param → parameter-type records in declaration order;
+//                  each +d.name→name and +d.values→type name
 //     +d.grab    → first parameter cell, +d.step chains declaration
 //                  order; each parameter cell +d.name→name and
-//                  +d.values→typeName cell
+//                  +d.values→typeName cell (the executable signature)
+//
+//   Every field record is a cell linked along its own dimension: the
+//   dimension says what the field is, and no key is read back. Records
+//   are not on d.vars, which is the Vlog variable rank.
 //
 //   The descriptor apparatus is itself recipe-covered: literal members
 //   twin head/descriptor/param/record cells and link tuples replay
@@ -155,14 +188,16 @@ struct FragmentContext {
 //   regenerates both chains.
 //
 //   +d.refs records
-//     +d.ref     → the marked source cell (slot, ref cell or recipe
-//                  member cell — never +d.values, which evicts links)
+//     +d.ref     → the marked source cell (a name-record's slot, ref cell
+//                  or recipe member cell — never +d.values, which evicts
+//                  links; a nameless operand slot has no record)
 //     +d.name    → name cell — NAME-record (label/call/run/dim);
-//                  absent → REF-record
+//                  every record is a NAME-record: a cell a recipe member
+//                  or slot names is a reference cell, not an inventory entry
 //     +d.grab    → role cell ("call" | "run") — name-records only
-//     marked non-name cells carry +d.mesh.relocation → "cell"
 //
-//   +d.recipe members (int64 positional content, +d.step chained)
+//   +d.recipe members (reference cells; a direction and a dim anchor
+//   are numbers; +d.step chained)
 //     literal member      int64 = source cell position (content copy)
 //     link tuple          four members: from pos, dim anchor
 //                         (+d.name→dim name, content Int64(DimRef)),
@@ -223,24 +258,36 @@ fragmentLabelOf(const FragmentKey &key,
 // whose captured name is a skill/behavior `var` resolves
 // owner-relative — the literal declares the trailing `$owner` Cell
 // parameter of §5.8's member convention, and the field reads as a
-// #FIND hop on the bound owner cell.
+// #FIND hop on the bound owner cell. `presetHead` is a head cell a
+// caller minted before the body lowers (an agent `def`'s, which its
+// callsites already bind); absent, the head is minted here.
 [[nodiscard]] std::expected<FragmentObject, Diagnostic>
 compileFragment(const Expr &literal, const FragmentContext &context,
                 Compiler &compiler,
-                const CompilerBindings *frameLocals = nullptr,
-                const OwnerFields *memberFields     = nullptr);
+                const CompilerBindings *frameLocals       = nullptr,
+                const OwnerFields *memberFields           = nullptr,
+                std::optional<zigzag::CellRef> presetHead = std::nullopt);
 
 // File the phase-3 apparatus dims the emission needs (idempotent —
 // findOrMintDimension's find arm resolves a sibling-filed name).
 [[nodiscard]] FragmentDims mintFragmentDims(zigzag::vortex::VortexCore &core);
 
 // The program-image record §6.6's programRef bind record carries: a
-// cell whose +d.vars records are "floor" → int64(imageFloor) and
-// "ops" → a +d.step-chained rank of int64 op positions in mint order
-// (the post-fold enumeration genesis' setOpcodeKind pass replays).
+// cell whose +d.image-floor record holds int64(imageFloor) and whose
+// +d.image-ops record holds a +d.step-chained rank of reference cells
+// naming the ops in mint order (the post-fold enumeration genesis'
+// setOpcodeKind pass replays). Both fields are dimensions; the records
+// carry no key text and are not on d.vars.
 // Returns absent when nothing was emitted.
 [[nodiscard]] std::optional<zigzag::CellRef>
 finalizeProgramImage(const Compiler &compiler);
+
+// The same record over any op list: @p ops named in order, @p floor the
+// image's first dense cell. The registration of an instance image writes
+// one over the image's own ops (module.hpp).
+[[nodiscard]] zigzag::CellRef
+writeProgramImage(zigzag::vortex::VortexCore &core,
+                  std::span<const zigzag::CellRef> ops, std::size_t floor);
 
 } // namespace xanadu::vagent
 

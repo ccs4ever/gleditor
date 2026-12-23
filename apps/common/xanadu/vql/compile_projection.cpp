@@ -1,9 +1,9 @@
 #include "common/xanadu/vql/compiler.hpp"
-#include "common/xanadu/vql/dynamic_view_registry.hpp"
 #include "common/xanadu/vql/projection_syntax.hpp"
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <functional>
 #include <limits>
 #include <map>
@@ -27,6 +27,11 @@ bool hasStaticProjectionRuleShape(const ShapeLiteral &shape) {
         return false;
       continue;
     }
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule)) {
+      if (!fallback->dimName.starts_with("d.") || fallback->dimName.size() <= 2)
+        return false;
+      continue;
+    }
     const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
     if (!rule || !rule->dimName.starts_with("d.") ||
         rule->dimName.size() <= 2 ||
@@ -43,7 +48,8 @@ bool hasStaticProjectionRuleShape(const ShapeLiteral &shape) {
 void VQLCompiler::validateShapeProjection(const ShapeLiteral &shape) {
   if (shape.rules.size() > remainingShapeProjectionRules_)
     throw std::invalid_argument(
-        "compiled query exceeds maximum shape projection size 4096");
+        std::format("compiled query exceeds maximum shape projection size {}",
+                    shapeLimits_.maxRules));
   remainingShapeProjectionRules_ -= shape.rules.size();
   if (!isStaticShapeProjectionSyntax(shape) &&
       !hasStaticProjectionRuleShape(shape))
@@ -54,12 +60,27 @@ void VQLCompiler::validateShapeProjection(const ShapeLiteral &shape) {
       continue;
     }
     const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
+    // A default is checked as a closed value first, then as the same read-only
+    // computation a set's target may be; the shell carries it through the
+    // checks below, which only read its name and target.
+    DimensionShapeRule defaultShell;
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule)) {
+      (void)requireClosedDefault(*fallback, ShapeMint::Value);
+      defaultShell = {.direction   = fallback->direction,
+                      .dimName     = fallback->dimName,
+                      .targetValue = fallback->expr};
+      rule         = &defaultShell;
+    }
     if (!rule || !rule->targetValue) continue;
 
     const ValueExpr &target = *rule->targetValue;
     const auto rejectTarget = [&] {
-      throw std::invalid_argument("shape projection target is not read-only "
-                                  "or graph-supported");
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "field binding in a shape ('" + rule->dimName +
+              "': ...) is not compiled to Vortex: its target is not a "
+              "scalar, a bound variable, a simple path or a read-only "
+              "computation");
     };
     const auto rejectPipelines = [this](const std::span<const CellRef> cells) {
       for (const CellRef cell : cells)
@@ -259,23 +280,6 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
     throw std::invalid_argument(
         "shape projection target cannot use attached pipelines");
 
-  if (isDynamicShape(shape)) {
-    auto &reg        = dynamicRegistry();
-    auto view        = std::make_shared<DynamicViewRecord>();
-    view->shape      = shape;
-    CellRef viewCell = zigzag::noCell;
-    if (const auto text = core_.render(owner);
-        text && std::holds_alternative<std::string>(*text)) {
-      viewCell = core_.arena().makeCell(std::get<std::string>(*text));
-    } else {
-      viewCell = core_.arena().makeCell();
-    }
-    view->handles[owner]    = viewCell;
-    reg.viewCells[viewCell] = ViewCellRecord{.source = owner, .view = view};
-    reg.ownerViews[owner]   = viewCell;
-    return;
-  }
-
   bool defaultKeep = false;
   std::map<DimRef, std::array<std::optional<bool>, 2>> masks;
   for (const auto &entry : shape.rules) {
@@ -284,65 +288,48 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
       masks.clear();
       continue;
     }
-    if (const auto *name = std::get_if<std::string>(&entry.rule)) {
-      auto &reg = dynamicRegistry();
-      std::optional<CellRef> handle;
-      if (const auto it = varBindings_.find(*name);
-          it != varBindings_.end() && it->second) {
-        handle = it->second;
-      } else if (const auto it = streamBindings_.find(*name);
-                 it != streamBindings_.end() && !it->second.empty()) {
-        handle = it->second.front();
-      }
-      if (handle) {
-        CellRef targetHandle = *handle;
-        if (!reg.shapeHandles.contains(targetHandle)) {
-          if (const auto unboxed = core_.arena().asInt64(targetHandle)) {
-            targetHandle = static_cast<CellRef>(*unboxed);
-          }
-        }
-        if (const auto sIt = reg.shapeHandles.find(targetHandle);
-            sIt != reg.shapeHandles.end()) {
-          for (const auto &subEntry : sIt->second.rules) {
-            if (const auto *subRule =
-                    std::get_if<DimensionShapeRule>(&subEntry.rule)) {
-              auto &mask = masks[resolveDimension(subRule->dimName)];
-              if (subRule->negated)
-                mask = {false, false};
-              else if (subRule->isBidir)
-                mask = {true, true};
-              else
-                mask[subRule->direction == DimVector::POS ? 0 : 1] = true;
-            }
-          }
-        }
-      }
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule)) {
+      // A default keeps its own signed edge, whether or not it applies.
+      masks[resolveDimension(fallback->dimName)]
+           [fallback->direction == DimVector::POS ? 0 : 1] = true;
       continue;
     }
-    const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
-    if (!rule) continue;
-    auto &mask = masks[resolveDimension(rule->dimName)];
-    if (rule->negated)
+    const auto &rule = std::get<DimensionShapeRule>(entry.rule);
+    auto &mask       = masks[resolveDimension(rule.dimName)];
+    if (rule.negated)
       mask = {false, false};
-    else if (rule->isBidir)
+    else if (rule.isBidir)
       mask = {true, true};
     else
-      mask[rule->direction == DimVector::POS ? 0 : 1] = true;
+      mask[rule.direction == DimVector::POS ? 0 : 1] = true;
   }
 
   const CellRef group = beginMutationGroup("#PROJECTION_GROUP");
   std::vector<std::optional<CellRef>> preparedTargets(shape.rules.size());
+  std::map<std::size_t, DimensionShapeRule> defaultShells;
   TypeExpr cellType;
   cellType.unionType.members.push_back(
       PrimaryType{.kind = BasicType{.kind = BasicType::Kind::Cell}});
+  const auto surviving = survivingDefaults(shape);
   for (std::size_t index = 0; index < shape.rules.size(); ++index) {
-    const auto *rule =
+    const DimensionShapeRule *rule =
         std::get_if<DimensionShapeRule>(&shape.rules[index].rule);
+    std::optional<CellRef> context = owner;
+    if (const auto *fallback =
+            std::get_if<DimensionDefaultRule>(&shape.rules[index].rule);
+        fallback && surviving[index]) {
+      // A closed value, evaluated once here and copied where it applies.
+      // Nothing of the owner is in scope for it.
+      context = std::nullopt;
+      rule    = &(defaultShells[index] = {.direction   = fallback->direction,
+                                          .dimName     = fallback->dimName,
+                                          .targetValue = fallback->expr});
+    }
     if (!rule || !rule->targetValue ||
         std::holds_alternative<ScalarLiteral>(rule->targetValue->kind))
       continue;
 
-    const auto arguments       = compileArgument(*rule->targetValue, owner);
+    const auto arguments       = compileArgument(*rule->targetValue, context);
     const CellRef targetStream = normalizeFrameStream(arguments);
     const std::array<CellRef, 1> subjects{targetStream};
     const std::string diagnostic = "shape projection target " + rule->dimName;
@@ -350,18 +337,28 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
     preparedTargets[index] = emitFirstCell(targetStream);
   }
 
-  const CellRef mask = emitOp(OpcodeKind::VqlMaskLinks, "#PROJECTION_MASK");
+  const CellRef mask = emitOp(OpcodeKind::MaskLinks, "#PROJECTION_MASK");
   emitInput(mask, owner);
   emitInputConstant(mask, defaultKeep);
   for (const auto &[dimension, directions] : masks) {
-    emitInputConstant(mask, static_cast<std::int64_t>(dimension));
+    emitInput(mask, dimension);
     const std::int64_t bits = (directions[0].value_or(defaultKeep) ? 1 : 0) |
                               (directions[1].value_or(defaultKeep) ? 2 : 0);
     emitInputConstant(mask, bits);
   }
   for (std::size_t index = 0; index < shape.rules.size(); ++index) {
-    const auto *rule =
+    const DimensionShapeRule *rule =
         std::get_if<DimensionShapeRule>(&shape.rules[index].rule);
+    std::optional<CellRef> skip;
+    if (const auto defaulted = defaultShells.find(index);
+        defaulted != defaultShells.end()) {
+      rule = &defaulted->second;
+      // Only where the owner has no edge on the signed dimension; the mask
+      // above kept a surviving default's own edge, so this reads the same
+      // answer as before it.
+      skip = emitSkipUnlessAbsent(owner, resolveDimension(rule->dimName),
+                                  rule->direction);
+    }
     if (!rule || !rule->targetValue) continue;
     CellRef target{};
     if (const auto *literal =
@@ -371,8 +368,7 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
                      literal->value);
       // Constants belong to the graph; every executed assignment needs its
       // own scalar cell so reciprocal links cannot steal another owner's.
-      const CellRef box =
-          emitOp(OpcodeKind::VqlBoxScalar, "#PROJECTION_LITERAL");
+      const CellRef box = emitOp(OpcodeKind::BoxScalar, "#PROJECTION_LITERAL");
       emitInput(box, constant);
       target = core_.arena().makeCell();
       emitOutput(box, target);
@@ -383,10 +379,10 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
     }
     const CellRef link = emitOp(OpcodeKind::Link, "#PROJECTION_ASSIGN");
     emitInput(link, owner);
-    emitInputConstant(
-        link, static_cast<std::int64_t>(resolveDimension(rule->dimName)));
+    emitInput(link, resolveDimension(rule->dimName));
     emitInputConstant(link, static_cast<std::int64_t>(toSign(rule->direction)));
     emitInput(link, target);
+    if (skip) appendOpcode(*skip);
   }
   endMutationGroup(group, "#PROJECTION_GROUP_END");
 }

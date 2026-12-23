@@ -12,12 +12,14 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/vql/contract_codec.hpp"
 #include "common/xanadu/vql/contracts.hpp"
+#include "contract_cells_test_support.hpp"
 
 namespace {
 using zigzag::CellRef;
@@ -36,23 +38,25 @@ struct Harness {
   zigzag::vortex::VortexCore core{arena};
   xanadu::MultiStoreCoordinator coordinator{core};
   zigzag::vortex::VortexVM vm{core};
+  std::size_t named{0};
 
-  Harness() { vm.setContractCoordinator(coordinator); }
+  Harness() {
+    test_support::withContractExecutor(vm).setContractCoordinator(coordinator);
+  }
   Harness(const zigzag::Manifold &base, const xanadu::Store &store)
       : arena(&base, store) {
-    vm.setContractCoordinator(coordinator);
+    test_support::withContractExecutor(vm).setContractCoordinator(coordinator);
   }
 
   Program compile(const std::string_view syntax, const bool required = false) {
-    const auto descriptor =
-        std::string("VQL_CONTRACT/4\n") + std::string(syntax);
-    const auto type   = xanadu::vql::decodeTypeDescriptor(descriptor);
-    const auto opcode = vm.mintOpcode(required ? OpcodeKind::RequireContract
-                                               : OpcodeKind::MatchContract);
-    const auto halt   = vm.mintOpcode(OpcodeKind::Halt);
+    const auto type       = contract_test::typeOf(syntax);
+    const auto descriptor = xanadu::vql::mintContractCells(core, type);
+    const auto opcode     = vm.mintOpcode(required ? OpcodeKind::RequireContract
+                                                   : OpcodeKind::MatchContract);
+    const auto halt       = vm.mintOpcode(OpcodeKind::Halt);
     zigzag::expectWritten(
         arena.link(opcode, core.dims().spin, DimVector::POS, halt));
-    core.bindInput(opcode, arena.makeCell(descriptor));
+    core.bindInput(opcode, descriptor);
     if (required) core.bindInput(opcode, arena.makeCell("checked"));
     core.bindInput(opcode, arena.makeScalarCell(std::int64_t{1}));
     core.bindInput(opcode, core.home());
@@ -69,7 +73,14 @@ struct Harness {
         program.captures.push_back(capture);
       }
     }
+    named = dimensionCount();
     return program;
+  }
+
+  /// Compiling the contract names its dimensions; a match must add none.
+  [[nodiscard]] std::size_t dimensionCount() const {
+    return static_cast<std::size_t>(std::ranges::distance(
+        zigzag::rank(arena, core.dims().dims, core.dims().dims)));
   }
 
   zigzag::Mark snapshot() {
@@ -97,8 +108,7 @@ TEST(VQLContractAtomicityTest, FailedMatchDiscardsDefaultsAndMintedDimensions) {
   ASSERT_EQ(program.captures.size(), 1u);
   EXPECT_TRUE(h.vm.resultCells(program.captures.front()).empty());
   h.expectStorageRestored(before);
-  EXPECT_FALSE(h.core.findDimension("d.default"));
-  EXPECT_FALSE(h.core.findDimension("d.required"));
+  EXPECT_EQ(h.dimensionCount(), h.named);
 
   const auto dimension = h.coordinator.resolveDimension("d.required");
   ASSERT_TRUE(h.arena.contains(dimension));
@@ -123,8 +133,7 @@ TEST(VQLContractAtomicityTest, SuccessfulUnionDropsFailedArmDefaults) {
   const auto execution = h.vm.step(program.cursor);
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   EXPECT_EQ(h.arena.asBool(*program.matched), true);
-  EXPECT_FALSE(h.core.findDimension("d.failed"));
-  EXPECT_FALSE(h.core.findDimension("d.required"));
+  EXPECT_EQ(h.dimensionCount(), h.named);
   const auto chosen = h.core.findDimension("d.chosen");
   ASSERT_TRUE(chosen);
   EXPECT_TRUE(h.arena.contains(*chosen));
@@ -146,7 +155,7 @@ TEST(VQLContractAtomicityTest,
   EXPECT_EQ(h.arena.asBool(*program.matched), true);
   EXPECT_TRUE(h.vm.resultCells(program.captures.front()).empty());
   h.expectStorageRestored(before);
-  EXPECT_FALSE(h.core.findDimension("d.failed"));
+  EXPECT_EQ(h.dimensionCount(), h.named);
 }
 
 TEST(VQLContractAtomicityTest, ReturnChecksNeverRetainValidationDefaults) {
@@ -165,8 +174,7 @@ TEST(VQLContractAtomicityTest, ReturnChecksNeverRetainValidationDefaults) {
                 zigzag::vortex::ContractViolationKind::Postcondition);
     }
     h.expectStorageRestored(before);
-    EXPECT_FALSE(h.core.findDimension("d.default"));
-    EXPECT_FALSE(h.core.findDimension("d.required"));
+    EXPECT_EQ(h.dimensionCount(), h.named);
   }
 }
 
@@ -177,8 +185,7 @@ TEST(VQLContractAtomicityTest, AllocationFailureAfterFirstDefaultCanRetry) {
   const auto program = h.compile(
       "Cell { +d.first: $first: Int := 1, +d.second: $second: Int := 2 }");
   const auto before = h.snapshot();
-  h.arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(before.cellCount + 1));
+  h.arena.setCellCeiling(static_cast<std::uint32_t>(before.cellCount + 1));
   const auto failed = h.vm.step(program.cursor);
   EXPECT_FALSE(failed.success);
   EXPECT_NE(failed.errorMessage.find("cannot allocate"), std::string::npos);
@@ -186,7 +193,7 @@ TEST(VQLContractAtomicityTest, AllocationFailureAfterFirstDefaultCanRetry) {
   for (const auto capture : program.captures)
     EXPECT_TRUE(h.vm.resultCells(capture).empty());
 
-  h.arena.setAllocationLimitForTesting(before.cellCount + 100);
+  h.arena.setCellCeiling(before.cellCount + 100);
   const auto retried = h.vm.step(program.cursor);
   ASSERT_TRUE(retried.success) << retried.errorMessage;
   EXPECT_EQ(h.arena.asBool(*program.matched), true);
@@ -204,10 +211,10 @@ TEST(VQLContractAtomicityTest, FailedCheckDoesNotRestoreSpentFuel) {
   (void)h.coordinator.resolveDimension("d.second");
   constexpr std::string_view syntax =
       "Cell { +d.first: $first: Int := 1, +d.second: $second: Int := 2 }";
-  const auto program = h.compile(syntax);
-  const auto before  = h.snapshot();
-  const auto descriptorWork =
-      std::string_view("VQL_CONTRACT/4\n").size() + syntax.size();
+  const auto program        = h.compile(syntax);
+  const auto before         = h.snapshot();
+  const auto descriptorWork = contract_test::readWork(
+      h.arena, h.core, h.core.inputsOf(program.opcode).front());
   // Two subject charges, the shape and first field visits, its default cell,
   // and its Int check use this fuel; the next field must exhaust it.
   constexpr std::size_t firstDefaultWork = 6;
@@ -226,7 +233,7 @@ TEST(VQLContractAtomicityTest, FailedCheckDoesNotRestoreSpentFuel) {
 TEST(VQLContractAtomicityTest, FailedMatchLeavesOverlaidStoreUnchanged) {
   struct TemporaryDirectory {
     std::filesystem::path path =
-        std::filesystem::temp_directory_path() /
+        test_support::scratchRoot() /
         ("vql_contract_atomic_" +
          std::to_string(
              std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -319,7 +326,7 @@ TEST(VQLContractAtomicityTest, DuplicateOutputRefusalPreservesPriorRegisters) {
 
 TEST(VQLContractAtomicityTest, EmptyOutputRefusalIsSafeAndNonmutating) {
   Harness h;
-  const auto descriptor = h.arena.makeCell("VQL_CONTRACT/4\nCell");
+  const auto descriptor = contract_test::cellsOf(h.core, "Cell");
   const auto count      = h.arena.makeScalarCell(std::int64_t{1});
   const auto opcode     = h.vm.mintOpcode(OpcodeKind::MatchContract);
   const auto halt       = h.vm.mintOpcode(OpcodeKind::Halt);
@@ -350,8 +357,13 @@ TEST(VQLContractAtomicityTest, CaptureArityRefusalPreservesPriorRegisters) {
   const auto captureBits = h.arena.slot(program.captures.front())->valueBits;
 
   const auto descriptor = h.core.inputsOf(program.opcode).front();
-  h.core.writeValue(descriptor, 0, std::nullopt,
-                    zigzag::vortex::CellValue{"VQL_CONTRACT/4\nCell"});
+  // The tree now says plain Cell: no refinement, so no captures.
+  const auto member = *h.arena.linked(
+      descriptor, *h.core.findDimension(xanadu::vql::contractMemberDimension),
+      DimVector::POS);
+  zigzag::expectWritten(h.arena.unlink(
+      member, *h.core.findDimension(xanadu::vql::contractRefineDimension),
+      DimVector::POS));
   h.vm.setCursorOpcode(program.cursor, program.opcode);
   const auto before    = h.snapshot();
   const auto malformed = h.vm.step(program.cursor);

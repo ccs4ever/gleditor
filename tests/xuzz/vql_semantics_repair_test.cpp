@@ -5,6 +5,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
 namespace {
@@ -99,8 +100,17 @@ TEST_F(VQLSemanticsRepairTest, ScalarComparisonCoercionBoundariesRemainStable) {
   // Floating-point and integer comparisons are exact per R-NUM.
   EXPECT_FALSE(matches("9007199254740992 = 9007199254740993"));
   EXPECT_TRUE(matches("9007199254740992 != 9007199254740993"));
-  EXPECT_FALSE(matches(R"("nan" = "nan")"));
-  EXPECT_TRUE(matches(R"("nan" != "nan")"));
+  // Two text operands compare as text, so a string is never unequal to
+  // itself however much it reads like a number; text against a number still
+  // compares numerically.
+  EXPECT_TRUE(matches(R"("nan" = "nan")"));
+  EXPECT_FALSE(matches(R"("nan" != "nan")"));
+  EXPECT_TRUE(matches(R"("inf" = "inf")"));
+  EXPECT_FALSE(matches(R"("inf" != "inf")"));
+  EXPECT_FALSE(matches(R"("1" = "1.0")"));
+  EXPECT_TRUE(matches(R"("1" != "1.0")"));
+  EXPECT_TRUE(matches(R"("10" < "9")"));
+  EXPECT_FALSE(matches(R"("nan" = 1)"));
   EXPECT_FALSE(matches(R"("inf" < 1)"));
 }
 
@@ -189,13 +199,16 @@ TEST_F(VQLSemanticsRepairTest, ProjectCopiesTopologyWithoutChangingSources) {
   EXPECT_EQ(arena.linked(subject, omit, DimVector::POS), hidden);
   EXPECT_EQ(arena.textOf(view), "subject");
   EXPECT_EQ(arena.contentOf(view).front(), arena.contentOf(subject).front());
+  // The in-place mask is apply_shape's lowered form and mutates its subject:
+  // the omitted edge goes, the kept one stays. project above did not.
   EXPECT_NO_THROW(engine.execute("$s{+d.keep}"));
   EXPECT_FALSE(arena.linked(subject, omit, DimVector::POS));
+  EXPECT_EQ(arena.linked(subject, keep, DimVector::POS), child);
 }
 
 TEST_F(VQLSemanticsRepairTest, ProjectPreservesForeignStoreQuoteBindings) {
   const auto directory =
-      std::filesystem::temp_directory_path() / "vql_projection_quote_test";
+      test_support::scratchRoot() / "vql_projection_quote_test";
   std::filesystem::remove_all(directory);
   {
     xanadu::UserPermascroll::Config config;
@@ -332,6 +345,88 @@ TEST_F(VQLSemanticsRepairTest,
       engine.execute("apply_shape($s, {*, +d.outer: project($s, {})})"));
 }
 
+// H11: the direction of `link` is the sign written on a real dimension, so
+// -d.x reads the same rank from the other end that the old "-x" string did.
+TEST_F(VQLSemanticsRepairTest, LinkTakesASignedDimensionInEitherDirection) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto pos = engine.resolveDimension("d.fwd");
+  const auto neg = engine.resolveDimension("d.back");
+
+  const auto forward = engine.execute("$s/link(+d.fwd, $t)!last");
+  ASSERT_EQ(forward.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, pos, DimVector::POS), forward.front());
+  EXPECT_EQ(arena.linked(forward.front(), pos, DimVector::NEG), origin);
+
+  const auto backward = engine.execute("$s/link(-d.back, $t)!last");
+  ASSERT_EQ(backward.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, neg, DimVector::NEG), backward.front());
+  EXPECT_EQ(arena.linked(backward.front(), neg, DimVector::POS), origin);
+  EXPECT_FALSE(arena.linked(origin, neg, DimVector::POS));
+}
+
+// A bare dimension steps positively everywhere else in VQL, so link does too.
+TEST_F(VQLSemanticsRepairTest, BareLinkDimensionIsThePositiveDirection) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto dim    = engine.resolveDimension("d.bare");
+  const auto result = engine.execute("$s/link(d.bare, $t)!last");
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, dim, DimVector::POS), result.front());
+}
+
+// The lexer allows '-' inside a dimension name, so the sign is only the one
+// in front of it.
+TEST_F(VQLSemanticsRepairTest, LinkDimensionNameMayContainHyphens) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto dim    = engine.resolveDimension("d.pin-cur-sor");
+  const auto result = engine.execute("$s/link(-d.pin-cur-sor, $t)!last");
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, dim, DimVector::NEG), result.front());
+}
+
+TEST_F(VQLSemanticsRepairTest, LinkStringDimensionIsRefusedNamingTheSyntax) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto before = arena.cellCount();
+  for (const auto query : {"$s/link(\"+d.x\", $t)", "$s/link(\"-d.x\", $t)",
+                           "$s/link(\"d.x\", $t)"}) {
+    try {
+      engine.execute(query);
+      ADD_FAILURE() << query << " was accepted";
+    } catch (const std::invalid_argument &error) {
+      // Malformed requests surface as invalid_argument, not QueryRefusal.
+      EXPECT_NE(std::string(error.what()).find("link(+d.name"),
+                std::string::npos)
+          << error.what();
+    }
+  }
+  EXPECT_EQ(arena.cellCount(), before);
+}
+
+TEST_F(VQLSemanticsRepairTest, LinkRefusesAnArgumentThatIsNotARealDimension) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto before = arena.cellCount();
+  for (const auto query :
+       {"$s/link(+edge, $t)", "$s/link(+$t, $t)", "$s/link($t, $t)",
+        "$s/link(+d.a/+d.b, $t)", "$s/link(~d.a, $t)"}) {
+    EXPECT_THROW(engine.execute(query), std::invalid_argument) << query;
+  }
+  EXPECT_EQ(arena.cellCount(), before);
+}
+
 TEST_F(VQLSemanticsRepairTest,
        LinkTargetsAreIdentitiesAndNumericSentinelsRefuse) {
   const auto subject  = arena.makeCell("subject");
@@ -342,6 +437,7 @@ TEST_F(VQLSemanticsRepairTest,
   const auto before = arena.cellCount();
   EXPECT_THROW(engine.execute("$s/link(+d.edge, 0)"), std::runtime_error);
   EXPECT_THROW(engine.execute("$s/link(+d.edge, -1)"), std::runtime_error);
+  EXPECT_THROW(engine.execute("$s/link(+d.edge, \"7\")"), std::runtime_error);
   EXPECT_EQ(arena.cellCount(), before);
   EXPECT_EQ(arena.linked(subject, dim, DimVector::POS), neighbor);
   EXPECT_THROW(engine.execute("$s/new(+d.edge)"), std::runtime_error);
@@ -369,6 +465,22 @@ TEST_F(VQLSemanticsRepairTest,
   EXPECT_THROW(engine.execute("$a><$a"), std::runtime_error);
 }
 
+TEST_F(VQLSemanticsRepairTest, CloneJoinAppendsAtTheEndOfTheMastersRank) {
+  const auto a = arena.makeCell("authority");
+  const auto b = arena.makeCell("b");
+  const auto d = arena.makeCell("d");
+  engine.setVariable("a", a);
+  engine.setVariable("b", b);
+  engine.setVariable("d", d);
+  ASSERT_EQ(engine.execute("$a><$b"), std::vector<zigzag::CellRef>{a});
+  // A mid-rank cell is not a master, and refusing leaves the rank intact.
+  EXPECT_THROW(engine.execute("$b><$d"), std::runtime_error);
+  EXPECT_FALSE(arena.linked(d, core.dims().clone, DimVector::NEG));
+  ASSERT_EQ(engine.execute("$a><$d"), std::vector<zigzag::CellRef>{a});
+  EXPECT_EQ(arena.linked(a, core.dims().clone, DimVector::POS), b);
+  EXPECT_EQ(arena.linked(b, core.dims().clone, DimVector::POS), d);
+}
+
 TEST_F(VQLSemanticsRepairTest, EmptyWalkDoesNotInvokeFunctionsOrLambdas) {
   engine.execute("def f($x) := ##/+d.unexpected%;");
   const auto dimension = engine.resolveDimension("d.unexpected");
@@ -386,12 +498,13 @@ TEST_F(VQLSemanticsRepairTest, EmptyWalkDoesNotInvokeFunctionsOrLambdas) {
 
 TEST_F(VQLSemanticsRepairTest, EmptyFunctorWalkDoesNotInvokeItsLaterFunction) {
   engine.execute("def f($x) := ##/+d.unexpected%;");
-  engine.resolveDimension("d.unexpected");
+  const auto unexpected = engine.resolveDimension("d.unexpected");
   engine.resolveDimension("d.missing");
   engine.execute("let $walk := /+d.missing/f()");
   const auto before = arena.cellCount();
   EXPECT_TRUE(engine.execute("##/$walk").empty());
   EXPECT_EQ(arena.cellCount(), before);
+  EXPECT_FALSE(arena.linked(core.home(), unexpected, DimVector::POS));
 }
 
 TEST_F(VQLSemanticsRepairTest, TopLevelCallsStillStartWithoutContext) {
@@ -629,6 +742,7 @@ TEST_F(VQLSemanticsRepairTest, EmptyMacroStepsNeverInvokeDownstreamBodies) {
     SCOPED_TRACE(query);
     EXPECT_EQ(engine.execute(query), std::vector<zigzag::CellRef>{core.home()});
     EXPECT_EQ(arena.cellCount(), before);
+    EXPECT_FALSE(arena.linked(core.home(), unexpected, DimVector::POS));
   }
 }
 

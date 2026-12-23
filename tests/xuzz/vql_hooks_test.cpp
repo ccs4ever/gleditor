@@ -14,6 +14,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/prose_hits.hpp"
@@ -207,7 +208,7 @@ TEST_F(VQLHooksTest, PathMorphismExecutesItsGeneratedGraph) {
 
 // H7
 TEST(VQLHooksProseTest, ProseHitsFollowTheOraclesOrder) {
-  const auto dir = std::filesystem::temp_directory_path() / "vql_hooks_prose";
+  const auto dir = test_support::scratchRoot() / "vql_hooks_prose";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   xanadu::UserPermascroll::Config config;

@@ -125,10 +125,6 @@ CellRef freshRegister(LowerContext &ctx) {
   return ctx.core().arena().makeCell();
 }
 
-std::int64_t asValue(DimRef dimension) {
-  return static_cast<std::int64_t>(dimension);
-}
-
 std::int64_t asValue(DimVector direction) {
   return static_cast<std::int64_t>(zigzag::toSign(direction));
 }
@@ -152,7 +148,7 @@ CellRef beginRankIterator(LowerContext &ctx, CellRef anchor, DimRef dimension,
                           DimVector direction) {
   const auto begin = ctx.emitOp(OpcodeKind::RankBegin, "#RANK_BEGIN");
   ctx.emitInput(begin, anchor);
-  ctx.emitInputConstant(begin, asValue(dimension));
+  ctx.emitInput(begin, dimension);
   ctx.emitInputConstant(begin, asValue(direction));
   const auto iterator = freshRegister(ctx);
   ctx.emitOutput(begin, iterator);
@@ -401,14 +397,14 @@ CellRef mintAfter(LowerContext &ctx, CellRef tail, DimRef dimension,
                   DimVector direction) {
   const auto mint = ctx.emitOp(OpcodeKind::New, "#MINT_CELL");
   ctx.emitInput(mint, tail);
-  ctx.emitInputConstant(mint, asValue(dimension));
+  ctx.emitInput(mint, dimension);
   ctx.emitInputConstant(mint, asValue(direction));
 
   // An output-less New mints on every execution; the Link read hands the cell
   // it just attached back as a reference register.
   const auto read = ctx.emitOp(OpcodeKind::Link, "#MINT_RESULT");
   ctx.emitInput(read, tail);
-  ctx.emitInputConstant(read, asValue(dimension));
+  ctx.emitInput(read, dimension);
   ctx.emitInputConstant(read, asValue(direction));
   const auto fresh = freshRegister(ctx);
   ctx.emitOutput(read, fresh);

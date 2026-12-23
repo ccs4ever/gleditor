@@ -70,6 +70,7 @@
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/spool.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 namespace xanadu {
@@ -119,6 +120,12 @@ struct BoundDimensionMember {
   std::uint32_t space{0};
   DimRef dim{noCell};
   DimensionBindingMode mode{DimensionBindingMode::Explicit};
+  /// Bound only because no other space holds the name (a name in two or more
+  /// spaces is a real binding and stays). release() undoes these along with
+  /// the attach that made them, which is why they carry the mark they were
+  /// bound under.
+  bool solitary{false};
+  std::uint64_t boundAfterMark{0};
 
   bool operator==(const BoundDimensionMember &) const = default;
 };
@@ -251,7 +258,7 @@ enum class ArenaRefusal : std::uint8_t {
   UnknownCell,       ///< the subject is not a cell this arena can reach
   UnknownDimension,  ///< the dimension is not a cell this arena can reach
   UnknownTarget,     ///< the far end is not a cell this arena can reach
-  MarksOutstanding,  ///< compact() inside a choice point would corrupt undo
+  MarksOutstanding,  ///< compaction or hydration would invalidate live undo
   ContentRunTooLong, ///< a cell's CSR content count does not fit CellSlot
   MalformedPrefix,   ///< a prefix snapshot has inconsistent floors or ranges
   UnsupportedPrefixState, ///< the prefix would omit foreign identity state
@@ -259,6 +266,20 @@ enum class ArenaRefusal : std::uint8_t {
 };
 
 class ArenaManifold;
+
+/// The value kind of an arena cell that holds the VM's Absent. It is one past
+/// the three bits an operation's flags give a ValueKind, so no operation can
+/// carry it and no store can hold it: it exists in an arena slot only, and
+/// promote() decides what becomes of such a cell. A distinct tag rather than a
+/// reserved Bool or Int64 payload, so no ordinary value can be mistaken for it.
+inline constexpr auto absentValueKind = static_cast<xanadu::ValueKind>(
+    (xanadu::valueKindMask >> xanadu::valueKindShift) + 1);
+static_assert(static_cast<std::uint8_t>(absentValueKind) >
+              (xanadu::valueKindMask >> xanadu::valueKindShift));
+
+/// The name of the dimension an absent stored cell links to itself along. One
+/// spelling, shared with VortexCore's genesis and the lineage filing table.
+inline constexpr std::string_view absentDimensionName = "d.absent";
 
 /// An arena write: pointer to the arena on success for fluid chaining, refusal
 /// reason if not.
@@ -373,6 +394,32 @@ struct PromotionBudget {
   gleditor::cpp26::optional<
       gleditor::cpp26::function_ref<ShadowCommit(CellRef)>>
       commitShadowed{};
+  /// Ephemeral reference cells (OpHandle) the caller vouches name a cell of
+  /// this walk, relocated like a marked relocation handle. A reference cell
+  /// made by a layer that writes no marker (Vortex's makeReference) is
+  /// otherwise refused; the caller, which knows what the cell is for, says so
+  /// here instead of promote guessing from an OpHandle's kind alone.
+  std::span<const CellRef> relocatedHandles{};
+  /// Dimensions the caller says the promoted cells depend on by name although
+  /// no written link runs along them (a program's opcode finds its dimensions
+  /// on the d.dims rank at run time). Each ephemeral one is minted and filed
+  /// on the destination's rank like a dimension a link runs along, or
+  /// re-found there by name when the rank already has it.
+  std::span<const CellRef> carriedDimensions{};
+  /// The walk's boundary: asked before the walk discovers a `pos` or `neg`
+  /// neighbour, with the edge's dimension and direction, and before it adds
+  /// a relocated handle's target, with no dimension. A neighbour it rejects
+  /// is not discovered, so a link to it is not written and a reference to it
+  /// is refused as ReferenceTargetOutsideWalk. Empty: every edge is followed.
+  /// A module export passes "the target is in the closure's copy set", which
+  /// keeps the walk off the shared d.stdlib rank (module ABI §6.9).
+  /// Borrowed, not owned -- call-scoped only.
+  gleditor::cpp26::optional<gleditor::cpp26::function_ref<bool(
+      CellRef from, std::optional<DimRef> dim, DimVector dir, CellRef to)>>
+      followEdge{};
+  /// Include the d.dims registry rank during promotion. The d.lineage rank
+  /// remains excluded. Appended to preserve existing aggregate initializers.
+  bool wholeSpace{false};
 };
 
 /// What promote() produced: the state the store reached, and the real CellRef
@@ -385,6 +432,84 @@ struct Promoted {
   xanadu::MicroversionId version;
   std::vector<CellRef> cells;
   std::vector<CellRef> arena;
+  std::unordered_map<CellRef, CellRef> mapping{};
+};
+
+/// Why promote() wrote nothing. Every refusal is decided before the first
+/// operation is written, so the store is exactly as it was.
+enum class PromoteReason : std::uint8_t {
+  RootNotInArena, ///< the root, or the target a handle names, is not a cell of
+                  ///< the arena (or is a provenance cell)
+  BudgetExceeded, ///< the reachable subgraph is larger than maxOps
+  HandleWithoutTarget, ///< an ephemeral OpHandle names nothing
+  UnvouchedReference,  ///< a reference to an ephemeral cell that the caller did
+                       ///< not vouch for in relocatedHandles
+  ReferenceTargetOutsideWalk, ///< a vouched reference names an ephemeral cell
+                              ///< that no link of the answer reaches
+  TargetNotInDestination,  ///< a reference names a stored cell that is not an
+                           ///< operation of the destination store
+  ForeignTargetUnnameable, ///< a foreign reference's operation has no name
+                           ///< outside its own store
+  QuotedBytesNotCarriable, ///< quoted bytes of another store cannot be named
+                           ///< from the destination
+  BaseStoreMismatch,       ///< commitShadowed was asked for, but the base
+                           ///< manifold's store is not the destination
+};
+
+/// Why promote() refused: the reason, the cell that refused when one did, and
+/// the cell that cell names when the reason is about that target.
+struct PromoteRefusal {
+  PromoteReason reason{PromoteReason::RootNotInArena};
+  std::optional<CellRef> cell;
+  std::optional<CellRef> target;
+};
+
+/// A sentence that names the reason and the cells, for logs and messages.
+[[nodiscard]] std::string toString(const PromoteRefusal &refusal);
+
+/// Why reclaim() changed nothing.
+enum class ReclaimRefusal : std::uint8_t {
+  MarksOutstanding,    ///< a mark is live: moving cells would corrupt its undo
+  Unmovable,           ///< a cell the walk reached must keep its number
+  LinkedFromOlderCell, ///< a cell that is not moving links to one that would
+};
+
+struct ReclaimRefused {
+  ReclaimRefusal reason{ReclaimRefusal::MarksOutstanding};
+  /// The cell that refused, when one did.
+  std::optional<CellRef> cell;
+};
+
+[[nodiscard]] constexpr std::string_view
+toString(const ReclaimRefusal refusal) noexcept {
+  switch (refusal) {
+  case ReclaimRefusal::MarksOutstanding:
+    return "a mark is outstanding";
+  case ReclaimRefusal::Unmovable:
+    return "a reachable cell must keep its number";
+  case ReclaimRefusal::LinkedFromOlderCell:
+    return "a cell that keeps its number links to a cell that would move";
+  }
+  return "unknown refusal";
+}
+
+/// How reclaim() treats what it cannot see the owner of.
+struct ReclaimOptions {
+  /// A link end or reference value that a cell below the floor holds into the
+  /// cells that would move makes its target a root, instead of refusing with
+  /// LinkedFromOlderCell. For a caller that owns every holder below the floor
+  /// and renames the rest from Reclaimed::moved: the copy rewrites the older
+  /// cell's link or value as it does for any holder (module ABI §7.14, PR-21).
+  bool olderLinksOwned{false};
+};
+
+/// What reclaim() did. Cells below @ref floor kept their numbers and epochs.
+struct Reclaimed {
+  std::uint32_t floor{0};
+  std::size_t cellsBefore{0};
+  std::size_t cellsAfter{0};
+  /// Old number to new, for each survivor whose number changed.
+  std::unordered_map<CellRef, CellRef> moved;
 };
 
 /**
@@ -393,7 +518,11 @@ struct Promoted {
  */
 class ArenaManifold {
 public:
-  ArenaManifold() = default;
+  ArenaManifold()                                 = default;
+  ArenaManifold(const ArenaManifold &)            = default;
+  ArenaManifold &operator=(const ArenaManifold &) = default;
+  ArenaManifold(ArenaManifold &&other) noexcept;
+  ArenaManifold &operator=(ArenaManifold &&other) noexcept;
 
   /// An arena over @p base: reads fall through, writes shadow. @p base must
   /// outlive this, and must not be mutated while it is being read through --
@@ -410,6 +539,14 @@ public:
   ArenaManifold *
   setDefaultSpanReader(const xanadu::SpanReader *reader) noexcept {
     defaultReader_ = reader;
+    if (base_ != nullptr && reader != nullptr) {
+      for (const auto dim : base_->dimensions()) {
+        std::string name = base_->textOf(dim, *reader);
+        if (!name.empty() && !arenaDims_.contains(name)) {
+          arenaDims_.emplace(std::move(name), dim);
+        }
+      }
+    }
     return this;
   }
   [[nodiscard]] const Manifold *base() const noexcept { return base_; }
@@ -506,6 +643,25 @@ public:
       std::pair<const xanadu::Store *, CellRef>>
   resolveSourceCell(CellRef ref) const noexcept;
 
+  /// The store a cell belongs to and the operation that made it there.
+  struct CellOwner {
+    const xanadu::Store *store{nullptr};
+    CellRef op{noCell};
+    bool operator==(const CellOwner &) const = default;
+  };
+
+  /**
+   * @brief Which store owns @p ref, and its operation in that store.
+   *
+   * A proxy is walked to the foreign cell it stands for and through its space
+   * to that space's store; a base cell's store is the arena's own, since a
+   * promoted or stored cell keeps its number. Nothing for a cell the
+   * evaluation minted, which no store holds until promote() writes it. This is
+   * the one place an arena cell becomes a store's identity, so a writer asks
+   * here instead of carrying that identity beside the cell.
+   */
+  [[nodiscard]] std::optional<CellOwner> ownerOf(CellRef ref) const noexcept;
+
   /**
    * @brief Mint a cell quoting @p content, addressed in @p space's scrolls.
    *
@@ -516,6 +672,11 @@ public:
    */
   CellRef makeQuote(std::uint32_t space,
                     std::span<const xanadu::PrimediaSpan> content);
+
+  /// Explicit content namespace for proxies, occurrences and quotations.
+  /// Native arena/base content has no namespace override.
+  [[nodiscard]] std::optional<std::uint32_t>
+  contentSpaceOf(CellRef ref) const noexcept;
 
   /// Spans in a store's own scroll namespace, and the store.
   struct QuotedContent {
@@ -596,20 +757,65 @@ public:
   [[nodiscard]] bool executionLimited() const noexcept {
     return workRemaining_.has_value();
   }
+  /// The work fuel left, or nullopt when work is unlimited. Read and restored
+  /// by the callers that must not spend the run's fuel.
+  [[nodiscard]] std::optional<std::size_t> workRemaining() const noexcept {
+    return workRemaining_;
+  }
+  /// Const as consumeWork() is: the fuel is accounting, not the arena's cells.
+  void
+  restoreWorkRemaining(const std::optional<std::size_t> work) const noexcept {
+    workRemaining_ = work;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  remainingExecutionWork() const noexcept {
+    return workRemaining_;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  remainingScratchBytes() const noexcept {
+    if (!scratchLimit_) return std::nullopt;
+    return scratch_.size() < *scratchLimit_ ? *scratchLimit_ - scratch_.size()
+                                            : 0;
+  }
+  [[nodiscard]] std::size_t remainingCellAllowance() const noexcept {
+    return slots_.size() < allocationLimit_ ? allocationLimit_ - slots_.size()
+                                            : 0;
+  }
   void consumeWork() const {
     if (workRemaining_) {
       if (*workRemaining_ == 0)
-        throw std::runtime_error("Vortex evaluation work budget exhausted");
+        throw BudgetExhausted("Vortex evaluation work budget exhausted",
+                              BudgetDimension::Fuel);
       --*workRemaining_;
     }
   }
 
-  ArenaManifold *setAllocationLimitForTesting(std::uint32_t limit) noexcept {
-    allocationLimit_ = limit;
+  /// The absolute cell ceiling: mintSlot refuses once cellCount() reaches it.
+  /// "This call may mint N cells" is setCellCeiling(cellCount() + N); the
+  /// caller saves allocationLimit() first and restores it after, since unlike
+  /// setExecutionLimits this leaves fuel and scratch alone.
+  ArenaManifold *setCellCeiling(const std::uint32_t ceiling) noexcept {
+    allocationLimit_ = ceiling;
     return this;
   }
   [[nodiscard]] std::uint32_t allocationLimit() const noexcept {
     return allocationLimit_;
+  }
+  /// The scratch-text limit, or nullopt when scratch is unlimited.
+  [[nodiscard]] std::optional<std::size_t> scratchLimit() const noexcept {
+    return scratchLimit_;
+  }
+  /// Bytes of scratch text held now; a limit is compared against this, so a
+  /// call that may add N bytes sets scratchBytes() + N.
+  [[nodiscard]] std::size_t scratchBytes() const noexcept {
+    return scratch_.size();
+  }
+  /// Sets only the scratch limit, so a caller can restore a parent's limit,
+  /// unlimited included, without overwriting fuel and the cell ceiling.
+  ArenaManifold *
+  setScratchLimit(const std::optional<std::size_t> limit) noexcept {
+    scratchLimit_ = limit;
+    return this;
   }
 
   // Functional enumeration APIs leveraging C++26 function_ref
@@ -643,6 +849,27 @@ public:
   [[nodiscard]] std::span<const CellRef> shadowOrder() const noexcept {
     return shadowOrder_;
   }
+
+  /**
+   * @brief Whether any cell that existed when @p older was taken has been
+   *        written since @p since (by default, since @p older itself): a
+   *        link, a content run, a value, or a base cell shadowed.
+   *
+   * release(older) undoes exactly those writes, so a caller that would release
+   * a run it wants to keep the effects of asks this first. Cells minted under
+   * the mark do not count: truncation removes them. A write that restored the
+   * old value still counts, because the trail records writes, not changes.
+   *
+   * @p since is a later, still-outstanding or just-discarded mark taken
+   * inside @p older, for a caller whose own set-up writes older cells on
+   * purpose and only the writes after it are in question. It must be a mark
+   * taken after the set-up, because a cell already copied out under one mark
+   * is not trailed again under it. Answers about a mark that was released are
+   * unspecified.
+   */
+  [[nodiscard]] bool wroteOlderCellSince(
+      const Mark &older,
+      const std::optional<Mark> &since = std::nullopt) const noexcept;
 
   // -- read path: the same questions Manifold answers ------------------------
 
@@ -729,7 +956,15 @@ public:
   [[nodiscard]] std::optional<double> asDouble(CellRef ref) const noexcept;
   [[nodiscard]] std::optional<bool> asBool(CellRef ref) const noexcept;
   [[nodiscard]] std::optional<std::int64_t> asInt64(CellRef ref) const noexcept;
+  /// The cell a reference cell names. A proxy of a stored reference answers
+  /// the proxy of its target, when that proxy exists.
   [[nodiscard]] std::optional<CellRef> handleTarget(CellRef ref) const noexcept;
+
+  /// handleTarget(), minting the target's proxy when @p ref is a proxy of a
+  /// stored reference whose target nobody has asked for yet. A read of a
+  /// loaded store's reference cell must answer a reference whether or not its
+  /// target was reached before, as linkedMinting() does for a neighbour.
+  [[nodiscard]] std::optional<CellRef> handleTargetMinting(CellRef ref);
 
   /// @p ref's content as bytes. Scratch spans are read from this arena's own
   /// buffer; any other span needs @p reader, and is skipped when it is null.
@@ -771,8 +1006,25 @@ public:
   CellRef makeScalarCell(bool value);
   CellRef makeScalarCell(std::int64_t value);
 
+  /**
+   * @brief Mint a cell of its own whose value is a reference to @p target.
+   *
+   * The xanadulogical form of "a cell that names another cell": it holds no
+   * number a reader could mistake for data, evicts nothing (a link would, since
+   * a cell has one neighbour a side), and is carried wherever references are
+   * (reclaim() renumbers it, a copy-out re-points it, export and promote
+   * relocate it). nullopt when @p target is no cell of this arena.
+   */
+  [[nodiscard]] std::optional<CellRef> makeReference(CellRef target);
+
   /// Append @p text to the scratch buffer and answer its span.
   xanadu::PrimediaSpan intern(std::string_view text);
+
+  /// Restate @p cell's content with text interned in scratch.
+  ArenaResult setText(CellRef cell, std::string_view text) {
+    auto span = intern(text);
+    return setContent(cell, std::span<const xanadu::PrimediaSpan>{&span, 1});
+  }
 
   /// Restate @p cell's content as @p spans. A run, not one span: U3's reason
   /// applies here too, and an arena cell can hold one where an op cannot yet.
@@ -782,6 +1034,27 @@ public:
   /// Restate @p cell's typed value, leaving its content alone.
   ArenaResult setValueBits(CellRef cell, xanadu::ValueKind kind,
                            std::uint64_t bits);
+
+  /// Make @p cell hold the VM's Absent: no content, no payload.
+  ArenaResult setAbsent(CellRef cell);
+
+  /// Whether @p cell holds the VM's Absent: the in-memory tag
+  /// (absentValueKind), or a stored cell that carries no value and links to
+  /// itself along the absent dimension (setAbsentDimension), which is how
+  /// absence is persisted (design/projects/vortex-operand-references.md
+  /// section 28, G9 part 2).
+  [[nodiscard]] bool holdsAbsent(CellRef cell) const noexcept;
+
+  /// Name the dimension whose self-link marks a stored cell as absent. The
+  /// arena cannot look it up by name on every read, so the VM, which owns the
+  /// system dimensions, hands it over once. Chains.
+  ArenaManifold *setAbsentDimension(DimRef dim) noexcept {
+    absentDimension_ = dim;
+    return this;
+  }
+  [[nodiscard]] std::optional<DimRef> absentDimension() const noexcept {
+    return absentDimension_;
+  }
 
   /**
    * @brief Point @p from's @p dim-ward neighbour at @p to. noCell clears it.
@@ -853,14 +1126,125 @@ public:
   /// Refused under the same rule as release().
   [[nodiscard]] MarkResult discard(const Mark &m) noexcept;
 
+  /// A release epoch: how many times release() has truncated cells away. A
+  /// cell number is reused after such a release, so a number alone does not
+  /// name a cell for long; a (number, epoch) pair does. A truncating
+  /// release(), hydratePrefix(), and assigning one arena over another (all of
+  /// which replace cells) advance it, so across every one of those it only
+  /// grows, and an assignment lands strictly above both arenas' epochs: a
+  /// witness taken from either arena before the assignment cannot validate a
+  /// cell after it. It is arena-local: it says nothing about a copy that has
+  /// since diverged.
+  using ReleaseEpoch = std::uint64_t;
+
+  /// The epoch cells minted now would be born in.
+  [[nodiscard]] ReleaseEpoch releaseEpoch() const noexcept {
+    return epochs_.epoch;
+  }
+
+  /**
+   * @brief The epoch @p ref was minted in, or nullopt when no such cell exists.
+   *
+   * The witness for a cell number held as a bare Int64 (a ref-box, a table
+   * key, a CellOfInt operand): record epochOfCell(n) when the number is taken,
+   * and it still names the same cell exactly when epochOfCell(n) is the
+   * recorded value. A released cell's number, minted again, answers a later
+   * epoch; a number no cell holds answers nullopt.
+   *
+   * A base cell is permanent (release() cannot truncate it) and answers
+   * epoch 0, as does a shadow of one: it is the same cell. compact() moves
+   * runs, never cells, so it changes no answer. promote() only reads the
+   * arena, so the arena cell it promoted keeps its epoch.
+   */
+  [[nodiscard]] std::optional<ReleaseEpoch> epochOfCell(CellRef ref) const;
+
+  /**
+   * @name The freshness witness (design/projects/vortex-export-relocation.md
+   *       section 18)
+   *
+   * The one facility by which a holder of a cell number (a shape or path
+   * handle, a dynamic view handle, a held closure, a query variable) tells
+   * that the number still names the cell it was taken for. The holder keeps a
+   * scalar box beside the number, minted by mintWitness(); freshness() is the
+   * only reader. A cell of the base (a stored cell, which includes every cell
+   * of a reloaded program) is fresh by definition: release() cannot
+   * truncate it, so its number is never reused, and there is no load step
+   * that would have to re-mint what the saved session recorded. A cell this
+   * arena minted is fresh exactly while its epoch is the recorded one.
+   * @{
+   */
+
+  /// What freshness() found.
+  enum class Freshness : std::uint8_t {
+    Fresh,      ///< the number still names the cell it was taken for
+    NoCell,     ///< no cell holds the number: it was released
+    Unrecorded, ///< an arena cell with no witness: nothing says which cell it
+                ///< was
+    NotANumber, ///< the witness box does not hold an Int64
+    Released,   ///< the number was released and a later cell took it
+  };
+
+  /// The enumerator's own name: what a graph operation answers with, so a
+  /// routine compares by name and no number stands for an outcome.
+  [[nodiscard]] static constexpr std::string_view
+  toString(const Freshness outcome) noexcept {
+    switch (outcome) {
+    case Freshness::Fresh:
+      return "Fresh";
+    case Freshness::NoCell:
+      return "NoCell";
+    case Freshness::Unrecorded:
+      return "Unrecorded";
+    case Freshness::NotANumber:
+      return "NotANumber";
+    case Freshness::Released:
+      return "Released";
+    }
+    return {};
+  }
+
+  /// Whether @p recorded, taken from epochOfCell(@p ref) earlier, still
+  /// names @p ref: a base cell always, an arena cell while its epoch is the
+  /// recorded one. For a holder that keeps the epoch in a table of its own.
+  [[nodiscard]] bool witnessHolds(CellRef ref, ReleaseEpoch recorded) const;
+
+  /// A new scalar box recording the epoch @p named was minted in, for the
+  /// holder to link; nullopt when no cell holds the number.
+  [[nodiscard]] std::optional<CellRef> mintWitness(CellRef named);
+
+  /// Records @p named's epoch afresh in the existing witness @p box: for a
+  /// cell a program's release re-minted in a later epoch than its box
+  /// recorded. Does nothing when no cell holds the number. Chains.
+  ArenaManifold *refreshWitness(CellRef box, CellRef named);
+
+  /// Whether the number @p named still names the cell its witness @p box was
+  /// taken for; @p box is nullopt when the holder carries none.
+  [[nodiscard]] Freshness freshness(CellRef named,
+                                    std::optional<CellRef> box) const;
+  /// @}
+
   /// How many choice points are outstanding. Nonzero forbids compaction.
   [[nodiscard]] std::uint32_t outstandingMarks() const noexcept {
     return outstandingMarks_;
   }
 
+  /// Live caller-owned marks, excluding an explicitly tracked hydration floor.
+  [[nodiscard]] std::uint32_t liveMarks() const noexcept;
+
   /// Entries the conditional trail holds. Stays at zero through a
   /// deterministic call that only binds variables it minted itself.
   [[nodiscard]] std::size_t trailSize() const noexcept { return trail_.size(); }
+
+  /// The trail entries recorded since the trail held @p trailSize entries: one
+  /// per older cell first written since then, its pre-write slot in
+  /// TrailEntry::saved (whose birthOp names the cell). Empty when @p trailSize
+  /// is at or past the end, as after a reclaim, which clears the trail. The
+  /// span is invalidated by the next write.
+  [[nodiscard]] std::span<const TrailEntry>
+  trailSince(const std::uint32_t trailSize) const noexcept {
+    if (trailSize >= trail_.size()) return {};
+    return std::span<const TrailEntry>{trail_}.subspan(trailSize);
+  }
 
   /**
    * @brief Discard dead runs, leaving every cell's runs contiguous.
@@ -875,6 +1259,42 @@ public:
    * @return ArenaRefusal::MarksOutstanding if it refused.
    */
   ArenaResult compact();
+
+  /// The cell count below which a cell is named by the arena's own structures
+  /// (dimensions, spaces, proxies, shadows, provenance) and so can never be
+  /// renumbered; reclaim() never moves a cell under it.
+  [[nodiscard]] std::uint32_t identityFloor() const noexcept;
+
+  /**
+   * @brief Copy what @p roots reach into fresh storage and swap it in, so the
+   *        cells nothing reaches are gone and the survivors close the gap.
+   *
+   * release() can only truncate a tail, and a cell below a later live cell
+   * cannot be freed on its own; this is the collection that can. Cells below
+   * max(@p pinned, identityFloor()) keep their numbers and epochs. Above it,
+   * a cell survives when a root, a cell it links to or from, or a reference
+   * @p namedBy reports (an integer box naming a cell, which the arena cannot
+   * see) reaches it; survivors keep their order and are renumbered densely
+   * from the floor. Every renumbered cell, and every number a dead cell held,
+   * is a later release epoch, so a witness taken before the swap fails by
+   * name rather than naming the cell that now sits at its number. The caller
+   * rewrites what it keyed by number from Reclaimed::moved.
+   *
+   * **Refused while a mark is outstanding**, like compact(), and refused,
+   * changing nothing, when @p mayMove says a reached cell must keep its
+   * number (a runtime object names cells by integer) or when a cell below the
+   * floor links into the cells that would move: its owner may hold the number.
+   * ReclaimOptions::olderLinksOwned lifts the last refusal for a caller that
+   * owns those holders.
+   * Costs O(cells + links); the ops, stores and permascroll are untouched
+   * (R8).
+   */
+  [[nodiscard]] std::expected<Reclaimed, ReclaimRefused>
+  reclaim(std::uint32_t pinned, std::span<const CellRef> roots,
+          gleditor::cpp26::function_ref<void(
+              CellRef, gleditor::cpp26::function_ref<void(CellRef)>)> namedBy,
+          gleditor::cpp26::function_ref<bool(CellRef)> mayMove,
+          ReclaimOptions options = {});
 
   /// Dead entries compact() would reclaim, for a test or a diagnostic.
   [[nodiscard]] std::size_t deadLinks() const noexcept {
@@ -902,10 +1322,10 @@ public:
   [[nodiscard]] std::expected<PrefixSnapshot, ArenaRefusal>
   exportPrefix(const Mark &m) const;
 
-  /// Hydrate this arena with a parent's prefix snapshot, rebuilding overlay_
-  /// from shadowed base cells and pushing a split floor on floors_ so
-  /// subsequent child branch writes are trailed properly. A refusal leaves
-  /// this arena unchanged.
+  /// Hydrate a mark-free arena with a parent's prefix snapshot, rebuilding
+  /// overlay_ from shadowed base cells and installing one synthetic, evictable
+  /// split floor on floors_ so subsequent child branch writes are trailed
+  /// properly. A refusal leaves this arena unchanged.
   ArenaResult hydratePrefix(const PrefixSnapshot &snapshot);
 
   /// Evict the oldest mark floor when a near-root choice point is stolen by
@@ -913,6 +1333,8 @@ public:
   ArenaManifold *evictOldestMark() noexcept;
 
 private:
+  void swap(ArenaManifold &other) noexcept;
+
   [[nodiscard]] std::expected<std::string, DimensionLookupRefusal>
   boundedTextOf(CellRef ref, DimensionLookupBudget &budget,
                 std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
@@ -968,6 +1390,7 @@ private:
   const Manifold *base_{nullptr};
   const xanadu::Store *store_{nullptr};
   std::optional<CellRef> authorshipRoot_;
+  std::optional<DimRef> absentDimension_;
   std::unordered_set<CellRef> provenanceCells_;
   std::unordered_map<std::string, DimRef> arenaDims_;
   struct DimensionEntry {
@@ -986,6 +1409,8 @@ private:
   std::size_t liveLinks_{0};
   std::size_t liveContent_{0};
   std::uint32_t outstandingMarks_{0};
+  /// The oldest floor is synthetic iff this explicit flag is set.
+  bool hasHydrationFloor_{false};
 
   /// One outstanding mark's arena lengths: §5.3's comparands. `cells` is what
   /// decides whether a cell is old enough to trail; `links` and `content` are
@@ -1003,9 +1428,50 @@ private:
   std::vector<Floors> floors_;
   std::uint64_t lastMarkSerial_{0};
 
+  /// Cells [firstDense, next run's firstDense) were minted in `epoch`; cells
+  /// before the first run (and base cells) were minted in `floor`. Runs ascend
+  /// by firstDense. One is added only when a release truncates, so the cost is
+  /// one entry per truncating release above a live cell, not a word per cell.
+  struct EpochRun {
+    std::uint32_t firstDense{0};
+    ReleaseEpoch epoch{0};
+  };
+  /// Its own type so that the defaulted copy/move assignment of the arena
+  /// replaces cells *and* moves the epoch strictly forward, instead of
+  /// restarting it at 0 and letting an old witness validate a new cell.
+  struct EpochState {
+    ReleaseEpoch epoch{0};
+    ReleaseEpoch floor{0};
+    std::vector<EpochRun> runs;
+
+    EpochState()                       = default;
+    EpochState(const EpochState &)     = default;
+    EpochState(EpochState &&) noexcept = default;
+    EpochState &operator=(const EpochState &other) noexcept {
+      return replacedBy(other);
+    }
+    EpochState &operator=(EpochState &&other) noexcept {
+      return replacedBy(other);
+    }
+    ~EpochState() = default;
+
+  private:
+    EpochState &replacedBy(const EpochState &other) noexcept {
+      if (this == &other) return *this;
+      epoch = std::max(epoch, other.epoch) + 1;
+      floor = epoch;
+      runs.clear();
+      return *this;
+    }
+  };
+  EpochState epochs_;
+
   /// The refusal for releasing or discarding @p m now, if any.
   [[nodiscard]] std::optional<MarkRefusal>
   markOrderRefusal(const Mark &m) const noexcept;
+  /// Whether @p m would consume the sole hydration floor without being the
+  /// mark that floor was hydrated under.
+  [[nodiscard]] bool staleAgainstHydrationFloor(const Mark &m) const noexcept;
 
   // Federation storage (§5.7)
   std::vector<Space> spaces_;
@@ -1017,6 +1483,14 @@ private:
   };
   std::vector<SpaceAdoption> spaceAdoptions_;
   std::vector<std::unordered_map<CellRef, CellRef>> spaceProxies_;
+  /// The foreign cell a proxy stands for and the manifold that holds it.
+  struct ForeignCell {
+    const Manifold *manifold{nullptr};
+    ForeignRef ref;
+  };
+  [[nodiscard]] std::optional<ForeignCell>
+  foreignCellOf(CellRef ref) const noexcept;
+
   std::vector<ProxyEntry> proxyOrder_;
   std::vector<CellRef> spaceStoreRefsTail_;
   std::vector<std::optional<DimRef>> spaceStoreRefsDimensions_;
@@ -1051,6 +1525,18 @@ private:
 };
 
 /**
+ * @brief Whether @p text, inferred as user text, is @p cell's typed value.
+ *
+ * True when inferTextValue() gives @p cell's own kind and canonical bits. The
+ * copy-to-store roads (promote(), promoteOverlay(), VQL export) ask this to
+ * decide between keeping a typed cell's spelling and rendering its bits: R6
+ * keeps the spelling, and a cell whose bits were restated without its text no
+ * longer reads as what it holds. False for a cell with no scalar kind.
+ */
+[[nodiscard]] bool textReadsAsValue(const ArenaManifold &arena, CellRef cell,
+                                    std::string_view text);
+
+/**
  * @brief Write an arena's answer into a document, as operations.
  *
  * The one road from the ephemeral side to the persistent one, and it works by
@@ -1064,7 +1550,11 @@ private:
  *    spooled into the author's permascroll and the span is rewritten to name
  *    it. This is where vlog §5.5's deferral is paid off.
  * 2. **A deferred scalar rendering is written.** An arena scalar carries bits
- *    only; Store::makeScalarCell() restores R6's other half.
+ *    only; Store::makeScalarCell() restores R6's other half. A typed cell
+ *    that has text of its own keeps it instead -- its store span, address and
+ *    all, or its scratch bytes -- whenever textReadsAsValue() holds, so a
+ *    user's "1e3" or "007" survives any number of promotions. Text that no
+ *    longer reads as the bits is rendered like a computed scalar.
  * 3. **The links are minted**, after every cell exists, because a link needs
  *    both of its ends.
  *
@@ -1078,17 +1568,30 @@ private:
  *        the walk is written to avoid. Session-mutation folding passes
  *        shadowOrder(): a rank append sitting on a shadowed cell behind
  *        unshadowed base records is invisible to the root walk alone.
- * @return nothing, having written nothing, when the reachable subgraph exceeds
- *         @p budget, or when @p root is not a cell of @p from.
+ * @return the refusal, having written nothing, when the walk cannot be
+ *         promoted; PromoteRefusal names the reason and the offending cell.
  *
  * A cell whose content is a run of several spans is promoted as its first span
  * plus a splice per span after it, since one operation carries one span until
  * U3.4's CompactBinaryV4.
  */
-[[nodiscard]] std::optional<Promoted>
+[[nodiscard]] std::expected<Promoted, PromoteRefusal>
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         const ArenaManifold &from, CellRef root, PromotionBudget budget = {},
         std::span<const CellRef> extraRoots = {});
+
+/**
+ * @brief Write only the overlay cells reachable from @p root into @p
+ * targetStore, seeding canonical dimensions in segment 0 so all intra-state
+ * links validate locally.
+ */
+[[nodiscard]] std::optional<Promoted> promoteOverlay(
+    const ArenaManifold &arena, CellRef root, xanadu::Store *targetStore,
+    const xanadu::MicroversionId &parent = {}, PromotionBudget budget = {});
+
+[[nodiscard]] std::optional<Promoted> promoteOverlay(
+    const ArenaManifold &arena, CellRef root, xanadu::Store &targetStore,
+    const xanadu::MicroversionId &parent = {}, PromotionBudget budget = {});
 
 [[nodiscard]] std::string
 encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot);

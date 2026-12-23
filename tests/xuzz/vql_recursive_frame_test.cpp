@@ -10,11 +10,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -28,7 +33,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_recursive_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -132,11 +137,16 @@ TEST(VQLRecursiveFrameTest, RecursiveCallSitesAreFiniteAndDepthIsBudgeted) {
   const auto compiled = compiler.compile(
       "def pure loop($node: Cell): Cell := loop($node); loop(##)");
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  // The self-call is in tail position of a read-only typed def (TAILGEN-a): it
+  // is one TailInvokeFrame, so the loop is flat and the cycle budget ends it.
   std::size_t invocations = 0;
+  std::size_t tailCalls   = 0;
   for (const auto opcode : compiled.generatedOpcodes) {
     invocations += h.vm.getOpcodeKind(opcode) == OpcodeKind::InvokeFrame;
+    tailCalls += h.vm.getOpcodeKind(opcode) == OpcodeKind::TailInvokeFrame;
   }
   EXPECT_LE(invocations, 3u);
+  EXPECT_EQ(tailCalls, 1u);
 
   h.vm.setFrameLimits({.maxDepth = 6});
   QueryExecutor executor(h.coordinator, h.vm, {.maxCycles = 10'000});
@@ -144,7 +154,8 @@ TEST(VQLRecursiveFrameTest, RecursiveCallSitesAreFiniteAndDepthIsBudgeted) {
       "def pure loop($node: Cell): Cell := loop($node); loop(##)");
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().category, QueryExecutionError::Category::Budget);
-  EXPECT_NE(result.error().message.find("frame depth"), std::string::npos);
+  EXPECT_EQ(result.error().message.find("frame depth"), std::string::npos)
+      << result.error().message;
 }
 
 TEST(VQLRecursiveFrameTest, HostRouteExecutesNestedFrameCallsWithoutContext) {
@@ -169,6 +180,9 @@ TEST(VQLRecursiveFrameTest, ExportedFramesRunInFreshReloadedVM) {
         "def pure last($node: Cell): Cell := { if $node/+d.next[1] "
         "return last($node/+d.next[1]) else return $node; }; last(##)");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -181,6 +195,7 @@ TEST(VQLRecursiveFrameTest, ExportedFramesRunInFreshReloadedVM) {
   zigzag::ArenaManifold arena(&manifold, store);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -189,14 +204,13 @@ TEST(VQLRecursiveFrameTest, ExportedFramesRunInFreshReloadedVM) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  halt = *next;
-  ASSERT_EQ(vm.getOpcodeKind(halt), OpcodeKind::Halt);
-  const auto resultPorts = core.inputsOf(halt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto results = vm.resultCells(resultPorts.front());
   ASSERT_EQ(results.size(), 1u);
@@ -206,26 +220,21 @@ TEST(VQLRecursiveFrameTest, ExportedFramesRunInFreshReloadedVM) {
 
 TEST(VQLRecursiveFrameTest, MeshQueryRouteExecutesClosedFrames) {
   namespace mesh    = zigzag::vortex::mesh;
-  const auto result = mesh::evaluate(
+  const auto result = xanadu::frontend_runner::evaluate(
       mesh::Frontend::Vquery, "def pure id($value: Int): Int := $value; id(7)",
       {.maxCycles      = 10000,
        .maxCells       = 10000,
        .maxSolutions   = 16,
        .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
-  auto &arena = result->context->arena;
-  std::optional<zigzag::CellRef> items;
-  std::optional<zigzag::CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(result->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = result->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*result);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.asInt64(*output), std::optional<std::int64_t>{7});
 }
 

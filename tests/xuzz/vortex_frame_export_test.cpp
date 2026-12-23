@@ -10,6 +10,8 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -22,7 +24,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -42,6 +44,7 @@ struct Harness {
 struct Program {
   CellRef invoke;
   CellRef halt;
+  CellRef probe;
   std::vector<CellRef> opcodes;
 };
 
@@ -71,12 +74,13 @@ Program adder(Harness &h) {
   h.core.bindInput(invoke, h.arena.makeScalarCell(std::int64_t{20}));
   h.core.bindInput(invoke, h.arena.makeScalarCell(std::int64_t{22}));
   h.core.bindOutput(invoke, answer);
-  h.core.bindInput(halt, answer);
   zigzag::expectWritten(
       h.arena.link(invoke, h.core.dims().spin, DimVector::POS, halt));
   zigzag::expectWritten(
       h.arena.link(h.core.home(), h.core.dims().spin, DimVector::POS, invoke));
-  return {invoke, halt, {invoke, halt, add, ret}};
+  const auto probe =
+      test_support::attachResultProbe(h.core, h.vm, halt, {answer});
+  return {invoke, halt, probe, {invoke, halt, probe, add, ret}};
 }
 
 TEST(VortexFrameExportTest,
@@ -108,7 +112,9 @@ TEST(VortexFrameExportTest,
   const auto cursor = vm.spawnCursor(*entry, "reopened-frame");
   const auto result = vm.run(cursor, 1000);
   ASSERT_TRUE(result.success) << result.errorMessage;
-  const auto outputs = core.inputsOf(*halt);
+  const auto probe = arena.linked(*halt, core.dims().spin, DimVector::POS);
+  ASSERT_TRUE(probe);
+  const auto outputs = core.inputsOf(*probe);
   ASSERT_EQ(outputs.size(), 1u);
   const auto answer = vm.resultCell(outputs.front());
   ASSERT_TRUE(answer);

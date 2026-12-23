@@ -5,6 +5,7 @@
  */
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -20,6 +21,7 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/logic_relations_internal.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -28,6 +30,11 @@
 namespace zigzag::vortex::logic {
 
 namespace {
+
+// The widest relation is vortex_param/5; a provider of any greater arity
+// would otherwise be skipped here and surface only as a missing provider at run
+// time.
+inline constexpr std::size_t kMaxProviderArity = 5;
 
 inline constexpr std::string_view kAllRelationNames[] = {
     "vortex_module",      "stdlib_module",
@@ -44,139 +51,204 @@ inline constexpr std::string_view kAllRelationNames[] = {
 // Helper functions for introspection & settings
 // =============================================================================
 
-struct FunctionItem {
-  std::string mod;
-  std::string sym;
+/// One exported symbol: the module and the symbol are two names read off two
+/// cells, never one `module/symbol` string, so a name holding '/' or ',' is
+/// an ordinary name and nothing is split on the way back in. @c entry is the
+/// symbol's entry op, absent for a symbol that exports none.
+struct SymbolEntry {
+  std::string module;
+  std::string symbol;
+  std::optional<CellRef> entry;
 };
 
-std::vector<FunctionItem> allFunctions(VortexStdLib &stdlib) {
-  std::vector<FunctionItem> items;
-  for (const auto &m : stdlib.modules()) {
-    for (const auto &s : stdlib.symbolsInModule(m)) {
-      items.push_back({m, s});
+/// Every symbol of every module, narrowed by the given names. Walks the
+/// module rank off home and each module's d.symbols rank directly, so the
+/// two names are never joined into one path and split again.
+std::vector<SymbolEntry>
+symbolEntries(VortexCore &core, const std::optional<std::string> &module,
+              const std::optional<std::string> &symbol) {
+  auto &arena = core.arena();
+  std::vector<SymbolEntry> items;
+  for (const CellRef mod : rankAfter(arena, core.home(), core.dims().stdlib)) {
+    arena.consumeWork();
+    std::string moduleName = arena.textOf(mod);
+    if (module && *module != moduleName) continue;
+    for (const CellRef sym : rankAfter(arena, mod, core.dims().symbols)) {
+      arena.consumeWork();
+      std::string symbolName = arena.textOf(sym);
+      if (symbol && *symbol != symbolName) continue;
+      // A definition with several exports is entered through a per-export
+      // reference cell (module ABI §6.3); the entry is what it names.
+      items.push_back(
+          {moduleName, std::move(symbolName), abi::exportEntry(core, sym)});
     }
   }
   return items;
 }
 
+/// The text of a bound relation argument, absent for a variable: the filter a
+/// provider hands to symbolEntries.
+std::optional<std::string> boundName(const VortexStdLib &stdlib,
+                                     const VortexCore &core,
+                                     const CellRef argument) {
+  const auto bound = stdlib.deref(argument);
+  if (!bound || stdlib.isVar(*bound)) return std::nullopt;
+  return core.arena().textOf(*bound);
+}
+
 struct InstructionItem {
-  std::string path;
+  std::string module;
+  std::string symbol;
   std::int64_t step{};
   std::string label;
 };
 
 std::vector<InstructionItem>
-collectInstructions(VortexCore &core, VortexStdLib &stdlib,
-                    const std::optional<std::string> &boundPath) {
+collectInstructions(VortexCore &core, const std::optional<std::string> &module,
+                    const std::optional<std::string> &symbol) {
   std::vector<InstructionItem> items;
-  const auto collectForPath = [&](const std::string &fullPath) {
-    const auto resolved = stdlib.resolve(fullPath);
-    if (!resolved) return;
-    std::optional<CellRef> curOp = *resolved;
+  for (const auto &entry : symbolEntries(core, module, symbol)) {
+    std::optional<CellRef> curOp = entry.entry;
     std::int64_t stepIdx         = 0;
     std::size_t limit            = core.arena().cellCount() + 1;
     while (curOp && limit-- > 0) {
       core.arena().consumeWork();
-      items.push_back({fullPath, stepIdx++, core.arena().textOf(*curOp)});
+      items.push_back(
+          {entry.module, entry.symbol, stepIdx++, core.arena().textOf(*curOp)});
       curOp = core.arena().linked(*curOp, core.dims().spin, DimVector::POS);
-    }
-  };
-
-  if (boundPath) {
-    collectForPath(*boundPath);
-  } else {
-    for (const auto &m : stdlib.modules()) {
-      core.arena().consumeWork();
-      for (const auto &s : stdlib.symbolsInModule(m)) {
-        core.arena().consumeWork();
-        collectForPath(m + "/" + s);
-      }
     }
   }
   return items;
 }
 
+/// Which side of an operation a contract guards. The query-visible atom is
+/// spelled once, by contractKindName; collection and filtering never compare
+/// the spelling.
+enum class ContractKind : std::uint8_t { Precondition, Postcondition };
+
+[[nodiscard]] constexpr RelationRole roleOf(const ContractKind kind) noexcept {
+  return kind == ContractKind::Precondition ? RelationRole::Precondition
+                                            : RelationRole::Postcondition;
+}
+
+/// Which wing of a function a parameter belongs to.
+enum class ParamSide : std::uint8_t { Input, Output };
+
+[[nodiscard]] constexpr RelationRole roleOf(const ParamSide side) noexcept {
+  return side == ParamSide::Input ? RelationRole::Input : RelationRole::Output;
+}
+
+/// A provider that answers a role as a d.role cell. The cells are shared by
+/// the providers of one registry, so a role is one cell however many
+/// relations mention it, and an atom in a query's source names that cell.
+class RoleProvider : public CoreBoundProvider {
+public:
+  explicit RoleProvider(std::span<const RelationRole> allowed)
+      : allowed_(allowed) {}
+
+  [[nodiscard]] bool accepts(const ArgKind kind,
+                             const CellRef target) const override {
+    return kind == ArgKind::Role ? allowedRole(target).has_value()
+                                 : CoreBoundProvider::accepts(kind, target);
+  }
+
+  [[nodiscard]] std::optional<CellRef>
+  resolveName(const ArgKind kind, const std::string_view name) override {
+    if (kind != ArgKind::Role || !core_)
+      return CoreBoundProvider::resolveName(kind, name);
+    for (const RelationRole role : allowed_)
+      if (roleName(role) == name)
+        return core_->arena().makeReference(core_->roleCell(role));
+    return std::nullopt;
+  }
+
+protected:
+  /// The reference an answer carries for @p role.
+  [[nodiscard]] CellRef answerOf(const RelationRole role) {
+    return referenceTo(core_->arena(), core_->roleCell(role));
+  }
+
+  /// The role a bound argument names, nullopt when it names none of ours.
+  [[nodiscard]] std::optional<RelationRole> wanted(const CellRef bound) const {
+    const auto target = cellRefArgument(core_->arena(), bound);
+    return target ? allowedRole(*target) : std::nullopt;
+  }
+
+private:
+  [[nodiscard]] std::optional<RelationRole>
+  allowedRole(const CellRef target) const {
+    if (!core_) return std::nullopt;
+    const auto role = core_->roleOf(target);
+    return role && std::ranges::find(allowed_, *role) != allowed_.end()
+               ? role
+               : std::nullopt;
+  }
+
+  std::span<const RelationRole> allowed_;
+};
+
+inline constexpr std::array<RelationRole, 2> kContractRoles{
+    RelationRole::Precondition, RelationRole::Postcondition};
+inline constexpr std::array<RelationRole, 2> kParamRoles{RelationRole::Input,
+                                                         RelationRole::Output};
+
 struct ContractItem {
-  std::string path;
-  std::string type;
+  std::string module;
+  std::string symbol;
+  ContractKind kind{ContractKind::Precondition};
   std::string label;
 };
 
 std::vector<ContractItem>
-collectContracts(VortexCore &core, VortexStdLib &stdlib,
-                 const std::optional<std::string> &boundPath) {
+collectContracts(VortexCore &core, const std::optional<std::string> &module,
+                 const std::optional<std::string> &symbol) {
   std::vector<ContractItem> items;
-  const auto collectForPath = [&](const std::string &fullPath) {
-    const auto resolved = stdlib.resolve(fullPath);
-    if (!resolved) return;
-    std::optional<CellRef> curOp = *resolved;
+  for (const auto &entry : symbolEntries(core, module, symbol)) {
+    std::optional<CellRef> curOp = entry.entry;
     std::size_t limit            = core.arena().cellCount() + 1;
     while (curOp && limit-- > 0) {
       core.arena().consumeWork();
       for (const CellRef p : core.preconditionsOf(*curOp)) {
         core.arena().consumeWork();
-        items.push_back({fullPath, "precondition", core.arena().textOf(p)});
+        items.push_back({entry.module, entry.symbol, ContractKind::Precondition,
+                         core.arena().textOf(p)});
       }
       for (const CellRef p : core.postconditionsOf(*curOp)) {
         core.arena().consumeWork();
-        items.push_back({fullPath, "postcondition", core.arena().textOf(p)});
+        items.push_back({entry.module, entry.symbol,
+                         ContractKind::Postcondition, core.arena().textOf(p)});
       }
       curOp = core.arena().linked(*curOp, core.dims().spin, DimVector::POS);
-    }
-  };
-
-  if (boundPath) {
-    collectForPath(*boundPath);
-  } else {
-    for (const auto &m : stdlib.modules()) {
-      core.arena().consumeWork();
-      for (const auto &s : stdlib.symbolsInModule(m)) {
-        core.arena().consumeWork();
-        collectForPath(m + "/" + s);
-      }
     }
   }
   return items;
 }
 
 struct ParamItem {
-  std::string path;
-  std::string wing;
+  std::string module;
+  std::string symbol;
+  ParamSide side{ParamSide::Input};
   std::int64_t slotIndex{};
   CellRef target{};
 };
 
-std::vector<ParamItem>
-collectParams(VortexCore &core, VortexStdLib &stdlib,
-              const std::optional<std::string> &boundPath) {
+std::vector<ParamItem> collectParams(VortexCore &core,
+                                     const std::optional<std::string> &module,
+                                     const std::optional<std::string> &symbol) {
   std::vector<ParamItem> items;
-  const auto collectForPath = [&](const std::string &fullPath) {
-    const auto resolved = stdlib.resolve(fullPath);
-    if (!resolved) return;
-    const CellRef entryOp = *resolved;
-    const auto inCells    = core.inputsOf(entryOp);
+  for (const auto &entry : symbolEntries(core, module, symbol)) {
+    if (!entry.entry) continue;
+    const auto inCells = core.inputsOf(*entry.entry);
     for (std::size_t i = 0; i < inCells.size(); ++i) {
       core.arena().consumeWork();
-      items.push_back(
-          {fullPath, "input", static_cast<std::int64_t>(i), inCells[i]});
+      items.push_back({entry.module, entry.symbol, ParamSide::Input,
+                       static_cast<std::int64_t>(i), inCells[i]});
     }
-    const auto outCells = core.outputsOf(entryOp);
+    const auto outCells = core.outputsOf(*entry.entry);
     for (std::size_t i = 0; i < outCells.size(); ++i) {
       core.arena().consumeWork();
-      items.push_back(
-          {fullPath, "output", static_cast<std::int64_t>(i), outCells[i]});
-    }
-  };
-
-  if (boundPath) {
-    collectForPath(*boundPath);
-  } else {
-    for (const auto &m : stdlib.modules()) {
-      core.arena().consumeWork();
-      for (const auto &s : stdlib.symbolsInModule(m)) {
-        core.arena().consumeWork();
-        collectForPath(m + "/" + s);
-      }
+      items.push_back({entry.module, entry.symbol, ParamSide::Output,
+                       static_cast<std::int64_t>(i), outCells[i]});
     }
   }
   return items;
@@ -259,11 +331,42 @@ makeSettingDefaultCell(VortexCore &core, VortexStdLib &stdlib,
 // Relation Providers
 // =============================================================================
 
+std::atomic<std::size_t> gSettingsModelBuilds{0};
+
+// The settings model of the bound store, built on first use after a solve
+// begins. A solve mints no store operations, so one build serves every answer
+// and every settings relation of that solve; rebuilding per answer made an
+// enumeration quadratic in the number of settings.
+class SettingsModelCache {
+public:
+  [[nodiscard]] const xanadu::SystemStoreModel &
+  get(const xanadu::Store &store) {
+    if (!model_) {
+      model_.emplace(xanadu::SystemStoreModel::fromStore(store));
+      gSettingsModelBuilds.fetch_add(1, std::memory_order_relaxed);
+    }
+    return *model_;
+  }
+  void reset() noexcept { model_.reset(); }
+
+private:
+  std::optional<xanadu::SystemStoreModel> model_;
+};
+
+// Module names carry a colon ("std:math"), which the Prolog lexer reads as an
+// operator, so a goal spells one as a quoted atom: vortex_module('std:math').
+// Teaching the lexer an unquoted module-qualified atom would claim `:` before
+// the language decides what module-qualified calls mean.
 class VortexModuleProvider : public CoreBoundProvider {
 public:
   explicit VortexModuleProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 1; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 1> kKinds{ArgKind::Atom};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -297,10 +400,15 @@ public:
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 1; }
 
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 1> kKinds{ArgKind::Atom};
+    return kKinds;
+  }
+
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto items  = allFunctions(stdlib_);
+    const auto items  = symbolEntries(*core_, std::nullopt, std::nullopt);
     const auto limit  = request.limit.value_or(items.size());
     const auto bound0 = stdlib_.deref(request.arguments[0]);
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
@@ -308,8 +416,8 @@ public:
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar0 && core_->arena().textOf(*bound0) != item.sym) continue;
-      const CellRef fCell = core_->arena().makeCell(item.sym);
+      if (!isVar0 && core_->arena().textOf(*bound0) != item.symbol) continue;
+      const CellRef fCell = core_->arena().makeCell(item.symbol);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
@@ -329,10 +437,16 @@ public:
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
 
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Atom,
+                                                   ArgKind::Atom};
+    return kKinds;
+  }
+
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto items  = allFunctions(stdlib_);
+    const auto items  = symbolEntries(*core_, std::nullopt, std::nullopt);
     const auto limit  = request.limit.value_or(items.size());
     const auto bound0 = stdlib_.deref(request.arguments[0]);
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
@@ -342,10 +456,10 @@ public:
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar0 && core_->arena().textOf(*bound0) != item.mod) continue;
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.sym) continue;
-      const CellRef mCell = core_->arena().makeCell(item.mod);
-      const CellRef fCell = core_->arena().makeCell(item.sym);
+      if (!isVar0 && core_->arena().textOf(*bound0) != item.module) continue;
+      if (!isVar1 && core_->arena().textOf(*bound1) != item.symbol) continue;
+      const CellRef mCell = core_->arena().makeCell(item.module);
+      const CellRef fCell = core_->arena().makeCell(item.symbol);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
@@ -359,160 +473,26 @@ private:
   VortexStdLib &stdlib_;
 };
 
-class VortexFunctionProvider3 : public CoreBoundProvider {
-public:
-  explicit VortexFunctionProvider3(VortexStdLib &stdlib) : stdlib_(stdlib) {}
-
-  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
-
-  [[nodiscard]] std::optional<RelationAnswer>
-  next(const RelationRequest &request) override {
-    if (!core_) return std::nullopt;
-    const auto items  = allFunctions(stdlib_);
-    const auto limit  = request.limit.value_or(items.size());
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
-    const auto bound2 = stdlib_.deref(request.arguments[2]);
-    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
-
-    for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
-      core_->arena().consumeWork();
-      const auto &item       = items[i];
-      const std::string path = item.mod + "/" + item.sym;
-      if (!isVar0 && core_->arena().textOf(*bound0) != item.mod) continue;
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.sym) continue;
-      if (!isVar2 && core_->arena().textOf(*bound2) != path) continue;
-      const CellRef mCell = core_->arena().makeCell(item.mod);
-      const CellRef fCell = core_->arena().makeCell(item.sym);
-      const CellRef pCell = core_->arena().makeCell(path);
-      return RelationAnswer{
-          .nextPosition = i + 1,
-          .limit        = limit,
-          .cells        = {mCell, fCell, pCell},
-      };
-    }
-    return std::nullopt;
-  }
-
-private:
-  VortexStdLib &stdlib_;
-};
-
 class VortexInstructionProvider : public CoreBoundProvider {
 public:
   explicit VortexInstructionProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
-  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
-
-  [[nodiscard]] std::optional<RelationAnswer>
-  next(const RelationRequest &request) override {
-    if (!core_) return std::nullopt;
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const std::optional<std::string> pathFilter =
-        isVar0 ? std::nullopt
-               : std::optional<std::string>{core_->arena().textOf(*bound0)};
-
-    const auto items = collectInstructions(*core_, stdlib_, pathFilter);
-    const auto limit = request.limit.value_or(items.size());
-
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
-    const auto bound2 = stdlib_.deref(request.arguments[2]);
-    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
-
-    for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
-      core_->arena().consumeWork();
-      const auto &item = items[i];
-      if (!isVar1) {
-        const auto stepVal = core_->arena().asInt64(*bound1);
-        if (!stepVal || *stepVal != item.step) continue;
-      }
-      if (!isVar2 && core_->arena().textOf(*bound2) != item.label) continue;
-
-      const CellRef pCell   = core_->arena().makeCell(item.path);
-      const CellRef idxCell = core_->arena().makeScalarCell(item.step);
-      const CellRef lblCell = core_->arena().makeCell(item.label);
-      return RelationAnswer{
-          .nextPosition = i + 1,
-          .limit        = limit,
-          .cells        = {pCell, idxCell, lblCell},
-      };
-    }
-    return std::nullopt;
-  }
-
-private:
-  VortexStdLib &stdlib_;
-};
-
-class VortexContractProvider : public CoreBoundProvider {
-public:
-  explicit VortexContractProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
-
-  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
-
-  [[nodiscard]] std::optional<RelationAnswer>
-  next(const RelationRequest &request) override {
-    if (!core_) return std::nullopt;
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const std::optional<std::string> pathFilter =
-        isVar0 ? std::nullopt
-               : std::optional<std::string>{core_->arena().textOf(*bound0)};
-
-    const auto items = collectContracts(*core_, stdlib_, pathFilter);
-    const auto limit = request.limit.value_or(items.size());
-
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
-    const auto bound2 = stdlib_.deref(request.arguments[2]);
-    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
-
-    for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
-      core_->arena().consumeWork();
-      const auto &item = items[i];
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.type) continue;
-      if (!isVar2 && core_->arena().textOf(*bound2) != item.label) continue;
-
-      const CellRef pCell    = core_->arena().makeCell(item.path);
-      const CellRef typeCell = core_->arena().makeCell(item.type);
-      const CellRef lblCell  = core_->arena().makeCell(item.label);
-      return RelationAnswer{
-          .nextPosition = i + 1,
-          .limit        = limit,
-          .cells        = {pCell, typeCell, lblCell},
-      };
-    }
-    return std::nullopt;
-  }
-
-private:
-  VortexStdLib &stdlib_;
-};
-
-class VortexParamProvider : public CoreBoundProvider {
-public:
-  explicit VortexParamProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
-
   [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
 
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 4> kKinds{
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Integer, ArgKind::Atom};
+    return kKinds;
+  }
+
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const std::optional<std::string> pathFilter =
-        isVar0 ? std::nullopt
-               : std::optional<std::string>{core_->arena().textOf(*bound0)};
-
-    const auto items = collectParams(*core_, stdlib_, pathFilter);
+    const auto items = collectInstructions(
+        *core_, boundName(stdlib_, *core_, request.arguments[0]),
+        boundName(stdlib_, *core_, request.arguments[1]));
     const auto limit = request.limit.value_or(items.size());
 
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
     const auto bound2 = stdlib_.deref(request.arguments[2]);
     const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
     const auto bound3 = stdlib_.deref(request.arguments[3]);
@@ -521,26 +501,131 @@ public:
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.wing) continue;
       if (!isVar2) {
-        const auto slotVal = core_->arena().asInt64(*bound2);
-        if (!slotVal || *slotVal != item.slotIndex) continue;
+        const auto stepVal = core_->arena().asInt64(*bound2);
+        if (!stepVal || *stepVal != item.step) continue;
       }
-      if (!isVar3) {
-        const auto targetVal = core_->arena().asInt64(*bound3);
-        if (!targetVal || *targetVal != static_cast<std::int64_t>(item.target))
-          continue;
-      }
+      if (!isVar3 && core_->arena().textOf(*bound3) != item.label) continue;
 
-      const CellRef pCell   = core_->arena().makeCell(item.path);
-      const CellRef wCell   = core_->arena().makeCell(item.wing);
-      const CellRef idxCell = core_->arena().makeScalarCell(item.slotIndex);
-      const CellRef slotCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(item.target));
+      const CellRef mCell   = core_->arena().makeCell(item.module);
+      const CellRef sCell   = core_->arena().makeCell(item.symbol);
+      const CellRef idxCell = core_->arena().makeScalarCell(item.step);
+      const CellRef lblCell = core_->arena().makeCell(item.label);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
-          .cells        = {pCell, wCell, idxCell, slotCell},
+          .cells        = {mCell, sCell, idxCell, lblCell},
+      };
+    }
+    return std::nullopt;
+  }
+
+private:
+  VortexStdLib &stdlib_;
+};
+
+class VortexContractProvider : public RoleProvider {
+public:
+  explicit VortexContractProvider(VortexStdLib &stdlib)
+      : RoleProvider(kContractRoles), stdlib_(stdlib) {}
+
+  [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 4> kKinds{
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Role, ArgKind::Atom};
+    return kKinds;
+  }
+
+  [[nodiscard]] std::optional<RelationAnswer>
+  next(const RelationRequest &request) override {
+    if (!core_) return std::nullopt;
+    const auto items = collectContracts(
+        *core_, boundName(stdlib_, *core_, request.arguments[0]),
+        boundName(stdlib_, *core_, request.arguments[1]));
+    const auto limit = request.limit.value_or(items.size());
+
+    const auto bound2 = stdlib_.deref(request.arguments[2]);
+    const auto wantedKind =
+        bound2 && !stdlib_.isVar(*bound2) ? wanted(*bound2) : std::nullopt;
+    const auto bound3 = stdlib_.deref(request.arguments[3]);
+    const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
+
+    for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
+      core_->arena().consumeWork();
+      const auto &item = items[i];
+      if (wantedKind && *wantedKind != roleOf(item.kind)) continue;
+      if (!isVar3 && core_->arena().textOf(*bound3) != item.label) continue;
+
+      const CellRef mCell    = core_->arena().makeCell(item.module);
+      const CellRef sCell    = core_->arena().makeCell(item.symbol);
+      const CellRef typeCell = answerOf(roleOf(item.kind));
+      const CellRef lblCell  = core_->arena().makeCell(item.label);
+      return RelationAnswer{
+          .nextPosition = i + 1,
+          .limit        = limit,
+          .cells        = {mCell, sCell, typeCell, lblCell},
+      };
+    }
+    return std::nullopt;
+  }
+
+private:
+  VortexStdLib &stdlib_;
+};
+
+class VortexParamProvider : public RoleProvider {
+public:
+  explicit VortexParamProvider(VortexStdLib &stdlib)
+      : RoleProvider(kParamRoles), stdlib_(stdlib) {}
+
+  [[nodiscard]] std::size_t arity() const noexcept override { return 5; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 5> kKinds{
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Role, ArgKind::Integer,
+        ArgKind::Cell};
+    return kKinds;
+  }
+
+  [[nodiscard]] std::optional<RelationAnswer>
+  next(const RelationRequest &request) override {
+    if (!core_) return std::nullopt;
+    const auto items =
+        collectParams(*core_, boundName(stdlib_, *core_, request.arguments[0]),
+                      boundName(stdlib_, *core_, request.arguments[1]));
+    const auto limit = request.limit.value_or(items.size());
+
+    const auto bound2 = stdlib_.deref(request.arguments[2]);
+    const auto wantedSide =
+        bound2 && !stdlib_.isVar(*bound2) ? wanted(*bound2) : std::nullopt;
+    const auto bound3 = stdlib_.deref(request.arguments[3]);
+    const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
+    const auto bound4 = stdlib_.deref(request.arguments[4]);
+    const bool isVar4 = !bound4 || stdlib_.isVar(*bound4);
+
+    for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
+      core_->arena().consumeWork();
+      const auto &item = items[i];
+      if (wantedSide && *wantedSide != roleOf(item.side)) continue;
+      if (!isVar3) {
+        const auto slotVal = core_->arena().asInt64(*bound3);
+        if (!slotVal || *slotVal != item.slotIndex) continue;
+      }
+      if (!isVar4) {
+        const auto targetVal = cellRefArgument(core_->arena(), *bound4);
+        if (!targetVal || *targetVal != item.target) continue;
+      }
+
+      const CellRef mCell    = core_->arena().makeCell(item.module);
+      const CellRef sCell    = core_->arena().makeCell(item.symbol);
+      const CellRef wCell    = answerOf(roleOf(item.side));
+      const CellRef idxCell  = core_->arena().makeScalarCell(item.slotIndex);
+      const CellRef slotCell = referenceTo(core_->arena(), item.target);
+      return RelationAnswer{
+          .nextPosition = i + 1,
+          .limit        = limit,
+          .cells        = {mCell, sCell, wCell, idxCell, slotCell},
       };
     }
     return std::nullopt;
@@ -552,9 +637,18 @@ private:
 
 class SettingProvider : public CoreBoundProvider {
 public:
-  explicit SettingProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
+  SettingProvider(VortexStdLib &stdlib,
+                  std::shared_ptr<SettingsModelCache> cache)
+      : stdlib_(stdlib), cache_(std::move(cache)) {}
+
+  void beginSolve() override { cache_->reset(); }
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Atom, ArgKind::Any};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -563,9 +657,7 @@ public:
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
 
     if (stdlib_.boundStore() != nullptr) {
-      const auto model =
-          xanadu::SystemStoreModel::fromStore(*stdlib_.boundStore());
-      const auto &settings = model.settings();
+      const auto &settings = cache_->get(*stdlib_.boundStore()).settings();
       const auto limit     = request.limit.value_or(settings.size());
 
       for (std::size_t i = request.position; i < limit && i < settings.size();
@@ -619,32 +711,42 @@ public:
 
 private:
   VortexStdLib &stdlib_;
+  std::shared_ptr<SettingsModelCache> cache_;
 };
 
 class SettingShapeProvider : public CoreBoundProvider {
 public:
-  explicit SettingShapeProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
+  SettingShapeProvider(VortexStdLib &stdlib,
+                       std::shared_ptr<SettingsModelCache> cache)
+      : stdlib_(stdlib), cache_(std::move(cache)) {}
+
+  void beginSolve() override {
+    cache_->reset();
+    items_.reset();
+  }
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Atom, ArgKind::Any};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_ || stdlib_.boundStore() == nullptr) return std::nullopt;
 
-    struct ShapeItem {
-      std::string name;
-      std::vector<std::string> types;
-    };
-    const auto model =
-        xanadu::SystemStoreModel::fromStore(*stdlib_.boundStore());
-    std::vector<ShapeItem> items;
-    for (const auto &s : model.settings()) {
-      core_->arena().consumeWork();
-      for (const auto &alt : s.schema.alternatives) {
+    if (!items_) {
+      items_.emplace();
+      for (const auto &s : cache_->get(*stdlib_.boundStore()).settings()) {
         core_->arena().consumeWork();
-        items.push_back({s.name, alt.expectedTypes});
+        for (const auto &alt : s.schema.alternatives) {
+          core_->arena().consumeWork();
+          items_->push_back({s.name, alt.expectedTypes});
+        }
       }
     }
+    const auto &items = *items_;
 
     const auto limit  = request.limit.value_or(items.size());
     const auto bound0 = stdlib_.deref(request.arguments[0]);
@@ -674,32 +776,47 @@ public:
 
 private:
   VortexStdLib &stdlib_;
+  std::shared_ptr<SettingsModelCache> cache_;
+  struct ShapeItem {
+    std::string name;
+    std::vector<std::string> types;
+  };
+  std::optional<std::vector<ShapeItem>> items_;
 };
 
 class SettingDefaultProvider : public CoreBoundProvider {
 public:
-  explicit SettingDefaultProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
+  SettingDefaultProvider(VortexStdLib &stdlib,
+                         std::shared_ptr<SettingsModelCache> cache)
+      : stdlib_(stdlib), cache_(std::move(cache)) {}
+
+  void beginSolve() override {
+    cache_->reset();
+    items_.reset();
+  }
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Atom, ArgKind::Any};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_ || stdlib_.boundStore() == nullptr) return std::nullopt;
 
-    struct DefaultItem {
-      std::string name;
-      std::vector<xanadu::CellValue> defaults;
-    };
-    const auto model =
-        xanadu::SystemStoreModel::fromStore(*stdlib_.boundStore());
-    std::vector<DefaultItem> items;
-    for (const auto &s : model.settings()) {
-      core_->arena().consumeWork();
-      for (const auto &alt : s.schema.alternatives) {
+    if (!items_) {
+      items_.emplace();
+      for (const auto &s : cache_->get(*stdlib_.boundStore()).settings()) {
         core_->arena().consumeWork();
-        items.push_back({s.name, alt.defaultValues});
+        for (const auto &alt : s.schema.alternatives) {
+          core_->arena().consumeWork();
+          items_->push_back({s.name, alt.defaultValues});
+        }
       }
     }
+    const auto &items = *items_;
 
     const auto limit  = request.limit.value_or(items.size());
     const auto bound0 = stdlib_.deref(request.arguments[0]);
@@ -724,6 +841,12 @@ public:
 
 private:
   VortexStdLib &stdlib_;
+  std::shared_ptr<SettingsModelCache> cache_;
+  struct DefaultItem {
+    std::string name;
+    std::vector<xanadu::CellValue> defaults;
+  };
+  std::optional<std::vector<DefaultItem>> items_;
 };
 
 class TranscludeProvider : public CoreBoundProvider {
@@ -731,6 +854,12 @@ public:
   explicit TranscludeProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 3> kKinds{ArgKind::Atom, ArgKind::Atom,
+                                                   ArgKind::Atom};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -768,6 +897,12 @@ public:
   explicit XanalinkProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 3> kKinds{ArgKind::Atom, ArgKind::Atom,
+                                                   ArgKind::Atom};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -826,14 +961,10 @@ void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib) {
                std::make_unique<VortexFunctionProvider1>(stdlib));
   registry.add("vortex_function",
                std::make_unique<VortexFunctionProvider2>(stdlib));
-  registry.add("vortex_function",
-               std::make_unique<VortexFunctionProvider3>(stdlib));
   registry.add("stdlib_function",
                std::make_unique<VortexFunctionProvider1>(stdlib));
   registry.add("stdlib_function",
                std::make_unique<VortexFunctionProvider2>(stdlib));
-  registry.add("stdlib_function",
-               std::make_unique<VortexFunctionProvider3>(stdlib));
 
   registry.add("vortex_instruction",
                std::make_unique<VortexInstructionProvider>(stdlib));
@@ -841,14 +972,44 @@ void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib) {
                std::make_unique<VortexContractProvider>(stdlib));
   registry.add("vortex_param", std::make_unique<VortexParamProvider>(stdlib));
 
-  registry.add("setting", std::make_unique<SettingProvider>(stdlib));
-  registry.add("setting_shape", std::make_unique<SettingShapeProvider>(stdlib));
+  const auto settingsModel = std::make_shared<SettingsModelCache>();
+  registry.add("setting",
+               std::make_unique<SettingProvider>(stdlib, settingsModel));
+  registry.add("setting_shape",
+               std::make_unique<SettingShapeProvider>(stdlib, settingsModel));
   registry.add("setting_default",
-               std::make_unique<SettingDefaultProvider>(stdlib));
+               std::make_unique<SettingDefaultProvider>(stdlib, settingsModel));
 
   registry.add("transclude", std::make_unique<TranscludeProvider>(stdlib));
   registry.add("xanalink", std::make_unique<XanalinkProvider>(stdlib));
 }
+
+namespace {
+
+/// An atom written in a goal where the relation wants a dimension or a role is
+/// the name of that cell, and the name is resolved here, as the source is
+/// lowered, so the relation only ever compares cells. A name that is nothing
+/// is refused here by name, never carried on as text to fail quietly.
+CellRef namedArgument(CompileContext &ctx, CoreBoundProvider &provider,
+                      const PredicateKey &key, const std::size_t position,
+                      const ArgKind kind, const CellRef raw) {
+  if (kind != ArgKind::Dimension && kind != ArgKind::Role) return raw;
+  const auto actual = ctx.stdlib.deref(raw);
+  auto &arena       = ctx.core.arena();
+  if (!actual || ctx.stdlib.isVar(*actual) || arena.handleTarget(*actual) ||
+      arena.valueKindOf(*actual) != xanadu::ValueKind::None ||
+      !ctx.stdlib.argumentsOf(*actual).empty())
+    return raw;
+  const std::string name = arena.textOf(*actual);
+  if (const auto cell = provider.resolveName(kind, name)) return *cell;
+  throw LogicRefusal(
+      "unknown " +
+      std::string(kind == ArgKind::Dimension ? "dimension" : "role") + " '" +
+      name + "' in " + key.display() + " argument " +
+      std::to_string(position + 1));
+}
+
+} // namespace
 
 void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                       const PredicateKey &key, const CellRef goal) {
@@ -858,10 +1019,16 @@ void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   }
 
   // 1. Term slots for each argument of the goal.
+  auto *bound      = dynamic_cast<CoreBoundProvider *>(ctx.relations.find(key));
+  const auto kinds = bound ? bound->signature() : std::span<const ArgKind>{};
   std::vector<CellRef> argSlots;
   argSlots.reserve(key.arity);
-  for (const CellRef rawArg : rawArgs) {
-    argSlots.push_back(emitTerm(ctx, scope, chain, rawArg));
+  for (std::size_t i = 0; i < rawArgs.size(); ++i) {
+    argSlots.push_back(
+        emitTerm(ctx, scope, chain,
+                 i < kinds.size()
+                     ? namedArgument(ctx, *bound, key, i, kinds[i], rawArgs[i])
+                     : rawArgs[i]));
   }
 
   // 2. Static constants for relation key and 0.
@@ -919,15 +1086,24 @@ void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   }
 }
 
+std::size_t settingsModelBuilds() noexcept {
+  return gSettingsModelBuilds.load(std::memory_order_relaxed);
+}
+
 void installRelationProvider(CompileContext &ctx) {
+  // Taken here, before the query is lowered, so the compiled program and
+  // everything the run mints sit above it and stay invisible to a scan.
+  const std::size_t scanEnd = ctx.core.arena().cellCount();
   for (const auto nameView : kAllRelationNames) {
     const std::string name(nameView);
     bool hasAny = false;
-    for (std::size_t arity = 1; arity <= 4; ++arity) {
+    for (std::size_t arity = 1; arity <= kMaxProviderArity; ++arity) {
       if (auto *provider = ctx.relations.find(PredicateKey{name, arity})) {
         hasAny = true;
         if (auto *bound = dynamic_cast<CoreBoundProvider *>(provider)) {
           bound->bindCore(&ctx.core);
+          bound->bindScan(ctx.stdlib.bootstrapCellCount(), scanEnd);
+          bound->beginSolve();
         }
       }
     }
@@ -953,6 +1129,15 @@ void installRelationProvider(CompileContext &ctx) {
                            : std::optional<std::size_t>(
                                  static_cast<std::size_t>(query.limit)),
           };
+          if (const auto *bound =
+                  dynamic_cast<const CoreBoundProvider *>(provider)) {
+            try {
+              checkArguments(ctx.stdlib, ctx.core.arena(), key, *bound,
+                             query.arguments);
+            } catch (const RelationError &err) {
+              return std::unexpected(std::string(err.what()));
+            }
+          }
           const auto ans = provider->next(req);
           if (!ans) {
             return std::optional<zigzag::vortex::RelationAnswer>(std::nullopt);

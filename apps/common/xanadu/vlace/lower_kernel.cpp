@@ -24,6 +24,7 @@
 #include <variant>
 
 #include "common/xanadu/vlace/kernel.hpp"
+#include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace::lower {
@@ -58,11 +59,11 @@ constexpr std::int64_t firstEpoch = 3;
 constexpr std::int64_t linkPosward = 1;
 
 /// How deeply one expression may nest before lowering (and copying a
-/// declaration) is refused. The parser does not bound nesting (the mesh
-/// evaluator bounds the source before parsing), and lowering recurses on the
-/// host stack, so a Compiler fed a pathological tree directly needs its own
-/// limit. Reported as BudgetExhausted like the other evaluation budgets.
-constexpr std::size_t maxAstDepth = 1000;
+/// declaration) is refused. The parser and the checker enforce the same bound,
+/// but lowering recurses on the host stack and a Compiler can be fed a tree
+/// directly, so it keeps its own guard. Reported as BudgetExhausted like the
+/// other evaluation budgets.
+constexpr std::size_t maxAstDepth = maxExprNesting;
 
 /// Host recursion depth of the functions that walk an expression tree.
 thread_local std::size_t astDepth = 0;
@@ -120,9 +121,37 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
   ctx.emitInput(op, intConstant(ctx, static_cast<std::int64_t>(
                                          ClosureCallMode::Explicit)));
   ctx.emitInput(op, context.cell);
-  if (explicitArgument) ctx.emitInput(op, *explicitArgument);
+  ctx.emitInput(op, intConstant(ctx, explicitArgument ? 1 : 0));
+  if (explicitArgument) {
+    const auto positional = ctx.emitConstant(CellValue{std::string{}});
+    ctx.emitInput(op, positional.cell);
+    ctx.emitInput(op, *explicitArgument);
+  }
   ctx.emitOutput(op, output);
   return op;
+}
+
+/// `TailApplyClosure(handle, explicit argument)`: as emitApplyClosure, but it
+/// replaces the active frame instead of returning to it (ext.tail-call,
+/// design/vortex-module-abi-extensions.md §8.2, §8.8), so it has no output
+/// and must have no `+d.spin` successor. Every VLace application is unary and
+/// explicit, so @p argument is never absent, unlike emitApplyClosure's.
+void emitTailApplyClosure(LowerContext &ctx, const CellRef handle,
+                          const CellRef argument) {
+  const auto context = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_empty_closure_context", {},
+       {context.cell});
+  const auto op = ctx.emitOp(OpcodeKind::TailApplyClosure, "#vlace_tail_apply");
+  ctx.emitInput(op, handle);
+  ctx.emitInput(op, intConstant(ctx, static_cast<std::int64_t>(
+                                         ClosureCallMode::Explicit)));
+  ctx.emitInput(op, context.cell);
+  ctx.emitInput(op, intConstant(ctx, 1));
+  const auto positional = ctx.emitConstant(CellValue{std::string{}});
+  ctx.emitInput(op, positional.cell);
+  ctx.emitInput(op, argument);
+  ctx.abandonTail();
+  ctx.state().markUsesTailCall();
 }
 
 /// `out := Link(subject, dim, +1)`: the cell @p subject links to posward on
@@ -130,17 +159,14 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_link_read",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
-        intConstant(ctx, linkPosward)},
-       {out.cell});
+       {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
   return out;
 }
 
 void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
                    CellRef target) {
   emit(ctx, OpcodeKind::Link, "#vlace_link_write",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
-        intConstant(ctx, linkPosward), target});
+       {subject, dim, intConstant(ctx, linkPosward), target});
 }
 
 /// Overwrite the scalar content of the cell @p subject names (the Value opcode
@@ -406,7 +432,6 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
   BlockSwap swap(ctx);
   const auto subject = ctx.newRegister();
   const auto result  = ctx.newRegister();
-  const auto zero    = intConstant(ctx, thunkSuspended);
   const auto two     = intConstant(ctx, thunkDone);
   const auto plain   = ctx.mintLabel("#vlace_force_plain");
   const auto notRun  = ctx.mintLabel("#vlace_force_not_running");
@@ -414,11 +439,10 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
   const auto compute = ctx.mintLabel("#vlace_force_compute");
   const auto ret     = ctx.mintLabel("#vlace_force_return");
 
-  const auto code    = emitLinkRead(ctx, subject.cell, thunkDim);
-  const auto isThunk = ctx.newRegister();
-  emit(ctx, OpcodeKind::Neq, "#vlace_is_thunk", {code.cell, zero},
-       {isThunk.cell});
-  ctx.branchIfFalse(isThunk, plain);
+  const auto code = emitLinkRead(ctx, subject.cell, thunkDim);
+  // A cell with no +d.thunk link reads as the empty reference, whose truth
+  // value is false: the register itself says whether this is a thunk.
+  ctx.branchIfFalse(code, plain);
 
   const auto state = ctx.newRegister();
   emit(ctx, OpcodeKind::Add, "#vlace_thunk_read", {subject.cell}, {state.cell});
@@ -504,8 +528,12 @@ private:
   LowerContext::ScopeGuard scope_;
 };
 
-using BodyFn =
-    std::function<Lowered<Operand>(LowerContext &, std::optional<Operand>)>;
+/// @p body returns the frame's result expression in WHNF, or std::nullopt
+/// when it ended the frame itself with a tail row (ext.tail-call, design
+/// §8.8): buildClosure then skips the copy into the result register and the
+/// ReturnFrame that would otherwise close the frame a second time.
+using BodyFn = std::function<Lowered<std::optional<Operand>>(
+    LowerContext &, std::optional<Operand>)>;
 
 Lowered<Operand> toWhnf(LowerContext &ctx, Operand v, SourceLocation loc) {
   if (v.state == Evaluation::Whnf) return v;
@@ -513,8 +541,8 @@ Lowered<Operand> toWhnf(LowerContext &ctx, Operand v, SourceLocation loc) {
 }
 
 /// Build a closure frame. @p takesArgument adds one applied stream, whose
-/// single cell is handed to @p body as its Operand; @p body returns the
-/// frame's result expression, already in WHNF.
+/// single cell is handed to @p body as its Operand; @p body's result is this
+/// frame's own tail position (ext.tail-call, design §8.8).
 Lowered<BuiltClosure> buildClosure(LowerContext &ctx, bool takesArgument,
                                    const BodyFn &body, SourceLocation loc) {
   const DepthGuard depth;
@@ -527,9 +555,14 @@ Lowered<BuiltClosure> buildClosure(LowerContext &ctx, bool takesArgument,
   if (takesArgument) item = ctx.newRegister();
   auto result = body(ctx, item);
   if (!result) return std::unexpected(result.error());
+  // The result port every closure built here declares, whether or not this
+  // invocation's body writes it: a tail call that replaced the frame fills
+  // the caller's own result slots directly and never reaches this one.
   const auto returned = ctx.newRegister();
-  emitCopyReference(ctx, *result, returned);
-  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  if (*result) {
+    emitCopyReference(ctx, **result, returned);
+    emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  }
 
   const auto captures   = frame.captures();
   const Block bodyBlock = frame.take();
@@ -621,11 +654,8 @@ Lowered<Operand> emitClosureCreation(LowerContext &ctx,
 Lowered<BuiltClosure> buildThunkClosure(LowerContext &ctx, const ExprNode &e) {
   return buildClosure(
       ctx, false,
-      [&e](LowerContext &c, std::optional<Operand>) -> Lowered<Operand> {
-        auto value = lowerExpr(c, e);
-        if (!value) return value;
-        return toWhnf(c, *value, e.loc);
-      },
+      [&e](LowerContext &c, std::optional<Operand>)
+          -> Lowered<std::optional<Operand>> { return lowerExprTail(c, e); },
       e.loc);
 }
 
@@ -662,30 +692,32 @@ Lowered<BuiltClosure> buildLambdaClosure(LowerContext &ctx,
                                          SourceLocation loc) {
   return buildClosure(
       ctx, true,
-      [&params, index, &body,
-       loc](LowerContext &c, std::optional<Operand> item) -> Lowered<Operand> {
+      [&params, index, &body, loc](LowerContext &c, std::optional<Operand> item)
+          -> Lowered<std::optional<Operand>> {
         if (auto bound = bindParameter(c, *params[index], *item); !bound)
           return std::unexpected(bound.error());
         if (index + 1 < params.size()) {
+          // Building the next curried closure is a value, not a call: never
+          // a tail position to replace.
           auto rest = buildLambdaClosure(c, params, index + 1, body, loc);
           if (!rest) return std::unexpected(rest.error());
-          return emitClosureCreation(c, *rest, loc);
+          auto created = emitClosureCreation(c, *rest, loc);
+          if (!created) return std::unexpected(created.error());
+          return std::optional<Operand>{*created};
         }
-        auto value = lowerExpr(c, body);
-        if (!value) return value;
-        return toWhnf(c, *value, body.loc);
+        return lowerExprTail(c, body);
       },
       loc);
 }
 
 // -- Thunks
 
-/// A fresh cell to be a thunk. VqlBoxScalar mints a new cell per execution
+/// A fresh cell to be a thunk. BoxScalar mints a new cell per execution
 /// holding the scalar read from its input, which is how a frame that runs many
 /// times gets a distinct thunk identity each time.
 Operand freshThunkCell(LowerContext &ctx) {
   const auto cell = ctx.newRegister();
-  emit(ctx, OpcodeKind::VqlBoxScalar, "#vlace_thunk_cell",
+  emit(ctx, OpcodeKind::BoxScalar, "#vlace_thunk_cell",
        {intConstant(ctx, thunkSuspended)}, {cell.cell});
   return cell;
 }
@@ -760,6 +792,23 @@ Lowered<Operand> applyTo(LowerContext &ctx, const ExprNode &fn,
   return applyOperand(ctx, *function, *argument, loc);
 }
 
+/// `fn arg`, in tail position (ext.tail-call, design §8.8): the callee and
+/// argument are lowered exactly as applyTo lowers them, and the call replaces
+/// the active frame instead of returning to it.
+Lowered<std::optional<Operand>> applyToTail(LowerContext &ctx,
+                                            const ExprNode &fn,
+                                            const ExprNode &arg,
+                                            SourceLocation loc) {
+  auto callee = lowerExpr(ctx, fn);
+  if (!callee) return std::unexpected(callee.error());
+  auto function = toWhnf(ctx, *callee, loc);
+  if (!function) return std::unexpected(function.error());
+  auto argument = lowerLazy(ctx, arg);
+  if (!argument) return std::unexpected(argument.error());
+  emitTailApplyClosure(ctx, function->cell, argument->cell);
+  return std::optional<Operand>{std::nullopt};
+}
+
 } // namespace
 
 void emitCopyReference(LowerContext &ctx, Operand src, Operand dst) {
@@ -767,7 +816,15 @@ void emitCopyReference(LowerContext &ctx, Operand src, Operand dst) {
        {dst.cell});
 }
 
-Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
+namespace {
+
+/// Shared lowering of `let`: @p tail puts the body (the `in` expression) in
+/// tail position (ext.tail-call, design §8.8), lowered by lowerExprTail; a
+/// body that tail-calls ends the frame and reports std::nullopt. Installing
+/// the bindings' thunks is never a tail position itself: it is a value, not
+/// this expression's own last step.
+Lowered<std::optional<Operand>> lowerLetCore(LowerContext &ctx, const ELet &e,
+                                             bool tail) {
   const DepthGuard depth;
   // The type checker and the evaluator this replaces both treat `let` as a
   // recursive group, so every right-hand side sees every name; `recursive` is
@@ -788,7 +845,7 @@ Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
     if (std::holds_alternative<ELiteral>(b.value->node)) {
       // A literal cannot refer to any name, so it needs no thunk.
       auto constant = lowerExpr(ctx, *b.value);
-      if (!constant) return constant;
+      if (!constant) return std::unexpected(constant.error());
       ctx.bind(name, *constant);
       thunks.emplace_back(std::nullopt);
       continue;
@@ -803,9 +860,26 @@ Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
         !installed)
       return std::unexpected(installed.error());
   }
+  if (tail) return lowerExprTail(ctx, *e.body);
   auto body = lowerExpr(ctx, *e.body);
-  if (!body) return body;
-  return toWhnf(ctx, *body, e.body->loc);
+  if (!body) return std::unexpected(body.error());
+  auto value = toWhnf(ctx, *body, e.body->loc);
+  if (!value) return std::unexpected(value.error());
+  return std::optional<Operand>{*value};
+}
+
+} // namespace
+
+Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
+  auto outcome = lowerLetCore(ctx, e, false);
+  if (!outcome) return std::unexpected(outcome.error());
+  // tail=false never ends the frame.
+  return **outcome;
+}
+
+Lowered<std::optional<Operand>> lowerLetTail(LowerContext &ctx, const ELet &e,
+                                             SourceLocation) {
+  return lowerLetCore(ctx, e, true);
 }
 
 Lowered<Operand> lowerLambda(LowerContext &ctx, const ELambda &e,
@@ -838,6 +912,31 @@ Lowered<Operand> lowerApp(LowerContext &ctx, const EApp &e,
 Lowered<Operand> lowerDollar(LowerContext &ctx, const EBinOp &e,
                              SourceLocation loc) {
   return applyTo(ctx, *e.lhs, *e.rhs, loc);
+}
+
+Lowered<std::optional<Operand>> lowerAppTail(LowerContext &ctx, const EApp &e,
+                                             SourceLocation loc) {
+  const DepthGuard depth;
+  if (const auto ctor = saturatedConstructor(ctx, e)) {
+    // Building a term is a value, not a call: never a tail position to
+    // replace.
+    std::vector<Operand> fields;
+    fields.reserve(ctor->args.size());
+    for (const auto *arg : ctor->args) {
+      auto field = lowerLazy(ctx, *arg);
+      if (!field) return std::unexpected(field.error());
+      fields.push_back(*field);
+    }
+    auto term = makeTerm(ctx, ctor->name, fields, loc); // L3
+    if (!term) return std::unexpected(term.error());
+    return std::optional<Operand>{*term};
+  }
+  return applyToTail(ctx, *e.fn, *e.arg, loc);
+}
+
+Lowered<std::optional<Operand>>
+lowerDollarTail(LowerContext &ctx, const EBinOp &e, SourceLocation loc) {
+  return applyToTail(ctx, *e.lhs, *e.rhs, loc);
 }
 
 Lowered<void> lowerValueDecl(LowerContext &ctx, const ValueDecl &d,
@@ -929,11 +1028,10 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     } catch (const std::exception &error) {
       // Leave no entry stuck in Lowering: a later use must see the failure,
       // not an operand for a cell that never got code.
-      fail(rewordBudgetFailure(error.what())
-               .value_or(
-                   EvalError{.code   = CompileError::UnexpectedToken,
-                             .detail = std::string("vlace: ") + error.what(),
-                             .loc    = {}}));
+      fail(budgetErrorOf(error).value_or(
+          EvalError{.code   = CompileError::UnexpectedToken,
+                    .detail = std::string("vlace: ") + error.what(),
+                    .loc    = {}}));
       throw;
     }
     entry.phase = Phase::Ready;
@@ -959,6 +1057,37 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc) {
   // The caller (lowerVar) hands this back as the value of the expression, so
   // it has to be in WHNF; lowerLazy asks for the unforced operand instead.
   return toWhnf(ctx, **operand, loc);
+}
+
+Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
+                                const SourceLocation loc) {
+  auto &top        = kernel(ctx).top;
+  const auto found = top.find(std::string(name));
+  if (found == top.end())
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  // A value's thunk is written by its first force, so a module that held it
+  // would change under its readers; a function's is forced when it is built.
+  const bool value = found->second.decl ? found->second.decl->params.empty()
+                                        : !found->second.function;
+  if (value)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) +
+                    "' is a lazy value, a live thunk, which a module cannot "
+                    "export; export a function",
+                loc);
+  if (auto built = topLevelOperand(ctx, name); built && !*built)
+    return std::unexpected(built->error());
+  return top.at(std::string(name)).cell;
+}
+
+void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
+  kernel(ctx).top.insert_or_assign(std::move(name),
+                                   TopLevel{.cell     = thunk,
+                                            .phase    = Phase::Ready,
+                                            .decl     = nullptr,
+                                            .failure  = std::nullopt,
+                                            .function = std::nullopt});
 }
 
 Lowered<Operand> captureOperand(LowerContext &ctx, const ScopeHit &hit,
@@ -1035,6 +1164,19 @@ std::expected<ValuePtr, EvalError> forceValueOnVm(Compiler &compiler,
                 "VM thunk forcing needs a value to force");
   }
   if (!value->cell || value->kind != Value::Kind::Thunk) return value;
+  // A field read back while its parent was being read is tagged Thunk even
+  // when its cell already holds a constructed term or a scalar. Reading the
+  // cell again settles that without a VM run; a run is only for a cell that
+  // really is an unevaluated thunk. Without this every element of a literal
+  // list cost one run, each slower than the last (see the note below).
+  if (auto direct = readbackCell(compiler, *value->cell);
+      !direct || (*direct)->kind != Value::Kind::Thunk)
+    return direct;
+  // Each run of a genuinely lazy tail (a list built by recursion) costs about
+  // what the one before did: the VM's frame opcodes journal the entries they
+  // change instead of copying its tables (card VM-FRAME), and RunLimits raises
+  // the VM's lifetime backing-cell count to a ceiling a run cannot reach. A
+  // lazy list of 4,000 elements renders in a few seconds, linearly.
   LowerContext ctx(compiler);
   try {
     auto forced = forceOperand(ctx, Operand(*value->cell), {});
@@ -1045,8 +1187,7 @@ std::expected<ValuePtr, EvalError> forceValueOnVm(Compiler &compiler,
   } catch (const LoweringBudgetExceeded &budget) {
     return std::unexpected(budget.error());
   } catch (const std::exception &error) {
-    if (auto budget = rewordBudgetFailure(error.what()))
-      return std::unexpected(*budget);
+    if (auto budget = budgetErrorOf(error)) return std::unexpected(*budget);
     return internalError(error.what());
   }
 }

@@ -29,6 +29,7 @@
 #include <string>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/publication_outbox.hpp"
 #include "common/xanadu/store.hpp"
@@ -597,9 +598,9 @@ TEST(PublicationTest, scrollSegmentWithHoleRecordEncodesAndDecodesInScroll) {
 
 class PublicationInventoryTest : public testing::Test {
 protected:
-  xanadu::MutableKeys keys   = xanadu::createMutableKeys();
-  std::filesystem::path root = std::filesystem::temp_directory_path() /
-                               ("xudu-inventory-" + keys.publicKey.hex());
+  xanadu::MutableKeys keys = xanadu::createMutableKeys();
+  std::filesystem::path root =
+      test_support::scratchRoot() / ("xudu-inventory-" + keys.publicKey.hex());
   xanadu::Store author;
   std::shared_ptr<xanadu::UserPermascroll> reader =
       std::make_shared<xanadu::UserPermascroll>();
@@ -965,8 +966,8 @@ TEST_F(PublicationInventoryTest,
 TEST(PublicationSequenceTest, reservationsSurviveReopenAndArePerNameAndKey) {
   const auto keys  = xanadu::createMutableKeys();
   const auto other = xanadu::createMutableKeys();
-  const auto dir   = std::filesystem::temp_directory_path() /
-                   ("xudu-sequences-" + keys.publicKey.hex());
+  const auto dir =
+      test_support::scratchRoot() / ("xudu-sequences-" + keys.publicKey.hex());
   std::filesystem::remove_all(dir);
   EXPECT_EQ(
       xanadu::reservePublicationSequence(dir, keys.publicKey, "doc:ideas"), 1);
@@ -994,8 +995,8 @@ TEST(PublicationSequenceTest, reservationsSurviveReopenAndArePerNameAndKey) {
 
 TEST(PublicationSequenceTest, simultaneousReservationsNeverReuseASequence) {
   const auto keys = xanadu::createMutableKeys();
-  const auto dir  = std::filesystem::temp_directory_path() /
-                   ("xudu-sequences-" + keys.publicKey.hex());
+  const auto dir =
+      test_support::scratchRoot() / ("xudu-sequences-" + keys.publicKey.hex());
   std::vector<std::future<std::int64_t>> writers;
   for (int i = 0; i < 12; ++i) {
     writers.push_back(std::async(std::launch::async, [&] {
@@ -1015,7 +1016,7 @@ TEST(PublicationSequenceTest, simultaneousReservationsNeverReuseASequence) {
 
 TEST(PublicationTest,
      seedWriterRejectsCorruptionWithoutOverwritingAnEarlierSeal) {
-  const auto dir = std::filesystem::temp_directory_path() /
+  const auto dir = test_support::scratchRoot() /
                    ("xudu-seed-" + xanadu::createMutableKeys().publicKey.hex());
   std::vector<xanadu::TorrentContent> files{{"primedia", "first edition"}};
   const auto torrent = xanadu::makeTorrent(files, "permascroll");
@@ -1035,8 +1036,8 @@ TEST(PublicationTest,
 
 TEST(PublicationSequenceTest, anUnknownCounterVersionCannotResetTheSequence) {
   const auto keys = xanadu::createMutableKeys();
-  const auto dir  = std::filesystem::temp_directory_path() /
-                   ("xudu-sequences-" + keys.publicKey.hex());
+  const auto dir =
+      test_support::scratchRoot() / ("xudu-sequences-" + keys.publicKey.hex());
   EXPECT_EQ(
       xanadu::reservePublicationSequence(dir, keys.publicKey, "doc:ideas"), 1);
   {

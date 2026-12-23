@@ -1,0 +1,197 @@
+/**
+ * @file limits.hpp
+ * @brief Every engine limit that is a `system://settings` row: one registry,
+ *        one struct, read once from a store and handed to what runs
+ *        (design/projects/limits-as-settings.md §3).
+ *
+ * Device-free and above `vortex/`, `vql/` and `vagent/`, which own their
+ * limits structs and the `LimitRow` tables beside them; this file composes
+ * them. The default of a row is the member initialiser of its struct, so the
+ * seeded setting, the reader and the engine fallback cannot disagree.
+ *
+ * Nothing on a hot path reads the store: a value is copied into the struct the
+ * component already owns, by `apply`, when a host starts and again whenever
+ * `system://settings` is edited.
+ */
+#ifndef COMMON_XANADU_LIMITS_HPP
+#define COMMON_XANADU_LIMITS_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vagent/policy_limits.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/vortex/vortex_stdlib.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
+
+namespace zigzag::vortex {
+struct WorkerContext;
+}
+namespace xanadu::vql {
+class VQLEngine;
+}
+
+namespace xanadu {
+
+/// VM cycles one logic solve may spend. The default is the stdlib's own
+/// (`kDefaultLogicCycleBudget`), so the engine fallback and the seed are one
+/// number.
+struct LogicLimits {
+  std::size_t maxCycles{zigzag::vortex::kDefaultLogicCycleBudget};
+  bool operator==(const LogicLimits &) const = default;
+};
+
+inline constexpr std::array kLogicLimitRows{
+    limitRow<&LogicLimits::maxCycles>(
+        "vortex.logic.max_cycles", "VM steps",
+        "VM cycles one vprolog or Vlog solve may spend before it stops with "
+        "a budget error rather than returning a partial answer set"),
+};
+
+/// The UI scheduler's tick and the garbage-collection cadence.
+struct SchedulerLimits {
+  std::size_t cycleBudget{1000};
+  std::size_t gcIntervalFrames{300};
+  bool operator==(const SchedulerLimits &) const = default;
+};
+
+inline constexpr std::array kSchedulerLimitRows{
+    limitRow<&SchedulerLimits::cycleBudget>(
+        "vortex.scheduler.cycle_budget", "VM steps",
+        "VM steps the UI scheduler may spend on one tick"),
+    limitRow<&SchedulerLimits::gcIntervalFrames>(
+        "vortex.scheduler.gc_interval_frames", "frames",
+        "UI frames between background reachability sweeps"),
+};
+
+/// Every limit in force for one host or program. Each member is the struct the
+/// owning subsystem already reads; a card that adds a subsystem's rows adds a
+/// member here and one `add(...)` line in `limitRegistry()`.
+struct EngineLimits {
+  zigzag::vortex::RuntimeLimits abi{};
+  zigzag::vortex::FrameLimits frame{};
+  LogicLimits logic{};
+  zigzag::vortex::ShapeLimits shape{};
+  SchedulerLimits scheduler{};
+  vagent::PolicyLimits vagent{};
+
+  bool operator==(const EngineLimits &) const = default;
+
+  /// A row a store held but the registry refused, and why.
+  struct Refusal {
+    std::string key;
+    std::string reason;
+    bool operator==(const Refusal &) const = default;
+  };
+  struct Loaded;
+
+  /// Reads every row from @p store in one pass. A row the store lacks keeps its
+  /// default silently; one that is not an integer, or is outside the row's
+  /// `min`/`max`, keeps its default and is reported. An invalid store yields
+  /// the defaults.
+  [[nodiscard]] static Loaded load(const SystemStoreModel &model);
+  /// `load`, with each refusal logged to `xuzz.limits`.
+  [[nodiscard]] static EngineLimits fromModel(const SystemStoreModel &model);
+  /// `fromModel` over the settings @p store holds.
+  [[nodiscard]] static EngineLimits fromStore(const Store &store);
+
+  /// Sets the row named @p key to @p value, checked against the row's range:
+  /// the per-row override a command-line flag uses (R4). Names the row when it
+  /// refuses.
+  [[nodiscard]] std::expected<void, Refusal> set(std::string_view key,
+                                                 std::int64_t value);
+  /// The value of the row named @p key.
+  [[nodiscard]] std::optional<std::int64_t> value(std::string_view key) const;
+
+  /// Copies the limits a context's VM and stdlib hold onto @p context. Called
+  /// for the primary context and every worker context, by `makeWorkerContext`
+  /// and by each live reload, so a row cannot reach one and miss another.
+  void apply(zigzag::vortex::WorkerContext &context) const;
+  /// The frame ceilings of one VM, for a program that builds a bare VM rather
+  /// than a context.
+  void apply(zigzag::vortex::VortexVM &vm) const;
+  /// The ABI, goal and logic bounds of one stdlib, for the same.
+  void apply(zigzag::vortex::VortexStdLib &stdlib) const;
+  /// The shape and path ceilings and the reclaim trigger of a VQL engine.
+  void apply(vql::VQLEngine &engine) const;
+};
+
+/// The limits a store yields, with every value it refused.
+struct EngineLimits::Loaded {
+  EngineLimits limits;
+  std::vector<Refusal> refused;
+};
+
+/// One row of the registry, over `EngineLimits` as a whole.
+struct LimitEntry {
+  std::string_view key;
+  std::string_view unit;
+  std::int64_t min;
+  std::int64_t max;
+  std::int64_t fallback;
+  /// `Role: <role> (unit: <unit>)[; <cost>]`, the form of the module ABI rows.
+  std::string notes;
+  std::function<std::int64_t(const EngineLimits &)> get;
+  std::function<void(EngineLimits &, std::int64_t)> set;
+};
+
+/// Every row, in seed order. Built once.
+[[nodiscard]] std::span<const LimitEntry> limitRegistry();
+/// The row named @p key.
+[[nodiscard]] std::optional<std::reference_wrapper<const LimitEntry>>
+findLimit(std::string_view key);
+
+/// The `SettingSpec` of every registry row, for `defaultSettingSpecs` to
+/// append: integer-typed, default read from the struct, `Role:` notes.
+[[nodiscard]] std::vector<SettingSpec> seedLimitSpecs();
+
+/// No settings store at that place: a fresh machine, not a fault.
+struct SettingsStoreAbsent {};
+/// A store is there and this build cannot read it.
+struct SettingsStoreUnreadable {
+  std::string what;
+};
+using SettingsStoreRefusal =
+    std::variant<SettingsStoreAbsent, SettingsStoreUnreadable>;
+
+/// Opens the settings store in @p directory for reading only. It never
+/// creates a directory, moves anything aside or writes to the user's files
+/// (the store is theirs and `xuzz` owns it): the two files are read into a
+/// private copy that `Store::load` opens, because `load` opens in place
+/// read-write and `Store::save` rewrites in place, so a reader arriving
+/// mid-save could write over the writer's header. A copy that raced a save is
+/// detected and taken again. A program with no settings store runs on the
+/// defaults.
+///
+/// The store's text (every setting's name) is spans of the author's
+/// permascroll, so it is read over @p permascroll; without one a store opens
+/// and reads as empty. The permascroll is the author's append-only primedia,
+/// which another process may be appending to, as `xuzz session export` also
+/// reads it.
+[[nodiscard]] std::expected<std::unique_ptr<Store>, SettingsStoreRefusal>
+readSettingsStore(const std::filesystem::path &directory,
+                  std::shared_ptr<UserPermascroll> permascroll);
+/// `readSettingsStore` over the author's own `system://settings`
+/// (`systemDocDirectory(SystemDocKind::Settings)`) and default permascroll
+/// (`PermascrollRegistry::defaultUser()`).
+[[nodiscard]] std::expected<std::unique_ptr<Store>, SettingsStoreRefusal>
+readSettingsStore();
+
+} // namespace xanadu
+
+#endif // COMMON_XANADU_LIMITS_HPP

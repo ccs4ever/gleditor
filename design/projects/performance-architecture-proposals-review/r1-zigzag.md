@@ -90,7 +90,7 @@ Proposal 3. Retain contiguous `DimLink` runs keyed by `DimRef` as mandated by R1
 efficiency in `ArenaManifold::linked` by eliminating redundant hash probes on
 `occurrenceToCanonical_`, not by compromising dimension uniformity.
 
-### 3. (§2, lines 190-210) Pre-lowered `DecodedOp` instruction cache abandons hyperstructural execution
+### 3. (§2, lines 190-210) Review finding
 
 Full title: Pre-lowered linear `DecodedOp` instruction cache in `VortexVM` violates House Style Rule
 2, abandons hyperstructural execution, and creates cache-invalidation thrashing on manifold edits
@@ -147,7 +147,7 @@ ZigZag ranks (`d.spin`, `d.grab`, `d.step`). Eliminate the execution bottlenecks
 
 ## MAJOR
 
-### 4. (§2, lines 72-75) Flat arrays indexed directly by raw `CellRef` break under the R8 `ephemeralBit` partition
+### 4. (§2, lines 72-75) Review finding
 
 Full title: Flat tables indexed directly by raw `CellRef` fail under R8's `ephemeralBit` partition
 between persistent and arena cells
@@ -183,7 +183,7 @@ offset. Any flat indexed structure must either:
 1. Maintain a two-partition flat structure where persistent refs index `[0, opCount)` and arena refs
    index `ref & ~ephemeralBit` within `[0, arenaSlots)`.
 
-### 5. (§2, lines 66-71) Standalone WAM-style VM trail duplicates and desynchronizes from `ArenaManifold::mark()`/`release()`
+### 5. (§2, lines 66-71) Review finding
 
 Full title: An independent WAM-style VM mutation trail duplicates and risks desynchronizing from
 `ArenaManifold`'s authoritative trail
@@ -243,7 +243,7 @@ chains.
 `ArenaManifold`, isolating the actual hash lookup bottleneck to the `isQuoteOccurrence` check on
 `occurrenceToCanonical_`.
 
-### 7. (§2, lines 152-154) `isQuoteOccurrence` guard in `linked()` is redundant with the general traversal path
+### 7. (§2, lines 152-154) Review finding
 
 Full title: Dedicated `isQuoteOccurrence` check in `ArenaManifold::linked` duplicates the general
 link scan and can be eliminated

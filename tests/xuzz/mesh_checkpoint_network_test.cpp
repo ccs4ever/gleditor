@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 #include "common/xanadu/vortex/mesh_epoch.hpp"
@@ -83,7 +84,7 @@ protected:
         xanadu::PublicKey::fromHex(xanadu::testing::kTestDevicePublicKeyHex);
     keys.secretKey =
         xanadu::SecretKey::fromHex(xanadu::testing::kTestDeviceSecretKeyHex);
-    directory = std::filesystem::temp_directory_path() /
+    directory = test_support::scratchRoot() /
                 ("xanadu-checkpoint-network-" +
                  xanadu::createMutableKeys().publicKey.hex());
     std::filesystem::create_directories(directory / "epochs");
@@ -147,16 +148,17 @@ protected:
               message.capability !=
                   (fresh ? "fresh-checkpoint-grant" : "initial-counter-grant"))
             return std::unexpected(ActorError::NotAuthorized);
-          return ActorGrant{message.programRef,
-                            fresh ? checkpointHash : "initial-counter-base",
-                            100000,
-                            10000,
-                            0,
-                            32768,
-                            100,
-                            65536,
-                            std::chrono::system_clock::now() + 60s,
-                            true};
+          return ActorGrant{.programRef = message.programRef,
+                            .baseRef =
+                                fresh ? checkpointHash : "initial-counter-base",
+                            .maxInstructions = 100000,
+                            .maxCells        = 10000,
+                            .maxLiveCells    = 0,
+                            .maxOutputBytes  = 32768,
+                            .maxSolutions    = 100,
+                            .maxMailboxBytes = 65536,
+                            .expiresAt = std::chrono::system_clock::now() + 60s,
+                            .immutable = true};
         });
     runtime.setSender([this](std::string_view, const auto &message) {
       replies.push_back(message);

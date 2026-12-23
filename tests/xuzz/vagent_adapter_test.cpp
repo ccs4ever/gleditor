@@ -17,6 +17,7 @@
 #include "../../apps/common/xanadu/vagent/percept_codec.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
 #include "../../apps/common/xanadu/vortex/mesh_actor.hpp"
+#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -45,7 +46,8 @@ struct AdapterHarness {
         fprintf(stderr, "frontend: %s\n", d.detail.c_str());
       return std::unexpected(artifacts.error());
     }
-    auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+    auto image =
+        test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                               &artifacts->expansion, &artifacts->fragmentInfo);
     if (!image)
       for (const auto &d : image.error())
@@ -88,16 +90,14 @@ struct AdapterHarness {
     const auto ref =
         ctx.arena.linked(*rec, ctx.core.dims().values, DimVector::POS);
     if (!ref) return std::nullopt;
-    const auto member = ctx.arena.asInt64(*ref);
-    if (!member) return std::nullopt;
-    return static_cast<CellRef>(*member);
+    return referentOf(ctx.arena, *ref);
   }
 };
 
 TEST(VagentAdapterTest, NotedPidResolvesBackToItsMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\nagent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -125,6 +125,49 @@ TEST(VagentAdapterTest, NotedPidResolvesBackToItsMember) {
   EXPECT_EQ(*h.adapter.memberForPid(h.ctx, moved), *member);
 }
 
+TEST(VagentAdapterTest, PidIsCellsAndSeparatorLookalikesDoNotConfuseIt) {
+  AdapterHarness h;
+  const auto image = h.lower("module demo\nevent Boot\nagent A {\n"
+                             "  var child: Agent := none\n"
+                             "  on Boot { child := spawn A() }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(h.adapter(h.execution(h.send("Boot")), h.ctx));
+  const auto member = h.memberCell(image->agentCell, "child");
+  ASSERT_TRUE(member);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+
+  // Under the old length-prefixed text these two rendered to one string
+  // ("1:a1:b:3:4"), and a name carrying digits and colons re-split wrongly.
+  const ActorPid left{"a1:b", "c", 3, 4};
+  const ActorPid right{"a", "1:b:c", 3, 4};
+  ASSERT_NE(left, right);
+  h.adapter.noteMemberPid(h.ctx, *member, left);
+  EXPECT_EQ(h.adapter.memberPid(h.ctx, *member), left);
+  EXPECT_TRUE(h.adapter.memberForPid(h.ctx, left).has_value());
+  EXPECT_FALSE(h.adapter.memberForPid(h.ctx, right).has_value());
+
+  // The record's value is a cell whose parts are cells on their own dims.
+  const auto rec = varsRecord(arena, core, *member, "pid", false);
+  ASSERT_TRUE(rec);
+  const auto holder = arena.linked(*rec, core.dims().values, DimVector::POS);
+  ASSERT_TRUE(holder);
+  const auto node =
+      arena.linked(*holder, core.findOrMintDimension("d.pid-node"), Posward);
+  ASSERT_TRUE(node);
+  EXPECT_EQ(arena.textOf(*node), "a1:b");
+  const auto epoch =
+      arena.linked(*holder, core.findOrMintDimension("d.pid-epoch"), Posward);
+  ASSERT_TRUE(epoch);
+  EXPECT_EQ(arena.asInt64(*epoch), 3);
+
+  // A full-width epoch and sequence survive the signed scalar.
+  const ActorPid wide{"n", "c", ~std::uint64_t{0}, std::uint64_t{1} << 63};
+  h.adapter.noteMemberPid(h.ctx, *member, wide);
+  EXPECT_EQ(h.adapter.memberPid(h.ctx, *member), wide);
+}
+
 TEST(VagentAdapterTest, ActorDownBecomesChildDownAndFailsTheWait) {
   AdapterHarness h;
   const auto image =
@@ -132,7 +175,7 @@ TEST(VagentAdapterTest, ActorDownBecomesChildDownAndFailsTheWait) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  on ChildDown { emit Down{} }\n"
               "  plan w for Work { let r := ask child.stock(\"oil\") within "
@@ -199,7 +242,7 @@ TEST(VagentAdapterTest, CommittedTurnDrainsTheOutbox) {
 TEST(VagentAdapterTest, UnroutableTargetFaultsTheSender) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Ping\nagent A {\n"
-                             "  var target: Opt<Agent> := none\n"
+                             "  var target: Agent := none\n"
                              "  on Initialize { emit Ping{} for target }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -253,6 +296,33 @@ TEST(VagentAdapterTest, GenesisRewritesPidAndFailsEffectWaits) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentAdapterTest, EffectSignatureResolvesAcrossDeclOrder) {
+  AdapterHarness h;
+  // The agent and its plan precede the capacity and skill they name —
+  // effectSigs_ must populate in the Lowerer ctor's pre-pass, not lazily
+  // per-decl, or `Navigation.read()` lowers before the capacity is walked
+  // and mints capcall, silently dropping the within deadline (the staged
+  // entry would never park as "effect").
+  const auto image =
+      h.lower("module demo\nevent Tick\ngoal Work() perform\n"
+              "agent A {\n"
+              "  uses Navigation\n"
+              "  install Device\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { let r := Navigation.read() else cause }\n"
+              "}\n"
+              "capacity Navigation { effect def read(): Str within 9s }\n"
+              "native skill Device implements Navigation\n");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+  ASSERT_TRUE(h.adapter(h.execution(h.send("Tick")), h.ctx));
+  const auto staged =
+      VagentExecutor::drainOutbox(arena, core, image->agentCell);
+  ASSERT_EQ(staged.size(), 1u);
+  EXPECT_EQ(staged[0].kind, "effect");
+}
+
 TEST(VagentAdapterTest, FirstSpawnGenesisOnlyNotesThePid) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nagent A { }");
@@ -271,7 +341,7 @@ TEST(VagentAdapterTest, SpawnRefusedFailsTheMemberAndItsDeliveries) {
   const auto image =
       h.lower("module demo\nevent Boot\nevent Wave\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A() in inner; emit Wave{} in "
               "inner for child }\n"
               "}");
@@ -292,7 +362,7 @@ TEST(VagentAdapterTest, MemberReboundUpdatesStaleReferences) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -303,8 +373,8 @@ TEST(VagentAdapterTest, MemberReboundUpdatesStaleReferences) {
   ASSERT_TRUE(member);
   // The adapter's replacement reference for the migrated member —
   // same +d.name, fresh cell — rebinds the var still holding the
-  // stale one, then Moved dispatches. (Opt vars that merely copied
-  // the binding keep their opt node; only direct member refs rebind.)
+  // stale one, then Moved dispatches. (Vars that merely copied
+  // the binding keep their own node; only direct member refs rebind.)
   const auto replacement = arena.makeCell();
   zigzag::expectWritten(arena.link(replacement, core.dims().name,
                                    DimVector::POS, arena.makeCell("A")));
@@ -329,16 +399,10 @@ TEST(VagentAdapterTest, MovedFromParentRenamesParentPidAndRebinds) {
   const ActorPid oldParent{"n1", "parentid", 1, 1};
   const auto parent = arena.makeCell();
   h.adapter.noteMemberPid(h.ctx, parent, oldParent);
-  const auto pidRec = varsRecord(arena, core, parent, "pid", false);
-  ASSERT_TRUE(pidRec);
-  const auto pidText =
-      arena.linked(*pidRec, core.dims().values, DimVector::POS);
-  ASSERT_TRUE(pidText);
   const auto ppRec =
       varsRecord(arena, core, image->agentCell, "$parentPid", true);
   ASSERT_TRUE(ppRec);
-  zigzag::expectWritten(arena.link(*ppRec, core.dims().values, DimVector::POS,
-                                   arena.makeCell(arena.textOf(*pidText))));
+  writePid(arena, core, *ppRec, oldParent);
   const auto psRec = varsRecord(arena, core, image->agentCell, "$parent", true);
   ASSERT_TRUE(psRec);
   zigzag::expectWritten(arena.link(*psRec, core.dims().values, DimVector::POS,
@@ -360,28 +424,23 @@ TEST(VagentAdapterTest, MovedFromParentRenamesParentPidAndRebinds) {
   ASSERT_TRUE(rebound);
   const auto held = arena.linked(*rebound, core.dims().values, DimVector::POS);
   ASSERT_TRUE(held);
-  const auto heldRef = arena.asInt64(*held);
+  const auto heldRef = referentOf(arena, *held);
   ASSERT_TRUE(heldRef);
-  const auto heldMember = static_cast<CellRef>(*heldRef);
+  const auto heldMember = *heldRef;
   EXPECT_NE(heldMember, parent) << "$parent still names the old member";
   const auto heldName =
       arena.linked(heldMember, core.dims().name, DimVector::POS);
   ASSERT_TRUE(heldName);
   EXPECT_EQ(arena.textOf(*heldName), "P");
 
-  // $parentPid renamed to the new incarnation — the text the rebound
-  // member's own pid record carries — and the pid resolves to it.
+  // $parentPid renamed to the new incarnation — the pid the rebound
+  // member's own record carries — and the pid resolves to it.
   const auto pp =
       varsRecord(arena, core, image->agentCell, "$parentPid", false);
   ASSERT_TRUE(pp);
-  const auto ppv = arena.linked(*pp, core.dims().values, DimVector::POS);
-  ASSERT_TRUE(ppv);
-  const auto newPidRec = varsRecord(arena, core, heldMember, "pid", false);
-  ASSERT_TRUE(newPidRec);
-  const auto newPidText =
-      arena.linked(*newPidRec, core.dims().values, DimVector::POS);
-  ASSERT_TRUE(newPidText);
-  EXPECT_EQ(arena.textOf(*ppv), arena.textOf(*newPidText));
+  EXPECT_EQ(readPid(arena, core, *pp), (ActorPid{"n2", "parentid", 2, 1}));
+  EXPECT_EQ(h.adapter.memberPid(h.ctx, heldMember),
+            (ActorPid{"n2", "parentid", 2, 1}));
   const auto resolved =
       h.adapter.memberForPid(h.ctx, ActorPid{"n2", "parentid", 2, 1});
   ASSERT_TRUE(resolved);
@@ -516,8 +575,8 @@ TEST(VagentAdapterTest, SpawnOutcomeNotesGrantAndFailsRefusal) {
   const auto image =
       h.lower("module demo\nevent Boot\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
-              "  var spare: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
+              "  var spare: Agent := none\n"
               "  on Boot { child := spawn A(); spare := spawn A() }\n"
               "}");
   ASSERT_TRUE(image);
@@ -561,7 +620,7 @@ TEST(VagentAdapterTest, SpawnStagesTheWireRequestThroughTheSender) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -612,7 +671,7 @@ TEST(VagentAdapterTest, RemoteSpawnGrantsThroughTheMeshRuntime) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -702,7 +761,7 @@ TEST(VagentAdapterTest, RemoteSpawnRefusedFailsTheMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -763,7 +822,7 @@ TEST(VagentAdapterTest, MemberStoppingRaisesOnceAndDestroysTheMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -800,7 +859,7 @@ TEST(VagentAdapterTest, NextDeadlineIsTheEarliestParkedAwait) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  plan w for Work { let r := ask child.stock(\"oil\") within "
               "9s else cause; emit Lost{} }\n"
@@ -840,7 +899,7 @@ TEST(VagentAdapterTest, SpawnSendFailureFailsTheMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -870,8 +929,8 @@ TEST(VagentAdapterTest, GenesisOverASeededLineageRunsTheCeremony) {
       compileArtifacts("module demo\nagent A { def f(): Int { 1 + 2 } }");
   ASSERT_TRUE(artifacts);
   const auto image =
-      lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                   &artifacts->expansion, &artifacts->fragmentInfo);
+      test::lowerRegistered(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image);
   ASSERT_NE(image->imageRecord, zigzag::noCell);
   const auto seeded =
@@ -915,8 +974,8 @@ TEST(VagentAdapterTest, SeededLineageExecutesTheEmitChain) {
                                     "}");
   ASSERT_TRUE(artifacts);
   const auto image =
-      lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                   &artifacts->expansion, &artifacts->fragmentInfo);
+      test::lowerRegistered(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image);
   const auto seeded =
       seedProgramImage(lineage, compile.arena, image->programRoot);
@@ -974,8 +1033,8 @@ TEST(VagentAdapterTest, SendPerceptBindsNamedFieldsAndDeduplicates) {
                        "}");
   ASSERT_TRUE(artifacts);
   const auto image =
-      lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                   &artifacts->expansion, &artifacts->fragmentInfo);
+      test::lowerRegistered(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image);
   const auto seeded =
       seedProgramImage(lineage, compile.arena, image->programRoot);
@@ -1041,7 +1100,7 @@ TEST(VagentAdapterTest, RemoteMemberSendRidesTheWireOnce) {
       h.lower("module demo\nevent Boot\nevent Tick\n"
               "event Ping { x: Int, note: Str }\n"
               "agent A {\n"
-              "  var peer: Opt<Agent> := none\n"
+              "  var peer: Agent := none\n"
               "  on Boot { peer := spawn A() }\n"
               "  on Tick { emit Ping{x: 1, note: \"hi\"} for peer }\n"
               "}");
@@ -1094,7 +1153,7 @@ TEST(VagentAdapterTest, MissingTransportFaultsTheRemoteSender) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\nevent Tick\nevent Ping\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Boot { peer := spawn A() }\n"
                              "  on Tick { emit Ping{} for peer }\n"
                              "}");
@@ -1120,7 +1179,7 @@ TEST(VagentAdapterTest, VerbStopOnARemoteChildSendsThePerformative) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\nevent Tick\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "  on Tick { stop child }\n"
                              "}");
@@ -1239,7 +1298,7 @@ TEST(VagentAdapterTest, WireChildStoppingCollapsesTheTrailingDown) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1272,7 +1331,7 @@ TEST(VagentAdapterTest, WireChildStoppingCollapsesTheTrailingDown) {
   ASSERT_TRUE(h.adapter(turnDown, h.ctx));
 
   const auto journal = h.journalOf(image->agentCell);
-  EXPECT_EQ(std::ranges::count(journal, "ChildStopping"), 1);
+  EXPECT_EQ(std::ranges::count(journal, std::string{"ChildStopping"}), 1);
   EXPECT_THAT(journal, ::testing::Not(::testing::Contains("ChildDown")));
 }
 
@@ -1284,7 +1343,7 @@ TEST(VagentAdapterTest, ActorDownUnreachableIsLossNotStopping) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1318,7 +1377,7 @@ TEST(VagentAdapterTest, OrderlyActorDownReasonsTakeTheStoppingArm) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1351,7 +1410,7 @@ TEST(VagentAdapterTest, OrderlyActorDownReasonsTakeTheStoppingArm) {
   ASSERT_TRUE(h.adapter(turnLoss, h.ctx));
 
   const auto journal = h.journalOf(image->agentCell);
-  EXPECT_EQ(std::ranges::count(journal, "ChildStopping"), 1);
+  EXPECT_EQ(std::ranges::count(journal, std::string{"ChildStopping"}), 1);
   EXPECT_THAT(journal, ::testing::Not(::testing::Contains("ChildDown")));
 }
 
@@ -1363,7 +1422,7 @@ TEST(VagentAdapterTest, MigrationGenesisWiresMovedToParentAndChild) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1398,8 +1457,7 @@ TEST(VagentAdapterTest, MigrationGenesisWiresMovedToParentAndChild) {
   h.adapter.noteMemberPid(h.ctx, parent, parentPid);
   if (const auto rec =
           varsRecord(arena, core, image->agentCell, "$parentPid", true))
-    zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
-                                     arena.makeCell("5:node08:parentid:1:2")));
+    writePid(arena, core, *rec, ActorPid{"node0", "parentid", 1, 2});
 
   xanadu::Store transported;
   ActorMessage request;
@@ -1604,7 +1662,7 @@ TEST(VagentAdapterTest, WireOutcomeReadiesTheParkedAchieve) {
                              "goal Outer() perform\n"
                              "goal Deliver() perform\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan o for Outer { achieve Deliver() by peer "
                              "within 9s; emit Done{} }\n"
@@ -1665,7 +1723,7 @@ TEST(VagentAdapterTest, WireOutcomeFailureFaultsTheParkedAchieve) {
                              "goal Outer() perform\n"
                              "goal Deliver() perform\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan o for Outer { achieve Deliver() by peer "
                              "within 9s;\n"
@@ -1871,7 +1929,7 @@ TEST(VagentAdapterTest, TwoRuntimesDelegateAcrossTheWire) {
                    "goal Outer() perform\n"
                    "goal Deliver() perform\n"
                    "agent A {\n"
-                   "  var peer: Opt<Agent> := none\n"
+                   "  var peer: Agent := none\n"
                    "  on Tick { adopt Outer() }\n"
                    "  plan o for Outer { achieve Deliver() by peer "
                    "within 9s; emit Done{} }\n"
@@ -2051,13 +2109,9 @@ TEST(VagentAdapterTest, UnmarshalableRemotePayloadFaultsHonestly) {
   field("kind", arena.makeCell("emit"));
   field("target", arena.makeCell("Peer"));
   field("id", arena.makeCell("e-marshal"));
-  const auto payload = arena.makeCell("Ping");
-  const auto refArg  = refCell(arena, h.ctx.core, image->agentCell);
-  zigzag::expectWritten(arena.link(refArg, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("who")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, payload, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, refArg));
+  const auto refArg = refCell(arena, h.ctx.core, image->agentCell);
+  const auto payload =
+      TermBuilder{h.ctx.core, "Ping"}.field("who", refArg)->build();
   field("payload", refCell(arena, h.ctx.core, payload));
 
   auto turn = h.execution();
@@ -2071,11 +2125,10 @@ TEST(VagentAdapterTest, UnmarshalableRemotePayloadFaultsHonestly) {
 }
 
 TEST(VagentAdapterTest, NestedPayloadFaultsHonestly) {
-  // A compound field marshals through marshalTermExpr with the
-  // `+d.marshal` mark — +d.step is one rank, so a nested term's args
-  // splice in as apparent siblings and only the mark keeps the flat
-  // codec honest. The remote arm must refuse the send rather than
-  // render `Outer{loc: "Inner", x: 1}`.
+  // A compound field marshals through marshalTermExpr as a term with
+  // arguments of its own. The flat codec has no spelling for it, and the
+  // remote arm must refuse the send rather than render
+  // `Outer{loc: "Inner", x: 1}`.
   AdapterHarness h;
   const auto image = h.lower("module demo\nagent A { }");
   ASSERT_TRUE(image);
@@ -2092,8 +2145,7 @@ TEST(VagentAdapterTest, NestedPayloadFaultsHonestly) {
   mintRemoteMember(h, image->agentCell, "Peer", peerPid);
   h.adapter.noteMemberPid(h.ctx, image->agentCell, selfPid);
 
-  // Outer{loc: Inner{x: 1}} — the nested head's own arg splices into
-  // Outer's step rank at marshal time.
+  // Outer{loc: Inner{x: 1}}
   auto one     = std::make_unique<Expr>();
   one->kind    = ExprKind::Integer;
   one->text    = "1";
@@ -2145,7 +2197,7 @@ TEST(VagentAdapterTest, DelegatedDeadlineStagesTheCancelWire) {
                              "goal Outer() perform\n"
                              "goal Deliver() perform\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan o for Outer { achieve Deliver() by peer "
                              "within 2s }\n"
@@ -2191,3 +2243,54 @@ TEST(VagentAdapterTest, DelegatedDeadlineStagesTheCancelWire) {
 }
 
 } // namespace
+
+TEST(VagentAdapterTest, NativesWhoseJoinedNamesCollideStayDistinct) {
+  AdapterHarness h;
+  const auto image =
+      h.lower("module demo\nevent Tick\ngoal Work() perform\n"
+              "capacity Navigation { effect def read(): Str within 9s }\n"
+              "native skill Device implements Navigation\n"
+              "agent A {\n"
+              "  uses Navigation\n"
+              "  install Device\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { let r := Navigation.read() else cause }\n"
+              "}");
+  ASSERT_TRUE(image);
+  int decoy = 0, real = 0;
+  // Joined with a dot these spell the same key as Navigation.read.
+  h.adapter.bindNative("Navigation.read", "",
+                       [&](WorkerContext &c, CellRef, CellRef) {
+                         ++decoy;
+                         return c.arena.makeCell("wrong");
+                       });
+  h.adapter.bindNative("Navigation", "read",
+                       [&](WorkerContext &c, CellRef, CellRef) {
+                         ++real;
+                         return c.arena.makeCell("berries");
+                       });
+  ASSERT_TRUE(h.adapter(h.execution(h.send("Tick")), h.ctx));
+  EXPECT_EQ(real, 1);
+  EXPECT_EQ(decoy, 0);
+}
+
+TEST(VagentPerceptCodecTest, DuplicateFieldNameIsRefused) {
+  // A record names each field once, as Vlog's makeRecord insists, so the wire
+  // text that repeats one cannot be read back as a record.
+  EXPECT_FALSE(parsePercept("P{a: 1, a: 2}").has_value());
+  const auto ok = parsePercept("P{a: 1, b: 2}");
+  ASSERT_TRUE(ok.has_value());
+  EXPECT_EQ(ok->fields.size(), 2U);
+}
+
+TEST(VagentPerceptCodecTest, RecordRoundTripsThroughText) {
+  const auto text =
+      renderPercept("P", {{"a", zigzag::vortex::CellValue{std::int64_t{1}}},
+                          {"b", zigzag::vortex::CellValue{std::string{"x"}}}});
+  const auto back = parsePercept(text);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->name, "P");
+  ASSERT_EQ(back->fields.size(), 2U);
+  EXPECT_EQ(back->fields[0].first, "a");
+  EXPECT_EQ(back->fields[1].first, "b");
+}

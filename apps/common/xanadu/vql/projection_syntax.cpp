@@ -1,6 +1,10 @@
 #include "common/xanadu/vql/projection_syntax.hpp"
 
+#include <algorithm>
+#include <string>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace xanadu::vql {
 namespace {
@@ -71,6 +75,47 @@ bool isStaticShapeProjectionSyntax(const ShapeLiteral &shape) noexcept {
     if (!path || !*path || !isSimpleProjectionPath(**path)) return false;
   }
   return true;
+}
+
+std::vector<bool> survivingDefaults(const ShapeLiteral &shape) {
+  using Edge = std::pair<std::string, zigzag::DimVector>;
+  // Each live claim on a signed edge: the rule index, and whether it is a
+  // default. A set claims its edge too, so a default after it has nothing to
+  // fill in.
+  std::vector<std::pair<Edge, std::size_t>> claims;
+  std::vector<bool> alive(shape.rules.size(), false);
+  const auto drop = [&](const auto &matches) {
+    std::erase_if(claims, [&](const auto &claim) {
+      if (!matches(claim.first, claim.second)) return false;
+      alive[claim.second] = false;
+      return true;
+    });
+  };
+  for (std::size_t index = 0; index < shape.rules.size(); ++index) {
+    const auto &entry = shape.rules[index].rule;
+    if (std::holds_alternative<ShapeWildcard>(entry)) {
+      drop([](const Edge &, std::size_t) { return true; });
+    } else if (const auto *rule = std::get_if<DimensionShapeRule>(&entry)) {
+      const Edge edge{rule->dimName, rule->direction};
+      // A negation also takes back a default on the other sign (it would
+      // restore an edge the shape says must be absent), but a set there keeps
+      // assigning, as the assignment fold has always had it.
+      drop([&](const Edge &held, const std::size_t at) {
+        return held == edge || (rule->negated && held.first == rule->dimName &&
+                                std::holds_alternative<DimensionDefaultRule>(
+                                    shape.rules[at].rule));
+      });
+      if (rule->targetValue && !rule->negated) claims.emplace_back(edge, index);
+    } else if (const auto *def = std::get_if<DimensionDefaultRule>(&entry)) {
+      const Edge edge{def->dimName, def->direction};
+      if (std::ranges::any_of(
+              claims, [&](const auto &claim) { return claim.first == edge; }))
+        continue;
+      alive[index] = true;
+      claims.emplace_back(edge, index);
+    }
+  }
+  return alive;
 }
 
 } // namespace xanadu::vql

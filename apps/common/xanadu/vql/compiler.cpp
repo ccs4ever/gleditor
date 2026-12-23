@@ -3,9 +3,10 @@
  * @brief Implementation of VQL Compiler translating AST to Vortex bytecode.
  */
 #include "common/xanadu/vql/compiler.hpp"
+
 #include "common/xanadu/vortex/assembly_transaction.hpp"
-#include "common/xanadu/vql/dynamic_view_registry.hpp"
 #include "common/xanadu/vql/invocation.hpp"
+#include <gleditor/logging.hpp>
 
 #include <algorithm>
 #include <array>
@@ -19,7 +20,8 @@
 #include <utility>
 
 #include "common/xanadu/vql/closure_lambda_syntax.hpp"
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/lexer.hpp"
@@ -30,32 +32,6 @@
 namespace xanadu::vql {
 
 namespace {
-
-/// Throw sites inside the compiler are not annotated with a category (there
-/// are about 260 of them), so a refusal that carries none is classified from
-/// its message. Anything unrecognised is Unsupported: every unannotated site
-/// refuses the whole query, and none of them is a caller error worth keeping
-/// std::invalid_argument for.
-QueryErrorCategory classifyCompilerFailure(const std::exception &error) {
-  if (const auto *refusal = dynamic_cast<const QueryRefusal *>(&error))
-    return refusal->category();
-  if (dynamic_cast<const ParseError *>(&error))
-    return QueryErrorCategory::Parse;
-  if (dynamic_cast<const TypeContractError *>(&error))
-    return QueryErrorCategory::TypeContract;
-  const std::string_view message = error.what();
-  constexpr std::array unknownMarkers{
-      std::string_view{"unknown compiled function"},
-      std::string_view{"unknown VQL function"},
-  };
-  for (const auto marker : unknownMarkers)
-    if (message.find(marker) != std::string_view::npos)
-      return QueryErrorCategory::Unknown;
-  // "is not compiled to Vortex yet", "require(s) Vortex graph lowering",
-  // "does not have Vortex graph lowering yet" and "require ... lowering" all
-  // fall through to the default.
-  return QueryErrorCategory::Unsupported;
-}
 
 /// Names the syntactic form of an operand for a refusal message, so the user
 /// sees which construct could not be lowered.
@@ -81,6 +57,19 @@ std::string valueFormName(const ValueExpr &expr) {
 }
 
 } // namespace
+
+QueryErrorCategory classifyCompilerFailure(const std::exception &error) {
+  if (const auto *refusal = dynamic_cast<const QueryRefusal *>(&error))
+    return refusal->category();
+  if (dynamic_cast<const ParseError *>(&error))
+    return QueryErrorCategory::Parse;
+  if (dynamic_cast<const TypeContractError *>(&error))
+    return QueryErrorCategory::TypeContract;
+  // The type is the whole classification. About 260 throw sites carry no
+  // category and each refuses the whole query, so the exception's wording
+  // (which a user's identifier or literal can echo) is never consulted.
+  return QueryErrorCategory::Unsupported;
+}
 
 using zigzag::CellRef;
 using zigzag::DimRef;
@@ -121,198 +110,6 @@ bool VQLCompiler::isKnownUnloweredFunction(const std::string_view name) {
          name == "citing" || name == "ledger" || name == "system";
 }
 
-std::string_view
-VQLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
-  switch (kind) {
-  case OpcodeKind::Add:
-    return "ADD";
-  case OpcodeKind::Sub:
-    return "SUB";
-  case OpcodeKind::Mul:
-    return "MUL";
-  case OpcodeKind::Div:
-    return "DIV";
-  case OpcodeKind::DivMod:
-    return "DIVMOD";
-  case OpcodeKind::Mod:
-    return "MOD";
-  case OpcodeKind::Neg:
-    return "NEG";
-  case OpcodeKind::Eq:
-    return "EQ";
-  case OpcodeKind::Neq:
-    return "NEQ";
-  case OpcodeKind::Lt:
-    return "LT";
-  case OpcodeKind::Lte:
-    return "LTE";
-  case OpcodeKind::Gt:
-    return "GT";
-  case OpcodeKind::Gte:
-    return "GTE";
-  case OpcodeKind::And:
-    return "AND";
-  case OpcodeKind::Or:
-    return "OR";
-  case OpcodeKind::Not:
-    return "NOT";
-  case OpcodeKind::Link:
-    return "LINK";
-  case OpcodeKind::Linked:
-    return "LINKED";
-  case OpcodeKind::Break:
-    return "BREAK";
-  case OpcodeKind::New:
-    return "NEW";
-  case OpcodeKind::Value:
-    return "VALUE";
-  case OpcodeKind::Splice:
-    return "SPLICE";
-  case OpcodeKind::Clone:
-    return "CLONE";
-  case OpcodeKind::Jump:
-    return "JUMP";
-  case OpcodeKind::Branch:
-    return "BRANCH";
-  case OpcodeKind::Call:
-    return "CALL";
-  case OpcodeKind::Return:
-    return "RETURN";
-  case OpcodeKind::Halt:
-    return "HALT";
-  case OpcodeKind::MatchContract:
-    return "MATCH_CONTRACT";
-  case OpcodeKind::RequireContract:
-    return "REQUIRE_CONTRACT";
-  case OpcodeKind::CopyCellRefs:
-    return "COPY_CELL_REFS";
-  case OpcodeKind::ClearCellRefs:
-    return "CLEAR_CELL_REFS";
-  case OpcodeKind::BranchFalseCell:
-    return "BRANCH_FALSE_CELL";
-  case OpcodeKind::StreamClear:
-    return "STREAM_CLEAR";
-  case OpcodeKind::StreamAppend:
-    return "STREAM_APPEND";
-  case OpcodeKind::StreamBegin:
-    return "STREAM_BEGIN";
-  case OpcodeKind::StreamReverseBegin:
-    return "STREAM_REVERSE_BEGIN";
-  case OpcodeKind::VqlCompare:
-    return "VQL_COMPARE";
-  case OpcodeKind::ResumeInit:
-    return "RESUME_INIT";
-  case OpcodeKind::ResumeSet:
-    return "RESUME_SET";
-  case OpcodeKind::ProbeLink:
-    return "PROBE_LINK";
-  case OpcodeKind::InvokeFrame:
-    return "INVOKE_FRAME";
-  case OpcodeKind::ReturnFrame:
-    return "RETURN_FRAME";
-  case OpcodeKind::VqlString:
-    return "VQL_STRING";
-  case OpcodeKind::VqlAdd:
-    return "VQL_ADD";
-  case OpcodeKind::VqlBoxScalar:
-    return "VQL_BOX_SCALAR";
-  case OpcodeKind::VqlMaskLinks:
-    return "VQL_MASK_LINKS";
-  case OpcodeKind::CreateClosure:
-    return "CREATE_CLOSURE";
-  case OpcodeKind::ApplyClosure:
-    return "APPLY_CLOSURE";
-  case OpcodeKind::CheckClosureCall:
-    return "CHECK_CLOSURE_CALL";
-  case OpcodeKind::ScopedChoice:
-    return "SCOPED_CHOICE";
-  case OpcodeKind::VqlFieldProbe:
-    return "VQL_FIELD_PROBE";
-  case OpcodeKind::PushGuard:
-    return "PUSH_GUARD";
-  case OpcodeKind::PopGuard:
-    return "POP_GUARD";
-  case OpcodeKind::CheckGuards:
-    return "CHECK_GUARDS";
-  case OpcodeKind::OpenGuardScope:
-    return "OPEN_GUARD_SCOPE";
-  case OpcodeKind::CloseGuardScope:
-    return "CLOSE_GUARD_SCOPE";
-  case OpcodeKind::BeginMutationGroup:
-    return "BEGIN_MUTATION_GROUP";
-  case OpcodeKind::EndMutationGroup:
-    return "END_MUTATION_GROUP";
-  case OpcodeKind::RankBegin:
-    return "RANK_BEGIN";
-  case OpcodeKind::IteratorNext:
-    return "ITERATOR_NEXT";
-  case OpcodeKind::Nop:
-    return "NOP";
-  case OpcodeKind::Bind:
-    return "BIND";
-  case OpcodeKind::RestoreBindings:
-    return "RESTORE_BINDINGS";
-  case OpcodeKind::Resolve:
-    return "RESOLVE";
-  case OpcodeKind::Assert:
-    return "ASSERT";
-  case OpcodeKind::Abs:
-    return "ABS";
-  case OpcodeKind::Min:
-    return "MIN";
-  case OpcodeKind::Max:
-    return "MAX";
-  case OpcodeKind::Clamp:
-    return "CLAMP";
-  case OpcodeKind::Trim:
-    return "TRIM";
-  case OpcodeKind::ToLower:
-    return "TOLOWER";
-  case OpcodeKind::ToUpper:
-    return "TOUPPER";
-  case OpcodeKind::Unify:
-    return "UNIFY";
-  case OpcodeKind::IsVar:
-    return "ISVAR";
-  case OpcodeKind::MakeVar:
-    return "MAKEVAR";
-  case OpcodeKind::MakeTerm:
-    return "MAKETERM";
-  case OpcodeKind::Deref:
-    return "DEREF";
-  case OpcodeKind::Choice:
-    return "CHOICE";
-  case OpcodeKind::Fail:
-    return "FAIL";
-  case OpcodeKind::Cut:
-    return "CUT";
-  case OpcodeKind::ChoiceDepth:
-    return "CHOICEDEPTH";
-  case OpcodeKind::Find:
-    return "FIND";
-  case OpcodeKind::FieldSet:
-    return "SET";
-  case OpcodeKind::RunCall:
-    return "RUNCALL";
-  case OpcodeKind::RunResume:
-    return "RUNRESUME";
-  case OpcodeKind::RelationNext:
-    return "RELATIONNEXT";
-  case OpcodeKind::DimByName:
-    return "DIMBYNAME";
-  case OpcodeKind::Hypertime:
-    return "HYPERTIME";
-  case OpcodeKind::Pow:
-    return "POW";
-  case OpcodeKind::SameCell:
-    return "SAMECELL";
-  case OpcodeKind::PinHistorical:
-    return "PINHISTORICAL";
-  default:
-    return "UNKNOWN";
-  }
-}
-
 CellRef VQLCompiler::openGuardScope(const std::string_view label) {
   const CellRef opcode = emitOp(OpcodeKind::OpenGuardScope, label);
   const CellRef token  = core_.arena().makeCell();
@@ -332,8 +129,8 @@ void VQLCompiler::pushContractGuard(const PreparedContractValidator &prepared,
                                     const std::string_view label) {
   const auto limits = vm_.guardLimits();
   if (diagnostic.empty() || diagnostic.size() > limits.maxDiagnosticBytes)
-    throw std::invalid_argument(
-        "guard diagnostic exceeds the configured text budget");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "guard diagnostic exceeds the configured text budget");
   const CellRef opcode = emitOp(OpcodeKind::PushGuard, label);
   emitInput(opcode, prepared.descriptor);
   emitInputConstant(opcode, std::string{diagnostic});
@@ -359,27 +156,31 @@ void VQLCompiler::endMutationGroup(const CellRef token,
 
 VQLCompiler::VQLCompiler(zigzag::vortex::VortexCore &core,
                          zigzag::vortex::VortexVM &vm)
-    : core_(core), vm_(vm) {}
+    : core_(core), vm_(vm) {
+  // The program this compiles may hold contract opcodes; they run on vm.
+  installContractExecutor(vm_);
+}
 
 VQLCompiler::VQLCompiler(MultiStoreCoordinator &coordinator,
                          zigzag::vortex::VortexVM &vm)
     : core_(coordinator.core()), vm_(vm), coordinator_(coordinator) {
   vm_.setContractCoordinator(coordinator);
+  installContractExecutor(vm_);
 }
 
 void VQLCompiler::chargeContractEmission() {
   if (!compilingGraphContract_) return;
   if (remainingContractEmissions_ == 0)
-    throw std::invalid_argument(
-        "compiled contract graph emission budget exhausted");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "compiled contract graph emission budget exhausted");
   --remainingContractEmissions_;
 }
 
 CellRef VQLCompiler::mintOpcode(OpcodeKind kind, std::string_view label) {
   chargeContractEmission();
   if (remainingGeneratedOpcodes_ == 0)
-    throw std::invalid_argument(
-        "compiled VQL opcode emission budget exhausted");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "compiled VQL opcode emission budget exhausted");
   --remainingGeneratedOpcodes_;
   return vm_.mintOpcode(kind, label);
 }
@@ -427,7 +228,29 @@ CellRef VQLCompiler::emitInputConstant(CellRef op, const CellValue &val) {
 
 CompilationResult VQLCompiler::compile(const QueryExpression &query,
                                        const CompilationOptions &options) {
-  dynamicViews_ = options.dynamicViews;
+  // The module dimensions are minted before the compilation's mark, which a
+  // refusal releases and so would un-name them (§6.2).
+  if (options.module)
+    if (const auto dims = zigzag::vortex::abi::ensureModuleDimensions(core_);
+        !dims)
+      return failCompilation(
+          QueryRefusal(QueryErrorCategory::Unsupported, dims.error().message));
+  try {
+    return compileOnce(query, options, false);
+  } catch (const ViewDimensionsNeededEarlier &) {
+    // A step was compiled without its guard before the first view was made, so
+    // it would have walked that view's handles as plain cells. Compile again
+    // with the view dimensions named first; the failed attempt's cells are the
+    // program's and go with it.
+    GLEDITOR_LOG_DEBUG("vql.compile",
+                       "recompiling with the view dimensions named first");
+    return compileOnce(query, options, true);
+  }
+}
+
+CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
+                                           const CompilationOptions &options,
+                                           const bool nameViewDimensions) {
   zigzag::vortex::AssemblyTransaction transaction(vm_);
   remainingContractEmissions_ = options.maxContractEmissions;
   maxNamedFrameVariants_      = options.limits.maxNamedFrameVariants;
@@ -440,18 +263,32 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
   remainingFrameDescriptorRecords_ = options.limits.maxFrameDescriptorRecords;
   nextContractValidatorId_         = 0;
   compilingGraphContract_          = false;
-  remainingShapeProjectionRules_   = maxCompiledShapeProjectionRules;
-  remainingShapePredicateRules_    = maxCompiledShapePredicateRules;
-  remainingShapePredicateValidationNodes_ = maxCompiledShapePredicateRules;
+  shapeLimits_                     = options.limits.shape;
+  remainingShapeProjectionRules_   = shapeLimits_.maxRules;
+  remainingShapePredicateRules_    = shapeLimits_.maxRules;
+  remainingShapePredicateValidationNodes_ = shapeLimits_.maxRules;
   shapeTargetConstants_.clear();
+  lateHandles_.clear();
+  expandedPredicateShapes_.clear();
   entryOp_.reset();
   currentOp_.reset();
   allOps_.clear();
+  cellResultTailEmitted_ = false;
   varBindings_.clear();
   versionVars_.clear();
   constantCells_.clear();
-  for (const auto &[name, cells] : options.initialBindings)
+  sessionCells_.clear();
+  runtimeLensSlots_.clear();
+  guardSteps_        = false;
+  viewGuardsSkipped_ = false;
+  viewDimensions_.reset();
+  pathDimensions_.reset();
+  viewRoutines_.reset();
+  if (nameViewDimensions) viewDimensions_ = ensureViewDimensions(core_);
+  for (const auto &[name, cells] : options.initialBindings) {
     constantCells_.insert(cells.begin(), cells.end());
+    sessionCells_.insert(cells.begin(), cells.end());
+  }
   mounts_ = options.mounts;
   mountBindings_.clear();
   streamBindings_ = options.initialBindings;
@@ -462,6 +299,11 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
   frameDefinitions_.clear();
   reusableFrameDefinitions_.clear();
   frameFreeCaptureNames_.clear();
+  frameRefusalReasons_.clear();
+  frameViewSteps_.clear();
+  frameCallees_.clear();
+  frameStaticHandles_.clear();
+  frameSelfLambdas_.clear();
   readOnlyDefinitions_.clear();
   frameFunctorFormalIndices_.clear();
   frameFunctorApplicationScopes_.clear();
@@ -477,32 +319,33 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
   ambientContext_ = std::nullopt;
   functorBindings_.clear();
   functorBindings_ = options.initialFunctors;
+  shapeHandles_    = options.initialShapes;
+  shapesExpanding_.clear();
+  shapeCallsActive_.clear();
   lastResultCells_.clear();
   dynamicStreams_.clear();
 
   try {
-    const auto resultCell = compileQuery(query);
+    const auto resultCell     = compileQuery(query);
+    const auto exportedFrames = options.module
+                                    ? queueModuleExports(*options.module)
+                                    : std::vector<CellRef>{};
     compilePendingFrameDefinitions();
     if (lastResultCells_.empty() && resultCell) {
       lastResultCells_.push_back(*resultCell);
     }
-    std::optional<CellRef> terminal;
+    // Halt is a 0-in/0-out terminal. The program's results travel in
+    // resultSlots, not through an operand wing on the Halt.
+    const CellRef haltOp                  = emitOp(OpcodeKind::Halt, "#HALT");
+    const std::optional<CellRef> terminal = haltOp;
     std::optional<CellRef> cursor;
-    if (options.targetLibrary) {
-      CellRef retOp = emitOp(OpcodeKind::Return, "#RETURN");
-      for (CellRef r : lastResultCells_) {
-        emitInput(retOp, r);
-      }
-      terminal = retOp;
-      linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
-    } else {
-      CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
-      for (CellRef r : lastResultCells_) {
-        emitInput(haltOp, r);
-      }
-      terminal = haltOp;
-      cursor   = linkAsExecutable(entryOp_.value());
-    }
+    // A module's entry is run through the module ABI, so nothing links it
+    // off home: a link to home would put home in its closure (§6.4).
+    std::optional<zigzag::vortex::abi::ModuleBuilder> module;
+    if (options.module)
+      module = recordModule(options, exportedFrames);
+    else
+      cursor = linkAsExecutable(entryOp_.value());
 
     std::string dis = disassemble(entryOp_);
     for (const auto &[key, state] : frameDefinitions_) {
@@ -524,6 +367,8 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
         .terminalOpcode   = terminal,
         .cursor           = cursor,
         .resultSlots      = lastResultCells_,
+        .shapes           = shapeHandles_,
+        .module           = std::move(module),
     };
     for (const auto &[name, slots] : streamBindings_) {
       if (name == ".") continue;
@@ -567,6 +412,7 @@ CompilationResult VQLCompiler::failCompilation(const std::exception &refused) {
   entryOp_.reset();
   currentOp_.reset();
   allOps_.clear();
+  cellResultTailEmitted_ = false;
   lastResultCells_.clear();
   frameDefinitions_.clear();
   pendingFrameDefinitions_.clear();
@@ -581,26 +427,7 @@ CompilationResult VQLCompiler::failCompilation(const std::exception &refused) {
 }
 
 DimRef VQLCompiler::resolveDimension(std::string_view name) {
-  const auto &dims = core_.dims();
-  if (name == "d.stores") return dims.stores;
-  if (name == "d.name") return dims.name;
-  if (name == "d.role") return dims.role;
-  if (name == "d.clone") return dims.clone;
-  if (name == "d.dims") return dims.dims;
-  if (name == "d.grab") return dims.grab;
-  if (name == "d.step") return dims.step;
-  if (name == "d.spin") return dims.spin;
-  if (name == "d.stack") return dims.stack;
-  if (name == "d.contract") return dims.contract;
-  if (name == "d.cursors") return dims.cursors;
-  if (name == "d.cache") return dims.cache;
-  if (name == "d.vars") return dims.vars;
-  if (name == "d.values") return dims.values;
-  if (name == "d.pinning-cursors") return dims.pinningCursors;
-  if (name == "d.stdlib") return dims.stdlib;
-  if (name == "d.clause") return dims.clause;
-
-  return core_.findOrMintDimension(name);
+  return core_.resolveDimension(name);
 }
 
 CompilationResult VQLCompiler::compile(std::string_view queryString,
@@ -629,6 +456,7 @@ std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
   reusableFrameDefinitions_      = frameEligibility->reusableDefinitions;
   readOnlyDefinitions_           = frameEligibility->readOnlyDefinitions;
   frameFreeCaptureNames_         = frameEligibility->freeCaptureNames;
+  frameRefusalReasons_           = frameEligibility->refusalReasons;
   frameFunctorFormalIndices_     = frameEligibility->functorFormalIndices;
   frameFunctorApplicationScopes_ = frameEligibility->functorApplicationScopes;
   frameRequiredDefaultCaptureBindings_ =
@@ -677,10 +505,54 @@ std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
   return compileExecutionBlock(std::get<ExecutionBlock>(query.expr));
 }
 
+namespace {
+
+/// Whether a context-anchored path reads from its context cell. A first step
+/// that names a variable alias (`/$p/...`) or a root selector supplies its own
+/// start, so only a bare `.` and a path opening on a plain dimension need one.
+bool walksFromContext(const PathExpression &path) {
+  if (path.steps.empty()) return true;
+  const auto *dimension =
+      std::get_if<SignedDimensionStep>(&path.steps.front().selector);
+  return dimension != nullptr && !dimension->dimName.starts_with('$');
+}
+
+} // namespace
+
 std::optional<CellRef>
 VQLCompiler::compilePathExpression(const PathExpression &path,
                                    CellRef ctxCell) {
+  if (path.isInvocationRoot) {
+    const auto *runtimeCall =
+        path.steps.empty()
+            ? nullptr
+            : std::get_if<std::shared_ptr<RuntimeClosureInvocation>>(
+                  &path.steps.front().selector);
+    const bool validSelector =
+        !path.steps.empty() && (std::holds_alternative<FunctionInvocation>(
+                                    path.steps.front().selector) ||
+                                (runtimeCall && *runtimeCall));
+    if (path.anchor.kind != AnchorKind::Context || path.isFunctor ||
+        path.anchor.derefMaster || path.anchor.versionPin ||
+        !path.anchorPredicates.empty() || path.anchorProjection ||
+        !validSelector || path.steps.front().capturedFunctor)
+      throw QueryRefusal(QueryErrorCategory::Malformed,
+                         "invalid initial invocation marker on path");
+  }
   if (path.anchor.versionPin) return compileVersionPinnedPath(path, ctxCell);
+  // Steps of this path may meet a view handle when they start from something
+  // the compiler did not make from a plain anchor: a variable (a handle bound
+  // by an earlier query), a context, or a cell a projection answers.
+  struct GuardScope {
+    bool &flag;
+    bool saved;
+    ~GuardScope() { flag = saved; }
+  } const guardScope{guardSteps_, guardSteps_};
+  guardSteps_ = path.anchor.kind == AnchorKind::Variable ||
+                path.anchor.kind == AnchorKind::Context ||
+                path.anchor.kind == AnchorKind::LiteralCellId ||
+                static_cast<bool>(path.anchorProjection);
+  const ShapeUse shapeUse = takeShapeUse();
   std::vector<CellRef> stream;
   if (path.anchor.kind == AnchorKind::Variable &&
       streamBindings_.contains(path.anchor.name)) {
@@ -691,25 +563,43 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
         stream.push_back(*ambientContext_);
       else if (activeCalls_.empty() && !contextInputs_.empty())
         stream = contextInputs_;
-      else if (!path.steps.empty() &&
-               (std::holds_alternative<FunctionInvocation>(
-                    path.steps.front().selector) ||
-                std::holds_alternative<
-                    std::shared_ptr<RuntimeClosureInvocation>>(
-                    path.steps.front().selector)))
+      else if (path.isInvocationRoot)
         stream.push_back(ctxCell);
-      else if (!path.steps.empty() &&
-               std::holds_alternative<SignedDimensionStep>(
-                   path.steps.front().selector) &&
-               std::get<SignedDimensionStep>(path.steps.front().selector)
-                   .dimName.starts_with('$')) {
-        // Variable-led path (e.g. /$slice/## or /$p/@alice:+d.comment)
-      } else
-        throw std::invalid_argument(
-            "context-relative path requires a bound context");
+      else if (activeCalls_.empty() && walksFromContext(path))
+        // R-CTX: a context-relative path with nothing bound would otherwise
+        // compile into a walk from no cell and answer empty, which reads as
+        // "no matches" instead of "no context". A body compiled for a call
+        // takes its context from that call's arguments, so it is exempt.
+        throw QueryRefusal(
+            QueryErrorCategory::Unsupported,
+            "VQL context-relative path has no bound context: '.' and "
+            "steps without an anchor need a path, a weave or a call to supply "
+            "one; anchor the path at ## or a variable");
+    } else if (path.anchor.kind == AnchorKind::Variable &&
+               functorBindings_.contains(path.anchor.name) &&
+               (!namesBareVariable(path) || path.anchor.versionPin ||
+                path.anchor.derefMaster)) {
+      // Only the bare name is a path value; anything written after or around
+      // it would be applied to the path cell itself, which is not a cell to
+      // walk.
+      throw std::invalid_argument(
+          "a point-free functor must be applied to a path before it can be "
+          "returned as a cell");
     } else if (const auto start = compileAnchor(path.anchor)) {
       stream.push_back(*start);
     }
+  }
+  if (path.anchor.kind == AnchorKind::Variable &&
+      !(shapeUse.consumes && namesBareVariable(path)))
+    refuseShapeCells(stream, shapeUse.consumes
+                                 ? shapeUse.use
+                                 : "a path anchor, a source or a step");
+  // A predicate filters into fresh program cells, so a handle in front of it
+  // would reach the steps as a plain cell with the view dropped.
+  if (!path.anchorPredicates.empty()) {
+    refuseViewHandles(stream, "a predicate on the path's anchor");
+    rejectViewHandlesAtRunTime(
+        stream, viewHandleRefusal("a predicate on the path's anchor"));
   }
   for (const auto &predicate : path.anchorPredicates) {
     stream = emitMap(stream, [&](const CellRef candidate) {
@@ -730,40 +620,89 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
     });
   }
   if (path.anchor.derefMaster) {
+    refuseViewHandles(stream, "a master dereference of the path's anchor");
+    rejectViewHandlesAtRunTime(
+        stream, viewHandleRefusal("a master dereference of the path's anchor"));
+  }
+  if (path.anchor.derefMaster) {
     stream = emitMap(stream, [&](CellRef candidate) {
       return std::vector<CellRef>{emitDereference(candidate)};
     });
   }
   if (path.anchorProjection)
-    stream = applyShapeProjection(stream, *path.anchorProjection);
-  const bool allowEmptyCallFallback =
-      path.anchor.kind == AnchorKind::Context && !path.isFunctor &&
-      path.anchorPredicates.empty() && !path.anchor.derefMaster &&
-      !path.anchorProjection.has_value();
+    stream = applyShapeProjection(stream, *path.anchorProjection, true);
   stream =
       compileSteps(path.steps, std::move(stream),
                    path.anchor.kind != AnchorKind::Context ||
                        ambientContext_.has_value() || !contextInputs_.empty(),
-                   allowEmptyCallFallback);
+                   path.isInvocationRoot);
 
   if (path.shapeProjection) {
-    stream = applyShapeProjection(stream, *path.shapeProjection);
+    stream = applyShapeProjection(stream, *path.shapeProjection, true);
   }
 
   if (path.cloneTail && !stream.empty()) {
     stream = emitMap(stream, [&](CellRef master) {
-      const CellRef group = beginMutationGroup("#CLONE_TAIL_GROUP");
-      CellRef prev        = master;
-      std::unordered_set<CellRef> seenClones{master};
+      const CellRef group     = beginMutationGroup("#CLONE_TAIL_GROUP");
+      const auto cloneDim     = core_.dims().clone;
+      const auto refuseUnless = [&](const CellRef condition,
+                                    const std::string_view message) {
+        const auto require = emitOp(OpcodeKind::Assert, "#CLONE_REFUSE");
+        emitInput(require, condition);
+        emitInputConstant(require, std::string{message});
+      };
+      // Reads the clone neighbour of @p cell and requires there be none.
+      const auto requireUnlinked = [&](const CellRef cell, const DimVector side,
+                                       const std::string_view message) {
+        const auto read = emitOp(OpcodeKind::Link, "#CLONE_PROBE");
+        emitInput(read, cell);
+        emitInput(read, cloneDim);
+        emitInputConstant(read, static_cast<std::int64_t>(toSign(side)));
+        const auto neighbor = core_.arena().makeCell();
+        emitOutput(read, neighbor);
+        const auto linked = emitCellPresence(neighbor);
+        const auto free   = core_.arena().makeCell();
+        const auto negate = emitOp(OpcodeKind::Not, "#CLONE_FREE");
+        emitInput(negate, linked);
+        emitOutput(negate, free);
+        refuseUnless(free, message);
+      };
+
+      // The leftmost cell is the authority: a join that starts mid-rank would
+      // give the rank two masters.
+      requireUnlinked(master, DimVector::NEG,
+                      "VQL clone join refused: the left operand is already a "
+                      "clone of another cell, so it is not the master");
+
+      // Each operand joins the end of the rank, so `a><b><c` is the chain
+      // a, b, c and every cell reads a's content.
+      const CellRef tail = emitExtreme(master, cloneDim, DimVector::POS);
       for (const auto &op : path.cloneTail->operands) {
         std::optional<CellRef> opCell;
         if (op.path) {
           opCell = compilePathExpression(*op.path, core_.home());
+          if (opCell) {
+            const auto same = core_.arena().makeCell();
+            const auto test = emitOp(OpcodeKind::SameCell, "#CLONE_SELF");
+            emitInput(test, master);
+            emitInput(test, *opCell);
+            emitOutput(test, same);
+            const auto distinct = core_.arena().makeCell();
+            const auto negate   = emitOp(OpcodeKind::Not, "#CLONE_DISTINCT");
+            emitInput(negate, same);
+            emitOutput(negate, distinct);
+            refuseUnless(distinct, "VQL clone join refused: a cell cannot be "
+                                   "joined to its own clone rank");
+            for (const auto side : {DimVector::NEG, DimVector::POS}) {
+              requireUnlinked(*opCell, side,
+                              "VQL clone join refused: the right operand "
+                              "already belongs to a clone rank");
+            }
+          }
         } else if (op.bareCreate) {
           CellRef newOp = emitOp(OpcodeKind::New, "#CLONE_TAIL_NEW");
-          emitInput(newOp, prev);
-          emitInputConstant(newOp,
-                            static_cast<std::int64_t>(core_.dims().clone));
+          emitInput(newOp, tail);
+          emitInput(newOp, cloneDim);
           emitInputConstant(newOp, static_cast<std::int64_t>(1));
           opCell = core_.arena().makeCell();
           emitOutput(newOp, *opCell);
@@ -788,32 +727,14 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
         }
 
         if (opCell) {
-          if (prev == *opCell) {
-            throw std::runtime_error("clone chain cannot link cell to itself");
-          }
-          if (!seenClones.insert(*opCell).second) {
-            throw std::runtime_error("clone chain cycle collision");
-          }
-          if (core_.arena().linked(*opCell, core_.dims().clone,
-                                   zigzag::DimVector::NEG) ||
-              core_.arena().linked(*opCell, core_.dims().clone,
-                                   zigzag::DimVector::POS)) {
-            throw std::runtime_error(
-                "clone rank collision: cell is already part of a clone rank");
-          }
-          if (core_.arena().linked(prev, core_.dims().clone,
-                                   zigzag::DimVector::POS)) {
-            throw std::runtime_error(
-                "clone rank collision: authority cell already has a clone "
-                "link");
-          }
           CellRef linkOp = emitOp(OpcodeKind::Link, "#CLONE_JOIN");
-          emitInput(linkOp, prev);
-          emitInputConstant(linkOp,
-                            static_cast<std::int64_t>(core_.dims().clone));
+          emitInput(linkOp, tail);
+          emitInput(linkOp, cloneDim);
           emitInputConstant(linkOp, static_cast<std::int64_t>(1));
           emitInput(linkOp, *opCell);
-          prev = *opCell;
+          const auto advance = emitOp(OpcodeKind::CopyCellRefs, "#CLONE_TAIL");
+          emitInput(advance, *opCell);
+          emitOutput(advance, tail);
         }
       }
       endMutationGroup(group, "#CLONE_TAIL_GROUP_END");
@@ -828,28 +749,16 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
 
 std::vector<CellRef>
 VQLCompiler::applyShapeProjection(std::span<const CellRef> owners,
-                                  const ShapeLiteral &shape) {
+                                  const ShapeLiteral &written,
+                                  const bool allowViews) {
+  // Variables, shape-returning calls and nested shapes are expanded first, so
+  // validation and lowering see only the rules the static path knows.
+  const ShapeLiteral shape = expandShape(written);
+  if (allowViews && isDynamicViewShape(shape))
+    return lowerDynamicView(shape, owners);
+  refuseViewHandles(owners, "a shape projection");
+  rejectViewHandlesAtRunTime(owners, viewHandleRefusal("a shape projection"));
   validateShapeProjection(shape);
-  if (isDynamicShape(shape)) {
-    compileDynamicShapeProjection(shape);
-    auto &reg = dynamicRegistry();
-    std::vector<CellRef> viewCells;
-    for (const auto owner : owners) {
-      auto view        = std::make_shared<DynamicViewRecord>();
-      view->shape      = shape;
-      CellRef viewCell = zigzag::noCell;
-      if (const auto text = core_.render(owner);
-          text && std::holds_alternative<std::string>(*text)) {
-        viewCell = core_.arena().makeCell(std::get<std::string>(*text));
-      } else {
-        viewCell = core_.arena().makeCell();
-      }
-      view->handles[owner]    = viewCell;
-      reg.viewCells[viewCell] = ViewCellRecord{.source = owner, .view = view};
-      viewCells.push_back(viewCell);
-    }
-    return viewCells;
-  }
   return emitMap(owners, [&](const CellRef owner) {
     compileShapeProjection(shape, owner);
     return std::vector<CellRef>{owner};
@@ -883,16 +792,19 @@ std::optional<CellRef> VQLCompiler::compileAnchor(const AnchorNode &anchor) {
   case AnchorKind::AllNamedCursors:
     throw std::invalid_argument("cursor anchors require VM selector lowering");
   case AnchorKind::Variable: {
-    if (functorBindings_.contains(anchor.name)) {
-      throw std::invalid_argument(
-          "a point-free functor must be applied to a path before it can be "
-          "returned as a cell");
+    if (const auto functor = functorBindings_.find(anchor.name);
+        functor != functorBindings_.end()) {
+      // RP2: a closed functor returned is a path value, the path cell. A
+      // functor with a free variable refuses by name inside mintPathValue.
+      res = mintPathValue(functor->second, anchor.name);
+      break;
     }
     auto it = varBindings_.find(anchor.name);
     if (it != varBindings_.end()) {
       if (!it->second) return std::nullopt;
       res = *it->second;
     } else {
+      refuseUnboundSelf(anchor.name);
       return std::nullopt;
     }
     break;
@@ -1014,7 +926,14 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                       shape && *shape) {
                     return compileShapePredicate(**shape, ctxCell);
                   }
+                  if (const auto named =
+                          compileShapePredicateValue(*t, ctxCell))
+                    return named;
                   const auto value = compileValueExpr(*t, ctxCell);
+                  if (value)
+                    if (const auto named =
+                            shapePredicateOfCell(*value, ctxCell))
+                      return named;
                   return value ? *value : emitConstant(false);
                 }
                 return emitConstant(false);
@@ -1025,7 +944,16 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
               } else if constexpr (std::is_same_v<T, std::shared_ptr<
                                                                FunctionInvocation>>) {
                 if (t) {
-                  return compileValueExpr(ValueExpr{.kind = t}, ctxCell);
+                  const ValueExpr call{.kind = t};
+                  if (const auto named =
+                          compileShapePredicateValue(call, ctxCell))
+                    return named;
+                  const auto value = compileValueExpr(call, ctxCell);
+                  if (value)
+                    if (const auto named =
+                            shapePredicateOfCell(*value, ctxCell))
+                      return named;
+                  return value;
                 }
                 return emitConstant(false);
               } else {
@@ -1061,170 +989,347 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
   return result;
 }
 
+namespace {
+
+/// The text of a string literal operand, when @p expr is exactly one.
+const std::string *textLiteral(const std::shared_ptr<ValueExpr> &expr) {
+  if (!expr) return nullptr;
+  const auto *literal = std::get_if<ScalarLiteral>(&expr->kind);
+  return literal == nullptr ? nullptr
+                            : std::get_if<std::string>(&literal->value);
+}
+
+bool compareText(const std::string &left, const CompOp op,
+                 const std::string &right) {
+  switch (op) {
+  case CompOp::Equal:
+    return left == right;
+  case CompOp::NotEqual:
+    return left != right;
+  case CompOp::LessThan:
+    return left < right;
+  case CompOp::LessEqual:
+    return left <= right;
+  case CompOp::GreaterThan:
+    return left > right;
+  case CompOp::GreaterEqual:
+    return left >= right;
+  }
+  return false;
+}
+
+} // namespace
+
+void VQLCompiler::refuseShapeCells(const std::span<const CellRef> cells,
+                                   const std::string_view use) const {
+  for (const CellRef cell : cells) {
+    const auto kind = handleKindOf(cell);
+    if (kind != HandleKind::Shape && kind != HandleKind::UnrecordedShape)
+      continue;
+    throw QueryRefusal(
+        QueryErrorCategory::Unsupported,
+        "a shape value cannot be used as " + std::string{use} +
+            ": it is syntax resolved while the query is compiled, not a "
+            "value the graph computes with (use it in a shape rule or "
+            "target, a predicate, any/all/none, project or apply_shape, a "
+            "call argument that is used as a shape, a let, or return it)");
+  }
+}
+
+void VQLCompiler::refuseUnboundSelf(const std::string_view name) const {
+  if (name == "self" && !varBindings_.contains("self") &&
+      !functorBindings_.contains("self"))
+    throw QueryRefusal(
+        QueryErrorCategory::Malformed,
+        "$self names the closure a lambda body is being applied as and is "
+        "bound only inside a lambda body");
+}
+
+bool VQLCompiler::namesBareVariable(const ValueExpr &expression) {
+  if (std::holds_alternative<std::string>(expression.kind)) return true;
+  const auto *path =
+      std::get_if<std::shared_ptr<PathExpression>>(&expression.kind);
+  return path && *path && namesBareVariable(**path);
+}
+
+bool VQLCompiler::namesBareVariable(const PathExpression &path) {
+  return path.anchor.kind == AnchorKind::Variable && path.steps.empty() &&
+         path.anchorPredicates.empty() && !path.anchorProjection &&
+         !path.isFunctor;
+}
+
+void VQLCompiler::refuseHandleOperand(const HandleKind kind,
+                                      const std::string_view op) const {
+  if (kind == HandleKind::None) return;
+  if (kind == HandleKind::PathHandle)
+    throw QueryRefusal(
+        QueryErrorCategory::Unsupported,
+        "a path value cannot be an operand of '" + std::string{op} +
+            "': apply it to a cell (/$path), it is not a value the graph "
+            "computes with");
+  if (kind == HandleKind::ViewHandle || kind == HandleKind::Lens)
+    throw QueryRefusal(
+        QueryErrorCategory::Unsupported,
+        std::string{"a "} +
+            (kind == HandleKind::ViewHandle ? "dynamic view" : "lens") +
+            " value cannot be an operand of '" + std::string{op} +
+            "': it is syntax resolved while the query is compiled, not a "
+            "value the graph computes with");
+  throw QueryRefusal(
+      QueryErrorCategory::Unsupported,
+      "a shape value cannot be used as an operand of '" + std::string{op} +
+          "': it is syntax resolved while the query is compiled, not a value "
+          "the graph computes with");
+}
+
+namespace {
+std::string_view compOpText(const CompOp op) {
+  switch (op) {
+  case CompOp::Equal:
+    return "=";
+  case CompOp::NotEqual:
+    return "!=";
+  case CompOp::LessThan:
+    return "<";
+  case CompOp::LessEqual:
+    return "<=";
+  case CompOp::GreaterThan:
+    return ">";
+  case CompOp::GreaterEqual:
+    return ">=";
+  }
+  return "?";
+}
+} // namespace
+
 std::optional<CellRef>
-VQLCompiler::compileComparison(const ComparisonExpr &comp, CellRef ctxCell) {
-  std::vector<CellRef> leftCells;
-  if (comp.left) {
-    leftCells = compileArgument(*comp.left, ctxCell);
-  } else {
-    leftCells = {core_.home()};
+VQLCompiler::compileComparison(const ComparisonExpr &comp, CellRef) {
+  // Two string literals are text, so they compare as text. Minting a literal
+  // infers a number from text that looks like one, and "nan" then compared as
+  // an IEEE NaN, making a string unequal to itself.
+  if (const auto *left = textLiteral(comp.left)) {
+    if (const auto *right = textLiteral(comp.right))
+      return emitConstant(compareText(*left, comp.op, *right));
+  }
+  const auto context = ambientContext_;
+  const std::string operand =
+      "an operand of '" + std::string{compOpText(comp.op)} + "'";
+  const auto compileOperand = [&](const std::shared_ptr<ValueExpr> &side) {
+    if (!side) return std::vector<CellRef>{core_.home()};
+    const ShapeUseScope scope{*this, false, operand};
+    return compileArgument(*side, context);
+  };
+  const std::vector<CellRef> lhs = compileOperand(comp.left);
+  const std::vector<CellRef> rhs = compileOperand(comp.right);
+
+  using Comparison      = zigzag::vortex::VqlComparisonKind;
+  Comparison comparison = Comparison::Equal;
+  switch (comp.op) {
+  case CompOp::Equal:
+    comparison = Comparison::Equal;
+    break;
+  case CompOp::NotEqual:
+    comparison = Comparison::NotEqual;
+    break;
+  case CompOp::LessThan:
+    comparison = Comparison::LessThan;
+    break;
+  case CompOp::LessEqual:
+    comparison = Comparison::LessEqual;
+    break;
+  case CompOp::GreaterThan:
+    comparison = Comparison::GreaterThan;
+    break;
+  case CompOp::GreaterEqual:
+    comparison = Comparison::GreaterEqual;
+    break;
   }
 
-  std::vector<CellRef> rightCells;
-  if (comp.right) {
-    rightCells = compileArgument(*comp.right, ctxCell);
-  } else {
-    rightCells = {core_.home()};
-  }
+  for (const auto *operand : {&lhs, &rhs})
+    for (const CellRef cell : *operand)
+      refuseHandleOperand(handleKindOf(cell), compOpText(comp.op));
 
-  if (leftCells.empty() || rightCells.empty()) {
-    return emitConstant(CellValue(false));
-  }
+  // An empty operand makes every comparison false, including !=. Both
+  // expressions have already been compiled left-to-right, as their effects
+  // belong to operand preparation rather than to individual pairs.
+  if (lhs.empty() || rhs.empty()) return emitConstant(false);
 
   // Versions form a tree, so text or numeric order would answer where history
   // cannot ("10" is after "9"; siblings "2a1" and "2b1" are unordered).
-  // A variable operand is judged by the cell it is bound to; compiling the
-  // reference itself reads it through a fresh cell.
-  const auto boundCell = [&](const ValueExpr *operand,
-                             const CellRef compiled) -> std::optional<CellRef> {
+  // Causal folding is only defined for a known singleton. A stream that
+  // contains a known version cannot be reduced to its first member.
+  const auto scalarCell =
+      [&](const std::vector<CellRef> &values) -> std::optional<CellRef> {
+    if (values.size() != 1 || dynamicStreams_.contains(values.front()))
+      return std::nullopt;
+    return values.front();
+  };
+  const auto boundCell =
+      [&](const ValueExpr *operand,
+          const std::vector<CellRef> &values) -> std::optional<CellRef> {
     if (!operand) return std::nullopt;
     if (const auto *name = std::get_if<std::string>(&operand->kind)) {
       const auto found = varBindings_.find(*name);
-      if (found == varBindings_.end()) return std::nullopt;
-      return found->second;
+      if (found != varBindings_.end() && found->second && scalarCell(values))
+        return found->second;
     }
-    return compiled;
+    return scalarCell(values);
   };
   const auto versionOf =
       [&](const ValueExpr *operand,
-          const CellRef compiled) -> std::optional<MicroversionId> {
+          const std::vector<CellRef> &values) -> std::optional<MicroversionId> {
     if (!operand) return std::nullopt;
     const bool written =
         std::holds_alternative<std::shared_ptr<VersionExpr>>(operand->kind);
     if (!written && !std::holds_alternative<std::string>(operand->kind))
       return std::nullopt;
-    const auto cell = boundCell(operand, compiled);
+    const auto cell = boundCell(operand, values);
     if (!cell) return std::nullopt;
     const auto known = versionVars_.find(*cell);
     if (known == versionVars_.end()) return std::nullopt;
     return known->second;
   };
-
-  if (leftCells.size() == 1 && rightCells.size() == 1) {
-    const auto leftVersion  = versionOf(comp.left.get(), leftCells.front());
-    const auto rightVersion = versionOf(comp.right.get(), rightCells.front());
-    if (leftVersion && rightVersion)
-      return emitConstant(CellValue(
-          compareVersionsCausally(comp.op, *leftVersion, *rightVersion)));
-    if (leftVersion || rightVersion) {
-      // The other side is neither a known version nor a compile-time constant
-      // (a run-time string, a function's result, a path): its text may or may
-      // not be a version, and comparing it as text would order versions
-      // wrongly. Refuse by name rather than answer in text order.
-      const auto *other = leftVersion ? comp.right.get() : comp.left.get();
-      const CellRef compiledOther =
-          leftVersion ? rightCells.front() : leftCells.front();
-      const CellRef otherCell =
-          boundCell(other, compiledOther).value_or(compiledOther);
-      if (other && !constantCells_.contains(otherCell)) {
-        constexpr std::array<std::string_view, 6> opNames{"=", "!=", "<",
-                                                          ">", "<=", ">="};
-        const auto opName = opNames[static_cast<std::size_t>(comp.op)];
-        throw QueryRefusal(
-            QueryErrorCategory::Unsupported,
-            "version comparison '" + std::string(opName) +
-                "' against a run-time " + valueFormName(*other) +
-                " is not lowered; compare against a version literal or a "
-                "constant");
-      }
+  const auto hasKnownVersion = [&](const ValueExpr *operand,
+                                   const std::vector<CellRef> &values) {
+    if (const auto *name =
+            operand ? std::get_if<std::string>(&operand->kind) : nullptr) {
+      const auto bound = varBindings_.find(*name);
+      if (bound != varBindings_.end() && bound->second &&
+          versionVars_.contains(*bound->second))
+        return true;
+    }
+    return std::ranges::any_of(values, [&](const CellRef cell) {
+      return versionVars_.contains(cell);
+    });
+  };
+  const auto leftVersion     = versionOf(comp.left.get(), lhs);
+  const auto rightVersion    = versionOf(comp.right.get(), rhs);
+  const bool leftHasVersion  = hasKnownVersion(comp.left.get(), lhs);
+  const bool rightHasVersion = hasKnownVersion(comp.right.get(), rhs);
+  if ((leftHasVersion && !leftVersion) || (rightHasVersion && !rightVersion))
+    throw QueryRefusal(
+        QueryErrorCategory::Unsupported,
+        "causal version comparison requires a singleton known version; "
+        "multi-valued or dynamic version streams are not lowered");
+  if (leftVersion && rightVersion)
+    return emitConstant(CellValue(
+        compareVersionsCausally(comp.op, *leftVersion, *rightVersion)));
+  if (leftVersion || rightVersion) {
+    // The other side is neither a known version nor a compile-time constant
+    // (a run-time string, a function's result, a path): its text may or may
+    // not be a version, and comparing it as text would order versions wrongly.
+    // Refuse by name rather than answer in text order.
+    const auto *other       = leftVersion ? comp.right.get() : comp.left.get();
+    const auto &otherValues = leftVersion ? rhs : lhs;
+    if (otherValues.size() != 1 ||
+        dynamicStreams_.contains(otherValues.front())) {
+      constexpr std::array<std::string_view, 6> opNames{"=", "!=", "<",
+                                                        ">", "<=", ">="};
+      const auto opName = opNames[static_cast<std::size_t>(comp.op)];
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "version comparison '" + std::string(opName) +
+              "' against a run-time " +
+              (other ? valueFormName(*other) : std::string{"stream"}) +
+              " is not lowered; multi-valued or dynamic stream operands "
+              "require a causal version representation");
+    }
+    const CellRef compiledOther = otherValues.front();
+    const CellRef otherCell =
+        boundCell(other, otherValues).value_or(compiledOther);
+    if (other && !constantCells_.contains(otherCell)) {
+      constexpr std::array<std::string_view, 6> opNames{"=", "!=", "<",
+                                                        ">", "<=", ">="};
+      const auto opName = opNames[static_cast<std::size_t>(comp.op)];
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "version comparison '" + std::string(opName) +
+              "' against a run-time " + valueFormName(*other) +
+              " is not lowered; compare against a version literal or a "
+              "constant");
     }
   }
 
-  zigzag::vortex::VqlComparisonKind comparison =
-      zigzag::vortex::VqlComparisonKind::Equal;
-  switch (comp.op) {
-  case CompOp::Equal:
-    comparison = zigzag::vortex::VqlComparisonKind::Equal;
-    break;
-  case CompOp::NotEqual:
-    comparison = zigzag::vortex::VqlComparisonKind::NotEqual;
-    break;
-  case CompOp::LessThan:
-    comparison = zigzag::vortex::VqlComparisonKind::LessThan;
-    break;
-  case CompOp::LessEqual:
-    comparison = zigzag::vortex::VqlComparisonKind::LessEqual;
-    break;
-  case CompOp::GreaterThan:
-    comparison = zigzag::vortex::VqlComparisonKind::GreaterThan;
-    break;
-  case CompOp::GreaterEqual:
-    comparison = zigzag::vortex::VqlComparisonKind::GreaterEqual;
-    break;
-  }
+  return compileCartesianComparison(comparison, lhs, rhs);
+}
 
-  if (leftCells.size() == 1 && rightCells.size() == 1 &&
-      !dynamicStreams_.contains(leftCells.front()) &&
-      !dynamicStreams_.contains(rightCells.front())) {
-    CellRef op = emitOp(OpcodeKind::VqlCompare, "#VQL_COMPARE");
-    emitInput(op,
-              emitConstant(CellValue(static_cast<std::int64_t>(comparison))));
-    emitInput(op, leftCells.front());
-    emitInput(op, rightCells.front());
+CellRef VQLCompiler::compileCartesianComparison(
+    const zigzag::vortex::VqlComparisonKind comparison,
+    const std::span<const CellRef> left, const std::span<const CellRef> right) {
+  const CellRef falseValue = emitConstant(false);
+  const CellRef trueValue  = emitConstant(true);
+  const CellRef result     = core_.arena().makeCell();
+  const CellRef initialize =
+      emitOp(OpcodeKind::CopyCellRefs, "#VQL_COMPARE_FALSE");
+  emitInput(initialize, falseValue);
+  emitOutput(initialize, result);
 
-    CellRef outCell = core_.arena().makeCell();
-    emitOutput(op, outCell);
-    return outCell;
-  }
+  const auto branchFalse = [&](const CellRef condition, const CellRef target) {
+    const CellRef branch =
+        emitOp(OpcodeKind::BranchFalseCell, "#VQL_COMPARE_BRANCH");
+    emitInput(branch, condition);
+    emitInput(branch, target);
+  };
+  const auto jump = [&](const CellRef target) {
+    branchFalse(falseValue, target);
+  };
+  const auto fresh = [&] { return core_.arena().makeCell(); };
 
-  const auto resultCell = core_.arena().makeCell();
-  const auto init       = emitOp(OpcodeKind::CopyCellRefs, "#COMPARE_INIT");
-  emitInput(init, emitConstant(CellValue(false)));
-  emitOutput(init, resultCell);
+  const CellRef outerIterator = fresh();
+  const CellRef outerBegin =
+      emitOp(OpcodeKind::StreamBegin, "#VQL_COMPARE_LEFT_BEGIN");
+  for (const CellRef input : left) emitInput(outerBegin, input);
+  emitOutput(outerBegin, outerIterator);
+  const CellRef outerNext =
+      emitOp(OpcodeKind::IteratorNext, "#VQL_COMPARE_LEFT_NEXT");
+  emitInput(outerNext, outerIterator);
+  const CellRef leftItem    = fresh();
+  const CellRef leftPresent = fresh();
+  emitOutput(outerNext, leftItem);
+  emitOutput(outerNext, leftPresent);
+  const CellRef outerDone = mintOpcode(OpcodeKind::Nop, "#VQL_COMPARE_DONE");
+  branchFalse(leftPresent, outerDone);
 
-  const auto matchEnd = mintOpcode(OpcodeKind::Nop, "#COMPARE_MATCH_END");
+  const CellRef innerIterator = fresh();
+  const CellRef innerBegin =
+      emitOp(OpcodeKind::StreamBegin, "#VQL_COMPARE_RIGHT_BEGIN");
+  for (const CellRef input : right) emitInput(innerBegin, input);
+  emitOutput(innerBegin, innerIterator);
+  const CellRef innerNext =
+      emitOp(OpcodeKind::IteratorNext, "#VQL_COMPARE_RIGHT_NEXT");
+  emitInput(innerNext, innerIterator);
+  const CellRef rightItem    = fresh();
+  const CellRef rightPresent = fresh();
+  emitOutput(innerNext, rightItem);
+  emitOutput(innerNext, rightPresent);
+  const CellRef innerDone =
+      mintOpcode(OpcodeKind::Nop, "#VQL_COMPARE_RIGHT_DONE");
+  branchFalse(rightPresent, innerDone);
 
-  const auto beginLeft = emitOp(OpcodeKind::StreamBegin, "#LEFT_STREAM_BEGIN");
-  for (const auto input : leftCells) emitInput(beginLeft, input);
-  const auto leftIter = core_.arena().makeCell();
-  emitOutput(beginLeft, leftIter);
+  const CellRef compare = emitOp(OpcodeKind::VqlCompare, "#VQL_COMPARE_PAIR");
+  emitInputConstant(compare, CellValue(static_cast<std::int64_t>(comparison)));
+  emitInput(compare, leftItem);
+  emitInput(compare, rightItem);
+  const CellRef pairMatches = fresh();
+  emitOutput(compare, pairMatches);
+  const CellRef innerContinue =
+      mintOpcode(OpcodeKind::Nop, "#VQL_COMPARE_CONTINUE_RIGHT");
+  branchFalse(pairMatches, innerContinue);
 
-  emitIteratorLoop(leftIter, [&](CellRef leftItem) {
-    const auto beginRight =
-        emitOp(OpcodeKind::StreamBegin, "#RIGHT_STREAM_BEGIN");
-    for (const auto input : rightCells) emitInput(beginRight, input);
-    const auto rightIter = core_.arena().makeCell();
-    emitOutput(beginRight, rightIter);
+  const CellRef copyTrue =
+      emitOp(OpcodeKind::CopyCellRefs, "#VQL_COMPARE_TRUE");
+  emitInput(copyTrue, trueValue);
+  emitOutput(copyTrue, result);
+  const CellRef found = mintOpcode(OpcodeKind::Nop, "#VQL_COMPARE_FOUND");
+  jump(found);
 
-    emitIteratorLoop(rightIter, [&](CellRef rightItem) {
-      CellRef cmpOp = emitOp(OpcodeKind::VqlCompare, "#VQL_COMPARE");
-      emitInput(cmpOp,
-                emitConstant(CellValue(static_cast<std::int64_t>(comparison))));
-      emitInput(cmpOp, leftItem);
-      emitInput(cmpOp, rightItem);
-      CellRef cmpOut = core_.arena().makeCell();
-      emitOutput(cmpOp, cmpOut);
-
-      const auto nextRight = mintOpcode(OpcodeKind::Nop, "#NEXT_RIGHT");
-      const auto branchNotMatched =
-          emitOp(OpcodeKind::BranchFalseCell, "#NOT_MATCHED");
-      emitInput(branchNotMatched, cmpOut);
-      emitInput(branchNotMatched, nextRight);
-
-      const auto copyTrue = emitOp(OpcodeKind::CopyCellRefs, "#COMPARE_TRUE");
-      emitInput(copyTrue, emitConstant(CellValue(true)));
-      emitOutput(copyTrue, resultCell);
-
-      const auto jumpEnd = emitOp(OpcodeKind::BranchFalseCell, "#JUMP_END");
-      emitInputConstant(jumpEnd, false);
-      emitInput(jumpEnd, matchEnd);
-
-      appendOpcode(nextRight);
-    });
-  });
-
-  appendOpcode(matchEnd);
-  return resultCell;
+  appendOpcode(innerContinue);
+  jump(innerNext);
+  appendOpcode(innerDone);
+  jump(outerNext);
+  appendOpcode(outerDone);
+  appendOpcode(found);
+  return result;
 }
 
 std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
@@ -1242,9 +1347,14 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
           // VariableRef
           auto it = varBindings_.find(val);
           if (it != varBindings_.end()) {
+            if (it->second) {
+              const std::array<CellRef, 1> held{*it->second};
+              refuseShapeCells(held, "a value here");
+            }
             return it->second ? std::optional{emitFirstCell(*it->second)}
                               : std::nullopt;
           }
+          refuseUnboundSelf(val);
           return std::nullopt;
         } else if constexpr (std::is_same_v<T,
                                             std::shared_ptr<PathExpression>>) {
@@ -1269,14 +1379,12 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
               return compileLensValue(*val, ctxCell);
             if (isPathFunction(val->name))
               return compilePathFunctionValue(*val, ctxCell);
-            throw QueryRefusal(isKnownUnloweredFunction(val->name)
-                                   ? QueryErrorCategory::Unsupported
-                                   : QueryErrorCategory::Unknown,
-                               "unknown compiled function: " + val->name +
-                                   " with " + std::to_string(val->args.size()) +
-                                   " argument(s)");
+            throwUnresolvedFunction(*val, isKnownUnloweredFunction(val->name)
+                                              ? QueryErrorCategory::Unsupported
+                                              : QueryErrorCategory::Unknown);
           }
           requirePositionalArguments(*val);
+          if (const auto shape = compileShapeCall(*val)) return shape;
           const auto results =
               compileCall(definition->second, val->args, ctxCell, false);
           return results.empty()
@@ -1300,16 +1408,29 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
           if (functorArgument(*val->left) || functorArgument(*val->right))
             throw std::invalid_argument("VQL + does not accept path functors");
 
-          const auto leftValues     = compileArgument(*val->left, ctxCell);
-          const CellRef leftStream  = normalizeFrameStream(leftValues);
+          const ShapeUseScope leftUse{*this, false, "an operand of '+'"};
+          const auto leftValues    = compileArgument(*val->left, ctxCell);
+          const CellRef leftStream = normalizeFrameStream(leftValues);
+          const ShapeUseScope rightUse{*this, false, "an operand of '+'"};
           const auto rightValues    = compileArgument(*val->right, ctxCell);
           const CellRef rightStream = normalizeFrameStream(rightValues);
-          const CellRef add         = emitOp(OpcodeKind::VqlAdd, "#VQL_ADD");
+          for (const auto *operand : {&leftValues, &rightValues})
+            for (const CellRef cell : *operand) {
+              const auto kind = handleKindOf(cell);
+              refuseHandleOperand(kind, "+");
+            }
+          for (const auto *operand : {&leftValues, &rightValues})
+            rejectViewHandlesAtRunTime(
+                *operand,
+                "VQL a dynamic view handle cannot be an operand of '+': its "
+                "text is a copy taken when the view was made, not a value the "
+                "graph computes with");
+          const CellRef add = emitOp(OpcodeKind::VqlAdd, "#VQL_ADD");
           emitInput(add, leftStream);
           emitInput(add, rightStream);
           const CellRef result = core_.arena().makeCell();
           emitOutput(add, result);
-          const CellRef box = emitOp(OpcodeKind::VqlBoxScalar, "#BOX_SCALAR");
+          const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
           emitInput(box, result);
           const CellRef boxed = core_.arena().makeCell();
           emitOutput(box, boxed);
@@ -1356,11 +1477,6 @@ CellRef VQLCompiler::linkAsExecutable(CellRef entryOp) {
   return vm_.spawnCursor(entryOp, "main");
 }
 
-void VQLCompiler::linkAsLibrary(CellRef entryOp, std::string_view moduleName,
-                                std::string_view symbolName) {
-  core_.exportSymbol(core_.getOrCreateModule(moduleName), symbolName, entryOp);
-}
-
 std::string VQLCompiler::disassemble(std::optional<CellRef> entryOp,
                                      std::size_t maxInstructions) const {
   if (!entryOp) return "(empty opcode stream)";
@@ -1375,8 +1491,10 @@ std::string VQLCompiler::disassemble(std::optional<CellRef> entryOp,
       break;
     }
 
-    auto kindOpt          = vm_.getOpcodeKind(cur);
-    std::string_view mnem = kindOpt ? opcodeMnemonic(*kindOpt) : "UNKNOWN";
+    auto kindOpt                = vm_.getOpcodeKind(cur);
+    const std::string_view mnem = kindOpt
+                                      ? zigzag::vortex::opcodeMnemonic(*kindOpt)
+                                      : zigzag::vortex::unnamedOpcodeText;
 
     std::string label = core_.arena().textOf(cur);
 

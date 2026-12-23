@@ -36,6 +36,10 @@ and [docs/testing.md](docs/testing.md).
   confirmation is explicitly requested. `make` exports `SDL_VIDEODRIVER=offscreen`,
   `SDL_AUDIODRIVER=dummy`, `LIBGL_ALWAYS_SOFTWARE=1`, and `XDG_*` under `build/xdg/`; set those (or
   `xvfb-run` / `--headless`) when invoking binaries directly.
+- **Test environment guards:** `gleditor_test`, `xuzz_test` and `zigzag_test` refuse to start unless
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` are all set outside the real home; tests
+  take scratch paths from `tests/support/scratch_dir.hpp`, never `/tmp`. The
+  [`build-and-test`](.claude/skills/build-and-test/SKILL.md) skill has the details.
 - **Submodules:** run `git submodule update --init --recursive` in fresh clones/worktrees or before
   debugging missing `thirdparty/` headers; never hand-edit under `thirdparty/`.
 - **Sovereign keymap, config & Vortex:** all `xuzz` (`xudu`/`zigzag`) key bindings live in
@@ -62,3 +66,38 @@ and [docs/testing.md](docs/testing.md).
 | libtorrent, BEP 10/46, Merkle identity ledger, transcopyright                                     | [`bittorrent-expert`](.claude/skills/bittorrent-expert/SKILL.md)         |
 | Layer promotion, config audits, perf profiling, magic numbers                                     | [`system-architect`](.claude/skills/system-architect/SKILL.md)           |
 | Nelsonian ideals vs. systems realism dialectic on new designs                                     | [`xanadu-deep-reasoning`](.claude/skills/xanadu-deep-reasoning/SKILL.md) |
+
+## Writing `.vagent` stdlib modules
+
+- `.vagent` is goal-directed and has no `Bool`, `true`, `false`, `and`, `or` or `Opt`. An expression
+  succeeds with a value or fails; a comparison succeeds with its right operand. Write tests as
+  goals: `value > 5 | value`, not `if value > 5 then return 5`; `x == ("a" | "b")` for membership;
+  `not e` for negation; `str_to_int(s) | 0` for a default. A def that answers a question succeeds or
+  fails instead of returning a flag or a sentinel such as `-1` or `""`.
+- A place that may be empty is declared `var x: T := none`; reading it while empty fails, so
+  `x | fallback` reads it with a default. A map read that misses fails. There is no `??`, postfix
+  `?` or `!`, `?.` or `Some` pattern.
+- In spine-bodied self-hosted code an `if`/`else` branch re-evaluates its guard before each of its
+  statements: pin the guard in a `let` before the `if`. A meta verb with no answer fails its step;
+  write meta verbs as plain statements, not under `|` or `not` in a `let` or guard, where lowering
+  refuses them and the segment is silently stubbed.
+- Within one agent, `let`s bound to a meta-verb result (`link_of`, `make_cell`, `mint_op`, …) are
+  stored by name on the agent's shared vars record. Two defs reusing a name corrupt each other, and
+  `vagent check` does not notice; give each def its own prefix. Plain `let`s (no meta call) are
+  per-frame.
+- `VagentExecutorTest.StdMetaExprEmitter*` drives `stdlib/expr_emitter.vagent`, which the tests read
+  from disk at run time: emitter edits need no rebuild. The whole suite runs in about a minute — if
+  it takes far longer, something has gone quadratic in `MetaRuntime`.
+- A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
+  site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
+  (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks
+  and carries state between them; `parseAll` halves its chunk on a budget fault. The loops invoke
+  inside an arena mark, so their defs must be pure (no agent `var` writes).
+- The lexer and parser stages are line-oriented text transforms that mirror the C++ lexer and
+  parser; `StagedDriverAstProductMatchesCppDeclSkeleton` is the fidelity oracle against
+  `parseProgramToR1`. Extend it when a stage diverges rather than special-casing the `.vagent`.
+- A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs
+  and the host runs it with `invoke` (not `invokeScoped`, whose release would dangle the result). A
+  def with a top-level `let x := zz.*(...)` is spine-bodied and `invoke` refuses it: put cell writes
+  in a helper behind an `if`. Read cell text through a helper def and a `let`, not inline in a
+  condition.

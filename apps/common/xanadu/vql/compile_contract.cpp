@@ -17,7 +17,7 @@
 #include <variant>
 #include <vector>
 
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contract_driver.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 
@@ -33,6 +33,8 @@ struct RestoreFlag {
   bool saved;
   ~RestoreFlag() { target = saved; }
 };
+
+} // namespace
 
 bool hasComputedDefault(const TypeExpr &type) {
   const auto valueIsComputed = [](const ValueExpr &value) {
@@ -60,6 +62,8 @@ bool hasComputedDefault(const TypeExpr &type) {
   }
   return false;
 }
+
+namespace {
 
 void collectDirectDefaultAliases(const TypeExpr &type,
                                  std::vector<std::string> &names) {
@@ -235,7 +239,12 @@ public:
     const CellRef done = compiler_.mintContractLabel("#CONTRACT_ELEMS_DONE");
     branchFalse(present, done);
     const auto repeat = [&] { goTo(loop); };
-    body(item, repeat, failure);
+    {
+      // A default in the element's pattern may make a shape value, and this
+      // body runs once per element.
+      const LoopScope inLoop{compiler_};
+      body(item, repeat, failure);
+    }
     compiler_.appendOpcode(done);
     resume(success);
   }
@@ -312,7 +321,7 @@ public:
     }
     const CellRef candidate = compiler_.core_.arena().makeCell();
     const CellRef probe =
-        compiler_.emitOp(OpcodeKind::VqlFieldProbe, "#CONTRACT_FIELD_PROBE");
+        compiler_.emitOp(OpcodeKind::ProbeNamedLink, "#CONTRACT_FIELD_PROBE");
     compiler_.emitInput(probe, *context);
     compiler_.emitInput(probe, dimension);
     compiler_.emitInputConstant(probe, direction == zigzag::DimVector::POS
@@ -342,7 +351,7 @@ public:
             expression, context.value_or(compiler_.core_.home()));
         if (!raw) return compiler_.emitStreamClear();
         const CellRef box =
-            compiler_.emitOp(OpcodeKind::VqlBoxScalar, "#CONTRACT_DEFAULT_BOX");
+            compiler_.emitOp(OpcodeKind::BoxScalar, "#CONTRACT_DEFAULT_BOX");
         compiler_.emitInput(box, *raw);
         const CellRef boxed = compiler_.core_.arena().makeCell();
         compiler_.emitOutput(box, boxed);
@@ -435,8 +444,7 @@ public:
                   Continuation failure) {
     TypeExpr leaf{.unionType =
                       UnionType{.members = {PrimaryType{.kind = type}}}};
-    const CellRef descriptor =
-        compiler_.emitConstant(encodeTypeDescriptor(leaf));
+    const CellRef descriptor = mintContractCells(compiler_.core_, leaf);
     const CellRef match =
         compiler_.emitOp(OpcodeKind::MatchContract, "#CONTRACT_BASIC");
     compiler_.emitInput(match, descriptor);
@@ -504,7 +512,7 @@ CellRef VQLCompiler::emitContractMatch(const TypeExpr &type,
 
   if (!hasComputedDefault(type)) {
     const auto defaults      = emitContractDefaultSlots(type);
-    const CellRef descriptor = emitConstant(encodeTypeDescriptor(type));
+    const CellRef descriptor = mintContractCells(core_, type);
     const CellRef match = emitOp(OpcodeKind::MatchContract, "#MATCH_CONTRACT");
     emitInput(match, descriptor);
     emitInputConstant(match, static_cast<std::int64_t>(subjects.size()));
@@ -620,7 +628,7 @@ void VQLCompiler::emitRequiredContractMatch(
     const std::string_view functionName) {
   if (!hasComputedDefault(type)) {
     const auto defaults      = emitContractDefaultSlots(type);
-    const CellRef descriptor = emitConstant(encodeTypeDescriptor(type));
+    const CellRef descriptor = mintContractCells(core_, type);
     const CellRef require = emitOp(OpcodeKind::RequireContract, "#RETURN_TYPE");
     emitInput(require, descriptor);
     emitInputConstant(require, std::string{functionName});
@@ -663,7 +671,7 @@ void VQLCompiler::emitRequiredContractMatch(
                        .kind = BasicType{.kind = BasicType::Kind::Any}}}}};
   const CellRef fallback =
       emitOp(OpcodeKind::RequireContract, "#RETURN_CONTRACT_REQUIRED");
-  emitInput(fallback, emitConstant(encodeTypeDescriptor(any)));
+  emitInput(fallback, mintContractCells(core_, any));
   emitInputConstant(fallback, std::string{functionName});
   emitInputConstant(fallback, std::int64_t{0});
   appendOpcode(done);

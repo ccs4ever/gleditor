@@ -11,6 +11,7 @@
 #include <fstream>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/virtual_memory_arena.hpp"
 
 namespace {
@@ -51,7 +52,7 @@ TEST(VirtualMemoryArenaTest, reserveAndCommitAnonymous) {
 }
 
 TEST(VirtualMemoryArenaTest, mapFileFixedIfSupported) {
-  const auto tempDir = std::filesystem::temp_directory_path() / "xudu_vma_test";
+  const auto tempDir = test_support::scratchRoot() / "xudu_vma_test";
   std::filesystem::create_directories(tempDir);
   const auto testFile = tempDir / "test_segment.bin";
 

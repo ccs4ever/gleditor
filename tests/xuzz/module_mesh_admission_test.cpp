@@ -1,0 +1,167 @@
+// Mesh admission by programRef (vortex-module-abi.md §6.10, §16.1 "Mesh and
+// store"): a module-backed actor's adapter writes the root ModuleId into
+// programRef, which the actor runtime compares for equality and the
+// receiving context resolves exactly; the job path keeps shipping a flattened
+// artifact as an ImmutableJob. No wire form changes (U-Q3, OAF-22).
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <string>
+
+#include "../support/vortex_abi_fixture.hpp"
+#include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vortex/mesh_jobs.hpp"
+#include "common/xanadu/vortex/module_runtime.hpp"
+#include "module_test_support.hpp"
+
+namespace module_test {
+namespace {
+
+using test_support::AbiFixture;
+using xanadu::identity::Fingerprint;
+using xanadu::identity::MessageType;
+using zigzag::vortex::mesh::ActorError;
+using zigzag::vortex::mesh::ActorExecution;
+using zigzag::vortex::mesh::ActorGrant;
+using zigzag::vortex::mesh::ActorMessage;
+using zigzag::vortex::mesh::ActorPid;
+using zigzag::vortex::mesh::MeshActorRuntime;
+using namespace std::chrono_literals;
+
+const auto wall = std::chrono::system_clock::time_point(1000s);
+
+/// A context with `lib:add` (constant @p k) published.
+struct Published {
+  AbiFixture f;
+  PublishResult done;
+  ModuleSetHandle &set{done.set};
+  ModuleId id{f.context->lookup(set, "lib:add").value()};
+
+  explicit Published(const std::int64_t k = 7) : done(publishAdder(f, k)) {}
+
+  static PublishResult publishAdder(AbiFixture &f, const std::int64_t k) {
+    auto builder    = oneRoutine(f, "lib:add", "f", k);
+    const auto made = builder.finish(*f.context, {});
+    EXPECT_TRUE(made) << made.error().message;
+    auto done = f.context->publish(std::nullopt, {{*made}}, {});
+    EXPECT_TRUE(done) << done.error().message;
+    // A held ModuleHandle names the generation; released, a replacement at
+    // its path retires it.
+    std::ignore = f.context->release(*made);
+    return std::move(*done);
+  }
+};
+
+ActorMessage spawnOf(const std::string &programRef,
+                     const std::string &requestId = "spawn-1") {
+  ActorMessage request;
+  request.type          = MessageType::ActorSpawn;
+  request.requestId     = requestId;
+  request.source        = ActorPid{"requester", "client", 1, 1};
+  request.programRef    = programRef;
+  request.hashcashStamp = "verified-by-authorizer";
+  request.capability    = "signed-grant";
+  return request;
+}
+
+ActorGrant grantFor(const std::string &programRef) {
+  return {programRef,  "sha256:immutable-base",
+          100000,      10000,
+          0,           32768,
+          100,         65536,
+          wall + 100s, true};
+}
+
+// The adapter admits a spawn whose programRef is a ModuleId the receiving
+// context's set holds, by instantiating it there: the id pins the closure,
+// so a programRef naming another module is refused, and so is a grant whose
+// programRef is not the request's.
+TEST(ModuleMeshAdmissionTest, AModuleBackedActorIsPinnedByProgramRef) {
+  Published published;
+  Published other(9);
+  ASSERT_NE(published.id, other.id);
+  MeshActorRuntime runtime("worker", 1);
+  Fingerprint identity;
+  runtime.trustNode("requester", identity);
+  std::optional<ModuleId> admitted;
+  runtime.setAuthorizer([&](const Fingerprint &, const ActorMessage &request)
+                            -> std::expected<ActorGrant, ActorError> {
+    const auto id = programRefModule(request.programRef);
+    if (!id) return std::unexpected(ActorError::NotAuthorized);
+    const auto instance =
+        published.f.context->instantiate(published.set, *id, {});
+    if (!instance) return std::unexpected(ActorError::NotAuthorized);
+    admitted = *id;
+    return grantFor(request.programRef);
+  });
+  runtime.setExecutor(
+      [](const ActorExecution &, zigzag::vortex::WorkerContext &)
+          -> std::expected<std::string, ActorError> { return "ok"; });
+
+  ASSERT_TRUE(
+      runtime.spawn(identity, spawnOf(moduleProgramRef(published.id)), wall));
+  EXPECT_EQ(admitted, published.id);
+  EXPECT_EQ(
+      runtime
+          .spawn(identity, spawnOf(moduleProgramRef(other.id), "spawn-2"), wall)
+          .error(),
+      ActorError::NotAuthorized)
+      << "a module the receiving set does not hold";
+  EXPECT_EQ(
+      runtime.spawn(identity, spawnOf("not-a-module", "spawn-3"), wall).error(),
+      ActorError::NotAuthorized);
+
+  // The runtime's own check: the grant pins the request's programRef.
+  runtime.setAuthorizer([&](const Fingerprint &, const ActorMessage &) {
+    return std::expected<ActorGrant, ActorError>(
+        grantFor(moduleProgramRef(other.id)));
+  });
+  EXPECT_EQ(runtime
+                .spawn(identity,
+                       spawnOf(moduleProgramRef(published.id), "spawn-4"), wall)
+                .error(),
+            ActorError::NotAuthorized);
+}
+
+// The job path still decodes as an ImmutableJob, pinned by its artifact's
+// hash; a module id in its place is not a job.
+TEST(ModuleMeshAdmissionTest, TheJobPathStillDecodesAsAnImmutableJob) {
+  Published published;
+  zigzag::vortex::mesh::ImmutableJob job;
+  job.program.bytes.fill(0x5A);
+  job.budget         = {1'000'000, 100'000, 100, 1'000'000};
+  job.requester      = {std::string(40, 'A'), std::string(64, 'b'), 7};
+  const auto encoded = zigzag::vortex::mesh::encodeJob(job);
+  const auto decoded = zigzag::vortex::mesh::decodeJob(encoded);
+  ASSERT_TRUE(decoded) << decoded.error();
+  EXPECT_EQ(zigzag::vortex::mesh::encodeJob(*decoded), encoded);
+  EXPECT_FALSE(zigzag::vortex::mesh::decodeJob(moduleProgramRef(published.id)));
+  EXPECT_FALSE(programRefModule(encoded)) << "a job is never a module";
+}
+
+// Resume looks the ModuleId up in the receiving runtime's published set and
+// never means "latest": after a new generation replaces the old at its
+// path, the old id is MissingModule and the new one resolves.
+TEST(ModuleMeshAdmissionTest, ResumeAfterPublishNeverMeansLatest) {
+  Published published;
+  auto builder    = oneRoutine(published.f, "lib:add", "f", 11);
+  const auto made = builder.finish(*published.f.context, {});
+  ASSERT_TRUE(made) << made.error().message;
+  const auto replaced = published.f.context->publish(
+      published.set, {{*made}}, {.replaceExistingPath = true});
+  ASSERT_TRUE(replaced) << replaced.error().message;
+  std::ignore      = published.f.context->release(*made);
+  const auto newer = published.f.context->lookup(replaced->set, "lib:add");
+  ASSERT_TRUE(newer);
+  ASSERT_NE(*newer, published.id);
+
+  const auto old = published.f.context->instantiate(
+      replaced->set, *programRefModule(moduleProgramRef(published.id)), {});
+  ASSERT_FALSE(old);
+  EXPECT_EQ(old.error().kind, FaultKind::MissingModule);
+  EXPECT_TRUE(published.f.context->instantiate(
+      replaced->set, *programRefModule(moduleProgramRef(*newer)), {}));
+}
+
+} // namespace
+} // namespace module_test

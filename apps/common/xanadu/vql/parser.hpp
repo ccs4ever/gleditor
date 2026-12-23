@@ -7,8 +7,10 @@
 #define COMMON_XANADU_VQL_PARSER_HPP
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "common/xanadu/vql/ast.hpp"
@@ -95,9 +97,20 @@ private:
   FunctionInvocation parseFunctionInvocation();
   std::shared_ptr<RuntimeClosureInvocation> parseRuntimeClosureInvocation();
   ValueExpr parseRuntimeClosureValue();
+  std::variant<PathExpression, ValueExpr> parsePathOrApplication();
+  std::optional<ValueExpr> parseIndexedCallee();
+  std::shared_ptr<RuntimeClosureInvocation>
+  parseClosureArguments(ValueExpr callee);
+  [[nodiscard]] bool startsApplication();
+  ValueExpr applyWhileCalled(ValueExpr callee);
 
   DefDeclaration parseDefDeclaration();
   ShapeLiteral parseShapeLiteral();
+  /// Refuses a `:=` default following a shape rule's target.
+  void refuseShapeDefault(const std::string &dimName);
+  /// Consumes the `?:` of a shape default, or answers false when the next token
+  /// is not `?`. Refuses `?:=`, `?::` and a gap by name.
+  bool matchShapeDefaultMarker(const std::string &dimName);
   ShapeRule parseShapeRule();
   VersionPin parseVersionPin();
   VersionExpr parseVersionExpr();
@@ -121,6 +134,7 @@ private:
 
   Lexer lexer_;
   Token current_;
+  std::optional<TokenKind> previousKind_;
   bool hasLookahead_{false};
   Token lookahead_;
 };

@@ -69,6 +69,8 @@ TEST(VQLVMOnlyTest, CompiledActivationOutlivesItsAst) {
   ASSERT_TRUE(compiled.terminalOpcode);
   EXPECT_EQ(harness.vm.getOpcodeKind(*compiled.terminalOpcode),
             OpcodeKind::Halt);
+  EXPECT_TRUE(harness.core.inputsOf(*compiled.terminalOpcode).empty());
+  EXPECT_TRUE(harness.core.outputsOf(*compiled.terminalOpcode).empty());
   ASSERT_TRUE(harness.vm.run(*compiled.cursor, 1000).success);
 
   std::vector<CellRef> values;

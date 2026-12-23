@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/communications.hpp"
 #include "common/xanadu/evidence/mail_read_job.hpp"
 #include "common/xanadu/evidence/mail_transport.hpp"
@@ -179,13 +180,21 @@ struct TestCertificate {
         !X509_gmtime_adj(X509_get_notAfter(certificate), 3600) ||
         X509_set_pubkey(certificate, key) != 1)
       throw std::runtime_error("test certificate setup failed");
-    auto *name = X509_get_subject_name(certificate);
+    // OpenSSL 4 returns a const subject name; a self-signed certificate
+    // needs the same name as subject and issuer, so build one explicitly.
+    X509_NAME *name = X509_NAME_new();
+    if (!name)
+      throw std::runtime_error("test certificate name allocation failed");
     if (X509_NAME_add_entry_by_txt(
             name, "CN", MBSTRING_ASC,
             reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1,
             0) != 1 ||
-        X509_set_issuer_name(certificate, name) != 1)
+        X509_set_subject_name(certificate, name) != 1 ||
+        X509_set_issuer_name(certificate, name) != 1) {
+      X509_NAME_free(name);
       throw std::runtime_error("test certificate subject failed");
+    }
+    X509_NAME_free(name);
     X509V3_CTX extensionContext{};
     X509V3_set_ctx(&extensionContext, certificate, certificate, nullptr,
                    nullptr, 0);
@@ -204,7 +213,7 @@ struct TestCertificate {
         SSL_CTX_use_PrivateKey(context, key) != 1)
       throw std::runtime_error("test TLS context setup failed");
 
-    path = std::filesystem::temp_directory_path() /
+    path = test_support::scratchRoot() /
            ("imap-ca-" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()) +
@@ -647,7 +656,7 @@ TEST(EvidenceImapTransportTest,
   ASSERT_EQ(observation.messages.size(), 1U);
 
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("imap-retain-" + xanadu::UserPermascroll::generateUniqueDeviceId());
   std::filesystem::create_directories(directory);
   auto scroll = std::make_shared<xanadu::UserPermascroll>();

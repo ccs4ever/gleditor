@@ -83,6 +83,7 @@ private:
   // or produced a call another way (parenthesized), which is a check error.
   ExprPtr postfix(ExprPtr base, TokenKind *lastSuffix = nullptr);
   ExprPtr operand();
+  ExprPtr pattern();
   ExprPtr block();
   ExprPtr list();
   ExprPtr record(Token name);
@@ -105,7 +106,10 @@ private:
   std::size_t depth_{0};
   bool significantNewlines_{false};
   bool allowRecord_{true};
-  bool allowScan_{true};
+  // GoalPattern arguments follow the spec grammar where a bare identifier
+  // is a nullary CtorPattern and only '?x' binds a variable; the flag
+  // scopes that reading to the plan header's argument list.
+  bool goalPatternArgs_{false};
 };
 
 } // namespace xanadu::vagent

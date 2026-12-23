@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -53,7 +54,7 @@ struct EdgeSpec {
 fs::path tempStoreDir(const std::string_view name) {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto dir =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("arena_visible_links_" + std::string{name} + "_" + std::to_string(now));
   fs::remove_all(dir);
   fs::create_directories(dir);
@@ -805,7 +806,7 @@ TEST(ArenaVisibleLinksTest, OneSpaceDefaultDenyProjectionPreservesFilingAxis) {
   const CellRef owner = arena.proxyFor(space, source.cells[0]);
   vortex::VortexCore core(arena);
   vortex::VortexVM vm(core);
-  const CellRef opcode = vm.mintOpcode(vortex::OpcodeKind::VqlMaskLinks);
+  const CellRef opcode = vm.mintOpcode(vortex::OpcodeKind::MaskLinks);
   core.bindInput(opcode, owner);
   core.bindInput(opcode, arena.makeScalarCell(false));
   const auto cursor      = vm.spawnCursor(opcode);

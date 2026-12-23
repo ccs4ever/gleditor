@@ -60,7 +60,8 @@ Token Parser::peekToken() {
 }
 
 Token Parser::advance() {
-  Token prev = current_;
+  Token prev    = current_;
+  previousKind_ = prev.kind;
   if (hasLookahead_) {
     current_      = lookahead_;
     hasLookahead_ = false;
@@ -170,15 +171,21 @@ Statement Parser::parseStatement() {
       check(TokenKind::KwIf) || check(TokenKind::KwReturn)) {
     return parseExecutionBlock();
   }
-  if (check(TokenKind::Variable) && peekToken().is(TokenKind::OpenParen)) {
-    ValueExpr expression = parseValueOrComparisonExpr();
-    ReturnClause returned;
-    returned.items.push_back(
-        ReturnItem{.item = ReturnValue{.expression = std::move(expression)}});
-    return ExecutionBlock{.action =
-                              ActionClause{.clause = std::move(returned)}};
+  std::variant<PathExpression, ValueExpr> expression;
+  if ((check(TokenKind::Variable) && peekToken().is(TokenKind::OpenParen)) ||
+      (check(TokenKind::OpenParen) && !peekToken().is(TokenKind::Slash) &&
+       !peekToken().is(TokenKind::CloseParen))) {
+    expression = parseValueOrComparisonExpr();
+  } else {
+    expression = parsePathOrApplication();
   }
-  return parsePathExpression();
+  if (auto *path = std::get_if<PathExpression>(&expression))
+    return std::move(*path);
+  ReturnClause returned;
+  returned.items.push_back(ReturnItem{
+      .item = ReturnValue{.expression =
+                              std::get<ValueExpr>(std::move(expression))}});
+  return ExecutionBlock{.action = ActionClause{.clause = std::move(returned)}};
 }
 
 WeaveStatement Parser::parseWeaveStatement() {
@@ -488,10 +495,7 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
           std::holds_alternative<SignedDimensionStep>(steps.back().selector)) {
         const auto &sd = std::get<SignedDimensionStep>(steps.back().selector);
         auto &m        = std::get<PathMorphism>(step.selector);
-        m.subject =
-            ValueExpr{.kind = ScalarLiteral{
-                          (sd.direction == zigzag::DimVector::NEG ? "-" : "+") +
-                          sd.dimName}};
+        m.dimension    = sd;
         steps.pop_back();
       }
       steps.push_back(std::move(step));
@@ -519,8 +523,14 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
         "steps after shape projection require an explicit intermediate binding",
         current_.loc);
 
+  const bool isInvocationRoot =
+      implicitContext && !isFunctor && !steps.empty() &&
+      (std::holds_alternative<FunctionInvocation>(steps.front().selector) ||
+       std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+           steps.front().selector));
   return PathExpression{.anchor           = std::move(anchor),
                         .isFunctor        = isFunctor,
+                        .isInvocationRoot = isInvocationRoot,
                         .anchorPredicates = std::move(anchorPredicates),
                         .anchorProjection = std::move(anchorProjection),
                         .steps            = std::move(steps),
@@ -1263,7 +1273,7 @@ LetClause Parser::parseLetClause() {
        (peekToken().is(TokenKind::Slash) || peekToken().is(TokenKind::Dot) ||
         peekToken().is(TokenKind::GreaterThan) ||
         peekToken().is(TokenKind::CloneJoin)))) {
-    target = parsePathExpression();
+    target = parsePathOrApplication();
   } else {
     target = parseValueExpr();
   }
@@ -1303,6 +1313,7 @@ ReturnClause Parser::parseReturnClause() {
       const Token closeParen =
           consume(TokenKind::CloseParen,
                   "Expected ')' after parenthesized return value");
+      expression = applyWhileCalled(std::move(expression));
       // Newlines separate statements. On the same line, require an item or
       // clause boundary so a value suffix cannot become a second path query.
       if (current_.loc.line == closeParen.loc.line &&
@@ -1329,7 +1340,14 @@ ReturnClause Parser::parseReturnClause() {
       items.push_back(
           ReturnItem{.item = FieldWeave{.steps = std::move(steps)}});
     } else {
-      items.push_back(ReturnItem{.item = parsePathExpression()});
+      auto expression = parsePathOrApplication();
+      if (auto *path = std::get_if<PathExpression>(&expression)) {
+        items.push_back(ReturnItem{.item = std::move(*path)});
+      } else {
+        items.push_back(
+            ReturnItem{.item = ReturnValue{.expression = std::get<ValueExpr>(
+                                               std::move(expression))}});
+      }
     }
 
     if (!match(TokenKind::Comma)) {
@@ -1545,7 +1563,13 @@ ValueExpr Parser::parseValueAtom() {
                          std::make_shared<ShapeLiteral>(parseShapeLiteral())};
   }
   if (match(TokenKind::Backslash)) {
-    return ValueExpr{.kind = std::make_shared<PathLambda>(parsePathLambda())};
+    auto lambda = std::make_shared<PathLambda>(parsePathLambda());
+    const bool braced =
+        std::holds_alternative<std::shared_ptr<ScriptBody>>(lambda->body);
+    ValueExpr value{.kind = std::move(lambda)};
+    // An unbraced body ends at an expression it may itself apply, so only a
+    // braced lambda is applied in place; `(\($x) $x + 1)(5)` parenthesises.
+    return braced ? applyWhileCalled(std::move(value)) : value;
   }
   if (check(TokenKind::MicroversionLiteral) ||
       check(TokenKind::TypedVersionLiteral)) {
@@ -1571,32 +1595,35 @@ ValueExpr Parser::parseValueAtom() {
   }
   if (check(TokenKind::Variable)) {
     if (peekToken().is(TokenKind::OpenParen)) return parseRuntimeClosureValue();
+    if (auto indexed = parseIndexedCallee())
+      return applyWhileCalled(std::move(*indexed));
     if (peekToken().is(TokenKind::Slash) || peekToken().is(TokenKind::Dot) ||
         peekToken().is(TokenKind::OpenBrace) ||
         peekToken().is(TokenKind::GreaterThan) ||
         peekToken().is(TokenKind::CloneJoin)) {
-      return ValueExpr{
-          .kind = std::make_shared<PathExpression>(parsePathExpression())};
+      return applyWhileCalled(ValueExpr{
+          .kind = std::make_shared<PathExpression>(parsePathExpression())});
     }
     Token vTok = advance();
     return ValueExpr{.kind = vTok.stringValue};
   }
   if ((check(TokenKind::Identifier) || check(TokenKind::KwFind)) &&
       peekToken().is(TokenKind::OpenParen)) {
-    return ValueExpr{.kind = std::make_shared<FunctionInvocation>(
-                         parseFunctionInvocation())};
+    return applyWhileCalled(ValueExpr{
+        .kind =
+            std::make_shared<FunctionInvocation>(parseFunctionInvocation())});
   }
 
   if (match(TokenKind::OpenParen)) {
     ValueExpr inner = parseValueOrComparisonExpr();
     consume(TokenKind::CloseParen,
             "Expected ')' after parenthesized expression");
-    return inner;
+    return applyWhileCalled(std::move(inner));
   }
 
   // Fallback: PathExpression
-  return ValueExpr{.kind =
-                       std::make_shared<PathExpression>(parsePathExpression())};
+  return applyWhileCalled(ValueExpr{
+      .kind = std::make_shared<PathExpression>(parsePathExpression())});
 }
 
 ValueExpr Parser::parseValueOrComparisonExpr() {
@@ -1675,6 +1702,12 @@ std::shared_ptr<RuntimeClosureInvocation>
 Parser::parseRuntimeClosureInvocation() {
   Token calleeToken =
       consume(TokenKind::Variable, "Expected variable closure callee");
+  return parseClosureArguments(
+      ValueExpr{.kind = std::move(calleeToken.stringValue)});
+}
+
+std::shared_ptr<RuntimeClosureInvocation>
+Parser::parseClosureArguments(ValueExpr callee) {
   consume(TokenKind::OpenParen, "Expected '(' after closure callee");
   std::vector<ValueExpr> args;
   std::vector<std::string> names;
@@ -1692,14 +1725,91 @@ Parser::parseRuntimeClosureInvocation() {
   }
   consume(TokenKind::CloseParen, "Expected ')' after closure arguments");
   return std::make_shared<RuntimeClosureInvocation>(RuntimeClosureInvocation{
-      .callee   = ValueExpr{.kind = std::move(calleeToken.stringValue)},
+      .callee   = std::move(callee),
       .args     = std::move(args),
       .argNames = std::move(names),
   });
 }
 
+std::variant<PathExpression, ValueExpr> Parser::parsePathOrApplication() {
+  if (auto indexed = parseIndexedCallee())
+    return applyWhileCalled(std::move(*indexed));
+  const bool startsWithLambda = check(TokenKind::Backslash);
+  auto path                   = parsePathExpression();
+  if (!startsApplication()) return path;
+
+  // Only a bare braced lambda can switch from a path step to a closure
+  // literal. A lambda on a path still runs on that path's input.
+  if (startsWithLambda && path.steps.size() == 1 && !path.shapeProjection &&
+      previousKind_ == TokenKind::CloseBrace) {
+    const auto &lambda =
+        std::get<std::shared_ptr<PathLambda>>(path.steps.front().selector);
+    if (std::holds_alternative<std::shared_ptr<ScriptBody>>(lambda->body))
+      return applyWhileCalled(ValueExpr{.kind = lambda});
+  }
+  return applyWhileCalled(
+      ValueExpr{.kind = std::make_shared<PathExpression>(std::move(path))});
+}
+
+std::optional<ValueExpr> Parser::parseIndexedCallee() {
+  if (!check(TokenKind::Variable) || !peekToken().is(TokenKind::OpenBracket))
+    return std::nullopt;
+
+  // An ordinary anchor predicate keeps its existing meaning. Recognise a
+  // selector here only when the closing bracket introduces an application.
+  Parser probe = *this;
+  auto anchor  = probe.parseAnchorNode();
+  PathStep step;
+  try {
+    Parser item = probe;
+    item.advance();
+    const bool signedItem =
+        item.check(TokenKind::Minus) || item.check(TokenKind::Plus);
+    if (item.check(TokenKind::IntegerLiteral) ||
+        (signedItem && item.peekToken().is(TokenKind::IntegerLiteral))) {
+      // An empty macro passes its input through to the ordinary stream clamp.
+      step.selector   = std::make_shared<MacroDimensionGroup>();
+      step.rangeClamp = probe.parseRangeClamp();
+    } else {
+      if (signedItem || item.check(TokenKind::Tilde)) item.advance();
+      if (!item.check(TokenKind::Identifier) ||
+          !item.peekToken().is(TokenKind::CloseBracket))
+        return std::nullopt;
+      probe.advance();
+      step.selector = probe.parseStepSelector();
+      if (!std::holds_alternative<SignedDimensionStep>(step.selector))
+        return std::nullopt;
+      probe.consume(TokenKind::CloseBracket, "Expected ']' after dimension");
+    }
+  } catch (const ParseError &) {
+    return std::nullopt;
+  }
+  if (!probe.startsApplication()) return std::nullopt;
+  *this = std::move(probe);
+  return ValueExpr{
+      .kind = std::make_shared<PathExpression>(PathExpression{
+          .anchor = std::move(anchor), .steps = {std::move(step)}})};
+}
+
+bool Parser::startsApplication() {
+  // '(/' starts a macro group even immediately after a callee-ending token.
+  return (previousKind_ == TokenKind::CloseParen ||
+          previousKind_ == TokenKind::CloseBracket ||
+          previousKind_ == TokenKind::CloseBrace) &&
+         check(TokenKind::OpenParen) && !peekToken().is(TokenKind::Slash);
+}
+
+ValueExpr Parser::applyWhileCalled(ValueExpr callee) {
+  while (startsApplication())
+    callee = ValueExpr{.kind = parseClosureArguments(std::move(callee))};
+  return callee;
+}
+
 ValueExpr Parser::parseRuntimeClosureValue() {
-  auto invocation            = parseRuntimeClosureInvocation();
+  ValueExpr applied =
+      applyWhileCalled(ValueExpr{.kind = parseRuntimeClosureInvocation()});
+  auto invocation =
+      std::get<std::shared_ptr<RuntimeClosureInvocation>>(applied.kind);
   const auto pathStepStarter = [](const TokenKind kind) {
     switch (kind) {
     case TokenKind::Home:
@@ -1751,7 +1861,8 @@ ValueExpr Parser::parseRuntimeClosureValue() {
     return ValueExpr{.kind = std::move(invocation)};
   }
 
-  PathExpression path{.anchor = AnchorNode{.kind = AnchorKind::Context}};
+  PathExpression path{.anchor = AnchorNode{.kind = AnchorKind::Context},
+                      .isInvocationRoot = true};
   path.steps.push_back(PathStep{.selector = std::move(invocation)});
   while (check(TokenKind::Slash) || check(TokenKind::Arrow) ||
          check(TokenKind::Transclude)) {
@@ -1997,6 +2108,47 @@ ShapeLiteral Parser::parseShapeLiteral() {
   return ShapeLiteral{.rules = std::move(rules)};
 }
 
+void Parser::refuseShapeDefault(const std::string &dimName) {
+  // A default is lazy and belongs to one field of a contract's destructuring
+  // pattern, which runs it only when the field is absent. A shape value is
+  // captured whole when it is made, so a default written in one would either be
+  // run eagerly or wait for a closure, and no meaning was chosen for it.
+  if (check(TokenKind::Assign))
+    throw ParseError("a ':=' default after the target of shape rule '" +
+                         dimName +
+                         "' is not part of a shape: defaults belong to a "
+                         "contract's destructuring pattern, where they are "
+                         "lazy (a shape's own default is written `?:`, and "
+                         "takes a value captured where the shape is made)",
+                     current_.loc);
+}
+
+bool Parser::matchShapeDefaultMarker(const std::string &dimName) {
+  if (!check(TokenKind::Question)) return false;
+  const Token mark = current_;
+  const Token next = peekToken();
+  // The marker is one glyph written without a gap, `?:`. The lexer reads `?:=`
+  // as `?` `:=` and `?::` as `?` `::`, which are neither a default nor a
+  // computed rule, so they are named here instead of reaching a bare "expected
+  // '}'". No ternary exists in VQL, so `?` has no other reading here.
+  const bool adjacent = mark.text.data() + mark.text.size() == next.text.data();
+  if (adjacent &&
+      (next.is(TokenKind::Assign) || next.is(TokenKind::DoubleColon)))
+    throw ParseError("'?" + std::string{next.text} + "' after shape rule '" +
+                         dimName +
+                         "' is not a default: a default is written `?:`, and "
+                         "never takes `:=`",
+                     mark.loc);
+  if (!next.is(TokenKind::Colon) || !adjacent)
+    throw ParseError("expected `?:` (one glyph, no gap) for the default of "
+                     "shape rule '" +
+                         dimName + "'",
+                     mark.loc);
+  advance(); // '?'
+  advance(); // ':'
+  return true;
+}
+
 ShapeRule Parser::parseShapeRule() {
   if (match(TokenKind::Star)) {
     return ShapeRule{.rule = ShapeWildcard::Everything};
@@ -2027,8 +2179,17 @@ ShapeRule Parser::parseShapeRule() {
     Token sTok                             = advance();
     std::string key                        = sTok.stringValue;
     std::shared_ptr<ValueExpr> targetValue = nullptr;
+    if (matchShapeDefaultMarker(key)) {
+      auto expr = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+      refuseShapeDefault(key);
+      return ShapeRule{.rule = DimensionDefaultRule{
+                           .dimName = std::move(key),
+                           .expr    = std::move(expr),
+                       }};
+    }
     if (match(TokenKind::Arrow) || match(TokenKind::Colon)) {
       targetValue = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+      refuseShapeDefault(key);
     }
     return ShapeRule{.rule = DimensionShapeRule{
                          .dimName     = std::move(key),
@@ -2057,6 +2218,20 @@ ShapeRule Parser::parseShapeRule() {
                                             .toDim = std::string(toTok.text)}};
   }
 
+  if (matchShapeDefaultMarker(dimName)) {
+    // Like a set, a default is one signed dimension rule. `!d.x ?: v` would say
+    // "absent, and also link", and `~d.x ?: v` would link both signs.
+    if (negated || isBidir)
+      throw ParseError("a default is one signed dimension rule: '" + dimName +
+                           "' cannot be negated or bidirectional",
+                       current_.loc);
+    auto expr = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+    refuseShapeDefault(dimName);
+    return ShapeRule{.rule = DimensionDefaultRule{.dimName = std::move(dimName),
+                                                  .direction = direction,
+                                                  .expr = std::move(expr)}};
+  }
+
   if (match(TokenKind::Assign)) {
     ValueExpr expr = parseValueOrComparisonExpr();
     return ShapeRule{.rule = VirtualDimensionDefRule{
@@ -2068,6 +2243,7 @@ ShapeRule Parser::parseShapeRule() {
   std::shared_ptr<ValueExpr> targetValue = nullptr;
   if (match(TokenKind::Colon) || match(TokenKind::Arrow)) {
     targetValue = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+    refuseShapeDefault(dimName);
   }
 
   return ShapeRule{.rule = DimensionShapeRule{

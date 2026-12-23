@@ -33,7 +33,7 @@ ______________________________________________________________________
 
 ## MAJOR
 
-### 1. (§2.5, line 215 & §5, line 272) `inplace_vector<CellRef, 8>` lacks heap fallback and imposes arbitrary operand ceiling
+### 1. (§2.5, line 215 & §5, line 272) Review finding
 
 Full title: Returning `inplace_vector<CellRef, 8>` directly lacks heap fallback, imposing an
 unbudgeted hard ceiling of 8 operands on opcode wings
@@ -74,7 +74,7 @@ operands spill into `heapOperands`. Update `U-P3` to name this hybrid container 
 
 ______________________________________________________________________
 
-### 2. (§2.1, lines 83-84) Premature trail truncation on inner `VMSavepoint::commit()` corrupts enclosing rollback
+### 2. (§2.1, lines 83-84) Review finding
 
 Full title: Premature trail truncation on inner `VMSavepoint::commit()` when `choiceStack_.empty()`
 corrupts enclosing exception rollback in nested frames

@@ -26,6 +26,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/effect_runtime.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -331,11 +332,17 @@ private:
         !X509_gmtime_adj(X509_getm_notAfter(certificate), 3600) ||
         X509_set_pubkey(certificate, key) != 1)
       throw std::runtime_error("SMTP TLS fixture certificate setup failed");
-    auto *name = X509_get_subject_name(certificate);
-    X509_NAME_add_entry_by_txt(
-        name, "CN", MBSTRING_ASC,
-        reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
-    X509_set_issuer_name(certificate, name);
+    // OpenSSL 4 returns a const subject name; the fixture needs the same
+    // name as subject and issuer, so build one explicitly.
+    auto *name = X509_NAME_new();
+    if (name) {
+      X509_NAME_add_entry_by_txt(
+          name, "CN", MBSTRING_ASC,
+          reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
+      X509_set_subject_name(certificate, name);
+      X509_set_issuer_name(certificate, name);
+      X509_NAME_free(name);
+    }
     X509V3_CTX extensionContext;
     X509V3_set_ctx(&extensionContext, certificate, certificate, nullptr,
                    nullptr, 0);
@@ -350,7 +357,9 @@ private:
     if (!context || SSL_CTX_use_certificate(context, certificate) != 1 ||
         SSL_CTX_use_PrivateKey(context, key) != 1)
       throw std::runtime_error("SMTP TLS fixture initialization failed");
-    char path[]  = "/tmp/xuzz-effect-smtp-ca-XXXXXX";
+    auto pathText =
+        (test_support::scratchRoot() / "xuzz-effect-smtp-ca-XXXXXX").string();
+    char *path   = pathText.data();
     const int fd = ::mkstemp(path);
     if (fd < 0) throw std::runtime_error("SMTP TLS CA file creation failed");
     ::close(fd);
@@ -476,7 +485,7 @@ private:
 class EffectCommunicationsTest : public ::testing::Test {
 protected:
   std::filesystem::path parent =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-effect-communications-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::filesystem::path path = parent / "case";

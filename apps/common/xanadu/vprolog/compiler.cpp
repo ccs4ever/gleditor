@@ -10,33 +10,64 @@
 #include <stdexcept>
 
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 
 namespace xanadu::vprolog {
 
 Compiler::Compiler(zigzag::vortex::VortexCore &core)
-    : core_(core), vm_(core), vlog_{.m     = core.arena(),
-                                    .clone = core.dims().clone,
-                                    .grab  = core.dims().grab,
-                                    .step  = core.dims().step,
-                                    .vars  = core.dims().vars},
-      stdlib_(core, vm_) {}
+    : core_(core), vm_(core), vlog_(core.vlog()), stdlib_(core, vm_) {}
 
 zigzag::CellRef Compiler::getOrCreatePredicate(std::string_view functor,
-                                               std::size_t /* arity */) {
-  const std::string name(functor);
-  auto it = predicates_.find(name);
-  if (it != predicates_.end()) {
-    return it->second;
-  }
-  zigzag::CellRef predCell = core_.arena().makeCell(functor);
-  predicates_[name]        = predCell;
-  predicateList_.push_back(predCell);
-  return predCell;
+                                               std::size_t arity) {
+  zigzag::vortex::logic::PredicateKey key{std::string{functor}, arity};
+  if (const auto found = predicateIndex_.find(key);
+      found != predicateIndex_.end())
+    return predicates_[found->second].cell;
+  const zigzag::CellRef cell = core_.arena().makeCell(functor);
+  predicateIndex_.emplace(key, predicates_.size());
+  predicates_.push_back({.key = std::move(key), .cell = cell});
+  return cell;
 }
 
 std::vector<zigzag::CellRef> Compiler::customPredicates() const {
-  return predicateList_;
+  std::vector<zigzag::CellRef> cells;
+  cells.reserve(predicates_.size());
+  for (const auto &predicate : predicates_) cells.push_back(predicate.cell);
+  return cells;
+}
+
+zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
+Compiler::moduleOf(std::string path, std::string versionLabel) {
+  namespace abi = zigzag::vortex::abi;
+  auto made     = abi::ModuleBuilder::create(core_, std::move(path),
+                                             std::move(versionLabel));
+  if (!made) return std::unexpected(std::move(made.error()));
+  for (const auto &predicate : predicates_) {
+    auto def = made->addDefinition(predicate.cell);
+    if (!def) return std::unexpected(std::move(def.error()));
+    if (auto added = made->addExport({.key  = predicate.key,
+                                      .kind = abi::SymbolKind::PredicateSet,
+                                      .definition = *def,
+                                      .logic      = abi::LogicDescriptor{}});
+        !added)
+      return std::unexpected(std::move(added.error()));
+  }
+  // std:logic is an ordinary dependency (§11.5): the generation this
+  // compiler's stdlib installed, by its exact id.
+  const auto dims = abi::findModuleDimensions(core_);
+  const auto logic =
+      dims ? abi::findModuleByPath(core_, "std:logic") : std::nullopt;
+  const auto id =
+      logic ? abi::recordedModuleId(core_, *dims, *logic) : std::nullopt;
+  if (!id)
+    return std::unexpected(abi::fault(
+        zigzag::vortex::FaultKind::MissingModule,
+        "a Vprolog module depends on std:logic, which this core lacks"));
+  if (auto added = made->addDependency(*id, {}); !added)
+    return std::unexpected(std::move(added.error()));
+  return made;
 }
 
 zigzag::CellRef
@@ -51,9 +82,7 @@ Compiler::lowerTerm(const Term &term,
       return it->second;
     }
     zigzag::CellRef freshVar = vlog_.makeVar();
-    zigzag::CellRef nameCell = core_.arena().makeCell(var->name);
-    zigzag::expectWritten(
-        core_.arena().link(freshVar, core_.dims().name, false, nameCell));
+    vlog_.nameVar(freshVar, var->name);
     varMap[var->name] = freshVar;
     return freshVar;
   }
@@ -67,6 +96,16 @@ Compiler::lowerTerm(const Term &term,
       return core_.arena().makeScalarCell(num->asFloat());
     }
     return core_.arena().makeScalarCell(num->asInt());
+  }
+
+  if (const auto *ref = term.asReference()) {
+    // A typed number is only a request: it becomes a reference when the arena
+    // holds that cell, and is refused by name otherwise, never stored as an
+    // integer that merely looks like a cell.
+    if (const auto made = core_.arena().makeReference(ref->cell)) return *made;
+    throw zigzag::vortex::logic::LogicRefusal(
+        "reference #" + std::to_string(ref->cell) +
+        " names a cell the arena does not hold");
   }
 
   if (const auto *str = term.asString()) {

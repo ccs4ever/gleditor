@@ -557,6 +557,14 @@ All sovereign system stores (`system://keymap`, `system://settings`, `system://l
 1. **`d.alternates`**: Posward between blank schema cells for alternative accepted shapes (e.g. 3
    floats vs 3 ints).
 1. **`d.default`**: Posward from each schema type clone to its default value cell.
+1. **`d.args`**: Posward from a master setting cell, one cell per cell argument. `system://keymap`
+   uses it for a binding of a routine that takes arguments (`std:ui/view` and its three axis names),
+   and `input.modalGlobalCommands` uses it for one allowed command per cell, so no argument or
+   command is written into a setting's name or split from its value. A keymap store without it is
+   the shape before H5 and is refused by name (`KeymapShapeUnreadable`);
+   `Session::systemStoreIndex()` moves it aside and writes the default. A `SettingSpec` may give its
+   group path explicitly, so a leaf is taken verbatim (a `.` in it is a character, not a separator);
+   user macros are members of the keymap's `macro` group.
 
 #### Store-Exclusive Configuration Loaders
 

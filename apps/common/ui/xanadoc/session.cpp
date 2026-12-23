@@ -38,6 +38,7 @@
 #include "common/xanadu/format_resolver.hpp"
 #include "common/xanadu/link_layout.hpp"
 #include "common/xanadu/provenance.hpp"
+#include "common/xanadu/spool_write.hpp"
 
 namespace xanadu {
 
@@ -1078,8 +1079,10 @@ std::string Session::publishDocument(const MicroversionId &version,
       primediaRecord.extra.emplace_back("permascroll_at", std::to_string(from));
       primediaProvenance = signProvenance(primediaRecord, signing);
     }
-    const auto newlySealed = st.userPermascrollPtr()->sealIncremental(
-        into, primediaProvenance, withheldHoles);
+    const auto newlySealed =
+        requireSpoolWrite(st.userPermascrollPtr()->sealIncremental(
+                              into, primediaProvenance, withheldHoles),
+                          "seal session primedia");
     if (newlySealed.has_value() && swarmSource) {
       if (localAuthorScrollKey_.empty()) {
         localAuthorScrollKey_ = st.userPermascroll().globalScrollKey();
@@ -1661,8 +1664,13 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
     std::string refusal;
     try {
       sysStore->load(dir.string());
+      if (kind == SystemDocKind::Keymap) {
+        xanadu::requireKeymapShape(*sysStore);
+      }
       opened = true;
     } catch (const xanadu::OpsSegmentUnreadable &e) {
+      refusal = e.what();
+    } catch (const xanadu::KeymapShapeUnreadable &e) {
       refusal = e.what();
     } catch (const xanadu::StoreTablesUnreadable &e) {
       refusal = e.what();
@@ -1701,7 +1709,7 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
     if (sysStore->currentVersions().empty() && !sysStore->latest().isZero()) {
       sysStore->repointCurrentVersion(sysStore->latest());
     }
-    if (kind == SystemDocKind::UI) {
+    if (kind == SystemDocKind::UI || kind == SystemDocKind::Settings) {
       const auto before   = sysStore->primaryCurrentVersion();
       const auto manifold = sysStore->rebuildManifold(before);
       // An explicit document permascroll may differ from the one that wrote

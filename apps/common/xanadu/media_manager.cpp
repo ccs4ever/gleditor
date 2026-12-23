@@ -19,7 +19,6 @@ MediaManager::MediaManager(std::filesystem::path stagingDirectory)
   if (stagingDir_.empty()) {
     stagingDir_ = std::filesystem::temp_directory_path() / "xudu_staged_media";
   }
-  std::filesystem::create_directories(stagingDir_);
 }
 
 StagedMedia
@@ -46,6 +45,9 @@ MediaManager::stageMediaFile(const std::filesystem::path &filePath) {
       sha256.substr(0, 16) + "_" + filePath.filename().string();
   const auto destPath = stagingDir_ / destFileName;
 
+  // Created on first use: every Session owns a MediaManager, and one that
+  // never stages anything should not leave an empty directory behind.
+  std::filesystem::create_directories(stagingDir_);
   if (!std::filesystem::exists(destPath)) {
     std::filesystem::copy_file(
         filePath, destPath, std::filesystem::copy_options::overwrite_existing);
@@ -70,6 +72,7 @@ StagedMedia MediaManager::stageMediaBytes(std::span<const std::uint8_t> bytes,
   const auto destFileName = sha256.substr(0, 16) + "_" + suggestedName;
   const auto destPath     = stagingDir_ / destFileName;
 
+  std::filesystem::create_directories(stagingDir_);
   {
     std::ofstream out(destPath, std::ios::binary);
     out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());

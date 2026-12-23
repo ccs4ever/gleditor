@@ -4,9 +4,9 @@
  *
  * Compiles VPL array expressions into Vortex opcodes chained along +d.spin with
  * dual-wing parameter binding (+d.grab inputs, -d.grab outputs, chained on
- * +d.step). Supports emitting executable stores (home/d.spin ending in Halt)
- * and library stores (home/d.stdlib with exported symbols along
- * +d.vars/+d.values ending in Return).
+ * +d.step). Emits an executable (home/d.spin ending in Halt, with a cursor)
+ * or a module whose one export is the result as a View with a `vpl.view`
+ * payload (vortex-module-abi.md §11.2).
  */
 #ifndef COMMON_XANADU_VPL_COMPILER_HPP
 #define COMMON_XANADU_VPL_COMPILER_HPP
@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/ast.hpp"
@@ -28,11 +29,48 @@
 
 namespace xanadu::vpl {
 
+/// The `vpl.view` payload block a View export carries (§9.5, §11.2): a
+/// record whose fields are the dimensions below, all VPL's own.
+inline constexpr std::string_view kViewPayload{"vpl.view"};
+inline constexpr std::uint32_t kViewPayloadVersion{1};
+
+/// The fields of a `vpl.view` record. The record's `origin` row is a
+/// reference cell naming the result register; its `axis` row is the first of
+/// a `+d.step` chain of reference cells, each naming an axis's dimension and
+/// carrying `negward` and `reversed` Bool rows and an optional `bound`
+/// reference to the axis's bound register; `enclosed` is a Bool; and
+/// `dependency` heads a `+d.step` chain of reference cells naming the source
+/// cells the value was computed from.
+struct ViewPayloadDimensions {
+  zigzag::DimRef origin;
+  zigzag::DimRef axis;
+  zigzag::DimRef negward;
+  zigzag::DimRef reversed;
+  zigzag::DimRef bound;
+  zigzag::DimRef enclosed;
+  zigzag::DimRef dependency;
+};
+/// Names the record's dimensions in @p core, minting those it lacks.
+[[nodiscard]] ViewPayloadDimensions
+ensureViewPayloadDimensions(zigzag::vortex::VortexCore &core);
+
+/// Registers VPL's payload schemas with @p runtime, so its contexts accept a
+/// VPL module and readExport reads its View (§6.2, §9.5).
+void registerPayloadSchemas(zigzag::vortex::abi::Runtime &runtime);
+
 struct CompilationOptions {
-  bool targetLibrary{false};            ///< Emit library store instead of exec
-  std::string moduleName{"vpl:custom"}; ///< Module name for library store
-  std::string symbolName{"main"};       ///< Exported symbol name
-  bool optimize{false};                 ///< Enable optimizations
+  /// What the compilation exports as a module (§11.2, §13.2). Without it the
+  /// program is an executable linked off home with a cursor; with it nothing
+  /// is linked off home and the result carries an unbuilt ModuleBuilder.
+  struct ModuleBuild {
+    std::string path;
+    std::string version{"1"};
+    /// The View export's name.
+    std::string view{"main"};
+  };
+
+  std::optional<ModuleBuild> module;
+  bool optimize{false}; ///< Enable optimizations
   std::unordered_map<std::string, VplView> initialBindings;
 };
 
@@ -41,6 +79,9 @@ struct CompiledBinding {
   std::vector<zigzag::DirectedDim> axes;
   /// Which axes are read in reverse (card V4b); empty when none is.
   AxisReversed reversed;
+  /// The far-end bound of each axis, as the graph registers that hold the
+  /// bound cells at run time (see AxisBounds); empty when none is bounded.
+  AxisBounds bounds;
   std::vector<zigzag::CellRef> dependencies;
   /// The bound value is an enclosed array: a box cell whose content hangs off
   /// `d.enclosure`. Valence stays `axes.size()`; enclosure is static because a
@@ -63,6 +104,8 @@ struct CompilationResult {
   std::vector<zigzag::DirectedDim> resultAxes;
   /// The result's reversed axes (see CompiledBinding).
   AxisReversed resultReversed;
+  /// The result's far-end bound registers (see CompiledBinding).
+  AxisBounds resultBounds;
   std::vector<zigzag::CellRef> resultDependencies;
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::CellRef>>
       cellDependencies;
@@ -74,6 +117,9 @@ struct CompilationResult {
   bool resultPrint{false};
   /// Set when the final result is a dimension or a vector of dimensions.
   std::optional<std::vector<zigzag::DirectedDim>> resultDimensionValues{};
+  /// The module CompilationOptions::module asked for, recorded and not yet
+  /// built.
+  std::optional<zigzag::vortex::abi::ModuleBuilder> module{};
 };
 
 class LowerContext;
@@ -98,10 +144,6 @@ public:
   [[nodiscard]] std::string
   disassemble(std::optional<zigzag::CellRef> entryOpcode,
               std::size_t maxInstructions = 1000) const;
-
-  /// Returns the opcode mnemonic for an OpcodeKind.
-  [[nodiscard]] static std::string_view
-  opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept;
 
   /// Resolves a dimension name to its DimRef, minting if non-existent.
   zigzag::DimRef resolveDimension(std::string_view name);
@@ -158,8 +200,11 @@ private:
 
   // Library / Executable structure emission
   zigzag::CellRef linkAsExecutable(zigzag::CellRef entryOp);
-  void linkAsLibrary(zigzag::CellRef entryOp, std::string_view moduleName,
-                     std::string_view symbolName);
+  /// Records the module: the result as a View whose definition is its
+  /// `vpl.view` record, and every op.
+  zigzag::vortex::abi::ModuleBuilder
+  recordModule(const CompilationOptions::ModuleBuild &build,
+               const ViewPayloadDimensions &fields);
 
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
@@ -170,16 +215,21 @@ private:
   std::vector<zigzag::CellRef> lastResultCells_;
   std::vector<zigzag::DirectedDim> lastResultAxes_;
   AxisReversed lastResultReversed_;
+  AxisBounds lastResultBounds_;
   std::vector<zigzag::CellRef> lastResultDependencies_;
 
   std::unordered_map<std::string, std::optional<zigzag::CellRef>> varBindings_;
   std::unordered_map<std::string, std::vector<zigzag::DirectedDim>> varAxes_;
   std::unordered_map<std::string, AxisReversed> varReversed_;
+  std::unordered_map<std::string, AxisBounds> varBounds_;
   std::unordered_map<std::string, CompiledBinding> assignedBindings_;
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::DirectedDim>>
       rankAxes_;
   /// Reversed axes of a view, keyed like rankAxes_; no entry means none is.
   std::unordered_map<zigzag::CellRef, AxisReversed> rankReversed_;
+  /// Far-end bound registers of a view, keyed like rankAxes_; no entry means
+  /// none is bounded.
+  std::unordered_map<zigzag::CellRef, AxisBounds> rankBounds_;
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::CellRef>>
       rankDependencies_;
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::CellRef>>

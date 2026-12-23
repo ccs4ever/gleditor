@@ -1,0 +1,393 @@
+module std:compiler:resolve
+
+import std:meta
+import std:zigzag as zz
+import std:compiler:ast
+import std:goal (tab, upto)
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+
+agent ScopeResolver {
+  var error_msg: Str := ""
+  var scope_depth: Int := 0
+  var resolved_count: Int := 0
+  var local_bindings_count: Int := 0
+  var external_refs_count: Int := 0
+  var resolve_product_text: Str := ""
+
+  // Scope identity, mirroring resolve.cpp's Scope{id, bindings,
+  // nextOrdinal}: enter_scope mints a fresh scope_id and resets the
+  // per-scope ordinal; every binding records the scope that minted it
+  // plus its ordinal there — the (scope, ordinal) pair is the binding's
+  // ScopeStamp identity. scope_id is monotonic, so among same-name
+  // bindings the highest scope_id is the innermost. The scaffold keeps
+  // at most 8 bindings and 8 nested scopes, matching the slot budget.
+  var next_scope_id: Int := 0
+  var cur_scope_id: Int := -1
+  var scope_ordinal: Int := 0
+
+  // Active scope-id stack — scN_id is the scope entered at depth N, so
+  // exit_scope restores its parent without a real map.
+  var sc1_id: Int := -1
+  var sc2_id: Int := -1
+  var sc3_id: Int := -1
+  var sc4_id: Int := -1
+  var sc5_id: Int := -1
+  var sc6_id: Int := -1
+  var sc7_id: Int := -1
+  var sc8_id: Int := -1
+
+  // Binding slots s1..s8: name, kind, stamp_scope, stamp_ord. A free
+  // slot has stamp_scope == -1.
+  var s1_name: Str := ""
+  var s1_kind: Str := ""
+  var s1_scope: Int := -1
+  var s1_ord: Int := -1
+
+  var s2_name: Str := ""
+  var s2_kind: Str := ""
+  var s2_scope: Int := -1
+  var s2_ord: Int := -1
+
+  var s3_name: Str := ""
+  var s3_kind: Str := ""
+  var s3_scope: Int := -1
+  var s3_ord: Int := -1
+
+  var s4_name: Str := ""
+  var s4_kind: Str := ""
+  var s4_scope: Int := -1
+  var s4_ord: Int := -1
+
+  var s5_name: Str := ""
+  var s5_kind: Str := ""
+  var s5_scope: Int := -1
+  var s5_ord: Int := -1
+
+  var s6_name: Str := ""
+  var s6_kind: Str := ""
+  var s6_scope: Int := -1
+  var s6_ord: Int := -1
+
+  var s7_name: Str := ""
+  var s7_kind: Str := ""
+  var s7_scope: Int := -1
+  var s7_ord: Int := -1
+
+  var s8_name: Str := ""
+  var s8_kind: Str := ""
+  var s8_scope: Int := -1
+  var s8_ord: Int := -1
+
+  // ScopeStamp of the most recent resolve_ident — the annotation a real
+  // pass would write onto the Identifier node's stamp field.
+  var last_stamp_scope: Int := -1
+  var last_stamp_ord: Int := -1
+
+  // -------------------------------------------------------------------------
+  // Scope Stack Operations
+  // -------------------------------------------------------------------------
+
+  def enter_scope(): Int {
+    if scope_depth >= 8 then {
+      error_msg := "scope depth exceeds scaffold bound"
+      0
+    } else {
+      scope_depth := scope_depth + 1
+      next_scope_id := next_scope_id + 1
+      cur_scope_id := next_scope_id
+      scope_ordinal := 0
+      // Side-effect dispatch on depth — `:=` arms yield Unit, so this is
+      // an if-chain, not a value match.
+      if scope_depth == 1 then sc1_id := cur_scope_id
+      else if scope_depth == 2 then sc2_id := cur_scope_id
+      else if scope_depth == 3 then sc3_id := cur_scope_id
+      else if scope_depth == 4 then sc4_id := cur_scope_id
+      else if scope_depth == 5 then sc5_id := cur_scope_id
+      else if scope_depth == 6 then sc6_id := cur_scope_id
+      else if scope_depth == 7 then sc7_id := cur_scope_id
+      else sc8_id := cur_scope_id
+      cur_scope_id
+    }
+  }
+
+  def scope_id_at(depth: Int): Int {
+    match depth with {
+      1 => sc1_id
+      2 => sc2_id
+      3 => sc3_id
+      4 => sc4_id
+      5 => sc5_id
+      6 => sc6_id
+      7 => sc7_id
+      8 => sc8_id
+      _ => -1
+    }
+  }
+
+  def exit_scope(): Int {
+    if scope_depth > 0 then {
+      // Clear every binding minted in the scope being exited — the C++
+      // pass drops the whole child env, so no binding leaks to the parent.
+      let exiting := cur_scope_id
+      if s1_scope == exiting then { s1_name := ""; s1_kind := ""; s1_scope := -1; s1_ord := -1 }
+      if s2_scope == exiting then { s2_name := ""; s2_kind := ""; s2_scope := -1; s2_ord := -1 }
+      if s3_scope == exiting then { s3_name := ""; s3_kind := ""; s3_scope := -1; s3_ord := -1 }
+      if s4_scope == exiting then { s4_name := ""; s4_kind := ""; s4_scope := -1; s4_ord := -1 }
+      if s5_scope == exiting then { s5_name := ""; s5_kind := ""; s5_scope := -1; s5_ord := -1 }
+      if s6_scope == exiting then { s6_name := ""; s6_kind := ""; s6_scope := -1; s6_ord := -1 }
+      if s7_scope == exiting then { s7_name := ""; s7_kind := ""; s7_scope := -1; s7_ord := -1 }
+      if s8_scope == exiting then { s8_name := ""; s8_kind := ""; s8_scope := -1; s8_ord := -1 }
+      if scope_depth == 1 then sc1_id := -1
+      else if scope_depth == 2 then sc2_id := -1
+      else if scope_depth == 3 then sc3_id := -1
+      else if scope_depth == 4 then sc4_id := -1
+      else if scope_depth == 5 then sc5_id := -1
+      else if scope_depth == 6 then sc6_id := -1
+      else if scope_depth == 7 then sc7_id := -1
+      else sc8_id := -1
+      scope_depth := scope_depth - 1
+      cur_scope_id := scope_id_at(scope_depth)
+      scope_depth
+    } else 0
+  }
+
+  // -------------------------------------------------------------------------
+  // Binding introduction — the forms resolve.cpp's walk() mints
+  // -------------------------------------------------------------------------
+
+  // `let x := e` — the initializer resolves first, then the name binds
+  // (resolve.cpp:551-568). kind tags follow the binding's syntactic form.
+  def bind_let(name: Str) {
+    bind_symbol(name, "let")
+  }
+
+  // A term's LogicVariable in binding position introduces the query
+  // variable (resolve.cpp:term, bind=true). "_" is the anonymous wildcard
+  // and binds nothing. Each bind_* succeeds, or fails when the eight
+  // slots are full.
+  def bind_term_var(name: Str) {
+    if name != "_" then bind_symbol(name, "term_var")
+  }
+
+  // `await E as x` / `await T` — the await binding stays bound in the same
+  // scope after resumption (resolve.cpp:706-719). AwaitTerm binds through
+  // term vars; AwaitEvent mints the named binding directly.
+  def bind_await(name: Str) {
+    if name != "" then bind_symbol(name, "await")
+  }
+
+  // `for x in coll` and `for (k, v) in coll` — the loop variable plus each
+  // destructured name bind in the loop's child scope only
+  // (resolve.cpp:607-620). Call once per name while the for-scope is
+  // current; "_" slots bind nothing.
+  def bind_for(name: Str) {
+    if name != "_" then bind_symbol(name, "for")
+  }
+
+  def bind_symbol(name: Str, kind: Str) {
+    local_bindings_count := local_bindings_count + 1
+    // Mint order is the ScopeStamp ordinal: each binding in the current
+    // scope takes the next ordinal, exactly like Resolver::mint.
+    let ord := scope_ordinal
+    scope_ordinal := scope_ordinal + 1
+    if s1_scope == -1 then {
+      s1_name := name; s1_kind := kind; s1_scope := cur_scope_id; s1_ord := ord
+    } else if s2_scope == -1 then {
+      s2_name := name; s2_kind := kind; s2_scope := cur_scope_id; s2_ord := ord
+    } else if s3_scope == -1 then {
+      s3_name := name; s3_kind := kind; s3_scope := cur_scope_id; s3_ord := ord
+    } else if s4_scope == -1 then {
+      s4_name := name; s4_kind := kind; s4_scope := cur_scope_id; s4_ord := ord
+    } else if s5_scope == -1 then {
+      s5_name := name; s5_kind := kind; s5_scope := cur_scope_id; s5_ord := ord
+    } else if s6_scope == -1 then {
+      s6_name := name; s6_kind := kind; s6_scope := cur_scope_id; s6_ord := ord
+    } else if s7_scope == -1 then {
+      s7_name := name; s7_kind := kind; s7_scope := cur_scope_id; s7_ord := ord
+    } else if s8_scope == -1 then {
+      s8_name := name; s8_kind := kind; s8_scope := cur_scope_id; s8_ord := ord
+    } else fail
+  }
+
+  // -------------------------------------------------------------------------
+  // Symbol Resolution & Classification
+  // -------------------------------------------------------------------------
+
+  // Innermost binding wins: the highest scope_id among name matches,
+  // mirroring the C++ env lookup that finds a name in the deepest copied
+  // scope that binds it.
+  def lookup_scope(name: Str): Int {
+    let best := -1
+    if s8_scope >= 0 & s8_name == name & s8_scope > best then best := s8_scope
+    if s7_scope >= 0 & s7_name == name & s7_scope > best then best := s7_scope
+    if s6_scope >= 0 & s6_name == name & s6_scope > best then best := s6_scope
+    if s5_scope >= 0 & s5_name == name & s5_scope > best then best := s5_scope
+    if s4_scope >= 0 & s4_name == name & s4_scope > best then best := s4_scope
+    if s3_scope >= 0 & s3_name == name & s3_scope > best then best := s3_scope
+    if s2_scope >= 0 & s2_name == name & s2_scope > best then best := s2_scope
+    if s1_scope >= 0 & s1_name == name & s1_scope > best then best := s1_scope
+    best
+  }
+
+  def lookup_kind(name: Str): Str {
+    let sc := lookup_scope(name)
+    if sc == -1 then "unresolved"
+    else if s8_scope == sc & s8_name == name then s8_kind
+    else if s7_scope == sc & s7_name == name then s7_kind
+    else if s6_scope == sc & s6_name == name then s6_kind
+    else if s5_scope == sc & s5_name == name then s5_kind
+    else if s4_scope == sc & s4_name == name then s4_kind
+    else if s3_scope == sc & s3_name == name then s3_kind
+    else if s2_scope == sc & s2_name == name then s2_kind
+    else if s1_scope == sc & s1_name == name then s1_kind
+    else "unresolved"
+  }
+
+  // The ScopeStamp ordinal of the binding lookup_scope found — the
+  // second half of the annotation pair.
+  def lookup_ord(name: Str): Int {
+    let sc := lookup_scope(name)
+    if sc == -1 then -1
+    else if s8_scope == sc & s8_name == name then s8_ord
+    else if s7_scope == sc & s7_name == name then s7_ord
+    else if s6_scope == sc & s6_name == name then s6_ord
+    else if s5_scope == sc & s5_name == name then s5_ord
+    else if s4_scope == sc & s4_name == name then s4_ord
+    else if s3_scope == sc & s3_name == name then s3_ord
+    else if s2_scope == sc & s2_name == name then s2_ord
+    else if s1_scope == sc & s1_name == name then s1_ord
+    else -1
+  }
+
+  def is_local_variable(name: Str) {
+    lookup_kind(name) == ("let" | "term_var" | "await" | "for" | "param")
+  }
+
+  def is_agent_field(name: Str) { lookup_kind(name) == "field" }
+
+  // Resolves a name and records the ScopeStamp it would annotate: an env
+  // hit yields the binding's (scope, ordinal); a miss keeps (-1, -1) so
+  // "unresolved" stays distinct from any real stamp — the checker's name
+  // error is what reports the miss, exactly like the C++ scope-only
+  // stamp.
+  def resolve_ident(name: Str): Str {
+    resolved_count := resolved_count + 1
+    let sc := lookup_scope(name)
+    if sc == -1 then {
+      external_refs_count := external_refs_count + 1
+      last_stamp_scope := -1
+      last_stamp_ord := -1
+      name
+    } else {
+      last_stamp_scope := sc
+      last_stamp_ord := lookup_ord(name)
+      name
+    }
+  }
+
+  def reset(): Int {
+    error_msg := ""
+    scope_depth := 0
+    resolved_count := 0
+    local_bindings_count := 0
+    external_refs_count := 0
+    next_scope_id := 0
+    cur_scope_id := -1
+    scope_ordinal := 0
+    last_stamp_scope := -1
+    last_stamp_ord := -1
+    sc1_id := -1; sc2_id := -1; sc3_id := -1; sc4_id := -1
+    sc5_id := -1; sc6_id := -1; sc7_id := -1; sc8_id := -1
+    s1_name := ""; s1_kind := ""; s1_scope := -1; s1_ord := -1
+    s2_name := ""; s2_kind := ""; s2_scope := -1; s2_ord := -1
+    s3_name := ""; s3_kind := ""; s3_scope := -1; s3_ord := -1
+    s4_name := ""; s4_kind := ""; s4_scope := -1; s4_ord := -1
+    s5_name := ""; s5_kind := ""; s5_scope := -1; s5_ord := -1
+    s6_name := ""; s6_kind := ""; s6_scope := -1; s6_ord := -1
+    s7_name := ""; s7_kind := ""; s7_scope := -1; s7_ord := -1
+    s8_name := ""; s8_kind := ""; s8_scope := -1; s8_ord := -1
+    0
+  }
+
+  // -------------------------------------------------------------------------
+  // Resolved-stream pass — the parser product is "f1\tf2\tf3\n" per
+  // line: decl records carry f1=="decl" (f2=keyword, f3=name), every
+  // other line f1=="tok". The scope-table defs above model resolution
+  // proper but need mutable agent state, which scalar fragments can't
+  // write; this pass is the honest v1 — decl records become symbol
+  // lines keyed on the name, tok lines pass through with their brace
+  // markers intact. Every str_slice end stays <= str_len (StrSlice
+  // backtracks past the end).
+  // -------------------------------------------------------------------------
+
+  // Field slicing is inlined as let scan expressions — the old
+  // line_f1/line_f2/line_f3 member-call chain cost ~7 invocations per
+  // field on a 3-field line, and a turn affords only ~55 member calls
+  // TOTAL. Per-line cost here is ~2 (line_next + the recursion).
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // A decl record becomes a resolved symbol line
+  // "sym\t<name>\t<kw>\t<depth>" — fields swapped so the symbol table
+  // keys on the name, depth carried through for the assembler's
+  // parentage reconstruction. name/kw slice to their tabs (not
+  // rest-of-line) so the depth field can't be swallowed into kw.
+  def resolve_decl(src: Str, pos: Int, len: Int, acc: Str,
+                   line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kw := r1 ? (tab(upto("\t")) | "")
+    let r2 := str_slice(r1, str_len(kw) + 1, str_len(r1))
+    let name := r2 ? (tab(upto("\t")) | "")
+    let depth := if str_len(name) + 1 < str_len(r2) then {
+      str_slice(r2, str_len(name) + 1, str_len(r2))
+    } else {
+      ""
+    }
+    resolve_stream(src, pos, len,
+                   acc ++ "sym\t" ++ name ++ "\t" ++ kw ++ "\t" ++
+                       depth ++ "\n")
+  }
+
+  def resolve_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "decl" then {
+        resolve_decl(src, next, len, acc, line)
+      } else {
+        resolve_stream(src, next, len, acc ++ line ++ "\n")
+      }
+    }
+  }
+
+  // Stage-entry: the resolve stage's real body — turn the parser's
+  // decl records into symbol lines and pass the rest through.
+  // resolve_product_text keeps the serialization on the agent record
+  // for audit.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    let t := zz.text_of(c)
+    let acc := resolve_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "ScopeResolver" {
+    let st := a.stage
+    let src := a.input
+    let product := run_stage(src)
+    resolve_product_text := zz.text_of(product)
+    emit StageCompleted{stage: st, product: product}
+  }
+}

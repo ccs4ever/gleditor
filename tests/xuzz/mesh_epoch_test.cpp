@@ -9,6 +9,7 @@
 #include <set>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/vortex/mesh_epoch.hpp"
 
@@ -31,7 +32,7 @@ protected:
     static std::atomic<unsigned> counter{0};
     device.bytes[0] = 1;
     directory =
-        std::filesystem::temp_directory_path() /
+        test_support::scratchRoot() /
         ("xanadu-mesh-epoch-" +
          std::to_string(
              std::chrono::steady_clock::now().time_since_epoch().count()) +

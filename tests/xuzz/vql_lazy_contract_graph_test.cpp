@@ -12,11 +12,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -71,7 +76,7 @@ std::size_t opcodeCount(const Harness &h, const CompilationResult &program,
 
 struct TempDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_lazy_contract_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -94,7 +99,7 @@ TEST(VQLLazyContractGraphTest,
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_GT(opcodeCount(compiledHarness, compiled, OpcodeKind::ScopedChoice),
             0U);
-  EXPECT_GT(opcodeCount(compiledHarness, compiled, OpcodeKind::VqlFieldProbe),
+  EXPECT_GT(opcodeCount(compiledHarness, compiled, OpcodeKind::ProbeNamedLink),
             0U);
 
   for (const int valueKind : {0, 1, 2}) {
@@ -139,7 +144,7 @@ TEST(VQLLazyContractGraphTest,
       "nested($outer)";
   const auto compiled = h.compile(source, {{"outer", {outer}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::InvokeFrame), 0U);
 
@@ -185,7 +190,7 @@ TEST(VQLLazyContractGraphTest,
   const CellRef itemB = h.arena.makeCell("b");
   const auto compiled = h.compile(mixedSource, {{"items", {itemA, itemB}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlBoxScalar), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::BoxScalar), 0U);
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::InvokeFrame), 0U);
   const auto result = h.run(mixedSource, {{"items", {itemA, itemB}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -245,7 +250,7 @@ TEST(VQLLazyContractGraphTest,
   const auto compiled = h.compile(source, {{"items", {values[0], values[1]}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
   const auto result =
       h.run(source, {{"items", {values[0], values[1], values[2]}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -385,6 +390,9 @@ TEST(VQLLazyContractGraphTest, GraphRunsAfterSourceVmAstAndStoreReload) {
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -398,6 +406,7 @@ TEST(VQLLazyContractGraphTest, GraphRunsAfterSourceVmAstAndStoreReload) {
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   vm.setContractCoordinator(coordinator);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
@@ -407,12 +416,13 @@ TEST(VQLLazyContractGraphTest, GraphRunsAfterSourceVmAstAndStoreReload) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto terminal = *entry;
   auto next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     terminal = *next;
     next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultSlots = core.inputsOf(*next);
+  ASSERT_EQ(vm.getOpcodeKind(terminal), OpcodeKind::Nop);
+  ASSERT_EQ(arena.textOf(terminal), "#TEST_RESULT_PORTS");
+  const auto resultSlots = core.inputsOf(terminal);
   ASSERT_EQ(resultSlots.size(), 1U);
   const auto results = vm.resultCells(resultSlots.front());
   ASSERT_EQ(results.size(), 1U);
@@ -430,26 +440,22 @@ TEST(VQLLazyContractGraphTest, HostAndMeshVqueryRoutesExecuteCallDefaultGraph) {
   ASSERT_EQ(hostResult->size(), 1U);
   EXPECT_EQ(host.core().arena().textOf(hostResult->front()), "routed");
 
-  namespace mesh        = zigzag::vortex::mesh;
-  const auto meshResult = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                         {.maxCycles      = 100'000,
-                                          .maxCells       = 100'000,
-                                          .maxSolutions   = 16,
-                                          .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshResult =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &arena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = meshResult->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.textOf(*output), "routed");
 }
 

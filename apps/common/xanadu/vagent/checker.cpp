@@ -23,12 +23,54 @@ namespace {
 
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
-Type optional(Type element) { return {"Opt", {std::move(element)}}; }
+inline bool isLiteralZero(const Expr &expr) noexcept {
+  if (expr.kind != ExprKind::Integer) return false;
+  auto text = expr.text;
+  std::erase(text, '_');
+  const bool hex = text.starts_with("0x") || text.starts_with("0X");
+  std::uint64_t val{};
+  const auto parsed =
+      std::from_chars(text.data() + (hex ? 2 : 0), text.data() + text.size(),
+                      val, hex ? 16 : 10);
+  return (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
+          val == 0);
+}
+inline bool isRefutablePattern(const Expr &pat) noexcept {
+  switch (pat.kind) {
+  case ExprKind::WildcardPattern:
+  case ExprKind::LogicVariable:
+    return false;
+  case ExprKind::TuplePattern:
+  case ExprKind::Tuple:
+    for (const auto &child : pat.children) {
+      if (child && isRefutablePattern(*child)) return true;
+    }
+    return false;
+  case ExprKind::RecordPattern:
+    for (const auto &child : pat.children) {
+      if (child && isRefutablePattern(*child)) return true;
+    }
+    return false;
+  default:
+    return true;
+  }
+}
+inline bool expressionDiverges(const Expr &expr) noexcept {
+  if (expr.kind == ExprKind::Return || expr.kind == ExprKind::Fail ||
+      expr.kind == ExprKind::Terminate)
+    return true;
+  if (expr.kind == ExprKind::Block && !expr.children.empty()) {
+    for (const auto &child : expr.children) {
+      if (child && expressionDiverges(*child)) return true;
+    }
+  }
+  return false;
+}
 const Type unit    = named("()");
 const Type bottom  = named("<bottom>");
 const Type unknown = named("<unknown>");
 const Type any     = named("<any>");
-const Type absent  = named("<none>");
+const Type absent  = named("none");
 
 bool snake(std::string_view name) {
   return !name.empty() &&
@@ -36,6 +78,17 @@ bool snake(std::string_view name) {
           (name.front() >= 'a' && name.front() <= 'z')) &&
          std::ranges::none_of(name,
                               [](char c) { return c >= 'A' && c <= 'Z'; });
+}
+bool screaming(std::string_view name) {
+  return !name.empty() &&
+         (name.front() == '_' ||
+          (name.front() >= 'A' && name.front() <= 'Z')) &&
+         std::ranges::all_of(name,
+                             [](char c) {
+                               return (c >= 'A' && c <= 'Z') ||
+                                      (c >= '0' && c <= '9') || c == '_';
+                             }) &&
+         std::ranges::any_of(name, [](char c) { return c >= 'A' && c <= 'Z'; });
 }
 bool pascal(std::string_view name) {
   return !name.empty() && name.front() >= 'A' && name.front() <= 'Z';
@@ -52,7 +105,15 @@ bool numeric(const Type &type) {
 // sealed artifact as artifact data.
 bool literalExpressible(const Type &type) {
   return type.name == "Int" || type.name == "Float" || type.name == "Str" ||
-         type.name == "Bool" || type.name == "()";
+         type.name == "()";
+}
+// Track 1C item 5's canonical map domains, enforced at both formation
+// sites (validateType's Map arm and literal inference). K is the ordered
+// scalar set: Cell is the one surface cell-reference type — CellRef stays
+// a C++-internal name and MicroVersion orders lexicographically at the VM
+// boundary, inverting OSMIC names, so neither may key a map.
+bool mapKeyType(std::string_view name) noexcept {
+  return name == "Str" || name == "Int" || name == "Cell";
 }
 bool sameDeadline(const Expr *left, const Expr *right) {
   if (!left || !right) return left == right;
@@ -88,6 +149,24 @@ bool signaturesEquivalent(const Decl &left, const Decl &right) {
     if (left.parameters[i].type != right.parameters[i].type) return false;
   return true;
 }
+bool isReservedDescriptorParamName(std::string_view name) {
+  return name == "result" || name == "produced" || name == "pure" ||
+         name == "closed" || name == "arity";
+}
+bool isStdMetaReservedName(std::string_view name) {
+  return name == "run" || name == "value_of" || name == "register" ||
+         name == "register_all" || name == "registration" ||
+         name == "dim_named" || name == "as_body" || name == "head_of" ||
+         name == "var_of" || name == "make_cell" || name == "boot_writer" ||
+         name == "boot_linker" || name == "join_batch" ||
+         name == "build_fragment" || name == "compile_fragment" ||
+         name == "grab_of" || name == "step_of" || name == "values_of" ||
+         name == "set_values" || name == "set_var" || name == "link_of" ||
+         name == "links_of" || name == "set_link" || name == "append_link" ||
+         name == "mint_op" || name == "op_bind_in" || name == "op_bind_out" ||
+         name == "none_cell" || name == "str_to_double";
+}
+
 bool directWaitPosition(const Expr &expression) {
   return expression.kind == ExprKind::Call ||
          expression.kind == ExprKind::Ask ||
@@ -95,9 +174,10 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::AwaitEvent;
 }
 
+// Reading an emptiable place yields its value's type; an empty place
+// fails the read.
 Type read(Type type) {
-  if (type.name == "Opt" && type.arguments.size() == 1)
-    return type.arguments.front();
+  if (isEmptiable(type)) return type.arguments.front();
   return type;
 }
 
@@ -144,6 +224,9 @@ struct Context {
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
+  // While a `def` with no declared result is checked, each `return`
+  // records its value type here so the body's result can be inferred.
+  std::vector<Type> *returns{};
   std::size_t depth{};
 };
 struct Function {
@@ -225,7 +308,22 @@ private:
   bool subtype(std::string_view actual, std::string_view expected) const;
   bool compatible(const Type &actual, const Type &expected) const;
   void expectType(const Type &actual, const Type &expected, SourceLocation loc);
-  void validateType(const Type &type, SourceLocation loc);
+  // A delivery target names a member, or a place that may hold one:
+  // `for p` with p empty fails as any read of an empty place does.
+  bool deliveryTarget(const Type &type, std::string_view base) const;
+  void expectDelivery(const Type &actual, std::string_view base,
+                      SourceLocation loc);
+  void validateType(const Type &type, SourceLocation loc,
+                    bool signatureResult = false);
+  // P39's deferred map-value categories, shared by validateType's Map arm
+  // and literal inference. Returns the category a diagnostic names,
+  // empty when the type is admitted; a member so the builtin-vs-user
+  // Event distinction can consult global().
+  std::string_view deferredMapValueCategory(std::string_view name) const;
+  // True when `name` can head a qualified call — an import's alias or
+  // module path, a capacity name, or a builtin pseudo-capacity — the
+  // qualifier-keyed signature tables' namespace, never a value binding.
+  bool qualifiedCallBase(std::string_view name) const;
   Environment environment(const Decl *owner) const;
   Environment copyEnvironment(const Environment &env, SourceLocation loc) const;
   void parameters(const Decl &declaration);
@@ -252,6 +350,10 @@ private:
   // value is legal to bind, it only leaves the name unclosed.
   bool staticClosed(const Expr &expression, Environment &env, const Decl *owner,
                     bool diagnose);
+  void checkPattern(const Expr &pat, const Type &targetType,
+                    Environment &armEnv, Context context,
+                    std::vector<std::string> &coveredConstructors,
+                    bool &hasWildcard);
   Type infer(const Expr &expression, Environment &env, Context context);
   Type condition(const Expr &expression, Environment &env, Context context);
   Type place(const Expr &expression, Environment &env, Context context);
@@ -304,6 +406,22 @@ private:
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
   std::map<const Decl *, const Decl *> methodOwners_;
+  // A `def` with no `: T` takes its result type from its body. Callers
+  // may reach a method before the declaration walk does, so the method is
+  // checked on demand; `inferring_` names the ones mid-check, which a
+  // recursive call cannot see through.
+  std::map<const Decl *, Type> inferred_;
+  std::set<const Decl *> inferring_;
+  std::set<const Decl *> checkedMethods_;
+  bool infersResult(const Decl &method) const;
+  Type methodResult(const Decl &method, SourceLocation use);
+
+public:
+  const std::map<const Decl *, Type> &inferredResults() const {
+    return inferred_;
+  }
+
+private:
   std::set<std::pair<const Decl *, const Decl *>> checkedGoals_;
   std::set<const Decl *> checkedGoalDeclarations_;
   std::map<const Decl *, std::map<std::string, const Decl *>> capacityCache_;
@@ -644,7 +762,7 @@ void Checker::reservedName(std::string_view name, SourceLocation loc) {
            loc);
   }
   if (name == "splice" || name == "static" ||
-      (metaImported_ && (name == "run" || name == "value_of"))) {
+      (metaImported_ && isStdMetaReservedName(name))) {
     report(DiagnosticCode::InvalidIdentifier,
            "'" + std::string(name) +
                "' is a reserved contextual keyword; declarations and "
@@ -657,15 +775,23 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   if (actual == bottom || actual == unknown || expected == unknown ||
       actual == any || expected == any)
     return true;
-  if (expected.name == "Opt" && expected.arguments.size() == 1) {
+  // An emptiable place accepts `none` and its value type; a value is
+  // never emptiable, so only a place-to-place copy sees one on the left.
+  if (isEmptiable(expected)) {
     if (actual == absent) return true;
-    if (actual.name == "Opt" && actual.arguments.size() == 1)
-      return compatible(actual.arguments.front(), expected.arguments.front());
-    return compatible(actual, expected.arguments.front());
+    return compatible(read(actual), expected.arguments.front());
+  }
+  // §10.4's CellValue is the surface spelling of the scalar union
+  // {Str, Int, Float}: a member type fits the union slot, the union
+  // itself never fits a member slot (it falls through to the name check).
+  if (expected.name == "CellValue") {
+    return actual.name == "Str" || actual.name == "Int" ||
+           actual.name == "Float" || actual.name == "CellValue";
   }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
-  // any result type, while Code<T> stays invariant in T (§5.2 — a
-  // Code<Int> never fits a Str slot or a Code<Str>).
+  // any result type. Code<T> is covariant in T through the pairwise
+  // compatible() recursion below (Code<Int> fits Code<Any>), though a
+  // Code<Int> still never fits a Str slot or a Code<Str>.
   if (expected.name == "Code" && expected.arguments.empty() &&
       actual.name == "Code")
     return true;
@@ -683,24 +809,98 @@ void Checker::expectType(const Type &actual, const Type &expected,
            "expected " + typeName(expected) + ", got " + typeName(actual), loc);
   }
 }
-void Checker::validateType(const Type &type, SourceLocation loc) {
+bool Checker::deliveryTarget(const Type &type, std::string_view base) const {
+  // Defer to compatible() so bottom/unknown/any and subtype admission
+  // still apply to the bare member and its list form.
+  const Type t = read(type);
+  const Type bare{std::string{base}, {}};
+  return compatible(t, bare) || compatible(t, list(bare));
+}
+void Checker::expectDelivery(const Type &actual, std::string_view base,
+                             SourceLocation loc) {
+  if (!deliveryTarget(actual, base)) {
+    report(DiagnosticCode::TypeMismatch,
+           "expected " + std::string{base} + ", got " + typeName(actual), loc);
+  }
+}
+bool Checker::qualifiedCallBase(std::string_view name) const {
+  for (const auto &imported : program_.imports)
+    if (imported.path == name || (imported.alias && *imported.alias == name))
+      return true;
+  // The builtin pseudo-capacities carry no decl; user capacities do.
+  // Either way the name heads function()'s qualifier tables — and can
+  // never be a value binding, which the language keeps snake_case.
+  if (name == "Clock" || name == "Schedules" || name == "Logging" ||
+      name == "Accepts")
+    return true;
+  const auto *decl = global(name);
+  return decl && decl->kind == DeclKind::Capacity;
+}
+std::string_view
+Checker::deferredMapValueCategory(std::string_view name) const {
+  // Agent-runtime handles are mechanically cell-index storable but
+  // semantically deferred pending a residency review, and Result is
+  // return-type-only. A user declaration under one of these names
+  // shadows the builtin category — the same resolution validateType's
+  // `user` arm applies — and stays admitted like any other record.
+  const auto *decl = global(name);
+  const bool user =
+      decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
+  if (user) return {};
+  if (name == "Result") return "return-type-only Result";
+  if (name == "Agent" || name == "Space" || name == "Intention" ||
+      name == "Timer" || name == "Event")
+    return "agent-runtime handle";
+  return {};
+}
+void Checker::validateType(const Type &type, SourceLocation loc,
+                           bool signatureResult) {
   static const std::set<std::string_view> scalars{
-      "Int",   "Float", "Str",       "Bool",  "()",    "Duration", "Time",
-      "Agent", "Space", "Intention", "Timer", "Event", "Cell",     "Code"};
+      "Int",   "Float",        "Str",       "()",         "Duration", "Time",
+      "Agent", "Space",        "Intention", "Timer",      "Event",    "Cell",
+      "Code",  "MicroVersion", "CellValue", "ZigzagError"};
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
-  std::size_t arity = type.name == "List" || type.name == "Opt" ? 1U
-                      : type.name == "Map"                      ? 2U
-                                                                : 0U;
+  // A user declaration shadows the builtin Result generic the way it
+  // shadows Event in deferredMapValueCategory — `record Result` stays an
+  // ordinary value type rather than inheriting the 2-argument arity.
+  const bool builtinResult = type.name == "Result" && !user;
+  std::size_t arity        = type.name == "List"                   ? 1U
+                             : type.name == "Map" || builtinResult ? 2U
+                                                                   : 0U;
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
   // bare Code the §6.1 wildcard.
   const bool codeArity = type.name == "Code" && type.arguments.size() <= 1;
-  require(scalars.contains(type.name) || user || arity != 0 || codeArity,
+  // `(T1, T2, …)` is a first-class type (P35): arity is the element count,
+  // so the fixed-arity check below cannot apply — each argument is still
+  // validated recursively at the end of this function.
+  const bool tupleType = type.name == "Tuple" && !type.arguments.empty();
+  require(scalars.contains(type.name) || user || arity != 0 || codeArity ||
+              tupleType,
           DiagnosticCode::UnknownName, "unknown type '" + type.name + "'", loc);
-  require(codeArity || type.arguments.size() == arity,
+  require(codeArity || tupleType || type.arguments.size() == arity,
           DiagnosticCode::TypeMismatch,
           "wrong number of type arguments for '" + type.name + "'", loc);
+  // Track 4C item 6: Result<T, E> is admitted for signature returns only —
+  // every other position (parameters, fields, lets, fragment params, and
+  // any nested occurrence) is the deferred value-position use Track 1C
+  // item 5 reserves.
+  require(!builtinResult || signatureResult, DiagnosticCode::TypeMismatch,
+          "'Result<T, E>' is admitted only as a signature result type", loc);
+  if (type.name == "Map" && type.arguments.size() == 2) {
+    const auto &key = type.arguments.front();
+    require(mapKeyType(key.name), DiagnosticCode::TypeMismatch,
+            "map key type must be Str, Int or Cell, got " + typeName(key), loc);
+    const auto &value = type.arguments.back();
+    if (const auto category = deferredMapValueCategory(value.name);
+        !category.empty()) {
+      report(DiagnosticCode::TypeMismatch,
+             "map value type '" + typeName(value) + "' is deferred (" +
+                 std::string(category) + ")",
+             loc);
+    }
+  }
   for (const auto &argument : type.arguments) validateType(argument, loc);
 }
 
@@ -714,7 +914,7 @@ Environment Checker::environment(const Decl *owner) const {
   auto cached = ownerEnvironments_.find(owner);
   if (cached == ownerEnvironments_.end()) {
     Environment env{{"self", {named("Agent"), false, 0}},
-                    {"parent", {optional(named("Agent")), false, 0}},
+                    {"parent", {emptiable(named("Agent")), false, 0}},
                     {"inner", {named("Space"), false, 0}},
                     {"outer", {named("Space"), false, 0}}};
     if (owner) {
@@ -725,7 +925,7 @@ Environment Checker::environment(const Decl *owner) const {
       for (const auto &item : owner->members) {
         resolutionWork(item.loc);
         if (item.kind == DeclKind::Field && item.result)
-          env[item.name] = {*item.result, true, 0};
+          env[item.name] = {*placeType(item), true, 0};
       }
     }
     cached = ownerEnvironments_.emplace(owner, std::move(env)).first;
@@ -742,6 +942,12 @@ void Checker::parameters(const Decl &decl) {
     require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
             "parameter/field names must be snake_case", parameter.loc);
     reservedName(parameter.name, parameter.loc);
+    if (isReservedDescriptorParamName(parameter.name)) {
+      report(DiagnosticCode::InvalidIdentifier,
+             "parameter name '" + parameter.name +
+                 "' is reserved for fragment descriptor metadata (P2)",
+             parameter.loc);
+    }
     require(names.insert(parameter.name).second, DiagnosticCode::DuplicateName,
             "duplicate parameter/field '" + parameter.name + "'",
             parameter.loc);
@@ -777,8 +983,8 @@ void Checker::capacityMethods(const Decl &capacity,
 std::optional<Type> Checker::fieldType(const Type &type,
                                        std::string_view name) const {
   if (event(type.name)) {
-    if (name == "source") return optional(named("Agent"));
-    if (name == "space") return optional(named("Space"));
+    if (name == "source") return emptiable(named("Agent"));
+    if (name == "space") return emptiable(named("Space"));
     if (name == "time") return named("Time");
     if (name == "ordinal") return named("Int");
     if (type.name == "GoalAchieved" || type.name == "GoalFailed" ||
@@ -844,7 +1050,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       resolutionWork(parameter.loc);
       result.parameters.push_back(parameter.type);
     }
-    result.result      = method.result.value_or(unit);
+    result.result      = methodResult(method, callee.loc);
     result.effect      = method.effect;
     result.declaration = &method;
     return result;
@@ -914,6 +1120,20 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "members")
       return builtin({named("Space")}, list(named("Agent")));
     if (name == "children") return builtin({}, list(named("Agent")));
+    if (name == "abs") return builtin({named("Int")}, named("Int"));
+    if (name == "min" || name == "max")
+      return builtin({named("Int"), named("Int")}, named("Int"));
+    if (name == "clamp")
+      return builtin({named("Int"), named("Int"), named("Int")}, named("Int"));
+    if (name == "trim" || name == "to_lower" || name == "to_upper")
+      return builtin({named("Str")}, named("Str"));
+    if (name == "str_len") return builtin({named("Str")}, named("Int"));
+    if (name == "byte_at")
+      return builtin({named("Str"), named("Int")}, named("Int"));
+    if (name == "str_slice")
+      return builtin({named("Str"), named("Int"), named("Int")}, named("Str"));
+    if (name == "int_to_str") return builtin({named("Int")}, named("Str"));
+    if (name == "str_to_int") return builtin({named("Str")}, named("Int"));
   }
   if ((!qualifier || *qualifier == "Clock") && name == "now")
     return builtin({}, named("Time"));
@@ -942,12 +1162,87 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
   if (goalImported) {
     if (name == "tab" || name == "move")
       return builtin({named("Int")}, named("Str"));
+    if (name == "tab_end") return builtin({}, named("Str"));
     if (name == "find" || name == "match" || name == "upto" || name == "many" ||
         name == "any")
       return builtin({named("Str")}, named("Int"));
     if (name == "bal") return builtin({}, named("Int"));
     if (name == "subject") return builtin({}, named("Str"));
     if (name == "pos") return builtin({}, named("Int"));
+  }
+  bool hypertimeCallable = false;
+  for (const auto &imported : program_.imports) {
+    resolutionWork(imported.loc, 1 + imported.symbols.size());
+    if (imported.path != "std:hypertime") continue;
+    const bool selected =
+        imported.symbols.empty() ||
+        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+    const bool qualified =
+        !qualifier || *qualifier == imported.alias.value_or("std:hypertime");
+    hypertimeCallable = hypertimeCallable || (selected && qualified);
+  }
+  if (hypertimeCallable || (qualifier && *qualifier == "std:hypertime")) {
+    if (name == "lca")
+      return builtin({named("MicroVersion"), named("MicroVersion")},
+                     named("MicroVersion"));
+    if (name == "path")
+      return builtin({named("MicroVersion")}, list(named("MicroVersion")));
+    if (name == "is_ancestor_of")
+      return builtin({named("MicroVersion"), named("MicroVersion")}, unit);
+    if (name == "depth") return builtin({named("MicroVersion")}, named("Int"));
+    if (name == "jump_ancestor")
+      return builtin({named("MicroVersion"), named("Int")},
+                     named("MicroVersion"));
+    if (name == "parent" || name == "next")
+      return builtin({named("MicroVersion")}, named("MicroVersion"));
+    if (name == "children")
+      return builtin({named("MicroVersion")}, list(named("MicroVersion")));
+    if (name == "branch")
+      return builtin({named("MicroVersion"), named("Int")},
+                     named("MicroVersion"));
+    if (name == "branch_letters") return builtin({named("Int")}, named("Str"));
+    if (name == "latest" || name == "head")
+      return builtin({}, named("MicroVersion"));
+    if (name == "heads") return builtin({}, list(named("MicroVersion")));
+    if (name == "repoint_head")
+      return builtin({named("MicroVersion")}, unit, false);
+    if (name == "to_str") return builtin({named("MicroVersion")}, named("Str"));
+    if (name == "parse") return builtin({named("Str")}, named("MicroVersion"));
+  }
+  // §10.4's ZigZag surface is qualifier-keyed only: nothing here answers
+  // an unqualified name, so std:meta's own `make_cell` keeps its
+  // resolution and a program without the import rejects the call
+  // outright. Purity follows the verb: text_of is the one read; the rest
+  // allocate, mint, mutate or commit.
+  bool zigzagCallable = false;
+  for (const auto &imported : program_.imports) {
+    resolutionWork(imported.loc, 1 + imported.symbols.size());
+    if (imported.path != "std:zigzag") continue;
+    const bool selected =
+        imported.symbols.empty() ||
+        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+    const bool qualified =
+        qualifier && *qualifier == imported.alias.value_or("std:zigzag");
+    zigzagCallable = zigzagCallable || (selected && qualified);
+  }
+  if (zigzagCallable) {
+    if (name == "make_cell")
+      return builtin({named("Str")}, named("Cell"), false);
+    if (name == "text_of") return builtin({named("Cell")}, named("Str"));
+    if (name == "set_text")
+      return builtin({named("Cell"), named("Str")}, unit, false);
+    if (name == "set_value")
+      return builtin({named("Cell"), named("CellValue")}, unit, false);
+    if (name == "resolve_dim")
+      return builtin({named("Str")}, named("Cell"), false);
+    if (name == "follow")
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
+    if (name == "set_link")
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
+    if (name == "int_of") return builtin({named("Cell")}, named("Int"), false);
+    if (name == "promote")
+      return builtin({named("Cell"), named("Int")}, named("MicroVersion"),
+                     false);
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.
@@ -968,27 +1263,72 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     const auto code = [](Type element) {
       return Type{"Code", {std::move(element)}};
     };
+    const auto fragment = Type{"Code", {}};
+    const auto bodyCode = code(unit);
     if (name == "program" || name == "agent_cell")
       return builtin({}, named("Cell"));
-    if (name == "module_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+    if (name == "none_cell") return builtin({}, named("Int"));
+    if (name == "str_to_double") return builtin({named("Str")}, named("Float"));
+    if (name == "module_named") return builtin({named("Str")}, named("Cell"));
     if (name == "symbol_named")
-      return builtin({named("Str"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Str"), named("Str")}, named("Cell"));
     if (name == "clauses_of")
       return builtin({named("Cell")}, list(named("Cell")));
     if (name == "test_of" || name == "body_of")
-      return builtin({named("Cell")}, optional(code(named("Cell"))));
-    if (name == "plan_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell")}, code(named("Cell")));
+    if (name == "plan_named") return builtin({named("Str")}, named("Cell"));
     if (name == "code_named")
-      return builtin({named("Str")}, optional(code(named("Cell"))));
-    if (name == "label_of")
-      return builtin({named("Cell")}, optional(named("Str")));
-    if (name == "validate") return builtin({named("Cell")}, named("Bool"));
-    if (name == "weight_of")
-      return builtin({named("Cell")}, optional(named("Float")));
+      return builtin({named("Str")}, code(named("Cell")));
+    if (name == "label_of") return builtin({named("Cell")}, named("Str"));
+    if (name == "validate") return builtin({named("Cell")}, unit);
+    if (name == "weight_of") return builtin({named("Cell")}, named("Float"));
+    if (name == "patch_heads")
+      return builtin({named("Cell")}, list(named("Cell")));
     if (name == "value_of") return builtin({named("Cell")}, any);
     if (name == "next_rand") return builtin({named("Cell")}, named("Int"));
+    if (name == "register")
+      return builtin({named("Cell")}, code(named("Cell")), false);
+    if (name == "register_all")
+      return builtin({list(named("Cell"))}, list(code(named("Cell"))), false);
+    if (name == "registration") return builtin({named("Cell")}, named("Str"));
+    if (name == "dim_named") return builtin({named("Str")}, named("Cell"));
+    if (name == "as_body") return builtin({fragment}, bodyCode);
+    if (name == "head_of") return builtin({fragment}, named("Cell"));
+    if (name == "var_of")
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
+    if (name == "make_cell") return builtin({any}, named("Cell"), false);
+    if (name == "boot_writer" || name == "boot_linker")
+      return builtin({}, code(named("Cell")));
+    if (name == "join_batch") return builtin({named("Cell")}, unit, false);
+    if (name == "build_fragment")
+      return builtin({named("Cell")}, named("Cell"), false);
+    if (name == "compile_fragment")
+      return builtin({named("Str"), any, named("Str"), named("Cell")},
+                     code(named("Cell")), false);
+    if (name == "grab_of" || name == "step_of" || name == "values_of")
+      return builtin({named("Cell")}, named("Cell"));
+    if (name == "set_values")
+      return builtin({named("Cell"), named("Cell")}, unit, false);
+    if (name == "set_var")
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
+    if (name == "link_of")
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
+    // link_of fails when the cell has no link along dim; link_or answers
+    // the fallback instead, so a read that may miss never fails.
+    if (name == "link_or")
+      return builtin({named("Cell"), named("Str"), named("Cell")},
+                     named("Cell"), false);
+    if (name == "links_of")
+      return builtin({named("Cell"), named("Str")}, list(named("Cell")));
+    if (name == "set_link" || name == "append_link")
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
+    // Opcode-graph authoring: mint_op takes the ABI label or the
+    // persisted kind int (`any` — the arity table's own dual); the
+    // bind verbs wire one operand through the OpHandle slot protocol.
+    // All three mutate arena state — impure like every cell writer.
+    if (name == "mint_op") return builtin({any}, named("Cell"), false);
+    if (name == "op_bind_in" || name == "op_bind_out")
+      return builtin({named("Cell"), named("Cell")}, unit, false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
     // learn_* twins — the "conditional on P16" flag means transport of
     // the patch records is phase 6's seam, while the session machinery
@@ -997,8 +1337,6 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     // A bare `Code` parameter is the parameterized wildcard —
     // `Type{"Code", {}}` accepts `Code<T>` for any T (`compatible`'s
     // empty-argument arm); `body` pins `Code<()>` explicitly.
-    const auto fragment = Type{"Code", {}};
-    const auto bodyCode = code(unit);
     if (name == "graft_plan" || name == "learn_plan")
       return builtin({named("Str"), named("Str"), fragment, bodyCode}, unit,
                      false);
@@ -1131,7 +1469,9 @@ void Checker::arguments(const Expr &expression, const std::vector<Type> &types,
   require(count == types.size(), DiagnosticCode::TypeMismatch,
           "wrong number of call arguments", expression.loc);
   for (std::size_t i = 0; i < count; ++i) {
-    auto actual = infer(*expression.children[i + 1], env, operand(context));
+    auto argContext = operand(context);
+    if (i < types.size()) argContext.result = types[i];
+    auto actual = infer(*expression.children[i + 1], env, argContext);
     if (i < types.size())
       expectType(actual, types[i], expression.children[i + 1]->loc);
   }
@@ -1263,6 +1603,61 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
       break;
     }
   }
+  const auto *calleeExpr = expression.children.front().get();
+  if (calleeExpr && calleeExpr->kind == ExprKind::Field &&
+      !calleeExpr->children.empty()) {
+    // A call qualifier names no value — the qualifier-keyed signature
+    // tables own it. Reading it as an expression would mint a spurious
+    // 'unknown name' before function() ever runs.
+    const auto &baseExpr     = *calleeExpr->children.front();
+    const bool qualifiedBase = baseExpr.kind == ExprKind::Identifier &&
+                               qualifiedCallBase(baseExpr.text);
+    auto baseType =
+        qualifiedBase ? unknown : infer(baseExpr, env, operand(context));
+    if (baseType.name == "Map" && baseType.arguments.size() == 2) {
+      if (calleeExpr->text == "get") {
+        require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
+                "map.get requires 1 argument", expression.loc);
+        if (expression.children.size() >= 2) {
+          expectType(infer(*expression.children[1], env, operand(context)),
+                     baseType.arguments[0], expression.children[1]->loc);
+        }
+        // A key with no entry fails the get.
+        return baseType.arguments[1];
+      }
+      if (calleeExpr->text == "set") {
+        require(expression.children.size() == 3, DiagnosticCode::TypeMismatch,
+                "map.set requires 2 arguments", expression.loc);
+        if (expression.children.size() >= 3) {
+          expectType(infer(*expression.children[1], env, operand(context)),
+                     baseType.arguments[0], expression.children[1]->loc);
+          expectType(infer(*expression.children[2], env, operand(context)),
+                     baseType.arguments[1], expression.children[2]->loc);
+        }
+        return baseType;
+      }
+      if (calleeExpr->text == "contains" || calleeExpr->text == "has") {
+        require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
+                "map." + calleeExpr->text + " requires 1 argument",
+                expression.loc);
+        if (expression.children.size() >= 2) {
+          expectType(infer(*expression.children[1], env, operand(context)),
+                     baseType.arguments[0], expression.children[1]->loc);
+        }
+        return unit;
+      }
+      if (calleeExpr->text == "keys") {
+        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
+                "map.keys takes no arguments", expression.loc);
+        return list(baseType.arguments[0]);
+      }
+      if (calleeExpr->text == "len") {
+        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
+                "map.len takes no arguments", expression.loc);
+        return named("Int");
+      }
+    }
+  }
   auto signature = function(*expression.children.front(), context.owner);
   if (!signature) {
     for (std::size_t i = 1; i < expression.children.size(); ++i)
@@ -1318,6 +1713,11 @@ Type Checker::place(const Expr &expression, Environment &env, Context context) {
     return unknown;
   }
   if (expression.kind == ExprKind::Index && expression.children.size() == 2) {
+    if (isLiteralZero(*expression.children[1])) {
+      report(DiagnosticCode::InvalidPosition,
+             "Index 0 is invalid in 1-based indexing; indices start at 1",
+             expression.children[1]->loc);
+    }
     (void)place(*expression.children.front(), env, context);
     auto base  = infer(*expression.children.front(), env, operand(context));
     auto index = infer(*expression.children[1], env, operand(context));
@@ -1409,8 +1809,9 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
                   "missing record field '" + param.name + "'", argument.loc);
             return;
           }
-        expectType(infer(argument, env, operand(context)), expected,
-                   argument.loc);
+        auto argContext = operand(context);
+        if (expected != unknown) argContext.result = expected;
+        expectType(infer(argument, env, argContext), expected, argument.loc);
       };
   for (std::size_t i = 0; i < expression.children.size(); ++i) {
     const auto expected = i < predicate->parameters.size()
@@ -1426,13 +1827,7 @@ Type Checker::condition(const Expr &expression, Environment &env,
   context.pure        = true;
   context.stageEffect = false;
   context.suspend     = false;
-  auto value          = infer(expression, env, context);
-  if (value.name == "Bool" &&
-      !(expression.kind == ExprKind::Binary && comparison(expression.text)))
-    report(DiagnosticCode::TypeMismatch,
-           "a Bool condition must compare with '== true' or '== false'",
-           expression.loc);
-  return value;
+  return infer(expression, env, context);
 }
 
 void Checker::deadline(const Expr *expression, Environment &env,
@@ -1530,7 +1925,6 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Float:
   case ExprKind::String:
   case ExprKind::Duration:
-  case ExprKind::Boolean:
   case ExprKind::None:
   case ExprKind::Unit:
     return closed;
@@ -1569,12 +1963,11 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Call: {
     // §5.5's stage-0 call surface: a pure, non-effect member `def` of
     // the enclosing *agent* is callable — the member pre-pass mints
-    // its module symbol before any body emits, and the deferred eval
-    // runs after the member walk, so the RunCall's `sym +d.values →
-    // head` hop resolves in the compile arena whatever the member
-    // order. `run`, host/effect calls, builtins, qualified capcalls
-    // and calls under a non-agent owner stay refused — stage-0 has no
-    // host channel and no runtime owner.
+    // its head before any body emits, and the deferred eval runs after
+    // the member walk, so the RunCall's head carries its body in the
+    // compile arena whatever the member order. `run`, host/effect calls,
+    // builtins, qualified capcalls and calls under a non-agent owner stay
+    // refused — stage-0 has no host channel and no runtime owner.
     const auto *callee = expression.children.empty()
                              ? nullptr
                              : expression.children.front().get();
@@ -1687,6 +2080,143 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   }
 }
 
+void Checker::checkPattern(const Expr &pat, const Type &targetType,
+                           Environment &armEnv, Context context,
+                           std::vector<std::string> &coveredConstructors,
+                           bool &hasWildcard) {
+  switch (pat.kind) {
+  case ExprKind::WildcardPattern:
+    hasWildcard = true;
+    break;
+  case ExprKind::LogicVariable:
+    hasWildcard = true;
+    if (pat.text != "_") {
+      reservedName(pat.text, pat.loc);
+      armEnv[pat.text] = {targetType, true, context.depth + 1};
+    }
+    break;
+  case ExprKind::Integer:
+    expectType(named("Int"), targetType, pat.loc);
+    break;
+  case ExprKind::Float:
+    expectType(named("Float"), targetType, pat.loc);
+    break;
+  case ExprKind::String:
+    expectType(named("Str"), targetType, pat.loc);
+    break;
+  case ExprKind::None:
+    // A scrutinee is a value, and a value is never empty.
+    expectType(absent, targetType, pat.loc);
+    break;
+  case ExprKind::MicroVersionLiteral:
+    expectType(named("MicroVersion"), targetType, pat.loc);
+    break;
+  case ExprKind::TuplePattern:
+  case ExprKind::Tuple: {
+    if (targetType.name == "Tuple") {
+      if (pat.children.size() != targetType.arguments.size()) {
+        report(DiagnosticCode::TypeMismatch,
+               "tuple pattern arity mismatch: expected " +
+                   std::to_string(targetType.arguments.size()) + ", got " +
+                   std::to_string(pat.children.size()),
+               pat.loc);
+      } else {
+        for (std::size_t i = 0; i < pat.children.size(); ++i) {
+          if (pat.children[i]) {
+            checkPattern(*pat.children[i], targetType.arguments[i], armEnv,
+                         context, coveredConstructors, hasWildcard);
+          }
+        }
+      }
+    } else if (targetType != unknown && targetType != any) {
+      expectType(named("Tuple"), targetType, pat.loc);
+    }
+    break;
+  }
+  case ExprKind::ListPattern:
+  case ExprKind::List: {
+    if (targetType.name == "List" && targetType.arguments.size() == 1) {
+      const auto &elemType = targetType.arguments.front();
+      for (const auto &child : pat.children) {
+        if (!child) continue;
+        if (child->kind == ExprKind::Unary && child->text == "...") {
+          if (!child->children.empty() && child->children[0]) {
+            checkPattern(*child->children[0], targetType, armEnv, context,
+                         coveredConstructors, hasWildcard);
+          }
+        } else {
+          checkPattern(*child, elemType, armEnv, context, coveredConstructors,
+                       hasWildcard);
+        }
+      }
+    } else if (targetType != unknown && targetType != any) {
+      expectType(named("List"), targetType, pat.loc);
+    }
+    break;
+  }
+  case ExprKind::CtorPattern: {
+    if (const auto *decl = global(pat.text)) {
+      if (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event) {
+        expectType(named(decl->name), targetType, pat.loc);
+        coveredConstructors.push_back(decl->name);
+        if (pat.children.size() != decl->parameters.size()) {
+          report(DiagnosticCode::TypeMismatch,
+                 "constructor '" + pat.text + "' expects " +
+                     std::to_string(decl->parameters.size()) +
+                     " arguments, got " + std::to_string(pat.children.size()),
+                 pat.loc);
+        } else {
+          for (std::size_t i = 0; i < pat.children.size(); ++i) {
+            if (pat.children[i]) {
+              checkPattern(*pat.children[i], decl->parameters[i].type, armEnv,
+                           context, coveredConstructors, hasWildcard);
+            }
+          }
+        }
+      } else {
+        report(DiagnosticCode::TypeMismatch,
+               "'" + pat.text + "' is not a record or event constructor",
+               pat.loc);
+      }
+    } else {
+      coveredConstructors.push_back(pat.text);
+    }
+    break;
+  }
+  case ExprKind::RecordPattern: {
+    if (const auto *decl = global(pat.text)) {
+      expectType(named(decl->name), targetType, pat.loc);
+      coveredConstructors.push_back(decl->name);
+      for (std::size_t i = 0; i < pat.names.size(); ++i) {
+        const auto &fieldName = pat.names[i];
+        auto fieldT           = fieldType(targetType, fieldName);
+        if (!fieldT) {
+          report(DiagnosticCode::UnknownName,
+                 "unknown field '" + fieldName + "' in pattern for " + pat.text,
+                 pat.loc);
+        } else if (i < pat.children.size() && pat.children[i]) {
+          checkPattern(*pat.children[i], *fieldT, armEnv, context,
+                       coveredConstructors, hasWildcard);
+        }
+      }
+    } else {
+      report(DiagnosticCode::UnknownName,
+             "unknown record pattern '" + pat.text + "'", pat.loc);
+    }
+    break;
+  }
+  case ExprKind::Unary: {
+    if (pat.text == "..." && !pat.children.empty() && pat.children[0]) {
+      checkPattern(*pat.children[0], targetType, armEnv, context,
+                   coveredConstructors, hasWildcard);
+    }
+    break;
+  }
+  default:
+    break;
+  }
+}
+
 Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   const auto child = [&](std::size_t index, Context mode) {
     if (index >= expression.children.size()) {
@@ -1719,8 +2249,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return named("Str");
   case ExprKind::Duration:
     return named("Duration");
-  case ExprKind::Boolean:
-    return named("Bool");
   case ExprKind::None:
     return absent;
   case ExprKind::Unit:
@@ -1752,16 +2280,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (expression.text == "not") {
       auto local = copyEnvironment(env, expression.loc);
-      auto value =
-          expression.children.empty()
-              ? unknown
-              : infer(*expression.children.front(), local, operand(context));
-      if (value.name == "Bool" &&
-          !(expression.children[0]->kind == ExprKind::Binary &&
-            comparison(expression.children[0]->text)))
-        report(DiagnosticCode::TypeMismatch,
-               "a Bool operand of 'not' must be compared explicitly",
-               expression.loc);
+      if (!expression.children.empty())
+        infer(*expression.children.front(), local, operand(context));
       return unit;
     }
     auto value = child(0, operand(context));
@@ -1783,7 +2303,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       if (value.name == "List" && value.arguments.size() == 1)
         return value.arguments.front();
       report(DiagnosticCode::TypeMismatch,
-             "generation requires a string or list", expression.loc);
+             "generation '!' requires a string or list, got " + typeName(value),
+             expression.loc);
       return unknown;
     }
     report(DiagnosticCode::InvalidDeclaration, "unknown unary operator",
@@ -1833,38 +2354,24 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
           env[name] = binding;
       }
       expectType(right, left, rightExpr.loc);
-      for (const auto *part : {&leftExpr, &rightExpr}) {
-        const auto &value = part == &leftExpr ? left : right;
-        if (value.name == "Bool" &&
-            !(part->kind == ExprKind::Binary && comparison(part->text)))
-          report(DiagnosticCode::TypeMismatch,
-                 "Bool alternatives must compare explicitly", part->loc);
-      }
       return left;
     }
     auto left  = infer(leftExpr, env, operand(context));
     auto right = infer(rightExpr, env, operand(context));
-    if (expression.text == "&") {
-      if (left.name == "Bool" &&
-          !(leftExpr.kind == ExprKind::Binary && comparison(leftExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               leftExpr.loc);
-      if (right.name == "Bool" &&
-          !(rightExpr.kind == ExprKind::Binary && comparison(rightExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               rightExpr.loc);
-      return right;
-    }
+    if (expression.text == "&") return right;
     if (comparison(expression.text)) {
+      if (left.name == "MicroVersion" || right.name == "MicroVersion") {
+        expectType(right, left, rightExpr.loc);
+        return right;
+      }
       expectType(right, left, rightExpr.loc);
       if (expression.text != "==" && expression.text != "!=") {
         require(numeric(left) || left.name == "Str" || left.name == "Time" ||
-                    left.name == "Duration" || left == unknown,
+                    left.name == "Duration" || left.name == "MicroVersion" ||
+                    left == unknown,
                 DiagnosticCode::TypeMismatch,
-                "ordered comparisons require numeric, Str, Time or Duration "
-                "operands",
+                "ordered comparisons require numeric, Str, Time, Duration or "
+                "MicroVersion operands",
                 expression.loc);
       }
       return right;
@@ -1895,12 +2402,37 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Range:
     for (const auto &item : expression.children)
       expectType(infer(*item, env, operand(context)), named("Int"), item->loc);
-    return named("<range>");
+    // A range value is the inclusive Int sequence it denotes — the same
+    // List<Int> a materialized `[lo..hi]` would be, so indexing, slicing
+    // and nested `for` all reuse the list rules. `for i in a..b` still
+    // binds Int through the List branch; the `<range>` pseudo-type is
+    // gone now that ranges are first-class values.
+    return list(named("Int"));
   case ExprKind::Call:
     return call(expression, env, context);
   case ExprKind::Index: {
+    if (expression.children.size() >= 2 &&
+        isLiteralZero(*expression.children[1])) {
+      report(DiagnosticCode::InvalidPosition,
+             "Index 0 is invalid in 1-based indexing; indices start at 1",
+             expression.children[1]->loc);
+    }
     auto value = child(0, operand(context));
     auto index = child(1, operand(context));
+    // `coll[start..end]` — a two-child Range index is a slice, not a
+    // scalar position: its bounds were already required Int by Range's
+    // own infer. Str slices to Str and List<T>/CellList to the same
+    // List<T>; map and tuple slicing still refuse.
+    if (expression.children[1]->kind == ExprKind::Range &&
+        expression.children[1]->children.size() == 2) {
+      if (value.name == "Str" ||
+          (value.name == "List" && value.arguments.size() == 1))
+        return value;
+      report(DiagnosticCode::TypeMismatch,
+             "range indexing (slicing) supports Str and List only",
+             expression.loc);
+      return unknown;
+    }
     if (value.name == "List" && value.arguments.size() == 1) {
       expectType(index, named("Int"), expression.loc);
       return read(value.arguments.front());
@@ -1910,6 +2442,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       return value;
     }
     if (value.name == "Map" && value.arguments.size() == 2) {
+      // A key with no entry fails the index.
       expectType(index, value.arguments.front(), expression.loc);
       return read(value.arguments[1]);
     }
@@ -1941,6 +2474,27 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return result;
   }
   case ExprKind::Let: {
+    if (expression.text.empty() && expression.children.size() >= 2) {
+      auto rhsVal = infer(*expression.children[1], env, operand(context));
+      if (isRefutablePattern(*expression.children[0])) {
+        require(expression.recovery != nullptr, DiagnosticCode::TypeMismatch,
+                "Refutable pattern in let binding requires else clause",
+                expression.loc);
+        if (expression.recovery) {
+          auto recoveryType = infer(*expression.recovery, env, context);
+          require(expressionDiverges(*expression.recovery) ||
+                      recoveryType == bottom,
+                  DiagnosticCode::TypeMismatch,
+                  "else clause in refutable let must diverge",
+                  expression.recovery->loc);
+        }
+      }
+      std::vector<std::string> covered;
+      bool wildcard = false;
+      checkPattern(*expression.children[0], rhsVal, env, context, covered,
+                   wildcard);
+      return unit;
+    }
     require(snake(expression.text) && expression.text != "_",
             DiagnosticCode::InvalidIdentifier,
             "local names must be snake_case and cannot be '_'", expression.loc);
@@ -1949,11 +2503,21 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     rhs.bounded = context.bounded && !expression.children.empty() &&
                   directWaitPosition(*expression.children.front());
     rhs.suspend = context.suspend && rhs.bounded;
-    auto value  = child(0, rhs);
     if (expression.annotation) {
       validateType(*expression.annotation, expression.loc);
-      expectType(value, *expression.annotation, expression.loc);
-      value = *expression.annotation;
+      // The annotation is the initializer's expected type — literals
+      // that need one (empty Map/List) read it from result.
+      rhs.result = *expression.annotation;
+    }
+    auto value = child(0, rhs);
+    if (expression.annotation) {
+      if (value == absent) {
+        // `let x: T := none` declares an emptiable local.
+        value = emptiable(*expression.annotation);
+      } else {
+        expectType(value, *expression.annotation, expression.loc);
+        value = *expression.annotation;
+      }
     } else if (value == absent || (value.name == "List" &&
                                    value.arguments == std::vector<Type>{any})) {
       report(DiagnosticCode::TypeMismatch,
@@ -1979,7 +2543,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       case ExprKind::Integer:
       case ExprKind::Float:
       case ExprKind::String:
-      case ExprKind::Boolean:
       case ExprKind::Unit:
         return true;
       case ExprKind::Identifier: {
@@ -1993,6 +2556,108 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }();
     env[expression.text] = {value, true, context.depth, closed};
     return unit;
+  }
+  case ExprKind::Tuple: {
+    std::vector<Type> elements;
+    for (const auto &childExpr : expression.children) {
+      elements.push_back(infer(*childExpr, env, operand(context)));
+    }
+    return Type{"Tuple", std::move(elements)};
+  }
+  case ExprKind::Map: {
+    if (expression.children.empty()) {
+      if (context.result && context.result->name == "Map" &&
+          context.result->arguments.size() == 2) {
+        return *context.result;
+      }
+      // An empty literal with no expected Map<K,V> would silently
+      // synthesize Map<any,any> — `any` key/value types defeat the
+      // {Str,Int,Cell} key-domain check, so require the annotation.
+      report(DiagnosticCode::TypeMismatch,
+             "empty map literal requires an expected Map<K, V> type",
+             expression.loc);
+      return Type{"Map", {any, any}};
+    }
+    Type keyType = any;
+    Type valType = any;
+    for (std::size_t i = 0; i + 1 < expression.children.size(); i += 2) {
+      auto k = infer(*expression.children[i], env, operand(context));
+      auto v = infer(*expression.children[i + 1], env, operand(context));
+      if (keyType == any)
+        keyType = k;
+      else
+        expectType(k, keyType, expression.children[i]->loc);
+
+      if (valType == any)
+        valType = v;
+      else
+        expectType(v, valType, expression.children[i + 1]->loc);
+    }
+    if (keyType != any && keyType != unknown) {
+      require(mapKeyType(keyType.name), DiagnosticCode::TypeMismatch,
+              "map key type must be Str, Int or Cell, got " + typeName(keyType),
+              expression.children[0]->loc);
+    }
+    if (valType != any && valType != unknown && valType != bottom) {
+      if (const auto category = deferredMapValueCategory(valType.name);
+          !category.empty()) {
+        report(DiagnosticCode::TypeMismatch,
+               "map value type '" + typeName(valType) + "' is deferred (" +
+                   std::string(category) + ")",
+               expression.children[1]->loc);
+      }
+    }
+    return Type{"Map", {keyType, valType}};
+  }
+  case ExprKind::Match: {
+    if (expression.children.empty()) {
+      report(DiagnosticCode::InvalidDeclaration, "empty match expression",
+             expression.loc);
+      return unknown;
+    }
+    auto targetType = infer(*expression.children[0], env, operand(context));
+    Type resultType = bottom;
+    std::vector<std::string> coveredConstructors;
+    bool hasUnguardedWildcard = false;
+
+    for (std::size_t i = 1; i < expression.children.size(); ++i) {
+      const auto &armExpr = *expression.children[i];
+      if (armExpr.kind != ExprKind::MatchArm || armExpr.children.empty()) {
+        continue;
+      }
+      auto armEnv = copyEnvironment(env, armExpr.loc);
+      std::vector<std::string> armCovered;
+      bool armWildcard = false;
+      checkPattern(*armExpr.children[0], targetType, armEnv, context,
+                   armCovered, armWildcard);
+
+      if (armExpr.guard) {
+        condition(*armExpr.guard, armEnv, operand(context));
+      } else {
+        if (armWildcard) hasUnguardedWildcard = true;
+        for (const auto &c : armCovered) coveredConstructors.push_back(c);
+      }
+
+      Type bodyType = unit;
+      if (armExpr.children.size() > 1 && armExpr.children[1]) {
+        bodyType = infer(*armExpr.children[1], armEnv, context);
+      }
+      if (resultType == bottom) {
+        resultType = bodyType;
+      } else if (bodyType != bottom) {
+        expectType(bodyType, resultType, armExpr.loc);
+      }
+    }
+
+    if (!hasUnguardedWildcard) {
+      if (targetType != unknown && targetType != bottom) {
+        report(DiagnosticCode::TypeMismatch,
+               "Non-exhaustive match; missing wildcard or variable arm",
+               expression.loc);
+      }
+    }
+
+    return resultType == bottom ? unit : resultType;
   }
   case ExprKind::List: {
     Type element = any;
@@ -2101,15 +2766,37 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::For: {
     auto iterable = child(0, operand(context));
     auto local    = copyEnvironment(env, expression.loc);
-    Type element  = iterable.name == "<range>" ? named("Int")
-                    : iterable.name == "List" && iterable.arguments.size() == 1
-                        ? iterable.arguments.front()
-                        : unknown;
-    require(
-        element != unknown || iterable == unknown, DiagnosticCode::TypeMismatch,
-        "for-in requires a list or range, not an individual generated value",
-        expression.loc);
-    if (expression.binding && *expression.binding != "_") {
+    const bool isMap =
+        (iterable.name == "Map" && iterable.arguments.size() == 2);
+    Type element = iterable.name == "<range>" ? named("Int")
+                   : iterable.name == "List" && iterable.arguments.size() == 1
+                       ? iterable.arguments.front()
+                   : isMap ? iterable.arguments.front()
+                           : unknown;
+    require(element != unknown || iterable == unknown,
+            DiagnosticCode::TypeMismatch,
+            "for-in requires a list, map or range, not an individual generated "
+            "value",
+            expression.loc);
+    if (expression.names.size() == 2) {
+      require(isMap || iterable == unknown, DiagnosticCode::TypeMismatch,
+              "destructuring loop variables (k, v) requires a Map",
+              expression.loc);
+      Type keyType = isMap ? iterable.arguments[0] : unknown;
+      Type valType = isMap ? iterable.arguments[1] : unknown;
+      if (expression.names[0] != "_") {
+        require(snake(expression.names[0]), DiagnosticCode::InvalidIdentifier,
+                "loop binding must be snake_case", expression.loc);
+        reservedName(expression.names[0], expression.loc);
+        local[expression.names[0]] = {keyType, true, context.depth + 1};
+      }
+      if (expression.names[1] != "_") {
+        require(snake(expression.names[1]), DiagnosticCode::InvalidIdentifier,
+                "loop binding must be snake_case", expression.loc);
+        reservedName(expression.names[1], expression.loc);
+        local[expression.names[1]] = {valType, true, context.depth + 1};
+      }
+    } else if (expression.binding && *expression.binding != "_") {
       require(snake(*expression.binding), DiagnosticCode::InvalidIdentifier,
               "loop binding must be snake_case", expression.loc);
       reservedName(*expression.binding, expression.loc);
@@ -2157,9 +2844,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
                  named("Space"), expression.scope->loc);
     if (expression.recipients) {
       auto target = infer(*expression.recipients, env, operand(context));
-      require(compatible(target, named("Agent")) ||
-                  compatible(target, list(named("Agent"))),
-              DiagnosticCode::TypeMismatch,
+      require(deliveryTarget(target, "Agent"), DiagnosticCode::TypeMismatch,
               "recipients must be an Agent or list of Agents",
               expression.recipients->loc);
     }
@@ -2168,7 +2853,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Tell:
   case ExprKind::Untell:
     actionAllowed(expression, context);
-    expectType(child(0, operand(context)), named("Agent"), expression.loc);
+    expectDelivery(child(0, operand(context)), "Agent", expression.loc);
     if (expression.children.size() > 1)
       term(*expression.children[1], env, context, false);
     return unit;
@@ -2197,8 +2882,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
             DiagnosticCode::InvalidPosition,
             "achieve is a plan suspension statement", expression.loc);
     if (expression.recipients)
-      expectType(infer(*expression.recipients, env, operand(context)),
-                 named("Agent"), expression.recipients->loc);
+      expectDelivery(infer(*expression.recipients, env, operand(context)),
+                     "Agent", expression.recipients->loc);
     deadline(expression.deadline.get(), env, context,
              expression.recipients != nullptr);
     return recover(expression,
@@ -2225,8 +2910,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
              "ask requires a peer.question(args) call", expression.loc);
       return unknown;
     }
-    expectType(infer(*callee.children[0], env, operand(context)),
-               named("Agent"), callee.loc);
+    expectDelivery(infer(*callee.children[0], env, operand(context)), "Agent",
+                   callee.loc);
     const auto *question = global(callee.text);
     if (!question || question->kind != DeclKind::Question) {
       report(DiagnosticCode::UnknownName,
@@ -2268,9 +2953,9 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Drop:
   case ExprKind::Stop:
     actionAllowed(expression, context);
-    expectType(child(0, operand(context)),
-               named(expression.kind == ExprKind::Drop ? "Intention" : "Agent"),
-               expression.loc);
+    expectDelivery(child(0, operand(context)),
+                   expression.kind == ExprKind::Drop ? "Intention" : "Agent",
+                   expression.loc);
     return unit;
   case ExprKind::Install:
   case ExprKind::Mount:
@@ -2296,7 +2981,10 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
             DiagnosticCode::InvalidPosition,
             "return belongs to a bounded method/answer position",
             expression.loc);
-    if (context.result)
+    if (context.returns)
+      context.returns->push_back(
+          expression.children.empty() ? unit : child(0, operand(context)));
+    else if (context.result)
       expectType(expression.children.empty() ? unit
                                              : child(0, operand(context)),
                  *context.result, expression.loc);
@@ -2388,6 +3076,12 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
               "parameter/field names must be snake_case", parameter.loc);
       reservedName(parameter.name, parameter.loc);
+      if (isReservedDescriptorParamName(parameter.name)) {
+        report(DiagnosticCode::InvalidIdentifier,
+               "parameter name '" + parameter.name +
+                   "' is reserved for fragment descriptor metadata (P2)",
+               parameter.loc);
+      }
       require(
           names.insert(parameter.name).second, DiagnosticCode::DuplicateName,
           "duplicate code parameter '" + parameter.name + "'", parameter.loc);
@@ -2399,6 +3093,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     bodyContext.suspend     = false;
     bodyContext.stageEffect = false;
     bodyContext.result      = std::nullopt;
+    bodyContext.returns     = nullptr;
     bodyContext.discard     = false;
     auto result             = infer(*parsed.body, local, bodyContext);
     // A body that can never produce (always fails) types as Code<()>.
@@ -2439,11 +3134,15 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     require(value == unknown || literalExpressible(value),
             DiagnosticCode::TypeMismatch,
             "'static' result must be a literal-expressible scalar (Int, "
-            "Float, Str, Bool or ()), not " +
+            "Float, Str or ()), not " +
                 typeName(value),
             expression.loc);
     return value;
   }
+  case ExprKind::MicroVersionLiteral:
+    return named("MicroVersion");
+  default:
+    break;
   }
   report(DiagnosticCode::InvalidDeclaration, "unknown expression kind",
          expression.loc);
@@ -2526,7 +3225,39 @@ void Checker::skill(const Decl &decl) {
   }
 }
 
+bool Checker::infersResult(const Decl &method) const {
+  // A capacity signature, a skill's implementation of one, a native or
+  // effect method and a bodiless declaration keep their declared result
+  // (unit when omitted): only an ordinary agent or behavior `def` with a
+  // body takes its result from that body.
+  if (method.result || !method.body || method.native || method.effect)
+    return false;
+  const auto owner = methodOwners_.find(&method);
+  if (owner == methodOwners_.end()) return false;
+  return owner->second->kind == DeclKind::Agent ||
+         owner->second->kind == DeclKind::Behavior;
+}
+
+Type Checker::methodResult(const Decl &method, SourceLocation use) {
+  if (!infersResult(method)) return method.result.value_or(unit);
+  if (const auto found = inferred_.find(&method); found != inferred_.end())
+    return found->second;
+  if (inferring_.contains(&method)) {
+    report(DiagnosticCode::TypeMismatch,
+           "def '" + method.name +
+               "' calls itself; declare its result type with ': T'",
+           use);
+    return unknown;
+  }
+  declaration(method, methodOwners_.at(&method));
+  const auto found = inferred_.find(&method);
+  return found == inferred_.end() ? unknown : found->second;
+}
+
 void Checker::declaration(const Decl &decl, const Decl *owner) {
+  // methodResult() may have checked this method already, for a caller.
+  if (decl.kind == DeclKind::Method && !checkedMethods_.insert(&decl).second)
+    return;
   const bool typeNameDeclaration =
       decl.kind == DeclKind::Event || decl.kind == DeclKind::Record ||
       decl.kind == DeclKind::Capacity || decl.kind == DeclKind::Skill ||
@@ -2539,12 +3270,27 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
   if (typeNameDeclaration)
     require(pascal(decl.name), DiagnosticCode::InvalidIdentifier,
             "type/event/goal names must be PascalCase", decl.loc);
-  if (valueNameDeclaration)
-    require(snake(decl.name), DiagnosticCode::InvalidIdentifier,
+  if (valueNameDeclaration) {
+    // Agent `var`s (Field) additionally admit SCREAMING_CASE — the
+    // stdlib plan's canonical-charset convention (`var DIGITS: Str`).
+    // Methods and goal-side names stay snake_case.
+    const bool nameOk = decl.kind == DeclKind::Field
+                            ? snake(decl.name) || screaming(decl.name)
+                            : snake(decl.name);
+    require(nameOk, DiagnosticCode::InvalidIdentifier,
             "value/method/plan names must be snake_case", decl.loc);
+  }
   reservedName(decl.name, decl.loc);
   parameters(decl);
-  if (decl.result) validateType(*decl.result, decl.loc);
+  if (decl.result) {
+    // Method/answer/question results are signature returns — the only
+    // position Track 4C item 6 admits Result<T, E> in. A field's result
+    // slot is a value position and stays deferred.
+    const bool signatureResult = decl.kind == DeclKind::Method ||
+                                 decl.kind == DeclKind::Answer ||
+                                 decl.kind == DeclKind::Question;
+    validateType(*decl.result, decl.loc, signatureResult);
+  }
   if (decl.kind == DeclKind::Event || decl.kind == DeclKind::Capacity) {
     for (const auto &name : decl.names) {
       const auto *base = global(name);
@@ -2616,7 +3362,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     context.pure = true;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
-                 decl.result.value_or(unknown), decl.loc);
+                 placeType(decl).value_or(unknown), decl.loc);
     break;
   case DeclKind::Uses:
     for (const auto &name : decl.names) {
@@ -2684,24 +3430,33 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       report(DiagnosticCode::UnknownName,
              "unknown goal for plan '" + decl.name + "'", decl.loc);
     } else {
-      std::set<std::string> bindings;
-      if (decl.planBindings) {
-        for (const auto &name : *decl.planBindings) {
-          require(bindings.insert(name).second, DiagnosticCode::DuplicateName,
-                  "duplicate plan binding '" + name + "'", decl.loc);
-          reservedName(name, decl.loc);
-          resolutionWork(decl.loc);
-          const auto &parameters = parameterIndex_.at(target);
-          auto parameter         = parameters.find(name);
-          if (parameter == parameters.end())
-            report(DiagnosticCode::UnknownName,
-                   "unknown goal parameter '" + name + "'", decl.loc);
-          else {
-            resolutionWork(decl.loc, typeWeights_.at(&parameter->second->type));
-            env[name] = {parameter->second->type, true, 1};
-          }
-        }
-      } else {
+      if (decl.goalPattern && !decl.goalPattern->children.empty()) {
+        // Positional TermPattern binding (spec §7.2): argument i is
+        // checked against parameter i, `?v` names bind for the whole
+        // PlanBody, and parameters no pattern names stay visible under
+        // their declared names.
+        signatureWork(*target);
+        const auto &parameters = target->parameters;
+        require(decl.goalPattern->children.size() == parameters.size(),
+                DiagnosticCode::TypeMismatch,
+                "plan goal pattern has " +
+                    std::to_string(decl.goalPattern->children.size()) +
+                    " arguments for " + std::to_string(parameters.size()) +
+                    " goal parameters",
+                decl.goalPattern->loc);
+        std::vector<std::string> covered;
+        bool wildcard = false;
+        for (std::size_t i = 0;
+             i < decl.goalPattern->children.size() && i < parameters.size();
+             ++i)
+          checkPattern(*decl.goalPattern->children[i], parameters[i].type, env,
+                       context, covered, wildcard);
+        for (const auto &parameter : parameters)
+          if (env.find(parameter.name) == env.end())
+            env[parameter.name] = {parameter.type, true, 1};
+      } else if (!decl.planBindings || !decl.planBindings->empty()) {
+        // Bare `plan P for G` keeps every goal parameter visible by name;
+        // present-but-empty `G()` binds none.
         signatureWork(*target);
         for (const auto &parameter : target->parameters)
           env[parameter.name] = {parameter.type, true, 1};
@@ -2710,6 +3465,32 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     }
     if (decl.guard) condition(*decl.guard, env, operand(context));
     if (decl.body) infer(*decl.body, env, context);
+    for (const auto &arm : decl.planArms) {
+      auto armEnv = copyEnvironment(env, arm.loc);
+      if (arm.pattern) {
+        if (!target || target->parameters.empty()) {
+          report(DiagnosticCode::InvalidPosition,
+                 "Cannot match pattern on nullary goal; use where or default",
+                 arm.pattern->loc);
+        } else {
+          Type targetType;
+          if (target->parameters.size() == 1) {
+            targetType = target->parameters.front().type;
+          } else {
+            std::vector<Type> tupleTypes;
+            for (const auto &param : target->parameters)
+              tupleTypes.push_back(param.type);
+            targetType = Type{"Tuple", std::move(tupleTypes)};
+          }
+          std::vector<std::string> covered;
+          bool wildcard = false;
+          checkPattern(*arm.pattern, targetType, armEnv, context, covered,
+                       wildcard);
+        }
+      }
+      if (arm.guard) condition(*arm.guard, armEnv, operand(context));
+      if (arm.body) infer(*arm.body, armEnv, context);
+    }
     break;
   }
   case DeclKind::Handler:
@@ -2733,7 +3514,14 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     if (decl.body) infer(*decl.body, env, context);
     break;
   case DeclKind::Method:
-  case DeclKind::Answer:
+  case DeclKind::Answer: {
+    std::vector<Type> returns;
+    const bool inferResult =
+        decl.kind == DeclKind::Method && infersResult(decl);
+    if (inferResult) {
+      inferring_.insert(&decl);
+      context.returns = &returns;
+    }
     context.body = decl.kind == DeclKind::Answer ? Body::Answer : Body::Method;
     context.readonly = decl.kind == DeclKind::Answer;
     context.result   = decl.result.value_or(unit);
@@ -2773,9 +3561,34 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       if (contract.condition)
         condition(*contract.condition, local, operand(context));
     }
-    if (decl.body)
+    if (inferResult) {
+      // The body's own value and every `return` must agree; a body that
+      // never produces (it only fails or returns) contributes nothing.
+      auto value = infer(*decl.body, env, context);
+      if (value != bottom) returns.push_back(value);
+      std::optional<Type> joined;
+      for (const auto &type : returns) {
+        if (type == bottom) continue;
+        if (!joined || *joined == unknown) {
+          joined = type;
+          continue;
+        }
+        if (compatible(type, *joined)) continue;
+        if (compatible(*joined, type)) {
+          joined = type;
+          continue;
+        }
+        report(DiagnosticCode::TypeMismatch,
+               "def '" + decl.name + "' produces both " + typeName(*joined) +
+                   " and " + typeName(type) + "; declare its result type",
+               decl.loc);
+      }
+      inferring_.erase(&decl);
+      inferred_[&decl] = joined.value_or(unit);
+    } else if (decl.body)
       expectType(infer(*decl.body, env, context), *context.result, decl.loc);
     break;
+  }
   case DeclKind::Lifecycle:
     context.body    = Body::Lifecycle;
     context.discard = true;
@@ -2790,9 +3603,16 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   preflight();
   buildResolutionIndex();
   for (const auto &imported : program_.imports) {
-    const bool supported = imported.path == "std:agent" ||
-                           imported.path == "std:goal" ||
-                           imported.path == "std:meta";
+    // std:compiler:* names the metacircular pipeline's own modules — the
+    // bootstrap checks each unit standalone, so the import is an
+    // acknowledged capability gate, not a load request. No module
+    // references a sibling's symbols statically; StagedCompiler (Phase
+    // 5.2) is what orchestrates them as agents.
+    const bool supported =
+        imported.path == "std:agent" || imported.path == "std:goal" ||
+        imported.path == "std:meta" || imported.path == "std:zigzag" ||
+        imported.path == "std:hypertime" ||
+        imported.path.starts_with("std:compiler:");
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";
     require(supported, DiagnosticCode::InvalidDeclaration,
@@ -2800,27 +3620,13 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                 "'",
             imported.loc);
   }
-  // §6.7: `src:`, `reify:` and `patch:` are minted-label prefixes, so a
-  // module path heading into any of them could reroute a first-`:`
-  // qualified lookup onto the module arm — user labels stay opaque.
-  if (program_.module) {
-    const auto &path = *program_.module;
-    const auto colon = path.find(':');
-    const auto head  = std::string_view{path}.substr(
-        0, colon == std::string::npos ? path.size() : colon);
-    require(head != "src" && head != "reify" && head != "patch",
-            DiagnosticCode::InvalidIdentifier,
-            "module path begins with the reserved label prefix '" +
-                std::string(head) + ":'",
-            program_.imports.empty() ? (program_.declarations.empty()
-                                            ? SourceLocation{}
-                                            : program_.declarations.front().loc)
-                                     : program_.imports.front().loc);
-  }
+  // Every builtin type name except `Result`, which a user `record Result`
+  // may deliberately shadow (validateType's builtinResult carve-out).
   static const std::set<std::string_view> builtinTypes{
-      "Int",   "Float", "Str",   "Bool",      "Duration",
-      "Time",  "Agent", "Space", "Intention", "Timer",
-      "Event", "List",  "Map",   "Opt",       "Code"};
+      "Int",       "Float",       "Str",       "Duration", "Time",
+      "Agent",     "Space",       "Intention", "Timer",    "Event",
+      "List",      "Map",         "Code",      "Cell",     "MicroVersion",
+      "CellValue", "ZigzagError", "Tuple"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);
@@ -2829,9 +3635,10 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
             "duplicate declaration '" + decl.name + "'", decl.loc);
     if (decl.kind == DeclKind::Event)
       require(decl.name != "Event" && decl.name != "Initialize" &&
-                  decl.name != "Destroy" && decl.name != "GoalAchieved" &&
-                  decl.name != "GoalFailed" && decl.name != "GoalDropped" &&
-                  decl.name != "PlanFailed" && decl.name != "EffectFailed" &&
+                  decl.name != "EffectDone" && decl.name != "Destroy" &&
+                  decl.name != "GoalAchieved" && decl.name != "GoalFailed" &&
+                  decl.name != "GoalDropped" && decl.name != "PlanFailed" &&
+                  decl.name != "EffectFailed" &&
                   decl.name != "ConditionFault" && decl.name != "ChildDown" &&
                   decl.name != "ChildStopping" && decl.name != "SpawnFailed" &&
                   decl.name != "DeliveryFailed" && decl.name != "Moved",
@@ -2862,15 +3669,24 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
 } // namespace
 
 std::expected<void, std::vector<Diagnostic>>
-check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits, FragmentInfoMap *infoOut) {
+check(Program &program, const FragmentTable &fragments, CheckLimits limits,
+      FragmentInfoMap *infoOut) {
   Checker checker(program, limits, fragments);
   auto result = checker.run();
   if (result && infoOut) *infoOut = checker.fragmentInfo();
+  // Lowering reads each method's result off the tree, so an inferred
+  // result is written back as if it had been declared.
+  if (result) {
+    const auto &inferred = checker.inferredResults();
+    for (auto &decl : program.declarations)
+      for (auto &member : decl.members)
+        if (const auto found = inferred.find(&member); found != inferred.end())
+          member.result = found->second;
+  }
   return result;
 }
 
-std::expected<void, std::vector<Diagnostic>> check(const Program &program,
+std::expected<void, std::vector<Diagnostic>> check(Program &program,
                                                    CheckLimits limits) {
   // The env-walk fallback: callers that never ran resolve/expand check
   // against an empty table; stamps are not yet consumed either way, and a

@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string>
 
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 
 namespace {
@@ -62,12 +63,19 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
 
+  xanadu::addLimitArguments(program);
+
   try {
     program.parse_args(argc, argv);
   } catch (const std::exception &err) {
     std::cerr << "Error: " << err.what() << "\n" << program;
     return 1;
   }
+
+  auto started = xanadu::startLimits("vlacec", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
 
   auto source     = program.get<std::string>("--eval");
   const auto file = program.get<std::string>("file");
@@ -87,11 +95,14 @@ int main(int argc, char *argv[]) {
   }
 
   Driver driver;
-  driver.withTypeChecking(!program.get<bool>("--no-typecheck"));
+  driver.withTypeChecking(!program.get<bool>("--no-typecheck"))
+      ->withLimits(limits.get());
 
   auto result = driver.run(source);
   if (!result) {
-    std::cerr << Driver::formatError(result.error()) << "\n";
+    std::cerr << xanadu::namingTheRow(Driver::formatError(result.error()),
+                                      driver.limitsInForce())
+              << "\n";
     return 1;
   }
 

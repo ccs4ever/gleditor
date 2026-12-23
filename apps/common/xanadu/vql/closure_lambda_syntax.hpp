@@ -16,6 +16,8 @@
 namespace xanadu::vql {
 
 struct ClosureLambdaSyntax {
+  /// The body names `$self`: the closure takes its own cell as a frame input.
+  bool usesSelf{false};
   std::size_t formalCount{0};
   /// Formal indices whose values are supplied lazily by native frame code.
   std::vector<std::size_t> defaultParameterIndices;

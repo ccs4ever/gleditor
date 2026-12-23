@@ -12,6 +12,7 @@
 #include <sstream>
 #include <string>
 
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vicon/driver.hpp"
 
 namespace {
@@ -34,8 +35,15 @@ void printHelp() {
       << "  <expr>               Compile and run; results print one per line\n"
       << "  every <expr>         Drive a generator to exhaustion\n"
       << "  :load <file>         Run a vicon source file\n"
+      << "  :limits              Show every limit, its value and its source\n"
       << "  :help                Show this help\n"
       << "  :quit                Exit\n";
+}
+
+/// Hands the effective limits to what the driver built.
+void applyLimits(Driver &driver, const xanadu::EngineLimits &limits) {
+  limits.apply(driver.vm());
+  limits.apply(driver.stdlib());
 }
 
 void printResults(Driver &driver) {
@@ -46,7 +54,7 @@ void printResults(Driver &driver) {
   });
 }
 
-void runRepl(Driver &driver) {
+void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
   std::cout << "vicon 0.1.0 (goal-directed evaluation on Vortex)\n"
             << "Type ':help' for commands. ':quit' to exit.\n\n";
   while (true) {
@@ -64,6 +72,11 @@ void runRepl(Driver &driver) {
       printHelp();
       continue;
     }
+    if (xanadu::isLimitsCommand(line)) {
+      if (limits.refresh()) applyLimits(driver, limits.get());
+      std::cout << limits.table();
+      continue;
+    }
     if (line.starts_with(":load ")) {
       try {
         line = readFile(line.substr(6));
@@ -72,9 +85,12 @@ void runRepl(Driver &driver) {
         continue;
       }
     }
+    if (limits.refresh()) applyLimits(driver, limits.get());
     auto started = driver.start(line);
     if (!started) {
-      std::cerr << Driver::formatError(started.error()) << "\n";
+      std::cerr << xanadu::namingTheRow(Driver::formatError(started.error()),
+                                        limits.get())
+                << "\n";
       continue;
     }
     printResults(driver);
@@ -111,6 +127,8 @@ int main(int argc, char *argv[]) {
       .default_value(std::vector<std::string>{})
       .remaining();
 
+  xanadu::addLimitArguments(program);
+
   try {
     program.parse_args(argc, argv);
   } catch (const std::exception &err) {
@@ -118,7 +136,13 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
+  auto started = xanadu::startLimits("vicon", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
+
   Driver driver;
+  applyLimits(driver, limits.get());
   const auto eval  = program.get<std::string>("-e");
   const auto files = program.get<std::vector<std::string>>("files");
 
@@ -137,7 +161,9 @@ int main(int argc, char *argv[]) {
     }
     auto results = driver.runAll(source);
     if (!results) {
-      std::cerr << Driver::formatError(results.error()) << "\n";
+      std::cerr << xanadu::namingTheRow(Driver::formatError(results.error()),
+                                        limits.get())
+                << "\n";
       return 1;
     }
     for (const auto &r : *results) std::cout << r << "\n";
@@ -146,7 +172,9 @@ int main(int argc, char *argv[]) {
   if (!eval.empty()) {
     auto results = driver.runAll(eval);
     if (!results) {
-      std::cerr << Driver::formatError(results.error()) << "\n";
+      std::cerr << xanadu::namingTheRow(Driver::formatError(results.error()),
+                                        limits.get())
+                << "\n";
       return 1;
     }
     for (const auto &r : *results) std::cout << r << "\n";
@@ -154,7 +182,7 @@ int main(int argc, char *argv[]) {
   }
 
   if (program.get<bool>("-t") || (files.empty() && eval.empty())) {
-    runRepl(driver);
+    runRepl(driver, limits);
   }
   return 0;
 }

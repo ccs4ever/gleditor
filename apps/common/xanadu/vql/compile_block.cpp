@@ -1,6 +1,7 @@
 #include "common/xanadu/vql/compiler.hpp"
-#include "common/xanadu/vql/dynamic_view_registry.hpp"
+#include "common/xanadu/vql/invocation.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -45,6 +46,16 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
   using zigzag::CellRef;
   using zigzag::vortex::OpcodeKind;
 
+  // The last statement of a frame body: its returns are tail positions unless
+  // it loops, which needs the frame after the call. A `where` is a filter
+  // before the action, the shape of an `if` without `else`: on a pass the
+  // action is the last thing that runs, on a fail the block ends with no
+  // result.
+  const bool tailBlock =
+      std::exchange(tailBlock_, nullptr) == &block &&
+      std::ranges::none_of(block.bindings, [](const auto &binding) {
+        return std::holds_alternative<ForClause>(binding);
+      });
   const CellRef resultStream = emitStreamClear();
   lastResultCells_           = {resultStream};
 
@@ -65,23 +76,21 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
 
     functorBindings_.erase(let.varName);
     std::vector<CellRef> values;
+    // `let $t := $s` passes a shape on; anything else reading it is a use.
     if (functorPath) {
+      const ShapeUseScope passesOn{*this, namesBareVariable(*functorPath),
+                                   "a let source"};
       compilePathExpression(*functorPath, core_.home());
       values = lastResultCells_;
     } else if (functorValue) {
+      const ShapeUseScope passesOn{*this, namesBareVariable(*functorValue),
+                                   "a let source"};
       values = compileArgument(*functorValue, ambientContext_);
     }
     streamBindings_[let.varName] = values;
     const std::optional<CellRef> value =
         values.empty() ? std::nullopt : std::optional{values.front()};
     varBindings_[let.varName] = value;
-    if (value) {
-      auto &reg = dynamicRegistry();
-      if (const auto it = reg.cellLenses.find(*value);
-          it != reg.cellLenses.end()) {
-        reg.namedLenses[let.varName] = it->second;
-      }
-    }
     if (value && dynamicStreams_.contains(*value)) return values;
 
     if (!inLoop) {
@@ -92,14 +101,82 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
     return values;
   };
 
-  std::function<void(const ActionClause &, bool)> compileAction;
-  compileAction = [&](const ActionClause &action, const bool inLoop) {
-    std::visit(
-        [&](const auto &clause) {
+  // Returns whether every path of @p action ended in a tail row.
+  std::function<bool(const ActionClause &, bool, bool)> compileAction;
+  compileAction = [&](const ActionClause &action, const bool inLoop,
+                      const bool tail) -> bool {
+    return std::visit(
+        [&](const auto &clause) -> bool {
           using Clause = std::decay_t<decltype(clause)>;
           if constexpr (std::is_same_v<Clause, ReturnClause>) {
+            if (tail && clause.items.size() == 1)
+              if (const auto *bare =
+                      std::get_if<PathExpression>(&clause.items.front().item)) {
+                // `return f(...)`, written with no parentheses, is a path
+                // whose only step is the call. It is the same call as the
+                // parenthesised value when nothing else rides on the path and
+                // the actuals cover every formal, so the call needs no
+                // receiver from the context.
+                const auto *call = bare->steps.size() == 1
+                                       ? std::get_if<FunctionInvocation>(
+                                             &bare->steps.front().selector)
+                                       : nullptr;
+                const auto definition =
+                    call ? definitions_.find(call->name) : definitions_.end();
+                const auto &step = bare->steps.front();
+                if (call && definition != definitions_.end() &&
+                    reusableFrameDefinitions_.contains(call->name) &&
+                    bare->isInvocationRoot && !bare->isFunctor &&
+                    bare->anchor.kind == AnchorKind::Context &&
+                    !bare->anchor.derefMaster && !bare->anchor.versionPin &&
+                    bare->anchorPredicates.empty() && !bare->anchorProjection &&
+                    !bare->shapeProjection && !bare->cloneTail &&
+                    step.predicates.empty() && step.shapePredicates.empty() &&
+                    !step.projectionAfter && !step.rangeClamp &&
+                    !step.versionPin && !step.derefMaster &&
+                    !step.capturedFunctor &&
+                    step.yieldMode == YieldMode::Default &&
+                    call->args.size() >= definition->second.params.size()) {
+                  const ValueExpr asValue{
+                      .kind = std::make_shared<FunctionInvocation>(*call)};
+                  std::vector<CellRef> values;
+                  requirePositionalArguments(*call);
+                  if (compileTailValue(asValue, ambientContext_, values))
+                    return true;
+                  // Not lowered as a tail call (the callee is not a frame):
+                  // the compile above already emitted it as a value call.
+                  emitAppendStream(resultStream, values);
+                  return false;
+                }
+              }
+            if (tail && clause.items.size() == 1)
+              if (const auto *value =
+                      std::get_if<ReturnValue>(&clause.items.front().item);
+                  value &&
+                  (std::holds_alternative<std::shared_ptr<FunctionInvocation>>(
+                       value->expression.kind) ||
+                   std::holds_alternative<
+                       std::shared_ptr<RuntimeClosureInvocation>>(
+                       value->expression.kind))) {
+                std::vector<CellRef> values;
+                const ShapeUseScope returned{
+                    *this,
+                    activeCalls_.empty() &&
+                        namesBareVariable(value->expression),
+                    "a definition's returned value"};
+                if (compileTailValue(value->expression, ambientContext_,
+                                     values))
+                  return true;
+                emitAppendStream(resultStream, values);
+                return false;
+              }
             for (const auto &item : clause.items) {
               if (const auto *path = std::get_if<PathExpression>(&item.item)) {
+                // Returning the handle itself is allowed at the top of the
+                // query; inside a definition it would be a copy of the cell.
+                const ShapeUseScope returned{
+                    *this, activeCalls_.empty() && namesBareVariable(*path),
+                    "a definition's returned value"};
                 compilePathExpression(*path, core_.home());
                 emitAppendStream(resultStream, lastResultCells_);
               } else if (const auto *value =
@@ -115,6 +192,11 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
                   throw std::invalid_argument(
                       "path functors cannot be returned as values");
                 }
+                const ShapeUseScope returned{
+                    *this,
+                    activeCalls_.empty() &&
+                        namesBareVariable(value->expression),
+                    "a definition's returned value"};
                 const auto values =
                     compileArgument(value->expression, ambientContext_);
                 emitAppendStream(resultStream, values);
@@ -123,6 +205,7 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
                                   resultStream);
               }
             }
+            return false;
           } else if constexpr (std::is_same_v<Clause, EffectClause>) {
             const CellRef group = beginMutationGroup("#EXPLICIT_WEAVE_GROUP");
             for (const auto &item : clause.items) {
@@ -143,7 +226,10 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
                   item.item);
             }
             endMutationGroup(group, "#EXPLICIT_WEAVE_GROUP_END");
+            return false;
           } else if constexpr (std::is_same_v<Clause, ConditionalClause>) {
+            // An if has no candidate for a shape to be tested against.
+            refuseShapeConditions(clause.condition, "an if condition");
             const auto condition = compileBooleanExpr(
                 clause.condition, ambientContext_.value_or(core_.home()));
             if (!condition) {
@@ -155,7 +241,8 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
                 emitOp(OpcodeKind::BranchFalseCell, "#IF_FALSE");
             emitInput(branch, *condition);
             emitInput(branch, otherwise);
-            const auto compileScopedAction = [&](const ActionClause &nested) {
+            const auto compileScopedAction =
+                [&](const ActionClause &nested) -> bool {
               auto variables     = varBindings_;
               auto streams       = streamBindings_;
               auto functors      = functorBindings_;
@@ -166,21 +253,27 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
                 functorBindings_ = std::move(functors);
                 ambientContext_  = context;
               }};
-              compileAction(nested, inLoop);
+              return compileAction(nested, inLoop, tail);
             };
-            if (clause.thenClause) compileScopedAction(*clause.thenClause);
+            // An arm that ended in a tail row has no successor to jump from,
+            // so it needs no jump to the join either.
+            const bool thenEnded =
+                clause.thenClause && compileScopedAction(*clause.thenClause);
             if (clause.elseClause) {
               const CellRef done = mintOpcode(OpcodeKind::Nop, "#IF_DONE");
-              const CellRef join =
-                  emitOp(OpcodeKind::BranchFalseCell, "#IF_JOIN");
-              emitInputConstant(join, false);
-              emitInput(join, done);
+              if (!thenEnded) {
+                const CellRef join =
+                    emitOp(OpcodeKind::BranchFalseCell, "#IF_JOIN");
+                emitInputConstant(join, false);
+                emitInput(join, done);
+              }
               appendOpcode(otherwise);
-              compileScopedAction(*clause.elseClause);
+              const bool elseEnded = compileScopedAction(*clause.elseClause);
               appendOpcode(done);
-            } else {
-              appendOpcode(otherwise);
+              return thenEnded && elseEnded;
             }
+            appendOpcode(otherwise);
+            return false;
           } else {
             throw std::invalid_argument("unsupported VQL action clause");
           }
@@ -192,7 +285,7 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
   compileBindings = [&](const std::size_t index, const bool inLoop) {
     if (index == block.bindings.size()) {
       if (!block.where) {
-        compileAction(block.action, inLoop);
+        compileAction(block.action, inLoop, tailBlock && !inLoop);
         return;
       }
       const auto predicate = compileBooleanExpr(
@@ -205,7 +298,7 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
           emitOp(OpcodeKind::BranchFalseCell, "#WHERE_FALSE");
       emitInput(branch, *predicate);
       emitInput(branch, skip);
-      compileAction(block.action, inLoop);
+      compileAction(block.action, inLoop, tailBlock && !inLoop);
       appendOpcode(skip);
       return;
     }
@@ -220,8 +313,9 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
     const auto &loop = std::get<ForClause>(binding);
     compilePathExpression(loop.inPath, core_.home());
     std::vector<CellRef> source = lastResultCells_;
-    const CellRef iterator      = core_.arena().makeCell();
-    const CellRef begin         = emitOp(OpcodeKind::StreamBegin, "#FOR_BEGIN");
+    refuseViewHandles(source, "a for loop source");
+    const CellRef iterator = core_.arena().makeCell();
+    const CellRef begin    = emitOp(OpcodeKind::StreamBegin, "#FOR_BEGIN");
     for (const auto cell : source) emitInput(begin, cell);
     emitOutput(begin, iterator);
     emitIteratorLoop(iterator, [&](const CellRef item) {

@@ -18,11 +18,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -85,7 +90,7 @@ struct Harness {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_projection_targets_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -405,22 +410,15 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
       .maxOutputBytes = 1024 * 1024,
   };
   const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery, source, budget);
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source, budget);
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &meshArena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : meshArena.cells()) {
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record =
-      meshArena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = meshArena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(meshResult->context->core.render(*output),
             std::optional<zigzag::vortex::CellValue>{INT64_C(41)});
 
@@ -437,12 +435,15 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
         "let $owner := ##{+d.old_tag: 9007199254740993} return "
         "$owner{+d.tag: ./d.old_tag}");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     std::size_t masks  = 0;
     std::size_t groups = 0;
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = sourceVm.getOpcodeKind(opcode);
-      masks += kind == OpcodeKind::VqlMaskLinks;
+      masks += kind == OpcodeKind::MaskLinks;
       groups += kind == OpcodeKind::BeginMutationGroup ||
                 kind == OpcodeKind::EndMutationGroup;
     }
@@ -461,19 +462,22 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
   const CellRef cursor = vm.spawnCursor(*entry, "projection-path-reload");
   const auto execution = vm.run(cursor, 100'000);
   ASSERT_TRUE(execution.success) << execution.errorMessage;
-  // The exported query's returned owner is visible through the terminal slot;
+  // The exported query's returned owner is visible through the result probe;
   // validate the projected clone and exact scalar through the home result.
   auto terminal = entry;
   while (terminal && vm.getOpcodeKind(*terminal) != OpcodeKind::Halt)
     terminal = arena.linked(*terminal, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(terminal);
-  const auto resultPorts = core.inputsOf(*terminal);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1U);
   const auto results = vm.resultCells(resultPorts.front());
   ASSERT_EQ(results.size(), 1U);

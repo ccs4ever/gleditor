@@ -15,13 +15,18 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
@@ -47,7 +52,7 @@ struct RunResult {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_additive_vm_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -78,7 +83,7 @@ struct Harness {
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = vm.getOpcodeKind(opcode);
       result.addOps += kind == OpcodeKind::VqlAdd;
-      result.boxOps += kind == OpcodeKind::VqlBoxScalar;
+      result.boxOps += kind == OpcodeKind::BoxScalar;
       result.frameOps += kind == OpcodeKind::InvokeFrame;
     }
     if (!compiled.cursor) {
@@ -121,8 +126,8 @@ struct ForeignFixture {
               const std::uint64_t bits) {
     version            = store->makeCell(version, display);
     const CellRef cell = store->cellRefOf(version).value();
-    version =
-        store->setValue(version, cell, scroll->append(display), kind, bits);
+    version = store->setValue(version, cell, scroll->append(display).value(),
+                              kind, bits);
     return cell;
   }
 
@@ -504,8 +509,11 @@ TEST(VQLAdditiveVMTest, BinaryExpressionGraphSurvivesAstDestructionAndReload) {
       compiled       = compiler.compile(ast);
     }
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlAdd), 0u);
-    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlBoxScalar), 0u);
+    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::BoxScalar), 0u);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::InvokeFrame), 0u);
     Store store(scroll);
     compiler.exportToStore(store);
@@ -519,6 +527,7 @@ TEST(VQLAdditiveVMTest, BinaryExpressionGraphSurvivesAstDestructionAndReload) {
   zigzag::ArenaManifold arena(&manifold, store);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -526,12 +535,13 @@ TEST(VQLAdditiveVMTest, BinaryExpressionGraphSurvivesAstDestructionAndReload) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto current = *entry;
   auto next    = arena.linked(current, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     current = *next;
     next    = arena.linked(current, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto values = vm.resultCells(resultPorts.front());
   ASSERT_EQ(values.size(), 1u);
@@ -549,27 +559,18 @@ TEST(VQLAdditiveVMTest, HostMeshAndSealedVortexRoutesExecuteNativeAdd) {
   ASSERT_EQ(hostResult->size(), 1u);
   EXPECT_EQ(host.core().arena().asInt64(hostResult->front()), 42);
 
-  const auto meshResult = zigzag::vortex::mesh::evaluate(
+  const auto meshResult = xanadu::frontend_runner::evaluate(
       zigzag::vortex::mesh::Frontend::Vquery, source,
       {.maxCycles      = 10000,
        .maxCells       = 10000,
        .maxSolutions   = 16,
        .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &arena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
-  EXPECT_EQ(arena.asInt64(*output), 42);
+  auto &arena        = meshResult->context->arena;
+  const auto outputs = zigzag::vortex::mesh::readResultCells(*meshResult);
+  ASSERT_TRUE(outputs) << outputs.error();
+  ASSERT_EQ(outputs->size(), 1U);
+  EXPECT_EQ(arena.asInt64(outputs->front()), 42);
 
   namespace mesh = zigzag::vortex::mesh;
   mesh::VortexProgram program{
@@ -584,30 +585,17 @@ TEST(VQLAdditiveVMTest, HostMeshAndSealedVortexRoutesExecuteNativeAdd) {
       .outputs      = {{4}}};
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_TRUE(sealed) << sealed.error();
-  const auto artifact = mesh::evaluate(mesh::Frontend::Vortex, *sealed,
-                                       {.maxCycles      = 10000,
-                                        .maxCells       = 10000,
-                                        .maxSolutions   = 16,
-                                        .maxOutputBytes = 1024 * 1024});
+  const auto artifact =
+      mesh::evaluateArtifact(*sealed, {.maxCycles      = 10000,
+                                       .maxCells       = 10000,
+                                       .maxSolutions   = 16,
+                                       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(artifact) << artifact.error();
-  auto &artifactArena = artifact->context->arena;
-  std::optional<CellRef> artifactItems;
-  std::optional<CellRef> artifactValue;
-  for (const auto &cell : artifactArena.cells()) {
-    if (artifactArena.textOf(cell.birthOp) == "d.mesh.items")
-      artifactItems = cell.birthOp;
-    if (artifactArena.textOf(cell.birthOp) == "d.mesh.value")
-      artifactValue = cell.birthOp;
-  }
-  ASSERT_TRUE(artifactItems);
-  ASSERT_TRUE(artifactValue);
-  const auto artifactRecord =
-      artifactArena.linked(artifact->root, *artifactItems, DimVector::POS);
-  ASSERT_TRUE(artifactRecord);
-  const auto artifactOutput =
-      artifactArena.linked(*artifactRecord, *artifactValue, DimVector::POS);
-  ASSERT_TRUE(artifactOutput);
-  EXPECT_EQ(artifactArena.asInt64(*artifactOutput), INT64_MAX);
+  auto &artifactArena        = artifact->context->arena;
+  const auto artifactOutputs = mesh::readResultCells(*artifact);
+  ASSERT_TRUE(artifactOutputs) << artifactOutputs.error();
+  ASSERT_EQ(artifactOutputs->size(), 1U);
+  EXPECT_EQ(artifactArena.asInt64(artifactOutputs->front()), INT64_MAX);
 }
 
 } // namespace

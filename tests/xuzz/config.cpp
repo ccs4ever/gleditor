@@ -18,6 +18,7 @@
 #include <string>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/config.hpp"
 #include "common/xanadu/provenance.hpp"
 
@@ -159,7 +160,7 @@ TEST(ConfigTest, theFileIsWhereXdgSaysItIs) {
 
 TEST(ConfigTest, itIsWrittenReadableOnlyByItsOwner) {
   const Environment environment;
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("xudu-config-" + std::to_string(getpid())) / "config.tsv";
   std::filesystem::remove_all(path.parent_path());
 
@@ -185,8 +186,8 @@ TEST(ConfigTest, itIsWrittenReadableOnlyByItsOwner) {
 }
 
 TEST(ConfigTest, noFileIsAnEmptyConfigurationRatherThanAnError) {
-  const auto missing = std::filesystem::temp_directory_path() /
-                       "xudu-config-that-is-not-there.tsv";
+  const auto missing =
+      test_support::scratchRoot() / "xudu-config-that-is-not-there.tsv";
   std::filesystem::remove(missing);
   const auto config = xanadu::loadConfig(missing.string());
   EXPECT_FALSE(config.complete());
@@ -194,7 +195,7 @@ TEST(ConfigTest, noFileIsAnEmptyConfigurationRatherThanAnError) {
 }
 
 TEST(ConfigTest, aFileThatCannotBeUnderstoodIsAnError) {
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("xudu-bad-config-" + std::to_string(getpid()) + ".tsv");
   {
     std::ofstream out(path);
@@ -211,7 +212,7 @@ TEST(ConfigTest, aFileThatCannotBeUnderstoodIsAnError) {
 // expects to be used.
 TEST(ConfigTest, theKeyringSaysWhatItCanSignWith) {
   const Environment environment;
-  const auto dir = std::filesystem::temp_directory_path() /
+  const auto dir = test_support::scratchRoot() /
                    ("xudu-keyring-" + std::to_string(getpid()));
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
@@ -272,7 +273,7 @@ TEST(ConfigTest, theKeyringSaysWhatItCanSignWith) {
 // works at all: a key with a passphrase cannot be signed with without one.
 TEST(ConfigTest, aKeyWithAPassphraseIsSignedWithWhenGivenOne) {
   const Environment environment;
-  const auto dir = std::filesystem::temp_directory_path() /
+  const auto dir = test_support::scratchRoot() /
                    ("xudu-passphrase-" + std::to_string(getpid()));
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);

@@ -1,12 +1,16 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "contract_cells_test_support.hpp"
+#include "vortex_frame_test_access.hpp"
 
 namespace {
 
@@ -14,6 +18,8 @@ using namespace zigzag;
 using namespace zigzag::vortex;
 
 struct Harness {
+  Harness() { test_support::withContractExecutor(vm); }
+
   ArenaManifold arena;
   VortexCore core{arena};
   VortexVM vm{core};
@@ -221,8 +227,8 @@ TEST(VortexStreamTest, ContractBudgetChargesBeforeCopyAndCanRecover) {
   zigzag::expectWritten(
       h.arena.link(second, title, DimVector::POS, secondTitle));
   const CellRef stream     = h.arena.makeCell();
-  const CellRef descriptor = h.arena.makeCell(
-      "VQL_CONTRACT/4\nStream<Cell { +d.title: $title: String }>");
+  const CellRef descriptor = contract_test::cellsOf(
+      h.core, "Stream<Cell { +d.title: $title: String }>");
   const CellRef matched      = h.arena.makeCell();
   const CellRef clear        = h.vm.mintOpcode(OpcodeKind::StreamClear);
   const CellRef appendFirst  = h.vm.mintOpcode(OpcodeKind::StreamAppend);
@@ -246,10 +252,8 @@ TEST(VortexStreamTest, ContractBudgetChargesBeforeCopyAndCanRecover) {
   EXPECT_FALSE(h.vm.run(cursor, 3).success);
   EXPECT_EQ(h.vm.resultCells(stream), (std::vector<CellRef>{first, second}));
 
-  constexpr std::size_t descriptorWork =
-      std::string_view(
-          "VQL_CONTRACT/4\nStream<Cell { +d.title: $title: String }>")
-          .size();
+  const std::size_t descriptorWork =
+      contract_test::readWork(h.arena, h.core, descriptor);
   h.arena.setExecutionLimits(100'000, descriptorWork + 2, 100'000);
   const auto failed = h.vm.run(cursor, 1);
   EXPECT_FALSE(failed.success);
@@ -268,7 +272,7 @@ TEST(VortexStreamTest, ContractRejectsMalformedSubjectCounts) {
   for (const auto count :
        {std::int64_t{-1}, std::int64_t{0}, std::int64_t{2}}) {
     Harness h;
-    const auto descriptor = h.arena.makeCell("VQL_CONTRACT/4\nCell");
+    const auto descriptor = contract_test::cellsOf(h.core, "Cell");
     const auto contract   = h.vm.mintOpcode(OpcodeKind::MatchContract);
     const auto halt       = h.vm.mintOpcode(OpcodeKind::Halt);
     const CellRef code[]{contract, halt};
@@ -287,7 +291,7 @@ TEST(VortexStreamTest, ContractRejectsMalformedSubjectCounts) {
 TEST(VortexStreamTest, ContractRejectsCaptureLayoutBeforeAllocatingDefaults) {
   Harness h;
   const auto descriptor =
-      h.arena.makeCell("VQL_CONTRACT/4\nCell { +d.missing: $value: Int := 7 }");
+      contract_test::cellsOf(h.core, "Cell { +d.missing: $value: Int := 7 }");
   const auto contract = h.vm.mintOpcode(OpcodeKind::MatchContract);
   const auto halt     = h.vm.mintOpcode(OpcodeKind::Halt);
   const CellRef code[]{contract, halt};
@@ -438,8 +442,7 @@ TEST(VortexStreamTest, IteratorNextRejectsOutputAliasingItsState) {
   const CellRef code[]{begin, next, halt};
   bindSequence(h, code);
   h.core.bindInput(begin, anchor);
-  h.core.bindInput(begin, h.arena.makeScalarCell(
-                              static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(begin, h.core.dims().step);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   h.core.bindInput(next, iterator);
@@ -473,8 +476,7 @@ TEST(VortexStreamTest, RankIteratorYieldsForwardNeighborsThenStops) {
   const CellRef code[]{begin, nextOne, nextTwo, nextThree, nextEnd, halt};
   bindSequence(h, code);
   h.core.bindInput(begin, a);
-  h.core.bindInput(begin, h.arena.makeScalarCell(
-                              static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(begin, h.core.dims().step);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   for (const CellRef next : {nextOne, nextTwo, nextThree, nextEnd}) {
@@ -577,8 +579,7 @@ TEST(VortexStreamTest, ChoicePointRestoresIteratorPosition) {
   const CellRef code[]{begin, nextOne, nextTwo, halt};
   bindSequence(h, code);
   h.core.bindInput(begin, a);
-  h.core.bindInput(begin, h.arena.makeScalarCell(
-                              static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(begin, h.core.dims().step);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   for (const CellRef next : {nextOne, nextTwo}) {
@@ -653,6 +654,77 @@ TEST(VortexStreamTest, FinishedOwnerCannotTransferWhileChoicePointsRemain) {
   EXPECT_TRUE(h.vm.resultCells(firstStream).empty());
 }
 
+// setStreamOwner is the module ABI's LIFO handover (§7.5, PR-24): it keeps the
+// stream tables and works under choice points, and it refuses by the same rule
+// step() applies while the owner is mid-graph.
+TEST(VortexStreamTest, SetStreamOwnerRefusesWhileTheOwnerIsMidGraph) {
+  Harness h;
+  const CellRef streamOne  = h.arena.makeCell();
+  const CellRef first      = h.vm.mintOpcode(OpcodeKind::StreamClear);
+  const CellRef keepActive = h.vm.mintOpcode(OpcodeKind::Nop);
+  const CellRef haltFirst  = h.vm.mintOpcode(OpcodeKind::Halt);
+  const CellRef firstCode[]{first, keepActive, haltFirst};
+  bindSequence(h, firstCode);
+  h.core.bindOutput(first, streamOne);
+  const CellRef firstCursor  = h.vm.spawnCursor(first, "first-stream-cursor");
+  const CellRef secondCursor = h.vm.spawnCursor(haltFirst, "second-cursor");
+
+  EXPECT_FALSE(h.vm.run(firstCursor, 1).success);
+  ASSERT_EQ(h.vm.streamOwner(), firstCursor);
+  try {
+    h.vm.setStreamOwner(secondCursor);
+    FAIL() << "a mid-graph owner was replaced";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string{error.what()}.find("one active stream cursor"),
+              std::string::npos);
+  }
+  EXPECT_EQ(h.vm.streamOwner(), firstCursor);
+  // Naming the owner again is not a change.
+  EXPECT_NO_THROW(h.vm.setStreamOwner(firstCursor));
+}
+
+TEST(VortexStreamTest, SetStreamOwnerHandsOverUnderChoicePointsAndKeepsTables) {
+  Harness h;
+  const CellRef firstStream  = h.arena.makeCell();
+  const CellRef secondStream = h.arena.makeCell();
+  const CellRef first        = h.vm.mintOpcode(OpcodeKind::StreamClear);
+  const CellRef firstHalt    = h.vm.mintOpcode(OpcodeKind::Halt);
+  const CellRef second       = h.vm.mintOpcode(OpcodeKind::StreamClear);
+  const CellRef secondHalt   = h.vm.mintOpcode(OpcodeKind::Halt);
+  const CellRef firstCode[]{first, firstHalt};
+  const CellRef secondCode[]{second, secondHalt};
+  bindSequence(h, firstCode);
+  bindSequence(h, secondCode);
+  h.core.bindOutput(first, firstStream);
+  h.core.bindOutput(second, secondStream);
+  const CellRef firstCursor  = h.vm.spawnCursor(first, "outer-stream-owner");
+  const CellRef secondCursor = h.vm.spawnCursor(second, "inner-stream-owner");
+
+  ASSERT_TRUE(h.vm.run(firstCursor, 10).success);
+  h.vm.pushChoicePoint(firstCursor, firstHalt);
+  // requireStreamCursor refuses a handover while choice points remain
+  // (FinishedOwnerCannotTransferWhileChoicePointsRemain); the declared one
+  // adds the inner entry's rows to the outer entry's.
+  EXPECT_NO_THROW(h.vm.setStreamOwner(secondCursor));
+  EXPECT_EQ(h.vm.streamOwner(), secondCursor);
+  ASSERT_TRUE(h.vm.run(secondCursor, 10).success);
+  const auto streamSlots = [&] {
+    for (const auto &[section, body] : FrameTestAccess::sections(h.vm))
+      if (section == "streamSlots") return body;
+    return std::string{};
+  };
+  const auto slots = streamSlots();
+  EXPECT_NE(slots.find(std::to_string(firstStream) + ';'), std::string::npos)
+      << "the outer entry's stream register survives the inner entry's";
+  EXPECT_NE(slots.find(std::to_string(secondStream) + ';'), std::string::npos);
+  // The inner entry ended: the outer owner comes back, rows intact.
+  h.vm.setCursorOpcode(secondCursor, std::nullopt);
+  EXPECT_NO_THROW(h.vm.setStreamOwner(firstCursor));
+  EXPECT_EQ(streamSlots(), slots);
+  EXPECT_NO_THROW(h.vm.setStreamOwner(std::nullopt));
+  EXPECT_FALSE(h.vm.streamOwner());
+}
+
 TEST(VortexStreamTest, ScalarWriteReusesPreviouslyTypedStreamRegister) {
   Harness h;
   const CellRef registerCell = h.arena.makeCell();
@@ -681,6 +753,62 @@ TEST(VortexStreamTest, ScalarWriteReusesPreviouslyTypedStreamRegister) {
   const auto run = h.vm.run(secondCursor, 10);
   ASSERT_TRUE(run.success) << run.errorMessage;
   EXPECT_EQ(h.core.render(resultCell), CellValue{static_cast<std::int64_t>(6)});
+}
+
+TEST(VortexStreamTest, BeginChargesInputsBeforeReplacingIteratorAndCanRetry) {
+  for (const auto kind :
+       {OpcodeKind::StreamBegin, OpcodeKind::StreamReverseBegin}) {
+    Harness h;
+    const auto kept     = h.arena.makeCell("kept");
+    const auto first    = h.arena.makeCell("first");
+    const auto second   = h.arena.makeCell("second");
+    const auto iterator = h.arena.makeCell();
+    const auto item     = h.arena.makeCell();
+    const auto present  = h.arena.makeCell();
+    const auto seed     = h.vm.mintOpcode(kind);
+    const auto replace  = h.vm.mintOpcode(kind);
+    const auto next     = h.vm.mintOpcode(OpcodeKind::IteratorNext);
+    const auto halt     = h.vm.mintOpcode(OpcodeKind::Halt);
+    const CellRef code[]{seed, replace, next, halt};
+    bindSequence(h, code);
+    h.core.bindInput(seed, kept);
+    h.core.bindOutput(seed, iterator);
+    h.core.bindInput(replace, first);
+    h.core.bindInput(replace, second);
+    h.core.bindOutput(replace, iterator);
+    h.core.bindInput(next, iterator);
+    h.core.bindOutput(next, item);
+    h.core.bindOutput(next, present);
+    const auto cursor = h.vm.spawnCursor(seed, "begin-input-budget");
+    EXPECT_TRUE(h.vm.step(cursor).success);
+    ASSERT_EQ(h.vm.getCursorOpcode(cursor), replace);
+
+    h.arena.setExecutionLimits(100'000, 1, 100'000);
+    const auto failed = h.vm.step(cursor);
+    ASSERT_FALSE(failed.success);
+    EXPECT_NE(failed.errorMessage.find("work budget exhausted"),
+              std::string::npos);
+    EXPECT_EQ(h.vm.getCursorOpcode(cursor), replace);
+
+    h.arena.setExecutionLimits(100'000, 100'000, 100'000);
+    h.vm.setCursorOpcode(cursor, next);
+    ASSERT_TRUE(h.vm.step(cursor).success);
+    EXPECT_EQ(h.vm.cellReferenceOf(item), kept);
+    EXPECT_EQ(h.arena.asBool(present), true);
+
+    h.vm.setCursorOpcode(cursor, replace);
+    ASSERT_TRUE(h.vm.step(cursor).success);
+    ASSERT_TRUE(h.vm.step(cursor).success);
+    EXPECT_EQ(h.vm.cellReferenceOf(item),
+              kind == OpcodeKind::StreamBegin ? first : second);
+    h.vm.setCursorOpcode(cursor, next);
+    ASSERT_TRUE(h.vm.step(cursor).success);
+    EXPECT_EQ(h.vm.cellReferenceOf(item),
+              kind == OpcodeKind::StreamBegin ? second : first);
+    h.vm.setCursorOpcode(cursor, next);
+    ASSERT_TRUE(h.vm.step(cursor).success);
+    EXPECT_EQ(h.arena.asBool(present), false);
+  }
 }
 
 } // namespace

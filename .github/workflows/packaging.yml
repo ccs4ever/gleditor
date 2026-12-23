@@ -372,6 +372,7 @@ jobs:
         want blake3 blake3 libblake3
         want zeromq zeromq libzmq
         want ngtcp2 ngtcp2
+        want ncurses ncurses
         if [ -n "$missing" ]; then
           echo "no MSYS2 package found for:$missing" >&2
           exit 1
@@ -633,7 +634,7 @@ jobs:
           sdl3 sdl3_image glm libtorrent-rasterbar lmdb boost openssl@3 \
           curl sqlite gmime libetpan pkgconf googletest \
           vulkan-loader molten-vk glslang spdlog \
-          poppler libmagic zstd blake3 zeromq libngtcp2
+          poppler libmagic zstd blake3 zeromq libngtcp2 ncurses
 
     # AccessKit is what reports the user interface to screen readers --
     # NSAccessibility here. Its C bindings are published as one archive
@@ -691,7 +692,7 @@ jobs:
         pc="$brew_prefix/lib/pkgconfig"
         inc="$brew_prefix/include"
         lib="$brew_prefix/lib"
-        for keg in openssl@3 sqlite curl; do
+        for keg in openssl@3 sqlite curl ncurses; do
           keg_prefix=$(brew --prefix "$keg")
           pc="$keg_prefix/lib/pkgconfig:$pc"
           inc="$keg_prefix/include:$inc"

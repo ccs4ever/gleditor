@@ -3,6 +3,7 @@
  * @brief Unit tests for StoreLoader native import and air-gapped fat store
  *        reconstitution with minimal primedia fragments.
  */
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/link_package.hpp"
 #include "common/xanadu/session_container.hpp"
@@ -63,7 +64,7 @@ std::string computeSha256Hex(std::span<const std::uint8_t> data) {
 class StoreLoaderTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir_ = std::filesystem::temp_directory_path() /
+    testDir_ = test_support::scratchRoot() /
                ("store_loader_test_" + std::to_string(std::time(nullptr)));
     std::filesystem::create_directories(testDir_);
   }
@@ -149,6 +150,39 @@ TEST_F(StoreLoaderTest, ImportStorePackageReconstitutesStoreAndFragments) {
   auto res3 = result.store->resolve(span3);
   EXPECT_EQ(res3.status, ResolutionStatus::VerifiedBytes);
   EXPECT_EQ(res3.text, "Xanadu");
+}
+
+// PR-23 (module ABI §6.8): a module package carries `module_format` in its
+// signed manifest. A session import refuses it before writing any file, so
+// `xuzz session import` cannot land module cells as a document station; the
+// module loader, which checks it as a module package, opts in.
+TEST_F(StoreLoaderTest, ASessionImportRefusesAModulePackage) {
+  const auto deviceKeys = generateKeyPair();
+  Store sourceStore;
+  const auto v1 = sourceStore.insert(MicroversionId{}, 0, "module cells");
+  auto pkgRes =
+      createFatStorePackage(sourceStore, "laptop", deviceKeys.priv,
+                            computeSha256Hex(deviceKeys.pub), "0", v1.str());
+  ASSERT_TRUE(pkgRes.has_value());
+  pkgRes->setExtraField(std::string{kModuleFormatKey}, "1");
+  ASSERT_TRUE(pkgRes->signWithDeviceKey(deviceKeys.priv).has_value());
+  const auto packagePath = testDir_ / "module.xuzzpkg";
+  ASSERT_TRUE(exportPackage(*pkgRes, packagePath).has_value());
+
+  const auto destDir = testDir_ / "refused_station";
+  const auto refused = importStorePackage(packagePath, destDir);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error(), SessionValidationError::WrongPackageKind);
+  EXPECT_FALSE(std::filesystem::exists(destDir)) << "nothing is written";
+  EXPECT_THAT(std::string{validationErrorToString(refused.error())},
+              testing::HasSubstr("module package"));
+
+  ImportStorePackageOptions loader;
+  loader.acceptModulePackage = true;
+  const auto accepted =
+      importStorePackage(packagePath, testDir_ / "module_store", loader);
+  ASSERT_TRUE(accepted.has_value())
+      << validationErrorToString(accepted.error());
 }
 
 TEST_F(StoreLoaderTest, ImportEncryptedPackageFromDisk) {

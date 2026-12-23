@@ -25,9 +25,11 @@
 #ifndef COMMON_XANADU_VORTEX_LOGIC_COMPILE_HPP
 #define COMMON_XANADU_VORTEX_LOGIC_COMPILE_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -36,9 +38,11 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/predicate_key.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -62,20 +66,65 @@ public:
 [[noreturn]] void refuseUnlowered(std::string_view ownerCard,
                                   std::string_view what);
 
-/// A predicate is identified by functor text and arity. The old solver ignored
-/// arity; the compiled one cannot, because arity fixes the frame's ports.
-struct PredicateKey {
-  std::string name;
-  std::size_t arity{};
-  [[nodiscard]] bool operator==(const PredicateKey &) const  = default;
-  [[nodiscard]] auto operator<=>(const PredicateKey &) const = default;
-  /// "name/arity", for refusals and logs.
-  [[nodiscard]] std::string display() const;
+// -- Limits a solve runs under ----------------------------------------------
+// Declared here, not file-local to the compiler, because the module ABI's
+// query entry runs a solve under the same raised limits and renders its
+// bindings with the same cycle test (vortex-module-abi.md PR-18).
+
+// Nesting depth of simultaneously active frames one solve may reach. The old
+// solver stopped silently at 1000, which truncated solutions; recursion here is
+// bounded by the cycle budget, and this cap only keeps a runaway frame stack
+// from exhausting memory before the budget does.
+inline constexpr std::size_t kLogicMaxFrameDepth = 1'000'000;
+
+// Frame size caps. All of a predicate's clauses share one frame, so a fact
+// table of thousands of clauses or a large list literal puts thousands of
+// locals in one descriptor; the VM defaults (4096 locals, 8192 records) are
+// sized for hand-written graphs, and the old solver had no such cap. Locals
+// are pooled and the unify flag is shared, so these only bound genuinely many
+// distinct clause variables.
+inline constexpr std::size_t kLogicMaxLocalsPerFrame = 65'536;
+inline constexpr std::size_t kLogicMaxDescriptorRecords =
+    2 * kLogicMaxLocalsPerFrame;
+
+/// What a cyclic binding renders as.
+inline constexpr std::string_view kCyclicText = "<cyclic>";
+
+/// Raises the frame limits for one compile or solve and puts them back. Raises
+/// only: a caller that configured more keeps it.
+class FrameLimitScope {
+public:
+  explicit FrameLimitScope(VortexVM &vm) : vm_(vm), saved_(vm.frameLimits()) {
+    FrameLimits raised = saved_;
+    raised.maxDepth    = std::max(raised.maxDepth, kLogicMaxFrameDepth);
+    // Never decremented by the VM, so a long-lived VM would otherwise run out
+    // across many solves.
+    raised.maxBackingCells = std::numeric_limits<std::size_t>::max();
+    raised.maxLocalsPerFrame =
+        std::max(raised.maxLocalsPerFrame, kLogicMaxLocalsPerFrame);
+    raised.maxDescriptorRecords =
+        std::max(raised.maxDescriptorRecords, kLogicMaxDescriptorRecords);
+    vm_.setFrameLimits(raised);
+  }
+  ~FrameLimitScope() { vm_.setFrameLimits(saved_); }
+  FrameLimitScope(const FrameLimitScope &)            = delete;
+  FrameLimitScope &operator=(const FrameLimitScope &) = delete;
+  FrameLimitScope(FrameLimitScope &&)                 = delete;
+  FrameLimitScope &operator=(FrameLimitScope &&)      = delete;
+
+private:
+  VortexVM &vm_;
+  FrameLimits saved_;
 };
 
-struct PredicateKeyHash {
-  [[nodiscard]] std::size_t operator()(const PredicateKey &k) const noexcept;
-};
+/// True when @p term reaches itself. Unification has no occurs check, so
+/// `X = f(X)` binds a rational tree; rendering one recurses without end.
+/// Iterative, so a 100,000-element acyclic list does not take the stack down.
+/// @p path and @p cleared carry what earlier calls proved, across the terms of
+/// one solution.
+[[nodiscard]] bool isCyclic(const VortexStdLib &stdlib, CellRef term,
+                            std::unordered_set<CellRef> &path,
+                            std::unordered_set<CellRef> &cleared);
 
 // -- Relations (extensional builtins) ----------------------------------------
 
@@ -385,12 +434,12 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
 // -- Relations (Owner: P3 machinery, logic_relations.cpp; providers: P3, P4) --
 
-/// Registers vortex_module/1, vortex_function/1-3 (+ stdlib_ aliases),
-/// vortex_instruction/3, vortex_contract/3, vortex_param/4, setting/2,
+/// Registers vortex_module/1, vortex_function/1-2 (+ stdlib_ aliases),
+/// vortex_instruction/4, vortex_contract/4, vortex_param/5, setting/2,
 /// setting_shape/2, setting_default/2, transclude/3, xanalink/3. (P3)
 void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib);
 
-/// Registers cell_value/2, cell_link/4, cell_span/2, bridge_edge/2-3, and the
+/// Registers cell_value/2, cell_link/4, cell_span/3, bridge_edge/2-3, and the
 /// lens and SQL fact enumerations that ride on them. (P4,
 /// logic_relations_arena.cpp)
 void registerArenaRelations(RelationRegistry &registry, VortexStdLib &stdlib);

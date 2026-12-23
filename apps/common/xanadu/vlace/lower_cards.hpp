@@ -103,9 +103,11 @@ evaluateExpressionOnVm(Compiler &compiler, const Expr &expr);
 [[nodiscard]] std::expected<ValuePtr, EvalError>
 evaluateProgramOnVm(Compiler &compiler, const Program &prog);
 /// Driver::run's evaluation half (after parse and type check): fills
-/// `partial.value` and returns it, or a "compile" / "eval" phase error.
+/// `partial.value` and returns it, or a "compile" / "eval" phase error. The VM
+/// it runs on is given @p limits.
 [[nodiscard]] std::expected<DriverResult, DriverError>
-driverEvaluate(const Program &prog, DriverResult partial);
+driverEvaluate(const Program &prog, DriverResult partial,
+               const EngineLimits &limits);
 
 /// Read the cell back into a host Value. Classifies by the cell: kernel cells
 /// (thunk or closure, L2) first, then scalars (L1), then data terms (L3); a
@@ -140,6 +142,15 @@ lowerValueDecl(LowerContext &ctx, const ValueDecl &d, SourceLocation loc);
 /// declaration exists (an empty table is a correct answer until L2 fills it).
 [[nodiscard]] std::optional<Lowered<Operand>>
 lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
+
+/// The global thunk cell of the top-level function @p name, built if it was
+/// not yet: what a module exports for it. A value declaration is refused as
+/// NotExportable: its thunk is a live one its first force writes.
+[[nodiscard]] Lowered<zigzag::CellRef>
+exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// Binds @p name to @p thunk, an exported global of another module, as a
+/// built top-level: a use forces it like any global.
+void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
 
 /// A variable bound outside the frame being lowered (`hit.frameDepth > 0`).
 /// Records the capture with ctx.addCapture and returns the register the
@@ -251,7 +262,7 @@ lowerFieldAccessor(LowerContext &ctx, std::string_view name,
 /// `>>=` and `>>` (the operator string selects IO.Bind / IO.Then).
 [[nodiscard]] Lowered<Operand> lowerIoBind(LowerContext &ctx, const EBinOp &e,
                                            SourceLocation loc);
-/// pure bind then putStr putStrLn getLine; nullopt for any other name.
+/// pure bind then putStr putStrLn getLine isEOF; nullopt for any other name.
 [[nodiscard]] std::optional<Lowered<Operand>>
 lowerIoBuiltin(LowerContext &ctx, std::string_view name, SourceLocation loc);
 
@@ -270,7 +281,7 @@ runIoOnVm(Compiler &compiler, const ValuePtr &action, std::istream &in,
 /// Driver::runIO's evaluation half; same contract as driverEvaluate.
 [[nodiscard]] std::expected<DriverResult, DriverError>
 driverEvaluateIO(const Program &prog, DriverResult partial, std::istream &in,
-                 std::ostream &out);
+                 std::ostream &out, const EngineLimits &limits);
 
 // =============================================================================
 // L7: std:xanadu pure verbs (lower_xanadu.cpp)
@@ -297,6 +308,23 @@ lowerEffectBuiltin(LowerContext &ctx, std::string_view name,
 [[nodiscard]] std::optional<Lowered<Operand>>
 performEffectLeaf(IoRunContext &run, std::string_view tag,
                   std::span<const Operand> args, SourceLocation loc);
+
+// =============================================================================
+// L9: modules, imports and the prelude (lower_modules.cpp)
+// =============================================================================
+
+/// The path of the prelude module (§7.4 of the vlace design), built from
+/// kPrelude the first time a program imports it.
+inline constexpr std::string_view preludePath = "std:fun";
+
+/// An `import` on the module resolver (module ABI §11.6): the module at the
+/// path, by the exact resolver, and each export by its whole key. A plain
+/// import binds every export, `as C` binds `C.name`, a selective import only
+/// the names it lists. A data-constructor export declares its constructor,
+/// unqualified. UnknownModule for a path no module has, UnboundIdentifier
+/// for a selected name the module does not export.
+[[nodiscard]] Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
+                                        SourceLocation loc);
 
 } // namespace xanadu::vlace::lower
 

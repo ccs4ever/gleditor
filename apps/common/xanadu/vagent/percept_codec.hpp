@@ -13,7 +13,10 @@
 // receiver strips before the percept lands (`__kind`,
 // `__correlation`); a user field cannot be double-underscore-prefixed
 // through the record-literal grammar, so the prefix cannot collide.
+// A field named twice is refused: the payload cell is a record, whose fields
+// are unique.
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <format>
@@ -113,6 +116,11 @@ parsePercept(std::string_view text) {
     ++pos;
     const auto value = literal();
     if (!value) return std::nullopt;
+    // A term names a field once: the payload becomes a record, and a second
+    // spelling of one field has no single value to read back.
+    if (std::ranges::any_of(spec.fields,
+                            [&](const auto &f) { return f.first == *field; }))
+      return std::nullopt;
     spec.fields.emplace_back(*field, *value);
     ws();
     if (pos >= text.size()) return std::nullopt;
@@ -154,6 +162,15 @@ parsePercept(std::string_view text) {
             out += '"';
           } else if constexpr (std::is_same_v<T, bool>) {
             out += v ? "true" : "false";
+          } else if constexpr (std::is_same_v<T,
+                                              zigzag::vortex::CellReference>) {
+            // A percept is journalled text: a reference is a session-local
+            // identity that would name another cell on replay.
+            out += "<cell>";
+          } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+            // No journal literal names it, and a field that held nothing is
+            // not one that held the text "absent".
+            out += "<absent>";
           } else {
             out += std::format("{}", v);
           }

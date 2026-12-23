@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/author_catalog.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/publication_discovery.hpp"
@@ -18,7 +19,7 @@ class AuthorCatalogTest : public testing::Test {
 protected:
   xanadu::MutableKeys keys = xanadu::createMutableKeys();
   fs::path root =
-      fs::temp_directory_path() / ("xudu-catalog-" + keys.publicKey.hex());
+      test_support::scratchRoot() / ("xudu-catalog-" + keys.publicKey.hex());
   xanadu::Publication pub;
   xanadu::InfoHash hash;
   void SetUp() override {

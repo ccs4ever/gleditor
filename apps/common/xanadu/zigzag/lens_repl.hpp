@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -26,6 +27,29 @@ class SpanReader;
 }
 
 namespace zigzag {
+
+/// What one ":lens" command did, as data. A front end that needs an exit
+/// status reads this; scraping the printed reply for a phrase would make the
+/// status depend on the reply's wording and on whatever text a projected cell
+/// happens to contain.
+struct LensOutcome {
+  /// Set when the command left a projection printed: its cell count.
+  std::optional<std::size_t> cellCount;
+  /// Set when the command was refused; the same text the reply carries.
+  std::optional<std::string> refusal;
+
+  [[nodiscard]] bool succeeded() const noexcept { return !refusal; }
+
+  /// Process status for a one-shot `--lens`: 0 when a projection was
+  /// printed, 1 otherwise. Typed so that no printed word can change it.
+  [[nodiscard]] int exitStatus() const noexcept { return cellCount ? 0 : 1; }
+
+  /// Chains, so a refusal site can write `return outcome.refuse(msg)`.
+  LensOutcome &refuse(std::string message) {
+    refusal = std::move(message);
+    return *this;
+  }
+};
 
 /// REPL-facing lens session. The session is rebuilt on each open; the
 /// arena and core persist across swaps (a CellRef from the old session
@@ -68,10 +92,10 @@ public:
 
   /// Run one :lens command, writing the reply to `out`. @p metaSource
   /// resolves meta: URIs; pass {} where the frontend holds no store.
-  /// Always returns true -- a line that reaches here is a :lens
-  /// command, and failures are replies, not errors to the caller.
-  bool run(std::string_view line, std::ostream &out,
-           const MetaSource &metaSource = {});
+  /// A refusal is both printed and returned in the outcome, so a caller
+  /// decides its status from the outcome and never from the printed text.
+  LensOutcome run(std::string_view line, std::ostream &out,
+                  const MetaSource &metaSource = {});
 
   /// The currently-open URI/label, or empty.
   [[nodiscard]] std::string_view label() const noexcept { return label_; }
@@ -93,11 +117,13 @@ public:
 
 private:
   /// Swap in a fresh projection over `uri` and print its tree.
-  bool open(std::string_view uri, std::ostream &out,
-            const MetaSource &metaSource);
+  LensOutcome open(std::string_view uri, std::ostream &out,
+                   const MetaSource &metaSource);
+  /// Print the open tree and report its size.
+  LensOutcome show(std::ostream &out);
   /// Rebuild `session_` over `lens`; the lens is already constructed.
-  void adopt(std::unique_ptr<ProjectionLens> lens, std::string label,
-             std::ostream &out);
+  LensOutcome adopt(std::unique_ptr<ProjectionLens> lens, std::string label,
+                    std::ostream &out);
 
   // metaFold_ precedes session_ so the session -- which holds a
   // MetaLens borrowing the fold -- is destroyed first. core_/arena_

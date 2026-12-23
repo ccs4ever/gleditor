@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -41,7 +42,7 @@ struct FixtureDb {
   fs::path path;
 
   explicit FixtureDb() {
-    path = fs::temp_directory_path() /
+    path = test_support::scratchRoot() /
            ("sql-lens-test-" + std::to_string(::getpid()) + ".db");
     sqlite3 *db = nullptr;
     EXPECT_EQ(sqlite3_open_v2(path.string().c_str(), &db,
@@ -597,8 +598,8 @@ struct AnnotStore {
   std::shared_ptr<xanadu::Store> store;
 
   AnnotStore() {
-    dir =
-        fs::temp_directory_path() / ("sql-annot-" + std::to_string(::getpid()));
+    dir = test_support::scratchRoot() /
+          ("sql-annot-" + std::to_string(::getpid()));
     xanadu::UserPermascroll::Config cfg;
     cfg.storageDir = dir / "permascroll";
     auto perma     = std::make_shared<xanadu::UserPermascroll>(cfg);
@@ -793,14 +794,13 @@ TEST(SqlLensTest, VprologEnumeratesSightingsAsLogicFacts) {
   VortexVM vm{p.core};
   VortexStdLib stdlib{p.core, vm};
 
-  // cell_link(subj,'d.subject','neg',S),
-  // cell_link(S,'d.subject','pos',N),
+  // cell_link(subj,'d.subject',-1,S),
+  // cell_link(S,'d.subject',1,N),
   // cell_value(N,T) -- out to the sighting, back to the row.
-  const auto subj =
-      p.core.arena().makeScalarCell(static_cast<std::int64_t>(row));
+  const auto subj   = p.core.arena().makeReference(row).value();
   const auto dSubj  = p.core.arena().makeCell("d.subject");
-  const auto negDir = p.core.arena().makeCell("neg");
-  const auto posDir = p.core.arena().makeCell("pos");
+  const auto negDir = p.core.arena().makeScalarCell(std::int64_t{-1});
+  const auto posDir = p.core.arena().makeScalarCell(std::int64_t{1});
   const auto sightV = stdlib.makeVar("S");
   const auto nextV  = stdlib.makeVar("N");
   const auto textV  = stdlib.makeVar("T");

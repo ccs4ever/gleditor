@@ -5,6 +5,7 @@
 #include <sstream>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
 #include "common/xanadu/swarm.hpp"
@@ -125,7 +126,7 @@ fs::path binary(std::string_view name) {
 }
 class MeshCliTest : public testing::Test {
 protected:
-  fs::path root = fs::temp_directory_path() /
+  fs::path root = test_support::scratchRoot() /
                   ("vmc-" + std::to_string(::getpid()) + "-" +
                    xanadu::createMutableKeys().publicKey.hex().substr(0, 8));
   ~MeshCliTest() override { fs::remove_all(root); }

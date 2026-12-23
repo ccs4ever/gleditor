@@ -1250,10 +1250,11 @@ names, not the source:
 run identically over a projected database, a projected directory, and a hand-built slice — the
 `lens_vql_gate_test.cpp` equivalence is the gate to extend (`tests/xuzz/sql_lens_test.cpp` reusing
 the same assert-both-shapes pattern). vprolog's `cell_link/4` walks the same ranks:
-`cell_link(Sight,'d.subject',pos,Next)` steps toward the subject (the rank terminates at it, so a
-recursive walk reaches it), `cell_link(Subj,'d.subject',neg,S)` enumerates a subject's sightings,
-and `cell_link(V,'d.ofcol',pos,C)` steps toward a value's column; `extkey/2` (the lens doc §9A.3
-predicate — currently a doc-comment contract on `ProjectionSession::keyFor`,
+`cell_link(Sight,'d.subject',1,Next)` steps toward the subject (the rank terminates at it, so a
+recursive walk reaches it), `cell_link(Subj,'d.subject',-1,S)` enumerates a subject's sightings, and
+`cell_link(V,'d.ofcol',1,C)` steps toward a value's column (a dimension written as an atom in source
+names the dimension cell as the query is lowered; the relation compares cells); `extkey/2` (the lens
+doc §9A.3 predicate — currently a doc-comment contract on `ProjectionSession::keyFor`,
 [`projection_session.hpp:42-44`](apps/common/xanadu/zigzag/projection_session.hpp)) recovers
 `"sql:sqlite:…:pk:i:1042"` from a bound cell — *more* load-bearing for SQL than for any prior lens,
 because the ExternalKey is how a logic fact names a database row without an ops index.
@@ -1463,8 +1464,8 @@ ______________________________________________________________________
   exception; `d.state` scope covers sightings.
 
 - **rev 7.** As implemented on `design/sql-to-zigzag`. All six phases landed (the `SqlBackend` port
-  \+ read-only SQLite backend; `refresh()`/`checkpoint()`/`rewind()`/`pin()` + `WindowedLens`; browse
-  mode; query mode + `sql:` URI + typed params + ordinal replay; the promote envelope +
+  plus read-only SQLite backend; `refresh()`/`checkpoint()`/`rewind()`/`pin()` + `WindowedLens`;
+  browse mode; query mode + `sql:` URI + typed params + ordinal replay; the promote envelope +
   `SqlPromotion` driver + `d.promoted` reconcile; the xuzz surface + the vprolog gate). The write
   phase followed: `SqlBackend::execWrite` + the dialect surface (`paramPlaceholder`/`nullSafeEq` —
   `?`/`IS ?` on SQLite, `$n`/`IS NOT DISTINCT FROM $n` on Postgres), `SqliteOpenOptions::writable`,

@@ -433,7 +433,7 @@ TEST_F(GraphEmitTest, IteratorLoopConsumesAnIteratorTheCallerBegan) {
   const auto sum   = counter();
   const auto begin = ctx_.emitOp(OpcodeKind::RankBegin, "#BEGIN");
   ctx_.emitInput(begin, cells.front());
-  ctx_.emitInputConstant(begin, static_cast<std::int64_t>(dim_));
+  ctx_.emitInput(begin, dim_);
   ctx_.emitInputConstant(begin, std::int64_t{1});
   const auto iterator = arena_.makeCell();
   ctx_.emitOutput(begin, iterator);

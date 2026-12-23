@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
 #include "common/xanadu/evidence/window_composition.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -21,7 +22,7 @@ namespace {
 class ObservationWindowTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-window-" + UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<UserPermascroll> scroll = std::make_shared<UserPermascroll>();
   EvidenceCase evidence{scroll};

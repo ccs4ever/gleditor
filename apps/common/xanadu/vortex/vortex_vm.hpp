@@ -10,12 +10,16 @@
 #ifndef COMMON_XANADU_VORTEX_VM_HPP
 #define COMMON_XANADU_VORTEX_VM_HPP
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -27,179 +31,37 @@
 
 #include <gleditor/cpp26.hpp>
 
+#include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/vortex/opcode_kind.hpp"
+#include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
+#include "common/xanadu/vortex/table_undo.hpp"
+
+#include "common/xanadu/vortex/scoped_evaluation.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu {
 class MultiStoreCoordinator;
 }
 
+namespace zigzag {
+struct EdgeSelection;
+}
+
 namespace zigzag::vortex {
+
+class ContractContext;
+class ContractExecutor;
 
 inline constexpr std::size_t closureStreamCapacity           = 64;
 inline constexpr std::size_t closureMetadataRelationCapacity = 64;
 
-enum class OpcodeKind : std::uint8_t {
-  // Arithmetic
-  Add,
-  Sub,
-  Mul,
-  Div,
-  DivMod,
-  Mod,
-  Neg,
+/// What run() ends in when its cycles are spent. An opcode that charges beyond
+/// its own step ends in the same words, which callers classify as a budget.
+inline constexpr std::string_view maxCyclesMessage = "Exceeded max cycles";
 
-  // Relational & Logic
-  Eq,
-  Neq,
-  Lt,
-  Lte,
-  Gt,
-  Gte,
-  And,
-  Or,
-  Not,
-
-  // Manifold Structural Primitives
-  Link,
-  Break,
-  New,
-  Value,
-  Splice,
-  Clone,
-
-  // Control Flow
-  Jump,
-  Branch,
-  Call,
-  Return,
-  Halt,
-  Nop,
-
-  // Scopes & Assertions
-  Bind,
-  Resolve,
-  Assert,
-
-  // Math & String Extensions
-  Abs,
-  Min,
-  Max,
-  Clamp,
-  Trim,
-  ToLower,
-  ToUpper,
-
-  // Vlog Logic Programming Extensions
-  Unify,
-  IsVar,
-  MakeVar,
-  MakeTerm,
-  Deref,
-  Choice,
-  Fail,
-  Cut,
-  ChoiceDepth,
-
-  MatchContract,
-  RequireContract,
-  CopyCellRefs,
-  ClearCellRefs,
-  BranchFalseCell,
-  StreamClear,
-  StreamAppend,
-  StreamBegin,
-  RankBegin,
-  IteratorNext,
-  StreamReverseBegin,
-  VqlCompare,
-  ResumeInit,
-  ResumeSet,
-  ProbeLink,
-  InvokeFrame,
-  ReturnFrame,
-  VqlString,
-  VqlAdd,
-  VqlBoxScalar,
-  ScopedChoice,
-  VqlFieldProbe,
-  PushGuard,
-  PopGuard,
-  CheckGuards,
-  OpenGuardScope,
-  CloseGuardScope,
-  BeginMutationGroup,
-  EndMutationGroup,
-  VqlMaskLinks,
-  CreateClosure,
-  ApplyClosure,
-  RestoreBindings,
-  CurrentTimestamp,
-
-  // Rank traversal: reads every cell linked from the subject on one
-  // dimension and materializes them as a ref-box rank under the bound
-  // output head. Appended last: opcode kind ints are cell content.
-  Linked,
-
-  // Named-member lookup: the subject's int names a term cell whose
-  // +d.step rank the op walks for the member carrying a matching
-  // +d.name label — `term.field` in one hop, where Linked would need
-  // a materialize-then-scan loop the scalar emitter has no loop for.
-  // Appended last for the same persisted-kind reason.
-  Find,
-
-  // Named-member write: Find's twin — the subject's int names a term
-  // cell, the op walks +d.step for the +d.name-matched member and
-  // replaces that member's content. Owner-relative field writes
-  // (`ticks := v` inside a skill/behavior member) need it: the Value
-  // op's subject is an operand *cell*, never a value-carried ref, so
-  // a holder discovered at run time cannot be a Value target.
-  // Appended last for the same persisted-kind reason.
-  FieldSet,
-
-  // §6.2's dynamic `run` callsite: the operand box's int names a
-  // fragment head; the op follows the head's +d.entry chain to the
-  // entry op, descriptor-checks arity, binds the args rank's values by
-  // parameter name on the cursor's +d.vars, pushes the frame, and
-  // jumps. A non-head operand, a missing descriptor, or an arity
-  // mismatch lands on the bound failure target — `run`'s §6.2
-  // refusals, not a halt. Appended to preserve persisted opcode ordinals.
-  RunCall,
-
-  // RunCall's frame successor: reads the run's descriptor produced /
-  // result cells — produced writes result into the bound output and
-  // spins on; unproduced lands on the failure target. Appended to preserve
-  // persisted opcode ordinals.
-  RunResume,
-
-  // Read-only accessor over a registered relation provider: given a relation
-  // key, a position, a scan bound and the goal's argument cells, returns the
-  // first matching tuple at or after the position. Appended to preserve
-  // persisted opcode ordinals; it holds no resolution logic.
-  RelationNext,
-
-  // (name, mintFlag) -> the dimension's number as an Int64, or noCell in the
-  // Int64 box when the name is unknown and the flag says do not mint.
-  DimByName,
-
-  // No inputs; one Int64 output, the arena's operation high-water mark.
-  Hypertime,
-
-  // Numeric power for any exponent. Its ordinal is part of the serialized
-  // opcode vocabulary and remains covered by the decode bounds.
-  Pow,
-
-  // Cell identity: two cell inputs, one Bool output, true iff both resolve to
-  // the same cell. Appended to preserve persisted opcode ordinals.
-  SameCell,
-
-  // Map run-time cell to its historical counterpart in an attached historical
-  // space fold.
-  PinHistorical,
-
-  // Validate a dynamic closure and its arity before argument graphs run.
-  // Appended to preserve persisted opcode-kind integers.
-  CheckClosureCall,
-};
+// OpcodeKind is declared in opcode_kind.hpp; its descriptor table is in
+// opcode_table.hpp.
 
 /// One RelationNext lookup, as handed to a relation provider.
 ///
@@ -253,7 +115,7 @@ struct FrameDescriptorError {
   std::string message;
 };
 
-enum class FramePortKind : std::uint8_t { Cell, Stream };
+enum class FramePortKind : std::uint8_t { Cell, Stream, Groups };
 
 struct FramePort {
   CellRef slot;
@@ -262,6 +124,12 @@ struct FramePort {
   FramePort(CellRef cell, FramePortKind portKind = FramePortKind::Cell)
       : slot(cell), kind(portKind) {}
 };
+
+/// Names the dimensions a frame descriptor is made of, minting those not yet
+/// there. A front end that compiles frames calls it when its engine is made, so
+/// the first descriptor does not mint a dimension under a program's mark (which
+/// release() would un-name) or in a query that is then refused.
+void ensureFrameDimensions(VortexCore &core);
 
 struct FrameDescriptorSpec {
   std::optional<CellRef> entry;
@@ -275,14 +143,25 @@ struct FrameDescriptor {
   std::vector<CellRef> locals;
   std::vector<FramePort> argumentPorts;
   std::vector<FramePort> resultPorts;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
 };
 
 struct FrameLimits {
-  std::size_t maxDepth{128};
+  std::size_t maxDepth{defaultFrameMaxDepth};
   std::size_t maxLocalsPerFrame{4096};
   std::size_t maxDescriptorRecords{8192};
   std::size_t maxBackingCells{1'048'576};
+  std::size_t maxRetainedGroupsReferences{1'048'576};
+  bool operator==(const FrameLimits &) const = default;
+};
+
+/// The `FrameLimits` settings that have a row so far (the rest are card L2's).
+inline constexpr std::array kFrameLimitRows{
+    xanadu::limitRow<&FrameLimits::maxDepth>(
+        "vortex.frame.max_depth", "frames",
+        "activation frames a VM may nest before a call stops with a depth "
+        "budget stop",
+        "a recursion that is not a tail call needs one per level. A module "
+        "ABI call stops at the smaller of this and vortex.call.max_depth"),
 };
 
 /// How ApplyClosure obtains positional actuals independently of context.
@@ -294,7 +173,13 @@ enum class ClosureInputSource : std::uint8_t {
   Capture,
   Applied,
   Context,
-  AppliedPresence
+  AppliedPresence,
+  AppliedRest,
+  AppliedRestGroups,
+  /// The closure being applied, as one cell: lets a body apply the closure it
+  /// is the body of without any cell naming itself (a closure that stored its
+  /// own root would be a cycle; this one is supplied by the call).
+  Self
 };
 
 struct ClosureFrameInput {
@@ -310,10 +195,15 @@ struct ClosureDescriptorSpec {
   std::optional<std::size_t> minFormalCount;
   std::size_t maxFormalCount{};
   std::vector<ClosureFrameInput> frameInputs;
+  std::optional<std::size_t> variadicFormalIndex;
+  std::optional<std::vector<std::optional<std::string>>> formalNames;
 };
 
 struct ClosureDescriptorError {
   std::string message;
+  /// Set where the refusal is a budget stop (the two lifetime creation caps,
+  /// or a fuel or cell stop while minting); CreateClosure forwards it.
+  std::optional<FaultCause> fault;
 };
 
 struct ParsedClosureDescriptor {
@@ -324,13 +214,21 @@ struct ParsedClosureDescriptor {
   std::optional<CellRef> presenceTrue;
   std::optional<CellRef> presenceFalse;
   std::vector<ClosureFrameInput> frameInputs;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
+  std::optional<std::size_t> variadicFormalIndex;
+  std::optional<std::vector<std::optional<std::string>>> formalNames;
+};
+
+/// Owned, typed argument data prepared before an activation frame is entered.
+/// `cells` carries Cell or Stream values; `groups` carries ordered Groups.
+struct PreparedFrameArgument {
+  FramePortKind kind{FramePortKind::Cell};
+  std::vector<CellRef> cells;
+  std::vector<std::span<const CellRef>> groups;
 };
 
 struct ClosureValue {
   std::optional<CellRef> descriptor;
   std::vector<std::vector<CellRef>> captures;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
 };
 
 struct LogicalClosureLimits {
@@ -466,10 +364,72 @@ struct SequenceIteratorState {
   bool reverse{false};
 };
 
+struct ActivationFrame;
+
+struct RetainedGroupsAccounting {
+  explicit RetainedGroupsAccounting(std::size_t limit) : maximum(limit) {}
+  std::atomic<std::size_t> maximum;
+  std::atomic<std::size_t> retained{};
+};
+
+struct RetainedGroupsLease {
+  RetainedGroupsLease(std::shared_ptr<RetainedGroupsAccounting> accounting,
+                      std::size_t units)
+      : owner(std::move(accounting)), amount(units) {
+    if (!owner) throw std::invalid_argument("Groups lease requires accounting");
+    auto current = owner->retained.load(std::memory_order_relaxed);
+    while (true) {
+      const auto limit = owner->maximum.load(std::memory_order_relaxed);
+      if (current > limit ||
+          amount > std::numeric_limits<std::size_t>::max() - current ||
+          amount > limit - current)
+        throw zigzag::BudgetExhausted(
+            "retained Groups reference budget exceeded");
+      if (owner->retained.compare_exchange_weak(current, current + amount,
+                                                std::memory_order_acq_rel,
+                                                std::memory_order_relaxed))
+        break;
+    }
+  }
+  ~RetainedGroupsLease() {
+    if (owner) owner->retained.fetch_sub(amount, std::memory_order_acq_rel);
+  }
+  RetainedGroupsLease(const RetainedGroupsLease &)            = delete;
+  RetainedGroupsLease &operator=(const RetainedGroupsLease &) = delete;
+  std::shared_ptr<RetainedGroupsAccounting> owner;
+  std::size_t amount;
+};
+
+struct RetainedGroupsPayload {
+  std::vector<std::vector<CellRef>> groups;
+  std::shared_ptr<const RetainedGroupsLease> lease;
+};
+
+struct GroupIteratorState {
+  GroupIteratorState(std::shared_ptr<const ActivationFrame> activationOwner,
+                     std::shared_ptr<const RetainedGroupsPayload> groups,
+                     std::uint64_t activationIdentity, CellRef cursorIdentity,
+                     CellRef backing)
+      : owner(activationOwner), payload(groups),
+        activationId(activationIdentity), cursor(cursorIdentity),
+        backingSlot(backing) {}
+
+  std::weak_ptr<const ActivationFrame> owner;
+  std::weak_ptr<const RetainedGroupsPayload> payload;
+  const std::uint64_t activationId;
+  const CellRef cursor;
+  const CellRef backingSlot;
+  std::size_t index{};
+};
+
 using IteratorState = std::variant<RankIteratorState, SequenceIteratorState>;
 using StreamMap =
     std::unordered_map<CellRef, std::shared_ptr<std::vector<CellRef>>>;
 using IteratorMap = std::unordered_map<CellRef, std::shared_ptr<IteratorState>>;
+using GroupIteratorMap =
+    std::unordered_map<CellRef, std::shared_ptr<GroupIteratorState>>;
+using GroupOwnerMap =
+    std::unordered_map<CellRef, std::weak_ptr<const ActivationFrame>>;
 
 enum class ClosedIteratorState : std::uint8_t { Unavailable, Exhausted };
 
@@ -481,7 +441,6 @@ struct RuntimeBindingSnapshot {
 
 struct ParsedBindingsDescriptor {
   RuntimeBindingSnapshot snapshot;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
 };
 
 struct BindingsDescriptorError {
@@ -513,9 +472,124 @@ struct ActivationFrame {
   std::vector<CellRef> parentResultSlots;
   std::unordered_map<CellRef, CellRef> localBacking;
   std::vector<FramePort> resultPorts;
+  /// What the frame's caller reads each result port as, when that differs from
+  /// the descriptor's own kind: a tail call (ext.tail-call.cell-result) that
+  /// replaces a Stream-result frame with a Cell-result callee records Stream
+  /// here, and ReturnFrame writes the callee's result as the caller expects.
+  /// Empty means the descriptor's kinds. A chain of tail calls forwards it.
+  std::vector<FramePortKind> expectedKinds;
+  std::unordered_map<CellRef, std::shared_ptr<const RetainedGroupsPayload>>
+      groupsByBacking;
+
+  /// The kind the caller reads result port @p index as.
+  [[nodiscard]] FramePortKind resultKind(const std::size_t index) const {
+    return expectedKinds.empty() ? resultPorts[index].kind
+                                 : expectedKinds[index];
+  }
 };
 
-using ActivationStack = std::vector<std::shared_ptr<const ActivationFrame>>;
+using ActivationStack    = std::vector<std::shared_ptr<const ActivationFrame>>;
+using OpcodeKindMap      = std::unordered_map<CellRef, OpcodeKind>;
+using CellSet            = std::unordered_set<CellRef>;
+using StreamCursor       = std::optional<CellRef>;
+using MemoKeyMap         = std::unordered_map<CellRef, std::string>;
+using CursorPCMap        = std::unordered_map<CellRef, std::optional<CellRef>>;
+using ActivationFrameMap = std::unordered_map<CellRef, ActivationStack>;
+using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
+
+/**
+ * @brief The VM's cell-keyed tables, declared once (module ABI §7.14, PR-20).
+ *
+ * One entry per member: X(member, field, type, class, restore, group, backing).
+ *
+ * - `field` is the member's name in a ChoicePoint and a snapshot view.
+ * - `class` is Persistent (a quiescent VM still uses what it names, so a
+ *   collection renames it) or Transient (nothing live without an active frame,
+ *   guard, cursor or resume token, so a collection clears it).
+ * - `restore` is Restored when a ChoicePoint snapshots the table.
+ * - `group` is StreamGroup for the four tables that change hands with the
+ *   stream cursor.
+ * - `backing` is BackingKeyed when closing a cursor erases a frame's backing
+ *   cells from the table.
+ *
+ * The resume pair is one row in two entries (resumeTokenIds_, keyed by cell,
+ * and resumeValues_, keyed by token id and naming cells in its value), so the
+ * macro has 20 entries for 19 rows. Adding a table here adds it to every site
+ * the macro generates: the members, the ChoicePoint fields, the snapshot view,
+ * the restore, the stream handover, forEachCellKeyedTable, pruneAssemblyState,
+ * forgetCells and rekeyAfterReclaim.
+ */
+#define VORTEX_VM_CELL_TABLES(X)                                               \
+  X(opcodeMap_, opcodeMap, OpcodeKindMap, Persistent, Unrestored,              \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(cellReferences_, cellReferences, CellReferenceMap, Persistent, Restored,   \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(valueReferenceSlots_, valueReferenceSlots, CellSet, Persistent, Restored,  \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(streams_, streams, StreamMap, Persistent, Restored, StreamGroup,           \
+    BackingKeyed)                                                              \
+  X(iterators_, iterators, IteratorMap, Persistent, Restored, StreamGroup,     \
+    BackingKeyed)                                                              \
+  X(groupIterators_, groupIterators, GroupIteratorMap, Transient, Restored,    \
+    StreamGroup, BackingKeyed)                                                 \
+  X(groupOwners_, groupOwners, GroupOwnerMap, Transient, Restored,             \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(streamSlots_, streamSlots, CellSet, Persistent, Restored, NoStreamGroup,   \
+    BackingKeyed)                                                              \
+  X(iteratorSlots_, iteratorSlots, CellSet, Persistent, Restored,              \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(groupIteratorSlots_, groupIteratorSlots, CellSet, Persistent, Restored,    \
+    StreamGroup, BackingKeyed)                                                 \
+  X(streamCursor_, streamCursor, StreamCursor, Transient, Restored,            \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(memoizedOps_, memoizedOps, MemoKeyMap, Persistent, Unrestored,             \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(cursorPC_, cursorPC, CursorPCMap, Persistent, Unrestored, NoStreamGroup,   \
+    NotBackingKeyed)                                                           \
+  X(activationFrames_, activationFrames, ActivationFrameMap, Transient,        \
+    Restored, NoStreamGroup, NotBackingKeyed)                                  \
+  X(guardStacks_, guardStacks, GuardStackMap, Transient, Restored,             \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(pendingGuardChecks_, pendingGuardChecks, PendingGuardMap, Transient,       \
+    Restored, NoStreamGroup, NotBackingKeyed)                                  \
+  X(guardScopes_, guardScopes, GuardScopeMap, Transient, Restored,             \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(mutationGroups_, mutationGroups, MutationGroupMap, Transient, Restored,    \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(resumeTokenIds_, resumeTokenIds, ResumeTokenMap, Transient, Unrestored,    \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(resumeValues_, resumeValues, ResumeValueMap, Transient, Unrestored,        \
+    NoStreamGroup, NotBackingKeyed)
+
+// Selectors the generated sites paste a flag onto: VORTEX_CELL_TABLE_<flag>(x)
+// keeps x for the flag a site wants and drops it otherwise.
+#define VORTEX_CELL_TABLE_Restored(...) __VA_ARGS__
+#define VORTEX_CELL_TABLE_Unrestored(...)
+#define VORTEX_CELL_TABLE_StreamGroup(...) __VA_ARGS__
+#define VORTEX_CELL_TABLE_NoStreamGroup(...)
+#define VORTEX_CELL_TABLE_BackingKeyed(...) __VA_ARGS__
+#define VORTEX_CELL_TABLE_NotBackingKeyed(...)
+
+/// One visit of forEachCellKeyedTable: the row's description, then the table.
+#define VORTEX_VISIT_CELL_TABLE(member, field, type, cls, restore, group,       \
+                                backing)                                        \
+  visit(CellTableRow{.name        = #member,                                    \
+                     .persistence = CellTableClass::cls,                        \
+                     .restored    = false VORTEX_CELL_TABLE_##restore(|| true), \
+                     .streamGroup = false VORTEX_CELL_TABLE_##group(|| true),   \
+                     .backingKeyed =                                            \
+                         false VORTEX_CELL_TABLE_##backing(|| true)},           \
+        member);
+
+/// What forEachCellKeyedTable says about the table it hands over.
+enum class CellTableClass : std::uint8_t { Persistent, Transient };
+struct CellTableRow {
+  std::string_view name;
+  CellTableClass persistence;
+  bool restored;
+  bool streamGroup;
+  bool backingKeyed;
+};
 
 struct ChoicePoint {
   std::optional<CellRef> cursor;
@@ -526,21 +600,41 @@ struct ChoicePoint {
   std::vector<std::uint16_t> deweyPath;
   std::uint16_t nextAltIndex{1};
   std::uint64_t cyclesSinceRoot{0};
-  CellReferenceMap cellReferences;
-  StreamMap streams;
-  IteratorMap iterators;
-  std::unordered_set<CellRef> streamSlots;
-  std::unordered_set<CellRef> iteratorSlots;
-  std::optional<CellRef> streamCursor;
-  std::unordered_map<CellRef, ActivationStack> activationFrames;
-  GuardStackMap guardStacks;
-  PendingGuardMap pendingGuardChecks;
-  GuardScopeMap guardScopes;
-  MutationGroupMap mutationGroups;
+#define VORTEX_CHOICE_FIELD(member, field, type, cls, restore, group, backing) \
+  VORTEX_CELL_TABLE_##restore(type field;)
+  VORTEX_VM_CELL_TABLES(VORTEX_CHOICE_FIELD)
+#undef VORTEX_CHOICE_FIELD
   std::optional<std::uint64_t> mutationCheckpointId;
   std::uint64_t choiceId{};
   bool scoped{false};
+  std::optional<std::size_t> scopedAssignmentTail;
 };
+
+namespace detail {
+/// Converts to any member type, so `T{AnyField...}` counts T's fields.
+struct AnyField {
+  template <class T> operator T() const noexcept; // NOLINT: never defined
+};
+template <class T, class... Fields>
+consteval std::size_t aggregateFieldCount() {
+  if constexpr (requires { T{Fields{}..., AnyField{}}; })
+    return aggregateFieldCount<T, Fields..., AnyField>();
+  else
+    return sizeof...(Fields);
+}
+#define VORTEX_COUNT_RESTORED(member, field, type, cls, restore, group,        \
+                              backing)                                         \
+  VORTEX_CELL_TABLE_##restore(+1)
+inline constexpr std::size_t restoredCellTables =
+    0 VORTEX_VM_CELL_TABLES(VORTEX_COUNT_RESTORED);
+#undef VORTEX_COUNT_RESTORED
+} // namespace detail
+
+// ChoicePoint holds twelve fields of its own plus one per Restored table, so a
+// table field written into ChoicePoint by hand, outside the macro, fails here.
+static_assert(detail::restoredCellTables == 15);
+static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
+              12 + detail::restoredCellTables);
 
 enum class GuardDriveState : std::uint8_t { Complete, Suspended };
 
@@ -552,12 +646,20 @@ struct GuardDriveResult {
 [[nodiscard]] std::string formatDeweyPath(std::span<const std::uint16_t> path);
 
 class VortexVM {
+  friend struct FrameTestAccess; ///< tests/xuzz: seeds and digests tables
+
 public:
   explicit VortexVM(VortexCore &core);
-  /// The funnel predicate this VM installed captures `this`; a core
-  /// that outlives the VM must never run a dangling guard, so the
-  /// slot is released when this VM installed it.
+  /// The funnel predicate this VM installs captures `this`; the core removes
+  /// this VM's owner-keyed entry at destruction.
   ~VortexVM();
+
+  // Registered guard callbacks and choice-point ownership require a stable VM
+  // identity. A default copy would retain opcode state without owning a guard.
+  VortexVM(const VortexVM &)            = delete;
+  VortexVM &operator=(const VortexVM &) = delete;
+  VortexVM(VortexVM &&)                 = delete;
+  VortexVM &operator=(VortexVM &&)      = delete;
 
   [[nodiscard]] VortexCore &core() noexcept { return core_; }
   [[nodiscard]] const VortexCore &core() const noexcept { return core_; }
@@ -566,8 +668,59 @@ public:
   CellRef mintOpcode(OpcodeKind op, std::string_view label = {});
   std::optional<CellRef> assembleSequence(std::span<const OpcodeKind> ops);
   void setOpcodeKind(CellRef opCell, OpcodeKind op);
-  /// Remove assembly caches for cells released by a failed compilation.
+  /// Remove, from every cell-keyed table, the entries keyed by a cell the
+  /// arena no longer holds: what a failed compilation or a truncating end
+  /// (rollback, failure, abandon) leaves. Exact after a truncation, because
+  /// nothing was minted since, so a key names a cell still there or one gone.
   VortexVM *pruneAssemblyState();
+  /// Erase @p cells as keys from every cell-keyed table, and the resume values
+  /// whose token cell is one of them: the module ABI's call end, with the
+  /// trampoline's ops and result slots, including the result-slot keys
+  /// ReturnFrame leaves (§7.14). A few lookups per table.
+  VortexVM *forgetCells(std::span<const CellRef> cells);
+  /// After ArenaManifold::reclaim succeeded on a quiescent VM: clears the nine
+  /// transient tables and rebuilds the nine persistent ones with every key and
+  /// every cell an entry names renamed through @p reclaimed.moved, dropping an
+  /// entry that names a dead cell. A payload two entries share (a stream
+  /// vector, an iterator) is rewritten once and stays shared. Throws, changing
+  /// nothing, unless isQuiescent().
+  VortexVM *rekeyAfterReclaim(const Reclaimed &reclaimed);
+  /// What the VM's persistent tables say about one cell the program minted: its
+  /// instruction kind and its memo key. A release re-mints a cell the program's
+  /// result keeps, so a table keyed by the old number would name nothing.
+  struct CellRegistration {
+    CellRef cell{};
+    OpcodeKind kind{};
+    std::optional<std::string> memoKey;
+  };
+  /// The registrations of @p cells that have one, read before the release that
+  /// re-mints them (a cell with no instruction kind has none).
+  [[nodiscard]] std::vector<CellRegistration>
+  registrationsOf(std::span<const CellRef> cells) const;
+  /// After a release and the re-mint that followed: registers each of
+  /// @p registrations at the cell @p replacements gives its cell. The copy-out
+  /// counterpart of rekeyAfterReclaim, over the two persistent tables a body
+  /// is made of (opcodeMap_, memoizedOps_); a registration whose cell was not
+  /// replaced (it kept its number) is left as it is.
+  VortexVM *
+  adoptRegistrations(std::span<const CellRegistration> registrations,
+                     const std::unordered_map<CellRef, CellRef> &replacements);
+  /// No choice point, active frame, guard, pending guard check or resume state,
+  /// and no non-empty guard-scope or mutation-group stack: the control-state
+  /// test the three binding sites share.
+  [[nodiscard]] bool hasNoControlState() const noexcept {
+    return !liveControlState().has_value();
+  }
+  /// hasNoControlState(), no cursor executing, no program counter at anything
+  /// but a Halt or null, and no stream cursor that has not halted: what a
+  /// collection needs before rekeyAfterReclaim, as snapshotBindings defines it
+  /// with no allowed pending entry.
+  [[nodiscard]] bool isQuiescent() const;
+  /// Hands each cell-keyed table, with what VORTEX_VM_CELL_TABLES says about
+  /// it, to @p visit(const CellTableRow &, const Table &), in macro order.
+  template <class Visitor> void forEachCellKeyedTable(Visitor &&visit) const {
+    VORTEX_VM_CELL_TABLES(VORTEX_VISIT_CELL_TABLE)
+  }
   [[nodiscard]] std::optional<OpcodeKind> getOpcodeKind(CellRef opCell) const;
   [[nodiscard]] RuntimeBindingSnapshot snapshotBindings(
       std::optional<CellRef> allowedPendingEntry = std::nullopt) const;
@@ -588,10 +741,9 @@ public:
   [[nodiscard]] bool hasOpcodeKind(CellRef opCell) const {
     return opcodeMap_.contains(opCell);
   }
-  /// Install this VM's kind predicate on the core's write funnel —
-  /// P15's `opcodeMap_.contains(masterOf(cell))`. The constructor calls
-  /// it; re-call it when a second VM over the same core re-installed
-  /// its own map's view (production contexts are one VM per core).
+  /// Install or update this VM's kind predicate on the core's write funnel —
+  /// P15's `opcodeMap_.contains(masterOf(cell))`. Repeated calls are
+  /// idempotent and do not affect guards registered by other VMs.
   VortexVM *installWriteGuard();
 
   // -- P15 Image Re-Registration ----------------------------------------------
@@ -608,38 +760,66 @@ public:
   /// no decodable kind.
   [[nodiscard]] std::expected<std::size_t, std::string>
   registerProgramOps(std::span<const CellRef> enumeration);
-  /// The programRef bind-record half: walks @p imageRecord's "ops"
-  /// +d.vars record — fragment.cpp's finalizeProgramImage shape — for
-  /// its +d.step-chained rank of int64 op positions, then registers
-  /// through registerProgramOps. The call site every fresh-context
-  /// image bind uses: the genesis (b) harness calls
-  /// `vm.registerProgramImage(image)` inside or_parallel's
-  /// `bindProgramOpcodes` worker hook at spawn and on the
-  /// mesh_actor resume path's fresh WorkerContext.
-  [[nodiscard]] std::expected<std::size_t, std::string>
-  registerProgramImage(CellRef imageRecord);
 
   // -- Cursor Creation & Process Scheduler ------------------------------------
   CellRef spawnCursor(CellRef entryOpcode, std::string_view name = {});
   [[nodiscard]] std::vector<CellRef> activeCursors() const;
+  /// Unlink one cursor minted for speculative work: removes its
+  /// home+d.cursors rank member and its cursorPC_ entry so the tick
+  /// scheduler never steps it again. The cell itself stays — arena
+  /// reclamation owns dead cells, as with any discarded mint.
+  void disposeCursor(CellRef cursor);
   /// §5.2: unlink every home+d.cursors rank member other than @p keep — the
   /// dead twins earlier incarnations leave behind on a resumed image. Called
   /// at cursor spawn sites before further work can accrete another twin.
   void pruneCursors(CellRef keep);
 
   // -- Opt-In Memoization -----------------------------------------------------
-  void enableMemoization(CellRef opcode, std::string_view memoKey);
+  /// Opt @p opcode into memoization under @p memoKey. Only an opcode whose
+  /// table row is memoizable may be opted in; the refusal names the opcode.
+  /// The return is this VM, so the setter chains like the other VM mutators.
+  [[nodiscard]] std::expected<VortexVM *, std::string>
+  enableMemoization(CellRef opcode, std::string_view memoKey);
   [[nodiscard]] bool isMemoized(CellRef opcode) const;
   [[nodiscard]] std::optional<std::string> getMemoKey(CellRef opcode) const;
 
   // -- Vlog Logic Programming & Choice Points ---------------------------------
   void pushChoicePoint(std::optional<CellRef> cursor, CellRef altOp);
   bool backtrack(std::optional<CellRef> cursor);
+  /// Pops choice points down to max(cutBarrier, cutFloor()).
   void cut(std::size_t cutBarrier = 0);
+  /// The depth no cut pops below. A context entering a call or a stream pull
+  /// raises it to just above its own choice point and restores it on exit, so
+  /// a barrier-0 Cut in the callee cannot destroy the caller's choices and
+  /// marks (module ABI §7.5); the context lowers it around its own unwinds.
+  VortexVM *setCutFloor(std::size_t floor) noexcept;
+  [[nodiscard]] std::size_t cutFloor() const noexcept { return cutFloor_; }
+  /// Strict opcode decoding (ext.sandbox, PR-26). Off, a step decodes any
+  /// Int64 cell in the opcode range as an opcode when the cell is not
+  /// registered (getOpcodeKind), and a cell no decode names runs as Nop. On,
+  /// a step whose cursor cell is not registered (mintOpcode, setOpcodeKind or
+  /// registerProgramOps) fails with ExecutionResult::unregisteredOpcode, so
+  /// a program cannot forge an opcode by writing a number into a cell it
+  /// owns. The module ABI turns it on for the duration of a sandboxed call.
+  VortexVM *setStrictOpcodes(bool strict) noexcept;
+  [[nodiscard]] bool strictOpcodes() const noexcept { return strictOpcodes_; }
+  /// Names @p owner the stream owner, or none, without touching the stream
+  /// tables. The module ABI's LIFO entries (§7.5) each own the streams of
+  /// their pooled cursor while they are innermost, so an inner entry's table
+  /// rows are added to the outer entry's and never swap or wipe them, and the
+  /// owner may change under choice points. Refused (std::runtime_error) while
+  /// another cursor owns the streams and sits mid-graph, the rule step()
+  /// applies to every cursor. requireStreamCursor keeps the stricter rule for
+  /// a caller that does not declare its entries.
+  VortexVM *setStreamOwner(std::optional<CellRef> owner);
+  [[nodiscard]] std::optional<CellRef> streamOwner() const noexcept {
+    return streamCursor_;
+  }
   /// Restore and discard choice points owned by a failed, nonresumable request.
   /// The caller must immediately close the cursor before executing again.
   VortexVM *abortScopedChoices(CellRef cursor) noexcept;
   [[nodiscard]] std::size_t choiceDepth() const noexcept;
+  [[nodiscard]] std::size_t scopedDepth() const noexcept { return 0; }
   void clearChoicePoints();
   VortexVM *setScopedChoiceLimits(ScopedChoiceLimits limits);
   [[nodiscard]] ScopedChoiceLimits scopedChoiceLimits() const noexcept {
@@ -647,11 +827,16 @@ public:
   }
 
   // -- Distributed / Intra-Node OR-Parallelism Extensions ---------------------
-  // Path tracking is opt-in through a nonempty oracle or a cut callback.
-  // OR-parallel victims must register their callback before creating choices;
-  // installing one after choices exist cannot reconstruct their branch paths.
+  // Tracking is opt-in; an oracle or cut observer also requires branch paths.
   VortexVM *setOraclePath(std::span<const std::uint16_t> path);
   VortexVM *setCurrentDeweyPath(std::span<const std::uint16_t> path);
+  VortexVM *setDeweyTracking(bool enabled) noexcept {
+    deweyTracking_ = enabled;
+    return this;
+  }
+  [[nodiscard]] bool deweyTracking() const noexcept {
+    return deweyTracking_ || !oraclePath_.empty() || bool(cutCallback_);
+  }
   [[nodiscard]] std::span<const std::uint16_t>
   currentDeweyPath() const noexcept {
     return currentDeweyPath_;
@@ -669,8 +854,51 @@ public:
   VortexVM *
   setCutCallback(std::function<void(std::string_view deweyPrefix)> cb);
 
+  /// Track 4C/4E host-op interception: a `#`-labelled Nop is a stdlib
+  /// host function descriptor, not an inert marker. When a handler is
+  /// registered the step loop forwards the op cell and its rendered
+  /// inputs to it and writes the returned values onto the output wing —
+  /// the same contract `VortexStdLib::serviceHostOp(CellRef, args)` already
+  /// honours for module-resident ops. Without a handler the cell stays
+  /// a Nop (pre-interception behaviour).
+  using HostOpHandler = std::function<std::vector<CellValue>(
+      CellRef opcode, const std::vector<CellValue> &inputs)>;
+  VortexVM *setHostOpHandler(HostOpHandler handler);
+  // Whether a host-op handler (a WorkerContext's, say) is installed, so a
+  // scoped caller can leave it in place rather than replace and clear it.
+  [[nodiscard]] bool hasHostOpHandler() const noexcept {
+    return static_cast<bool>(hostOp_);
+  }
+  [[nodiscard]] std::expected<VortexVM *, ScopedRefusal>
+  setScopedEvaluationLimits(ScopedEvaluationLimits limits) {
+    if (!limits.valid() || !scopedFrames_.empty())
+      return std::unexpected(ScopedRefusal::ResourceLimit);
+    scopeLimits_ = limits;
+    return this;
+  }
+  /// Withdraw the host grant; ScopedEvaluate refuses until one is installed.
+  [[nodiscard]] std::expected<VortexVM *, ScopedRefusal>
+  revokeScopedEvaluationLimits() {
+    if (!scopedFrames_.empty())
+      return std::unexpected(ScopedRefusal::ResourceLimit);
+    scopeLimits_.reset();
+    return this;
+  }
+  [[nodiscard]] std::optional<ScopedEvaluationLimits>
+  scopedEvaluationLimits() const noexcept {
+    return scopeLimits_;
+  }
+
   // -- Execution Lifecycle ----------------------------------------------------
   ExecutionResult step(CellRef cursor);
+  /// How many steps are executing now: nonzero while an opcode body runs,
+  /// above one inside a nested run. An entry that would run the VM from a
+  /// service called by a step (a host routine, the module ABI entries)
+  /// refuses with FaultKind::Reentrancy while it is nonzero (§7.9, PR-14).
+  [[nodiscard]] std::size_t executingDepth() const noexcept {
+    return executing_;
+  }
+  [[nodiscard]] bool executing() const noexcept { return executing_ != 0; }
   ExecutionResult run(CellRef cursor, std::size_t maxCycles = 100000,
                       std::stop_token stopToken = {});
   std::size_t stepScheduler(std::stop_token stopToken = {});
@@ -687,6 +915,7 @@ public:
   [[nodiscard]] std::expected<FrameDescriptor, FrameDescriptorError>
   frameDescriptor(CellRef descriptor) const;
   VortexVM *setFrameLimits(FrameLimits limits);
+  [[nodiscard]] std::size_t retainedGroupsReferences() const noexcept;
 
   /// Registers the provider RelationNext asks for `relation`; an empty
   /// function removes it. Providers are per relation name so the stdlib
@@ -699,6 +928,13 @@ public:
   [[nodiscard]] FrameLimits frameLimits() const noexcept {
     return frameLimits_;
   }
+  /// Cumulative number of table entries InvokeFrame and ReturnFrame have
+  /// copied or journalled so far. A frame's rollback cost must depend on what
+  /// the frame changes, never on how many runs the VM has already finished;
+  /// the frame tests read this to hold it to that.
+  [[nodiscard]] std::size_t frameTableEntriesCopied() const noexcept {
+    return frameProbe_.entries;
+  }
   [[nodiscard]] std::expected<CellRef, ClosureDescriptorError>
   makeClosureDescriptor(const ClosureDescriptorSpec &spec);
   [[nodiscard]] std::expected<ParsedClosureDescriptor, ClosureDescriptorError>
@@ -708,6 +944,40 @@ public:
                    std::span<const std::vector<CellRef>> resolvedActuals);
   [[nodiscard]] std::expected<ClosureValue, ClosureDescriptorError>
   closureValue(CellRef root) const;
+  /// What the current program has spent of the closure-creation caps
+  /// (LogicalClosureLimits::maxValuesCreated and
+  /// maxEnvironmentCellsCreated). The caps bound one program, not a VM:
+  /// beginProgram() starts a program's count at nothing, so a host that keeps
+  /// one VM across programs never accumulates, and the engine's own bookkeeping
+  /// after a program (settle and reclaim move closures without running them)
+  /// spends no program's budget.
+  struct ClosureSpend {
+    std::size_t values{};
+    std::size_t environmentCells{};
+  };
+  [[nodiscard]] ClosureSpend closureSpend() const noexcept {
+    return {.values           = closureValuesCreated_,
+            .environmentCells = closureEnvironmentCellsCreated_};
+  }
+  VortexVM *restoreClosureSpend(const ClosureSpend spend) noexcept {
+    closureValuesCreated_           = spend.values;
+    closureEnvironmentCellsCreated_ = spend.environmentCells;
+    return this;
+  }
+  VortexVM *beginProgram() noexcept { return restoreClosureSpend({}); }
+  /// The cells a closure value names by integer reference: its descriptor, the
+  /// descriptor's frame and presence cells, and every captured cell, each once,
+  /// in record order. The value's own root and record cells are not listed.
+  ///
+  /// Read-only and charges no work: it never calls ArenaManifold::consumeWork()
+  /// (closureValue() does, per record), so asking it from inside or around a
+  /// run leaves the run's fuel, the arena's cells, links and trail untouched.
+  /// Its own walk is bounded by closureLimits() record and byte caps instead.
+  /// It refuses, naming the form, for a cell that is not a closure value or
+  /// whose records are malformed; a caller must then treat the value as
+  /// unknown.
+  [[nodiscard]] std::expected<std::vector<CellRef>, ClosureDescriptorError>
+  closureReferences(CellRef root) const;
   VortexVM *setClosureLimits(LogicalClosureLimits limits);
   [[nodiscard]] LogicalClosureLimits closureLimits() const noexcept {
     return closureLimits_;
@@ -728,6 +998,7 @@ public:
                                            std::uint64_t activationId) const;
   [[nodiscard]] std::size_t activationDepth(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasActiveFrames() const noexcept;
+  [[nodiscard]] bool hasLiveGroupsState() const noexcept;
   [[nodiscard]] std::optional<CellRef> resultCell(CellRef cursor,
                                                   CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> resultCells(CellRef cursor,
@@ -751,6 +1022,13 @@ public:
   VortexVM *setContractCoordinator(xanadu::MultiStoreCoordinator &coordinator);
   VortexVM *setContractCoordinator(ContractCoordinator coordinator);
   [[nodiscard]] ContractCoordinator contractCoordinator() const noexcept;
+  /// The executor MatchContract and RequireContract run through
+  /// (contract_executor.hpp). It must outlive the VM; none installed makes
+  /// both opcodes refuse with MissingService.
+  VortexVM *setContractExecutor(const ContractExecutor &executor);
+  [[nodiscard]] bool hasContractExecutor() const noexcept {
+    return contractExecutor_ != nullptr;
+  }
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
 
@@ -763,15 +1041,76 @@ public:
   [[nodiscard]] ExecutionResult runPipeline(CellRef paramCell);
 
 private:
+  /// Hash for opcodeLabels_, so a string_view label finds its entry without
+  /// building a std::string on every mint.
+  struct OpcodeLabelHash {
+    using is_transparent = void;
+    std::size_t operator()(const std::string_view text) const noexcept {
+      return std::hash<std::string_view>{}(text);
+    }
+  };
+  /// One scratch copy of each opcode label, shared by every op cell that
+  /// carries it: a compiled agent names thousands of ops with a few dozen
+  /// labels, and a copy per op filled an upgrade's scratch cap. An entry is a
+  /// hint only: mintOpcode reuses it when the arena still holds that text at
+  /// that span, and interns afresh otherwise, so a rollback that truncates
+  /// scratch or a compaction that moves it never yields a wrong label.
+  std::unordered_map<std::string, xanadu::PrimediaSpan, OpcodeLabelHash,
+                     std::equal_to<>>
+      opcodeLabels_;
   ExecutionResult executeClosureOpcode(OpcodeKind kind, CellRef opcode,
                                        CellRef cursor);
   ExecutionResult executeFrameOpcode(OpcodeKind kind, CellRef opcode,
                                      CellRef cursor);
   ExecutionResult stepImpl(CellRef cursor);
   ExecutionResult invokeFramePrepared(
+      CellRef descriptorCell, std::span<const PreparedFrameArgument> arguments,
+      std::span<const CellRef> resultSlots, CellRef cursor,
+      std::optional<CellRef> continuation, std::optional<CellRef> failureOp);
+  ExecutionResult invokeFramePrepared(
       CellRef descriptorCell, std::span<const std::vector<CellRef>> arguments,
       std::span<const CellRef> resultSlots, CellRef cursor,
       std::optional<CellRef> continuation, std::optional<CellRef> failureOp);
+  /// InvokeFrame once the descriptor at @p descriptorCell is parsed, so a
+  /// caller that has already read it (every call reads it to check its
+  /// actuals) does not read it again. @p expectedKinds is empty for an
+  /// ordinary call; a tail call that adapts the result kind passes the kinds
+  /// its caller reads (ActivationFrame::expectedKinds).
+  ExecutionResult
+  invokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &descriptor,
+                      std::span<const PreparedFrameArgument> arguments,
+                      std::span<const CellRef> resultSlots, CellRef cursor,
+                      std::optional<CellRef> continuation,
+                      std::optional<CellRef> failureOp,
+                      std::span<const FramePortKind> expectedKinds = {});
+  /// The actuals of a call by cell lists, as typed frame arguments, or why
+  /// they do not fit @p descriptor. @p who names the opcode in a refusal.
+  [[nodiscard]] static std::expected<std::vector<PreparedFrameArgument>,
+                                     std::string>
+  prepareFrameArguments(const FrameDescriptor &descriptor,
+                        std::span<const std::vector<CellRef>> arguments,
+                        std::string_view who);
+  /// The journalled pop of a cursor's top activation frame: the one routine
+  /// ReturnFrame and the tail calls share, defined in
+  /// vortex_frame_journal.hpp.
+  struct FrameJournal;
+  /// ext.tail-call (OAF-25): replaces @p cursor's active frame with a call of
+  /// @p descriptorCell, handing it the replaced frame's result slots and
+  /// continuation. The callee's result ports must match the replaced frame's
+  /// in count and kind, except that a Cell-result callee may replace a
+  /// Stream-result frame (ext.tail-call.cell-result): its result is then
+  /// returned as a stream. A refusal or a failure leaves the VM as it was; the
+  /// definition is vortex_tail_call.cpp. @p who names the opcode in a refusal.
+  ExecutionResult
+  tailInvokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &callee,
+                          std::span<const PreparedFrameArgument> arguments,
+                          CellRef cursor, std::optional<CellRef> failureOp,
+                          std::string_view who);
+  /// The active frame a tail call would replace, or why it may not: a tail
+  /// call never skips a frame's postconditions (design §8.2).
+  [[nodiscard]] std::expected<std::shared_ptr<const ActivationFrame>,
+                              std::string>
+  tailTarget(CellRef cursor, std::string_view who) const;
   ExecutionResult executeGuardOpcode(OpcodeKind kind, CellRef opcode,
                                      CellRef cursor);
   ExecutionResult executeMutationScopeOpcode(OpcodeKind kind, CellRef opcode,
@@ -789,9 +1128,12 @@ private:
   [[nodiscard]] std::optional<std::uint64_t>
   currentActivationId(CellRef cursor) const;
   [[nodiscard]] CellRef runtimeSlot(CellRef slot) const;
+  [[nodiscard]] bool isGroupsPort(CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   ExecutionResult prepareTypeContract(OpcodeKind kind, CellRef opcode);
+  [[nodiscard]] std::optional<ExecutionResult>
+  haltOperandRefusal(CellRef halt) const;
   ExecutionResult executeResumeInit(CellRef opcode,
                                     const std::vector<CellValue> &inputs,
                                     std::optional<CellRef> cursor);
@@ -806,27 +1148,154 @@ private:
   void pruneResumeState() noexcept;
   ExecutionResult executeVqlCompare(CellRef opcode,
                                     std::vector<CellValue> &outputs);
-  ExecutionResult executeVqlString(CellRef opcode,
-                                   std::vector<CellValue> &outputs);
+  ExecutionResult executeScalarToText(CellRef opcode,
+                                      std::vector<CellValue> &outputs);
   ExecutionResult executeVqlAdd(CellRef opcode,
                                 std::vector<CellValue> &outputs);
-  ExecutionResult executeVqlBoxScalar(CellRef opcode,
-                                      std::vector<CellValue> &outputs);
+  ExecutionResult executeBoxScalar(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
   ExecutionResult executeCurrentTimestamp(CellRef opcode,
                                           std::vector<CellValue> &outputs);
   ExecutionResult executeProbeLink(CellRef opcode,
                                    std::vector<CellValue> &outputs);
   ExecutionResult executeRelationNext(CellRef opcode);
-  ExecutionResult executeVqlMaskLinks(CellRef opcode,
-                                      std::vector<CellValue> &outputs);
+  ExecutionResult executeMaskLinks(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
+  ExecutionResult executeMaskProbe(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
+  ExecutionResult executeCellOfInt(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
+  ExecutionResult executeEpochOfCell(CellRef opcode,
+                                     std::vector<CellValue> &outputs);
+  ExecutionResult executeMakeReference(CellRef opcode,
+                                       std::vector<CellValue> &outputs);
+  ExecutionResult executeCellOfReference(CellRef opcode,
+                                         std::vector<CellValue> &outputs);
+  ExecutionResult executeFreshnessOfCell(CellRef opcode,
+                                         std::vector<CellValue> &outputs);
+  /// One more VM cycle for the running step; false when run()'s budget cannot
+  /// pay it, the same exhaustion run() ends in.
+  [[nodiscard]] bool chargeCycle() noexcept;
+  ExecutionResult executeShapeHolds(CellRef opcode,
+                                    std::vector<CellValue> &outputs);
+  /// The body of ApplyShape (vortex_apply_shape.cpp), given its operand and
+  /// output registers by the stream dispatcher.
+  ExecutionResult executeApplyShape(CellRef opcode,
+                                    const std::vector<CellRef> &inputs,
+                                    const std::vector<CellRef> &slots);
+  /// The body of ShapeProject (vortex_shape_project.cpp), given its operand
+  /// and output registers by the stream dispatcher.
+  ExecutionResult executeShapeProject(CellRef opcode,
+                                      const std::vector<CellRef> &inputs,
+                                      const std::vector<CellRef> &slots);
+  /// The cell a shape or path opcode's handle operand names, read through the
+  /// table's handleOperand: the operand is the handle's own cell, or a
+  /// reference slot a CellOfInt resolved. No number is read as a handle, so
+  /// there is no birth-operation check to make: a cell the arena holds is a
+  /// cell. nullopt when the operand is absent or names no cell of this arena.
+  [[nodiscard]] std::optional<CellRef>
+  handleCellOf(OpcodeKind kind, const std::vector<CellRef> &inputs) const;
+  /// The dimension the @p nth dimension operand of @p kind (the table's
+  /// `dimensionOperands`) names: the cell the operand is, or the one an
+  /// instruction computed into it. A dimension is a cell, never a number, so
+  /// nullopt means the operand is absent or names no cell of this arena.
+  [[nodiscard]] std::optional<DimRef>
+  dimensionOperand(OpcodeKind kind, const std::vector<CellRef> &inCells,
+                   std::size_t nth = 0) const;
+  /// The same for the dimension of the @p group'th (dimension, ...) group of a
+  /// variadic tail (the table's `groupDimensionOperand`).
+  [[nodiscard]] std::optional<DimRef>
+  groupDimensionOperand(OpcodeKind kind, const std::vector<CellRef> &inCells,
+                        std::size_t group) const;
+  /// What the two shape-handle stream opcodes (ApplyShape, ShapeProject) take
+  /// after their subjects: the handle's cell and the three ceilings.
+  struct ShapeOperands {
+    CellRef handle{};
+    std::size_t maxRules{};
+    std::size_t maxDepth{};
+    std::size_t maxSteps{};
+  };
+  /// Checks the operand and output registers of the stream opcode called
+  /// @p name (five inputs, one output that aliases none, no memo, conditions
+  /// or pipelines) and reads the handle and ceilings; the refusal, by name,
+  /// when one is wrong or the handle operand names no cell of this arena.
+  [[nodiscard]] std::expected<ShapeOperands, std::string>
+  readShapeOperands(OpcodeKind kind, CellRef opcode,
+                    const std::vector<CellRef> &inputs,
+                    const std::vector<CellRef> &slots);
+  /// Copies the topology @p selection picks from the subjects @p input names
+  /// and answers the copies in @p slot, charging one cycle for each cell
+  /// copied. The body ProjectTopology and ShapeProject share, so what they
+  /// copy and what it costs cannot differ.
+  ExecutionResult projectStream(CellRef input, const EdgeSelection &selection,
+                                CellRef slot, std::string_view name);
+  ExecutionResult executeIntOfCell(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
+  /// One directed link a mask would remove from the owner.
+  struct MaskRemoval {
+    DimRef dimension;
+    DimVector direction;
+  };
+  /// What a MaskLinks-shaped operand list asks of its owner, resolved and
+  /// validated but not applied; `name` prefixes every refusal so each opcode
+  /// reports under its own name. A probe skips the store-ref index dimension
+  /// even with no rules; the mask keeps refusing that case.
+  struct MaskPlan {
+    CellRef owner;
+    std::optional<std::uint32_t> foreignSpace;
+    std::vector<MaskRemoval> removals;
+  };
+  [[nodiscard]] std::expected<MaskPlan, Refusal>
+  planMaskRemovals(OpcodeKind kind, const std::vector<CellRef> &inputs,
+                   bool alwaysSkipStoreRefIndex);
+  /// The planner proper, over an already resolved owner and rule table, so a
+  /// reader that holds its masks as data (ShapeHolds) asks the question the
+  /// operand-list form asks without minting operand cells.
+  /// Applies @p plan's removals to its owner all-or-nothing; the refusal, by
+  /// @p name, when one cannot be written. The one writer MaskLinks and
+  /// ApplyShape share, so the mask they apply cannot differ.
+  [[nodiscard]] std::optional<Refusal> removeMaskedLinks(std::string_view name,
+                                                         const MaskPlan &plan);
+  [[nodiscard]] std::expected<MaskPlan, Refusal>
+  planMaskRemovalsFor(std::string_view name, CellRef owner, bool defaultKeep,
+                      const std::unordered_map<DimRef, std::uint8_t> &rules,
+                      bool alwaysSkipStoreRefIndex);
   ExecutionResult executeClosureOpcodeBody(OpcodeKind kind, CellRef opcode,
                                            CellRef cursor);
+  /// One application of a closure, resolved: the part of ApplyClosure that
+  /// ApplyLens shares, so a lens's callback runs exactly as the same closure
+  /// would run applied by hand (arity, capture and cycle charging included).
+  struct ClosureApplication {
+    /// The opcode's spelling in refusals.
+    std::string_view who;
+    CellRef handle{};
+    ClosureCallMode mode{ClosureCallMode::Explicit};
+    CellRef context{};
+    std::span<const CellRef> arguments;
+    /// One slot per argument holding its label; null when every argument is
+    /// positional.
+    const std::vector<CellRef> *nameSlots{nullptr};
+    /// TailApplyClosure: the closure's frame replaces the active frame, and
+    /// the outputs passed are that frame's result slots.
+    bool tail{false};
+  };
+  ExecutionResult applyClosureValue(const ClosureApplication &application,
+                                    const std::vector<CellRef> &outputs,
+                                    CellRef opcode, CellRef cursor,
+                                    std::optional<CellRef> continuation);
+  /// ApplyLens (opcode 104); vortex_apply_lens.cpp.
+  ExecutionResult executeApplyLens(CellRef opcode, CellRef cursor,
+                                   const std::vector<CellRef> &inputs,
+                                   const std::vector<CellRef> &outputs,
+                                   std::optional<CellRef> continuation);
   ExecutionResult executeRestoreBindings(CellRef opcode, CellRef cursor);
-  ExecutionResult executeVqlFieldProbe(CellRef opcode,
-                                       std::vector<CellValue> &outputs);
+  ExecutionResult executeProbeNamedLink(CellRef opcode,
+                                        std::vector<CellValue> &outputs);
   ExecutionResult executeTypeContract(OpcodeKind kind, CellRef opcode,
                                       std::vector<CellValue> &outputs);
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
+  const ContractExecutor *contractExecutor_{nullptr};
+  friend class ContractContext;
   struct ResumeValue {
     CellRef tokenCell{noCell};
     CellRef outputSlot{noCell};
@@ -835,70 +1304,203 @@ private:
   };
   // Resume values are VM control state, deliberately not part of a
   // ChoicePoint snapshot. Only token references in cellReferences_ backtrack.
-  std::unordered_map<std::uint64_t, ResumeValue> resumeValues_;
-  std::unordered_map<CellRef, std::uint64_t> resumeTokenIds_;
+  // The pair (resumeValues_, resumeTokenIds_) is a row of
+  // VORTEX_VM_CELL_TABLES.
+  using ResumeValueMap = std::unordered_map<std::uint64_t, ResumeValue>;
   std::uint64_t nextResumeTokenId_{1};
   std::optional<CellRef> activeCursor_;
+  struct ScopedAssignment {
+    CellRef cell;
+    std::optional<std::size_t> parent;
+    bool assigned;
+    bool required;
+  };
+  struct ScopedFrame {
+    CellRef cursor{};
+    CellRef completion{};
+    CellRef destination{};
+    CellRef frame{};
+    std::optional<CellRef> successor;
+    std::optional<CellRef> stack;
+    zigzag::Mark mark;
+    std::size_t choiceFloor{};
+    std::size_t steps{};
+    bool completionArmed{false};
+    std::vector<std::uint16_t> dewey;
+    std::vector<std::uint16_t> oracle;
+    std::size_t oracleCursor{};
+    ScopedEvaluationLimits limits;
+    std::shared_ptr<ScopedEvaluationBudget> budget;
+    ScopeDescriptor descriptor;
+    std::unordered_set<CellRef> graph;
+    std::unordered_set<CellRef> readable;
+    std::unordered_set<CellRef> writable;
+    std::map<std::string, CellRef> pins;
+    // Publication replaces this owned record graph; its old cells cannot
+    // become escaped references, even when independently caller-pinned.
+    std::unordered_set<CellRef> publicationProtected;
+    // Pre-mark caller cells reached from a pin, with every root reaching
+    // them. The scope can never relink caller cells, so a reached cell stays
+    // reachable and the record may only grow; backtracking needs no trail.
+    std::unordered_multimap<CellRef, std::string> reach;
+    std::unordered_map<CellRef, CellRef> bindingTargets;
+    std::unordered_map<CellRef, ScopeType> bindingTypes;
+    std::vector<ScopedAssignment> assignments;
+    std::unordered_map<CellRef, std::size_t> assignmentIndex;
+    std::vector<std::size_t> assignmentTrail;
+  };
+  std::vector<ScopedFrame> scopedFrames_;
+  std::optional<ScopedEvaluationLimits> scopeLimits_;
+  bool scopedCut_{false};
+  ExecutionResult enterScope(CellRef cursor, CellRef opcode);
+  ExecutionResult stepScope(CellRef cursor);
+  ExecutionResult
+  finishScope(ScopedOutcome outcome,
+              std::optional<ScopedRefusal> refusal = std::nullopt);
+  ExecutionResult refuseScopes(ScopedRefusal refusal);
+  void assignScopedValue(ScopedFrame &frame, CellRef cell, ScopeCodec &codec);
+  void restoreScopedAssignments(std::size_t tail) noexcept;
+  void requireScopedPublicationStable(CellRef target, ScopeCodec &codec) const;
+  ExecutionResult stepScopedStructure(ScopedFrame &frame, ScopeCodec &codec,
+                                      OpcodeKind kind, CellRef op,
+                                      const std::vector<CellRef> &in,
+                                      const std::vector<CellRef> &out,
+                                      CellRef cursor);
+  void verifyScope(ScopedFrame &frame, ScopeCodec &codec, CellRef entry,
+                   CellRef frameRegister, CellRef args, CellRef descriptor);
   // Internal execution phases
-  [[nodiscard]] bool evaluateCondition(CellRef clause,
-                                       const std::vector<CellValue> &oldInputs,
-                                       const std::vector<CellValue> &outputs);
+  /// The clause's verdict, or the typed refusal of a scope that cannot run
+  /// without an owning cursor.
+  [[nodiscard]] std::expected<bool, ExecutionResult>
+  evaluateCondition(CellRef clause, const std::vector<CellValue> &oldInputs,
+                    const std::vector<CellValue> &outputs);
 
   ExecutionResult executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                                     const std::vector<CellValue> &inputs,
                                     std::vector<CellValue> &outputs,
                                     std::optional<CellRef> cursor,
                                     bool &jumped);
+  ExecutionResult runOpcodeBody(OpcodeKind kind, CellRef opcode,
+                                const std::vector<CellValue> &inputs,
+                                std::vector<CellValue> &outputs,
+                                std::optional<CellRef> cursor, bool &jumped);
   ExecutionResult executeStreamOpcode(OpcodeKind kind, CellRef opcode,
                                       std::vector<CellValue> &outputs,
                                       std::optional<CellRef> cursor);
   ExecutionResult executeCellRefCopy(OpcodeKind kind, CellRef opcode,
                                      std::vector<CellValue> &outputs);
   void requireStreamCursor(CellRef cursor);
+  /// forEachCellKeyedTable with the tables writable, for the sites that edit
+  /// every table alike.
+  template <class Visitor> void forEachCellKeyedTableMut(Visitor &&visit) {
+    VORTEX_VM_CELL_TABLES(VORTEX_VISIT_CELL_TABLE)
+  }
+  /// Which clause of hasNoControlState() fails, so each binding site keeps
+  /// its own refusal text.
+  enum class LiveControl : std::uint8_t { Control, GuardScope, MutationGroup };
+  [[nodiscard]] std::optional<LiveControl> liveControlState() const noexcept;
+  /// Swaps every Restored table with @p saved's, which the caller is about to
+  /// drop: the restore that backtrack, abortOwnedMutationGroups and
+  /// abortScopedChoices share. Prunes resume state after, as each did.
+  void restoreFrom(ChoicePoint &&saved) noexcept;
+  /// The StreamGroup tables, which change hands with the stream cursor.
+  struct StreamOwnership {
+#define VORTEX_STREAM_FIELD(member, field, type, cls, restore, group, backing) \
+  VORTEX_CELL_TABLE_##group(type field;)
+    VORTEX_VM_CELL_TABLES(VORTEX_STREAM_FIELD)
+#undef VORTEX_STREAM_FIELD
+  };
+  /// A copy of the StreamGroup tables, counting its entries in the frame probe.
+  [[nodiscard]] StreamOwnership copyStreamOwnership();
+  void swapStreamOwnership(StreamOwnership &other) noexcept;
+  void clearStreamOwnership() noexcept;
+  /// Erase @p backing from the BackingKeyed tables, as closing a cursor does
+  /// for each of its frames' backing cells.
+  void eraseBackingKey(CellRef backing);
   void pushChoicePointImpl(std::optional<CellRef> cursor, CellRef altOp,
                            bool scoped);
   [[nodiscard]] bool hasScopedChoices() const noexcept;
   [[nodiscard]] bool
   scopedChoicesOwnedBy(std::optional<CellRef> cursor) const noexcept;
   void enforceScopedChoiceBudget(bool addScoped);
-  [[nodiscard]] bool streamStateOpcode(OpcodeKind kind) const noexcept;
   void clearTypedRegister(CellRef slot);
   void writeCellReferences(std::span<const CellRef> outputSlots,
                            const std::vector<CellValue> &values,
                            bool preserveTypedRegisters = false);
+  /// Write one output the way its value says: a reference is published (the
+  /// slot names the cell and holds a reference cell), anything else is a plain
+  /// value and drops any reference the slot carried. Decided per value, not
+  /// per opcode, so an opcode that yields a cell only sometimes (Resolve) needs
+  /// no table flag.
+  std::optional<CellRef> writeOutput(CellRef slot, const CellValue &value,
+                                     WriteFault *fault);
+  /// The cell operand @p index of an instruction names as a reference: the
+  /// target a producer published for it, or the one a reference cell holds.
+  /// nullopt for an operand that is any other value.
+  [[nodiscard]] std::optional<CellRef>
+  referenceOperand(const std::vector<CellRef> &operands,
+                   std::size_t index) const;
+  /// FieldSet's P39 payload-mark license: mark or clear the written slot.
+  void syncFieldPayloadMark(CellRef member,
+                            const std::vector<CellValue> &inputs);
+  /// The value of the argument of @p term that fills field @p field, for Find
+  /// and FieldSet. Names are read through Vlog::fieldNameOf, so there is one
+  /// definition of a field, and a term is read as Vlog builds it: arguments off
+  /// +d.grab.
+  [[nodiscard]] std::optional<CellRef> fieldMemberOf(CellRef term,
+                                                     std::string_view field);
   [[nodiscard]] CellValue inputValue(CellRef input) const;
+  /// The instruction @p kind's control-target operand names: the operand
+  /// itself, or the instruction a JumpIndirect's reference cell names. Nothing
+  /// else is a target, so a number written there finds none.
+  [[nodiscard]] std::optional<CellRef>
+  controlTargetCell(OpcodeKind kind, std::span<const CellRef> inCells) const;
+  /// The fail instruction a string-scanning opcode names at operand @p at:
+  /// the operand itself, when it is an instruction. Nothing else is a target.
+  [[nodiscard]] std::optional<CellRef> scanFailTarget(CellRef opcode,
+                                                      std::size_t at) const;
+  /// Home's string-scanning cursor rank (d.scan), minted on first use.
+  DimRef scanDim();
 
   VortexCore &core_;
-  std::unordered_map<CellRef, OpcodeKind> opcodeMap_;
-  CellReferenceMap cellReferences_;
-  StreamMap streams_;
-  IteratorMap iterators_;
-  std::unordered_set<CellRef> streamSlots_;
-  std::unordered_set<CellRef> iteratorSlots_;
-  std::optional<CellRef> streamCursor_;
-  std::unordered_map<CellRef, std::string> memoizedOps_;
-  std::unordered_map<CellRef, std::optional<CellRef>> cursorPC_;
-  std::unordered_map<CellRef, ActivationStack> activationFrames_;
-  GuardStackMap guardStacks_;
-  PendingGuardMap pendingGuardChecks_;
-  GuardScopeMap guardScopes_;
-  MutationGroupMap mutationGroups_;
+  std::optional<DimRef> scanDim_;
+#define VORTEX_VM_MEMBER(member, field, type, cls, restore, group, backing)    \
+  type member;
+  VORTEX_VM_CELL_TABLES(VORTEX_VM_MEMBER)
+#undef VORTEX_VM_MEMBER
+  /// Restate a cursor's own cell as its program counter: a reference cell
+  /// naming the instruction, or an empty cell when the cursor has halted.
+  void writeCursorCell(CellRef cursor, std::optional<CellRef> pc);
   GuardLimits guardLimits_;
   ProjectionLimits projectionLimits_;
   std::uint64_t nextActivationId_{1};
   std::uint64_t nextMutationGroupId_{1};
   std::uint64_t nextChoiceId_{1};
   FrameLimits frameLimits_;
+  std::shared_ptr<RetainedGroupsAccounting> retainedGroupsAccounting_{
+      std::make_shared<RetainedGroupsAccounting>(
+          frameLimits_.maxRetainedGroupsReferences)};
   bool relationProviderActive_{false};
-  // The function behind a struct rather than as the map's value type
-  // itself: libc++ otherwise brings std::expected's comparison operators
-  // into every comparison of the map's iterators, through argument-dependent
-  // lookup on the function's result type, and then rejects the comparison
-  // as depending on itself.
-  struct RegisteredRelation {
-    RelationProvider provider;
+  /// Steps on the C++ stack; see executingDepth().
+  std::size_t executing_{0};
+  struct ExecutingScope {
+    std::size_t &depth;
+    explicit ExecutingScope(std::size_t &counter) noexcept : depth(counter) {
+      ++depth;
+    }
+    ~ExecutingScope() { --depth; }
+    ExecutingScope(const ExecutingScope &)            = delete;
+    ExecutingScope &operator=(const ExecutingScope &) = delete;
   };
-  std::unordered_map<std::string, RegisteredRelation> relationProviders_;
+  /// A provider is held in a struct of this namespace, not as the bare
+  /// std::function: libc++ looks for == on the map's iterators in the classes
+  /// their template arguments name, and the function type's std::expected
+  /// result then brings in an operator== whose constraint recurses through
+  /// std::optional's and stops the build.
+  struct HeldRelationProvider {
+    RelationProvider call;
+  };
+  std::unordered_map<std::string, HeldRelationProvider> relationProviders_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
   std::size_t closureEnvironmentCellsCreated_{};
@@ -908,16 +1510,26 @@ private:
   std::size_t bindingReferencesRestored_{};
   ScopedChoiceLimits scopedChoiceLimits_;
   std::size_t frameBackingCellsAllocated_{};
+  /// Counts the entries frame opcodes copy or journal and carries the test
+  /// failpoint; inert unless a test arms it through FrameTestAccess.
+  FrameProbe frameProbe_;
   std::vector<ChoicePoint> choiceStack_;
+  std::size_t cutFloor_{0};
+  bool strictOpcodes_{false};
   std::vector<std::uint16_t> currentDeweyPath_;
   std::vector<std::uint16_t> oraclePath_;
   std::size_t oracleCursor_{0};
+  bool deweyTracking_{false};
   std::uint64_t totalCycles_{0};
+  /// Cycles an opcode charged beyond the step's own, and how many more the
+  /// running step may charge before run()'s budget is spent. run() sets the
+  /// room and folds the surcharge into its count, so work an opcode does in
+  /// proportion to its input stays under the one budget; a step called
+  /// directly has no room set and is unmetered, as it is without run().
+  std::uint64_t cycleSurcharge_{0};
+  std::optional<std::uint64_t> cycleRoom_;
   std::function<void(std::string_view deweyPrefix)> cutCallback_;
-  /// Tracks the funnel-guard slot's owner so ~VortexVM only releases
-  /// what this VM installed — a second VM over the same core that
-  /// never installed leaves the first's guard in place.
-  bool guardInstalled_{false};
+  HostOpHandler hostOp_;
 };
 
 } // namespace zigzag::vortex

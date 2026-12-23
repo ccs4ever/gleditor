@@ -1,8 +1,19 @@
 # vagent Actor Executor: Turn-Level Runtime Design
 
+> **Superseded in part (4.1).** `Bool`, `true`, `false`, `Opt<T>`, `Some(v)`, `opt?`, `opt!`, `?.`
+> and `??` have since been removed from VAgent: success and failure are the only truth, and a place
+> initialised to `none` may be empty. Read the Option and Boolean-tier material below as history;
+> see [the goal-directed truth plan](vagent-goal-directed-truth.md).
+
 **Document Version:** 0.5 (**CONVERGED** at review round 4, `projects/vagent-actor-executor-review/`
-— 7/7 lanes) **Status:** ready to implement by milestones; three owner-ratified rulings + three r2
-spec-level rulings flagged for owner confirmation (§3.8, §9)
+— 7/7 lanes) **Status:** M0–M4 have since landed — declaration lowering (`vagent/decls.cpp`), the
+turn executor (`vagent/executor.cpp`), the mesh adapter (`vagent/adapter.cpp`) and the §3.8
+host-step spine (`emitSpine`/`mintHostStep`) are implemented and exercised by
+`tests/xuzz/vagent_{decls,executor,adapter,plasticity}_test.cpp`, including the §9.2/§9.3 gate
+`ActorExecutorRunsTheWorkedExamples` un-skipped. Three owner-ratified rulings + three r2 spec-level
+rulings were flagged for owner confirmation (§3.8, §9); §8's "Unbundled paperwork" (the §6.3 spec
+amendment, the user-guide section) remains the documentation tail — spec §6.3 still reads
+first-applicable-in-rank-order while the implementation selects by virtual weight-order (§3.4).
 
 > **Dialectic outcome (two rounds, three lenses — CONVERGED):** the turn-level executor is
 > implementable on today's substrate with two mesh changes (deficit-counter arbitration, P8 scan
@@ -40,7 +51,9 @@ it:
 1. **Delivery → dispatch.** A mailbox `ActorSend` or a queued wake becomes a turn: the event is
    decoded into an immutable event cell and `on Event as x` handler bodies run.
 1. **Beliefs.** `believes pred(args)` reads and `believe`/`revise`/`forget` write the agent's
-   `d.belief` predicate store, with provenance.
+   `d.belief` predicate store, with provenance. (`believes` the *query* is checker-admitted but
+   compiler-refused — a phantom pending the fragment-position clause-walk lowering, §3.4/§3.8; its
+   live surfaces today are `holds believes` monitor conditions and await-on-belief.)
 1. **Plan selection.** `plan name for Goal(args) where test { body }` clauses live on the goal
    symbol's `d.clause` rank; selection enumerates the rank fresh, applies the `where` test per
    candidate, respects `tried`, and — per the owner ruling — orders candidates by **virtual
@@ -53,8 +66,9 @@ it:
    deliveries and deadlines is runtime-owned and finite-bounded (§4.1).
 
 The concrete exit criteria are spec §9.2/§9.3 (`vagent-metaprogramming.md:2808-2880`): a plan that
-tightens its own `where` on `Attack`, and Hebbian clause growth on `Sighting`/`Meal` — today's
-`VagentPlasticityTest.ActorExecutorBoundaryRemainsGated` skip.
+tightens its own `where` on `Attack`, and Hebbian clause growth on `Sighting`/`Meal` — the gate
+`VagentPlasticityTest.ActorExecutorBoundaryRemainsGated` named at design time, now run un-skipped as
+`ActorExecutorRunsTheWorkedExamples`.
 
 ## 2. Established mechanics (verified against the code)
 
@@ -93,16 +107,26 @@ tightens its own `where` on `Attack`, and Hebbian clause growth on `Sighting`/`M
 
 ### 2.2 What does not exist
 
+> **Status (post-M4):** this section is the pre-implementation audit. Declaration lowering,
+> statement-segmented bodies, the belief host verbs, intentions/`d.subgoal` and the turn scaffolding
+> have since landed (§8); each bullet below is annotated with what shipped. What remains genuinely
+> absent is called out per bullet.
+
 - **Any declaration-level lowering.** `agent`/`event`/`goal`/`predicate`/`plan`/`on`/`def` `Decl`
   nodes are parsed and checked (`ast.hpp:185-230`) but nothing consumes them below the checker —
-  preflight refusal at `compiler.cpp:716`. **M0 owns this.**
+  preflight refusal at `compiler.cpp:716`. **M0 owns this.** *(Landed: `vagent/decls.cpp`.)*
 - **Intentions.** No suspended-continuation machinery; `checkpointView` requires
   `choiceDepth==0 && outstandingMarks==0`. The `d.intention`/`d.subgoal` record shape
   (`vagent-agent-language.md:596-615`) is owed, including the `step` path — which implies plan
-  bodies must lower as **statement-segmented resumable graphs** (§3.5).
+  bodies must lower as **statement-segmented resumable graphs** (§3.5). *(Landed: intention records,
+  `d.subgoal`, the `+d.step` segment spine and resume in `executor.cpp`/`decls.cpp`.)*
 - **Belief verbs.** `believes`/`believe`/`forget`/`revise` are typed by the checker, refused by the
-  scalar lowering, and absent from `MetaRuntime`.
+  scalar lowering, and absent from `MetaRuntime`. *(Half landed: `believe`/`forget`/`revise` are
+  §3.8 host verbs backed by `MetaRuntime`; `believes` — the *query* — stays checker-admitted,
+  compiler-refused, a phantom pending the fragment-position clause-walk lowering, §3.4/§3.8.)*
 - **Turn scaffolding.** No `d.outbox` entry schema, no `$turn` binding, no settle loop, no drain.
+  *(Landed: outbox records, the `$turn`/`$step`/`$stats` seeds, settle and the post-commit C++
+  drain.)*
 
 ## 3. The converged model
 
@@ -149,7 +173,7 @@ Two adopted additions:
   (`vagent-metaprogramming.md` §6.6 states the invariant the naive form violated). The directory
   cell carries only `+d.dirs`-reached membership ranks, so its expansion commits nothing else;
   `home`'s edge to it is one add under Additive. Membership remains durable-append-only; delisting
-  is a tombstone `d.vars` record *on the agent cell* (state-side `Clears`), the `unlearn:`
+  is a tombstone `d.vars` record *on the agent cell* (state-side `Clears`), the §23.2 tombstone-cell
   convention. Payoff unchanged: `cells"##/+d.dirs/+d.agents"` reaches the whole mind.
 - **`d.seen`** (owner-ratified): bounded ringrank — append posward, evict the head at capacity K
   (`vagent.journal_size` tunable; K is a rolling window, not per-turn). Written in-graph —
@@ -230,9 +254,20 @@ whole queue in the wake turn. 1000 host deliveries ≈ 1 wake turn, not 1000.
 
 **Beliefs** are clause-cells on `d.belief` predicate ranks — the same shape `d.clause` uses: head
 term on `+d.grab`, provenance on `+d.source` (peer + assertion turn), optional `+d.evidence` edge to
-the journaled percept. `believes`/`believe`/`forget`/`revise` are host-routine verbs (§3.8), never
-opcodes. Unification reuses `VortexStdLib::unify`/`deref` **adapter-side** — the Vlog pure-job
-solvers are off-limits (a `vprolog::Compiler` owns a second VM, V3 violation).
+the journaled percept. `believe`/`forget`/`revise` are host-routine verbs (§3.8), never opcodes.
+`believes` — the *query* — is **not** a host verb and never was: it is checker-admitted but
+compiler-refused today (no `ExprKind::Believes` case reaches the scalar lowering; the name is absent
+from `isHostVerb`, `mintHostStep`'s verb map and `isMetaVerb`), so it is a **phantom** pending its
+real lowering — the in-graph clause walk the spec prescribes (`vagent-agent-language.md` §9.1:
+"clause walk with `#Unify`, one `#Choice` per clause"), i.e. the fragment-position treatment of
+§3.8, not a host step. It also produces once per matching fact, binding the term's variables (§6.1)
+— a multi-result query, not a single-Bool call a `let ?b := believes(…)` binding could carry. Its
+live surfaces today are `holds believes … from self` monitor conditions and await-on-belief. (The
+checker-admitted/compiler-refused phantom set — `believes`, `findall`, `for believes`, `bal`,
+`tab_end` — is tabulated against its C++ oracles in
+[`vagent-stdlib-refactoring-plan.md`](vagent-stdlib-refactoring-plan.md) Appendix A.) Unification
+reuses `VortexStdLib::unify`/`deref` **adapter-side** — the Vlog pure-job solvers are off-limits (a
+`vprolog::Compiler` owns a second VM, V3 violation).
 
 **Fuel-cliff handling** (realist finding): a predicate with B clauses can't finish a copy-list+unify
 inside `condition_fuel` — and silent permanent staleness is worse than a fault. Required:
@@ -301,19 +336,28 @@ bounded).
 
 ### 3.8 The meta-verb seam — statement-boundary host routines
 
-`learn_where`, `believes`, `set_weight`, `clauses_of`… are C++ verbs that Vortex statements name. A
-graph cannot invoke C++, and a suspending-effect encoding is the wrong shape (these are synchronous,
-in-turn, infallible-or-refusing operations). Two call positions get two lowerings:
+`learn_where`, `set_weight`, `clauses_of`, `believe`, `forget`, `revise`… are C++ verbs that Vortex
+statements name. (`believes` — the *query* — is not among them: it is the phantom of §3.4,
+checker-admitted but compiler-refused, lowered nowhere as a host step.) A graph cannot invoke C++,
+and a suspending-effect encoding is the wrong shape (these are synchronous, in-turn,
+infallible-or-refusing operations). Two call positions get two lowerings:
 
 - **Fragment position** (`believes …` inside a `where`/`code"…"` fragment, e.g. the §9.2
   `code"believes threat(?t) & t > 0.9"` graft payload): lowers to the **inlined clause-walk graph**
   — the pure-arena belief-match subcircuit the reference spec prescribes for `where` evaluation
-  (`vagent-agent-language.md:1479-1500`'s clause-walk lowering). No host call leaves the fragment
-  boundary; `runFragment` executes it under the caller's fuel.
+  (`vagent-agent-language.md` §9.1's `believes t` row — "clause walk with `#Unify`, one `#Choice`
+  per clause"). No host call leaves the fragment boundary; `runFragment` executes it under the
+  caller's fuel.
 - **Statement position** (`learn_*`, `set_weight`, `clauses_of` heads of `for`, `believe`/`forget`
   in a handler or plan body): lowers as a **statement-boundary host step** — the emitted segment
   ends at the call, the executor runs the `MetaRuntime` verb synchronously between segments, binds
-  results to the continuation's inputs, and resumes at the next segment.
+  results to the continuation's inputs, and resumes at the next segment. **Scope limit (as
+  implemented):** the `+d.step` spine is wired for clause bodies (`on` event and belief-trigger
+  handlers, `plan` bodies and arms) and skill/behavior lifecycle members only; a
+  `def`/`method`/`answer` member body containing a host verb still falls through `emitDeclHead`'s
+  stub — *silently*, because `bodyHasHostVerb` suppresses the `image.stubbed` audit exactly on that
+  path (`decls.cpp`'s Method/Answer case wires no `emitSpine`). Host verbs in member-def position
+  are clause-body/lifecycle-only until that hookup lands.
 
 Host-step safety basis, corrected (r1): the cursor is *not* mark-quiescent — `m0` is outstanding for
 the whole turn and verb calls happen inside it. What makes verbs safe mid-turn is that their writes
@@ -333,16 +377,19 @@ the emitter wrote. `d.verb` joins M0's filed-dim list (it is used mid-turn, insi
 Three rulings the r2 pass forced (spec-level, flagged for owner ratification):
 
 - **Expression-position calls hoist (ANF).** A verb nested inside an expression —
-  `learn_where(plan_named("demo:Guard.cautious"), code"…")`, `if believes threat(?t)`,
+  `learn_where(plan_named("demo:Guard.cautious"), code"…")`, `if validate(head)`,
   `for c in clauses_of(symbol_named("demo","Feed"))` — lowers by **ANF-hoisting**: each nested call
   becomes its own statement-boundary host step producing a temp binding, and the enclosing
-  expression consumes the temp. `if believes …` → `let ?b := believes(…); if ?b …`. No verb ever
-  evaluates mid-expression; the boundary discipline is uniform.
+  expression consumes the temp. `if validate(h) …` → `let ?b := validate(h); if ?b …`. No verb ever
+  evaluates mid-expression; the boundary discipline is uniform. (`believes` never reaches this path:
+  it is neither a host nor a meta verb — the phantom query of §3.4 — and its multi-result
+  clause-walk lowering is fragment-position only, so no single-Bool `let ?b := believes(…)` form
+  exists.)
 - **Fragments are pure (amends M6).** `code"…"` payloads and `where` clauses may contain only pure
-  verbs — `believes` reads, never `believe`/`graft`/`emit`/`learn_*` (those refuse at check time).
-  This narrows the reference spec's M6 allowance for impure verbs in `code"…"` — required, because a
-  `where` fragment must be safely re-runnable under rollback and `learn_where`'s payload itself is
-  stored code.
+  verbs — `believes` reads (as the §3.4 clause-walk, never a host call), never
+  `believe`/`graft`/`emit`/`learn_*` (those refuse at check time). This narrows the reference spec's
+  M6 allowance for impure verbs in `code"…"` — required, because a `where` fragment must be safely
+  re-runnable under rollback and `learn_where`'s payload itself is stored code.
 - **Belief channel.** The where-evaluator binds the **agent cell** into fragment scope on `+d.vars`
   (implicit arg), so the inlined clause-walk reads `agent +d.belief → predicate → +d.clause` ranks
   directly — belief facts are clause-shaped cells whose `+d.grab` term heads are `#Unify`-consumable
@@ -485,6 +532,12 @@ per-step sets is a reasonable optimization, not a correctness gate — measure b
 
 ## 8. Milestones
 
+> **Status:** M0–M4 and M0.5 have all landed (`vagent/decls.cpp`, `executor.cpp`, `adapter.cpp`, the
+> `emitSpine`/`mintHostStep` host-step ABI, deficit-counter arbitration + P8 rotation in
+> `mesh_actor.cpp`, and the `tests/xuzz/vagent_*` battery — 122 executor + 44 adapter TESTs alone).
+> The milestone text below remains the delivery plan as designed; per-milestone evidence lives in
+> those test files.
+
 - **M0 — declaration lowering + image assembly** (unowned prerequisite): walk `Decl` → module cells
   on programRoot `+d.stdlib`; agent/event/goal/predicate symbols on module `d.vars` (`exportSymbol`
   shape); each `plan`/`on`/`def`/`method` → clause/symbol cells with `compileFragment`-shaped heads
@@ -515,15 +568,18 @@ per-step sets is a reasonable optimization, not a correctness gate — measure b
   §3.8 ABI (`+d.verb` naming, `+d.vars` arg/result marshaling, refused→`fail_step` translation), the
   fragment-position `believes` clause-walk lowering, and the **belief term-cell encoding**
   (`+d.grab` term heads in `#Unify`-consumable shape). `d.belief`/`d.seen`/`d.evidence` ranks live;
-  `believes`/`believe`/`forget`/`revise` host verbs; `d.pending` internal events through settle.
+  `believe`/`forget`/`revise` host verbs (`believes` the query stays phantom — the fragment-position
+  clause-walk item above is its only lowering, §3.4); `d.pending` internal events through settle.
 - **M3 — plan selection**: adoption → `clausesOf` → weight-snapshot + virtual order → per-candidate
   `where` under condition fuel → `tried`. Tests exercise **adopted intentions only** (no suspension
   — M4 owns that); bound-body-name recording lands here so M4's resume check has its comparand.
 - **M4 — intentions/effects**: intention records + `step` resume; `d.subgoal`; waits/awaits with
   `+d.evidence` links; outbox staging + post-commit drain + idempotence keys; cancellation/
   deadlines; the `body_replaced`/detached-clause resume guards; arbitration-counter consumption.
-- **§9.2/§9.3 gate**: `learn_where`/`learn_plan`/`set_weight`/`believes`/`clauses_of` reachable from
-  handler bodies via §3.8 → `ActorExecutorBoundaryRemainsGated` un-skips.
+- **§9.2/§9.3 gate**: `learn_where`/`learn_plan`/`set_weight`/`clauses_of` host verbs and
+  fragment-position `believes` clause-walks reachable from handler bodies via §3.8 →
+  `ActorExecutorBoundaryRemainsGated` un-skips. *(Done: the gate now runs as
+  `ActorExecutorRunsTheWorkedExamples`, un-skipped.)*
 - **Unbundled paperwork**: the §6.3 spec amendment and the user-guide section land in the commit
   that implements selection — not left floating.
 
@@ -557,19 +613,28 @@ payloads (U-A3); agent-authored xanadocs (U-A9); turn journal to `system://activ
 
 ## 10. Proposed test plan
 
+> **Status:** the landed coverage lives in `tests/xuzz/vagent_*_test.cpp` — the executor battery
+> (`vagent_executor_test.cpp`, 122 TESTs across the `VagentExecutorTest`/`Select`/`Belief` suites:
+> turn/dispatch, beliefs, `learn_*`/`set_weight`/`clauses_of` round-trips, awaits, effects,
+> `body_replaced`/detached-clause guards), `VagentAdapterTest` (44), `VagentDeclsTest`,
+> `VagentMetaTest`, `VagentPlasticityTest` (the un-skipped worked-example gate) and friends. The
+> bullets below remain the delivery plan as designed; items not yet exercised are noted.
+
 - **M0**: module/agent structure present post-lower; `cells"##/+d.dirs/+d.agents"` reaches the
   agent; every DeclKind dispositions (lower/stub/refuse); dim-coverage test extended.
 - **M0.5**: mailbox-flood starvation test — K+1 bound asserted turn-exactly; P8 rotation test;
   backtrack mark-leak regression (§5.1); cursor-accretion bound (§5.2).
 - **M1**: scripted turn harness — deliver event → handler fires → outbox staged → committed;
   hard-failure turn leaves zero marks/choice depth; `checkpointView` accepts after commit.
-- **M2**: `believes`/`believe` round-trip through a turn; provenance edges present; fuel-cliff fault
-  (not silent staleness) at `vagent.max_clauses_per_predicate`; fragment-position `believes` lowers
-  and evaluates in-arena; a statement-position host step round-trips through the ABI.
+- **M2**: `believe`/`revise`/`forget` host-verb round-trip through a turn with `holds believes`
+  read-back of the bank (the `believes` *query* is the phantom of §3.4 — never a host step);
+  provenance edges present; fuel-cliff fault (not silent staleness) at
+  `vagent.max_clauses_per_predicate`; fragment-position `believes` lowers and evaluates in-arena; a
+  statement-position host step round-trips through the ABI.
 - **M3**: weight-informed selection order asserted; tie-break = rank position; `learn_where` affects
   the *next* selection; adopted intentions only — suspension tests wait for M4.
 - **M4**: suspend→wake→resume across an effect; `await` evidence link survives a checkpoint → resume
   round-trip; `body_replaced` fault on mid-suspension `learn_body`; detached-clause (`unlearn`
   mid-suspension) fault; duplicate-drain detection via idempotence key.
 - **§9.2/§9.3**: the two worked examples run green end-to-end; `ActorExecutorBoundaryRemainsGated`
-  un-skips.
+  un-skips. *(Done: `ActorExecutorRunsTheWorkedExamples` runs un-skipped.)*

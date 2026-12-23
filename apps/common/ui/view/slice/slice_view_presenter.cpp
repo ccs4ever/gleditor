@@ -2,6 +2,7 @@
 #include <gleditor/color.hpp>
 #include <gleditor/render_state.hpp>
 #include <gleditor/ui/metrics.hpp>
+#include <gleditor/ui/theme.hpp>
 
 namespace xanadu::ui {
 
@@ -20,11 +21,16 @@ void SliceViewPresenter::updateLayout(const view::SliceLayoutInput &input) {
 void SliceViewPresenter::deviceReady(
     render::RenderDevice &device,
     const render::PipelineDesc &documentPipeline) {
+  // An empty font name means "the theme's label font"; a named one is scaled
+  // through the theme so the slice view follows the same metrics as the rest
+  // of the UI.
   const std::string resolvedFont =
       fontName_.empty()
           ? gleditor::ui::UiMetrics{}.fontDescription(
                 gleditor::ui::FontRole::Label, gleditor::ui::defaultTheme())
-          : fontName_;
+          : gleditor::ui::scaledFontDescription(
+                fontName_, gleditor::ui::FontRole::Body, {},
+                gleditor::ui::defaultTheme());
   canvas_ = std::make_unique<gleditor::Canvas>(&device, resolvedFont);
   canvas_->createPipeline(documentPipeline, false);
 }

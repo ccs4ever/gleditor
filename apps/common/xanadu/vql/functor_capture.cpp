@@ -38,6 +38,9 @@ void chargeShapeCopyWork(const ShapeLiteral &shape, FunctorCopyCharge charge) {
     else if (const auto *dimension =
                  std::get_if<DimensionShapeRule>(&rule.rule))
       charge(dimension->dimName.size());
+    else if (const auto *fallback =
+                 std::get_if<DimensionDefaultRule>(&rule.rule))
+      charge(fallback->dimName.size());
     else if (const auto *pivot = std::get_if<DimensionPivotRule>(&rule.rule)) {
       charge(pivot->fromDim.size());
       charge(pivot->toDim.size());
@@ -100,7 +103,13 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
     if (doc->nameFilter) chargeString(*doc->nameFilter);
   } else if (const auto *morphism = std::get_if<PathMorphism>(&step.selector)) {
     chargeString(morphism->perspective);
-    chargeValueCopyWork(morphism->subject, charge);
+    if (morphism->dimension) {
+      chargeString(morphism->dimension->dimName);
+      charge(multiplyWork(morphism->dimension->creates.size(),
+                          sizeof(CreateValue)));
+      for (const auto &create : morphism->dimension->creates)
+        chargeString(create.literal);
+    }
     charge(multiplyWork(morphism->targets.size(), sizeof(ValueExpr)));
     for (const auto &target : morphism->targets)
       chargeValueCopyWork(target, charge);

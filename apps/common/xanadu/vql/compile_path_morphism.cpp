@@ -21,27 +21,18 @@ std::vector<CellRef> VQLCompiler::compilePathMorphismStep(
 
   std::string dimName = "d.content";
   auto direction      = zigzag::DimVector::POS;
-  if (const auto *literal =
-          std::get_if<ScalarLiteral>(&morphism->subject.kind)) {
-    if (const auto *dimension = std::get_if<std::string>(&literal->value)) {
-      if (dimension->starts_with('+')) {
-        dimName = dimension->substr(1);
-      } else if (dimension->starts_with('-')) {
-        dimName   = dimension->substr(1);
-        direction = zigzag::DimVector::NEG;
-      } else {
-        dimName = *dimension;
-      }
-    } else {
+  if (morphism->dimension) {
+    const auto &spelled = *morphism->dimension;
+    // The step before `=>` is carried whole, so a modifier it had is refused
+    // here instead of vanishing the way the old string subject dropped it.
+    if (spelled.dimName.starts_with('$') || spelled.isBidir ||
+        spelled.placement != Placement::Default || !spelled.creates.empty()) {
       throw QueryRefusal(QueryErrorCategory::Unsupported,
-                         "VQL dimension morphism requires a dimension subject");
+                         "VQL dimension morphism takes a plain +d.name or "
+                         "-d.name before '=>'");
     }
-  } else if (!std::holds_alternative<std::shared_ptr<PathExpression>>(
-                 morphism->subject.kind) ||
-             std::get<std::shared_ptr<PathExpression>>(
-                 morphism->subject.kind)) {
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "VQL dimension morphism requires a dimension subject");
+    dimName   = spelled.dimName;
+    direction = spelled.direction;
   }
 
   if (!morphism->perspective.empty()) {
@@ -90,14 +81,14 @@ std::vector<CellRef> VQLCompiler::compilePathMorphismStep(
     if (std::holds_alternative<ScalarLiteral>(target.kind)) {
       const auto create = emitOp(OpcodeKind::New, "#MORPHISM_NEW");
       emitInput(create, carrier);
-      emitInputConstant(create, static_cast<std::int64_t>(linkDimension));
+      emitInput(create, linkDimension);
       emitInputConstant(create,
                         static_cast<std::int64_t>(
                             direction == zigzag::DimVector::POS ? 1 : -1));
 
       const auto read = emitOp(OpcodeKind::Link, "#MORPHISM_RESULT");
       emitInput(read, carrier);
-      emitInputConstant(read, static_cast<std::int64_t>(linkDimension));
+      emitInput(read, linkDimension);
       emitInputConstant(read,
                         static_cast<std::int64_t>(
                             direction == zigzag::DimVector::POS ? 1 : -1));
@@ -111,7 +102,7 @@ std::vector<CellRef> VQLCompiler::compilePathMorphismStep(
     } else {
       const auto link = emitOp(OpcodeKind::Link, "#MORPHISM_LINK");
       emitInput(link, carrier);
-      emitInputConstant(link, static_cast<std::int64_t>(linkDimension));
+      emitInput(link, linkDimension);
       emitInputConstant(link,
                         static_cast<std::int64_t>(
                             direction == zigzag::DimVector::POS ? 1 : -1));

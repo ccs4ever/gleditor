@@ -4,11 +4,13 @@
  */
 #include "common/xanadu/vlace/driver.hpp"
 
+#include <algorithm>
 #include <format>
 #include <istream>
 #include <ostream>
 
 #include "common/xanadu/vlace/lower_cards.hpp"
+#include "common/xanadu/vlace/lower_context.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/types.hpp"
 
@@ -17,6 +19,33 @@ namespace xanadu::vlace {
 std::string Driver::formatError(const DriverError &e) {
   return std::format("vlace: {}:{}: {}: {}", e.loc.line, e.loc.column,
                      compileErrorName(e.code), e.detail);
+}
+
+EngineLimits Driver::limitsInForce() const {
+  auto limits           = limits_;
+  limits.frame.maxDepth = std::max<decltype(limits.frame.maxDepth)>(
+      limits.frame.maxDepth, lower::evaluationNestingBudget);
+  return limits;
+}
+
+std::expected<std::string, DriverError>
+Driver::typeOf(std::string_view source) {
+  Parser parser(source);
+  auto prog = parser.parseProgram();
+  if (!prog) {
+    const auto &pe = prog.error();
+    return std::unexpected(DriverError{
+        .code = pe.code, .detail = pe.detail, .loc = pe.loc, .phase = "parse"});
+  }
+  if (!typeCheck_) return std::string{};
+  TypeChecker tc;
+  auto t = tc.checkProgram(*prog);
+  if (!t) {
+    const auto &te = t.error();
+    return std::unexpected(DriverError{
+        .code = te.code, .detail = te.detail, .loc = te.loc, .phase = "type"});
+  }
+  return *t;
 }
 
 std::expected<DriverResult, DriverError> Driver::run(std::string_view source) {
@@ -45,7 +74,7 @@ std::expected<DriverResult, DriverError> Driver::run(std::string_view source) {
     result.type = *t;
   }
 
-  return lower::driverEvaluate(*prog, std::move(result));
+  return lower::driverEvaluate(*prog, std::move(result), limits_);
 }
 
 std::expected<DriverResult, DriverError>
@@ -75,7 +104,7 @@ Driver::runIO(std::string_view source, std::istream &in, std::ostream &out) {
     result.type = *t;
   }
 
-  return lower::driverEvaluateIO(*prog, std::move(result), in, out);
+  return lower::driverEvaluateIO(*prog, std::move(result), in, out, limits_);
 }
 
 } // namespace xanadu::vlace

@@ -10,6 +10,8 @@
 
 #include <optional>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/driver.hpp"
@@ -607,6 +609,9 @@ TEST(VlaceLowerDataTest, ANullaryConstructorReadsBackAsOne) {
 
 TEST(VlaceLowerDataTest, AFieldReadsBackUnforcedUntilItIsForced) {
   Rig rig;
+  // `loop 0` is a self tail call, so only the cycle budget ends it; a small
+  // explicit limit keeps the divergence cheap (the default is 100M cycles).
+  lower::setCycleLimit(rig.compiler, 3000);
   auto v = rig.eval("loop x = loop x ; (1 + 1, loop 0)");
   ASSERT_TRUE(v.has_value());
   ASSERT_EQ((*v)->args.size(), 2U);
@@ -620,7 +625,9 @@ TEST(VlaceLowerDataTest, AFieldReadsBackUnforcedUntilItIsForced) {
   auto second = rig.compiler.forceValue((*v)->args[1]);
   ASSERT_FALSE(second.has_value());
   EXPECT_EQ(second.error().code, CompileError::BudgetExhausted);
+  EXPECT_NE(second.error().detail.find("budget"), std::string::npos);
   // The VM is still usable.
+  lower::setCycleLimit(rig.compiler, std::nullopt);
   EXPECT_EQ(rig.render("2 * 2"), "4");
 }
 
@@ -870,6 +877,42 @@ TEST(VlaceLowerDataTest, RecordConstructionStillRefusesByName) {
   // The declaration itself registered: its field names are the L4 tables.
   EXPECT_EQ(rig.compiler.lowerState().ctors().fieldOwner("a"),
             std::optional<std::string>{"P"});
+}
+
+// REUSEWITNESS (arena-moves section 15, question 5): a closure a data value
+// holds is a link or a reference the arena follows, never a number. The tuple
+// below holds a constructor over a lambda, a lambda and a list of one; each
+// closure root is reached from the tuple's cell by links, and no cell on that
+// walk is an Int64 naming a closure. (The program's own constant operands do
+// name closure roots and descriptors by number; they are the program's, read
+// by ApplyClosure and CreateClosure, never data cells, and not walked here.)
+TEST(VlaceLowerDataTest, AClosureInADataCellIsReachedByLinksNeverANumber) {
+  Rig rig;
+  auto held = rig.eval("data Box = Box Int ; "
+                       "(Box (fn z => z), fn x => x * 2, [fn y => y + 1])");
+  ASSERT_TRUE(held.has_value());
+  ASSERT_TRUE((*held)->cell);
+  for (const auto &field : (*held)->args)
+    ASSERT_TRUE(rig.compiler.forceValue(field).has_value());
+  std::vector<zigzag::CellRef> walk{*(*held)->cell};
+  std::unordered_set<zigzag::CellRef> seen{walk.front()};
+  std::size_t closures = 0;
+  for (std::size_t at = 0; at < walk.size() && walk.size() < 4096; ++at) {
+    const auto cell = walk[at];
+    if (rig.vm.closureValue(cell)) {
+      ++closures;
+      continue; // a closure's own records are the arena's, not data
+    }
+    if (rig.arena.valueKindOf(cell) == xanadu::ValueKind::Int64)
+      if (const auto named = rig.arena.asInt64(cell); named && *named > 0)
+        EXPECT_FALSE(rig.vm.closureValue(static_cast<zigzag::CellRef>(*named)))
+            << "data cell " << cell << " names closure " << *named;
+    for (const auto &link : rig.arena.dimensionsOf(cell))
+      for (const auto next : {link.pos, link.neg})
+        if (next != zigzag::noCell && seen.insert(next).second)
+          walk.push_back(next);
+  }
+  EXPECT_GE(closures, 3U) << "each lambda is reached from the tuple by links";
 }
 
 } // namespace

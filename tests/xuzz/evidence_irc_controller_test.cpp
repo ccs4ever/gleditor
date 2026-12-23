@@ -28,6 +28,7 @@
 
 #include <sys/time.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -119,8 +120,10 @@ struct LocalCertificate {
 class TemporaryCaFile {
 public:
   explicit TemporaryCaFile(X509 *certificate) {
-    std::string path = "/tmp/gleditor-irc-controller-ca-XXXXXX";
-    const int fd     = ::mkstemp(path.data());
+    std::string path =
+        (test_support::scratchRoot() / "gleditor-irc-controller-ca-XXXXXX")
+            .string();
+    const int fd = ::mkstemp(path.data());
     if (fd < 0) throw std::runtime_error("temporary CA file creation failed");
     path_      = std::move(path);
     FILE *file = ::fdopen(fd, "w");
@@ -269,7 +272,7 @@ bool waitForCompletion(EvidenceController &controller) {
 TEST(EvidenceIrcControllerTest,
      FailedConnectIsRetainedWithoutGrantingSessionAuthority) {
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-irc-connect-" + UserPermascroll::generateUniqueDeviceId());
   struct Cleanup {
     std::filesystem::path path;
@@ -327,7 +330,7 @@ TEST(EvidenceIrcControllerTest,
 TEST(EvidenceIrcControllerTest,
      VerifiedSessionRetainsJoinAndAcknowledgesLiveSnapshotsBeforeNextRead) {
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-irc-live-" + UserPermascroll::generateUniqueDeviceId());
   struct Cleanup {
     std::filesystem::path path;

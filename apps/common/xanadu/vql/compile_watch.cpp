@@ -163,6 +163,8 @@ VQLCompiler::compileWatchOrPerspectiveStatement(const Statement &statement) {
           "watch since cannot be combined with a pinned path anchor");
     }
 
+    requireWatchBaseline(*watch.sinceVersion);
+
     PathExpression historicalPath = watch.targetPath;
     VersionPin pin;
     pin.versions.push_back(*watch.sinceVersion);
@@ -391,8 +393,9 @@ void VQLCompiler::compileMountDeclarations(const QueryExpression &query) {
       refuseUnsupported("a mount anchor argument must be a text literal");
     return *text;
   };
-  // The oracle's resolveStoreAnchor for the anchors that name this process's
-  // own stores; the roots are cells that already exist, so a mount mints none.
+  // The deleted host interpreter's resolveStoreAnchor, now only in history, for
+  // the anchors that name this process's own stores; the roots are cells that
+  // already exist, so a mount mints none.
   const auto resolveRoots =
       [&](const StoreAnchor &anchor) -> std::vector<CellRef> {
     std::vector<CellRef> roots;
@@ -428,9 +431,6 @@ void VQLCompiler::compileMountDeclarations(const QueryExpression &query) {
     }
     return roots;
   };
-  const auto qualified = [](const std::string &name) {
-    return name.starts_with("d.") ? name : "d." + name;
-  };
   const auto mount = [&](const MountDeclaration &declaration) {
     const auto &method = declaration.storeAnchor.method;
     if (!isLocalStoreName(method) && !method.empty())
@@ -444,8 +444,7 @@ void VQLCompiler::compileMountDeclarations(const QueryExpression &query) {
                              " did not resolve in the local coordinator");
     CompilationOptions::Mount entry{.direction = declaration.direction,
                                     .roots     = roots};
-    mounts_[declaration.dimName]            = entry;
-    mounts_[qualified(declaration.dimName)] = std::move(entry);
+    mounts_[mountKey(declaration.dimName)] = std::move(entry);
     mountBindings_.push_back(CompilationResult::SessionBinding{
         .name      = declaration.dimName,
         .kind      = CompilationResult::SessionBinding::Kind::Mount,
@@ -453,8 +452,7 @@ void VQLCompiler::compileMountDeclarations(const QueryExpression &query) {
         .direction = declaration.direction});
   };
   const auto unmount = [&](const UnmountDeclaration &declaration) {
-    const auto canonical = qualified(declaration.dimName);
-    const auto shortName = canonical.substr(2);
+    const auto canonical = mountKey(declaration.dimName);
     const auto found     = mounts_.find(canonical);
     if (found == mounts_.end() ||
         found->second.direction != declaration.direction)
@@ -462,7 +460,6 @@ void VQLCompiler::compileMountDeclarations(const QueryExpression &query) {
                          "no mount is registered for " + canonical +
                              " in the requested direction");
     mounts_.erase(canonical);
-    mounts_.erase(shortName);
     mountBindings_.push_back(CompilationResult::SessionBinding{
         .name      = declaration.dimName,
         .kind      = CompilationResult::SessionBinding::Kind::Unmount,

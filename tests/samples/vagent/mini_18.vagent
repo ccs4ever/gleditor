@@ -4,14 +4,14 @@ capacity Lamp {
 }
 native skill HostLamp implements Lamp
 goal Light() perform
+predicate finished()
 
 agent Lighting {
   uses Lamp
   install HostLamp()
-  var finished: Bool := false
   on Start { adopt Light() }
   plan light for Light {
     set_level(3)
-    finished := true
+    believe finished()
   }
 }

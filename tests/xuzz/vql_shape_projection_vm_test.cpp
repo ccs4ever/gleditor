@@ -11,11 +11,14 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -74,8 +77,8 @@ struct Harness {
     }
     for (const CellRef opcode : result.compilation.generatedOpcodes) {
       const auto kind = vm.getOpcodeKind(opcode);
-      result.maskOps += kind == OpcodeKind::VqlMaskLinks;
-      result.boxOps += kind == OpcodeKind::VqlBoxScalar;
+      result.maskOps += kind == OpcodeKind::MaskLinks;
+      result.boxOps += kind == OpcodeKind::BoxScalar;
       result.beginGroups += kind == OpcodeKind::BeginMutationGroup;
       result.endGroups += kind == OpcodeKind::EndMutationGroup;
     }
@@ -98,7 +101,7 @@ struct Harness {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_shape_projection_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -407,8 +410,8 @@ TEST(VQLShapeProjectionVMTest, ExportedProjectionExecutesInFreshVM) {
     std::size_t groups  = 0;
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = sourceVm.getOpcodeKind(opcode);
-      maskOps += kind == OpcodeKind::VqlMaskLinks;
-      boxOps += kind == OpcodeKind::VqlBoxScalar;
+      maskOps += kind == OpcodeKind::MaskLinks;
+      boxOps += kind == OpcodeKind::BoxScalar;
       groups += kind == OpcodeKind::BeginMutationGroup ||
                 kind == OpcodeKind::EndMutationGroup;
     }
@@ -455,27 +458,22 @@ TEST(VQLShapeProjectionVMTest, HostAndMeshSourceRoutesExecuteProjectionGraphs) {
   ASSERT_EQ(result->size(), 1U);
   EXPECT_EQ(host.arena().asInt64(result->front()), 7);
 
-  namespace mesh = zigzag::vortex::mesh;
-  const auto evaluated =
-      mesh::evaluate(mesh::Frontend::Vquery, source,
-                     mesh::EvaluationBudget{.maxCycles      = 100'000,
-                                            .maxCells       = 100'000,
-                                            .maxSolutions   = 16,
-                                            .maxOutputBytes = 1024 * 1024});
+  namespace mesh       = zigzag::vortex::mesh;
+  const auto evaluated = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, source,
+      mesh::EvaluationBudget{.maxCycles      = 100'000,
+                             .maxCells       = 100'000,
+                             .maxSolutions   = 16,
+                             .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(evaluated) << evaluated.error();
-  auto &arena = evaluated->context->arena;
-  std::optional<zigzag::DimRef> items;
-  std::optional<zigzag::DimRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(evaluated->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = evaluated->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*evaluated);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.asInt64(*output), 7);
 }
 

@@ -4,6 +4,7 @@
  *        hardened TSV parsing, signature verification, and zero-shift
  * invariant.
  */
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/link_package.hpp"
 #include "common/xanadu/session_container.hpp"
@@ -469,7 +470,7 @@ TEST(SessionContainerTest, FileExportAndImportRoundTrip) {
   ASSERT_TRUE(pkg.signWithDeviceKey(deviceKeys.priv).has_value());
 
   const auto tempPath =
-      std::filesystem::temp_directory_path() / "test_session_package.xuzzpkg";
+      test_support::scratchRoot() / "test_session_package.xuzzpkg";
 
   auto exportFileRes = exportPackage(pkg, tempPath);
   ASSERT_TRUE(exportFileRes.has_value());

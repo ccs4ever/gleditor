@@ -151,7 +151,7 @@ ______________________________________________________________________
 | `graft`         | a `std:meta` verb that attaches a fragment head at a typed program point (clause rank, `where`, body, method symbol) and thereby *consumes* it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | installed       | the state of a `Code` after a successful `graft_*`: any of the head's `-d.grab`/`-d.spin`/`-d.values` install-dim backlinks is occupied (attach verbs reserve them — M14); a second `graft_*` of an installed fragment is refused                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `learn`         | a `graft` variant that reifies the fragment, installs one copy, registers a *second* fresh `reify` on `d.code` and records a `d.patch` entry — durable across checkpoint/resume, conditional on P16                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| patch           | a cell on the agent's `d.patch` rank recording one durable graft: the serial ordinal, target descriptor record, a `+d.patch-head` link to a `+d.step` chain of recorded *registered-head* names, a `+d.name` label (the verb-minted `patch:<n>` — `<n>` a durable monotone serial off the *agent cell's* `d.vars` counter, never the rank position), the user `name` alias on the record — no session resolver consults it, `learn_plan`'s replay key and the `d.patch` rediscovery join do                                                                                                                                                                                                                                 |
+| patch           | a cell on the agent's `d.patch` rank recording one durable graft: the serial ordinal, target descriptor record, a `+d.patch-head` link to a `+d.step` chain of recorded *registered-head* references (each record's `+d.ref` names the head's own cell), a `+d.name` label (the verb-minted `patch:<n>` — `<n>` a durable monotone serial off the *agent cell's* `d.vars` counter, never the rank position), the user `name` alias on the record — no session resolver consults it, `learn_plan`'s replay key and the `d.patch` rediscovery join do                                                                                                                                                                         |
 | closed fragment | a fragment with **no program-side references that lack name-resolution**: every outside reference is a state-side cell — reached by a `cap$N` capture link (a captured field/member-var binding, §5.3) or carried as a ref-box slot's `int64` content on a `cells"…"` path — or is name-resolved by a `+d.refs` name-record carrying a qualified name (or, on a `run`-target record, the target head's label) or, for a dim referent, by `+d.name` on the paired ref-capture record — or, for a `dim` tuple field, on the field's own `+d.recipe` member record; a program-side reference carrying none is the refused class on every arm; the flag is set at emission and **re-verified by `learn` at accept time** (§6.6) |
 | session handle  | a `Cell`/`Code` value's ref-box `Int`: valid only while the named cell lives at that dense id — one arena, one incarnation, and unsafe carried between arenas at all (§4.5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | graft point     | a typed attachment: a goal/event `d.clause` rank, a clause's `+d.grab` (test/`where`), a clause's `+d.spin` (body), a module `d.vars` symbol slot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -239,7 +239,7 @@ is discarded: none of it reaches the sealed artifact. `e` must be pure (`pureBod
 inside `static` (they have no value until instantiation); arena-reading *forms* are forbidden —
 `cells"…"`, `believes`, `findall`, `run`, host/effect calls and the implicit names (`self`,
 `parent`, `inner`, `outer`, `occurrence`); and the result type is restricted to the
-literal-expressible scalars `Int`/`Float`/`Str`/`Bool`/`()` — a `Cell`/`Code` result would bake a
+literal-expressible scalars `Int`/`Float`/`Str`/`()` — a `Cell`/`Code` result would bake a
 compile-arena handle into the sealed artifact. *Realist wins — arbitrary compile-time vagent
 evaluation is refused in §11.* *Price:* one bounded VM run per `static` — and per *site*: a `static`
 inside a spliced fragment re-evaluates once per expansion site — plus the residue above.
@@ -266,13 +266,15 @@ op backtracks *through* the `run` into the caller's choice structure (the stack-
 Suspending statements — `await`, `achieve`, `ask`, `yield`, effect calls — are refused inside
 `code"…"` because a fragment has no step path (V4); U-M6 records the continuation future. `adopt`,
 `emit`, `believe`, `install`, `graft`, `run` itself (a nested `run` pays a frame per level) and the
-other non-suspending actions are allowed and stay impure. `run` is *not* re-entrant on
-creation-bearing graphs: a fragment containing `cells"…%"` creations lowers to `New` with a
-statically bound output (`compiler.cpp:793-799`), and `New` refuses a second use in append form and
-re-links silently in non-append form (`vortex_vm.cpp:736-744`); the spill restores values, not
-links, so `validate` refuses bound-output `New`s in any repeatedly-executable fragment (§7.2).
-*Realist wins.* *Price:* a `run` costs a frame, O(arity) frame writes and a spill of two cells —
-same as a method call; recursion pays a frame per level and dies at fuel.
+other non-suspending actions are allowed and stay impure — though a *declared* `def`/`effect`/
+`answer` cannot yet carry such a body (the member-def path emits a silent stub head; §6.1's
+asymmetry note), so `graft_method` is the only route to a host-verb-carrying method today. `run` is
+*not* re-entrant on creation-bearing graphs: a fragment containing `cells"…%"` creations lowers to
+`New` with a statically bound output (`compiler.cpp:793-799`), and `New` refuses a second use in
+append form and re-links silently in non-append form (`vortex_vm.cpp:736-744`); the spill restores
+values, not links, so `validate` refuses bound-output `New`s in any repeatedly-executable fragment
+(§7.2). *Realist wins.* *Price:* a `run` costs a frame, O(arity) frame writes and a spill of two
+cells — same as a method call; recursion pays a frame per level and dies at fuel.
 
 **M7. Runtime mutation is ordinary structural ops on program cells, packaged as `std:meta` verbs —
 `run`, `reify`, `graft_*`, `prune`, `learn_*`, `unlearn` — under the existing purity and position
@@ -304,10 +306,17 @@ clause graphs as `Code<Cell>` (a `run` on them yields a `Cell` handle to the pro
 honest type at an unchecked boundary), and the wrapper heads carry
 `+d.entry → the wrapped graph's root op` like every head — they are session-side and unpromotable by
 construction, so the uniform head convention costs nothing. The memoization is *clause-side*: a
-`clause +d.code → +d.step` chain of memo **records**, each
-`{+d.values → the wrapper head, +d.name → the memo-kind label ("test"/"body") — a fresh text cell per record (the makeCell(name) precedent, vortex_stdlib.cpp:4051), since an interned label cell could hold only one `-d.name` edge and the second memo's would evict the first's, +d.grab → a fresh scalar key cell holding the attach cell's identifying label}`
-— the identifying label is the attach cell's `+d.name` text where it carries one; a label-less
-attach cell (a bare op under the op-or-head resolution rule §6.1 states) has no key to write, so its
+`clause +d.code → +d.step` chain of memo **records**, each a record of this shape:
+
+```text
+{+d.values → the wrapper head, +d.name → the memo-kind label ("test"/"body") — a fresh text cell
+per record (the makeCell(name) precedent, vortex_stdlib.cpp:4051), since an interned label cell
+could hold only one -d.name edge and the second memo's would evict the first's, +d.grab → a fresh
+scalar key cell holding the attach cell's identifying label}
+```
+
+The identifying label is the attach cell's `+d.name` text where it carries one; a label-less attach
+cell (a bare op under the op-or-head resolution rule §6.1 states) has no key to write, so its
 wrapper never memo-hits and is re-minted per call — and no memo record is appended for it either,
 since a keyless record could never hit — the key is *content* compared by value, never a link to the
 attach cell, because the attach cell's single `-d.name` slot could hold only one memo's key edge and
@@ -404,11 +413,11 @@ post-installation symbols (`resume` overlays the folded manifold without `import
 `mesh_actor.cpp:260-271`). Without P16, `learn`/`d.patch`/`d.code` are session-only and the document
 says so wherever they appear. A patch entry on `d.patch` holds the ordinal (the durable serial off
 the *agent cell's* `d.vars` counter, never a rank position), target descriptor, a `+d.patch-head`
-chain of recorded head *names* and a `+d.name` label; `std:agent`'s genesis re-runs each patch's
-verb after resume. *Nelsonian wins — the patch list is an edit decision list, the same shape the
-test fixtures use.* *Price:* O(live fragment cells) promotion ops per checkpoint, the relocation
-pass O(refs) per promoted fragment each way, O(live patches) replay at genesis, and a `std:meta`
-closedness re-verification before `learn` accepts a fragment.
+chain of recorded registered-head *references* (`+d.ref`) and a `+d.name` label; `std:agent`'s
+genesis re-runs each patch's verb after resume. *Nelsonian wins — the patch list is an edit decision
+list, the same shape the test fixtures use.* *Price:* O(live fragment cells) promotion ops per
+checkpoint, the relocation pass O(refs) per promoted fragment each way, O(live patches) replay at
+genesis, and a `std:meta` closedness re-verification before `learn` accepts a fragment.
 
 **M12. Plasticity is structural mutation of behaviour, and its primitives are cells and ranks — no
 neural runtime is added.** A weight is a `Float` scalar on a state-side cell; a synapse is a
@@ -434,9 +443,9 @@ field, preserving the resolve pass's scope stamps so substitution does not re-re
 residual `splice` that reaches lowering is a compile error. A `def` that merely *takes* `Code<…>`
 and composes it at run time (`def apply(c: Code<Int>, x: Int): Int { run(c, [x]) }`) is an ordinary
 runtime `def` — it is expanded nowhere and keeps every runtime capability. The trigger scope is the
-*direct* `Code<…>` parameter: `Opt<Code<…>>`, `[Code<…>]` and `Code`-bearing record parameters are
-ordinary opaque parameters throughout. The rule applies uniformly to `def`s and `method`s wherever
-members can appear — agents, behaviors, skills, modules — and carries these edges:
+*direct* `Code<…>` parameter: `[Code<…>]` and `Code`-bearing record parameters are ordinary opaque
+parameters throughout. The rule applies uniformly to `def`s and `method`s wherever members can
+appear — agents, behaviors, skills, modules — and carries these edges:
 
 - **Recursion is banned**, directly or transitively:
   `def f(c: Code<Int>): Code<Int> { splice f(code"x") }` would expand forever, so a template cycle
@@ -491,10 +500,10 @@ The scalar kernel proves the fragment shape exists. `Compiler::compileStatement`
 `CompiledStatement{entry, result, produced, resultType}` (`compiler.hpp:28-34`) — three cells plus
 an optional result type in the arena. `emitStatement` (`compiler.cpp:849-872`) mints a `ChoiceDepth`
 read, a `Choice` whose alternative is a failure tail, a `Cut` to the recorded depth on success, a
-`Halt`, and scalar `true`/`false`/`produced` cells. The emitted graph is entirely cells: opcode
-cells (`mint`, `compiler.cpp:512-514` → `vm_.mintOpcode`), `+d.spin` chains (`spin()`,
-`compiler.cpp:519-522`), wing bindings (`core_.bindInput`/`bindOutput`, slots on `+d.grab`/`-d.grab`
-chained `+d.step`, `vortex_core.cpp:354-414`), and `Jump` targets as `reference()` cells —
+`Halt`, and scalar `produced` cells. The emitted graph is entirely cells: opcode cells (`mint`,
+`compiler.cpp:512-514` → `vm_.mintOpcode`), `+d.spin` chains (`spin()`, `compiler.cpp:519-522`),
+wing bindings (`core_.bindInput`/`bindOutput`, slots on `+d.grab`/`-d.grab` chained `+d.step`,
+`vortex_core.cpp:354-414`), and `Jump` targets as `reference()` cells —
 `makeScalarCell(int64(target))` (`compiler.cpp:516-518`).
 
 A fragment is the same object with a `Return` tail and a head cell — so `code"…"` fragments need no
@@ -508,8 +517,14 @@ note: the scalar kernel lowers the *scalar subset only* —
 `{Integer, Float, String, Boolean, Unit, Identifier, Fail, Unary, Binary, Block, Let, If, Cells}`
 (the case labels `compiler.cpp:224-498`, refused at `:500-503`); fragments containing `believes`,
 `emit`, `adopt` or other actions lower through the same executor lowering the artifact itself uses,
-which vagent §11.1 owes. The scalar kernel is the shape proof, not the whole vehicle; §9's examples
-name which lowering each assumes.
+which vagent §11.1 owes. The belief-query names in that owed set are *phantoms* — a status distinct
+from merely-unimplemented lowering: `believes`, `findall`, `for believes` and scalar `believes`
+parse (`parser.cpp:1584–1627`) and are checker-admitted and typed (`checker.cpp:2960–2983`) but the
+scalar emitter refuses them outright (`ExprKind::ForBelieves`'s explicit `refuse`,
+`compiler.cpp:2218–2221`; preflight `:2127`, emit-path note `:3309`), so they need their `refuse`
+lifted *and* the §11.1 lowering, not the lowering alone — `design/vagent-stdlib-refactoring-plan.md`
+Appendix A's "belief names" row is the canonical statement. The scalar kernel is the shape proof,
+not the whole vehicle; §9's examples name which lowering each assumes.
 
 ### 4.2 Opcodes are int cells, and two caches watch them
 
@@ -553,10 +568,12 @@ Other VM state follows the same split. `cursorPC_` is the *authoritative* PC —
 first, the cursor cell's bits are the persistence backing (`vortex_vm.cpp:116-128`) — and it is
 **not** trailed: backtracking restores the PC because `backtrack` calls `setCursorOpcode` explicitly
 (`vortex_vm.cpp:238-243`, relinking the stack top too), not because the write was trailed.
-`memoizedOps_` is VM-only and opt-in: `enableMemoization` is the only writer
-(`vortex_vm.cpp:169-171`), and nothing in the fragment machinery opts in — §7.3 records the rule
-that mutable graphs must not be memoized. The §1 "transactional mutation" row is thereby qualified:
-the trail covers *arena* state, not these side channels.
+`memoizedOps_` is VM-only and opt-in: `enableMemoization` is the only writer, and it now returns
+`std::expected` and refuses every opcode whose table row is not `memoizable` (OA-M), so control,
+state and identity opcodes cannot be cached by the public API (`vortex_vm.cpp`). Nothing in the
+fragment machinery opts in — §7.3 records the rule that mutable graphs must not be memoized. The §1
+"transactional mutation" row is thereby qualified: the trail covers *arena* state, not these side
+channels.
 
 ### 4.3 The trail makes program mutation transactional
 
@@ -782,7 +799,7 @@ error by definition.
 
 `splice` in statement position on `Code<()>` is the "macro call" form: the fragment body is inlined
 as the statement. The type rule is the same as any expression in that position, so a `Code<Int>`
-spliced where a `Bool`-tested operand is wanted is a type error — the `requireSame` discipline
+spliced where a `Str` operand is wanted is a type error — the `requireSame` discipline
 (`compiler.cpp:189-193`) applied one stage earlier.
 
 At expansion each splice site instantiates a fresh *clone* of the fragment AST (`cloneExpr`, §5.6):
@@ -867,7 +884,7 @@ alternative (value-snapshot captures, which would break the cell identity model)
 
 ### 5.4 Parameterized fragments
 
-`code"w: Int, b: Bool | if b then w + 1 else w"` — a fragment is a template. Two uses:
+`code"w: Int, b: Int | if b > 0 then w + 1 else w"` — a fragment is a template. Two uses:
 
 - `splice c(3, flag)` expands inline, **call-by-value**: the expand stage binds each argument to a
   fresh `let` local at the head of the expanded body — each argument evaluated once, in argument
@@ -913,9 +930,9 @@ before fragment emission ran, so nothing reaches `fragment.cpp`.
   outright — `cells"…"` in any mode (a non-mutating `cells` is `pureBody`-pure but would read the
   *compile* arena), `believes`, `findall`, `run`, host/effect calls, and the implicit names `self`,
   `parent`, `inner`, `outer`, `occurrence`.
-- `e`'s result type must be literal-expressible: `Int`, `Float`, `Str`, `Bool` or `()`. A `Cell` or
-  `Code` result would emit a compile-arena handle as artifact data — the §4.5 stale-handle failure
-  baked in at compile time.
+- `e`'s result type must be literal-expressible: `Int`, `Float`, `Str` or `()`. A `Cell` or `Code`
+  result would emit a compile-arena handle as artifact data — the §4.5 stale-handle failure baked in
+  at compile time.
 - The kernel lowers `e`, runs it in the compile arena with `vm_.run(cursor, staticFuel)`, reads the
   `result` cell (`CellValue`, `vortex_core.hpp:29`) — which must match `e`'s checked type — then
   unlinks the eval cursor from `+d.cursors` and emits the value as a `literal()` in the enclosing
@@ -1112,16 +1129,17 @@ sits in the top half — `reflect` names the program-structure subset of it (`pr
 | ---------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `program(): Cell`                                                                  | pure          | `Cell`                                                               | the program root cell the adapter bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `agent_cell(): Cell`                                                               | pure          | `Cell`                                                               | this agent's own cell — the `cells"…"` anchor for state ranks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `module_named(path: Str): Opt<Cell>`                                               | pure          | `Opt<Cell>`                                                          | module cell under the program/stdlib ranks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `symbol_named(owner: Str, name: Str): Opt<Cell>`                                   | pure          | `Opt<Cell>`                                                          | a `d.vars` symbol cell on the named module — all symbols live on a module's `d.vars` (spec §5.7): goals/events as bare names, members as `Agent.member`; `owner` is the module only                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `module_named(path: Str): Cell`                                                    | pure          | `Cell`                                                               | module cell under the program/stdlib ranks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `symbol_named(owner: Str, name: Str): Cell`                                        | pure          | `Cell`                                                               | a `d.vars` symbol cell on the named module — all symbols live on a module's `d.vars` (spec §5.7): goals/events as bare names, members as `Agent.member`; `owner` is the module only                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `clauses_of(cell: Cell): [Cell]`                                                   | pure          | `[Cell]`                                                             | the `+d.clause` rank — plans of a goal, handlers of an event type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `test_of(clause: Cell): Opt<Code<Cell>>`                                           | pure          | `Opt<Code<Cell>>`                                                    | wraps the clause's `+d.grab` graph as a `Code` handle — wrapper memoized clause-side, keyed by the current attach cell (§6.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `body_of(clause: Cell): Opt<Code<Cell>>`                                           | pure          | `Opt<Code<Cell>>`                                                    | wraps the clause's `+d.spin` graph (same session-side memoization)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `plan_named(qualified: Str): Opt<Cell>`                                            | pure          | `Opt<Cell>`                                                          | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
-| `code_named(label: Str): Opt<Code<Cell>>`                                          | pure          | `Opt<Code<Cell>>`                                                    | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
-| `label_of(c: Cell): Opt<Str>`                                                      | pure          | `Opt<Str>`                                                           | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
-| `validate(c: Cell): Bool`                                                          | pure          | `Bool`                                                               | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `weight_of(cell: Cell): Opt<Float>`                                                | pure          | `Opt<Float>`                                                         | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `test_of(clause: Cell): Code<Cell>`                                                | pure          | `Code<Cell>`                                                         | wraps the clause's `+d.grab` graph as a `Code` handle — wrapper memoized clause-side, keyed by the current attach cell (§6.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `body_of(clause: Cell): Code<Cell>`                                                | pure          | `Code<Cell>`                                                         | wraps the clause's `+d.spin` graph (same session-side memoization)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `plan_named(qualified: Str): Cell`                                                 | pure          | `Cell`                                                               | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `code_named(label: Str): Code<Cell>`                                               | pure          | `Code<Cell>`                                                         | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
+| `label_of(c: Cell): Str`                                                           | pure          | `Str`                                                                | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
+| `patch_heads(patch: Cell): List<Cell>`                                             | pure          | `List<Cell>`                                                         | the registered heads installed or replaced by a patch, in chain order; each is read through its `+d.ref` cell (card PATCHHEAD)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `validate(c: Cell)`                                                                | pure          | `()`                                                                 | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`; succeeds when the graph is well formed and fails otherwise                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `weight_of(cell: Cell): Float`                                                     | pure          | `Float`                                                              | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `value_of(c: Cell): any`                                                           | pure          | `any`                                                                | reads a `Cell`'s content — the `Code<Cell>` companion: `run` yields the produced cell, `value_of` reads its bits (§6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `next_rand(seed: Cell): Int`                                                       | pure          | `Int`                                                                | wrapping-safe mix over `Int` ops (32-bit halves via `DivMod`); the seed lives in a state cell (§8.6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `run(c: Code<T>, args): T`                                                         | opaque-impure | `T`; checker special form — `args` a list literal, per-element `any` | §6.2 — frame-per-activation call, `Return` tails only; a bare-`Code` actual yields `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -1141,10 +1159,9 @@ Three notational points in that table. A bare `Code` parameter — `test`, `guar
 *parameterized wildcard*: `Code<T>` for any `T`, a new form (not the existing `any`, which would
 accept a `Cell` or `Str` too — the wildcard binds `T`, not the argument's kind); `Code<Cell>`
 specifically is `run`-yielding-`Cell`, the honest type for a reflect-wrapped graph whose produced
-value's type is not statically known. `Opt<…>` results play by vagent's rule: read in an expression
-they yield the value or fail the statement, so
-`learn_where(plan_named("demo:Guard.cautious"), test)` fails harmlessly when the name does not
-resolve. And every `Cell`-parameterized verb — `graft_where`, `prune`, `set_weight`, `test_of` —
+value's type is not statically known. A lookup with no answer fails rather than returning an empty
+value, so `learn_where(plan_named("demo:Guard.cautious"), test)` fails harmlessly when the name does
+not resolve. And every `Cell`-parameterized verb — `graft_where`, `prune`, `set_weight`, `test_of` —
 names its target through the **focus-slot idiom**: `Value`-read the ref-box's `int64` referent,
 `Value`-write it into a fresh wing slot cell bound to the structural op — because
 `Link`/`Break`/`Value`/`New` resolve their subject through `resolveCell`, which returns the *operand
@@ -1152,6 +1169,18 @@ cell itself* (`vortex_vm.cpp:50-67`); a bound ref-box resolves to the box, never
 `cells"…%"` cannot write through a `$` binding either (`compiler.cpp:484-486`). The idiom is the
 plumbing that makes "the surgery is `Link`/`New`/`Value`/`Break`/`Splice`/`Linked` — all present"
 true of the composition, not just the primitives.
+
+One landed asymmetry the table's rows imply but today's lowering does not yet honor: host verbs are
+**clause-body-only**. `emitSpine` runs on the clause paths — `plan` and `on`/belief-trigger
+`handler` bodies through `lowerClauseBody` (`decls.cpp:1466–1467`; call sites `:2261`, `:2282`,
+`:2356`, `:2400`) and `Lifecycle` member bodies inside a `capacity` (`decls.cpp:2056–2057`) — but
+the `DeclKind::Method`/`DeclKind::Answer` path, which lowers every declared `def`/`effect`/`answer`,
+calls `emitDeclHead` with no `emitSpine` and no `bodyHasHostVerb` guard (`decls.cpp:1869–1904`), so
+such a body carrying a host verb (`believe`, `revise`, `forget`, `tell`, `await`, `achieve`,
+`adopt`, `untell` and `isHostVerb`'s kin) falls back to a stub head that `image.stubbed` never
+records (`decls.cpp:243` files only the no-host-verb gap) — a *silent* stub. `graft_method` and its
+`learn_method` twin are therefore today the only route to a host-verb-carrying method; declared
+`def` parity is owed with the same executor lowering (§4.1's scope note; vagent §11.1).
 
 `reify`'s mechanism is the **recipe**: the fragment emitter records on the head's `+d.recipe` chain
 a reconstruction template — the `(from, dim, dir, to)` link tuples, every field naming a source cell
@@ -1339,11 +1368,11 @@ that needs `Halt` semantics (a program `def` tail) is reflected, not `run`. The 
 names an entry op, never a fragment head — cannot satisfy the head-valued slot convention at all, so
 the call is refused at the descriptor lookup, not bound and then failed (§6.6's rebind arm hits the
 same class). A `plan_named`/`symbol_named` result belongs to this class only by analogy — it can
-never reach `run` at all: both builtins return `Opt<Cell>` where `run` demands `Code<T>`, and M3
-bars the `Cell`→`Code` upgrade — so the session-side surface for it is the type error, and the
-durable-side one the record refusal of §6.6. `value_of(c: Cell): any` is the companion for
-`Code<Cell>` results — `run` on a reflected graph yields a `Cell` handle to the produced cell, and
-`value_of` reads its bits (the focus-slot read, §6.1).
+never reach `run` at all: both builtins return `Cell` where `run` demands `Code<T>`, and M3 bars the
+`Cell`→`Code` upgrade — so the session-side surface for it is the type error, and the durable-side
+one the record refusal of §6.6. `value_of(c: Cell): any` is the companion for `Code<Cell>` results —
+`run` on a reflected graph yields a `Cell` handle to the produced cell, and `value_of` reads its
+bits (the focus-slot read, §6.1).
 
 Recursion through `run` is safe the way method recursion is: frames stack on `+d.stack`, each
 activation gets fresh frame cells, and fragment `let` locals ride the same §5.8 frame discipline as
@@ -1757,13 +1786,19 @@ and mint the installed clause's `+d.name` label itself as `patch:<n>`, `<n>` the
 rank position (§6.1's naming rule: the user `name` is an alias on the record, never the label).
 Patch and installed clause carry equal-text `patch:<n>` labels on their own `+d.name` label cells
 intentionally — the patch's label names the clause it installed, and the text sharing cannot collide
-because `plan_named`'s space is clause-rank cells, never patch records. The patch carries
-`{ordinal, target descriptor record, the user `name` alias, +d.patch-head→record chain, +d.name→label, priority for learn_handler}`
-— the alias present only where the verb takes a *user-alias* name (`learn_plan`, `learn_handler`;
-`learn_where`/`learn_body` take none and `learn_method`'s `name` is never an alias) — `d.patch-head`
-is a dedicated first-edge dimension rather than reusing `+d.step` or `+d.values` at the patch,
-matching the record-chain convention this document uses throughout — a chain's first edge and its
-step edges are different dims (`+d.refs`/`+d.step`, `+d.recipe`/`+d.step`, the memo chain's
+because `plan_named`'s space is clause-rank cells, never patch records. The patch carries a record
+of this shape:
+
+```text
+{ordinal, target descriptor record, the user name alias, +d.patch-head→record chain, +d.name→label,
+priority for learn_handler}
+```
+
+The `name` alias is present only where the verb takes a *user-alias* name (`learn_plan`,
+`learn_handler`; `learn_where`/`learn_body` take none and `learn_method`'s `name` is never an alias)
+— `d.patch-head` is a dedicated first-edge dimension rather than reusing `+d.step` or `+d.values` at
+the patch, matching the record-chain convention this document uses throughout — a chain's first edge
+and its step edges are different dims (`+d.refs`/`+d.step`, `+d.recipe`/`+d.step`, the memo chain's
 `+d.code`/`+d.step`); the top-level ranks themselves — `d.code`, `d.patch`, `d.synapse` on the agent
 cell, and each goal's/event type's `d.clause` — are *same-dim* chains per
 `insertIntoRank`/`rankTail` (`arena_manifold.cpp:1423-1439`, `cell_views.hpp:258`; the `addClause`
@@ -1785,35 +1820,35 @@ the symbol arm reads one — its `patch:<n>` likewise on the record alone. Repla
 the same split: `learn_where`/`learn_body` re-point the target descriptor's resolved clause,
 `learn_method` re-runs its unlink-first symbol arm, and `unlearn` matches every verb by the recorded
 *target* name, never by the record's own label. The chain is `+d.step`-linked record cells, each
-`+d.values`-pointing at a fresh cell holding one **registered** head's `+d.name` label — the
-pristine `d.code`-resident original the patch names, never the installed copy (`learn_plan` records
-registered test head then registered body head, followed by any recorded prior head's name). Heads
-are recorded **by name, never by link**: a head is referenced by up to two patches (installed on
-one, prior on a later replace), and a second `+d.*` link to the head cell would sever the first
-record by eviction; `unlearn` and genesis replay resolve each name through `code_named`/
-`plan_named` (§6.7). An `unlearn` re-point never installs the named head in place — it installs a
-`reify` of the named prior head, per the same never-graft-a-registered-head rule (§6.3). The target
-descriptor records the target's resolved name, and the convention has two arms: the **qualified**
-`[<module>:][<Agent>.]<member>` spelling for program-original clause and member targets (intentions'
-qualified names — two-part `module:Name` for goals and events, three-part where an `Agent.` member
-segment applies), and the clause's **verbatim `+d.name`** — the `patch:<n>` the learning verb minted
-— for learned-clause targets: a learned clause's name lives on its `+d.name` verbatim, so the record
-stores it exactly, never a canonicalized `<module>:<Agent>.patch:<n>` the `plan_named` match would
-then miss (§6.7). For graft verbs the descriptor also carries the parent the clause attaches under —
-the `goal`/`event` name replay needs to re-run the attach. *Where the name is read off* splits by
-verb, because the name lives on different dims for a clause than for a method/symbol. A **clause**
-target (`learn_plan`, `learn_where`, `learn_body`, `learn_handler`) resolves through `plan_named`:
-`plan_named` matches the clause's verbatim `+d.name` label (§6.7). A **method or symbol** target
-(`learn_method`) resolves through `symbol_named`: the qualified spelling is walked `module_named` on
-the qualifier, `symbol_named` on the module and the dotted remainder against the module's `d.vars`
-(§6.7's owner rule) — the argument's symbol cell stores bare `Agent.member` content while the record
-carries the composed qualified `module:Agent.member`, the same composition `unlearn`'s symbol arm
-must re-do — a method has no `+d.name` label to match, so `plan_named` cannot name it. A `learn_*`
-whose target has no resolvable name (an anonymous grafted clause) is refused, because a patch that
-cannot be re-found at genesis is a patch that lies — and the gap reaches declared handlers too: a
-kernel-emitted handler clause is anonymous under spec V15 (`on Event [guard] { }` mints no `+d.name`
-— only plan clauses are named), so `learn_where`/`learn_body` on a *declared* handler hits the same
-refusal — durable guard/body patching works on named plans and on learned handlers
+with its own `+d.ref` cell naming one **registered** head — the pristine `d.code`-resident original
+the patch names, never the installed copy (`learn_plan` records registered test head then registered
+body head, followed by any recorded prior head). Heads are recorded **by reference through the
+record's own `+d.ref` cell**: a head may be named by multiple patches without a second direct `+d.*`
+edge evicting an earlier record. `unlearn` and genesis replay require each referenced head to remain
+registered on `d.code`; a removed head is a fault, not a lookup by label. An `unlearn` re-point
+never installs the registered head in place — it installs a `reify` of the prior head, per the same
+never-graft-a-registered-head rule (§6.3). The target descriptor records the target's resolved name,
+and the convention has two arms: the **qualified** `[<module>:][<Agent>.]<member>` spelling for
+program-original clause and member targets (intentions' qualified names — two-part `module:Name` for
+goals and events, three-part where an `Agent.` member segment applies), and the clause's **verbatim
+`+d.name`** — the `patch:<n>` the learning verb minted — for learned-clause targets: a learned
+clause's name lives on its `+d.name` verbatim, so the record stores it exactly, never a
+canonicalized `<module>:<Agent>.patch:<n>` the `plan_named` match would then miss (§6.7). For graft
+verbs the descriptor also carries the parent the clause attaches under — the `goal`/`event` name
+replay needs to re-run the attach. *Where the name is read off* splits by verb, because the name
+lives on different dims for a clause than for a method/symbol. A **clause** target (`learn_plan`,
+`learn_where`, `learn_body`, `learn_handler`) resolves through `plan_named`: `plan_named` matches
+the clause's verbatim `+d.name` label (§6.7). A **method or symbol** target (`learn_method`)
+resolves through `symbol_named`: the qualified spelling is walked `module_named` on the qualifier,
+`symbol_named` on the module and the dotted remainder against the module's `d.vars` (§6.7's owner
+rule) — the argument's symbol cell stores bare `Agent.member` content while the record carries the
+composed qualified `module:Agent.member`, the same composition `unlearn`'s symbol arm must re-do — a
+method has no `+d.name` label to match, so `plan_named` cannot name it. A `learn_*` whose target has
+no resolvable name (an anonymous grafted clause) is refused, because a patch that cannot be re-found
+at genesis is a patch that lies — and the gap reaches declared handlers too: a kernel-emitted
+handler clause is anonymous under spec V15 (`on Event [guard] { }` mints no `+d.name` — only plan
+clauses are named), so `learn_where`/`learn_body` on a *declared* handler hits the same refusal —
+durable guard/body patching works on named plans and on learned handlers
 (`graft_handler`/`learn_handler` mint named clauses), never on declared ones, which are likewise
 un-*replaceable* and un-*removable* durably: dedupe-by-name cannot match a nameless clause, so
 `learn_handler` on the same event is always additive — it coexists with the declared clause under
@@ -1854,64 +1889,64 @@ a REF-record (a `+d.name` there would make it a name-record and skip the marker 
 `cap$N` link or an unnamed slot landing on a *program-side* cell (an artifact-initial binding cell)
 carries none of the three, the refused class on every arm: arm (a) admits only state-side cells and
 arms (b)/(c) require the record. The user-level contract follows: a learnable fragment is
-*self-contained* — literals, its own `code` parameters instantiated, `believes`/ `findall` reads,
-`cells"##…"`/`$` paths onto state-side cells, captures of *declared fields and member vars* — whose
-cells hang on the agent's or member's `d.vars` and so are state-side (`vagent-agent-language.md`
-§4.3) — plus program calls bound by name. **Capturing a `let` local or a parameter makes a fragment
-un-learnable** — those cells are frame-bound (§5.3), orphaned per activation, and `learn` refuses
-them by binding class ahead of the sideness test: a live frame cell is not name-recordable, and one
-sitting behind a program-side anchor is not state-side under the transit clause either — so the
-`learn` refusal names them (§5.6's diagnostics). A capture whose declared type is or *contains*
-`Cell`/`Code` (`any`, `Opt`, lists, records) — or whose cell's content is a ref-box int naming a
-program-side cell — is likewise non-`closed`: a session handle cannot be durable, so a fragment
-closed over one is refused unless it is name-resolved (`d.name`/`code_named`) at emission. The
-closed walk is bounded by the *enumerable frontier* — `+d.refs` records (the one inventory, covering
-`+d.recipe` field cells through their `+d.ref` records), the emission's wing-dim `cap$N`
-capture-slot links, the `+d.recipe` ref-capture records whose endpoints are read off their paired
-slots' content (§6.1), and the head's own structural dims; an outside edge smuggled onto a
-non-op-graph dimension (`dimensionsOf` being C++-only, U-M7) evades it — as does an edge to a
-program cell reachable only through int64 content (control-flow targets are ints, invisible to the
-link walk, §6.4) — and both are named §11-door limitations, not soundness holes to claim closed.
-`learn` **re-verifies** closedness at accept time — it walks those records and links checking each
-endpoint is state-side or name-resolved under (b) or (c) — a `+d.refs` name-record (slot paired by
-`+d.ref`) or a `+d.name`-bearing `+d.recipe` record (the `+d.refFor`-paired ref-capture record for a
-slot, the `dim`-field member record for a tuple dim endpoint, §6.1) — because an emission flag can
-be forged and a `reflect`-spliced fragment can smuggle program structure — and `run` targets inside
-a learnable fragment must be *name-resolved* (a `run` of an opaque session `Code` handle is not
-durable either — the emitter name-records every statically-known `run` operand on a `run`-role
-record: a literal operand → the head's actual `+d.name` label — a `code"#label …"` literal's user
-label, else its `src:`; a `code_named(L)` operand with `L` a string literal → `L` verbatim — a name,
-not a call: the emitter resolves `L` through `code_named`'s two-space lookup at emission and writes
-`int64(head)` into the slot on a hit, while an `L` it cannot resolve — a qualified spelling like
-`demo:Forager.f` that no head label can carry, or a `reify:`/`d.code` label the emission set cannot
-yet contain — leaves the slot **unwritten** (its observable content is `None`; there is no sentinel
-and the §6.2 descriptor deref fails cleanly on it) while still recording `L`, so the session `run`
-refuses it at the descriptor check *until the record's genesis rebind fills the slot* (the genesis
-`int64(head)` write needs this static-slot reading — there is no per-`run` `code_named` evaluation
-to fail or mask it). The slot is **emission-fixed**: an `L` unresolved at emission stays refused for
-the rest of the incarnation even when a *later* `learn` registers that very label — `code_named(L)`
-would then resolve, but no in-session path writes the slot; only genesis's rebind fills it. The
-emitter warns at emission that the operand is unresolved and names both futures — it can fully
-classify only qualified misses (head → until-resume, head-less `def` → forever), since whether a
-later same-incarnation `learn` registers a verbatim label is not the emitter's to know — because the
-same descriptor refusal hides two different ones — **fail-until-resume** (the record rebinds at
-genesis if `L` lands on a head) versus **fail-forever** (the patch drops as unresolved). The
-qualified `L` is thereby the only route a `run`-role record has to the qualified resolution path;
-when the qualified name resolves head-less (a `def` symbol) the record stays unresolvable — the
-documented headless-`run` refusal, the patch dropping like an unresolved name. The corollary narrows
-who can succeed: the only qualified `run`-role record that *ever* binds is one naming a
-`learn_method`-installed — head-valued — symbol, so `code_named("demo:Forager.f")` spelled at a
-declared `def` is a guaranteed patch-drop, never a durable spelling. There is **no
-`plan_named`/`symbol_named` arm** — both builtins return `Opt<Cell>` where `run` demands `Code<T>`
-and M3 bars the silent `Cell`→`Code` upgrade, so such a `run` never typechecks and nothing is
-recorded — the head-less `def` symbol it would name is the headless-`run` refusal class (§6.2); a
-`reflect`-born operand is a session-side wrapper with no durable referent, and any operand reached
-through a non-syntactic path — a `let` alias, a computed argument — is opaque, so an opaque or
-`reflect`-born `run` target in a learnable fragment is a closedness refusal at emission). A
-non-`closed` fragment — e.g., a `reflect`-wrapped program-side graph — is refused, because linking
-it from `d.patch` would drag the program skeleton into every checkpoint. Such graphs can be
-`graft`ed for the session; making them durable requires `reify` into a closed copy first — and
-`reify` of non-literal graphs is deferred (§15), so the honest v1 rule is: **`learn` accepts
+*self-contained* — literals, its own `code` parameters instantiated, `believes`/ `findall` reads
+(checker-admitted, compiler-refused phantoms today — §4.1's scope note), `cells"##…"`/`$` paths onto
+state-side cells, captures of *declared fields and member vars* — whose cells hang on the agent's or
+member's `d.vars` and so are state-side (`vagent-agent-language.md` §4.3) — plus program calls bound
+by name. **Capturing a `let` local or a parameter makes a fragment un-learnable** — those cells are
+frame-bound (§5.3), orphaned per activation, and `learn` refuses them by binding class ahead of the
+sideness test: a live frame cell is not name-recordable, and one sitting behind a program-side
+anchor is not state-side under the transit clause either — so the `learn` refusal names them (§5.6's
+diagnostics). A capture whose declared type is or *contains* `Cell`/`Code` (`any`, `Opt`, lists,
+records) — or whose cell's content is a ref-box int naming a program-side cell — is likewise
+non-`closed`: a session handle cannot be durable, so a fragment closed over one is refused unless it
+is name-resolved (`d.name`/`code_named`) at emission. The closed walk is bounded by the *enumerable
+frontier* — `+d.refs` records (the one inventory, covering `+d.recipe` field cells through their
+`+d.ref` records), the emission's wing-dim `cap$N` capture-slot links, the `+d.recipe` ref-capture
+records whose endpoints are read off their paired slots' content (§6.1), and the head's own
+structural dims; an outside edge smuggled onto a non-op-graph dimension (`dimensionsOf` being
+C++-only, U-M7) evades it — as does an edge to a program cell reachable only through int64 content
+(control-flow targets are ints, invisible to the link walk, §6.4) — and both are named §11-door
+limitations, not soundness holes to claim closed. `learn` **re-verifies** closedness at accept time
+— it walks those records and links checking each endpoint is state-side or name-resolved under (b)
+or (c) — a `+d.refs` name-record (slot paired by `+d.ref`) or a `+d.name`-bearing `+d.recipe` record
+(the `+d.refFor`-paired ref-capture record for a slot, the `dim`-field member record for a tuple dim
+endpoint, §6.1) — because an emission flag can be forged and a `reflect`-spliced fragment can
+smuggle program structure — and `run` targets inside a learnable fragment must be *name-resolved* (a
+`run` of an opaque session `Code` handle is not durable either — the emitter name-records every
+statically-known `run` operand on a `run`-role record: a literal operand → the head's actual
+`+d.name` label — a `code"#label …"` literal's user label, else its `src:`; a `code_named(L)`
+operand with `L` a string literal → `L` verbatim — a name, not a call: the emitter resolves `L`
+through `code_named`'s two-space lookup at emission and writes `int64(head)` into the slot on a hit,
+while an `L` it cannot resolve — a qualified spelling like `demo:Forager.f` that no head label can
+carry, or a `reify:`/`d.code` label the emission set cannot yet contain — leaves the slot
+**unwritten** (its observable content is `None`; there is no sentinel and the §6.2 descriptor deref
+fails cleanly on it) while still recording `L`, so the session `run` refuses it at the descriptor
+check *until the record's genesis rebind fills the slot* (the genesis `int64(head)` write needs this
+static-slot reading — there is no per-`run` `code_named` evaluation to fail or mask it). The slot is
+**emission-fixed**: an `L` unresolved at emission stays refused for the rest of the incarnation even
+when a *later* `learn` registers that very label — `code_named(L)` would then resolve, but no
+in-session path writes the slot; only genesis's rebind fills it. The emitter warns at emission that
+the operand is unresolved and names both futures — it can fully classify only qualified misses (head
+→ until-resume, head-less `def` → forever), since whether a later same-incarnation `learn` registers
+a verbatim label is not the emitter's to know — because the same descriptor refusal hides two
+different ones — **fail-until-resume** (the record rebinds at genesis if `L` lands on a head) versus
+**fail-forever** (the patch drops as unresolved). The qualified `L` is thereby the only route a
+`run`-role record has to the qualified resolution path; when the qualified name resolves head-less
+(a `def` symbol) the record stays unresolvable — the documented headless-`run` refusal, the patch
+dropping like an unresolved name. The corollary narrows who can succeed: the only qualified
+`run`-role record that *ever* binds is one naming a `learn_method`-installed — head-valued — symbol,
+so `code_named("demo:Forager.f")` spelled at a declared `def` is a guaranteed patch-drop, never a
+durable spelling. There is **no `plan_named`/`symbol_named` arm** — both builtins return `Cell`
+where `run` demands `Code<T>` and M3 bars the silent `Cell`→`Code` upgrade, so such a `run` never
+typechecks and nothing is recorded — the head-less `def` symbol it would name is the headless-`run`
+refusal class (§6.2); a `reflect`-born operand is a session-side wrapper with no durable referent,
+and any operand reached through a non-syntactic path — a `let` alias, a computed argument — is
+opaque, so an opaque or `reflect`-born `run` target in a learnable fragment is a closedness refusal
+at emission). A non-`closed` fragment — e.g., a `reflect`-wrapped program-side graph — is refused,
+because linking it from `d.patch` would drag the program skeleton into every checkpoint. Such graphs
+can be `graft`ed for the session; making them durable requires `reify` into a closed copy first —
+and `reify` of non-literal graphs is deferred (§15), so the honest v1 rule is: **`learn` accepts
 `code"…"`-born fragments and their `reify` descendants only.** The `closed` flag's provenance is the
 adapter's: `CompilerBinding` gains a state-side marker bit (§10.1) so emission knows which captured
 bindings name checkpointed cells.
@@ -2383,8 +2418,8 @@ At compile time, the static guarantees are complete, because expansion finishes 
   error, not a runtime event.
 - `static` evaluates only what purity and closedness make deterministic — and only what the
   literal-expressible result types can carry back.
-- Suspension positions, the `Bool` rule, `:=`/`bounded` positions, read-only answers — all apply
-  inside `code"…"` unchanged, because the checker treats the body as ordinary code.
+- Suspension positions, `:=`/`bounded` positions, read-only answers — all apply inside `code"…"`
+  unchanged, because the checker treats the body as ordinary code.
 
 ### 7.2 What the runtime checks
 
@@ -2520,14 +2555,17 @@ Percepts already flow in as host deliveries and become beliefs through handlers
 ```vagent
 import std:meta
 
-// event PerceptPair declared per §7.5's handler convention
-on PerceptPair as p {
-  let lr := 0.1
-  let a := agent_cell()                       // this agent's cell, for the $ anchor
-  for s in cells"$a/+d.synapse" do {
-    // reinforce associations whose pattern matched this percept
-    let w := weight_of(s)
-    if [w] then set_weight(s, w + lr)          // [w] is the Opt presence test
+event PerceptPair                             // §7.5's handler trigger, a TopDecl
+
+agent Hebbian {                               // `on` is a member declaration —
+  on PerceptPair as p {                       //   it cannot stand at top level
+    let lr := 0.1
+    let a := agent_cell()                     // this agent's cell, for the $ anchor
+    for s in cells"$a/+d.synapse" do {
+      // reinforce associations whose pattern matched this percept —
+      // weight_of fails when the cell has no weight, so `if` skips it
+      if weight_of(s) then set_weight(s, weight_of(s) + lr)
+    }
   }
 }
 ```
@@ -2535,7 +2573,8 @@ on PerceptPair as p {
 All scalar writes, all trailed, all inside one turn. The synapse rank is an ordinary rank of
 junction cells; the walk is `Linked`; the update is the focus-slot `Value` sequence on a state-side
 scalar — `s` is a `Cell` handle, and `set_weight` writes *through* it per §6.1's idiom, not to the
-box.
+box. `weight_of` fails on a cell with no weight, so the `if` skips it rather than writing a
+sentinel.
 
 ### 8.4 Structural plasticity
 
@@ -2599,6 +2638,16 @@ ______________________________________________________________________
 
 ## 9. Worked examples
 
+The examples assume the executor lowering §4.1's scope note describes — only §9.1 sits inside
+today's scalar subset. The belief-query names they use are *phantoms*, a status distinct from
+merely-unimplemented lowering: `believes` (in `where`/`if`/`code"…"` test position), `findall` and
+`for believes` parse (`parser.cpp:1584–1627`) and type (`checker.cpp:2960–2983`) but the scalar
+emitter refuses them outright (`compiler.cpp:2218–2221`; preflight `:2127`, emit-path note `:3309`)
+— checker-admitted, compiler-refused — so they need their `refuse` lifted *and* the §11.1 lowering,
+not the lowering alone. `design/vagent-stdlib-refactoring-plan.md` Appendix A's "belief names" row
+is the canonical statement. `believe` — the clause-body host verb §9.3 calls — is unaffected: it
+lowers through `emitSpine`, unlike its query sibling `believes`.
+
 ### 9.1 A parameterized fragment, spliced
 
 ```vagent
@@ -2639,16 +2688,15 @@ agent Guard {
 }
 ```
 
-`plan_named` resolves the clause by its qualified name — `Opt<Cell>` in expression position yields
-the cell or fails the statement — and `learn_where` validates the fragment, re-points the clause's
-`+d.grab` at the new test's *head* (not the entry op — M14), and records the patch. Because the
-replaced test is program-original, the patch records **no** prior head: genesis restores the
-skeleton's own attachment for free (§6.6), and `unlearn` simply detaches. The change affects the
-*next* plan selection, since `where` is evaluated per selection (§6.3). (`?t` binds *inside* the
-test fragment only: a grafted test cannot export `?`-variables for the clause body — the body's own
-`?` names resolve in its own evaluation — grafted tests never export `?`-bindings: a body cannot
-receive them and cannot even name the test's `?t`, so the situation is unparseable rather than
-refused.)
+`plan_named` resolves the clause by its qualified name — it yields the cell or fails the statement —
+and `learn_where` validates the fragment, re-points the clause's `+d.grab` at the new test's *head*
+(not the entry op — M14), and records the patch. Because the replaced test is program-original, the
+patch records **no** prior head: genesis restores the skeleton's own attachment for free (§6.6), and
+`unlearn` simply detaches. The change affects the *next* plan selection, since `where` is evaluated
+per selection (§6.3). (`?t` binds *inside* the test fragment only: a grafted test cannot export
+`?`-variables for the clause body — the body's own `?` names resolve in its own evaluation — grafted
+tests never export `?`-bindings: a body cannot receive them and cannot even name the test's `?t`, so
+the situation is unparseable rather than refused.)
 
 ### 9.3 Hebbian growth of a rule rank
 
@@ -2676,8 +2724,8 @@ agent Forager {
 
   on Meal as m {   // it worked — strengthen
     for c in clauses_of(symbol_named("demo", "Feed")) do {
-      let w := weight_of(c)
-      if [w] then set_weight(c, w + 0.1) else set_weight(c, 0.1)   // else seeds the first record
+      // weight_of fails on a cell with no weight, so `|` seeds 0.1
+      set_weight(c, (weight_of(c) | 0.0) + 0.1)
     }
   }
 }
@@ -2698,11 +2746,11 @@ event WithinBudget { n: Int }                // emit target, §7.5 — the `n` f
 
 agent Waiter {
   def hold() { /* suspend until the wait elapses */ }
-  plan patient for Wait(w) where w < static (60 * 1000) {   // folded at compile time
+  plan patient for Wait(?w) where w < static (60 * 1000) {   // folded at compile time
     hold()
   }
 
-  plan timed for Wait(w) {
+  plan timed for Wait(?w) {
     let policy := code"limit: Int | limit - w"    // w captured here, at definition site
     if splice policy(static (60 * 1000)) > 0 then emit WithinBudget{n: w}
   }
@@ -2712,10 +2760,10 @@ agent Waiter {
 `static` runs `60 * 1000` in the compile arena; `splice` instantiates `policy` with the folded
 literal — both resolved before the artifact is sealed, nothing at run time. The fragment's free name
 `w` binds to `timed`'s plan parameter at the literal's own position — the `cap$0` rename binds it to
-that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison satisfies the `Bool`
-rule rather than leaving a bare `Bool` in condition position. (The examples in §9.2–§9.4 assume the
-executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is inside today's scalar
-subset.)
+that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison is the goal the
+condition tests. (The examples in §9.2–§9.4 assume the executor lowering for belief/action bodies —
+§4.1's scope note; only §9.1 is inside today's scalar subset, and the `believes`/`findall` reads
+above are the checker-admitted, compiler-refused phantoms the §9 preamble names.)
 
 ______________________________________________________________________
 
@@ -2935,7 +2983,7 @@ ______________________________________________________________________
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An AST-as-cells side representation                                  | two truths to keep in sync; the opcode graph is already the executable truth (Vortex §7.3); an AST format buys source-level quoting at the cost of a metacircular compiler to make it runnable — deferred as U-M5, not the base representation                                                                                     |
 | Textual `eval(string)`                                               | a string assembled at run time has no static type — `Code<T>`'s `T` would be unprovable; runtime parsing ships the parser per arena and grants unbounded authority; `cells"…"`'s precedent is *narrow at check time*, which `eval` cannot do                                                                                       |
-| Untyped `Code` (no parameter)                                        | a splice would accept a `Float` fragment where `Bool` is wanted; `T` is the price of the same-type guarantee (M3)                                                                                                                                                                                                                  |
+| Untyped `Code` (no parameter)                                        | a splice would accept a `Float` fragment where `Int` is wanted; `T` is the price of the same-type guarantee (M3)                                                                                                                                                                                                                   |
 | `,name` / `,expr` unquote inside `code"…"`                           | `,` collides with `ArgList` inside the string (`code"f(a, b)"`); general expression unquotes need macro-time evaluation, which M5 restricts to `static`. `splice` is the one uniform spelling                                                                                                                                      |
 | Full unrestricted self-modification via `cells"…"` on program cells  | raw `cells`+`Value` surgery has no signature checks, no `validate`, and (until P15) a kind-rewrite hole; `std:meta` verbs are the typed, checked door. Raw access is not *prevented* — the machine cannot forbid it — but it is documented as unguarded                                                                            |
 | New opcodes for graft/validate/reify                                 | the surgery is `Link`/`New`/`Value`/`Break`/`Splice`/`Linked` — all present, composed through the focus-slot idiom; validation is a `Linked`-walk; new C++ must justify why it is not Vortex (vagent-runtime-grounding.md's rule). P15 is the residue that genuinely needs the VM; P16 is adapter ceremony over existing machinery |
@@ -3085,7 +3133,7 @@ ______________________________________________________________________
 
 ## 14. Reconciliation with the convergence
 
-- **R5 (`noCell == 0`).** `std:meta` returns `Opt<Cell>`/`Opt<Code<…>>`, never a sentinel; `run`
+- **R5 (`noCell == 0`).** `std:meta` returns a `Cell` or `Code<…>` or fails, never a sentinel; `run`
   failure is expression failure (no value), not a magic result.
 - **R6 (scalars).** Opcode kinds, weights, ordinals, `produced` flags and ref-box ints are scalar
   cells — the same R6 contract `mintOpcode` and `makeScalarCell` already satisfy; P16 exists
@@ -3185,20 +3233,20 @@ source-level reflection, suspending fragments, generic deep-copy and prelude gra
 **1.1 — First review revision (r1 disposition, `projects/vagent-metaprogramming-review/`).** Repairs
 the flattened tables to GFM; replaces `+d.grab` head attachment with head indirection cells on a
 dedicated `d.entry` dim (M14 single-installation; `graft_method` links the head, patches record
-heads by `d.name` on `+d.patch-head` chains — links would sever each other by eviction); rewrites
-P15 to `opcodeMap_`-membership at the `writeValue`/`splice` funnel covering all VM writeback sites;
-adds P16 (checkpoint-time relocation of fragment-owned int64 ref cells to `OpHandle` + genesis
-rehydration — `learn`/`d.patch`/`d.code` durability is explicitly conditional on it); moves
-expansion into a dedicated `expand` stage with `cloneExpr` and `cap$N` binding-layer renaming
-(correcting the "no gensym" claim); makes `Code`-parameterized `def`s per-call-site templates (M13);
-gives `run` the signature `run(c: Code<T>, args: [Cell]): T` and descriptors a parameter arity
-table; rewrites `static` discipline (no-mark eval, cursor unlink, form-level closedness, scalar-only
-results); specifies the `reify` recipe (census + link tuples + old→new map; `Clone` refused), the
-focus-slot idiom, the drain-idiom containment (no bare `release` under live marks), `d.validate`
-seen-set, junction-cell synapses, `graft_method` redefinition-as-replacement, no-prior-head for
-program-original patches, monotonic patch replay with drops, qualified type identity, and
-`CheckLimits` expansion budgets; defines `reflect` as the read family; defers P17 and adds U-M9
-(`specialize`).
+heads on `+d.patch-head` chains (by `d.name` at 1.1; by `+d.ref` since card PATCHHEAD) — direct
+links would sever each other by eviction); rewrites P15 to `opcodeMap_`-membership at the
+`writeValue`/`splice` funnel covering all VM writeback sites; adds P16 (checkpoint-time relocation
+of fragment-owned int64 ref cells to `OpHandle` + genesis rehydration — `learn`/`d.patch`/`d.code`
+durability is explicitly conditional on it); moves expansion into a dedicated `expand` stage with
+`cloneExpr` and `cap$N` binding-layer renaming (correcting the "no gensym" claim); makes
+`Code`-parameterized `def`s per-call-site templates (M13); gives `run` the signature
+`run(c: Code<T>, args: [Cell]): T` and descriptors a parameter arity table; rewrites `static`
+discipline (no-mark eval, cursor unlink, form-level closedness, scalar-only results); specifies the
+`reify` recipe (census + link tuples + old→new map; `Clone` refused), the focus-slot idiom, the
+drain-idiom containment (no bare `release` under live marks), `d.validate` seen-set, junction-cell
+synapses, `graft_method` redefinition-as-replacement, no-prior-head for program-original patches,
+monotonic patch replay with drops, qualified type identity, and `CheckLimits` expansion budgets;
+defines `reflect` as the read family; defers P17 and adds U-M9 (`specialize`).
 
 **1.2 — Second review revision (r2 disposition, `projects/vagent-metaprogramming-review/`).**
 Re-scopes P16 from "new pass beside `publishValue`" to an **adapter-side ceremony over existing
@@ -3655,7 +3703,7 @@ slot *content* — so they are unreached under the sealed image and classify sta
 and no agent-rooted second walk is owed; patch and installed clause carry equal-text `patch:<n>`
 labels on their own `+d.name` label cells; the patch-record field list scopes `alias` to the verbs
 that take a `name`; the §9.3 `on Meal` loop seeds a first weight — `set_weight` mints the keyed
-`d.vars` record on first write, the `if [w] … else` arm covering the disengaged read; and §10.2's
+`d.vars` record on first write, the `(w ?? 0.0)` coalesce covering the disengaged read; and §10.2's
 register gains the `documentId`-adoption arm as owed surface (v) beside the segment-apply seam —
 `historyFromSeal` mints `Store()` internally with no id parameter (`store.cpp:123`), the adopt arm
 unmechanized until an overload or a `restorePublication` seed lands.

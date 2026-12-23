@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <sstream>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/binary_ops.hpp"
 #include "common/xanadu/foreign_op_handle.hpp"
@@ -19,7 +20,7 @@ protected:
   xanadu::MutableKeys keys = xanadu::createMutableKeys();
   NodeId identity{"author", keys.publicKey.hex(), 1};
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-mesh-value-" + keys.publicKey.hex());
   xanadu::DirectoryContentSource source;
   xanadu::SignedProvenance provenance{"fixture authorship",
@@ -393,7 +394,11 @@ TEST(MeshForeignHandleTest,
   const auto target = arena.makeCell("no birth operation yet");
   ASSERT_TRUE(arena.setValueBits(handle, xanadu::ValueKind::OpHandle, target));
   xanadu::Store destination;
-  EXPECT_FALSE(zigzag::promote(destination, {}, arena, handle));
+  const auto refused = zigzag::promote(destination, {}, arena, handle);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().reason, zigzag::PromoteReason::UnvouchedReference);
+  EXPECT_EQ(refused.error().cell, handle);
+  EXPECT_EQ(refused.error().target, target);
   EXPECT_EQ(destination.opCount(), 0U);
 }
 

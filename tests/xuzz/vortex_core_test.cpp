@@ -5,13 +5,22 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <vector>
 
+#include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/relocation_marks.hpp"
+#include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vpl/vpl_engine.hpp"
+#include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -49,10 +58,116 @@ TEST(VortexCoreTest, SystemGenesisMintsAllDimensionsOffHome) {
   EXPECT_NE(d.pinningCursors, noCell);
   EXPECT_NE(d.name, noCell);
   EXPECT_NE(d.stdlib, noCell);
+  EXPECT_NE(d.symbols, noCell);
+  EXPECT_NE(d.role, noCell);
+  EXPECT_NE(d.clause, noCell);
+  EXPECT_NE(d.stores, noCell);
+  EXPECT_NE(d.absent, noCell);
+  EXPECT_NE(d.open, noCell);
+  EXPECT_NE(d.varName, noCell);
+  EXPECT_NE(d.fragmentResult, noCell);
+  EXPECT_NE(d.fragmentProduced, noCell);
+  ASSERT_TRUE(d.runtimeObjectClaim.has_value());
+  EXPECT_NE(*d.runtimeObjectClaim, noCell);
 
   // Each dimension is linked along d.dims
   EXPECT_EQ(h.core.arena().linked(h.core.home(), d.dims, DimVector::POS),
             d.dims);
+}
+
+// The dimensions a frontend or the stdlib owns are not core genesis: a bare
+// core names none of them until their owner mints one (module ABI PR-9).
+TEST(VortexCoreTest, GenesisMintsNoFrontendOwnedDimension) {
+  TestHarness h;
+  for (const std::string_view name :
+       {"d.scan", "d.fragment-pure", "d.fragment-closed", "d.fragment-arity",
+        "d.fragment-param", "d.image-floor", "d.image-ops"})
+    EXPECT_FALSE(h.core.findDimension(name).has_value()) << name;
+}
+
+// Genesis over a base that already names some core dimensions reuses them
+// and appends the rest after the base's own last dimension, so every base
+// dimension, including one minted after the reused ones, stays on the rank.
+TEST(VortexCoreTest, GenesisOverABaseKeepsTheBaseRankWhole) {
+  xanadu::Store store;
+  auto head         = store.sliceGenesis({});
+  const auto values = store.makeDimension(head, "d.values");
+  const auto clone  = store.makeDimension(values.version, "d.clone");
+  const auto later  = store.makeDimension(clone.version, "d.base-later");
+  const auto base   = store.rebuildManifold(later.version);
+  ArenaManifold arena(&base, store);
+  VortexCore core(arena);
+
+  EXPECT_EQ(core.dims().values, values.dim);
+  EXPECT_EQ(core.dims().clone, clone.dim);
+  std::vector<DimRef> rank;
+  for (const CellRef dim :
+       zigzag::rankAfter(arena, core.dims().dims, core.dims().dims))
+    rank.push_back(dim);
+  ASSERT_GE(rank.size(), 3U);
+  EXPECT_EQ(rank[0], values.dim);
+  EXPECT_EQ(rank[1], clone.dim);
+  EXPECT_EQ(rank[2], later.dim) << "a later base dimension left the rank";
+  for (const DimRef dim : {core.dims().grab, core.dims().stdlib,
+                           core.dims().fragmentProduced, later.dim})
+    EXPECT_NE(std::ranges::find(rank, dim), rank.end()) << dim;
+  EXPECT_EQ(core.findDimension("d.base-later"), later.dim);
+  // Each name is on the rank once: reuse appends no twin.
+  EXPECT_EQ(std::ranges::count(rank, values.dim), 1);
+}
+
+TEST(VortexCoreTest, EveryFrontEndResolvesTheSameDimensionCells) {
+  TestHarness h;
+  xanadu::MultiStoreCoordinator coordinator(h.core);
+  xanadu::vql::VQLEngine vql(h.core);
+  xanadu::vpl::VPLEngine vpl(h.core);
+
+  for (const std::string_view name :
+       {"d.name", "d.stores", "d.clone", "d.dims", "d.absent", "d.var-name",
+        "d.fragment-result", "d.image-ops", "d.front-end-canonical"}) {
+    const DimRef canonical = h.core.resolveDimension(name);
+    EXPECT_EQ(coordinator.resolveDimension(name), canonical) << name;
+    EXPECT_EQ(vql.resolveDimension(name), canonical) << name;
+    EXPECT_EQ(vpl.resolveDimension(name), canonical) << name;
+    EXPECT_EQ(h.core.findOrMintDimension(name), canonical) << name;
+  }
+}
+
+TEST(VortexCoreTest, SystemDimensionsRequiresEveryCoordinate) {
+  TestHarness h;
+  const auto &d       = h.core.dims();
+  const auto complete = [&] {
+    return SystemDimensions(
+        d.grab, d.step, d.spin, d.stack, d.contract, d.clone, d.cursors,
+        d.cache, d.vars, d.symbols, d.values, d.pinningCursors, d.name, d.role,
+        d.dims, d.stdlib, d.clause, d.stores, d.absent, d.open, d.varName,
+        d.fragmentResult, d.fragmentProduced, d.runtimeObjectClaim);
+  };
+  EXPECT_NO_THROW(complete());
+  EXPECT_THROW(SystemDimensions(noCell, d.step, d.spin, d.stack, d.contract,
+                                d.clone, d.cursors, d.cache, d.vars, d.symbols,
+                                d.values, d.pinningCursors, d.name, d.role,
+                                d.dims, d.stdlib, d.clause, d.stores, d.absent,
+                                d.open, d.varName, d.fragmentResult,
+                                d.fragmentProduced, d.runtimeObjectClaim),
+               std::invalid_argument);
+}
+
+TEST(VortexCoreTest, SystemRoleCellsAreOneCanonicalGenesisRank) {
+  TestHarness h;
+  std::vector<CellRef> rank;
+  for (const CellRef cell :
+       zigzag::rankAfter(h.arena, h.core.home(), h.core.dims().role))
+    rank.push_back(cell);
+
+  ASSERT_EQ(rank.size(), kSystemRoles.size());
+  for (std::size_t i = 0; i < kSystemRoles.size(); ++i) {
+    const SystemRole role = kSystemRoles[i];
+    EXPECT_EQ(rank[i], h.core.roleCell(role));
+    EXPECT_EQ(h.arena.textOf(rank[i]), roleName(role));
+    EXPECT_EQ(h.core.roleOf(rank[i]), role);
+  }
+  EXPECT_EQ(h.core.roleOf(h.core.home()), std::nullopt);
 }
 
 TEST(VortexCoreTest, DimensionNamesRemainStableAfterHomeDirectoryIsDetached) {
@@ -130,16 +245,14 @@ TEST(VortexVMTest, LinkOutputsCarryCellIdentityIntoFollowingOperations) {
   const CellRef firstRead = h.vm.mintOpcode(OpcodeKind::Link, "#READ_FIRST");
   const CellRef firstOut  = h.arena.makeCell();
   h.core.bindInput(firstRead, first);
-  h.core.bindInput(firstRead, h.arena.makeScalarCell(static_cast<std::int64_t>(
-                                  h.core.dims().step)));
+  h.core.bindInput(firstRead, h.core.dims().step);
   h.core.bindInput(firstRead, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(firstRead, firstOut);
 
   const CellRef secondRead = h.vm.mintOpcode(OpcodeKind::Link, "#READ_SECOND");
   const CellRef secondOut  = h.arena.makeCell();
   h.core.bindInput(secondRead, firstOut);
-  h.core.bindInput(secondRead, h.arena.makeScalarCell(static_cast<std::int64_t>(
-                                   h.core.dims().step)));
+  h.core.bindInput(secondRead, h.core.dims().step);
   h.core.bindInput(secondRead, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(secondRead, secondOut);
 
@@ -180,10 +293,11 @@ TEST(VortexVMTest, LinkOutputsCarryCellIdentityIntoFollowingOperations) {
   ASSERT_TRUE(missingResult.success) << missingResult.errorMessage;
   EXPECT_FALSE(h.vm.cellReferenceOf(firstOut));
   EXPECT_FALSE(h.vm.cellReferenceOf(secondOut));
-  EXPECT_EQ(h.arena.asInt64(firstOut), static_cast<std::int64_t>(noCell));
+  // Absent is the empty reference holding the Absent value, not a number.
+  EXPECT_EQ(h.core.render(firstOut), absentAnswer());
 }
 
-TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
+TEST(VortexVMTest, LinkMemoizationIsRefusedAndTopologyStaysFresh) {
   TestHarness h;
   const CellRef source = h.arena.makeCell("source");
   const CellRef first  = h.arena.makeCell("first");
@@ -193,15 +307,18 @@ TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
   const CellRef read   = h.vm.mintOpcode(OpcodeKind::Link, "#READ");
   const CellRef output = h.arena.makeCell();
   h.core.bindInput(read, source);
-  h.core.bindInput(read, h.arena.makeScalarCell(
-                             static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(read, h.core.dims().step);
   h.core.bindInput(read, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(read, output);
   const CellRef halt = h.vm.mintOpcode(OpcodeKind::Halt, "#HALT");
   zigzag::expectWritten(
       h.arena.link(read, h.core.dims().spin, DimVector::POS, halt));
   const CellRef cursor = h.vm.spawnCursor(read, "memo-link-test");
-  h.vm.enableMemoization(read, "memo:link");
+  const auto refused   = h.vm.enableMemoization(read, "memo:link");
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error(), ::testing::HasSubstr("Link cannot be memoized"));
+  EXPECT_FALSE(h.vm.isMemoized(read));
+  EXPECT_FALSE(h.core.findPin("memo:link"));
 
   ASSERT_TRUE(h.vm.run(cursor, 10).success);
   EXPECT_EQ(h.vm.cellReferenceOf(output), first);
@@ -211,6 +328,7 @@ TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
   h.vm.setCursorOpcode(cursor, read);
   ASSERT_TRUE(h.vm.run(cursor, 10).success);
   EXPECT_EQ(h.vm.cellReferenceOf(output), second);
+  EXPECT_FALSE(h.core.findPin("memo:link"));
 }
 
 TEST(VortexCoreTest, ValuePrimitiveReadWholeSliceAndSplice) {
@@ -367,6 +485,146 @@ TEST(VortexCoreTest, DualWingCallingConventionAndSnapshotBeforeWrite) {
   EXPECT_EQ(h.core.render(outCell), CellValue(static_cast<std::int64_t>(20)));
 }
 
+TEST(VortexCoreTest, WingSlotsAreUniqueReferenceCellsAndPromoteByTwin) {
+  TestHarness h;
+  const auto firstInput   = h.arena.makeCell("first input");
+  const auto secondInput  = h.arena.makeCell("second input");
+  const auto firstOutput  = h.arena.makeCell("first output");
+  const auto secondOutput = h.arena.makeCell("second output");
+  const auto opcode       = h.vm.mintOpcode(OpcodeKind::Nop, "#WINGS");
+
+  h.core.bindInput(opcode, firstInput);
+  h.core.bindInput(opcode, secondInput);
+  h.core.bindOutput(opcode, firstOutput);
+  h.core.bindOutput(opcode, secondOutput);
+
+  EXPECT_EQ(h.core.inputsOf(opcode),
+            (std::vector<CellRef>{firstInput, secondInput}));
+  EXPECT_EQ(h.core.outputsOf(opcode),
+            (std::vector<CellRef>{firstOutput, secondOutput}));
+
+  // Each operand slot is a reference cell of its own: a handle naming its
+  // operand, which promotion carries by what it names.
+  const auto inputSlots  = h.core.rawWingSlotsOf(opcode);
+  const auto outputSlots = h.core.rawWingSlotsOf(opcode, true);
+  ASSERT_EQ(inputSlots.size(), 2u);
+  ASSERT_EQ(outputSlots.size(), 2u);
+  std::vector<CellRef> slots;
+  const auto checkWing = [&](const std::vector<CellRef> &wing,
+                             const std::vector<CellRef> &targets) {
+    for (std::size_t i = 0; i < wing.size(); ++i) {
+      EXPECT_EQ(h.arena.valueKindOf(wing[i]), xanadu::ValueKind::OpHandle);
+      EXPECT_EQ(h.arena.handleTarget(wing[i]), targets[i]);
+      slots.push_back(wing[i]);
+    }
+  };
+  checkWing(inputSlots, {firstInput, secondInput});
+  checkWing(outputSlots, {firstOutput, secondOutput});
+  EXPECT_EQ(std::ranges::count_if(slots,
+                                  [&](const CellRef slot) {
+                                    return std::ranges::count(slots, slot) == 1;
+                                  }),
+            4);
+
+  // The slots are vouched for, as a program's relocation map vouches for its
+  // reference holders, and each comes back naming its target's twin.
+  xanadu::Store store;
+  const auto promoted =
+      zigzag::promote(store, store.latest(), h.arena, opcode,
+                      zigzag::PromotionBudget{.relocatedHandles = slots});
+  ASSERT_TRUE(promoted);
+  const auto twinOf = [&](const CellRef ref) -> std::optional<CellRef> {
+    const auto found = std::ranges::find(promoted->arena, ref);
+    if (found == promoted->arena.end()) return std::nullopt;
+    return promoted->cells[static_cast<std::size_t>(
+        std::distance(promoted->arena.begin(), found))];
+  };
+  const auto fold = store.rebuildManifold(promoted->version);
+  for (const auto &[slot, target] : {std::pair{inputSlots[0], firstInput},
+                                     std::pair{inputSlots[1], secondInput},
+                                     std::pair{outputSlots[0], firstOutput},
+                                     std::pair{outputSlots[1], secondOutput}}) {
+    const auto slotTwin   = twinOf(slot);
+    const auto targetTwin = twinOf(target);
+    ASSERT_TRUE(slotTwin);
+    ASSERT_TRUE(targetTwin);
+    EXPECT_EQ(fold.valueKindOf(*slotTwin), xanadu::ValueKind::OpHandle);
+    const auto persistedSlot = fold.slot(*slotTwin);
+    ASSERT_TRUE(persistedSlot);
+    EXPECT_EQ(persistedSlot->valueBits, *targetTwin);
+  }
+}
+
+TEST(VortexCoreTest,
+     Int64WingsAreNotReferencesAndUnmarkedIntegersStayUnharvested) {
+  TestHarness h;
+  const auto target = h.arena.makeCell("a target");
+  const auto opcode = h.vm.mintOpcode(OpcodeKind::Nop, "#NUMBER_WING");
+  // A number in a wing names nothing: an operand slot is a reference cell, and
+  // no path reads a cell number out of an integer.
+  const auto number = h.arena.makeScalarCell(static_cast<std::int64_t>(target));
+  ASSERT_TRUE(h.arena.link(opcode, h.core.dims().grab, DimVector::POS, number));
+  EXPECT_THROW(std::ignore = h.core.inputsOf(opcode), std::runtime_error);
+
+  const auto unmarked =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(target));
+  EXPECT_THAT(xanadu::harvestRelocationTargets(h.arena),
+              ::testing::Not(::testing::Contains(target)));
+  EXPECT_THAT(xanadu::markedRelocationSlots(h.arena),
+              ::testing::Not(::testing::Contains(unmarked)));
+}
+
+TEST(VortexCoreTest, RelocationTargetsRejectTruncatedInt64References) {
+  TestHarness h;
+  const auto target = h.arena.makeCell("valid target");
+  const auto overflowing =
+      static_cast<std::uint64_t>(std::numeric_limits<CellRef>::max()) + 1U +
+      target;
+  const auto tooLarge =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(overflowing));
+  const auto negative = h.arena.makeScalarCell(std::int64_t{-1});
+  EXPECT_FALSE(xanadu::relocationTarget(h.arena, tooLarge));
+  EXPECT_FALSE(xanadu::relocationTarget(h.arena, negative));
+}
+
+TEST(VortexCoreTest, RankOnlyRelocationDimensionHarvestsMarkedInt64Targets) {
+  TestHarness h;
+  const auto target  = h.arena.makeCell("relocation target");
+  const auto refCell = xanadu::refCell(h.arena, h.core, target);
+
+  EXPECT_FALSE(h.arena.dimensionNamed(xanadu::cellRelocationDimension));
+  ASSERT_TRUE(h.core.findDimension(xanadu::cellRelocationDimension));
+  EXPECT_THAT(xanadu::markedRelocationSlots(h.arena),
+              ::testing::Contains(refCell));
+  EXPECT_THAT(xanadu::harvestRelocationTargets(h.arena),
+              ::testing::Contains(target));
+
+  xanadu::Store store;
+  const auto promoted =
+      zigzag::promote(store, store.latest(), h.arena, refCell, {},
+                      xanadu::harvestRelocationTargets(h.arena));
+  ASSERT_TRUE(promoted);
+  const auto twinOf = [&](const CellRef ref) -> std::optional<CellRef> {
+    const auto found = std::ranges::find(promoted->arena, ref);
+    if (found == promoted->arena.end()) return std::nullopt;
+    return promoted->cells[static_cast<std::size_t>(
+        std::distance(promoted->arena.begin(), found))];
+  };
+  const auto slotTwin   = twinOf(refCell);
+  const auto targetTwin = twinOf(target);
+  ASSERT_TRUE(slotTwin);
+  ASSERT_TRUE(targetTwin);
+  const auto version = store.setValue(
+      promoted->version, *slotTwin, xanadu::PrimediaSpan{},
+      xanadu::ValueKind::Int64,
+      std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(*targetTwin)));
+  const auto fold          = store.rebuildManifold(version);
+  const auto persistedSlot = fold.slot(*slotTwin);
+  ASSERT_TRUE(persistedSlot);
+  EXPECT_EQ(std::bit_cast<std::int64_t>(persistedSlot->valueBits),
+            static_cast<std::int64_t>(*targetTwin));
+}
+
 TEST(VortexCoreTest, ParameterPipelinesAlongDSpin) {
   TestHarness h;
   // Test input preprocessing pipeline
@@ -471,7 +729,7 @@ TEST(VortexCoreTest, VortexNativeMemoizationLifecycle) {
   h.core.bindOutput(op, outTarget);
 
   // Opt-in to memoization with key "memo:square"
-  h.vm.enableMemoization(op, "memo:square");
+  ASSERT_TRUE(h.vm.enableMemoization(op, "memo:square"));
   EXPECT_TRUE(h.vm.isMemoized(op));
 
   // First execution: Cache Miss -> evaluates and records to d.cache
@@ -549,9 +807,8 @@ TEST(VortexCoreTest, ControlFlowCallAndReturnOnDStack) {
       h.core.arena().link(subOp, h.core.dims().spin, DimVector::POS, retOp));
 
   // Caller: #CALL subOp, then #MUL outCell * 2
-  CellRef callOp    = h.vm.mintOpcode(OpcodeKind::Call, "#CALL");
-  CellRef subTarget = h.arena.makeScalarCell(static_cast<std::int64_t>(subOp));
-  h.core.bindInput(callOp, subTarget);
+  CellRef callOp = h.vm.mintOpcode(OpcodeKind::Call, "#CALL");
+  h.core.bindInput(callOp, subOp);
 
   CellRef afterCall = h.vm.mintOpcode(OpcodeKind::Mul, "#AFTER_CALL");
   CellRef two       = h.arena.makeScalarCell(static_cast<std::int64_t>(2));
@@ -685,6 +942,31 @@ TEST(VortexCoreTest, SignedArithmeticOverflowRejectsWithoutWritingAnyOutput) {
   }
 }
 
+TEST(VortexCoreTest, ArithmeticOnAReferenceRefusesByNameAndWritesNothing) {
+  // A reference names a cell; reading its number as an operand is the
+  // integer-for-cell confusion the value model exists to end.
+  const std::vector<std::pair<OpcodeKind, std::size_t>> kinds{
+      {OpcodeKind::Add, 2}, {OpcodeKind::Sub, 2}, {OpcodeKind::Mul, 2},
+      {OpcodeKind::Div, 2}, {OpcodeKind::Mod, 2}, {OpcodeKind::Neg, 1},
+      {OpcodeKind::Abs, 1}, {OpcodeKind::Min, 2}, {OpcodeKind::Max, 2},
+      {OpcodeKind::Lt, 2},  {OpcodeKind::Gte, 2}};
+  for (const auto &[kind, arity] : kinds) {
+    SCOPED_TRACE(static_cast<int>(kind));
+    TestHarness h;
+    const auto target = h.arena.makeCell("target");
+    std::vector<CellValue> inputs(arity, CellValue{std::int64_t{1}});
+    inputs[0]      = CellValue{zigzag::vortex::CellReference{target}};
+    auto execution = executeNumeric(h, kind, inputs);
+    EXPECT_FALSE(execution.result.success);
+    EXPECT_EQ(execution.result.contractViolation,
+              ContractViolationKind::Precondition);
+    EXPECT_THAT(execution.result.errorMessage,
+                ::testing::HasSubstr("not a number"));
+    for (const auto output : execution.outputs)
+      EXPECT_EQ(h.core.render(output), CellValue{std::int64_t{123}});
+  }
+}
+
 TEST(VortexCoreTest, SignedArithmeticSafeEdgesAndUnaryDoubleRemainValid) {
   constexpr auto min = std::numeric_limits<std::int64_t>::min();
   constexpr auto max = std::numeric_limits<std::int64_t>::max();
@@ -783,6 +1065,97 @@ TEST(VortexCoreTest,
   EXPECT_EQ(result.contractViolation, ContractViolationKind::Precondition);
   EXPECT_EQ(result.failingClause, clause);
   EXPECT_EQ(h.core.render(output), CellValue{std::int64_t{123}});
+}
+
+TEST(VortexCoreTest, ASlotIsReadAndWrittenThroughOneAccessorPair) {
+  TestHarness h;
+  const auto operand = h.arena.makeScalarCell(std::int64_t{5});
+  const auto op      = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  h.core.bindInput(op, operand);
+  h.core.bindOutput(op, operand);
+
+  // The slot is a cell of its own that names the operand, and wingSlots lists
+  // those cells where inputsOf lists what they name.
+  for (const auto side : {DimVector::POS, DimVector::NEG}) {
+    std::vector<CellRef> slots;
+    for (const CellRef slot : h.core.wingSlots(op, side)) slots.push_back(slot);
+    ASSERT_EQ(slots.size(), 1u);
+    EXPECT_NE(slots.front(), operand);
+    EXPECT_EQ(slotTarget(h.arena, slots.front()), operand);
+  }
+  EXPECT_EQ(slotTarget(h.arena, makeSlot(h.arena, operand)), operand);
+  EXPECT_TRUE(h.core.wingSlots(h.arena.makeCell(), DimVector::POS).empty());
+}
+
+TEST(VortexCoreTest, ASlotIsAReferenceCellAndNothingElseIsASlot) {
+  TestHarness h;
+  const auto operand = h.arena.makeScalarCell(std::int64_t{5});
+  const auto slot    = makeSlot(h.arena, operand);
+  EXPECT_EQ(h.arena.valueKindOf(slot), xanadu::ValueKind::OpHandle);
+  EXPECT_EQ(slotTarget(h.arena, slot), operand);
+  // A number, a flag and a text name no operand, however they read as numbers.
+  EXPECT_FALSE(slotTarget(h.arena, h.arena.makeCell("text")));
+  EXPECT_FALSE(slotTarget(h.arena, h.arena.makeScalarCell(true)));
+  EXPECT_FALSE(slotTarget(
+      h.arena, h.arena.makeScalarCell(static_cast<std::int64_t>(operand))));
+  // cellNumber reads the Int64 spelling the VM-read convention cells still use.
+  const auto number =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(operand));
+  EXPECT_EQ(cellNumber(h.arena, number), operand);
+  EXPECT_FALSE(cellNumber(h.arena, slot));
+  EXPECT_FALSE(cellNumber(h.arena, h.arena.makeScalarCell(std::int64_t{-1})));
+  EXPECT_FALSE(cellNumber(
+      h.arena,
+      h.arena.makeScalarCell(std::numeric_limits<std::int64_t>::max())));
+  // A slot cannot name a cell the arena does not hold.
+  EXPECT_THROW(std::ignore = makeSlot(h.arena, CellRef{1} << 20),
+               std::invalid_argument);
+}
+
+TEST(VortexCoreTest, ASharedOperandIsNamedByAsManySlotsAsReadIt) {
+  TestHarness h;
+  const auto shared = h.arena.makeScalarCell(std::int64_t{7});
+  const auto first  = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  const auto second = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  for (const auto op : {first, second}) {
+    h.core.bindInput(op, shared);
+    h.core.bindInput(op, shared);
+  }
+  EXPECT_EQ(h.core.inputsOf(first), (std::vector<CellRef>{shared, shared}));
+  EXPECT_EQ(h.core.inputsOf(second), (std::vector<CellRef>{shared, shared}));
+}
+
+// The fallback that read a slot as the operand itself is gone: a slot that is
+// not a reference cell, or names a cell the arena does not hold, is refused by
+// name, so an Int64 operand whose number happens to name a live cell is never
+// misread as a reference.
+TEST(VortexCoreTest, AWingSlotThatIsNotAReferenceIsRefusedByName) {
+  TestHarness h;
+  const auto op   = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  const auto text = h.arena.makeCell("not a number");
+  const auto number =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(h.core.home()));
+  zigzag::expectWritten(
+      h.arena.link(op, h.core.dims().grab, DimVector::POS, text));
+  EXPECT_THAT([&] { return h.core.inputsOf(op); },
+              testing::ThrowsMessage<std::runtime_error>(
+                  testing::HasSubstr("is not a reference cell")));
+  zigzag::expectWritten(
+      h.arena.link(text, h.core.dims().step, DimVector::POS, number));
+  EXPECT_THROW(std::ignore = h.core.inputsOf(op), std::runtime_error);
+
+  // A reference to a cell the arena has since lost is refused as such.
+  const auto dangling = h.arena.makeCell();
+  const auto slot     = h.arena.makeCell();
+  zigzag::expectWritten(
+      h.arena.setValueBits(slot, xanadu::ValueKind::OpHandle, 1 << 20));
+  const auto second = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  zigzag::expectWritten(
+      h.arena.link(second, h.core.dims().grab, DimVector::POS, slot));
+  EXPECT_THAT([&] { return h.core.inputsOf(second); },
+              testing::ThrowsMessage<std::runtime_error>(
+                  testing::HasSubstr("names a cell the arena does not hold")));
+  std::ignore = dangling;
 }
 
 } // namespace

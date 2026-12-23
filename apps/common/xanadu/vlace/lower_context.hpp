@@ -186,8 +186,23 @@ public:
   struct KernelDims {
     zigzag::DimRef thunk; ///< thunk cell -> its suspended closure, then the
                           ///< box of its forced value
+    /// A run-time failure's message cell -> scalar cells holding the
+    /// CompileError number, the line and the column.
+    zigzag::DimRef failCode;
+    zigzag::DimRef failLine;
+    zigzag::DimRef failColumn;
   };
   [[nodiscard]] const KernelDims &kernelDims(zigzag::vortex::VortexCore &core);
+
+  /// Every instruction this compiler's lowering minted, in order: the op
+  /// enumeration of a module it builds (module ABI §6.2).
+  [[nodiscard]] const std::vector<zigzag::CellRef> &ops() const noexcept {
+    return ops_;
+  }
+  LowerState *noteOp(const zigzag::CellRef op) {
+    ops_.push_back(op);
+    return this;
+  }
 
   /// True once the built-in constructors (L3) have been installed.
   [[nodiscard]] bool builtinsInstalled() const noexcept {
@@ -195,6 +210,15 @@ public:
   }
   LowerState *markBuiltinsInstalled() noexcept {
     builtinsInstalled_ = true;
+    return this;
+  }
+
+  /// True once this compiler's lowering has emitted a tail row
+  /// (TailApplyClosure, ext.tail-call): a module built from it must require
+  /// the extension (vortex-module-abi-extensions.md §8.2, §8.8).
+  [[nodiscard]] bool usesTailCall() const noexcept { return usesTailCall_; }
+  LowerState *markUsesTailCall() noexcept {
+    usesTailCall_ = true;
     return this;
   }
 
@@ -206,7 +230,9 @@ private:
   };
   std::array<CardSlot, static_cast<std::size_t>(Card::Count)> cardStates_;
   std::optional<KernelDims> kernelDims_;
+  std::vector<zigzag::CellRef> ops_;
   bool builtinsInstalled_{false};
+  bool usesTailCall_{false};
 };
 
 /// Per-evaluation lowering state: the emission cursor and the lexical scopes,
@@ -253,17 +279,36 @@ public:
   /// Emit a branch to @p label taken when @p cond is false
   /// (`BranchFalseCell [cond, label]`); returns the branch op.
   zigzag::CellRef branchIfFalse(Operand cond, zigzag::CellRef label);
+  /// Emit a branch to @p label taken when @p slot is the empty reference, the
+  /// answer of a read that found no cell (`IsAbsent` then `Branch`); returns
+  /// the branch op. A truth test cannot stand in for it: a neighbour holding
+  /// false, 0 or empty text reads false too, and is present.
+  zigzag::CellRef branchIfAbsent(Operand slot, zigzag::CellRef label);
   /// Emit an unconditional jump to @p label (a BranchFalseCell on a constant
   /// false, as VQL does for its join); returns the branch op.
   zigzag::CellRef jumpTo(zigzag::CellRef label);
+
+  /// Marks the control-flow path being emitted as ended by an op that must
+  /// have no `+d.spin` successor (a tail row, ext.tail-call §8.2, as
+  /// ReturnFrame already ends a path without one): nothing may link after it.
+  /// A later label this control-flow path still needs (a pattern's mismatch
+  /// target, an `if` or `case` join) is placed next and must not simply go
+  /// without a `-d.spin` predecessor either, or VortexCore::hasPipeline reads
+  /// it as a parameter-pipeline head (no predecessor, a successor once more
+  /// code follows); a fresh cell that nothing ever points to or reads takes
+  /// that predecessor edge instead of the ended op, and is itself never
+  /// `+d.spin`-reachable from the frame's entry, so the write-safety walk
+  /// never visits it.
+  void abandonTail();
 
   /// Replace the block being emitted into; returns the previous one. The
   /// returned Block's `locals` are what a frame descriptor needs.
   Block swapBlock(Block next) noexcept;
   [[nodiscard]] const Block &block() const noexcept { return block_; }
 
-  /// Emit `Assert(false, "VLACE|Code|line:col|detail")`: a run-time failure
-  /// that Compiler decodes with failureToEval. Returns the Assert op.
+  /// Emit `Assert(false, detail)` whose message cell carries the code and
+  /// position as scalar cells on the failure dimensions: a run-time failure
+  /// that failureToEval reads back as typed fields. Returns the Assert op.
   zigzag::CellRef emitRuntimeFailure(CompileError code, SourceLocation loc,
                                      std::string_view detail);
 
@@ -345,24 +390,24 @@ fail(CompileError code, std::string detail, SourceLocation loc = {});
   return false;
 }
 
-/// The text of a run-time failure: "VLACE|Code|line:col|detail".
-[[nodiscard]] std::string encodeRuntimeFailure(CompileError code,
-                                               SourceLocation loc,
-                                               std::string_view detail);
+/// An EvalError of code BudgetExhausted naming what ran out.
+[[nodiscard]] EvalError budgetError(std::string_view what);
 
-/// Decode an encoded run-time failure; nullopt when @p message is not one.
+/// budgetError for a thrown BudgetExhausted, nullopt for any other exception.
 [[nodiscard]] std::optional<EvalError>
-decodeRuntimeFailure(std::string_view message);
+budgetErrorOf(const std::exception &error);
 
-/// Map the VM texts that mean "ran out of budget" (frame depth, cycles, arena
-/// work) and the lowering-budget text to CompileError::BudgetExhausted; nullopt
-/// for any other text.
+/// The failure an emitRuntimeFailure Assert raised, read from the typed cells
+/// beside its message; nullopt when the failing clause is not one.
 [[nodiscard]] std::optional<EvalError>
-rewordBudgetFailure(std::string_view vmMessage);
+readRuntimeFailure(const zigzag::vortex::ExecutionResult &r,
+                   zigzag::vortex::VortexCore &core, LowerState &state);
 
-/// A failed VM run as an EvalError: an encoded VLace failure, else a budget
-/// failure, else UnexpectedToken "vlace: VM failure: <text>".
-[[nodiscard]] EvalError failureToEval(const zigzag::vortex::ExecutionResult &r);
+/// A failed VM run as an EvalError: a typed VLace failure, else a budget fault
+/// (ExecutionResult::fault), else UnexpectedToken "vlace: VM failure: <text>".
+[[nodiscard]] EvalError failureToEval(const zigzag::vortex::ExecutionResult &r,
+                                      zigzag::vortex::VortexCore &core,
+                                      LowerState &state);
 
 } // namespace xanadu::vlace::lower
 

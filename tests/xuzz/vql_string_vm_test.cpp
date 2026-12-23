@@ -17,13 +17,18 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -48,7 +53,7 @@ struct RunResult {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_string_vm_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -78,8 +83,8 @@ struct Harness {
     }
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = vm.getOpcodeKind(opcode);
-      result.stringOps += kind == OpcodeKind::VqlString;
-      result.boxOps += kind == OpcodeKind::VqlBoxScalar;
+      result.stringOps += kind == OpcodeKind::ScalarToText;
+      result.boxOps += kind == OpcodeKind::BoxScalar;
     }
     if (!compiled.cursor) {
       result.error = "compiled VQL has no cursor";
@@ -121,8 +126,8 @@ struct ForeignFixture {
               const std::uint64_t bits) {
     version             = store->makeCell(version, display);
     const CellRef value = store->cellRefOf(version).value();
-    version =
-        store->setValue(version, value, scroll->append(display), kind, bits);
+    version = store->setValue(version, value, scroll->append(display).value(),
+                              kind, bits);
     return value;
   }
 
@@ -388,7 +393,7 @@ TEST(VQLStringVMTest, EmptyMultiAndStructuralInputsRefuseWithoutTruncation) {
 
 TEST(VQLStringVMTest, MalformedNativeOpcodeDoesNotWriteAnyOutput) {
   Harness h;
-  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::VqlString);
+  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::ScalarToText);
   h.core.bindInput(opcode, h.arena.makeCell("unchanged input"));
   const CellRef firstOutput  = h.arena.makeCell("first sentinel");
   const CellRef secondOutput = h.arena.makeCell("second sentinel");
@@ -403,7 +408,7 @@ TEST(VQLStringVMTest, MalformedNativeOpcodeDoesNotWriteAnyOutput) {
 
 TEST(VQLStringVMTest, NativeOpcodeRecoversAfterWorkBudgetExhaustion) {
   Harness h;
-  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::VqlString);
+  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::ScalarToText);
   h.core.bindInput(opcode, h.arena.makeCell("42"));
   const CellRef output = h.arena.makeCell("sentinel");
   h.core.bindOutput(opcode, output);
@@ -422,7 +427,7 @@ TEST(VQLStringVMTest, NativeOpcodeRecoversAfterWorkBudgetExhaustion) {
 
 TEST(VQLStringVMTest, BoxScalarBudgetFailureDoesNotAllocateOrReplaceOutput) {
   Harness h;
-  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::VqlBoxScalar);
+  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::BoxScalar);
   const CellRef input  = h.arena.makeScalarCell(std::int64_t{42});
   const CellRef output = h.arena.makeCell("sentinel");
   zigzag::expectWritten(
@@ -449,16 +454,14 @@ TEST(VQLStringVMTest, BoxScalarBudgetFailureDoesNotAllocateOrReplaceOutput) {
   EXPECT_EQ(h.arena.asInt64(*initialBox), 42);
 
   h.arena.setExecutionLimits(1000, 1000, 1000);
-  h.arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(h.arena.cells().size()));
+  h.arena.setCellCeiling(static_cast<std::uint32_t>(h.arena.cells().size()));
   const auto allocationRefused = h.vm.step(cursor);
   EXPECT_FALSE(allocationRefused.success);
   EXPECT_EQ(h.arena.cells().size(), boxedCellCount);
   EXPECT_EQ(h.vm.cellReferenceOf(output), initialBox);
   EXPECT_EQ(h.arena.asInt64(*initialBox), 42);
 
-  h.arena.setAllocationLimitForTesting(
-      std::numeric_limits<std::uint32_t>::max());
+  h.arena.setCellCeiling(std::numeric_limits<std::uint32_t>::max());
   const auto retried = h.vm.step(cursor);
   ASSERT_TRUE(retried.success) << retried.errorMessage;
   EXPECT_GT(h.arena.cells().size(), boxedCellCount);
@@ -489,8 +492,11 @@ TEST(VQLStringVMTest, NativeStringOpcodeSurvivesAstDestructionAndReload) {
       compiled       = compiler.compile(ast);
     }
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlString), 0u);
-    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlBoxScalar), 0u);
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
+    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::ScalarToText), 0u);
+    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::BoxScalar), 0u);
     Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -504,6 +510,7 @@ TEST(VQLStringVMTest, NativeStringOpcodeSurvivesAstDestructionAndReload) {
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -512,12 +519,13 @@ TEST(VQLStringVMTest, NativeStringOpcodeSurvivesAstDestructionAndReload) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto values = vm.resultCells(resultPorts.front());
   ASSERT_EQ(values.size(), 1u);
@@ -534,31 +542,26 @@ TEST(VQLStringVMTest, SealedScalarOpcodeExecutesWithoutStreamMetadata) {
                      std::numeric_limits<std::int64_t>::max()},
                         {}},
                        {}},
-      .instructions = {{0, OpcodeKind::VqlString, {2}, {3}, 1},
+      .instructions = {{0, OpcodeKind::ScalarToText, {2}, {3}, 1},
                        {1, OpcodeKind::Halt, {}, {}, {}}},
       .entry        = 0,
       .outputs      = {{3}}};
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_TRUE(sealed) << sealed.error();
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex, *sealed,
-                                     {.maxCycles      = 10000,
-                                      .maxCells       = 10000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto result =
+      mesh::evaluateArtifact(*sealed, {.maxCycles      = 10000,
+                                       .maxCells       = 10000,
+                                       .maxSolutions   = 16,
+                                       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
-  auto &arena = result->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(result->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = result->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*result);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.textOf(*output), "9223372036854775807");
 }
 
@@ -573,32 +576,27 @@ TEST(VQLStringVMTest, SealedStringResultCanBeBoxedAndDereferenced) {
                        {},
                        {},
                        {}},
-      .instructions = {{0, OpcodeKind::VqlString, {2}, {3}, 4},
-                       {4, OpcodeKind::VqlBoxScalar, {3}, {5}, 1},
+      .instructions = {{0, OpcodeKind::ScalarToText, {2}, {3}, 4},
+                       {4, OpcodeKind::BoxScalar, {3}, {5}, 1},
                        {1, OpcodeKind::Halt, {}, {}, {}}},
       .entry        = 0,
       .outputs      = {{5, true}}};
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_TRUE(sealed) << sealed.error();
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex, *sealed,
-                                     {.maxCycles      = 10000,
-                                      .maxCells       = 10000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto result =
+      mesh::evaluateArtifact(*sealed, {.maxCycles      = 10000,
+                                       .maxCells       = 10000,
+                                       .maxSolutions   = 16,
+                                       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
-  auto &arena = result->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(result->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = result->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*result);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.textOf(*output), "9223372036854775807");
 }
 
@@ -611,26 +609,21 @@ TEST(VQLStringVMTest, HostAndMeshVqueryRoutesExecuteStringGraph) {
   ASSERT_EQ(hostResult->size(), 1u);
   EXPECT_EQ(host.core().arena().textOf(hostResult->front()), "42");
 
-  const auto meshResult = zigzag::vortex::mesh::evaluate(
+  const auto meshResult = xanadu::frontend_runner::evaluate(
       zigzag::vortex::mesh::Frontend::Vquery, source,
       {.maxCycles      = 10000,
        .maxCells       = 10000,
        .maxSolutions   = 16,
        .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &arena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = meshResult->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.textOf(*output), "42");
 }
 

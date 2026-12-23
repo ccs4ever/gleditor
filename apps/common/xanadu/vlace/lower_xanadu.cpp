@@ -60,16 +60,40 @@ zigzag::CellRef emit(LowerContext &ctx, zigzag::vortex::OpcodeKind kind,
   return op;
 }
 
+/// Fails the run, naming the verb, unless the (already forced) name operand is
+/// non-empty text. The VM refuses an empty name too, but with its own message
+/// (about DimByName) and no VLace code.
+void requireDimensionName(LowerContext &c, const Operand &name,
+                          std::string_view verb, SourceLocation loc) {
+  const auto empty = c.newRegister();
+  emit(c, zigzag::vortex::OpcodeKind::Eq, "#dim_name_empty",
+       {name.cell,
+        c.emitConstant(zigzag::vortex::CellValue{std::string{}}).cell},
+       {empty.cell});
+  const auto ok = c.mintLabel("#dim_name_ok");
+  c.branchIfFalse(empty, ok);
+  c.emitRuntimeFailure(CompileError::InvalidArgument, loc,
+                       std::string(verb) +
+                           ": dimension name must not be empty");
+  c.placeLabel(ok);
+}
+
 Operand emitLinkRead(LowerContext &ctx, zigzag::CellRef subject,
                      zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, zigzag::vortex::OpcodeKind::Link, "#vlace_link_read",
-       {subject,
-        ctx.emitConstant(
-               zigzag::vortex::CellValue{static_cast<std::int64_t>(dim)})
-            .cell,
+       {subject, dim,
         ctx.emitConstant(zigzag::vortex::CellValue{std::int64_t{1}}).cell},
        {out.cell});
+  return out;
+}
+
+/// A reference cell naming @p cell: what a `Cell` or `Dim` term holds, so the
+/// cell reaches the VM as a reference and never as its number.
+Operand emitMakeReference(LowerContext &ctx, zigzag::CellRef cell) {
+  const auto out = ctx.newRegister();
+  emit(ctx, zigzag::vortex::OpcodeKind::MakeReference, "#vlace_make_reference",
+       {cell}, {out.cell});
   return out;
 }
 
@@ -81,7 +105,8 @@ Lowered<Operand> unwrapCell(LowerContext &ctx, Operand wrapped,
   const auto slot   = emitLinkRead(ctx, header.cell, ctx.core().dims().step);
   auto slotForced   = forceOperand(ctx, slot, loc);
   if (!slotForced) return slotForced;
-  auto op = ctx.emitOp(zigzag::vortex::OpcodeKind::Value, "#vlace_unwrap_cell");
+  auto op = ctx.emitOp(zigzag::vortex::OpcodeKind::CellOfReference,
+                       "#vlace_unwrap_cell");
   ctx.emitInput(op, slotForced->cell);
   auto out = ctx.newRegister();
   ctx.emitOutput(op, out.cell);
@@ -229,7 +254,8 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           c.emitInput(op, sForced->cell);
           auto cellRefReg = c.newRegister();
           c.emitOutput(op, cellRefReg.cell);
-          return makeTerm(c, "Cell", {cellRefReg}, loc);
+          return makeTerm(c, "Cell", {emitMakeReference(c, cellRefReg.cell)},
+                          loc);
         },
         loc);
   }
@@ -241,12 +267,14 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
               std::span<const Operand> args) -> Lowered<Operand> {
           auto nameForced = forceOperand(c, args[0], loc);
           if (!nameForced) return nameForced;
+          requireDimensionName(c, *nameForced, "makeDim", loc);
           auto op = c.emitOp(zigzag::vortex::OpcodeKind::DimByName, "#makeDim");
           c.emitInput(op, nameForced->cell);
           c.emitInput(op, c.emitConstant(zigzag::vortex::CellValue{true}).cell);
           auto dimRefReg = c.newRegister();
           c.emitOutput(op, dimRefReg.cell);
-          return makeTerm(c, "Dim", {dimRefReg}, loc);
+          return makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)},
+                          loc);
         },
         loc);
   }
@@ -258,6 +286,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
               std::span<const Operand> args) -> Lowered<Operand> {
           auto nameForced = forceOperand(c, args[0], loc);
           if (!nameForced) return nameForced;
+          requireDimensionName(c, *nameForced, "dimensionNamed", loc);
           auto op = c.emitOp(zigzag::vortex::OpcodeKind::DimByName,
                              "#dimensionNamed");
           c.emitInput(op, nameForced->cell);
@@ -266,17 +295,14 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto dimRefReg = c.newRegister();
           c.emitOutput(op, dimRefReg.cell);
 
-          const auto isPresent = c.newRegister();
-          emit(
-              c, zigzag::vortex::OpcodeKind::Neq, "#dim_check",
-              {dimRefReg.cell,
-               c.emitConstant(zigzag::vortex::CellValue{std::int64_t{0}}).cell},
-              {isPresent.cell});
+          // The VM answers an absent dimension with the empty reference, whose
+          // truth value is false, so the register itself is the test.
           const auto elseArm = c.mintLabel("#dim_none");
           const auto done    = c.mintLabel("#dim_done");
-          c.branchIfFalse(isPresent, elseArm);
+          c.branchIfFalse(dimRefReg, elseArm);
 
-          auto dimTerm = makeTerm(c, "Dim", {dimRefReg}, loc);
+          auto dimTerm =
+              makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)}, loc);
           if (!dimTerm) return dimTerm;
           auto someTerm = makeTerm(c, "Some", {*dimTerm}, loc);
           if (!someTerm) return someTerm;
@@ -303,7 +329,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto inner = unwrapCell(c, args[0], loc);
           if (!inner) return inner;
           auto op =
-              c.emitOp(zigzag::vortex::OpcodeKind::VqlString, "#cellText");
+              c.emitOp(zigzag::vortex::OpcodeKind::ScalarToText, "#cellText");
           c.emitInput(op, inner->cell);
           auto out = c.newRegister();
           c.emitOutput(op, out.cell);
@@ -358,17 +384,15 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto neighbor = c.newRegister();
           c.emitOutput(op, neighbor.cell);
 
-          const auto isPresent = c.newRegister();
-          emit(
-              c, zigzag::vortex::OpcodeKind::Neq, "#linked_check",
-              {neighbor.cell,
-               c.emitConstant(zigzag::vortex::CellValue{std::int64_t{0}}).cell},
-              {isPresent.cell});
+          // A rank with no neighbour answers the empty reference. Its truth
+          // value is false, but so is a neighbour that holds false, 0 or empty
+          // text, which is Some: absence is asked of the register's kind.
           const auto elseArm = c.mintLabel("#linked_none");
           const auto done    = c.mintLabel("#linked_done");
-          c.branchIfFalse(isPresent, elseArm);
+          c.branchIfAbsent(neighbor, elseArm);
 
-          auto cellTerm = makeTerm(c, "Cell", {neighbor}, loc);
+          auto cellTerm =
+              makeTerm(c, "Cell", {emitMakeReference(c, neighbor.cell)}, loc);
           if (!cellTerm) return cellTerm;
           auto someTerm = makeTerm(c, "Some", {*cellTerm}, loc);
           if (!someTerm) return someTerm;

@@ -279,5 +279,28 @@ TEST(MerkleLedgerTest, LeafAndInteriorHashingAreDomainSeparated) {
          "indistinguishable from an interior node over its two halves";
 }
 
+TEST(MerkleLedgerTest, FromTsvThrowsOnMalformedOrMismatchedRoot) {
+  MerkleLedger ledger;
+  IdentityKeyLink link;
+  link.fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  link.identity    = "Alice Adams";
+  link.email       = "alice@wonderland.org";
+  link.timestamp   = 500;
+  ledger.appendKey(link);
+
+  // Malformed / truncated TSV (line without tab) throws instead of returning an
+  // empty fail-open ledger (SEC-4).
+  EXPECT_THROW((void)MerkleLedger::fromTsv("not_a_valid_tsv_line_without_tab"),
+               std::runtime_error);
+
+  // Tampered `root` header throws instead of silently accepting mismatched
+  // entries (SEC-4).
+  std::string tsv = ledger.toTsv();
+  const auto pos  = tsv.find(ledger.rootHex());
+  ASSERT_NE(pos, std::string::npos);
+  tsv[pos] = (tsv[pos] == '0') ? '1' : '0';
+  EXPECT_THROW((void)MerkleLedger::fromTsv(tsv), std::runtime_error);
+}
+
 } // namespace
 } // namespace xanadu

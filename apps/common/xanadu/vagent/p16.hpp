@@ -1,20 +1,19 @@
 #ifndef COMMON_XANADU_VAGENT_P16_HPP
 #define COMMON_XANADU_VAGENT_P16_HPP
 
-// vagent-side spelling for the P16 ceremony seam. The abstract interface
-// (`P16Flag`, `P16Ceremony`) is defined in `vortex/p16_ceremony.hpp` —
-// the layer that drives it — and implemented here by
-// `p16.cpp`'s EngineP16Ceremony (installed per actor via
-// `MeshActorRuntime::setP16Ceremony`). These aliases keep the
-// `xanadu::vagent::` spelling for the implementation side while the
-// canonical type lives at the lower layer; the dependency points down.
+// VAgent's P16 ceremony implements the mesh's checkpoint-turn ceremony
+// (`CheckpointFlag`, `CheckpointCeremony`, defined in
+// `vortex/checkpoint_ceremony.hpp`, the layer that drives it). `p16.cpp`'s
+// EngineP16Ceremony is installed per actor via
+// `MeshActorRuntime::setCheckpointCeremony`. The names are brought into
+// `xanadu::vagent::` for the implementation side; the dependency points down.
 
-#include "common/xanadu/vortex/p16_ceremony.hpp"
+#include "common/xanadu/vortex/checkpoint_ceremony.hpp"
 
 namespace xanadu::vagent {
 
-using zigzag::vortex::P16Ceremony;
-using zigzag::vortex::P16Flag;
+using zigzag::vortex::CheckpointCeremony;
+using zigzag::vortex::CheckpointFlag;
 
 } // namespace xanadu::vagent
 

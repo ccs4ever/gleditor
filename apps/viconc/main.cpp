@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vicon/parser.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -50,12 +51,19 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
 
+  xanadu::addLimitArguments(program);
+
   try {
     program.parse_args(argc, argv);
   } catch (const std::exception &err) {
     std::cerr << err.what() << "\n" << program;
     return 1;
   }
+
+  auto started = xanadu::startLimits("viconc", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
 
   std::string source = program.get<std::string>("-e");
   if (source.empty()) {
@@ -75,12 +83,15 @@ int main(int argc, char *argv[]) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core(arena);
   xanadu::vicon::Compiler compiler(core);
+  limits.get().apply(compiler.vm());
+  limits.get().apply(compiler.stdlib());
 
   auto compiled = compiler.compileSource(source);
   if (!compiled) {
     const auto &f = compiled.error();
     std::cerr << "viconc: " << f.loc.line << ":" << f.loc.column << ": "
-              << static_cast<int>(f.code) << ": " << f.detail << "\n";
+              << static_cast<int>(f.code) << ": "
+              << xanadu::namingTheRow(f.detail, limits.get()) << "\n";
     return 1;
   }
   if (program.get<bool>("--emit")) {

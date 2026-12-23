@@ -103,6 +103,8 @@ struct Harness {
     const auto value = core.render(slot);
     const auto *const cell =
         value ? std::get_if<std::int64_t>(&*value) : nullptr;
+    if (value && std::holds_alternative<zigzag::vortex::Absent>(*value))
+      return "<absent>";
     if (cell == nullptr) return "<no int>";
     return arena.contains(static_cast<CellRef>(*cell))
                ? arena.textOf(static_cast<CellRef>(*cell))
@@ -282,11 +284,15 @@ TEST(VortexRelationNextTest, IsNeverMemoized) {
   h.registerEdge();
   const auto call =
       h.emit("edge", h.integer(0), h.integer(0), {h.wildcard(), h.wildcard()});
-  h.vm.enableMemoization(call.op, "relation-next");
+  const auto refusal = h.vm.enableMemoization(call.op, "relation-next");
+  ASSERT_FALSE(refusal);
+  EXPECT_NE(refusal.error().find("RelationNext cannot be memoized"),
+            std::string::npos)
+      << refusal.error();
+  EXPECT_FALSE(h.vm.isMemoized(call.op));
+  EXPECT_FALSE(h.core.findPin("relation-next"));
   const auto executed = h.run();
-  EXPECT_FALSE(executed.success);
-  EXPECT_NE(executed.errorMessage.find("cannot be memoized"),
-            std::string::npos);
+  EXPECT_TRUE(executed.success) << executed.errorMessage;
 }
 
 TEST(VortexRelationNextTest, CannotRunAsACondition) {
@@ -333,8 +339,7 @@ TEST(VortexRelationNextTest, ExhaustionClearsAReferenceFromAnEarlierHit) {
   ASSERT_TRUE(executed.success) << executed.errorMessage;
   EXPECT_EQ(h.core.render(first.found), CellValue{false});
   EXPECT_EQ(h.answerText(first.answers[0]), "<absent>");
-  EXPECT_EQ(h.core.render(derefed),
-            CellValue{static_cast<std::int64_t>(noCell)});
+  EXPECT_EQ(h.core.render(derefed), absentAnswer());
 }
 
 TEST(VortexRelationNextTest, AHitUnderAChoiceIsUndoneByFail) {
@@ -342,8 +347,7 @@ TEST(VortexRelationNextTest, AHitUnderAChoiceIsUndoneByFail) {
   h.registerEdge();
   const auto choice = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto alt    = h.vm.mintOpcode(OpcodeKind::Halt);
-  h.core.bindInput(choice,
-                   h.arena.makeScalarCell(static_cast<std::int64_t>(alt)));
+  h.core.bindInput(choice, alt);
   h.chain.push_back(choice);
   const auto call =
       h.emit("edge", h.integer(0), h.integer(0), {h.wildcard(), h.wildcard()});

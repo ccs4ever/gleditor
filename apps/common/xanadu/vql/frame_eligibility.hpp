@@ -61,6 +61,8 @@ struct FrameEligibility {
 
 struct FrameEligibilityError {
   std::string message;
+  /// True when the traversal budget ran out, as against a form it refuses.
+  bool budgetExhausted{false};
 };
 
 /// One named call encountered while analyzing a closure body. The visible
@@ -89,6 +91,11 @@ struct FrameStaticFunctorScope {
 
 /// Scope data collected by the same bounded walker used for reusable frames.
 struct FrameClosureScope {
+  /// The outermost value lambda's body names `$self` where no binding of its
+  /// own shadows it, so the closure takes its own cell as a frame input
+  /// (design/projects/vortex-closure-recursion.md section 0). `self` is then
+  /// not a free capture of this lambda or of any lambda around it.
+  bool usesSelf{false};
   std::unordered_set<std::string> freeCaptureNames;
   std::unordered_set<std::string> requiredDefaultCaptureBindings;
   std::unordered_set<std::string> conditionalRequiredDefaultCaptureBindings;

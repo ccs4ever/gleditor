@@ -8,6 +8,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
@@ -22,7 +23,7 @@ using zigzag::DimVector;
 
 struct HistoryFixture {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_history_" + std::to_string(reinterpret_cast<std::uintptr_t>(this)));
   UserPermascroll::Config config = [] {
     UserPermascroll::Config cfg;
@@ -77,16 +78,16 @@ TEST(VQLHistoryTest, PinFoldsHistoricalTopologyAndLeavesSourceUntouched) {
   EXPECT_EQ(fixture.store->latest(), latest);
 }
 
-TEST(VQLHistoryTest, PinningCellMapsItsIdentityAcrossHistoricalFolds) {
+// The link did not exist at cell birth, so only the second fold reaches it; the
+// step pin walks the pinned fold, not the live one.
+TEST(VQLHistoryTest, PinningStepMapsOnlyFoldsInWhichTheLinkExisted) {
   HistoryFixture fixture;
   const auto results =
       fixture.engine.execute("##/d.history-test@(" + fixture.cellVersion.str() +
                              ", " + fixture.linkedVersion.str() + ")");
 
-  ASSERT_EQ(results.size(), 2U);
-  EXPECT_NE(results[0], results[1]);
+  ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(fixture.coordinator.arena().textOf(results[0]), "at cell birth");
-  EXPECT_EQ(fixture.coordinator.arena().textOf(results[1]), "at cell birth");
 }
 
 TEST(VQLHistoryTest, RepeatedPinSharesTheSameHistoricalCellIdentity) {
@@ -146,6 +147,54 @@ TEST(VQLHistoryTest, WatchSinceFindsCellsAddedAfterItsHistoricalSnapshot) {
   ASSERT_EQ(changes.size(), 1U);
   EXPECT_EQ(fixture.coordinator.arena().textOf(changes.front()),
             "at cell birth");
+}
+
+TEST(VQLHistoryTest, WatchSinceEveryRealBaselineReportsExactlyTheNewCell) {
+  for (const auto pick : {0, 1}) {
+    HistoryFixture fixture;
+    const auto baseline =
+        pick == 0 ? fixture.dimensionVersion : fixture.cellVersion;
+    const auto changes =
+        fixture.engine.execute("watch ##/d.history-test as $cell since @" +
+                               baseline.str() + " { $cell }");
+    EXPECT_EQ(changes.size(), 1U) << "@" << baseline.str();
+  }
+}
+
+// A pin at genesis folds a state that predates the dimension, so that space
+// shares only the system dimensions with the live one. The live dimension is
+// named by exactly one space and must keep resolving after the attach.
+TEST(VQLHistoryTest, LiveDimensionStillResolvesAfterAPinAtGenesis) {
+  HistoryFixture fixture;
+  (void)fixture.engine.execute("##@(" + fixture.genesis.str() + ")");
+  const auto live = fixture.engine.execute("##/d.history-test");
+  ASSERT_EQ(live.size(), 1U);
+  EXPECT_EQ(fixture.coordinator.arena().textOf(live.front()), "at cell birth");
+}
+
+TEST(VQLHistoryTest, WatchSinceGenesisReportsExactlyTheNewCell) {
+  HistoryFixture fixture;
+  const auto changes =
+      fixture.engine.execute("watch ##/d.history-test as $cell since @" +
+                             fixture.genesis.str() + " { $cell }");
+  EXPECT_EQ(changes.size(), 1U);
+}
+
+// Owner ruling 2026-11-18: a baseline that names no version is refused, since
+// treating it as an empty snapshot would report every live cell as new; a pin
+// at the same version still yields nothing.
+TEST(VQLHistoryTest, WatchSinceAnUnknownVersionRefusesByName) {
+  HistoryFixture fixture;
+  try {
+    (void)fixture.engine.execute(
+        "watch ##/d.history-test as $cell since @z999999 { $cell }");
+    FAIL() << "an unknown baseline must be refused";
+  } catch (const std::runtime_error &refusal) {
+    EXPECT_THAT(refusal.what(),
+                testing::HasSubstr("watch since version 'z999999' does not "
+                                   "exist"));
+  }
+  EXPECT_TRUE(fixture.engine.execute("##@(z999999)/d.history-test").empty());
 }
 
 TEST(VQLHistoryTest,

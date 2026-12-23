@@ -3,14 +3,16 @@
  * @brief Sovereign system xanadocs managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/limits.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,7 +22,9 @@
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 #include "common/xanadu/version.hpp"
+#include <gleditor/logging.hpp>
 #include <gleditor/ranges.hpp>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -54,6 +58,14 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "maps an application action identifier to a key combination "
            "string.\n\n"
            "Schema:\n"
+           "A binding is a setting named for its action, whose value is the "
+           "key combination. An action that takes arguments (view takes the "
+           "three axis names) keeps them as one cell each along d.args from "
+           "the setting; no argument is ever written into the name. User "
+           "macros are the members of the macro group, whose value is the "
+           "macro's query; they are bound by a setting of the macro's name. "
+           "input.modalGlobalCommands holds one allowed command per d.args "
+           "cell; an empty rank disables global commands in modal scopes.\n"
            "new-doc: Action shortcut to create a new sovereign document. "
            "Default is Ctrl+N.\n"
            "open-doc: Action shortcut to open an existing xanadoc from "
@@ -93,7 +105,41 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "autoSaveSeconds: Inactivity interval in seconds before changes are "
            "committed. Default is 5.\n"
            "theme: Color scheme palette identifier (system, light, dark). "
-           "Default is system.\n";
+           "Default is system.\n"
+           "vagent.max_actors: Agents per runtime. Default is 128.\n"
+           "vagent.max_mailbox: Queued messages per agent. Default is 128.\n"
+           "vagent.max_deliveries: Outstanding sends per runtime. Default is "
+           "4096.\n"
+           "vagent.value_operations: Operations in one value checkpoint. "
+           "Default is 65536.\n"
+           "vagent.belief_event_depth: Settle rounds per turn. Default is 16.\n"
+           "vagent.condition_fuel: VM steps per where or await-guard "
+           "condition. Default is 1000.\n"
+           "vagent.maintain_backoff: Seconds before a maintain intention is "
+           "re-adopted after its restorer failed or was dropped. Default is "
+           "30.\n"
+           "vagent.maintain_backoff_ms: Milliseconds before a maintain "
+           "intention is re-adopted. Default is 30000.\n"
+           "vagent.send_retries: Redeliveries before an unanswered send is "
+           "abandoned. Default is 5.\n"
+           "vagent.send_retry_interval: Seconds between redeliveries. Default "
+           "is 1.\n"
+           "vagent.send_retry_interval_ms: Milliseconds between redeliveries. "
+           "Default is 1000.\n"
+           "vagent.renew_fraction: Fraction of a lease elapsed before renewal "
+           "starts, in (0, 1). Default is 0.8.\n"
+           "vagent.ready_per_message: Wake turns run between two message "
+           "turns. Default is 4.\n"
+           "vagent.compact_every: Turns between arena compactions. Default is "
+           "64.\n"
+           "vagent.max_instructions: Per-turn instruction budget granted to "
+           "each agent. Default is 10000000.\n"
+           "vagent.spawn_stamp: Fixed hashcash stamp for host-issued spawns. "
+           "Default is vagent-local-spawn.\n"
+           "vagent.max_sources: Epistemic source admission bound; positive. "
+           "Default is 128.\n"
+           "vagent.max_candidates: Epistemic query admission bound; positive. "
+           "Default is 1024.\n";
   case SystemDocKind::Layout:
     return "Schema and Purpose\n\n"
            "Purpose:\n"
@@ -443,9 +489,46 @@ MicroversionId makeValueCell(Store &store, MicroversionId cur,
   return cur;
 }
 
+/// The integer @p val reads as under the "integer" type: a stored integer, a
+/// whole double, or text that parses as one. Nothing for any other value.
+std::optional<std::int64_t> integerOf(const CellValue &val) {
+  if (const auto *const n = std::get_if<std::int64_t>(&val)) return *n;
+  if (const auto *const d = std::get_if<double>(&val)) {
+    constexpr auto lowest =
+        static_cast<double>(std::numeric_limits<std::int64_t>::min());
+    // -lowest is 2^63, the first double above every int64.
+    if (std::floor(*d) != *d || !(*d >= lowest && *d < -lowest)) {
+      return std::nullopt;
+    }
+    return static_cast<std::int64_t>(*d);
+  }
+  if (const auto *const text = std::get_if<std::string>(&val)) {
+    try {
+      return std::stoll(*text);
+    } catch (...) {
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Why @p value is outside @p bounds, or nothing when it is inside.
+std::optional<std::string> rangeRefusal(const IntegerBounds &bounds,
+                                        const std::int64_t value) {
+  if (bounds.min && value < *bounds.min) {
+    return std::format("(value {}) is below the minimum {}", value,
+                       *bounds.min);
+  }
+  if (bounds.max && value > *bounds.max) {
+    return std::format("(value {}) is above the maximum {}", value,
+                       *bounds.max);
+  }
+  return std::nullopt;
+}
+
 bool matchShape(const SettingSchemaShape &shape,
                 const std::span<const CellValue> values,
-                std::string *const errOut) {
+                std::string *const errOut, const bool enforceRange) {
   if (values.size() != shape.expectedTypes.size()) {
     if (errOut != nullptr) {
       *errOut = "Element count mismatch: expected " +
@@ -503,6 +586,18 @@ bool matchShape(const SettingSchemaShape &shape,
           return false;
         }
       }
+      if (enforceRange && i < shape.bounds.size()) {
+        // A value that is not an integer, or one a double cannot say exactly,
+        // was refused above or is outside every int64 range.
+        if (const auto value = integerOf(val)) {
+          if (const auto why = rangeRefusal(shape.bounds[i], *value)) {
+            if (errOut != nullptr) {
+              *errOut = "Element " + std::to_string(i) + " " + *why;
+            }
+            return false;
+          }
+        }
+      }
     } else if (expected == "bool" || expected == "boolean") {
       if (!std::holds_alternative<bool>(val)) {
         if (std::holds_alternative<std::string>(val)) {
@@ -531,6 +626,26 @@ bool matchShape(const SettingSchemaShape &shape,
     }
   }
   return true;
+}
+
+/// The first alternative of @p schema that @p values satisfies; the integer
+/// bounds are checked only when @p enforceRange.
+bool validateWith(const SettingSchema &schema,
+                  const std::span<const CellValue> values,
+                  std::string *const errOut, const bool enforceRange) {
+  if (schema.alternatives.empty()) {
+    return true;
+  }
+  std::string lastErr;
+  for (const auto &alt : schema.alternatives) {
+    if (matchShape(alt, values, &lastErr, enforceRange)) {
+      return true;
+    }
+  }
+  if (errOut != nullptr) {
+    *errOut = "No schema alternative matched (" + lastErr + ")";
+  }
+  return false;
 }
 
 } // namespace
@@ -831,18 +946,159 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                   "contexts (independent goals on private arenas, merged by "
                   "submission index). Default off; serial search is unchanged",
          .schemas = {{.expectedTypes = {"boolean"}, .defaultValues = {false}}}},
-        {.name  = std::string(settings::kVortexLogicMaxCycles),
-         .notes = "VM cycles one vprolog or Vlog solve may spend before it "
-                  "stops with a budget error rather than returning a partial "
-                  "answer set",
+        {.name    = std::string(settings::kVortexStdlibSource),
+         .notes   = "Startup-only Vortex stdlib source: 'image' requires the "
+                    "prebuilt store image, 'cpp' forces the C++ bootstrap, "
+                    "'imagethencpp' (default) tries the image then falls back. "
+                    "Read once before the first Vortex context; later changes "
+                    "do not re-source the library",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"imagethencpp"}}}}},
+        {.name = std::string(settings::kVortexModuleMaxClosureCells),
+         .notes =
+             "Role: the most cells one module's closure walk and promotion "
+             "may copy (unit: cells); a module that needs more is refused. "
+             "The walk and the copy are linear in cells",
          .schemas =
              {{.expectedTypes = {"integer"},
-               .defaultValues = {settings::kVortexLogicMaxCyclesDefault}}}},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells)}}}},
+        {.name = std::string(settings::kVortexModuleMaxCompilerClosureCells),
+         .notes =
+             "Role: the same bound as vortex.module.max_closure_cells for the "
+             "self-hosted compiler's own modules (paths under std:compiler:), "
+             "whose emitters are several times an ordinary module's size "
+             "(unit: cells)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}
+                              .moduleMaxCompilerClosureCells)}}}},
+        {.name = std::string(settings::kVortexModuleMaxManifestBytes),
+         .notes =
+             "Role: the largest module manifest read (unit: bytes); bounds "
+             "decoding before anything is allocated",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.moduleMaxManifestBytes)}}}},
+        {.name = std::string(settings::kVortexModuleMaxDescriptorRecords),
+         .notes =
+             "Role: the most descriptor records one module may carry (unit: "
+             "records); bounds the preflight work per module",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}
+                              .moduleMaxDescriptorRecords)}}}},
+        {.name  = std::string(settings::kVortexModuleMaxDependencies),
+         .notes = "Role: the most modules one module may depend on (unit: "
+                  "modules); preflight is one id lookup per dependency",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.moduleMaxDependencies)}}}},
+        {.name = std::string(settings::kVortexAbiMaxHandles),
+         .notes =
+             "Role: live handle slots per module ABI context (unit: slots); "
+             "16 bytes per slot, 16 MiB at the default",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.abiMaxHandles)}}}},
+        {.name  = std::string(settings::kVortexAbiMaxScopeDepth),
+         .notes = "Role: open scopes and streams per module ABI context (unit: "
+                  "LIFO entries); each holds one choice-point snapshot and one "
+                  "pooled cursor",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.abiMaxScopeDepth)}}}},
+        {.name    = std::string(settings::kVortexAbiReclaimCells),
+         .notes   = "Role: cells a module ABI context may mint after its last "
+                    "collection before it collects again (unit: cells); a "
+                    "collection costs O(cells + links)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.abiReclaimCells)}}}},
+        {.name    = std::string(settings::kVortexCallMaxFuel),
+         .notes   = "Role: arena work one top-level module ABI call may spend "
+                    "before it stops with a budget fault (unit: fuel)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxFuel)}}}},
+        {.name  = std::string(settings::kVortexCallMaxCells),
+         .notes = "Role: cells one module ABI call may mint above the count at "
+                  "its entry (unit: cells)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxCells)}}}},
+        {.name = std::string(settings::kVortexCallMaxScratchBytes),
+         .notes =
+             "Role: scratch text one module ABI call may add (unit: bytes)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.callMaxScratchBytes)}}}},
+        {.name  = std::string(settings::kVortexCallMaxDepth),
+         .notes = "Role: activation frames one module ABI call may nest (unit: "
+                  "frames); a logic query runs under the raised logic limits "
+                  "instead",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxDepth)}}}},
+        {.name    = std::string(settings::kVortexCallMaxCycles),
+         .notes   = "Role: VM steps one host call of a Vortex routine may take "
+                    "before it stops with a budget fault (unit: VM steps)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxCycles)}}}},
+        {.name  = std::string(settings::kVortexGoalMaxIterations),
+         .notes = "Role: how many times one std:goal while or until loop "
+                  "re-enters its condition (unit: iterations)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.goalMaxIterations)}}}},
+        {.name = std::string(settings::kVortexMeshMaxArtifactNodes),
+         .notes =
+             "Role: the most cells, and the most instructions, one sealed "
+             "mesh artifact may hold (unit: nodes); decode memory is linear "
+             "in nodes",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.meshMaxArtifactNodes)}}}},
+        {.name    = std::string(settings::kVqlShapeMaxRules),
+         .notes   = "Most rules one expanded VQL shape may hold, counting the "
+                    "rules of shapes it names; a larger shape is refused",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::defaultShapeMaxRules)}}}},
+        {.name    = std::string(settings::kVqlShapeMaxDepth),
+         .notes   = "Deepest nest of VQL shapes inside shapes; a deeper one is "
+                    "refused",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::defaultShapeMaxDepth)}}}},
+        {.name    = std::string(settings::kVqlPathMaxSteps),
+         .notes   = "Most steps one rootless VQL path (a functor such as "
+                    "/+d.fwd[1]) may hold; a longer one is refused when it is "
+                    "made and when it is walked",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::defaultPathMaxSteps)}}}},
+        {.name    = std::string(settings::kVqlReclaimTriggerCells),
+         .notes   = "Cells a VQL session's arena may grow by, above what the "
+                    "last collection left, before it is collected again: "
+                    "the cells that no variable, result or held handle "
+                    "reaches are dropped and the rest close the gap. Held "
+                    "cell numbers from earlier queries are not roots",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::defaultReclaimTriggerCells)}}}},
         {.name    = std::string(settings::kVagentReadyPerMessage),
          .notes   = "Consecutive mailbox services before one local wake is "
                     "forced; bounds P4 wake starvation (actor-executor §4.1)",
          .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{4}}}}},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::mesh::kDefaultReadyPerMessage)}}}},
         {.name    = std::string(settings::kVagentJournalSize),
          .notes   = "Bound on the d.seen percept-journal ringrank",
          .schemas = {{.expectedTypes = {"integer"},
@@ -885,10 +1141,581 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{0}}}}},
         {.name    = std::string(settings::kVagentCompactEvery),
-         .notes   = "Turns between post-commit arena compactions; 0 off",
+         .notes   = "Turns between post-commit arena compactions; positive",
          .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{0}}}}},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxActors),
+         .notes   = "vagent: agents per runtime; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{128}}}}},
+        {.name    = std::string(settings::kVagentMaxMailbox),
+         .notes   = "vagent: queued messages per agent; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{128}}}}},
+        {.name    = std::string(settings::kVagentMaxDeliveries),
+         .notes   = "vagent: outstanding sends per runtime; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{4096}}}}},
+        {.name = std::string(settings::kVagentValueOperations),
+         .notes =
+             "vagent: operations allowed in one value checkpoint; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{65536}}}}},
+        {.name    = std::string(settings::kVagentBeliefEventDepth),
+         .notes   = "vagent: settle rounds per turn; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{16}}}}},
+        {.name    = std::string(settings::kVagentConditionFuel),
+         .notes   = "vagent: VM steps granted to each where or await-guard "
+                    "condition; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{1000}}}}},
+        {.name    = std::string(settings::kVagentMaintainBackoff),
+         .notes   = "vagent: seconds before a maintain intention is re-adopted "
+                    "after its restorer failed or was dropped",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {30.0}}}},
+        {.name = std::string(settings::kVagentMaintainBackoffMs),
+         .notes =
+             "vagent: milliseconds before a maintain intention is re-adopted "
+             "after its restorer failed or was dropped",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{30000}}}}},
+        {.name    = std::string(settings::kVagentSendRetries),
+         .notes   = "vagent: redeliveries before an unanswered send is "
+                    "abandoned; zero disables retry",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{5}}}}},
+        {.name  = std::string(settings::kVagentSendRetryInterval),
+         .notes = "vagent: seconds between redeliveries of an unanswered send",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {1.0}}}},
+        {.name = std::string(settings::kVagentSendRetryIntervalMs),
+         .notes =
+             "vagent: milliseconds between redeliveries of an unanswered send",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{1000}}}}},
+        {.name    = std::string(settings::kVagentRenewFraction),
+         .notes   = "vagent: fraction of a lease that elapses before renewal "
+                    "starts; range 0 to 1 exclusive",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.8}}}},
+        {.name  = std::string(settings::kVagentMaxInstructions),
+         .notes = "vagent: per-turn instruction budget granted to each agent; "
+                  "positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{10'000'000}}}}},
+        {.name    = std::string(settings::kVagentSpawnStamp),
+         .notes   = "vagent: fixed hashcash stamp for host-issued spawns",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"vagent-local-spawn"}}}}},
+        {.name    = std::string(settings::kVagentMaxSources),
+         .notes   = "vagent: positive epistemic source admission bound; "
+                    "cell/fuel grants still apply",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicMaxSources}}}},
+        {.name  = std::string(settings::kVagentMaxCandidates),
+         .notes = "vagent: positive epistemic query candidate admission bound; "
+                  "cell/fuel grants still apply",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicMaxCandidates}}}},
+        {.name    = std::string(settings::kVagentScopeDepth),
+         .notes   = "vagent: positive schema and value nesting a scoped "
+                    "epistemic query may admit; cell/fuel grants still apply",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicScopeDepth}}}},
+        {.name    = std::string(settings::kVagentNestedScopes),
+         .notes   = "vagent: positive count of scoped epistemic evaluations "
+                    "an actor may hold open at once, nesting included",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicNestedScopes}}}},
+        {.name  = std::string(settings::kVagentEpistemicHistory),
+         .notes = "vagent: positive count of records retained per (principal, "
+                  "key) support; current and pinned records are never excised",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultEpistemicHistory}}}},
+        {.name = std::string(settings::kVagentEpistemicDedup),
+         .notes =
+             "vagent: positive count of (incarnation, event ID, digest) "
+             "entries per source profile; the replay horizon for exact retries",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultEpistemicDedup}}}},
+        {.name    = std::string(settings::kVagentEpistemicKeysPerSource),
+         .notes   = "vagent: positive count of keys one source principal may "
+                    "support on one predicate",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicKeysPerSource}}}},
+        {.name    = std::string(settings::kVagentEpistemicIngressQueue),
+         .notes   = "vagent: positive count of checked observations queued for "
+                    "one actor",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicIngressQueue}}}},
+        {.name  = std::string(settings::kVagentEpistemicIngressQueuePerSource),
+         .notes = "vagent: positive count of queued observations one source "
+                  "principal may hold",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicIngressQueuePerSource}}}},
+        {.name    = std::string(settings::kVagentEpistemicOutcomeLog),
+         .notes   = "vagent: positive count of ingestion outcomes the host log "
+                    "keeps per source of an actor",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicOutcomeLog}}}},
+        {.name  = std::string(settings::kVagentEpistemicCells),
+         .notes = "vagent: positive ceiling on the epistemic cells an actor "
+                  "keeps, below vagent.value_operations so a full budget "
+                  "still checkpoints",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultEpistemicCells}}}},
+        {.name    = std::string(settings::kVagentEpistemicIngestPerWake),
+         .notes   = "vagent: positive count of ingestion turns one wake runs "
+                    "before the pump serves other actors",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicIngestPerWake}}}},
+        {.name    = std::string(settings::kVagentEpistemicArenaSlots),
+         .notes   = "vagent: arena slots past which ingestion refuses "
+                    "ArenaExhausted until a checkpoint and resume reclaims "
+                    "them",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicArenaSlots}}}},
+        {.name    = std::string(settings::kVagentEpistemicHealthHalfLife),
+         .notes   = "vagent: counted events over which a source's refusal "
+                    "fraction forgets half of its history, 1 to 1000000. The "
+                    "state is indexed by events, so a source that reports once "
+                    "an hour stays SUSPECT for about 64 hours after it is "
+                    "repaired at the default; only a reset shortens that. A "
+                    "value below the per-source queue share logs a warning "
+                    "because notes then apply out of order by up to 2^(share / "
+                    "half-life). An invalid health setting keeps the defaults "
+                    "for the whole epistemic block",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicHealthHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicSuspectFraction),
+         .notes = "vagent: fraction in (0, 1] of a source's counted outcomes "
+                  "that were unusable at or above which it reads SUSPECT. "
+                  "Counted outcomes are refusals decided on the device's own "
+                  "signed fields (including its signed times and epoch); "
+                  "refusals decided on the host's clock mapping or on the "
+                  "path (stale delivery, mapping mismatch, mapping "
+                  "regression) are not counted. Between 15% and 25% the "
+                  "state is noisy by nature",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicSuspectFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicSuspectMinEvents),
+         .notes = "vagent: estimator weight (not a count of events) below "
+                  "which the refusal fraction does not decide. At most 90% "
+                  "of 1 / (1 - 2^(-1 / half-life)), 42 at the default "
+                  "half-life",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicSuspectMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicHealthReplayRing),
+         .notes = "vagent: counted refusal sequences remembered per stream "
+                  "above its high-water mark, 1 to 4096, so a replayed "
+                  "refusal counts once",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthReplayRing}}}},
+        {.name  = std::string(settings::kVagentEpistemicHealthSequenceGap),
+         .notes = "vagent: how far above its stream's mark a dropped "
+                  "reading's sequence may sit and still be credited as "
+                  "accepted, 1 to 2147483647",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthSequenceGap}}}},
+        {.name    = std::string(settings::kVagentEpistemicHealthPending),
+         .notes   = "vagent: health actions queued per actor, 1 to 4096",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicHealthPending}}}},
+        {.name  = std::string(settings::kVagentEpistemicHealthPendingPerGrant),
+         .notes = "vagent: health actions queued per grant on one actor, "
+                  "1 to health_pending",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthPendingPerGrant}}}},
+        {.name    = std::string(settings::kVagentEpistemicControlPerWake),
+         .notes   = "vagent: control turns one wake may run before yielding to "
+                    "other actors, 1 to 1000000",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicControlPerWake}}}},
+        {.name    = std::string(settings::kVagentEpistemicHealthReasons),
+         .notes   = "vagent: operator health reason bound parameter R, 2 to "
+                    "16; operators hold at most R - 1 reasons, separate from "
+                    "device (vagent.epistemic_health_device_reasons) and "
+                    "evidence (vagent.epistemic_health_evidence_reasons) "
+                    "reasons (A21)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicHealthReasons}}}},
+        {.name = std::string(settings::kVagentEpistemicHealthDeviceReasons),
+         .notes =
+             "vagent: live device-origin health reasons kept per source, 1 to "
+             "8, separate from operator and evidence reasons (A21)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthDeviceReasons}}}},
+        {.name = std::string(settings::kVagentEpistemicHealthEvidenceReasons),
+         .notes =
+             "vagent: live evidence-origin health reasons kept per source, 1 "
+             "to 8 (default 3 per Q8), separate from operator and device "
+             "reasons",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthEvidenceReasons}}}},
+        {.name    = std::string(settings::kVagentEpistemicHealthActions),
+         .notes   = "vagent: health audit entries kept per source, 2 to 64",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicHealthActions}}}},
+        {.name = std::string(settings::kVagentEpistemicReportIntervalMs),
+         .notes =
+             "vagent: milliseconds, 0 to 3600000, between committed sensor "
+             "health reports per source; 0 disables rate limiting (S-11)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicReportIntervalMs}}}},
+        {.name    = std::string(settings::kVagentEpistemicSignedMessageBytes),
+         .notes   = "vagent: largest signed ingress message, in bytes, 1024 to "
+                    "65536; an "
+                    "observation is under 1 KiB",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          vagent::runtime::kDefaultSignedMessageBytes)}}}},
+        {.name    = std::string(settings::kVagentEpistemicDelegationCache),
+         .notes   = "vagent: validated delegation chains kept for signed "
+                    "ingress, 16 to "
+                    "4096",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          vagent::runtime::kDefaultDelegationCache)}}}},
+        {.name  = std::string(settings::kVagentEpistemicVerifyPerPeer),
+         .notes = "vagent: signed messages one transport peer may have "
+                  "verified each "
+                  "second, 10 to 100000; at about 133 us a verify, 500 is "
+                  "about 7% of one core",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultVerifyPerPeer}}}},
+        {.name = std::string(settings::kVagentEpistemicWallRollbackMs),
+         .notes =
+             "vagent: milliseconds the host wall clock may step back before "
+             "delegated keys refuse ClockUnsynchronised, 10 to 3600000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultWallRollbackMs}}}},
+        {.name = std::string(settings::kVagentEpistemicIncarnationStep),
+         .notes =
+             "vagent: the largest incarnation advance a signed-incarnation "
+             "binding takes from a verified message, 1 to 2147483648",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultIncarnationStep}}}},
+        {.name  = std::string(settings::kVagentEpistemicClockDriftPpm),
+         .notes = "vagent: parts per million a device clock may drift when its "
+                  "binding names no bound, 0 to 10000; it widens a mapping's "
+                  "uncertainty with the time since its anchor",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultClockDriftPpm}}}},
+        {.name = std::string(settings::kVagentEpistemicClockRepairFraction),
+         .notes =
+             "vagent: fraction in [0.05, 0.95] of the tightest bound a "
+             "source's predicates set on uncertainty at which the host asks "
+             "the device to pair its clock again",
+         .schemas = {{.expectedTypes = {"float"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultClockRepairFraction}}}},
+        {.name    = std::string(settings::kVagentEpistemicClockPairIntervalMs),
+         .notes   = "vagent: milliseconds, 100 to 3600000, between the clock "
+                    "challenges the host starts for one source",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultClockPairIntervalMs}}}},
+        {.name = std::string(settings::kVagentEpistemicClockPairTimeoutMs),
+         .notes =
+             "vagent: milliseconds, 10 to 60000, a clock challenge waits for "
+             "its reply; a later reply is refused, and the wait bounds the "
+             "pairing's initial uncertainty",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultClockPairTimeoutMs}}}},
+        {.name = std::string(settings::kVagentEpistemicWallSyncUncertaintyMs),
+         .notes =
+             "vagent: milliseconds, 0 to 60000, the host wall clock may "
+             "differ from true time. Every wall-basis clock mapping carries "
+             "it, so a wall predicate must allow more uncertainty than this",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultWallSyncUncertaintyMs}}}},
+        {.name = std::string(settings::kVagentEpistemicMaxPathLatenessMs),
+         .notes =
+             "vagent: milliseconds, 10 to 600000, a heartbeat or report may "
+             "reach the host after it was sent before it counts as late",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultMaxPathLatenessMs}}}},
+        {.name = std::string(settings::kVagentEpistemicTimeClassHalfLife),
+         .notes =
+             "vagent: readings over which a source's time-class fraction "
+             "halves its memory, 8 to 4096. The fraction (stale, "
+             "future-sent and late readings among those the host could place "
+             "in time) is a log warning and a diagnostic, never a reason",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultTimeClassHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicTimeSuspectFraction),
+         .notes = "vagent: time-class fraction in [0.01, 1] at or above which "
+                  "the host logs that one source's clock looks wrong while "
+                  "fewer than the common-cause number of its peers do",
+         .schemas = {{.expectedTypes = {"float"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultTimeSuspectFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicCommonCauseSources),
+         .notes = "vagent: sources, 1 to 128, whose agreeing time faults point "
+                  "to a clock they share (one time server, GPS jamming) "
+                  "rather than to one device",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultCommonCauseSources}}}},
+        {.name    = std::string(settings::kVagentEpistemicCommonCauseWindowMs),
+         .notes   = "vagent: milliseconds, 100 to 3600000, within which that "
+                    "many sources must hit a counted signed-time refusal for "
+                    "the host to log a shared device time source",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultCommonCauseWindowMs}}}},
+        {.name = std::string(settings::kVagentEpistemicClockLineage),
+         .notes =
+             "vagent: segments, 2 to 64, of steady-clock history an agent "
+             "keeps for rebasing old readings across restarts and suspends. "
+             "A segment costs 11 cells, and a reading whose segment was "
+             "evicted can no longer be rebased",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultClockLineage}}}},
+        {.name = std::string(settings::kVagentEpistemicSteadyDriftPpm),
+         .notes =
+             "vagent: parts per million, 0 to 10000, the host's steady clock "
+             "may drift from real time. It widens the allowance with which a "
+             "change in the wall-minus-steady offset counts as a jump and "
+             "the uncertainty of a rebased reading",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultSteadyDriftPpm}}}},
+        {.name = std::string(settings::kVagentEpistemicHeartbeatFloorMs),
+         .notes =
+             "vagent: milliseconds, 10 to 60000, the least any duration of a "
+             "source binding (its lifetime, heartbeat or per-predicate data "
+             "interval) may be. A device states its own intervals, so the "
+             "floor keeps one from asking the host for a timer storm",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultHeartbeatFloorMs}}}},
+        {.name  = std::string(settings::kVagentEpistemicFreezeMinReadings),
+         .notes = "vagent: readings, 2 to 4096, a stream must hold inside its "
+                  "freeze window for a declared excitation to judge it, so a "
+                  "window with one reading decides nothing. The readings come "
+                  "from the retained history, so this should be <= "
+                  "vagent.epistemic_history for single-key streams (default 4)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultFreezeMinReadings}}}},
+        {.name  = std::string(settings::kVagentEpistemicFreezeMajority),
+         .notes = "vagent: share in [0.1, 1] of the judged streams of a "
+                  "declared excitation that, all unmoved, leaves the "
+                  "declaration unconfirmed and flags none: the likelier "
+                  "cause is an actuator that did not act",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues = {vagent::runtime::kDefaultFreezeMajority}}}},
+        {.name = std::string(settings::kVagentEpistemicSequenceGapNote),
+         .notes =
+             "vagent: sequences, 1 to 2147483648, a gap above which between "
+             "one issuer's consecutive verified sequences is counted as a "
+             "host diagnostic. Gaps are expected: the sequence space is "
+             "shared by every kind of message the issuer sends",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultSequenceGapNote}}}},
+        {.name    = std::string(settings::kVagentEpistemicGateHalfLife),
+         .notes   = "vagent: counted tested events over which a source's fast "
+                    "residual-gate rejection fraction halves its memory, 1 to "
+                    "1000000 (I4-D1 section 7.2)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicGateHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSuspectFraction),
+         .notes = "vagent: fast gate rejection fraction in (0, 1] at or above "
+                  "which a record reads SUSPECT",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSuspectFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSuspectMinEvents),
+         .notes = "vagent: fast gate estimator weight below which the suspect "
+                  "fraction does not decide, 1 to floor(0.9 * weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSuspectMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateFaultFraction),
+         .notes = "vagent: fast gate rejection fraction in "
+                  "(gate_suspect_fraction, 1] required with the slow pair to "
+                  "latch FAULTED",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateFaultFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateFaultMinEvents),
+         .notes = "vagent: fast gate estimator weight required for FAULTED, "
+                  "gate_suspect_min_events to floor(0.9 * weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateFaultMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowHalfLife),
+         .notes = "vagent: counted tested events over which a source's slow "
+                  "residual-gate rejection fraction halves its memory, 8 * "
+                  "gate_half_life to 1000000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowFraction),
+         .notes = "vagent: slow gate rejection fraction in "
+                  "(gate_suspect_fraction, 1] required with the fast pair to "
+                  "latch FAULTED",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowMinEvents),
+         .notes = "vagent: slow gate estimator weight required for FAULTED, "
+                  "1 to floor(0.9 * slow_weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowMinEvents}}}},
+        {.name    = std::string(settings::kVagentEpistemicLedgerCap),
+         .notes   = "vagent: active label ledger entries per (source, domain, "
+                    "calibration_epoch), 1 to 1024",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicLedgerCap}}}},
+        {.name  = std::string(settings::kVagentEpistemicLedgerGlobalCap),
+         .notes = "vagent: active label ledger entries actor-wide, ledger_cap "
+                  "to 4096",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicLedgerGlobalCap}}}},
+        {.name  = std::string(settings::kVagentEpistemicTokenCap),
+         .notes = "vagent: live commit-point verification tokens held "
+                  "actor-wide, 1 to 512",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultEpistemicTokenCap}}}},
+        {.name = std::string(settings::kVagentEpistemicTokenRetentionTurns),
+         .notes =
+             "vagent: committed actor turns a commit-point verification token "
+             "is retained, 2 to 1000000 and >= verify_pending_life_turns + "
+             "verify_retransmit_bound_turns",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicTokenRetentionTurns}}}},
+        {.name = std::string(settings::kVagentEpistemicVerifyPendingLifeTurns),
+         .notes =
+             "vagent: committed actor turns a pending verification request may "
+             "remain active, 1 to 500000",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {
+                              vagent::runtime::
+                                  kDefaultEpistemicVerifyPendingLifeTurns}}}},
+        {.name =
+             std::string(settings::kVagentEpistemicVerifyRetransmitBoundTurns),
+         .notes = "vagent: committed actor turns reserved for verification "
+                  "retransmission, 1 to 500000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::
+                        kDefaultEpistemicVerifyRetransmitBoundTurns}}}},
+        {.name  = std::string(settings::kVagentAdmissionPauseMs),
+         .notes = "vagent: milliseconds `pauseAdmission` closes an actor's "
+                  "door for when it is not given a ttl, 1000 to 600000. The "
+                  "pause lapses by itself, so a forgotten one cannot close "
+                  "a source for ever; `upgradeQuiescing` renews it across "
+                  "its drain",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultAdmissionPauseMs}}}},
+        {.name    = std::string(settings::kVagentTuiBorders),
+         .notes   = "vagent tui: border glyphs; rounded, single or ascii. "
+                    "Unset picks unicode where the locale is UTF-8",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"rounded"}}}}},
+        {.name    = std::string(settings::kVagentTuiHistorySize),
+         .notes   = "vagent tui: command and query history entries kept; "
+                    "positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{100}}}}},
+        {.name    = std::string(settings::kVagentTuiSplitThreshold),
+         .notes   = "vagent tui: terminal columns from which the registry "
+                    "and work surface share the screen; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{110}}}}},
+        {.name    = std::string(settings::kVagentTuiMaxLogEntries),
+         .notes   = "vagent tui: action log entries kept; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{500}}}}},
+        {.name    = std::string(settings::kVagentTuiQuerySolutionLimit),
+         .notes   = "vagent tui: solutions one REPL query resolves into its "
+                    "page buffer; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{50}}}}},
+        {.name    = std::string(settings::kVagentTuiInspectDepth),
+         .notes   = "vagent tui: deepest compound term the belief view "
+                    "renders; positive",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{32}}}}},
     };
+    // Every bound with a row in limits.hpp: the registry is the one place a
+    // key, its notes and its default are written.
+    for (auto &limit : seedLimitSpecs()) {
+      const auto existing =
+          std::find_if(specs.begin(), specs.end(), [&limit](const auto &spec) {
+            return spec.name == limit.name;
+          });
+      if (existing == specs.end()) {
+        specs.push_back(std::move(limit));
+      } else {
+        *existing = std::move(limit);
+      }
+    }
     break;
 
   case SystemDocKind::UI: {
@@ -1216,12 +2043,13 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
 
   case SystemDocKind::Keymap:
     specs = {
-        {.name = std::string(settings::kModalGlobalCommands),
-         .notes =
-             "Space-separated global commands allowed by modal scopes. "
-             "An empty string disables global commands while a modal is open.",
+        {.name    = std::string(settings::kModalGlobalCommands),
+         .notes   = "Global commands allowed by modal scopes, one command per "
+                    "d.args cell. An empty d.args rank disables global commands "
+                    "while a modal is open.",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"std:xuzz/quit"}}}}},
+                      .defaultValues = {std::string{}}}},
+         .args    = {"std:xuzz/quit"}},
         // Xuzz Core Actions
         {.name    = std::string(settings::kKeymapQuit),
          .notes   = "Shortcut to save and close the application",
@@ -2054,6 +2882,9 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   const auto schemasDim = getOrMakeDim(store, cur, manifold, kDimSchemas);
   getOrMakeDim(store, cur, manifold, kDimAlternates);
   getOrMakeDim(store, cur, manifold, kDimDefault);
+  getOrMakeDim(store, cur, manifold, kDimMin);
+  getOrMakeDim(store, cur, manifold, kDimMax);
+  getOrMakeDim(store, cur, manifold, kDimArgs);
 
   // Set home cell description of dimensions in use
   constexpr std::string_view kHomeDesc =
@@ -2073,7 +2904,10 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "expected type clones\n"
       "- d.alternates: alternative schema shape choices (posward between blank "
       "cells)\n"
-      "- d.default: default value cell (posward from each schema type clone)";
+      "- d.default: default value cell (posward from each schema type clone)\n"
+      "- d.min, d.max: an integer type's inclusive bounds, one cell each "
+      "(posward from the schema type clone)\n"
+      "- d.args: cell arguments, one cell each (posward from the setting)";
   cur      = store.setCellText(cur, home, kHomeDesc);
   manifold = store.rebuildManifold(cur);
 
@@ -2124,6 +2958,109 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   return cur;
 }
 
+namespace {
+/// A cell's value as settings read it: its typed bits when it carries them
+/// (R6), its text otherwise. Never parses the text.
+template <typename ManifoldT>
+CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
+                      const SpanReader &reader) {
+  const auto asValue = [](const auto bits) { return CellValue{bits}; };
+  const auto typed =
+      manifold.asDouble(cell)
+          .transform(asValue)
+          .or_else([&] { return manifold.asInt64(cell).transform(asValue); })
+          .or_else([&] { return manifold.asBool(cell).transform(asValue); });
+  return typed ? *typed : CellValue{manifold.textOf(cell, reader)};
+}
+
+} // namespace
+
+namespace {
+
+/// How a setting's notes end for a bounded integer row: `; range: <min> to
+/// <max>`. The part before it is the row's role and is left alone.
+constexpr std::string_view kRangeNotesMarker = "; range: ";
+
+std::string_view withoutRangeNotes(const std::string_view notes) {
+  const auto at = notes.rfind(kRangeNotesMarker);
+  return at == std::string_view::npos ? notes : notes.substr(0, at);
+}
+
+std::string_view rangeNotesOf(const std::string_view notes) {
+  const auto at = notes.rfind(kRangeNotesMarker);
+  return at == std::string_view::npos ? std::string_view{} : notes.substr(at);
+}
+
+struct BoundDims {
+  zigzag::DimRef schemas, min, max, values, notes;
+};
+
+/// Writes @p spec's integer bounds, and the range text of its notes, onto the
+/// existing setting @p master, and leaves its value alone. A stored value the
+/// new range refuses is kept and named in a warning: the reader refuses it and
+/// uses the default.
+MicroversionId refreshBounds(Store &store, MicroversionId cur,
+                             const zigzag::CellRef master,
+                             const SettingSpec &spec, const BoundDims dims) {
+  if (spec.schemas.empty() || spec.schemas.front().bounds.empty()) return cur;
+  const auto &want   = spec.schemas.front().bounds;
+  const auto &reader = static_cast<const SpanReader &>(store);
+  const auto fold    = [&] { return store.rebuildManifold(cur); };
+  auto folded        = fold();
+
+  const auto blank = zigzag::step(folded, master, dims.schemas);
+  if (!blank) return cur;
+  const auto types = zigzag::rankAfter(folded, *blank, dims.schemas) |
+                     std::ranges::to<std::vector>();
+  for (std::size_t i = 0; i < types.size() && i < want.size(); ++i) {
+    const auto put = [&](const std::optional<std::int64_t> bound,
+                         const zigzag::DimRef dim) {
+      if (!bound) return;
+      folded = fold();
+      if (const auto cell = zigzag::step(folded, types[i], dim)) {
+        const auto have     = cellValueOf(folded, *cell, reader);
+        const auto *const n = std::get_if<std::int64_t>(&have);
+        if (n != nullptr && *n == *bound) return;
+        cur = store.setScalar(cur, *cell, *bound);
+        return;
+      }
+      zigzag::CellRef ref{zigzag::noCell};
+      cur    = makeValueCell(store, cur, CellValue{*bound}, ref);
+      folded = fold();
+      cur    = store.setLink(cur, types[i], dim, zigzag::DimVector::POS, ref);
+    };
+    put(want[i].min, dims.min);
+    put(want[i].max, dims.max);
+  }
+
+  folded = fold();
+  if (const auto notesCell = zigzag::step(folded, master, dims.notes)) {
+    const auto have   = folded.textOf(*notesCell, reader);
+    const auto suffix = rangeNotesOf(spec.notes);
+    if (!suffix.empty() && rangeNotesOf(have) != suffix) {
+      cur = store.setCellText(cur, *notesCell,
+                              std::string{withoutRangeNotes(have)} +
+                                  std::string{suffix});
+    }
+  }
+
+  folded = fold();
+  if (const auto valueCell = zigzag::step(folded, master, dims.values)) {
+    const auto stored   = cellValueOf(folded, *valueCell, reader);
+    const auto *const n = std::get_if<std::int64_t>(&stored);
+    if (n != nullptr && !want.empty() &&
+        ((want.front().min && *n < *want.front().min) ||
+         (want.front().max && *n > *want.front().max))) {
+      GLEDITOR_LOG_WARN("xuzz.settings",
+                        "{} is {}, outside its range; the value is kept and "
+                        "the default applies until it is edited",
+                        spec.name, *n);
+    }
+  }
+  return cur;
+}
+} // namespace
+
 MicroversionId ensureSetting(Store &store,
                              const std::optional<MicroversionId> parent,
                              const SettingSpec &spec) {
@@ -2154,6 +3091,9 @@ MicroversionId ensureSetting(Store &store,
   const auto schemasDim     = getOrMakeDim(store, cur, localM, kDimSchemas);
   const auto altsDim        = getOrMakeDim(store, cur, localM, kDimAlternates);
   const auto defaultDim     = getOrMakeDim(store, cur, localM, kDimDefault);
+  const auto minDim         = getOrMakeDim(store, cur, localM, kDimMin);
+  const auto maxDim         = getOrMakeDim(store, cur, localM, kDimMax);
+  const auto argsDim        = getOrMakeDim(store, cur, localM, kDimArgs);
   folded                    = localM;
   const zigzag::Manifold *m = &folded.value();
   const auto &reader        = static_cast<const SpanReader &>(store);
@@ -2162,14 +3102,35 @@ MicroversionId ensureSetting(Store &store,
     throw std::logic_error("system settings version has no home cell");
   }
 
-  // A master setting cell already on d.vars means there is nothing to mint.
-  if (cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m, spec.name, reader)) {
-    return cur;
+  // A dotted name is its own identity: its master cell is on d.vars already.
+  // An explicit path is checked in its group below, because the same leaf may
+  // legitimately exist in another group.
+  if (!spec.groupPath) {
+    if (const auto master = cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m,
+                                      spec.name, reader)) {
+      // The row exists and its value is the user's. Its bounds and their text
+      // are the registry's, so they are written again from the spec: a store
+      // from before ranges gets them, and a changed registry reaches a row
+      // seeded earlier (design/projects/limits-as-settings.md §7.3).
+      return refreshBounds(store, cur, *master, spec,
+                           {schemasDim, minDim, maxDim, valuesDim, notesDim});
+    }
   }
   const auto lastMasterVar = zigzag::rankTail(*m, *home, varsDim);
 
-  // Parse group hierarchy tokens
-  const auto tokens = splitTokens(spec.name, '.');
+  // Parse group hierarchy tokens, or take the path as given.
+  auto tokens = spec.groupPath ? *spec.groupPath : splitTokens(spec.name, '.');
+  if (spec.groupPath) {
+    tokens.push_back(spec.name);
+  }
+  const std::string masterName = spec.groupPath ? [&] {
+    std::string joined;
+    for (const auto &token : tokens) {
+      joined += (joined.empty() ? "" : ".") + token;
+    }
+    return joined;
+  }()
+                                                : spec.name;
   const auto emptyGroupCell =
       m->linked(*home, groupsDim, zigzag::DimVector::POS);
 
@@ -2232,8 +3193,14 @@ MicroversionId ensureSetting(Store &store,
     targetGroupCell = currentGroup;
   }
 
+  if (spec.groupPath &&
+      cellNamed(zigzag::rankAfter(*m, targetGroupCell, varsDim), *m,
+                tokens.back(), reader)) {
+    return cur;
+  }
+
   // Mint master setting cell on d.vars from home
-  cur                   = store.makeCell(cur, spec.name);
+  cur                   = store.makeCell(cur, masterName);
   const auto masterCell = store.cellRefOf(cur).value();
   folded                = store.rebuildManifold(cur);
   m                     = &folded.value();
@@ -2269,6 +3236,17 @@ MicroversionId ensureSetting(Store &store,
                            noteRef);
     folded = store.rebuildManifold(cur);
     m      = &folded.value();
+  }
+
+  // Cell arguments: one cell each along d.args from the master.
+  auto prevArg = masterCell;
+  for (const auto &arg : spec.args) {
+    cur                = store.makeCell(cur, arg);
+    const auto argCell = store.cellRefOf(cur).value();
+    cur = store.setLink(cur, prevArg, argsDim, zigzag::DimVector::POS, argCell);
+    folded  = store.rebuildManifold(cur);
+    m       = &folded.value();
+    prevArg = argCell;
   }
 
   // Schemas and defaults
@@ -2331,6 +3309,24 @@ MicroversionId ensureSetting(Store &store,
                                defValRef);
         folded = store.rebuildManifold(cur);
         m      = &folded.value();
+      }
+
+      // Integer bounds, each a scalar cell on its own dimension.
+      if (i < shape.bounds.size()) {
+        const auto putBound = [&](const std::optional<std::int64_t> bound,
+                                  const zigzag::DimRef dim) {
+          if (!bound) return;
+          zigzag::CellRef boundRef{zigzag::noCell};
+          cur    = makeValueCell(store, cur, CellValue{*bound}, boundRef);
+          folded = store.rebuildManifold(cur);
+          m      = &folded.value();
+          cur    = store.setLink(cur, typeRef, dim, zigzag::DimVector::POS,
+                                 boundRef);
+          folded = store.rebuildManifold(cur);
+          m      = &folded.value();
+        };
+        putBound(shape.bounds[i].min, minDim);
+        putBound(shape.bounds[i].max, maxDim);
       }
     }
   }
@@ -2478,20 +3474,6 @@ SystemStoreModel::fromStore(const Store &store,
 }
 
 namespace {
-/// A cell's value as settings read it: its typed bits when it carries them
-/// (R6), its text otherwise. Never parses the text.
-template <typename ManifoldT>
-CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
-                      const SpanReader &reader) {
-  const auto asValue = [](const auto bits) { return CellValue{bits}; };
-  const auto typed =
-      manifold.asDouble(cell)
-          .transform(asValue)
-          .or_else([&] { return manifold.asInt64(cell).transform(asValue); })
-          .or_else([&] { return manifold.asBool(cell).transform(asValue); });
-  return typed ? *typed : CellValue{manifold.textOf(cell, reader)};
-}
-
 struct NullSpanReader final : public SpanReader {
   [[nodiscard]] std::string read(const PrimediaSpan & /*span*/) const override {
     return {};
@@ -2531,6 +3513,10 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
   const auto schemasDim   = dim(kDimSchemas);
   const auto altsDim      = dim(kDimAlternates);
   const auto defaultDim   = dim(kDimDefault);
+  const auto minDim       = dim(kDimMin);
+  const auto maxDim       = dim(kDimMax);
+  const auto cloneDim     = dim(kDimClone);
+  const auto argsDim      = dim(kDimArgs);
 
   const auto text = [&](const zigzag::CellRef cell) {
     return manifold.textOf(cell, *reader);
@@ -2571,6 +3557,38 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
                   std::views::transform(readGroupNode) |
                   std::ranges::to<std::vector>();
 
+  // Where each master setting hangs, read off the group cells: a master's
+  // clone sits on d.vars under its group and d.clone leads back to the master.
+  // The path is therefore what the store holds, not a reading of the name.
+  struct Placement {
+    std::vector<std::string> path;
+    std::string leaf;
+  };
+  std::unordered_map<zigzag::CellRef, Placement> placements;
+  if (cloneDim) {
+    std::function<void(const zigzag::CellRef, std::vector<std::string>)> place =
+        [&](const zigzag::CellRef gCell, std::vector<std::string> path) {
+          for (const auto clone : zigzag::rankAfter(manifold, gCell, varsDim)) {
+            if (const auto master =
+                    manifold.linked(clone, *cloneDim, zigzag::DimVector::NEG)) {
+              placements.emplace(*master, Placement{path, text(clone)});
+            }
+          }
+          if (const auto head = zigzag::step(manifold, gCell, subgroupsDim)) {
+            for (const auto sub : zigzag::rank(manifold, *head, groupsDim)) {
+              auto below = path;
+              below.push_back(text(sub));
+              place(sub, std::move(below));
+            }
+          }
+        };
+    for (const auto top : zigzag::rankAfter(manifold, homeCell, groupsDim)) {
+      std::vector<std::string> path;
+      if (const auto name = text(top); !name.empty()) path.push_back(name);
+      place(top, std::move(path));
+    }
+  }
+
   // One alternative schema: the type clones on d.schemas after its blank
   // cell, each with its default on d.default when it has one.
   const auto shapeOf = [&](const zigzag::CellRef blank) {
@@ -2581,6 +3599,15 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
       if (const auto def = zigzag::step(manifold, typeClone, defaultDim)) {
         shape.defaultValues.push_back(valueOf(*def));
       }
+      const auto boundOf = [&](const std::optional<zigzag::DimRef> dimension) {
+        return zigzag::step(manifold, typeClone, dimension)
+            .transform(valueOf)
+            .and_then([](const CellValue &value) {
+              const auto *const n = std::get_if<std::int64_t>(&value);
+              return n != nullptr ? std::optional{*n} : std::nullopt;
+            });
+      };
+      shape.bounds.push_back({.min = boundOf(minDim), .max = boundOf(maxDim)});
     }
     return shape;
   };
@@ -2588,11 +3615,23 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
   // Read master settings along d.vars
   for (const auto setCell : zigzag::rankAfter(manifold, homeCell, varsDim)) {
     SettingEntry entry;
-    entry.nameCell  = setCell;
-    entry.name      = text(setCell);
-    entry.groupPath = splitTokens(entry.name, '.');
-    if (!entry.groupPath.empty()) {
-      entry.groupPath.pop_back();
+    entry.nameCell = setCell;
+    entry.name     = text(setCell);
+    if (const auto placed = placements.find(setCell);
+        placed != placements.end()) {
+      entry.groupPath = placed->second.path;
+      entry.leafName  = placed->second.leaf;
+    } else {
+      // A store with no clone cells for this setting: the name is all there is.
+      entry.groupPath = splitTokens(entry.name, '.');
+      if (!entry.groupPath.empty()) {
+        entry.leafName = entry.groupPath.back();
+        entry.groupPath.pop_back();
+      }
+    }
+    if (argsDim) {
+      entry.args = zigzag::rankAfter(manifold, setCell, *argsDim) |
+                   std::views::transform(text) | std::ranges::to<std::vector>();
     }
     entry.notes = noteOf(setCell).value_or(std::string{});
 
@@ -2618,7 +3657,8 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
 
     // Validate
     std::string err;
-    if (!validate(entry.schema, entry.value, &err)) {
+    // Types only: a bound is a write-time rule (see validate).
+    if (!validateWith(entry.schema, entry.value.elements, &err, false)) {
       entry.isValid         = false;
       entry.validationError = err;
       model.isValid_        = false;
@@ -2645,6 +3685,14 @@ gleditor::cpp26::optional<const SettingEntry &>
 SystemStoreModel::find(const std::string_view name) const noexcept {
   return gleditor::findRef(
       settings_, [name](const SettingEntry &s) { return s.name == name; });
+}
+
+gleditor::cpp26::optional<const SettingEntry &>
+SystemStoreModel::findIn(const std::span<const std::string> groupPath,
+                         const std::string_view leaf) const noexcept {
+  return gleditor::findRef(settings_, [&](const SettingEntry &s) {
+    return s.leafName == leaf && std::ranges::equal(s.groupPath, groupPath);
+  });
 }
 
 namespace {
@@ -2832,19 +3880,7 @@ SystemStoreModel::getStringList(const std::string_view name) const {
 bool SystemStoreModel::validate(const SettingSchema &schema,
                                 const std::span<const CellValue> values,
                                 std::string *const errOut) {
-  if (schema.alternatives.empty()) {
-    return true;
-  }
-  std::string lastErr;
-  for (const auto &alt : schema.alternatives) {
-    if (matchShape(alt, values, &lastErr)) {
-      return true;
-    }
-  }
-  if (errOut != nullptr) {
-    *errOut = "No schema alternative matched (" + lastErr + ")";
-  }
-  return false;
+  return validateWith(schema, values, errOut, true);
 }
 
 bool SystemStoreModel::validate(const SettingSchema &schema,
@@ -2864,6 +3900,15 @@ MicroversionId SystemStoreModel::updateSetting(
                                 "' not found in store");
   }
 
+  return updateEntry(store, curVer, *entry, values);
+}
+
+MicroversionId
+SystemStoreModel::updateEntry(Store &store, const MicroversionId curVer,
+                              const SettingEntry &entry_,
+                              const std::span<const CellValue> values) {
+  const auto *entry           = &entry_;
+  const std::string_view name = entry_.name;
   std::string err;
   if (!validate(entry->schema, values, &err)) {
     throw std::invalid_argument("Schema violation for setting '" +
@@ -2950,6 +3995,39 @@ MicroversionId setSetting(Store &store,
                           const std::string_view name,
                           const std::span<const CellValue> values) {
   return SystemStoreModel::updateSetting(store, parent, name, values);
+}
+
+MicroversionId setSettingIn(Store &store,
+                            const std::optional<MicroversionId> parent,
+                            const std::span<const std::string> groupPath,
+                            const std::string_view leaf,
+                            const CellValue &value) {
+  const auto version = parent.value_or(store.primaryCurrentVersion());
+  const auto model   = SystemStoreModel::fromStore(store, version);
+  const auto entry   = model.findIn(groupPath, leaf);
+  if (!entry) {
+    throw std::invalid_argument("Setting '" + std::string(leaf) +
+                                "' not found in its group");
+  }
+  return SystemStoreModel::updateEntry(store, version, *entry,
+                                       std::span<const CellValue>{&value, 1});
+}
+
+void requireKeymapShape(const Store &store) {
+  if (store.opCount() == 0 || !store.homeCell()) return;
+  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
+  const auto resolves = [&](const std::string_view name) {
+    return manifold.dimensionNamed(name, store).has_value();
+  };
+  const bool readable = std::ranges::all_of(
+      std::array{kDimVars, kDimValues, kDimGroups, kDimSubgroups, kDimClone},
+      resolves);
+  if (readable && !resolves(kDimArgs)) {
+    throw KeymapShapeUnreadable(
+        "the keymap has no d.args dimension: it was written before a "
+        "binding's call arguments were cells, and it may name them in the "
+        "binding's own name");
+  }
 }
 
 MicroversionId resetSettingToDefault(Store &store,
@@ -3214,13 +4292,16 @@ KeymapConfig KeymapConfig::fromStore(const Store &store) {
   const auto model = SystemStoreModel::fromStore(store);
   for (const auto &s : model.settings()) {
     if (s.name == settings::kModalGlobalCommands) {
-      cfg.modalGlobalCommands.clear();
-      std::istringstream commands(s.value.asString(0));
-      for (std::string command; commands >> command;) {
-        cfg.modalGlobalCommands.push_back(std::move(command));
-      }
+      cfg.modalGlobalCommands = s.args;
+    } else if (s.groupPath.size() == 1 &&
+               s.groupPath.front() == kKeymapMacroGroup) {
+      // A macro's value is a query, not a key combination; the host loads it.
+      continue;
     } else {
       cfg.bindings.emplace_back(s.name, s.value.asString(0));
+      if (!s.args.empty()) {
+        cfg.arguments.emplace(s.name, s.args);
+      }
     }
   }
   return cfg;
