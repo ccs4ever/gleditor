@@ -9,7 +9,10 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <limits>
+#include <optional>
 #include <sstream>
+#include <system_error>
 
 #include "common/ui/tui/viewport.hpp"
 #include "common/xanadu/identity/identity_layout.hpp"
@@ -55,6 +58,28 @@ std::vector<CommandToken> tokenize(std::string_view line) {
   }
   if (!cur.text.empty()) tokens.push_back(std::move(cur));
   return tokens;
+}
+
+/// Parses an `advance` duration: `<N>ms`, `<N>s` or a bare `<N>` (ms).
+/// The whole number must parse; a missing or malformed number, or a seconds
+/// value whose millisecond count overflows, yields nullopt.
+std::optional<long long> parseAdvanceMillis(std::string_view s) {
+  long long scale = 1;
+  if (s.ends_with("ms")) {
+    s.remove_suffix(2);
+  } else if (s.ends_with("s")) {
+    s.remove_suffix(1);
+    scale = 1000;
+  }
+  long long value = 0;
+  const auto *end = s.data() + s.size();
+  auto [ptr, ec]  = std::from_chars(s.data(), end, value);
+  if (s.empty() || ec != std::errc{} || ptr != end) return std::nullopt;
+  if (value > std::numeric_limits<long long>::max() / scale ||
+      value < std::numeric_limits<long long>::min() / scale) {
+    return std::nullopt;
+  }
+  return value * scale;
 }
 
 runtime::WireValue parseWireValue(std::string_view s, bool quoted) {
@@ -793,16 +818,12 @@ AgentTui::executeCommand(std::string_view cmdLine) {
   if (cmd == "advance") {
     long long ms = 1000;
     if (tokens.size() > 1) {
-      std::string s = tokens[1];
-      if (s.ends_with("ms")) {
-        s.resize(s.size() - 2);
-        ms = std::stoll(s);
-      } else if (s.ends_with("s")) {
-        s.resize(s.size() - 1);
-        ms = std::stoll(s) * 1000;
-      } else {
-        ms = std::stoll(s);
+      auto parsed = parseAdvanceMillis(tokens[1]);
+      if (!parsed) {
+        return std::unexpected(std::format(
+            "Invalid duration '{}'. Usage: advance <N>[ms|s]", tokens[1]));
       }
+      ms = *parsed;
     }
     advanceClock(std::chrono::milliseconds(ms));
     return std::format("Advanced {}ms", ms);
