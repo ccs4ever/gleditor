@@ -1,6 +1,7 @@
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
 #include "common/xanadu/vagent/runtime/agent_executor_internal.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
@@ -113,19 +114,28 @@ constexpr std::string_view kStopType = "Stop";
 /// A host event that raises another keeps the actor busy; this many rounds of
 /// them run in one executor call and the rest wait for the next tick, so a
 /// handler that provokes its own event cannot hold the owner thread.
-constexpr std::size_t kMaxHostEventRounds = 8;
+[[nodiscard]] std::size_t maxHostEventRounds() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxHostEventRounds);
+}
 
 /// A periodic timer that fell far behind (a suspended host, a long manual
 /// advance) delivers at most this many missed periods at once and skips the
 /// rest, so a tick cannot be turned into an unbounded burst of turns.
-constexpr std::int64_t kMaxTimerCatchUp = 64;
+[[nodiscard]] std::int64_t maxTimerCatchUp() {
+  return vagentLimits()->runtime.maxTimerCatchUp;
+}
 
 /// A sender's floor is tracked per sender prefix; a peer cannot be allowed to
 /// grow the table without bound by inventing prefixes.
-constexpr std::size_t kMaxTrackedFloors = 4096;
+[[nodiscard]] std::size_t maxTrackedFloors() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxTrackedFloors);
+}
 
-/// ActorMessage::isValid caps `value` here.
-constexpr std::size_t kMaxMessageValue = 32768;
+/// `ActorMessage::isValid` caps `value` here
+/// (`vagent.runtime.max_message_value_bytes`).
+[[nodiscard]] std::size_t maxMessageValue() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxMessageValueBytes);
+}
 
 constexpr std::string_view kFailCycles     = "cycles";
 constexpr std::string_view kFailFuel       = "fuel";
@@ -1345,7 +1355,7 @@ AgentExecutor::handleSend(State &state, const ActorExecution &execution,
       envelope.floor.starts_with(prefix)) {
     auto known = state.floors.find(prefix);
     if (known == state.floors.end() &&
-        state.floors.size() < kMaxTrackedFloors) {
+        state.floors.size() < maxTrackedFloors()) {
       known = state.floors.emplace(prefix, envelope.floor).first;
     } else if (known != state.floors.end() && known->second < envelope.floor) {
       known->second = envelope.floor;
@@ -2205,7 +2215,7 @@ void AgentExecutor::settle(State &state, CellRef cursor,
                            const ActorGrant &grant, WorkerContext &context) {
   std::size_t ingested     = 0;
   std::size_t controlTurns = 0;
-  for (std::size_t round = 0; round < kMaxHostEventRounds && state.context &&
+  for (std::size_t round = 0; round < maxHostEventRounds() && state.context &&
                               !state.hostEvents.empty();
        ++round) {
     auto batch = std::exchange(state.hostEvents, {});
@@ -2977,7 +2987,7 @@ bool AgentExecutor::fireDueTimers(State &state, std::int64_t nowMillis) {
       WireRecord fields;
       fields.names  = body->names;
       fields.values = body->values;
-      for (std::int64_t n = 0; n < std::min(missed, kMaxTimerCatchUp); ++n) {
+      for (std::int64_t n = 0; n < std::min(missed, maxTimerCatchUp()); ++n) {
         raise(state, body->type, fields);
         fired = true;
       }
@@ -3204,7 +3214,7 @@ bool AgentExecutor::sendEnvelope(State &state, std::uint64_t turn,
   }
   envelope.floor   = floorFor(state, turn);
   const auto bytes = encodeEnvelope(envelope);
-  if (!bytes || bytes->size() > kMaxMessageValue) {
+  if (!bytes || bytes->size() > maxMessageValue()) {
     bumpStat(state, kStatSendFailed);
     return false;
   }
@@ -5250,7 +5260,9 @@ std::chrono::system_clock::time_point fromMillis(std::int64_t millis) {
 
 /// Bound on `$cancelled`: a peer that cancels ids that never arrive must not
 /// grow the list for the life of the agent.
-constexpr std::size_t kMaxCancelled = 1024;
+[[nodiscard]] std::size_t maxCancelled() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxCancelled);
+}
 
 bool expired(const WireValue &entry, std::int64_t nowMillis) {
   const auto *r = std::get_if<WireRecord>(&entry.data);
@@ -5493,7 +5505,7 @@ void AgentExecutor::receiveCancel(State &state, const Envelope &envelope) {
   auto list = readCancelled(state);
   std::erase_if(
       list, [&](const WireValue &entry) { return expired(entry, nowMillis); });
-  while (list.size() >= kMaxCancelled) list.erase(list.begin());
+  while (list.size() >= maxCancelled()) list.erase(list.begin());
   WireRecord entry;
   entry.type = std::string(kCancelledRecord);
   entry.set(std::string(kCancelledId), WireValue::text(id));
@@ -5527,7 +5539,7 @@ AgentExecutor::answerAsk(State &state, const ActorExecution &execution,
   const auto bytes = encodeReply(Reply{outcome.answer, {}});
   if (!bytes) return fault(kFaultRemote);
   // The answer rides in one message (§7.1).
-  if (bytes->size() > kMaxMessageValue) return fault(kFaultTooLarge);
+  if (bytes->size() > maxMessageValue()) return fault(kFaultTooLarge);
   return *bytes;
 }
 

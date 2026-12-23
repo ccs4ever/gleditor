@@ -576,7 +576,7 @@ struct EpistemicAdapter::State {
               std::chrono::nanoseconds(at.steady))));
       pendingReports.push_back(
           {row.pid, report.principal, incarnation, sequence, h});
-      if (pendingReports.size() > kMaxPendingSettles)
+      if (pendingReports.size() > maxPendingSettles())
         pendingReports.pop_front();
     }
     return receipt;
@@ -781,7 +781,7 @@ struct EpistemicAdapter::State {
     trackUncertainty(row, receipt, at);
     if (receipt) {
       pending.push_back({row.pid, c.principal, c.incarnation, c.eventId, h});
-      if (pending.size() > kMaxPendingSettles) pending.pop_front();
+      if (pending.size() > maxPendingSettles()) pending.pop_front();
     } else if (incarnation == row.binding.incarnation &&
                outcomeClassOf(epistemicRefusalName(receipt.error())) ==
                    OutcomeClass::Terminal) {

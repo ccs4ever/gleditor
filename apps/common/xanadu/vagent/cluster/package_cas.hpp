@@ -17,11 +17,10 @@
 #include <vector>
 
 #include "common/xanadu/torrent.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu::vagent::cluster {
 
-inline constexpr std::uint64_t kDefaultCasMaxBytes =
-    10ULL * 1024 * 1024 * 1024;                             // 10 GiB
 inline constexpr double kDefaultLowWatermarkFraction = 0.8; // 80%
 
 enum class CasError {
@@ -41,7 +40,7 @@ enum class CasError {
 
 struct CasOptions {
   std::filesystem::path casDir;
-  std::uint64_t maxBytes{kDefaultCasMaxBytes};
+  std::uint64_t maxBytes{vagentLimits()->cluster.casMaxBytes};
   double lowWatermarkFraction{kDefaultLowWatermarkFraction};
 };
 

@@ -377,12 +377,12 @@ SignedVerifier::admit(const TransportPeer &peer, const SteadyTime now) {
   };
   auto found = budgets.find(peer.principal);
   if (found == budgets.end()) {
-    if (budgets.size() >= kMaxPeerBudgets)
+    if (budgets.size() >= maxPeerBudgets())
       std::erase_if(budgets, [&](auto &entry) {
         refill(entry.second);
         return entry.second.tokens >= rate;
       });
-    if (budgets.size() >= kMaxPeerBudgets)
+    if (budgets.size() >= maxPeerBudgets())
       return Refusal(EpistemicRefusal::IngressBackpressure);
     found = budgets.emplace(peer.principal, State::Budget{rate, now}).first;
   }

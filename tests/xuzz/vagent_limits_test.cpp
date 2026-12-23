@@ -18,6 +18,7 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vagent/runtime/parser.hpp"
 #include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace {
@@ -51,6 +52,30 @@ constexpr Seeded kSeeded[]{
     {"vagent.inlang.check_cycles", 10'000'000},
     {"vagent.inlang.emit_cycles", 10'000'000},
     {"vagent.image.cache_limit", 8},
+    {"vagent.runtime.parse_max_nesting", 200},
+    {"vagent.runtime.max_host_event_rounds", 8},
+    {"vagent.runtime.max_timer_catch_up", 64},
+    {"vagent.runtime.max_tracked_floors", 4096},
+    {"vagent.runtime.max_message_value_bytes", 32768},
+    {"vagent.runtime.max_cancelled", 1024},
+    {"vagent.runtime.max_rebase_answers", 64},
+    {"vagent.runtime.max_pending_device_reports", 16},
+    {"vagent.runtime.max_pending_settles", 4096},
+    {"vagent.runtime.max_peer_budgets", 4096},
+    {"vagent.runtime.max_health_grants", 16},
+    {"vagent.runtime.max_health_grant_actions", 4096},
+    {"vagent.runtime.max_health_grant_lifetime_hours", 24},
+    {"vagent.runtime.local_max_cells", 1 << 22},
+    {"vagent.runtime.local_max_solutions", 1 << 12},
+    {"vagent.runtime.local_max_mailbox_bytes", 1 << 20},
+    {"vagent.cluster.max_message_bytes", 64LL * 1024 * 1024},
+    {"vagent.cluster.egress_buffer_bytes", 16LL * 1024 * 1024},
+    {"vagent.cluster.turns_per_poll", 16},
+    {"vagent.cluster.cas_max_bytes", 10LL * 1024 * 1024 * 1024},
+    {"vagent.cluster.max_package_bytes", 64LL * 1024 * 1024},
+    {"vagent.cluster.max_pending_fetches", 32},
+    {"vagent.cluster.max_pending_fetches_per_peer", 4},
+    {"vagent.cluster.fetch_timeout_ms", 30'000},
 };
 
 TEST(VagentLimitsTest, EveryRowIsSeededWithItsOldDefaultAndNamesItsRole) {
@@ -123,6 +148,28 @@ TEST(VagentLimitsTest, TheResolverSharesTheCheckerRowsRatherThanKeepingItsOwn) {
   EXPECT_EQ(check.maxResolutionWork, 7U);
   EXPECT_EQ(resolve.maxExpressionDepth, 9U);
   EXPECT_EQ(check.maxExpressionDepth, 9U);
+}
+
+TEST(VagentLimitsTest, TheRuntimeParserReadsItsNestingRowAndNamesIt) {
+  const xanadu::vagent::ScopedVagentLimits restore{
+      xanadu::vagent::vagentSnapshot(), *xanadu::vagent::vagentLimits()};
+  const std::string deep = std::string(50, '(') + "1" + std::string(50, ')');
+  // 200 levels by default: 50 parses.
+  EXPECT_TRUE(
+      xanadu::vagent::runtime::Parser(deep).parseExpression().has_value());
+  auto limits = xanadu::EngineLimits{};
+  ASSERT_TRUE(limits.set("vagent.runtime.parse_max_nesting", 10));
+  limits.applyLanguages();
+  const auto stopped = xanadu::vagent::runtime::Parser(deep).parseExpression();
+  ASSERT_FALSE(stopped.has_value());
+  EXPECT_EQ(stopped.error().code,
+            xanadu::vagent::runtime::ParseErrorCode::NestingTooDeep);
+  EXPECT_EQ(stopped.error().limitKey, "vagent.runtime.parse_max_nesting");
+}
+
+TEST(VagentLimitsTest, TheLocalHostAsksForTheMeshRowItIsBoundedBy) {
+  EXPECT_FALSE(xanadu::findLimit("vagent.runtime.local_max_output_bytes"));
+  EXPECT_TRUE(xanadu::findLimit("mesh.actor.max_grant_output_bytes"));
 }
 
 TEST(VagentLimitsTest, TheExecutorRowsAreOneSharedSetForBothFrontEnds) {

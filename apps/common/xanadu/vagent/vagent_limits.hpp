@@ -53,6 +53,8 @@ inline constexpr std::string_view kCompileMaxNodes = "vagent.compile.max_nodes";
 inline constexpr std::string_view kCompileMaxDepth = "vagent.compile.max_depth";
 inline constexpr std::string_view kCompileStaticFuel =
     "vagent.compile.static_fuel";
+inline constexpr std::string_view kRuntimeParseMaxNesting =
+    "vagent.runtime.parse_max_nesting";
 } // namespace limit
 
 /// The actor-executor bounds (design/vagent-actor-executor.md §4.1/§4.2) and
@@ -288,6 +290,123 @@ inline constexpr std::array kImageLimitRows{
         "the cache counts entries, not bytes)"),
 };
 
+/// The runtime front end's bounds (`vagent/runtime/`), the ones that were
+/// constants in `agent_executor*.cpp`, `health_grants.hpp`, `parser.cpp` and
+/// `program.cpp`. The local host's output-byte grant is not here: it is
+/// `mesh.actor.max_grant_output_bytes`, which means the same thing.
+struct RuntimeBounds {
+  std::uint64_t parseMaxNesting{200};
+  std::uint64_t maxHostEventRounds{8};
+  std::int64_t maxTimerCatchUp{64};
+  std::uint64_t maxTrackedFloors{4096};
+  std::uint64_t maxMessageValueBytes{32'768};
+  std::uint64_t maxCancelled{1024};
+  std::uint64_t maxRebaseAnswers{64};
+  std::uint64_t maxPendingDeviceReports{16};
+  std::uint64_t maxPendingSettles{4096};
+  std::uint64_t maxPeerBudgets{4096};
+  std::uint64_t maxHealthGrants{16};
+  std::uint64_t maxHealthGrantActions{4096};
+  std::uint64_t maxHealthGrantLifetimeHours{24};
+  std::uint64_t localMaxCells{std::uint64_t{1} << 22};
+  std::uint64_t localMaxSolutions{std::uint64_t{1} << 12};
+  std::uint64_t localMaxMailboxBytes{std::uint64_t{1} << 20};
+  bool operator==(const RuntimeBounds &) const = default;
+};
+
+inline constexpr std::array kRuntimeLimitRows{
+    limitRow<&RuntimeBounds::parseMaxNesting>(
+        limit::kRuntimeParseMaxNesting, "levels",
+        "syntax nesting the runtime parser accepts (bounds the native stack "
+        "on hostile input)"),
+    limitRow<&RuntimeBounds::maxHostEventRounds>(
+        "vagent.runtime.max_host_event_rounds", "rounds",
+        "host-event rounds one turn drains before it yields"),
+    limitRow<&RuntimeBounds::maxTimerCatchUp>(
+        "vagent.runtime.max_timer_catch_up", "firings",
+        "missed periodic firings one turn replays after a stall"),
+    limitRow<&RuntimeBounds::maxTrackedFloors>(
+        "vagent.runtime.max_tracked_floors", "floors",
+        "per-source sequence floors an agent tracks"),
+    limitRow<&RuntimeBounds::maxMessageValueBytes>(
+        "vagent.runtime.max_message_value_bytes", "bytes",
+        "one message value, encoded, a turn will send or accept"),
+    limitRow<&RuntimeBounds::maxCancelled>(
+        "vagent.runtime.max_cancelled", "correlations",
+        "cancelled-send correlations remembered per agent"),
+    limitRow<&RuntimeBounds::maxRebaseAnswers>(
+        "vagent.runtime.max_rebase_answers", "answers",
+        "clock-rebase answers kept per ingress"),
+    limitRow<&RuntimeBounds::maxPendingDeviceReports>(
+        "vagent.runtime.max_pending_device_reports", "reports",
+        "device health reports in flight per agent"),
+    limitRow<&RuntimeBounds::maxPendingSettles>(
+        "vagent.runtime.max_pending_settles", "reports",
+        "health reports waiting to settle per adapter"),
+    limitRow<&RuntimeBounds::maxPeerBudgets>(
+        "vagent.runtime.max_peer_budgets", "peers",
+        "per-peer verify budgets the table holds before it refuses a new "
+        "peer"),
+    limitRow<&RuntimeBounds::maxHealthGrants>(
+        "vagent.runtime.max_health_grants", "grants",
+        "health grants one agent may hold"),
+    limitRow<&RuntimeBounds::maxHealthGrantActions>(
+        "vagent.runtime.max_health_grant_actions", "turns",
+        "turns one health grant may cause"),
+    limitRow<&RuntimeBounds::maxHealthGrantLifetimeHours>(
+        "vagent.runtime.max_health_grant_lifetime_hours", "hours",
+        "the longest life a health grant may ask for"),
+    limitRow<&RuntimeBounds::localMaxCells>(
+        "vagent.runtime.local_max_cells", "cells",
+        "live-cell ceiling the local host grants an agent"),
+    limitRow<&RuntimeBounds::localMaxSolutions>(
+        "vagent.runtime.local_max_solutions", "solutions",
+        "solutions one query may return to a locally hosted agent"),
+    limitRow<&RuntimeBounds::localMaxMailboxBytes>(
+        "vagent.runtime.local_max_mailbox_bytes", "bytes",
+        "mailbox bytes the local host grants an agent"),
+};
+
+/// The cluster node's bounds (`vagent/cluster/`).
+struct ClusterBounds {
+  std::uint64_t maxMessageBytes{64ULL * 1024 * 1024};
+  std::uint64_t egressBufferBytes{16ULL * 1024 * 1024};
+  std::uint64_t turnsPerPoll{16};
+  std::uint64_t casMaxBytes{10ULL * 1024 * 1024 * 1024};
+  std::uint64_t maxPackageBytes{64ULL * 1024 * 1024};
+  std::uint64_t maxPendingFetches{32};
+  std::uint64_t maxPendingFetchesPerPeer{4};
+  std::uint64_t fetchTimeoutMs{30'000};
+  bool operator==(const ClusterBounds &) const = default;
+};
+
+inline constexpr std::array kClusterLimitRows{
+    limitRow<&ClusterBounds::maxMessageBytes>(
+        "vagent.cluster.max_message_bytes", "bytes",
+        "one framed cluster message a peer may send"),
+    limitRow<&ClusterBounds::egressBufferBytes>(
+        "vagent.cluster.egress_buffer_bytes", "bytes",
+        "bytes queued for one slow peer before the connection is dropped"),
+    limitRow<&ClusterBounds::turnsPerPoll>(
+        "vagent.cluster.turns_per_poll", "turns",
+        "actor turns one cluster poll runs before it returns to the network"),
+    limitRow<&ClusterBounds::casMaxBytes>(
+        "vagent.cluster.cas_max_bytes", "bytes",
+        "the package store's size before it evicts"),
+    limitRow<&ClusterBounds::maxPackageBytes>(
+        "vagent.cluster.max_package_bytes", "bytes",
+        "one package a peer may serve"),
+    limitRow<&ClusterBounds::maxPendingFetches>(
+        "vagent.cluster.max_pending_fetches", "fetches",
+        "package fetches in flight"),
+    limitRow<&ClusterBounds::maxPendingFetchesPerPeer>(
+        "vagent.cluster.max_pending_fetches_per_peer", "fetches",
+        "package fetches in flight from one peer"),
+    limitRow<&ClusterBounds::fetchTimeoutMs>(
+        "vagent.cluster.fetch_timeout_ms", "milliseconds",
+        "how long a package fetch waits for its peer"),
+};
+
 /// Every vagent bound, grouped by subsystem. A later subsystem adds a member
 /// here and one `add(...)` line in `limits.cpp`.
 struct VagentLimits {
@@ -298,6 +417,8 @@ struct VagentLimits {
   MetaBounds meta{};
   InlangBounds inlang{};
   ImageBounds image{};
+  RuntimeBounds runtime{};
+  ClusterBounds cluster{};
   bool operator==(const VagentLimits &) const = default;
 };
 

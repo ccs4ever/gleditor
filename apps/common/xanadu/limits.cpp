@@ -137,6 +137,10 @@ std::vector<LimitEntry> buildRegistry() {
       vagent::kInlangLimitRows);
   add(entries, &EngineLimits::vagent, &vagent::VagentLimits::image,
       vagent::kImageLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::runtime,
+      vagent::kRuntimeLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::cluster,
+      vagent::kClusterLimitRows);
   return entries;
 }
 

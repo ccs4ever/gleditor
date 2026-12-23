@@ -438,7 +438,7 @@ HealthTokens makeHealthTokens(AgentExecutor &executor,
         {kPrincipals.begin(), kPrincipals.begin() + kGrantedSources},
         {},
         std::chrono::hours(1),
-        kMaxHealthGrantActions};
+        maxHealthGrantActions()};
     for (const auto kind : kinds) g.actions.push_back(kind);
     return executor.grantHealth(pid, g);
   };
