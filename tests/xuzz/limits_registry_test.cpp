@@ -51,6 +51,7 @@ struct Seeded {
 
 constexpr Seeded kMigrated[]{
     {"vortex.module.max_closure_cells", 200'000},
+    {"vortex.module.max_compiler_closure_cells", 2'000'000},
     {"vortex.module.max_manifest_bytes", 4'194'304},
     {"vortex.module.max_descriptor_records", 65'536},
     {"vortex.module.max_dependencies", 1024},
@@ -153,8 +154,14 @@ TEST(LimitsRegistryTest, EveryMigratedRowIsSeededWithItsOldDefaultAndKey) {
 }
 
 TEST(LimitsRegistryTest, TheRegistryHoldsExactlyTheMigratedRows) {
-  EXPECT_EQ(xanadu::limitRegistry().size(), std::size(kMigrated));
+  // The `mesh.` rows are card L5's and are counted in mesh_limits_test.cpp.
+  const auto migrated = [](const auto &entry) {
+    return !entry.key.starts_with("mesh.");
+  };
+  EXPECT_EQ(std::ranges::count_if(xanadu::limitRegistry(), migrated),
+            static_cast<std::ptrdiff_t>(std::size(kMigrated)));
   for (const auto &entry : xanadu::limitRegistry()) {
+    if (!migrated(entry)) continue;
     EXPECT_TRUE(std::ranges::any_of(kMigrated, [&](const Seeded &row) {
       return row.key == entry.key;
     })) << entry.key;

@@ -312,7 +312,6 @@ TEST_F(
   auto settled = finish(scheduler, *accepted);
   EXPECT_EQ(settled.state, FutureState::Failed);
   EXPECT_FALSE(settled.error.empty());
-  EXPECT_EQ(settled.limit, limit::jobMaxRetained);
   EXPECT_EQ(seeds.load(), 0U);
   auto next = j;
   next.requester.arenaEpoch++;
@@ -320,7 +319,9 @@ TEST_F(
   nextGrant.requester = next.requester;
   nextGrant.signature =
       xanadu::signMutableItem(grantSigningBuffer(nextGrant), requesterKeys);
-  EXPECT_FALSE(scheduler.submit(next, nextGrant, peer, now));
+  const auto refused = scheduler.submit(next, nextGrant, peer, now);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().limit, limit::jobMaxRetained);
   EXPECT_EQ(*scheduler.submit(j, g, peer, now), *accepted);
   EXPECT_TRUE(scheduler.forget(*accepted));
   EXPECT_FALSE(scheduler.poll(*accepted));

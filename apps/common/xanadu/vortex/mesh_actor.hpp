@@ -300,7 +300,7 @@ public:
   /// instructions, live cells — so recursive image spawns cannot
   /// multiply resources; the other grant fields cap at the parent's own
   /// grant values.
-  [[nodiscard]] std::expected<ActorPid, ActorError>
+  [[nodiscard]] std::expected<ActorPid, ActorFault>
   spawnImage(const xanadu::identity::Fingerprint &identity,
              const ActorMessage &request,
              std::chrono::system_clock::time_point wallNow,
@@ -462,7 +462,7 @@ private:
   /// authorization, dedup, context mint, limits, cursor, genesis. @p
   /// parentBudget, when non-null, attenuates the issued grant to that
   /// actor's remaining budget before the actor is stored.
-  std::expected<ActorPid, ActorError>
+  std::expected<ActorPid, ActorFault>
   spawnAdmitted(const xanadu::identity::Fingerprint &identity,
                 const ActorMessage &request,
                 std::chrono::system_clock::time_point wallNow,

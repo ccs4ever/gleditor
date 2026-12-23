@@ -183,7 +183,7 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   return spawnAdmitted(identity, request, wallNow, std::move(lineage), nullptr);
 }
 
-std::expected<ActorPid, ActorError>
+std::expected<ActorPid, ActorFault>
 MeshActorRuntime::spawnImage(const xanadu::identity::Fingerprint &identity,
                              const ActorMessage &request,
                              std::chrono::system_clock::time_point wallNow,
@@ -209,7 +209,7 @@ MeshActorRuntime::spawnImage(const xanadu::identity::Fingerprint &identity,
       parentBudget);
 }
 
-std::expected<ActorPid, ActorError> MeshActorRuntime::spawnAdmitted(
+std::expected<ActorPid, ActorFault> MeshActorRuntime::spawnAdmitted(
     const xanadu::identity::Fingerprint &identity, const ActorMessage &request,
     std::chrono::system_clock::time_point wallNow,
     std::optional<ActorLineage> lineage, const Actor *parentBudget) {
