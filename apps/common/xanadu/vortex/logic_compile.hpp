@@ -212,6 +212,8 @@ struct ForeignPredicate {
   /// the context resolves the callee in its instance, never the published
   /// descriptor itself.
   std::optional<CellRef> binding;
+  /// The callee runs from an instance's image, so only a binding reaches it.
+  bool image{false};
 };
 
 struct CompileContext {

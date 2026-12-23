@@ -1389,14 +1389,32 @@ and drops the cache when the **link epoch** changes. The epoch is one integer th
 `retire`, and a change of the revocation snapshot advance; the VM-side cost of a linked call is one
 integer compare against the cached epoch.
 
-**Callee kinds in v1.** A `Routine` or a `Generator` over `FrameRoutine` (form A, core §9.1), whose
+**Callee kinds.** A `Routine` or a `Generator` over `FrameRoutine` (form A, core §9.1), whose
 frame or closure descriptor takes no capture inputs: shared code that runs from the dependency's
 published cells with its locals as activation cells, so the write scan covers its range (core §6.4).
-Any other kind (`ClosureTemplate`, a wing or fragment export, `GraphEntry`, `PredicateSet`, `Data`,
-`View`) is refused at link as `Unsupported`, naming the kind, because image-class code runs in a
-per-root image and a closure needs captures. A `Groups` port is refused (U-Q5). A linked call is not
-a tail call; across modules a tail call would be `TailInvokeFrame` with a resolver, which nothing
-needs because the dependency graph is acyclic (core §6.5) and a non-recursive call gains nothing.
+
+**Image callees** (added after v1, OAF-23 follow-up). A `Routine` or `Generator` over
+`WingRoutine` (a Vicon procedure) and a `Fragment` (a VAgent `def`) run from a per-root image, so
+the published cells never execute. `resolveCallTarget` reports them with `image = true`, form
+`Closure`, the export's entry as `descriptor`, and one formal per required parameter; a frontend
+lowers the call as it lowers a closure's (explicit actuals, a stream answer). In the VM, a resolved
+descriptor that is neither a frame nor a closure descriptor goes to a second seam beside the
+resolver, `setImageLinkCaller`: the context finds the dependency's image in the closure of the
+instance whose invoke or pull is running, and runs the export there in a nested run on a pooled
+cursor (taken from the top of the pool), above its own sentinel. A wing generator is resumed at
+`goalFailOp` until it ends; a fragment runs through `RunCall` and `RunResume` as the host's
+trampoline does; a wing routine with no yield point answers its outputs once. The context then
+backtracks to its base, so the callee's writes are undone, and the VM answers the call with the
+stream of every value produced (at most 10,000), charging the nested steps to the calling step. Each
+argument must be one value. A value naming a cell the callee made is refused, because that cell is
+gone with its writes. A plain run has no instance, so every frontend refuses an image callee there
+at compile time (`abi::kImagePlainRun`). Image calls nest at most eight deep.
+
+Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,
+`PredicateSet`, `Data`, `View`, a routine that takes captures, and an image routine with an
+optional formal. A `Groups` port is refused (U-Q5). A linked call is not a tail call; across modules
+a tail call would be `TailInvokeFrame` with a resolver, which nothing needs because the dependency
+graph is acyclic (core §6.5) and a non-recursive call gains nothing.
 
 ### 9.4 Revocation: recorded, distributed, checked
 
@@ -1551,7 +1569,7 @@ the host. Three settings keys. PR-30, if approved, appends a `MessageType` value
 | Persistence    | A list reloaded from its store has the same set; the store has one cell per record and loses none across a restart.                                                                                               |
 | Feed           | With a local DHT pair (the harness the swarm tests use), a published list is picked up within one poll, a lower sequence is ignored, and an untrusted key's list is dropped.                                      |
 | Admission      | `module_mesh_admission_test.cpp`'s spawn and resume: a root whose closure holds a revoked id is `NotAuthorized` at spawn and at resume.                                                                           |
-| Kinds          | A link to a `ClosureTemplate`, a wing export, a `GraphEntry`, or a `Data` export is `Unsupported` naming the kind.                                                                                                |
+| Kinds          | A link to a `ClosureTemplate`, a `GraphEntry`, or a `Data` export is `Unsupported` naming the kind; a Vicon generator and a VAgent def answer through an instance's image, and a plain run refuses them. |
 | Mesh           | A module with a linked call is refused by `sealVortexProgram` with the row's `meshRefusal`.                                                                                                                       |
 | Push (PR-30)   | If approved: the receiver verifies before it adds, a record with a bad signature is dropped without quarantining anything, and a known record is not re-sent.                                                     |
 

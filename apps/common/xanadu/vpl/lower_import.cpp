@@ -142,6 +142,8 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                            std::to_string(operands.size()));
 
   const bool linked = ctx.buildingModule();
+  if (link.image && !linked)
+    refuseImport(name, std::string{abi::kImagePlainRun});
   auto &arena       = ctx.core().arena();
   const auto holder = arena.makeCell();
   const auto label  = std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +

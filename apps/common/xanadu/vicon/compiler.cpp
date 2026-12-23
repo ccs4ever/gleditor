@@ -950,7 +950,11 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
                   "imported " + c.name + ": " + read.error().message, {});
     frame = std::move(*read);
   }
-  const bool linked    = exports_;
+  const bool linked = exports_;
+  if (link.image && !linked)
+    return fail(CompileError::UnsupportedConstruct,
+                "imported " + c.name + " " + std::string{abi::kImagePlainRun},
+                {});
   const CellRef holder = core_.arena().makeCell();
   const auto label =
       std::string{linked ? "VICON_LINKED_CALL " : "VICON_IMPORT_CALL "} +

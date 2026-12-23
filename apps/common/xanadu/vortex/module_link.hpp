@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/xanadu/vortex/module_abi.hpp"
@@ -63,14 +64,25 @@ struct ResolvedLink {
   bool variadic{false};
   /// The outputs a call site binds.
   std::size_t resultPorts{0};
+  /// Code that runs from an instance's image: a wing-bound Routine or
+  /// Generator, or a Fragment. The call reads as a closure's (its actuals
+  /// explicit, its answer a stream), and @p descriptor is the export's entry,
+  /// which the calling instance's image of the module runs. A plain run has
+  /// no instance, so only a module build can call it.
+  bool image{false};
 };
+
+/// How a frontend refuses an image callee in a plain run, after its name.
+inline constexpr std::string_view kImagePlainRun =
+    "runs in a module instance's image of its module; only a module build "
+    "can call it";
 
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
 /// (none: nothing is revoked). Unresolved{LinkDetail} for a module that is
 /// unpublished, superseded at its path or revoked; MissingSymbol for a key
 /// the module does not export; Unsupported for a kind or convention a
-/// linked call cannot enter (v1: a Routine or Generator over a frame or
-/// capture-free closure descriptor).
+/// linked call cannot enter: one that is not a capture-free Routine or
+/// Generator over a frame, closure or wing, or a Fragment.
 [[nodiscard]] Result<ResolvedLink>
 resolveLink(const VortexVM &vm, const ModuleDimensions &dims, CellRef binding,
             const RevocationList::Snapshot *revocations);

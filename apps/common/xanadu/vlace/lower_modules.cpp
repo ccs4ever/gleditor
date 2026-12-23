@@ -222,6 +222,10 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
   auto &state       = modules(ctx);
   const auto &link  = foreign.target.link;
   const bool linked = state.building;
+  if (link.image && !linked)
+    return lower::fail(
+        CompileError::NotExportable,
+        "vlace: import: " + name + " " + std::string{abi::kImagePlainRun}, loc);
   std::vector<lower::Operand> values;
   for (const auto &arg : args) {
     auto forced = lower::forceOperand(ctx, arg, loc);
@@ -341,7 +345,8 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
     // View, Fragment or predicate set is neither, and is refused by name.
     const std::string bound = d.alias ? *d.alias + "." + *name : *name;
     if (exported.kind == abi::SymbolKind::Routine ||
-        exported.kind == abi::SymbolKind::Generator) {
+        exported.kind == abi::SymbolKind::Generator ||
+        exported.kind == abi::SymbolKind::Fragment) {
       auto target = abi::findImportTarget(ctx.vm(), d.modulePath, exported.key,
                                           "this program");
       if (!target) return std::unexpected(moduleError(target.error(), loc));
@@ -588,7 +593,8 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
       const std::string bound =
           import->alias ? *import->alias + "." + *name : *name;
       if (exported.kind == abi::SymbolKind::Routine ||
-          exported.kind == abi::SymbolKind::Generator) {
+          exported.kind == abi::SymbolKind::Generator ||
+          exported.kind == abi::SymbolKind::Fragment) {
         const auto target = abi::findImportTarget(vm_, import->modulePath,
                                                   exported.key, "this program");
         if (!target) continue;

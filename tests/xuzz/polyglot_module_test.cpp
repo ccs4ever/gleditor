@@ -3,9 +3,9 @@
  * @brief Modules of every frontend in one Context (OAF-23 step 4): one VQL
  *        module, and a Vicon, Vprolog, VAgent, VLACE and VPL module that each
  *        link to it, published side by side and called in the same context;
- *        plain VLACE and VPL programs calling it there too; and the limit of
- *        linked calls v1 (extensions §9.3), which refuses a wing-bound export
- *        such as a Vicon generator as a callee.
+ *        plain VLACE and VPL programs calling it there too;
+ *        and calls into image code: a Vicon generator and a VAgent def,
+ *        each run in the calling instance's image.
  */
 #include <gtest/gtest.h>
 
@@ -128,14 +128,15 @@ abi::ModuleId publishGeo(AbiFixture &f) {
 /// Publishes lib:icon in @p f. The Vicon compiler is made after lib:geo is
 /// published and dropped once lib:icon is, and its VM takes the core's write
 /// guard while it lives, so the context's VM takes it back after.
-Published publishIcon(AbiFixture &f) {
+Published publishIcon(AbiFixture &f, const std::string_view source = kIcon,
+                      const std::string &path = "lib:icon") {
   std::optional<Published> out;
   {
     xanadu::vicon::Compiler icon(f.core);
     icon.withExports();
-    auto program = icon.compileSource(kIcon);
+    auto program = icon.compileSource(source);
     if (!program) throw std::runtime_error(program.error().detail);
-    auto module = icon.moduleOf(*program, "lib:icon", "1");
+    auto module = icon.moduleOf(*program, path, "1");
     if (!module) throw std::runtime_error(module.error().message);
     out = publish(f, *module);
   }
@@ -175,13 +176,14 @@ struct Polyglot : AbiFixture {
   }
 
   /// lib:logic built in the source context and finished here.
-  Published logic() {
+  Published logic(const std::string_view program = kLogic,
+                  const std::string &path        = "lib:logic") {
     std::optional<abi::ModuleBuilder> built;
     {
       xanadu::vprolog::Compiler compiler(source.core);
-      xanadu::vprolog::Parser parser(kLogic);
+      xanadu::vprolog::Parser parser(program);
       compiler.compileProgram(parser.parseProgram());
-      auto made = compiler.moduleOf("lib:logic", "1");
+      auto made = compiler.moduleOf(path, "1");
       if (!made) throw std::runtime_error(made.error().message);
       built.emplace(std::move(*made));
     }
@@ -204,14 +206,31 @@ struct Polyglot : AbiFixture {
     return publish(*this, *builder);
   }
 
-  Published fun() {
+  Published fun(const std::string_view program = kFun,
+                const std::string &path        = "vlace:app") {
     xanadu::vlace::Compiler compiler{core, vm};
-    xanadu::vlace::Parser parser(kFun);
+    xanadu::vlace::Parser parser(program);
     const auto prog = parser.parseProgram();
     if (!prog) throw std::runtime_error(prog.error().detail);
-    auto module = compiler.moduleOf(*prog, "vlace:app", "1");
+    auto module = compiler.moduleOf(*prog, path, "1");
     if (!module) throw std::runtime_error(module.error().detail);
     return publish(*this, *module);
+  }
+
+  /// A VLACE module built in the source context and finished here, as the
+  /// Vprolog and VAgent ones are.
+  Published sourceFun(const std::string_view program, const std::string &path) {
+    std::optional<abi::ModuleBuilder> built;
+    {
+      xanadu::vlace::Compiler compiler{source.core, source.vm};
+      xanadu::vlace::Parser parser(program);
+      const auto prog = parser.parseProgram();
+      if (!prog) throw std::runtime_error(prog.error().detail);
+      auto module = compiler.moduleOf(*prog, path, "1");
+      if (!module) throw std::runtime_error(module.error().detail);
+      built.emplace(std::move(*module));
+    }
+    return publish(*this, *built);
   }
 
   Published view() {
@@ -295,8 +314,9 @@ struct Polyglot : AbiFixture {
   std::vector<std::string> query(const Published &m,
                                  const abi::InstanceHandle instance,
                                  const PredicateKey &key,
-                                 std::span<const abi::QueryArgument> args) {
-    auto predicate = context->resolve(m.set, "lib:logic", key);
+                                 std::span<const abi::QueryArgument> args,
+                                 const std::string &path = "lib:logic") {
+    auto predicate = context->resolve(m.set, path, key);
     if (!predicate) return {"FAULT:" + predicate.error().message};
     auto scope  = context->beginScope({});
     auto stream = context->query(*scope, {.predicate    = *predicate,
@@ -419,33 +439,99 @@ TEST(PolyglotModuleTest,
             std::vector<std::int64_t>{42});
 }
 
-TEST(PolyglotModuleTest, ALinkedCallIntoAViconGeneratorIsRefusedByEveryCaller) {
-  // Linked calls v1 (extensions §9.3) enter a frame or closure routine; a
-  // Vicon export is a wing-bound Generator, which runs from a per-instance
-  // image, so each caller refuses it by name at compile time.
+TEST(PolyglotModuleTest, ModulesOfOtherFrontendsCallAViconGeneratorAsLinked) {
+  // A Vicon export is a wing-bound Generator, which runs from the calling
+  // instance's image of lib:icon: a linked call runs it to the end there and
+  // answers with every value it produced.
+  Polyglot f;
+  const auto icon = publishIcon(f);
+  publishIcon(f.source);
+
+  const auto agent =
+      f.agent("module lib:agent\nimport lib:icon (twice, upto)\nevent Boot\n"
+              "agent A {\n  def dbl(x: Int): Int { twice(x) }\n"
+              "  def first(x: Int): Int { upto(x) }\n  on Boot { }\n}\n");
+  const auto agentAt = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, agentAt, "lib:agent", "dbl",
+                   {abi::Value{std::int64_t{21}}}),
+            std::vector<std::int64_t>{42});
+  EXPECT_EQ(f.call(agent, agentAt, "lib:agent", "first",
+                   {abi::Value{std::int64_t{3}}}),
+            std::vector<std::int64_t>{1});
+
+  const auto logic   = f.logic(":- import(\"lib:icon\", [twice, upto]).\n"
+                                 "q(X, Y) :- twice(X, Y).\n"
+                                 "r(X, Y) :- upto(X, Y).\n");
+  const auto logicAt = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> half{abi::Value{std::int64_t{21}},
+                                               abi::Unbound{}};
+  EXPECT_EQ(f.query(logic, logicAt, PredicateKey{"q", 2}, half),
+            (std::vector<std::string>{"42"}));
+  const std::array<abi::QueryArgument, 2> three{abi::Value{std::int64_t{3}},
+                                                abi::Unbound{}};
+  EXPECT_EQ(f.query(logic, logicAt, PredicateKey{"r", 2}, three),
+            (std::vector<std::string>{"1", "2", "3"}));
+
+  xanadu::vql::CompilationOptions options;
+  options.module = xanadu::vql::CompilationOptions::ModuleBuild{
+      .path = "lib:vql", .version = "1", .definitions = {"dbl"}};
+  xanadu::vql::VQLCompiler vql(f.core, f.vm);
+  auto compiled = vql.compile(
+      "import \"lib:icon\" (twice); def dbl($a) := twice($a); ##", options);
+  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  const auto query   = publish(f, *compiled.module);
+  const auto queryAt = f.instantiate(query);
+  EXPECT_EQ(
+      f.call(query, queryAt, "lib:vql", "dbl", {abi::Value{std::int64_t{21}}}),
+      std::vector<std::int64_t>{42});
+
+  // A VLACE module links to it too; the host has no call into a VLACE
+  // function (ABI §11.6), so only its link site is checked here.
+  f.sourceFun("import \"lib:icon\" (twice);\ng x = twice x;\n", "vlace:icon");
+  EXPECT_EQ(f.targets("vlace:icon"), std::vector<abi::ModuleId>{icon.id});
+}
+
+TEST(PolyglotModuleTest, AModuleCallsAVagentDefAsLinked) {
+  // A VAgent def is a Fragment over its head, which runs from the calling
+  // instance's image of lib:agent; here it calls on into lib:geo.
+  Polyglot f;
+  const auto agent = f.agent();
+  std::ignore      = agent;
+  const auto icon  = publishIcon(
+      f, "import \"lib:agent\" (odd_of)\nprocedure h(n) odd_of(n) end\nh(1)",
+      "lib:icon2");
+  const auto iconAt = f.instantiate(icon);
+  EXPECT_EQ(
+      f.call(icon, iconAt, "lib:icon2", "h", {abi::Value{std::int64_t{20}}}),
+      std::vector<std::int64_t>{41});
+}
+
+TEST(PolyglotModuleTest, APlainRunRefusesAnImageCalleeByName) {
+  // A plain run has no instance, so nothing holds the callee's image.
   Polyglot f;
   publishIcon(f);
   publishIcon(f.source);
-  constexpr std::string_view why = "which is not a frame routine";
+  const std::string why{abi::kImagePlainRun};
 
   EXPECT_NE(f.vlace("import \"lib:icon\" (twice);\ntwice 21").find(why),
             std::string::npos);
   EXPECT_NE(f.vplRefusal("import 'lib:icon' (twice)\ntwice 21").find(why),
             std::string::npos);
-  const auto vprolog = thrown([&] {
-    xanadu::vprolog::Compiler compiler(f.source.core);
-    xanadu::vprolog::Parser parser(
-        ":- import(\"lib:icon\", [twice]).\nq(X, Y) :- twice(X, Y).\n");
-    compiler.compileProgram(parser.parseProgram());
-    std::ignore = compiler.moduleOf("lib:logic", "1");
-  });
-  f.source.vm.installWriteGuard();
-  EXPECT_NE(vprolog.find(why), std::string::npos) << vprolog;
-  const auto vagent = thrown([&] {
-    f.agent("module lib:agent\nimport lib:icon (twice)\nevent Boot\n"
-            "agent A {\n  def f(x: Int): Int { twice(x) }\n  on Boot { }\n}\n");
-  });
-  EXPECT_NE(vagent.find(why), std::string::npos) << vagent;
+}
+
+TEST(PolyglotModuleTest, AnImageCalleeAnswersAnArgumentOfOneValue) {
+  // The callee takes each argument as one value, as the host passes it.
+  Polyglot f;
+  publishIcon(f);
+  publishIcon(f.source);
+  const auto logic   = f.logic(":- import(\"lib:icon\", [twice]).\n"
+                                 "q(X, Y) :- twice(X, Y).\n");
+  const auto logicAt = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> unbound{abi::Unbound{},
+                                                  abi::Unbound{}};
+  const auto answers = f.query(logic, logicAt, PredicateKey{"q", 2}, unbound);
+  ASSERT_EQ(answers.size(), 1U);
+  EXPECT_EQ(answers.front().rfind("FAULT:", 0), 0U) << answers.front();
 }
 
 } // namespace

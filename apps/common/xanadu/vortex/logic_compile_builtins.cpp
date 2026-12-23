@@ -431,7 +431,9 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
                        .closure      = link.form == abi::CallForm::Closure,
                        .cellPorts    = {},
                        .streamAnswer = true,
-                       .label        = std::move(label)};
+                       .label        = std::move(label),
+                       .binding      = std::nullopt,
+                       .image        = link.image};
   if (!out.closure) {
     const auto frame = vm.frameDescriptor(link.descriptor);
     if (!frame) return std::nullopt;
@@ -484,6 +486,8 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   // Through a binding the call is a LinkedCall whose first operand refers
   // to the binding row; otherwise it enters the descriptor directly.
   std::optional<CellRef> holder;
+  if (foreign.image && !foreign.binding)
+    throw LogicRefusal(foreign.label + " " + std::string{abi::kImagePlainRun});
   if (foreign.binding) {
     holder = ctx.core.makeReference(*foreign.binding);
     if (!holder)

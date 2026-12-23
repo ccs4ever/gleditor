@@ -164,16 +164,47 @@ Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
                                           " of " + path + ", " + why));
   };
   if (exported->kind != SymbolKind::Routine &&
-      exported->kind != SymbolKind::Generator)
+      exported->kind != SymbolKind::Generator &&
+      exported->kind != SymbolKind::Fragment)
     return unsupported("a " + std::string(symbolKindName(exported->kind)) +
-                       "; a linked call enters a Routine or a Generator");
-  if (!exported->routine ||
-      exported->routine->convention != CallConvention::FrameRoutine)
-    return unsupported("which is not a frame routine");
-  if (!exported->routine->captures.empty())
-    return unsupported("whose routine takes captures");
+                       "; a linked call enters a Routine, a Generator or a "
+                       "Fragment");
   const auto entry = exportEntry(core, *symbol);
   if (!entry) return unsupported("which names no entry");
+  // Image code: a fragment, or a wing-bound routine or generator, runs from
+  // the calling instance's image of the module (§6.4).
+  const auto imageCall =
+      [&](const RoutineDescriptor &routine) -> Result<ResolvedLink> {
+    if (!routine.captures.empty())
+      return unsupported("whose routine takes captures");
+    if (std::ranges::any_of(routine.parameters, [](const auto &formal) {
+          return formal.presence != Presence::Required;
+        }))
+      return unsupported("whose image routine has an optional formal");
+    return ResolvedLink{.module      = module,
+                        .symbol      = *symbol,
+                        .descriptor  = *entry,
+                        .kind        = exported->kind,
+                        .form        = CallForm::Closure,
+                        .minFormals  = routine.parameters.size(),
+                        .maxFormals  = routine.parameters.size(),
+                        .variadic    = false,
+                        .resultPorts = 1,
+                        .image       = true};
+  };
+  if (exported->kind == SymbolKind::Fragment) {
+    auto routine = deriveFragment(core, *entry);
+    if (!routine) return std::unexpected(std::move(routine.error()));
+    return imageCall(*routine);
+  }
+  if (!exported->routine) return unsupported("which has no routine descriptor");
+  if (exported->routine->convention == CallConvention::WingRoutine)
+    return imageCall(*exported->routine);
+  if (exported->routine->convention != CallConvention::FrameRoutine)
+    return unsupported("whose convention is not a frame, closure or wing "
+                       "routine");
+  if (!exported->routine->captures.empty())
+    return unsupported("whose routine takes captures");
   const CellRef descriptor =
       signatureDescriptor(core, dims, *symbol).value_or(*entry);
   ResolvedLink out{.module     = module,

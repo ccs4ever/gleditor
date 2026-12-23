@@ -984,6 +984,30 @@ public:
   [[nodiscard]] bool hasLinkResolver() const noexcept {
     return static_cast<bool>(linkResolver_);
   }
+  /// What an image call answers: every value the callee produced, in order,
+  /// and the steps its nested run took.
+  struct ImageLinkAnswer {
+    std::vector<CellValue> values;
+    std::uint64_t steps{0};
+  };
+  /// Why an image call refused, and the steps it took before it did.
+  struct ImageLinkFailure {
+    std::string message;
+    std::optional<FaultKind> kind;
+    std::uint64_t steps{0};
+  };
+  /// ext.linked-calls, image callees: a LinkedCall whose resolved descriptor
+  /// is neither a frame nor a closure descriptor names code that runs from an
+  /// instance's image (a wing-bound routine or generator, or a fragment). The
+  /// context runs it to the end in a nested run, within @p maxCycles, with
+  /// each argument's value, and the VM answers the call with the stream of
+  /// what it produced. The callee's own writes are undone by the time it
+  /// answers. None installed makes such a call refuse by name.
+  using ImageLinkCaller =
+      std::function<std::expected<ImageLinkAnswer, ImageLinkFailure>(
+          CellRef binding, const std::vector<CellValue> &arguments,
+          std::uint64_t maxCycles)>;
+  VortexVM *setImageLinkCaller(const ImageLinkCaller &caller);
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
 
@@ -1239,6 +1263,12 @@ private:
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
   const ContractExecutor *contractExecutor_{nullptr};
   LinkResolver linkResolver_;
+  ImageLinkCaller imageLinkCaller_;
+  ExecutionResult executeImageLinkCall(CellRef opcode, CellRef cursor,
+                                       CellRef binding,
+                                       const std::vector<CellRef> &inputs,
+                                       const std::vector<CellRef> &outputs,
+                                       std::optional<CellRef> continuation);
   friend class ContractContext;
   struct ResumeValue {
     CellRef tokenCell{noCell};

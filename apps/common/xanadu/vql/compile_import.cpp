@@ -58,6 +58,10 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
     const std::optional<CellRef> context, const bool ufcs) {
   const auto &target = importedFunctions_.at(name);
   const auto &link   = target.link;
+  if (link.image && !buildingModule_)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "imported " + name + " " +
+                           std::string{abi::kImagePlainRun});
   if (invocation.isSliceRead)
     throw QueryRefusal(QueryErrorCategory::Unsupported,
                        "imported " + name + " does not support slice reads");
