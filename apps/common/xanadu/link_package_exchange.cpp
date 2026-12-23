@@ -140,8 +140,14 @@ struct LinkPackageExchange::Impl {
       const auto &salt    = dict.at("salt").asString();
       for (const auto &key : dict.at("scrolls").asList())
         job.queried.push_back(key.asString());
-      if (job.queried.size() > 64 ||
-          std::ranges::any_of(job.queried, [](const auto &key) {
+      if (job.queried.size() > publicationLimits().discovery.maxLinkKeys)
+        throw LinkPackageExchangeUnreadable(
+            limitStopText("saved request names too many scroll keys",
+                          publication_key::discoveryLinkKeys,
+                          static_cast<std::int64_t>(
+                              publicationLimits().discovery.maxLinkKeys)),
+            publication_key::discoveryLinkKeys);
+      if (std::ranges::any_of(job.queried, [](const auto &key) {
             return key.empty() || key.size() > 256;
           }))
         throw std::runtime_error("invalid queried scrolls");

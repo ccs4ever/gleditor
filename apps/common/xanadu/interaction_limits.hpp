@@ -55,6 +55,18 @@ inline constexpr std::string_view collaboratorsVisible =
     "ui.collaborator.max_visible";
 inline constexpr std::string_view collaboratorLifetime =
     "ui.collaborator.lifetime_ms";
+
+inline constexpr std::string_view readerChoices = "link.reader.max_choices";
+inline constexpr std::string_view readerMembers =
+    "link.reader.max_enabled_members";
+inline constexpr std::string_view readerBytes =
+    "link.reader.max_preferences_bytes";
+
+inline constexpr std::string_view hostSolutions = "ui.query.max_solutions";
+inline constexpr std::string_view duplicatePromoteOps =
+    "ui.duplicate.max_promote_ops";
+
+inline constexpr std::string_view agentDefaultTurns = "vagent.run.default_turns";
 } // namespace interaction_key
 
 /// How far a transductive view walks one rank.
@@ -138,11 +150,75 @@ inline constexpr std::array kCollaboratorLimitRows{
         "read at each frame", {.max = kDurationCeilingMs}),
 };
 
+/// The reader's own preferences file of enabled link packages.
+struct ReaderLimits {
+  std::size_t maxChoices{128};
+  std::size_t maxEnabledMembers{4096};
+  std::size_t maxPreferencesBytes{64 * 1024};
+  bool operator==(const ReaderLimits &) const = default;
+};
+
+/// Bounds of what the interactive host runs for the person at the keyboard.
+struct HostLimits {
+  std::size_t maxSolutions{50};
+  std::size_t maxPromoteOps{1000};
+  bool operator==(const HostLimits &) const = default;
+};
+
+/// What a `vagent run` does when `--turns` is not given.
+struct AgentRunLimits {
+  std::uint64_t defaultTurns{100'000};
+  bool operator==(const AgentRunLimits &) const = default;
+};
+
+inline constexpr std::array kReaderLimitRows{
+    limitRow<&ReaderLimits::maxChoices>(
+        interaction_key::readerChoices, "packages",
+        "link packages the reader has made a choice about; a choice past it "
+        "is refused, and a preferences file holding more than a lowered row "
+        "stops opening, with the file kept as it is",
+        "read at each choice and when the file is opened", hostileBounds(128)),
+    limitRow<&ReaderLimits::maxEnabledMembers>(
+        interaction_key::readerMembers, "anchors",
+        "link anchors the enabled packages may hold in all; enabling a "
+        "package past it is refused",
+        "read at each choice", hostileBounds(4096)),
+    limitRow<&ReaderLimits::maxPreferencesBytes>(
+        interaction_key::readerBytes, "bytes",
+        "size of the reader's preferences file; a larger file stops opening "
+        "and is kept as it is",
+        "read when the file is opened", hostileBounds(64 * 1024)),
+};
+
+inline constexpr std::array kHostLimitRows{
+    limitRow<&HostLimits::maxSolutions>(
+        interaction_key::hostSolutions, "solutions",
+        "solutions the interactive host returns for a logic query typed at "
+        "it, when the caller names no count",
+        "read at each query", hostileBounds(50)),
+    limitRow<&HostLimits::maxPromoteOps>(
+        interaction_key::duplicatePromoteOps, "operations",
+        "operations one duplicate of an ephemeral cell may promote into the "
+        "store; a larger one is refused",
+        "read at each duplicate", hostileBounds(1000)),
+};
+
+inline constexpr std::array kAgentRunLimitRows{
+    limitRow<&AgentRunLimits::defaultTurns>(
+        interaction_key::agentDefaultTurns, "turns",
+        "turns a vagent run takes before it stops when --turns is not given",
+        "read when the command starts",
+        LimitBounds{.min = 1, .max = 1'000'000'000}),
+};
+
 /// Every interaction limit in force for the process.
 struct InteractionLimits {
   ViewLimits view{};
   LinkLimits link{};
   CollaboratorLimits collaborator{};
+  ReaderLimits reader{};
+  HostLimits host{};
+  AgentRunLimits agent{};
   bool operator==(const InteractionLimits &) const = default;
 };
 

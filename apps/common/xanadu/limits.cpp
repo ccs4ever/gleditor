@@ -206,6 +206,12 @@ std::vector<LimitEntry> buildRegistry() {
       kLinkLimitRows);
   add(entries, &EngineLimits::interaction, &InteractionLimits::collaborator,
       kCollaboratorLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::reader,
+      kReaderLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::host,
+      kHostLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::agent,
+      kAgentRunLimitRows);
   return entries;
 }
 

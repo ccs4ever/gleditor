@@ -21,6 +21,7 @@
 #include "common/xanadu/interaction_limits.hpp"
 #include "common/xanadu/limit_stop.hpp"
 #include "common/xanadu/limits.hpp"
+#include "common/xanadu/reader_link_packages.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/session_container.hpp"
 #include "common/xanadu/store_limits.hpp"
@@ -120,6 +121,41 @@ TEST(L7LimitsTest, AnEditedL7RowReachesTheProcessSnapshot) {
   EXPECT_EQ(xanadu::storeLimits().pieceCache.maxBytes, 12345U);
   xanadu::EngineLimits{}.applyStoreAndNetwork();
   EXPECT_EQ(xanadu::swarmLimits().session.maxConnections, 128U);
+}
+
+TEST(L7LimitsTest, ALoweredReaderRowRefusesTheFileByKeyAndKeepsIt) {
+  const test_support::ScopedTempDir dir("l7-reader");
+  const auto file = dir.path() / "reader.prefs";
+  {
+    xanadu::ReaderLinkPackages written(file);
+    ASSERT_TRUE(written.setEnabled(xanadu::InfoHash::fromHex(
+                                       std::string(40, 'a')),
+                                   false));
+  }
+  std::ifstream before(file, std::ios::binary);
+  const std::string kept{std::istreambuf_iterator<char>(before),
+                         std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(kept.empty());
+  xanadu::InteractionLimits limits;
+  limits.reader.maxPreferencesBytes = 4;
+  const xanadu::ScopedInteractionLimits scope(limits);
+  try {
+    xanadu::ReaderLinkPackages refused(file);
+    FAIL() << "a file over the lowered row opened";
+  } catch (const xanadu::ReaderLinkPackagesUnreadable &error) {
+    EXPECT_THAT(error.what(), HasSubstr("link.reader.max_preferences_bytes"));
+  }
+  std::ifstream after(file, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(after),
+                        std::istreambuf_iterator<char>()),
+            kept);
+}
+
+TEST(L7LimitsTest, TheHostRowsKeepTodaysDefaults) {
+  const xanadu::InteractionLimits defaults;
+  EXPECT_EQ(defaults.host.maxSolutions, 50U);
+  EXPECT_EQ(defaults.host.maxPromoteOps, 1000U);
+  EXPECT_EQ(defaults.agent.defaultTurns, 100000U);
 }
 
 } // namespace

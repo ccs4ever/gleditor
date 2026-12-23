@@ -37,6 +37,7 @@
 
 #include "common/ui/tui/vagent/agent_tui.hpp"
 #include "common/ui/tui/vagent/ncurses_actor.hpp"
+#include "common/xanadu/interaction_limits.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 #include "common/xanadu/vagent/ast_bridge.hpp"
 #include "common/xanadu/vagent/checker.hpp"
@@ -50,6 +51,13 @@
 #include "common/xanadu/vagent/token.hpp"
 
 namespace {
+/// `--turns`, or the row `vagent.run.default_turns` when it is not given.
+std::size_t turnsOf(const argparse::ArgumentParser &command) {
+  if (const auto given = command.present<long>("--turns"))
+    return static_cast<std::size_t>(*given);
+  return static_cast<std::size_t>(
+      xanadu::interactionLimits().agent.defaultTurns);
+}
 
 namespace fs = std::filesystem;
 using namespace xanadu::vagent::cluster;
@@ -512,7 +520,6 @@ std::optional<std::chrono::milliseconds> parseDuration(std::string_view text) {
   if (unit == "min") return std::chrono::minutes(amount);
   return std::nullopt;
 }
-constexpr long kDefaultTurns = 100000;
 
 std::optional<std::string> runSubprocessCapture(const std::string &cmd) {
   FILE *pipe = popen((cmd + " 2>/dev/null").c_str(), "r");
@@ -1175,7 +1182,7 @@ int runRun(const argparse::ArgumentParser &command) {
               << errorName(pid.error()) << ")\n";
     return exitError;
   }
-  const auto turns = static_cast<std::size_t>(command.get<long>("--turns"));
+  const auto turns = turnsOf(command);
   std::size_t used = host.pump(turns);
   for (auto &event : sends) {
     if (used >= turns) break;
@@ -1756,7 +1763,6 @@ int main(int argc, char **argv) {
       .append();
   runCommand.add_argument("--turns")
       .help("stop after this many turns")
-      .default_value(kDefaultTurns)
       .scan<'i', long>();
   runCommand.add_argument("--module")
       .help("shared library override for native programs");

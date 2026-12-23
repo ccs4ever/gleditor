@@ -66,6 +66,8 @@ inline constexpr std::string_view discoveryTimeout =
     "publication.discovery.timeout_ms";
 inline constexpr std::string_view discoveryCatalogs =
     "publication.discovery.max_catalogs";
+inline constexpr std::string_view discoveryLinkKeys =
+    "publication.discovery.max_link_keys";
 
 inline constexpr std::string_view subscriptionCount =
     "publication.subscription.max_subscriptions";
@@ -103,6 +105,7 @@ struct DiscoveryLimits {
   std::size_t maxRequests{128};
   std::uint32_t timeoutMs{30'000};
   std::size_t maxCatalogs{64};
+  std::size_t maxLinkKeys{64};
   bool operator==(const DiscoveryLimits &) const = default;
 };
 
@@ -187,6 +190,13 @@ inline constexpr std::array kDiscoveryLimitRows{
         publication_key::discoveryCatalogs, "catalogs",
         "author catalogs one discovery search may take from the swarm; a "
         "search whose answer is larger is refused",
+        kServiceRule, hostileBounds(64)),
+    limitRow<&DiscoveryLimits::maxLinkKeys>(
+        publication_key::discoveryLinkKeys, "scroll keys",
+        "global scroll keys one links-and-responses request may name; a "
+        "request naming more is refused, and a saved request naming more "
+        "than a lowered row stops the exchange store opening, with every "
+        "record kept",
         kServiceRule, hostileBounds(64)),
 };
 

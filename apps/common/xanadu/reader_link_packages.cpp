@@ -1,5 +1,7 @@
 #include "reader_link_packages.hpp"
 #include "bencode.hpp"
+#include "interaction_limits.hpp"
+#include "limit_stop.hpp"
 #include "store.hpp"
 #include <fstream>
 #include <openssl/sha.h>
@@ -7,9 +9,13 @@
 
 namespace xanadu {
 namespace {
-constexpr std::size_t maximumChoices        = 128;
-constexpr std::size_t maximumEnabledMembers = 4096;
-using V                                     = bencode::Value;
+using V = bencode::Value;
+const ReaderLimits &readerLimits() { return interactionLimits().reader; }
+/// The refusal text of a limit: the row, its value and where to raise it.
+std::string stopText(const std::string_view what, const std::string_view key,
+                     const std::size_t value) {
+  return limitStopText(what, key, static_cast<std::int64_t>(value));
+}
 std::size_t members(const LinkPackage &package) {
   std::size_t count = 0;
   for (const auto &link : package.links)
@@ -24,8 +30,9 @@ ReaderLinkPackages::ReaderLinkPackages(std::filesystem::path path)
     if (std::filesystem::is_symlink(file))
       throw std::runtime_error("symlink preferences");
     if (!std::filesystem::exists(file)) return;
-    if (std::filesystem::file_size(file) > 64 * 1024)
-      throw std::runtime_error("byte limit");
+    if (std::filesystem::file_size(file) > readerLimits().maxPreferencesBytes)
+      throw std::runtime_error(stopText("byte limit", interaction_key::readerBytes,
+                                        readerLimits().maxPreferencesBytes));
     std::ifstream input(file, std::ios::binary);
     if (!input) throw std::runtime_error("unreadable preferences");
     const std::string bytes{std::istreambuf_iterator<char>(input), {}};
@@ -41,8 +48,10 @@ ReaderLinkPackages::ReaderLinkPackages(std::filesystem::path path)
         throw std::runtime_error("invalid choice");
       choices.emplace(InfoHash::fromHex(hash), value.asInteger() == 1);
     }
-    if (choices.size() > maximumChoices)
-      throw std::runtime_error("choice limit");
+    if (choices.size() > readerLimits().maxChoices)
+      throw std::runtime_error(stopText("choice limit",
+                                        interaction_key::readerChoices,
+                                        readerLimits().maxChoices));
     for (const auto &[hash, on] : choices) {
       (void)on;
       const auto [entry, inserted] =
@@ -79,13 +88,17 @@ ReaderLinkPackages::retain(const LinkPackage &package,
   if (const auto entry = authorities.find(keyOf(hash, 0).authority.str());
       entry != authorities.end() && entry->second != hash)
     throw std::invalid_argument("Package activity authority collision");
-  if (!retained.contains(hash) && retained.size() >= maximumChoices)
-    throw std::invalid_argument("Retained package limit");
+  if (!retained.contains(hash) && retained.size() >= readerLimits().maxChoices)
+    throw std::invalid_argument(stopText(
+        "Retained package limit", interaction_key::readerChoices,
+        readerLimits().maxChoices));
   std::size_t total = enabled(hash) ? members(package) : 0;
   for (const auto &[other, pkg] : retained)
     if (other != hash && enabled(other)) total += members(pkg);
-  if (total > maximumEnabledMembers)
-    throw std::invalid_argument("Enabled package member limit (4096)");
+  if (total > readerLimits().maxEnabledMembers)
+    throw std::invalid_argument(
+        stopText("Enabled package member limit", interaction_key::readerMembers,
+                 readerLimits().maxEnabledMembers));
   retained.insert_or_assign(hash, package);
   authorities.insert_or_assign(keyOf(hash, 0).authority.str(), hash);
   return this;
@@ -106,13 +119,17 @@ ReaderLinkPackages::setEnabled(const InfoHash &hash, bool on) try {
         "Verify the immutable package before enabling it");
   auto next  = choices;
   next[hash] = on;
-  if (next.size() > maximumChoices)
-    throw std::invalid_argument("Package choice limit");
+  if (next.size() > readerLimits().maxChoices)
+    throw std::invalid_argument(stopText("Package choice limit",
+                                         interaction_key::readerChoices,
+                                         readerLimits().maxChoices));
   std::size_t total = 0;
   for (const auto &[key, package] : retained)
     if (next.contains(key) && next.at(key)) total += members(package);
-  if (total > maximumEnabledMembers)
-    throw std::invalid_argument("Enabled package member limit (4096)");
+  if (total > readerLimits().maxEnabledMembers)
+    throw std::invalid_argument(
+        stopText("Enabled package member limit", interaction_key::readerMembers,
+                 readerLimits().maxEnabledMembers));
   if (!file.empty()) {
     if (std::filesystem::is_symlink(file) ||
         std::filesystem::is_symlink(file.string() + ".partial"))

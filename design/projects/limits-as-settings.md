@@ -1194,11 +1194,11 @@ Tests. `tests/xuzz/evidence_limits_test.cpp`: `EveryRowIsFiniteReadsOnJobStartAn
 
 ### 7.9 Card L7 (built 2026-12-23, branch `l7`)
 
-What exists. Forty-eight rows join the registry, each seeded with the value its constant held
+What exists. Fifty-five rows join the registry, each seeded with the value its constant held
 (written by hand from the code before L7 into `LimitsRegistryTest` `kMigrated`, from
 `git show limits-int:<file>`) and each with a `Role: ... (unit: ...)` note. Each area has a std-only
-header beside its structs, the way L6 did it: `store_limits.hpp` (4), `publication_limits.hpp` (16),
-`swarm_limits.hpp` (15), `identity/identity_limits.hpp` (4) and `interaction_limits.hpp` (9). Each
+header beside its structs, the way L6 did it: `store_limits.hpp` (4), `publication_limits.hpp` (17),
+`swarm_limits.hpp` (15), `identity/identity_limits.hpp` (4) and `interaction_limits.hpp` (15; `publication_limits.hpp` is 17 with the link-key cap). Each
 has a snapshot (`LiveLimits<T>`), a `Scoped...Limits` for tests, and one publisher,
 `EngineLimits::applyStoreAndNetwork()`, which `VortexHost::applyLimits` and
 `ProgramLimits::layerOverrides` call beside `applyEvidence()`. `EngineLimits` gained five members
@@ -1208,10 +1208,10 @@ aliases.
 | group | rows | notable defaults |
 | ----- | ---- | ---------------- |
 | `store.*` | 4 | session package and decompressed bytes 256 MiB each, piece cache 4 MiB, LMDB map 1 GiB |
-| `publication.*` | 16 | inbox manifest 16 MiB, dependencies 1 GiB and 4096, requests 128, retries 2 s and 5 s |
+| `publication.*` | 17 | inbox manifest 16 MiB, dependencies 1 GiB and 4096, requests 128, retries 2 s and 5 s |
 | `swarm.*` | 15 | connections 128, reconnect failures 31, early window 30 s, bencode depth 128 (max 512) |
 | `identity.*` | 4 | Hashcash mint 10'000'000 iterations, actor queue 1024, 128 per peer, 16 per tick |
-| `view.*`, `link.*`, `ui.*` | 9 | steps 100'000, overlays 10, packages 10, dismissed 5, lanes 4, candidates 129, 16 collaborators for 15 s |
+| `view.*`, `link.*`, `ui.*`, `vagent.run.*` | 15 | steps 100'000, overlays 10, packages 10, dismissed 5, lanes 4, candidates 129, 16 collaborators for 15 s, reader preferences 128 choices, 4096 enabled anchors, 64 KiB, host query solutions 50, duplicate promotion 1000 operations, `vagent run` default turns 100'000 |
 
 When an edit applies. A service (the inbox, outbox, discovery, subscriptions and link exchange)
 reads its rows when it is made, and the row's note says so; the swarm reads its limits as it
@@ -1240,14 +1240,26 @@ attestation duration 365 d, voter age 30 d, the Hashcash difficulty, the invoice
 widths of `identity_layout.hpp` and the caps of `actor_wire.cpp`. The link-package and
 author-catalog validity caps (links 4096, scrolls 256, publications 128, salt 64, title 1024, keys
 256, the 512 KiB package and catalog sizes, 1024 entries), because peers must agree on what a valid
-package is. Persisted-record formats: the 1 MiB subscription record, the exchange record's 64 keys.
-`ReaderLinkPackages` preference-file bounds (lowering could make local data unreadable), foreign-op
-handle caps, the microversion segment count (format), the 128-byte inferred scalar text (owner
-ruling: inference stays), the 8 GiB ops reservation (owner ruling), the enfilade structural
-constants, the `store_stream` block, the transcopyright crypto sizes. Native-stack depths in
-`frontend_runner.cpp` (L4), the native IPC rings and the vagent terminal UI, `apps/vagent*`
-(L3). Tuning granularities: the swarm pump (1 s), alert wait (50 ms) and outbox worker wait
-(50 ms). The subscription poll (30 s) is already the setting `publicationPollSeconds`.
+package is. Persisted and wire formats, each checked in the code: the 4096-byte scroll name and
+8192-byte descriptor of a foreign-op handle (`foreign_op_handle.cpp`), because the handle's layout
+is stored in cells and read back by every build, so a lower cap would reject handles another peer
+wrote; the 4096 segments of a microversion id (`binary_ops.cpp` `readMicroversionId`), because it
+decodes the on-disk and wire op identity that every peer must read the same; the 1 MiB subscription
+record, because it is the persisted record's own format. Not format, so rows: the reader's
+preferences bounds (`link.reader.*`, 3) and the request key cap (`publication.discovery.max_link_keys`,
+which the saved request is also checked against, so a lowered row stops the exchange store opening
+with its record kept). The interactive host's query cap and duplicate promotion cap, and
+`vagent run`'s default turns, are rows too (`ui.query.max_solutions` 50, `ui.duplicate.max_promote_ops`
+1000, `vagent.run.default_turns` 100'000); `vortex.logic.max_solutions` (100) is not used for the
+host, so that no default moved. `agent_tui.hpp:80` (`maxSolutions` 50, the vagent terminal UI) is
+L3's. Layout, so not rows: the native IPC ring (1 MiB, `vagent/native/ipc.hpp:19`) and frame (64
+KiB, `ipc.hpp:20`) sizes. Tuning, so not rows: the 250 ms poll cap in both vagent mains, the 1 ms
+usleep in `ipc.cpp:208`, and the 10 ms and 20 ms usleeps in `supervisor.cpp:553,558`. Also skipped:
+the 128-byte inferred scalar text (owner ruling: inference stays), the 8 GiB ops reservation (owner
+ruling), the enfilade structural constants, the `store_stream` block, the transcopyright crypto
+sizes, and the native-stack depths in `frontend_runner.cpp` (L4). Tuning granularities: the swarm
+pump (1 s), alert wait (50 ms) and outbox worker wait (50 ms). The subscription poll (30 s) is
+already the setting `publicationPollSeconds`.
 
 Approval 9, the presentation. `system://settings` opened in xuzz was one flat list of about 3400
 accessibility nodes. `settings_outline.hpp` builds, from `SystemStoreModel`, an outline of headed
@@ -1268,4 +1280,4 @@ Tests. `L7LimitsTest.ABencodeDepthRowBitesAndTheStopNamesIt`,
 `PublicationSubscriptionsTest.ALoweredRowRefusesToOpenAndLeavesTheStoreIntactOnDisk`;
 `StandaloneLimitsTest.ShowLimitsListsTheL7RowsWithTheirDefaults`; `SettingsOutlineTest.*` (three);
 and `LimitsRegistryTest.TheRegistryHoldsExactlyTheMigratedRows` and
-`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all forty-eight.
+`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all fifty-five.

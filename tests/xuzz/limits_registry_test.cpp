@@ -334,6 +334,17 @@ constexpr Seeded kMigrated[]{
     {"link.alignment.max_candidates", 129},
     {"ui.collaborator.max_visible", 16},
     {"ui.collaborator.lifetime_ms", 15000},
+    // reader_link_packages.cpp maximumChoices, maximumEnabledMembers, the
+    // 64 * 1024 file size; vortex_host.hpp maxSolutions = 50;
+    // vortex_host.cpp PromotionBudget maxOps = 1000; vagent/main.cpp and
+    // vagent-runtime/main.cpp kDefaultTurns; publication_discovery.cpp keys
+    {"link.reader.max_choices", 128},
+    {"link.reader.max_enabled_members", 4096},
+    {"link.reader.max_preferences_bytes", 64 * 1024},
+    {"ui.query.max_solutions", 50},
+    {"ui.duplicate.max_promote_ops", 1000},
+    {"vagent.run.default_turns", 100000},
+    {"publication.discovery.max_link_keys", 64},
 };
 
 /// The default `system://settings` store, with @p edits applied.

@@ -316,13 +316,18 @@ std::string PublicationDiscovery::submit(std::string_view query, bool author) {
 std::string PublicationDiscovery::submitLinks(std::vector<std::string> keys) {
   std::ranges::sort(keys);
   keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-  if (keys.empty() || keys.size() > 64 ||
+  const auto maxKeys = publicationLimits().discovery.maxLinkKeys;
+  if (keys.size() > maxKeys)
+    throw LimitStop("Links and responses request",
+                    publication_key::discoveryLinkKeys,
+                    static_cast<std::int64_t>(maxKeys));
+  if (keys.empty() ||
       std::ranges::any_of(keys, [](const auto &key) {
         return key.empty() || key.size() > 256 ||
                key.find_first_of("\r\n") != std::string::npos;
       }))
     throw std::invalid_argument(
-        "Links and responses needs 1 to 64 global scroll keys");
+        "Links and responses needs at least one global scroll key");
   std::string joined;
   for (const auto &key : keys) joined += key + '\n';
   const auto id = "links:" + linkPackageRendezvousTarget(joined).hex();
