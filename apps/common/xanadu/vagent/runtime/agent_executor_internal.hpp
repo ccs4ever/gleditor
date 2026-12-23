@@ -439,8 +439,14 @@ struct AgentExecutor::Ingress {
   std::map<std::string, std::uint64_t> dependenceAuditSeq;
   std::map<std::uint64_t, IngestOutcome> dependenceOutcomes;
   std::uint64_t nextGroupResolveId{1};
-  std::map<std::uint64_t, std::expected<DependenceResolution, std::string>>
-      groupResolves;
+  /// A group resolve's result, "Pending" until it finishes. Held in a struct
+  /// rather than as the map's value: Apple's libc++ cannot instantiate a map
+  /// of std::expected, whose operator== template it tries against the map's
+  /// own iterators.
+  struct GroupResolveSlot {
+    std::expected<DependenceResolution, std::string> result;
+  };
+  std::map<std::uint64_t, GroupResolveSlot> groupResolves;
   using IncarnationKey = std::tuple<std::string, std::string, std::uint64_t>;
   /// Monotonic highest verified sequence per `(pid, principal, incarnation)`
   /// (SEC-1/ML-6), snapshotted by operator `Clear {code, origin: device}`
