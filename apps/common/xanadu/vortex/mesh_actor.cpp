@@ -445,7 +445,9 @@ std::expected<ActorPid, ActorFault> MeshActorRuntime::resume(
   // Rehydrate from authenticated history rather than accepting a caller's
   // mutable Manifold or its receiver-local numeric root as authority.
   auto valueLimits       = limits->value;
-  valueLimits.operations = std::min(valueLimits.operations, grant->maxCells);
+  valueLimits.operations =
+      std::min(options_.valueOperations.value_or(valueLimits.operations),
+               grant->maxCells);
   auto verified          = receiveValue(manifest, *sourceLease,
                                         checkpoint.store->userPermascrollPtr(), valueLimits);
   if (!verified) return std::unexpected(ActorError::InvalidMessage);
@@ -700,8 +702,10 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
       }
       auto known = actor->floors.find(floor->prefix);
       if (known == actor->floors.end()) {
-        if (actor->floors.size() >= options_.maxRememberedMessages) {
-          return std::unexpected(ActorError::ResourceLimit);
+        if (actor->floors.size() >=
+            meshLimits()->actor.maxRememberedMessages) {
+          return std::unexpected(ActorFault{ActorError::ResourceLimit,
+                                            limit::actorMaxRemembered});
         }
         known = actor->floors.emplace(floor->prefix, floor->floorId).first;
       } else if (known->second < floor->floorId) {
@@ -941,7 +945,7 @@ MeshActorRuntime::renew(const ActorPid &pid,
   if (!grant) return std::unexpected(grant.error());
   if (grant->programRef != actor->grant.programRef || grant->baseRef.empty() ||
       grant->maxInstructions == 0 || grant->maxCells == 0 ||
-      grant->maxOutputBytes == 0 || grant->maxOutputBytes > 32768 ||
+      grant->maxOutputBytes == 0 || grant->maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes ||
       grant->maxSolutions == 0 || grant->maxMailboxBytes == 0 ||
       wallNow >= grant->expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
@@ -976,7 +980,7 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
   }
   if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
       newGrant.maxInstructions == 0 || newGrant.maxCells == 0 ||
-      newGrant.maxOutputBytes == 0 || newGrant.maxOutputBytes > 32768 ||
+      newGrant.maxOutputBytes == 0 || newGrant.maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes ||
       newGrant.maxSolutions == 0 || newGrant.maxMailboxBytes == 0 ||
       wallNow >= newGrant.expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
@@ -1036,7 +1040,7 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
     return std::unexpected(ActorError::NotQuiescent);
   if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
       newGrant.maxInstructions == 0 || newGrant.maxCells == 0 ||
-      newGrant.maxOutputBytes == 0 || newGrant.maxOutputBytes > 32768 ||
+      newGrant.maxOutputBytes == 0 || newGrant.maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes ||
       newGrant.maxSolutions == 0 || newGrant.maxMailboxBytes == 0 ||
       wallNow >= newGrant.expiresAt)
     return std::unexpected(ActorError::NotAuthorized);

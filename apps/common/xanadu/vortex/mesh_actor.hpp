@@ -120,6 +120,11 @@ struct ActorOptions {
   /// Interprets a message that carries a floor; the runtime knows no wire
   /// grammar for it, so the layer that defines request ids supplies this.
   std::function<std::optional<FloorMark>(const ActorMessage &)> floorOf;
+  /// Replaces `mesh.value.max_operations` when rehydrating a checkpoint in
+  /// resume() (still clamped to the grant); the VAgent composition root maps
+  /// its own setting here, so the mesh row stays the default for every other
+  /// language.
+  std::optional<std::uint32_t> valueOperations;
   double suspectPhi{8.0};
   /// Consecutive mailbox services before one queued local wake is forced,
   /// so wakes cannot starve behind a busy mailbox. Positive. A language's

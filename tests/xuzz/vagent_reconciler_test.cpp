@@ -469,7 +469,7 @@ agent Upgradable {
 
   const auto spawned = runtime.spawn(identity, spawnRequest("prog-v1"),
                                      std::chrono::system_clock::now());
-  ASSERT_TRUE(spawned) << "spawn error: " << static_cast<int>(spawned.error());
+  ASSERT_TRUE(spawned) << "spawn error: " << static_cast<int>(spawned.error().code);
   const auto pid = *spawned;
 
   // Set state root on actor to agent cell instantiated in actor's context

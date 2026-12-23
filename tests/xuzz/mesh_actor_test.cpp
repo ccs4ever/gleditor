@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/checkpoint_ceremony.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
@@ -147,6 +148,48 @@ TEST(MeshActorTest,
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(contexts.size(), 2);
   EXPECT_EQ(runtime.pumpOne(wall), false);
+}
+
+TEST(MeshActorTest, AnEditedLimitReachesARuntimeThatAlreadyExists) {
+  // The runtime is built under the defaults; the edit arrives afterwards the
+  // way `VortexHost::loadConfigFromStore` delivers it, through EngineLimits.
+  const ScopedMeshLimits restore{meshDefaults()};
+  MeshActorRuntime runtime("worker", 1);
+  Fingerprint identity;
+  authorize(runtime, identity);
+  const auto pid = runtime.spawn(identity, spawnRequest(), wall);
+  ASSERT_TRUE(pid);
+  ASSERT_TRUE(runtime.receive(identity, sendTo(*pid, "one"), ActorTime{}, wall));
+  ASSERT_TRUE(runtime.receive(identity, sendTo(*pid, "two"), ActorTime{}, wall));
+
+  xanadu::EngineLimits edited;
+  ASSERT_TRUE(edited.set(limit::actorMaxMailbox, 2));
+  edited.applyMesh();
+  const auto refused =
+      runtime.receive(identity, sendTo(*pid, "three"), ActorTime{}, wall);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), ActorError::MailboxFull);
+  EXPECT_EQ(refused.error().limit, limit::actorMaxMailbox);
+
+  ASSERT_TRUE(edited.set(limit::actorMaxMailbox, 3));
+  edited.applyMesh();
+  EXPECT_TRUE(
+      runtime.receive(identity, sendTo(*pid, "three"), ActorTime{}, wall));
+}
+
+TEST(MeshActorTest, TheActorCeilingBitesAtTheEditedValueAndNamesItsRow) {
+  auto limits          = meshDefaults();
+  limits.actor.maxActors = 1;
+  const ScopedMeshLimits scope{limits};
+  MeshActorRuntime runtime("worker", 1);
+  Fingerprint identity;
+  authorize(runtime, identity);
+  ASSERT_TRUE(runtime.spawn(identity, spawnRequest(), wall));
+  const auto refused =
+      runtime.spawn(identity, spawnRequest("spawn-2"), wall);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), ActorError::ResourceLimit);
+  EXPECT_EQ(refused.error().limit, limit::actorMaxActors);
 }
 
 TEST(MeshActorTest, MailboxBackpressureDeduplicationAndCachedResultRedelivery) {

@@ -108,8 +108,10 @@ protected:
 };
 
 TEST_F(MeshActorVagent, CompletedDeliveriesAreReapedSoTheCeilingIsNotLifetime) {
+  auto edited = meshDefaults();
+  edited.actor.maxOutstandingDeliveries = 4;
+  const ScopedMeshLimits scope{edited};
   ActorOptions options;
-  options.maxOutstandingDeliveries = 4;
   MeshActorRuntime runtime("worker", 1, options);
   configure(runtime);
   const auto pid = spawnOne(runtime);
@@ -125,8 +127,10 @@ TEST_F(MeshActorVagent, CompletedDeliveriesAreReapedSoTheCeilingIsNotLifetime) {
 }
 
 TEST_F(MeshActorVagent, IncompleteDeliveriesStillCountAgainstTheCeiling) {
+  auto edited = meshDefaults();
+  edited.actor.maxOutstandingDeliveries = 2;
+  const ScopedMeshLimits scope{edited};
   ActorOptions options;
-  options.maxOutstandingDeliveries = 2;
   MeshActorRuntime runtime("worker", 1, options);
   configure(runtime);
   const auto pid = spawnOne(runtime);
@@ -186,7 +190,6 @@ TEST_F(MeshActorVagent, SpawnAckCompletesAndReapsItsSpawnDelivery) {
 
 ActorOptions floorOptions() {
   ActorOptions options;
-  options.maxRememberedMessages = 8;
   options.floorOf =
       [](const ActorMessage &message) -> std::optional<FloorMark> {
     if (!message.value.starts_with("floor:")) return std::nullopt;
@@ -196,6 +199,9 @@ ActorOptions floorOptions() {
 }
 
 TEST_F(MeshActorVagent, MoreMessagesThanTheRememberedCeilingSucceedWithFloors) {
+  auto edited = meshDefaults();
+  edited.actor.maxRememberedMessages = 8;
+  const ScopedMeshLimits scope{edited};
   MeshActorRuntime runtime("worker", 1, floorOptions());
   configure(runtime);
   const auto pid = spawnOne(runtime);
@@ -211,8 +217,10 @@ TEST_F(MeshActorVagent, MoreMessagesThanTheRememberedCeilingSucceedWithFloors) {
 }
 
 TEST_F(MeshActorVagent, WithoutFloorsTheRememberedCeilingIsLifetime) {
+  auto edited = meshDefaults();
+  edited.actor.maxRememberedMessages = 8;
+  const ScopedMeshLimits scope{edited};
   ActorOptions options;
-  options.maxRememberedMessages = 8;
   MeshActorRuntime runtime("worker", 1, options);
   configure(runtime);
   const auto pid = spawnOne(runtime);
@@ -227,6 +235,9 @@ TEST_F(MeshActorVagent, WithoutFloorsTheRememberedCeilingIsLifetime) {
 }
 
 TEST_F(MeshActorVagent, AnIdBelowTheFloorIsRefusedAsStaleNotRerun) {
+  auto edited = meshDefaults();
+  edited.actor.maxRememberedMessages = 8;
+  const ScopedMeshLimits scope{edited};
   MeshActorRuntime runtime("worker", 1, floorOptions());
   configure(runtime);
   const auto pid = spawnOne(runtime);
@@ -359,8 +370,10 @@ TEST_F(MeshActorVagent, RenewRevivesAnActorWhoseLeaseRanOut) {
 }
 
 TEST_F(MeshActorVagent, StopFreesTheSlotSoMoreThanMaxActorsSpawnOverTime) {
+  auto edited = meshDefaults();
+  edited.actor.maxActors = 2;
+  const ScopedMeshLimits scope{edited};
   ActorOptions options;
-  options.maxActors = 2;
   MeshActorRuntime runtime("worker", 1, options);
   configure(runtime);
   for (int i = 0; i < 10; ++i) {

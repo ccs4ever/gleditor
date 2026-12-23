@@ -261,6 +261,7 @@ TEST_F(MeshJobsTest, AWorkerRunsOnlyTheRoutesAndLimitsItWasGiven) {
     EXPECT_EQ(settled.state, FutureState::Failed);
     EXPECT_NE(settled.error.find("token budget"), std::string::npos)
         << settled.error;
+    EXPECT_EQ(settled.limit, limit::syntaxMaxTokens);
   }
 }
 
@@ -311,6 +312,7 @@ TEST_F(
   auto settled = finish(scheduler, *accepted);
   EXPECT_EQ(settled.state, FutureState::Failed);
   EXPECT_FALSE(settled.error.empty());
+  EXPECT_EQ(settled.limit, limit::jobMaxRetained);
   EXPECT_EQ(seeds.load(), 0U);
   auto next = j;
   next.requester.arenaEpoch++;
@@ -403,7 +405,9 @@ TEST_F(MeshJobsTest,
   thirdGrant.requester = third.requester;
   thirdGrant.signature =
       xanadu::signMutableItem(grantSigningBuffer(thirdGrant), requesterKeys);
-  EXPECT_FALSE(scheduler.submit(third, thirdGrant, peer, now));
+  const auto refused = scheduler.submit(third, thirdGrant, peer, now);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().limit, limit::jobMaxQueued);
   EXPECT_FALSE(scheduler.forget(*submitted));
 }
 

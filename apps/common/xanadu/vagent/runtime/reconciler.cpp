@@ -40,12 +40,6 @@ constexpr std::string_view kFailStatement  = "fail";
 constexpr std::string_view kFailUnfinished = "unfinished";
 constexpr std::string_view kVmMaxCycles    = "Exceeded max cycles";
 
-bool isVmFuelFailure(std::string_view message) noexcept {
-  return message == "Vortex evaluation work budget exhausted" ||
-         message == "Vortex evaluation byte budget exhausted" ||
-         message.starts_with("ArenaManifold exhausted:");
-}
-
 template <class Pred>
 bool removeFromRank(zigzag::ArenaManifold &arena, CellRef anchor,
                     zigzag::DimRef dim, Pred chosen) {
