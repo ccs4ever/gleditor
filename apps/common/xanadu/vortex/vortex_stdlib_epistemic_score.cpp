@@ -462,8 +462,17 @@ EpistemicSubgraph emitSigmoid(EpistemicOpEmitter &e, CellRef sReg,
 
 // -- std:epistemic/* Module Registration & Execution Harness ------------------
 
+void VortexStdLib::bootstrapEpistemic() {
+  if (epistemicBootstrapped_) {
+    return;
+  }
+  epistemicBootstrapped_ = true;
+  buildEpistemicScoreModule();
+  buildEpistemicPoolModule();
+}
+
 void VortexStdLib::registerEpistemicRoutine(
-    CellRef mod, std::string_view name, const EpistemicBodyBuilder &buildBody) {
+    std::string_view name, const EpistemicBodyBuilder &buildBody) {
   EpistemicOpEmitter e(core_, vm_);
   const CellRef statusReg = e.addResult("status", "Str", std::nullopt, 64);
   const CellRef sOk       = e.constStr("s_ok", "ok");
@@ -551,18 +560,17 @@ void VortexStdLib::registerEpistemicRoutine(
                     .userArgKinds     = std::move(built.userArgKinds),
                     .resultFieldOrder = std::move(built.resultFieldOrder),
                 });
-  exportSymbol(mod, name, invokeOp);
+  epistemicRoutines_.emplace("std:epistemic/" + std::string(name), invokeOp);
 }
 
-void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
+void VortexStdLib::buildEpistemicScoreModule() {
   // `std:epistemic/finite` is a schema-guarded helper: non-finite Float
   // arguments are rejected at `ScopeCodec`/`callEpistemicEx` entry, while
   // `emitFiniteCheck` checks computed intermediates inline without trapping.
   registerEpistemicRoutine(
-      mod, "finite",
-      [](EpistemicOpEmitter &e, CellRef /*refuseInvalidOp*/,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "finite", [](EpistemicOpEmitter &e, CellRef /*refuseInvalidOp*/,
+                   CellRef /*refuseNumericOp*/,
+                   std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef x  = e.addArg("x", "Float", 0.0);
         const CellRef ok = e.addResult("ok", "Bool");
         const CellRef f  = e.constBool("c_false", false);
@@ -571,10 +579,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "expm1_series",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "expm1_series", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                         CellRef /*refuseNumericOp*/,
+                         std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef y     = e.addArg("y", "Float", 0.0);
         const CellRef out   = e.addResult("expm1", "Float");
         const CellRef cZero = e.constFloat("c_zero", 0.0);
@@ -586,10 +593,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "beta_mean",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "beta_mean", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                      CellRef /*refuseNumericOp*/,
+                      std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef alpha = e.addArg("alpha", "Float", 1.0);
         const CellRef beta  = e.addArg("beta", "Float", 1.0);
         const CellRef mu    = e.addResult("mu", "Float");
@@ -601,10 +607,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "beta_var",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "beta_var", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                     CellRef /*refuseNumericOp*/,
+                     std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef alpha = e.addArg("alpha", "Float", 1.0);
         const CellRef beta  = e.addArg("beta", "Float", 1.0);
         const CellRef v     = e.addResult("v", "Float");
@@ -614,10 +619,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "shrink",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "shrink", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                   CellRef /*refuseNumericOp*/,
+                   std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef alpha = e.addArg("alpha", "Float", 1.0);
         const CellRef beta  = e.addArg("beta", "Float", 1.0);
         const CellRef c     = e.addArg("c", "Float", 1.0);
@@ -630,10 +634,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "decay",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "decay", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                  CellRef /*refuseNumericOp*/,
+                  std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef w0    = e.addArg("w0", "Float", 0.5);
         const CellRef wc0   = e.addArg("one_minus_w0", "Float", 0.5);
         const CellRef age   = e.addArg("age", "Float", 0.0);
@@ -647,10 +650,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "clamp_logit",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "clamp_logit", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                        CellRef /*refuseNumericOp*/,
+                        std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef w     = e.addArg("w", "Float", 0.5);
         const CellRef wc    = e.addArg("one_minus_w", "Float", 0.5);
         const CellRef eps   = e.addArg("eps", "Float", 1.0e-6);
@@ -661,10 +663,9 @@ void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "sigmoid",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "sigmoid", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                    CellRef /*refuseNumericOp*/,
+                    std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef s     = e.addArg("s", "Float", 0.0);
         const CellRef w     = e.addResult("W", "Float");
         const CellRef wc    = e.addResult("one_minus_W", "Float");
@@ -685,11 +686,11 @@ EpistemicCallResult VortexStdLib::callEpistemicEx(
         .scopedRefusal = ScopedRefusal::InvalidGraph,
     };
   }
-  const auto opOpt = resolve(path);
-  if (!opOpt) {
+  const auto routine = epistemicRoutines_.find(std::string(path));
+  if (routine == epistemicRoutines_.end()) {
     return EpistemicCallResult{.ok = false, .status = "UnknownRoutine"};
   }
-  const auto it = epistemicHarnesses_.find(*opOpt);
+  const auto it = epistemicHarnesses_.find(routine->second);
   if (it == epistemicHarnesses_.end()) {
     return EpistemicCallResult{.ok = false, .status = "UnknownRoutine"};
   }

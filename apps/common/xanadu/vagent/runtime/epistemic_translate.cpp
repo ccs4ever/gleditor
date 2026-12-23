@@ -761,7 +761,8 @@ planTranslation(const PlanRequest &q) {
       continue;
     const auto &policy = predIt->second.epistemicPolicy->policy;
     if (!policy.features ||
-        !std::ranges::contains(*policy.features, "health_fraction"))
+        !std::ranges::contains(*policy.features,
+                               std::string{"health_fraction"}))
       continue;
     if (head.countedCodesVersion == kHealthRefusalCodesVersion) continue;
     const auto nextEpoch = head.modelEpoch + 1;

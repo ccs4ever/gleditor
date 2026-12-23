@@ -1905,8 +1905,7 @@ int runNode(const argparse::ArgumentParser &command) {
 int main(int argc, char **argv) {
   std::vector<std::string> arguments(argv + 1, argv + argc);
   std::vector<std::string> scriptArgs;
-  if (const auto separator =
-          std::ranges::find(arguments, std::string{"--"});
+  if (const auto separator = std::ranges::find(arguments, std::string{"--"});
       separator != arguments.end()) {
     scriptArgs.assign(std::next(separator), arguments.end());
     arguments.erase(separator, arguments.end());
