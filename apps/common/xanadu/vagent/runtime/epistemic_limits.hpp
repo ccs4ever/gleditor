@@ -372,9 +372,9 @@ enum class EpistemicLimitError : std::uint8_t {
 epistemicLimitErrorKey(EpistemicLimitError error) noexcept {
   switch (error) {
   case EpistemicLimitError::InvalidSources:
-    return "vagent.max_sources";
+    return "vagent.epistemic.max_sources";
   case EpistemicLimitError::InvalidCandidates:
-    return "vagent.max_candidates";
+    return "vagent.epistemic.max_candidates";
   case EpistemicLimitError::InvalidScopeDepth:
     return "vagent.epistemic.scope_depth";
   case EpistemicLimitError::InvalidNestedScopes:

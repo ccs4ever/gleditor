@@ -24,6 +24,7 @@
 #ifndef XUDU_ANCHOR_LANES_H
 #define XUDU_ANCHOR_LANES_H
 
+#include "common/xanadu/interaction_limits.hpp"
 #include <cstddef>
 #include <vector>
 
@@ -46,10 +47,6 @@ struct AnchorLane {
   int lanes{1};
 };
 
-/// Most lanes a margin is divided into. Four distinct colours across a margin
-/// is already at the limit of what reads as four rather than as a smear.
-inline constexpr int marginLaneLimit = 4;
-
 /**
  * @brief Hand out a lane to every anchor along one edge of one document.
  *
@@ -68,9 +65,9 @@ inline constexpr int marginLaneLimit = 4;
  *         connected group of overlapping anchors is the same, so their slices
  *         line up.
  */
-[[nodiscard]] std::vector<AnchorLane>
-assignAnchorLanes(const std::vector<AnchorExtent> &extents,
-                  int laneLimit = marginLaneLimit);
+[[nodiscard]] std::vector<AnchorLane> assignAnchorLanes(
+    const std::vector<AnchorExtent> &extents,
+    int laneLimit = static_cast<int>(interactionLimits().link.maxMarginLanes));
 
 /// Where one lane sits across a margin, as distances measured inwards from the
 /// page edge. @c fromPageEdge is the nearer of the two.

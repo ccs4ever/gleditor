@@ -144,7 +144,7 @@ void VerifiedPieceCache::put(const InfoHash &torrent, const std::size_t piece,
   }
   // A piece larger than the whole budget would otherwise be stored and then
   // immediately evicted, paying the copy for nothing.
-  if (bytes.size() > budgetBytes) {
+  if (bytes.size() > budgetBytes()) {
     return;
   }
   entries.emplace_front(key, bytes);
@@ -154,7 +154,8 @@ void VerifiedPieceCache::put(const InfoHash &torrent, const std::size_t piece,
 }
 
 void VerifiedPieceCache::evictDownToBudget() {
-  while (bytesHeld > budgetBytes && !entries.empty()) {
+  const auto budget = budgetBytes();
+  while (bytesHeld > budget && !entries.empty()) {
     const auto &oldest = entries.back();
     bytesHeld -= oldest.second.size();
     index.erase(oldest.first);
@@ -172,8 +173,12 @@ void VerifiedPieceCache::clear() {
 
 void VerifiedPieceCache::setBudgetBytes(const std::size_t bytes) {
   const std::scoped_lock lock(guard);
-  budgetBytes = bytes;
+  budgetOverride = bytes;
   evictDownToBudget();
+}
+
+std::size_t VerifiedPieceCache::budgetBytes() const {
+  return budgetOverride.value_or(storeLimits().pieceCache.maxBytes);
 }
 
 VerifiedPieceCache::Stats VerifiedPieceCache::stats() const {

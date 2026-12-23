@@ -160,7 +160,13 @@ struct PublicationSubscriptions::Impl {
                        s.version);
       const auto &notices = field(root, "notices").asList();
       if (notices.size() > options.maximumNotices)
-        throw std::runtime_error("notice limit exceeded");
+        throw PublicationSubscriptionsUnreadable(
+            limitStopText("Subscriptions: a stored subscription holds more "
+                          "notices than the limit allows; nothing in the "
+                          "store was changed",
+                          publication_key::subscriptionNotices,
+                          static_cast<std::int64_t>(options.maximumNotices)),
+            publication_key::subscriptionNotices);
       std::optional<std::int64_t> previous;
       for (const auto &record : notices) {
         if (record.asDict().size() != 10)
@@ -242,10 +248,17 @@ struct PublicationSubscriptions::Impl {
       int rc;
       while ((rc = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) ==
              MDB_SUCCESS) {
-        if (jobs.size() >= options.maximumSubscriptions ||
-            value.mv_size > 1024 * 1024)
+        if (jobs.size() >= options.maximumSubscriptions)
           throw PublicationSubscriptionsUnreadable(
-              "Subscriptions format 1: record/count limit exceeded");
+              limitStopText(
+                  "Subscriptions: the store holds more subscriptions than "
+                  "the limit allows; nothing in it was changed",
+                  publication_key::subscriptionCount,
+                  static_cast<std::int64_t>(options.maximumSubscriptions)),
+              publication_key::subscriptionCount);
+        if (value.mv_size > 1024 * 1024)
+          throw PublicationSubscriptionsUnreadable(
+              "Subscriptions format 1: record limit exceeded");
         auto job =
             decode({static_cast<const char *>(value.mv_data), value.mv_size});
         if (std::string_view(static_cast<const char *>(key.mv_data),
@@ -366,8 +379,10 @@ struct PublicationSubscriptions::Impl {
             return n.acknowledged && n.delivered;
           });
           if (accepted.status.notices.size() >= options.maximumNotices)
-            throw std::runtime_error(
-                "Review pending updates before accepting more publications");
+            throw LimitStop("Review pending updates before accepting more "
+                            "publications",
+                            publication_key::subscriptionNotices,
+                            static_cast<std::int64_t>(options.maximumNotices));
           const auto hash = download.manifestHash.isZero()
                                 ? job.observed.hash
                                 : download.manifestHash;
@@ -464,7 +479,10 @@ std::string PublicationSubscriptions::subscribe(std::string_view downloadedId) {
   auto found = impl_->jobs.find(id);
   if (found == impl_->jobs.end()) {
     if (impl_->jobs.size() >= impl_->options.maximumSubscriptions)
-      throw std::runtime_error("Publication subscription limit reached");
+      throw LimitStop(
+          "Publication subscription limit reached",
+          publication_key::subscriptionCount,
+          static_cast<std::int64_t>(impl_->options.maximumSubscriptions));
     Impl::Job job;
     job.status.id         = id;
     job.status.uri        = link.uri();

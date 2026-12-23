@@ -1271,6 +1271,23 @@ public:
   [[nodiscard]] ExecutionResult runPipeline(CellRef paramCell);
 
 private:
+  /// Hash for opcodeLabels_, so a string_view label finds its entry without
+  /// building a std::string on every mint.
+  struct OpcodeLabelHash {
+    using is_transparent = void;
+    std::size_t operator()(const std::string_view text) const noexcept {
+      return std::hash<std::string_view>{}(text);
+    }
+  };
+  /// One scratch copy of each opcode label, shared by every op cell that
+  /// carries it: a compiled agent names thousands of ops with a few dozen
+  /// labels, and a copy per op filled an upgrade's scratch cap. An entry is a
+  /// hint only: mintOpcode reuses it when the arena still holds that text at
+  /// that span, and interns afresh otherwise, so a rollback that truncates
+  /// scratch or a compaction that moves it never yields a wrong label.
+  std::unordered_map<std::string, xanadu::PrimediaSpan, OpcodeLabelHash,
+                     std::equal_to<>>
+      opcodeLabels_;
   ExecutionResult executeClosureOpcode(OpcodeKind kind, CellRef opcode,
                                        CellRef cursor);
   ExecutionResult executeFrameOpcode(OpcodeKind kind, CellRef opcode,

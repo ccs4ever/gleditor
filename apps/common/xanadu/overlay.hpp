@@ -289,7 +289,8 @@ private:
   std::vector<TargetSpec> targets_;
   std::vector<OverlayAttachment> overlays_;
   std::set<PublicKey> followedCurators_;
-  std::size_t maxPublicOverlays_{10};
+  /// An explicit bound; absent, the row `link.overlay.max_public_overlays`.
+  std::optional<std::size_t> maxPublicOverlays_;
 
   std::map<SlotKey, std::vector<OverlayCandidate>> candidateMap_;
   std::vector<OverlayCandidate> allCandidates_;

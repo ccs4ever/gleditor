@@ -69,6 +69,11 @@ template <class Owner> struct LimitRow {
 /// setting cannot exceed, so raising the bound never removes the protection).
 inline constexpr std::int64_t kHostileCeilingFactor = 16;
 
+/// The `max` of a duration row (milliseconds) that is not a guard against
+/// untrusted input: a day is longer than any retry or wait a person means, and
+/// keeps a millisecond count inside 32 bits.
+inline constexpr std::int64_t kDurationCeilingMs = 86'400'000;
+
 /// The bounds of a row that guards against untrusted input whose default is
 /// @p fallback: `max` is `kHostileCeilingFactor` times the default, or
 /// @p enforcedCeiling when the code already refused nothing above that and it

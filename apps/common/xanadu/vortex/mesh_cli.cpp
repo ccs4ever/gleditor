@@ -308,7 +308,12 @@ std::optional<int> runMeshCommand(Frontend frontend,
     const auto stampTime = wallNow();
     auto nonce           = xanadu::identity::HashcashEngine::mint(
         grant.job, stampTime, xanadu::identity::kDefaultHashcashDifficulty);
-    if (!nonce) throw std::runtime_error("mesh command: Hashcash mint failed");
+    if (!nonce)
+      throw LimitStopError(limitStop(
+          xanadu::identity::identity_key::hashcashIterations,
+          static_cast<std::int64_t>(
+              xanadu::identity::identityLimits().hashcash.maxMintIterations),
+          "mesh command: Hashcash mint failed"));
     grant.proof     = {.resource  = grant.job,
                        .timestamp = stampTime,
                        .nonce     = *nonce,

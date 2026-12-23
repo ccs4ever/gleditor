@@ -433,7 +433,7 @@ the local wake of P4. Both kinds run the same steps:
 1. **Scope.** Unlink the cursor's `+d.vars` and `+d.stack` ranks. They hold only this turn's
    activation frames (§5.8); without this the cursor's scope would grow for the agent's life. Every
    `vagent.executor.compact_every` turns, with no mark outstanding, call `ArenaManifold::compact()`
-   to drop dead link runs.
+   to drop dead link runs. The default is 0, which is off; a positive value turns it on.
 1. **Drain** `d.outbox` in this order: local spawns through `spawn()`; messages (remote spawns
    travel as messages); effect cancels; effects declared `preempts`; other effects; timer changes.
    Unlink `$turn`'s event cell and each entry.
@@ -2264,7 +2264,7 @@ Settings, read from `system://settings` by the launcher and the adapter once P9 
 | `vagent.send_retry_interval`            | 1s                     | spacing of redeliveries                             |
 | `vagent.renew_fraction`                 | 0.8                    | when lease renewal starts                           |
 | `vagent.executor.ready_per_message`     | 4                      | wake turns run between two message turns            |
-| `vagent.executor.compact_every`         | 64                     | turns between `compact()` calls                     |
+| `vagent.executor.compact_every`         | 0 (off)                | turns between `compact()` calls; 0 is off           |
 
 ______________________________________________________________________
 

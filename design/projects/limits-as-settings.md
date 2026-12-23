@@ -1,7 +1,7 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
 Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b, L1, L2,
-L3, L5, L6 and L8 are built (§7) and the later cards are not started. The inventory below is
+L3, L5, L6, L7 and L8 are built (§7) and the later cards are not started. The inventory below is
 design-time: nothing in §1 to §3 was measured, and L0's measurements are recorded in §7. Author's
 method: every claim cites `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was
 taken (no build was run), and every cost below is an estimate that says so. Inventory is by grep
@@ -241,23 +241,33 @@ evaluator, actor, ABI), covered by the §1.2 and §1.7 rows.
 
 ### 1.9 Quotation, store, publication, swarm, identity, enfilade
 
-| name                                                | where                                                                                                                            | value                                                                                                                    | setting?                                                                                                                                           |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QuotationBudget`                                   | `quoted_structure.hpp:105-112`                                                                                                   | cells 10'000, depth 100, op bytes 10 MiB, descriptor bytes 1 MiB, session bytes 50 MiB, proxies 10'000, deadline 5000 ms | **yes (L6)** `quotation.resolve.max_{cells,op_bytes}` (2); the other five fields are declared and **read by nothing**, so they are not rows (§7.7) |
-| `QuotationBuilderConfig`                            | `quotation_builder.hpp:136-138` (the default budget of `recomputePreview`)                                                       | cells 500, depth 50, op bytes 10 MiB                                                                                     | **yes (L6)** `quotation.preview.max_{cells,op_bytes}` (2); depth is read by nothing                                                                |
-| the overlay's preview budget                        | `ui/quotation_builder_overlay.cpp:264` (missed by the inventory)                                                                 | cells 200, depth 10, op bytes 1 MiB, deadline 500 ms                                                                     | **yes (L6)** `quotation.overlay.max_{cells,op_bytes}` (2)                                                                                          |
-| inferred scalar text                                | `scalar.hpp:91`                                                                                                                  | 128 bytes                                                                                                                | no (N=1)                                                                                                                                           |
-| `VerifiedPieceCache`                                | `resolver.hpp:185`                                                                                                               | 4 MiB                                                                                                                    | no (N=1)                                                                                                                                           |
-| ops reservation                                     | `segmented_ops_spool.hpp:233-243`                                                                                                | 8 GiB (64-bit), floor 512 MiB                                                                                            | no (N=2)                                                                                                                                           |
-| LMDB cache map size                                 | `lmdb_cache.hpp:96`                                                                                                              | 1 GiB                                                                                                                    | no (N=1)                                                                                                                                           |
-| session container                                   | `session_container.cpp:615`, `:1746`                                                                                             | decompressed 256 MiB, package file 256 MiB                                                                               | no (N=2)                                                                                                                                           |
-| publication inbox                                   | `publication_inbox.hpp:61-66`                                                                                                    | manifest 16 MiB, dependency 1 GiB, dependencies 4096                                                                     | no (N=3)                                                                                                                                           |
-| publication outbox/discovery/subscriptions/exchange | `publication_outbox.hpp:100`, `publication_discovery.hpp:35`, `publication_subscriptions.hpp:47`, `link_package_exchange.hpp:38` | retry 2 s; requests 128; poll 30 s, retry 5 s, subscriptions 128, notices 128; retry 2 s, requests 128                   | no (N=8)                                                                                                                                           |
-| swarm                                               | `swarm.cpp:52-54`                                                                                                                | reconnect failures 31, connections 128, remembered peers 128                                                             | no (N=3)                                                                                                                                           |
-| identity                                            | `identity_validation.hpp:27`, `.cpp:29`, `:235`                                                                                  | clock skew 300 s, attestation duration 365 d, hashcash iterations 10'000'000                                             | no (N=3)                                                                                                                                           |
-| link UI-adjacent caps                               | `overlay.hpp:292`, `link_discovery.hpp:90`, `link_navigation.hpp:406`, `anchor_lanes.hpp:51`, `shallow_alignment.cpp:10`         | public overlays 10, public packages 10, dismissed ring 5, margin lanes 4, candidate budget 129                           | no (N=5)                                                                                                                                           |
-| transductive view                                   | `view/transductive_view.hpp:38`, `:92`                                                                                           | 100'000 steps, 100'000 per rank                                                                                          | no (N=2)                                                                                                                                           |
-| collaborators visible                               | `ui/xanadoc/collaborator_overlay.cpp:28`                                                                                         | 16                                                                                                                       | no (N=1)                                                                                                                                           |
+| name                                                | where                                                                                                                            | value                                                                                                                    | setting?                                                                                                                                                   |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QuotationBudget`                                   | `quoted_structure.hpp:105-112`                                                                                                   | cells 10'000, depth 100, op bytes 10 MiB, descriptor bytes 1 MiB, session bytes 50 MiB, proxies 10'000, deadline 5000 ms | **yes (L6)** `quotation.resolve.max_{cells,op_bytes}` (2); the other five fields are declared and **read by nothing**, so they are not rows (§7.7)         |
+| `QuotationBuilderConfig`                            | `quotation_builder.hpp:136-138` (the default budget of `recomputePreview`)                                                       | cells 500, depth 50, op bytes 10 MiB                                                                                     | **yes (L6)** `quotation.preview.max_{cells,op_bytes}` (2); depth is read by nothing                                                                        |
+| the overlay's preview budget                        | `ui/quotation_builder_overlay.cpp:264` (missed by the inventory)                                                                 | cells 200, depth 10, op bytes 1 MiB, deadline 500 ms                                                                     | **yes (L6)** `quotation.overlay.max_{cells,op_bytes}` (2)                                                                                                  |
+| inferred scalar text                                | `scalar.hpp:91`                                                                                                                  | 128 bytes                                                                                                                | no (N=1)                                                                                                                                                   |
+| `VerifiedPieceCache`                                | `resolver.hpp:185`                                                                                                               | 4 MiB                                                                                                                    | **yes (L7)** `store.piece_cache.max_bytes`; the cache follows the row at its next insertion                                                                |
+| ops reservation                                     | `segmented_ops_spool.hpp:233-243`                                                                                                | 8 GiB (64-bit), floor 512 MiB                                                                                            | no (N=2)                                                                                                                                                   |
+| LMDB cache map size                                 | `lmdb_cache.hpp:96`                                                                                                              | 1 GiB                                                                                                                    | **yes (L7)** `store.lmdb_cache.map_bytes`                                                                                                                  |
+| session container                                   | `session_container.cpp:615`, `:1746`                                                                                             | decompressed 256 MiB, package file 256 MiB                                                                               | **yes (L7)** `store.session_container.max_{decompressed,package}_bytes` (2), refused by key                                                                |
+| publication inbox                                   | `publication_inbox.hpp:61-66`                                                                                                    | manifest 16 MiB, dependency 1 GiB, dependencies 4096                                                                     | **yes (L7)** `publication.inbox.*` (5: the three, and the piece bytes and timeout the inventory missed)                                                    |
+| publication outbox/discovery/subscriptions/exchange | `publication_outbox.hpp:100`, `publication_discovery.hpp:35`, `publication_subscriptions.hpp:47`, `link_package_exchange.hpp:38` | retry 2 s; requests 128; poll 30 s, retry 5 s, subscriptions 128, notices 128; retry 2 s, requests 128                   | **yes (L7)** `publication.{outbox,discovery,subscription,link_exchange}.*` (11); the 30 s poll is already the setting `publicationPollSeconds`             |
+| swarm                                               | `swarm.cpp:52-54`                                                                                                                | reconnect failures 31, connections 128, remembered peers 128                                                             | **yes (L7)** `swarm.*` (15, with the rendezvous, wait and bencode bounds the inventory missed)                                                             |
+| identity                                            | `identity_validation.hpp:27`, `.cpp:29`, `:235`                                                                                  | clock skew 300 s, attestation duration 365 d, hashcash iterations 10'000'000                                             | **yes (L7)** `identity.hashcash.max_mint_iterations` and `identity.actor_queue.*` (4); clock skew and attestation duration are consensus, not rows (§7.10) |
+| link UI-adjacent caps                               | `overlay.hpp:292`, `link_discovery.hpp:90`, `link_navigation.hpp:406`, `anchor_lanes.hpp:51`, `shallow_alignment.cpp:10`         | public overlays 10, public packages 10, dismissed ring 5, margin lanes 4, candidate budget 129                           | **yes (L7)** `link.*` (5)                                                                                                                                  |
+| transductive view                                   | `view/transductive_view.hpp:38`, `:92`                                                                                           | 100'000 steps, 100'000 per rank                                                                                          | **yes (L7)** `view.transductive.*` (2)                                                                                                                     |
+| collaborators visible                               | `ui/xanadoc/collaborator_overlay.cpp:28`                                                                                         | 16                                                                                                                       | **yes (L7)** `ui.collaborator.max_visible` and the 15 s `ui.collaborator.lifetime_ms`                                                                      |
+
+Bounds the inventory missed, found by L7 (all now rows unless noted): the publication piece length
+(16 MiB) and download timeout (60 s), the outbox name-refresh (5 s) and catalog-retry (2 s) waits,
+the discovery timeout (30 s) and catalog count (64), the swarm DHT packet rate (5 per s),
+publication topic count (128) and per-topic connections (16), the reconnect backoff floor (1 s) and
+connect retry (250 ms), the rendezvous early window (30 s), early and steady intervals (2 s, 60 s),
+the mutable-name retry (2 s), the swarm read and metadata waits (30 s, 60 s), the bencode nesting
+depth (128), the identity actor queue (1024 messages, 128 per peer, 16 per tick), and the
+margin-lane, alignment-candidate and collaborator-lifetime values of §1.9's own rows. Looked at and
+left as constants: see §7.10.
 
 ### 1.10 Evidence adapters (`apps/common/xanadu/evidence/`)
 
@@ -340,7 +350,7 @@ the old row stays in their store as an unread orphan (nothing deletes it until t
 pass); the two scheduler rows were never seeded, so only a hand-added row can be orphaned.
 
 **Type and unit.** One schema shape per row: `integer` as every neighbour
-(`system_docs.cpp:884-960`), or `float` for a real row (§7.10). Bytes are bytes, not MiB, as
+(`system_docs.cpp:884-960`), or `float` for a real row (§7.11). Bytes are bytes, not MiB, as
 `vortex.call.max_scratch_bytes` is; the notes state the unit and the human size at the default ("16
 bytes per slot, 16 MiB at the default" is the model, `system_docs.cpp:886`). Durations are
 milliseconds. Booleans are not limits.
@@ -537,19 +547,19 @@ over-`max` keep the default and warn; (4) catalogue: every registry row has `Rol
 unit and a default equal to the struct member; (5) standalone program picks up a store value (from
 L1 on, per card, §4.2).
 
-| card                 | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
-| L0                   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
-| L0b                  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                  | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
-| L1 (**built**, §7.4) | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
-| L2 (**built**, §7.5) | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
-| L3 (built, §7.9)     | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
-| L4                   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
-| L5 (**built**, §7.6) | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
-| L6 (**built**, §7.7) | ZigZag/arena and quotation (§1.8, the quotation entries of §1.9)                                                                                                                                                                                                                                                               | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
-| L7                   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
-| L8 (**built**, §7.8) | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
-| L9                   | **deferred, manual (R10), not part of this run.** Prune pass: decide, among other criteria, which settings are safe for a user to tweak; merge rows that bound the same resource; delete the dead ones (R1's "prune later")                                                                                                    | S    | after L2..L8 land, by the owner                                                                                                 |
+| card                  | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
+| L0                    | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
+| L0b                   | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                  | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
+| L1 (**built**, §7.4)  | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
+| L2 (**built**, §7.5)  | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
+| L3 (built, §7.9)      | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
+| L4                    | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
+| L5 (**built**, §7.6)  | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
+| L6 (**built**, §7.7)  | ZigZag/arena and quotation (§1.8, the quotation entries of §1.9)                                                                                                                                                                                                                                                               | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
+| L7 (**built**, §7.10) | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
+| L8 (**built**, §7.8)  | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
+| L9                    | **deferred, manual (R10), not part of this run.** Prune pass: decide, among other criteria, which settings are safe for a user to tweak; merge rows that bound the same resource; delete the dead ones (R1's "prune later")                                                                                                    | S    | after L2..L8 land, by the owner                                                                                                 |
 
 ### 4.1 Order and parallelism (two at a time)
 
@@ -1222,21 +1232,23 @@ the code before L8.
   were missed by §1. `kLocalMaxOutputBytes` is `mesh.actor.max_grant_output_bytes`, not a row.
 
 **Shared rows.** Both front ends read `vagent.executor.ready_per_message`, `compact_every` and
-`send_retries`. `compact_every` had two defaults (registry 0, `AgentSettings` 64); it is one row at
-64, which is what the two baseline settings tests wanted. Before, the original executor read
-`vagent.compact_every` with a fallback of 0, so it never compacted unless a store held the key; the
-seeded setting, the user guide, `design/vagent-agent-language.md` and
-`SystemDocsTest.VagentSettingsSeedWithDesignDefaults` all say 64. It now compacts every 64 turns by
-default. `send_retry_interval` and `maintain_backoff` mean seconds in the runtime and turns in the
-original executor, so they stay two rows (`*_turns`).
+`send_retries`. `compact_every` had two defaults (registry 0, `AgentSettings` 64); it is one
+registry row at 0 (off), which is what the original executor effectively did: it read
+`vagent.compact_every` with a fallback of 0, so it never compacted unless a store held the key.
+BASEFIX reversed an earlier ruling of 64 here, because moving a limit into the registry must not
+change effective behaviour. The seeded setting, the user guide, `design/vagent-agent-language.md`
+and `SystemDocsTest.VagentSettingsSeedWithDesignDefaults` all say 0 (off).
+`AgentSettings::compactEvery` keeps 64 only as the in-code fallback of an `AgentSettings` built from
+a store without the key. `send_retry_interval` and `maintain_backoff` mean seconds in the runtime
+and turns in the original executor, so they stay two rows (`*_turns`).
 
 **Overlap.** `vagent.value_operations`, `AgentSettings::valueOperations` and
 `ActorOptions::valueOperations` all meant `mesh.value.max_operations` (65536); the copies are
 deleted and checkpoint, fetch and resume read the mesh row live.
 
 **Epistemic (owner ruling 2026-12-22).** 44 integer members of `EpistemicLimits` and ten adapter
-bounds (`vagent.max_sources`, `max_candidates`, `epistemic_*`) are registry rows under their
-documented keys; `EpistemicLimits` stays the typed view, `AgentSettings::fromModel` and
+bounds (`vagent.epistemic.max_sources`, `max_candidates`, `epistemic_*`) are registry rows under
+their documented keys; `EpistemicLimits` stays the typed view, `AgentSettings::fromModel` and
 `AdapterLimits::fromModel` read it from `EngineLimits::fromModel`, `validate()` keeps the relations,
 and `ProgramLimits::open` refuses a `--limit` set that breaks one, naming a row. Ranges come from
 the same `kMin*`/`kMax*` constants `validate()` uses, so the settings editor now refuses an
@@ -1257,17 +1269,110 @@ for a persisted-format reason. The compiled settle depth and condition fuel are 
 when it is instantiated, as they were.
 
 **Real-valued settings** were left out of this card because the registry held only integers; card
-REALROWS (§7.10) moved them in.
+REALROWS (§7.11) moved them in.
 
 **Dead rows left for card L9's prune pass** (each is a registry row that no code reads):
 `vagent.executor.max_timers`, `max_host_deliveries`, `max_clauses_per_predicate`,
-`max_clauses_per_goal`, `reclaim_deadline` and `max_live_cells`.
+`max_clauses_per_goal`, `reclaim_deadline` and `max_live_cells`. Also for L9: the seconds and
+milliseconds rows for backoff and retry (`vagent.maintain_backoff` and `_ms`,
+`vagent.send_retry_interval` and `_ms`) say the same thing twice.
 
 **Findings.** The turn's scratch allowance is `initial scratch + mesh.actor.max_grant_output_bytes`;
 the executor's upgrade path now reads that row and the local-grant rows instead of literals (no
 value changed).
 
-### 7.10 Card REALROWS (built 2026-12-23, branch `realrows`)
+### 7.10 Card L7 (built 2026-12-23, branch `l7`)
+
+What exists. Fifty-five rows join the registry, each seeded with the value its constant held
+(written by hand from the code before L7 into `LimitsRegistryTest` `kMigrated`, from
+`git show limits-int:<file>`) and each with a `Role: ... (unit: ...)` note. Each area has a std-only
+header beside its structs, the way L6 did it: `store_limits.hpp` (4), `publication_limits.hpp` (17),
+`swarm_limits.hpp` (15), `identity/identity_limits.hpp` (4) and `interaction_limits.hpp` (15;
+`publication_limits.hpp` is 17 with the link-key cap). Each has a snapshot (`LiveLimits<T>`), a
+`Scoped...Limits` for tests, and one publisher, `EngineLimits::applyStoreAndNetwork()`, which
+`VortexHost::applyLimits` and `ProgramLimits::layerOverrides` call beside `applyEvidence()`.
+`EngineLimits` gained five members (`store`, `publication`, `swarm`, `peerIdentity`, `interaction`).
+The old constants are deleted, with no aliases.
+
+| group                                      | rows | notable defaults                                                                                                                                                                                                                                                         |
+| ------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `store.*`                                  | 4    | session package and decompressed bytes 256 MiB each, piece cache 4 MiB, LMDB map 1 GiB                                                                                                                                                                                   |
+| `publication.*`                            | 17   | inbox manifest 16 MiB, dependencies 1 GiB and 4096, requests 128, retries 2 s and 5 s                                                                                                                                                                                    |
+| `swarm.*`                                  | 15   | connections 128, reconnect failures 31, early window 30 s, bencode depth 128 (max 512)                                                                                                                                                                                   |
+| `identity.*`                               | 4    | Hashcash mint 10'000'000 iterations, actor queue 1024, 128 per peer, 16 per tick                                                                                                                                                                                         |
+| `view.*`, `link.*`, `ui.*`, `vagent.run.*` | 15   | steps 100'000, overlays 10, packages 10, dismissed 5, lanes 4, candidates 129, 16 collaborators for 15 s, reader preferences 128 choices, 4096 enabled anchors, 64 KiB, host query solutions 50, duplicate promotion 1000 operations, `vagent run` default turns 100'000 |
+
+When an edit applies. A service (the inbox, outbox, discovery, subscriptions and link exchange)
+reads its rows when it is made, and the row's note says so; the swarm reads its limits as it checks
+or, for the libtorrent pack, when the session is made. The piece cache, bencode depth, session
+container, Hashcash mint and the interaction rows read the snapshot where they check, so an edit
+applies at the next check.
+
+Hostile-input rows have a finite maximum, the larger of 16 times the default and today's ceiling (4
+times for the bencode depth, so 512), and 0 never means unlimited. A refusal carries its key as
+data: `LimitStop` (`limit_stop.hpp`) and its `limitKeyOf`; `SessionValidationError` gained
+`DecompressedTooLarge` and `PackageTooLarge` (they were `CorruptArchive`, and the file now says what
+was refused); inbox status gained a `limit` field; the two "unreadable" exceptions of the
+subscription and exchange stores carry the key; the Hashcash refusal in `mesh_cli` names its row;
+the actor queue, which returns a bool, keeps a per-key refusal tally
+(`IdentityNetworkController::actorQueueRefusals`). A lowered row never changes data: a subscription
+or exchange store holding more than the row allows stops opening with the row named and every record
+kept on disk (tested byte for byte).
+
+Effective behaviour that changed though the default matches. The piece cache follows its row at each
+insertion (it held a fixed member). The session container's two size refusals no longer say
+"corrupted". The retained-manifest check of the inbox and the load-time refusals of the subscription
+and exchange stores now name the row.
+
+Skipped, and why. Consensus or validation rules, which two peers must agree on: clock skew 300 s,
+attestation duration 365 d, voter age 30 d, the Hashcash difficulty, the invoice lifetime, the field
+widths of `identity_layout.hpp` and the caps of `actor_wire.cpp`. The link-package and
+author-catalog validity caps (links 4096, scrolls 256, publications 128, salt 64, title 1024, keys
+256, the 512 KiB package and catalog sizes, 1024 entries), because peers must agree on what a valid
+package is. Persisted and wire formats, each checked in the code: the 4096-byte scroll name and
+8192-byte descriptor of a foreign-op handle (`foreign_op_handle.cpp`), because the handle's layout
+is stored in cells and read back by every build, so a lower cap would reject handles another peer
+wrote; the 4096 segments of a microversion id (`binary_ops.cpp` `readMicroversionId`), because it
+decodes the on-disk and wire op identity that every peer must read the same; the 1 MiB subscription
+record, because it is the persisted record's own format. Not format, so rows: the reader's
+preferences bounds (`link.reader.*`, 3) and the request key cap
+(`publication.discovery.max_link_keys`, which the saved request is also checked against, so a
+lowered row stops the exchange store opening with its record kept). The interactive host's query cap
+and duplicate promotion cap, and `vagent run`'s default turns, are rows too
+(`ui.query.max_solutions` 50, `ui.duplicate.max_promote_ops` 1000, `vagent.run.default_turns`
+100'000); `vortex.logic.max_solutions` (100) is not used for the host, so that no default moved.
+`agent_tui.hpp:80` (`maxSolutions` 50, the vagent terminal UI) is L3's. Layout, so not rows: the
+native IPC ring (1 MiB, `vagent/native/ipc.hpp:19`) and frame (64 KiB, `ipc.hpp:20`) sizes. Tuning,
+so not rows: the 250 ms poll cap in both vagent mains, the 1 ms usleep in `ipc.cpp:208`, and the 10
+ms and 20 ms usleeps in `supervisor.cpp:553,558`. Also skipped: the 128-byte inferred scalar text
+(owner ruling: inference stays), the 8 GiB ops reservation (owner ruling), the enfilade structural
+constants, the `store_stream` block, the transcopyright crypto sizes, and the native-stack depths in
+`frontend_runner.cpp` (L4). Tuning granularities: the swarm pump (1 s), alert wait (50 ms) and
+outbox worker wait (50 ms). The subscription poll (30 s) is already the setting
+`publicationPollSeconds`.
+
+Approval 9, the presentation. `system://settings` opened in xuzz was one flat list of about 3400
+accessibility nodes. `settings_outline.hpp` builds, from `SystemStoreModel`, an outline of headed
+groups (the dotted path, the counts of settings and subgroups, and for each top-level group a
+sentence of purpose, written once in `kGroupPurposes`). `ZigzagVisualizer::describe` announces a
+settings store as nested `Group` nodes with those headings, moves each setting's cell into its group
+(a node has one parent), and appends the setting's name and notes (with the range) to the cell's
+label. The `Cell #N:` text and the Click and Focus actions are unchanged, and any other store is
+described as before. Checked headless with `xuzz --system-doc settings --dump-a11y`: every top-level
+group appears, including all five of L7's. The "Schema and Purpose" page keeps its text (it is the
+user's data).
+
+Tests. `L7LimitsTest.ABencodeDepthRowBitesAndTheStopNamesIt`,
+`ASessionPackageRowRefusesAnOversizeArchiveByKey`, `ThePieceCacheFollowsItsRowAtTheNextInsertion`,
+`TheHashcashMintRowBoundsTheSearch`, `TheMarginLaneRowIsTheDefaultOfTheLaneAssigner`,
+`EveryNewRowHasAFiniteMaximumAndTheDefaultInsideIt`, `AnEditedL7RowReachesTheProcessSnapshot`;
+`PublicationInboxTest.AnEditedRowBoundsTheDownloadAndTheStatusNamesIt`;
+`PublicationSubscriptionsTest.ALoweredRowRefusesToOpenAndLeavesTheStoreIntactOnDisk`;
+`StandaloneLimitsTest.ShowLimitsListsTheL7RowsWithTheirDefaults`; `SettingsOutlineTest.*` (three);
+and `LimitsRegistryTest.TheRegistryHoldsExactlyTheMigratedRows` and
+`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all fifty-five.
+
+### 7.11 Card REALROWS (built 2026-12-23, branch `realrows`)
 
 **Real rows.** A row has one type, integer or real, with default, min and max of that type
 (`limit_row.hpp`: `limitRow<&S::intMember>` and `realRow<&S::doubleMember>`; a real row's default is
@@ -1304,9 +1409,15 @@ for bit (`RealRowsTest.EveryDefaultIsTheCompiledInNumberBitForBit`), so the epis
 (`WireValue::real(settings_.epistemic.*)`) are unchanged.
 
 **Rename.** Every `vagent.epistemic_*` key is `vagent.epistemic.*` with no alias (the rows, the
-docs, the user guide, the tests). `vagent.max_sources` and `vagent.max_candidates` are epistemic
-limits that never carried the prefix and keep their keys (owner question). A value saved under an
-old key stays in the store as a row nothing reads; every standalone program warns once at start
-(`unknownVagentKeys`, on stderr) and `xuzz` logs one `xuzz.limits` warning at launch, naming each
-such `vagent.*` key and never its value, and neither changes the store nor guesses the new name.
-Unknown keys were not reported anywhere before.
+docs, the user guide, the tests). `vagent.max_sources` and `vagent.max_candidates` are
+epistemic-only limits (members of `EpistemicLimits`), so they are `vagent.epistemic.max_sources` and
+`vagent.epistemic.max_candidates` too. A value saved under an old key stays in the store as a row
+nothing reads; every standalone program warns once at start (`unknownVagentKeys`, on stderr) and
+`xuzz` logs one `xuzz.limits` warning at launch, naming each such `vagent.*` key and never its
+value, and neither changes the store nor guesses the new name. Unknown keys were not reported
+anywhere before.
+
+**`AgentSettings` defaults (merge with BASEFIX).** `compactEvery`, `readyPerMessage`, `sendRetries`,
+`maintainBackoff`, `sendRetryInterval` and `renewFraction` now take their defaults from the registry
+rows, so one source says each value. The only one that differed was `compactEvery` (in-code 64, row
+0, now 0 for an empty store); the others were equal.

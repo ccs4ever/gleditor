@@ -49,7 +49,7 @@ immediately to the caller."
 **Problem:** In open swarm networks (`xudu-swarm-peer`), peer assertion rates could cause long
 `+d.source` or disagreement ranks. While `U-B2` establishes coexistence as the default design,
 production deployments will benefit from configurable limits (`vagent.max_source_disagreements = 8`,
-`vagent.max_sources_per_fact = 32`).
+`vagent.epistemic.max_sources_per_fact = 32`).
 
 **Fix:** Add a brief implementation note in `U-B2` recommending that runtime caps and eviction
 policies be evaluated when benchmarking multi-peer swarm stress tests.

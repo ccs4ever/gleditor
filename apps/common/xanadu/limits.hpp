@@ -30,10 +30,15 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_limits.hpp"
+#include "common/xanadu/identity/identity_limits.hpp"
+#include "common/xanadu/interaction_limits.hpp"
 #include "common/xanadu/limit_number.hpp"
 #include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/publication_limits.hpp"
 #include "common/xanadu/quotation_limits.hpp"
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/store_limits.hpp"
+#include "common/xanadu/swarm_limits.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/vagent_limits.hpp"
@@ -114,6 +119,13 @@ struct EngineLimits {
   QuotationLimits quotation{};
   // L8: the evidence adapters (capture, effects, mail, IRC, composition, ...).
   evidence::EvidenceLimits evidence{};
+  // L7: the store and session container, publication, swarm, identity, and the
+  // view/link/collaborator bounds.
+  StoreLimits store{};
+  PublicationLimits publication{};
+  SwarmLimits swarm{};
+  identity::IdentityLimits peerIdentity{};
+  InteractionLimits interaction{};
 
   bool operator==(const EngineLimits &) const = default;
 
@@ -186,6 +198,11 @@ struct EngineLimits {
   /// (`evidence::setEvidenceLimits`). A job reads them when it is made and
   /// keeps them to its end, so an edit reaches jobs started after it.
   void applyEvidence() const;
+  /// Puts the L7 limits in force for the process (`setStoreLimits`,
+  /// `setPublicationLimits`, `setSwarmLimits`, `identity::setIdentityLimits`,
+  /// `setInteractionLimits`). Each reader takes its snapshot where it checks,
+  /// or, for a service, when the service is made (the row's note says which).
+  void applyStoreAndNetwork() const;
   /// The VQL run ceiling of one executor's options.
   void apply(vql::QueryExecutionOptions &options) const;
   /// The VPL cycle budget of one engine.

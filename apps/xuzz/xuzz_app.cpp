@@ -520,7 +520,7 @@ int XuzzApp::executeSessionImport(CliOptions &opts, int /*argc*/,
   auto importedRes = xanadu::importStorePackage(pkgPath, destDir, importOpts);
   if (!importedRes) {
     std::cerr << "xuzz session import failed: "
-              << xanadu::validationErrorToString(importedRes.error()) << "\n";
+              << xanadu::validationErrorText(importedRes.error()) << "\n";
     return 1;
   }
 

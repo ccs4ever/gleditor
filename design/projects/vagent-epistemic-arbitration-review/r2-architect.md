@@ -34,7 +34,7 @@ MINOR.
   `+d.trust` before yielding `Halt`, keeping all state transitions inside the verified actor turn
   boundary.
 - **R1.6 (Unbounded memory growth on trust and clause ranks)**: **RESOLVED**. Section 2.4 specifies
-  `vagent.max_sources = 128` with LRU pruning of inactive sources using 1D rank excision. Keyed
+  `vagent.epistemic.max_sources = 128` with LRU pruning of inactive sources using 1D rank excision. Keyed
   predicate revision semantics under P18.3 enforce at most one clause per key tuple per source,
   preventing clause explosion from high-frequency streams. Candidate evaluation scratch memory is
   isolated under an inner evaluation mark $m_{\text{eval}}$ (§5.4), where
@@ -143,7 +143,7 @@ ______________________________________________________________________
    `d.clone`, `d.vars`, `d.values`, `d.step`) in the ephemeral agent overlay (Rule V12). Hidden C++
    side tables are zero.
 1. **Mechanical Sympathy & Lifecycle Safety**: The design enforces strict resource bounds:
-   `vagent.max_sources = 128` with LRU pruning, P18.3 key-tuple replacement preventing clause bloat,
+   `vagent.epistemic.max_sources = 128` with LRU pruning, P18.3 key-tuple replacement preventing clause bloat,
    $m_{\text{eval}}$ inner mark scoping truncating scratch cells via
    `arena.release(m_{\text{eval}})`, and settle queue isolation guaranteeing verified refutations
    survive speculative plan failure.

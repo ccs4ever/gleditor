@@ -86,7 +86,7 @@ constexpr Seeded kMigrated[]{
     {"vagent.executor.max_clauses_per_goal", 64},
     {"vagent.executor.reclaim_deadline", 64},
     {"vagent.executor.max_live_cells", 0},
-    {"vagent.executor.compact_every", 64},
+    {"vagent.executor.compact_every", 0},
     {"vagent.executor.intention_backoff_turns", 2},
     {"vagent.executor.max_intention_faults", 3},
     {"vagent.executor.send_retries", 5},
@@ -228,8 +228,8 @@ constexpr Seeded kMigrated[]{
     {"vagent.cluster.max_pending_fetches", 32},
     {"vagent.cluster.max_pending_fetches_per_peer", 4},
     {"vagent.cluster.fetch_timeout_ms", 30'000},
-    {"vagent.max_sources", 128},
-    {"vagent.max_candidates", 1024},
+    {"vagent.epistemic.max_sources", 128},
+    {"vagent.epistemic.max_candidates", 1024},
     {"vagent.epistemic.scope_depth", 32},
     {"vagent.epistemic.nested_scopes", 8},
     {"vagent.epistemic.history", 4},
@@ -409,6 +409,78 @@ constexpr Seeded kMigrated[]{
     {"evidence.sql_patch.max_busy_retries", 1000},
     {"evidence.case.max_reference_dimensions", 4096},
     {"evidence.credential.max_lease_ms", 15 * 60 * 1000},
+    // L7: written by hand from the code before L7 (git show limits-int:<file>).
+    // session_container.cpp kMaxDecompressedSize, kMaxPackageFileSize
+    {"store.session_container.max_decompressed_bytes", 256LL * 1024 * 1024},
+    {"store.session_container.max_package_bytes", 256LL * 1024 * 1024},
+    // resolver.hpp VerifiedPieceCache::defaultBudgetBytes
+    {"store.piece_cache.max_bytes", 4LL * 1024 * 1024},
+    // lmdb_cache.hpp map_size_bytes
+    {"store.lmdb_cache.map_bytes", 1LL << 30},
+    // publication_inbox.hpp/.cpp
+    {"publication.inbox.max_manifest_bytes", 16LL * 1024 * 1024},
+    {"publication.inbox.max_dependency_bytes", 1LL << 30},
+    {"publication.inbox.max_dependencies", 4096},
+    {"publication.inbox.max_piece_bytes", 16LL * 1024 * 1024},
+    {"publication.inbox.timeout_ms", 60000},
+    // publication_outbox.hpp/.cpp
+    {"publication.outbox.retry_interval_ms", 2000},
+    {"publication.outbox.name_refresh_ms", 5000},
+    {"publication.outbox.catalog_retry_ms", 2000},
+    // publication_discovery.hpp/.cpp
+    {"publication.discovery.max_requests", 128},
+    {"publication.discovery.timeout_ms", 30000},
+    {"publication.discovery.max_catalogs", 64},
+    // publication_subscriptions.hpp, link_package_exchange.hpp
+    {"publication.subscription.max_subscriptions", 128},
+    {"publication.subscription.max_notices", 128},
+    {"publication.subscription.retry_interval_ms", 5000},
+    {"publication.link_exchange.max_requests", 128},
+    {"publication.link_exchange.retry_interval_ms", 2000},
+    // swarm.cpp, swarm.hpp, bencode.cpp
+    {"swarm.session.max_connections", 128},
+    {"swarm.session.max_remembered_peers", 128},
+    {"swarm.session.max_publication_topics", 128},
+    {"swarm.session.publication_topic_connections", 16},
+    {"swarm.session.dht_packets_per_second", 5},
+    {"swarm.peer.max_reconnect_failures", 31},
+    {"swarm.peer.reconnect_min_seconds", 1},
+    {"swarm.peer.connect_retry_ms", 250},
+    {"swarm.rendezvous.early_window_ms", 30000},
+    {"swarm.rendezvous.early_interval_ms", 2000},
+    {"swarm.rendezvous.steady_interval_ms", 60000},
+    {"swarm.rendezvous.mutable_name_retry_ms", 2000},
+    {"swarm.wait.read_timeout_ms", 30000},
+    {"swarm.wait.metadata_timeout_ms", 60000},
+    {"swarm.bencode.max_depth", 128},
+    // identity_validation.hpp mint, identity_network_controller.cpp
+    {"identity.hashcash.max_mint_iterations", 10'000'000},
+    {"identity.actor_queue.max_messages", 1024},
+    {"identity.actor_queue.max_per_peer", 128},
+    {"identity.actor_queue.max_per_tick", 16},
+    // transductive_view.hpp, overlay.hpp, link_discovery.hpp,
+    // link_navigation.hpp, anchor_lanes.hpp, shallow_alignment.cpp,
+    // collaborator_overlay.cpp
+    {"view.transductive.max_steps", 100000},
+    {"view.transductive.max_steps_per_rank", 100000},
+    {"link.overlay.max_public_overlays", 10},
+    {"link.discovery.max_public_packages", 10},
+    {"link.navigation.max_dismissed", 5},
+    {"link.margin.max_lanes", 4},
+    {"link.alignment.max_candidates", 129},
+    {"ui.collaborator.max_visible", 16},
+    {"ui.collaborator.lifetime_ms", 15000},
+    // reader_link_packages.cpp maximumChoices, maximumEnabledMembers, the
+    // 64 * 1024 file size; vortex_host.hpp maxSolutions = 50;
+    // vortex_host.cpp PromotionBudget maxOps = 1000; vagent/main.cpp and
+    // vagent-runtime/main.cpp kDefaultTurns; publication_discovery.cpp keys
+    {"link.reader.max_choices", 128},
+    {"link.reader.max_enabled_members", 4096},
+    {"link.reader.max_preferences_bytes", 64 * 1024},
+    {"ui.query.max_solutions", 50},
+    {"ui.duplicate.max_promote_ops", 1000},
+    {"vagent.run.default_turns", 100000},
+    {"publication.discovery.max_link_keys", 64},
 };
 
 /// The default `system://settings` store, with @p edits applied.

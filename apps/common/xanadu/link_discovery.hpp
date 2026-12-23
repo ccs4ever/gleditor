@@ -11,7 +11,10 @@
 #include <string>
 #include <vector>
 
+#include <optional>
+
 #include "blessing.hpp"
+#include "interaction_limits.hpp"
 #include "link_package.hpp"
 #include "mutable_link.hpp"
 #include "ops.hpp"
@@ -65,7 +68,8 @@ public:
     maxPublicPackages = maxCount;
   }
   [[nodiscard]] std::size_t getMaxPublicPackages() const {
-    return maxPublicPackages;
+    return maxPublicPackages.value_or(
+        interactionLimits().link.maxPublicPackages);
   }
 
   /**
@@ -87,7 +91,8 @@ public:
 private:
   std::set<PublicKey> followedCurators;
   std::vector<Blessing> registeredBlessings;
-  std::size_t maxPublicPackages{10};
+  /// An explicit bound; absent, the row `link.discovery.max_public_packages`.
+  std::optional<std::size_t> maxPublicPackages;
 };
 
 } // namespace xanadu

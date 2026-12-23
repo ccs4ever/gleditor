@@ -198,9 +198,10 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.send_retry_interval", 1.0},
       {"vagent.renew_fraction", 0.8},
       {"vagent.executor.ready_per_message", std::int64_t{4}},
-      {kVagentCompactEvery, std::int64_t{64}},
-      {"vagent.max_sources", std::int64_t{128}},
-      {"vagent.max_candidates", std::int64_t{1024}},
+      // Compaction is off by default (0); a positive value turns it on.
+      {kVagentCompactEvery, std::int64_t{0}},
+      {"vagent.epistemic.max_sources", std::int64_t{128}},
+      {"vagent.epistemic.max_candidates", std::int64_t{1024}},
       {"vagent.epistemic.scope_depth", std::int64_t{32}},
       {"vagent.epistemic.nested_scopes", std::int64_t{8}},
       {"vagent.epistemic.history", std::int64_t{4}},

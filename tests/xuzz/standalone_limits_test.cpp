@@ -195,6 +195,31 @@ TEST_F(StandaloneLimitsTest, WithNoStoreEveryProgramRunsOnTheCompiledDefaults) {
       << "a program never creates the author's store";
 }
 
+// Card L7: the store, publication, swarm, identity and interaction rows are in
+// every program's `--show-limits`, each with its compiled default.
+TEST_F(StandaloneLimitsTest, ShowLimitsListsTheL7RowsWithTheirDefaults) {
+  constexpr std::pair<std::string_view, std::string_view> kL7[]{
+      {"store.session_container.max_package_bytes", "268435456"},
+      {"store.piece_cache.max_bytes", "4194304"},
+      {"publication.inbox.max_dependencies", "4096"},
+      {"swarm.session.max_connections", "128"},
+      {"swarm.bencode.max_depth", "128"},
+      {"identity.hashcash.max_mint_iterations", "10000000"},
+      {"identity.actor_queue.max_per_peer", "128"},
+      {"link.alignment.max_candidates", "129"},
+      {"ui.collaborator.lifetime_ms", "15000"},
+  };
+  for (const auto &[name] : kPrograms) {
+    const auto ran = run(name, "--show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    for (const auto &[key, value] : kL7) {
+      const auto row = rowOf(ran.output, key);
+      ASSERT_EQ(row.size(), 4U) << name << " " << key;
+      EXPECT_EQ(row[1], value) << name << " " << key;
+    }
+  }
+}
+
 TEST_F(StandaloneLimitsTest, NoSettingsGivesTheCompiledDefaults) {
   writeStore(settingsDir(), {{std::string{kDepthRow}, 600}});
   for (const auto &[name] : kPrograms) {

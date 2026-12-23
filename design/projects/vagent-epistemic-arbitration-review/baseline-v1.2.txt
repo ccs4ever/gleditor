@@ -372,7 +372,7 @@ In accordance with Rule V12:
 - **Overlay Exclusivity**: Source profiles represent dynamic network peers and physical sensors.
   They reside **exclusively in the agent's ephemeral `ArenaManifold` overlay**. The sealed base
   `programManifold` holds no source profiles, preventing base-cell fan-in across agents.
-- **Retention Caps & Pruning**: The agent enforces a maximum profile cap `vagent.max_sources`
+- **Retention Caps & Pruning**: The agent enforces a maximum profile cap `vagent.epistemic.max_sources`
   (default 128). When the registry fills, the runtime prunes the least-recently-seen source having
   status `NOMINAL` and no active clauses on `+d.clause` using standard 1D rank excision.
 

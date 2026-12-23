@@ -74,16 +74,21 @@ struct AgentSettings {
       static_cast<std::size_t>(vagentLimits()->runtime.beliefEventDepth)};
   std::size_t conditionFuel{
       static_cast<std::size_t>(vagentLimits()->runtime.conditionFuel)};
-  std::chrono::milliseconds maintainBackoff{30000};
-  std::size_t sendRetries{5};
-  std::chrono::milliseconds sendRetryInterval{1000};
+  std::chrono::milliseconds maintainBackoff{
+      vagentLimits()->runtime.maintainBackoffMs};
+  std::size_t sendRetries{
+      static_cast<std::size_t>(vagentLimits()->executor.sendRetries)};
+  std::chrono::milliseconds sendRetryInterval{
+      vagentLimits()->runtime.sendRetryIntervalMs};
   /// `vagent.runtime.admission_pause_ms`: how long `pauseAdmission` closes a
   /// door when it is not given a ttl, 1,000 to 600,000.
   std::chrono::milliseconds admissionPause{
       vagentLimits()->runtime.admissionPauseMs};
-  double renewFraction{0.8};
-  std::size_t readyPerMessage{4};
-  std::size_t compactEvery{64};
+  double renewFraction{vagentLimits()->runtime.renewFraction};
+  std::size_t readyPerMessage{
+      static_cast<std::size_t>(vagentLimits()->executor.readyPerMessage)};
+  std::size_t compactEvery{
+      static_cast<std::size_t>(vagentLimits()->executor.compactEvery)};
   /// The validator wants a hashcash stamp on a spawn and the runtime does not
   /// check one, so a spawn the host itself issues carries this fixed text.
   std::string spawnStamp{"vagent-local-spawn"};

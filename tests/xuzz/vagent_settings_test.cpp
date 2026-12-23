@@ -24,7 +24,7 @@ TEST(VagentSettingsTest, DefaultFallbacksFromEmptyStore) {
   EXPECT_EQ(settings.sendRetryInterval, std::chrono::milliseconds{1000});
   EXPECT_DOUBLE_EQ(settings.renewFraction, 0.8);
   EXPECT_EQ(settings.readyPerMessage, 4U);
-  EXPECT_EQ(settings.compactEvery, 64U);
+  EXPECT_EQ(settings.compactEvery, 0U);
   EXPECT_EQ(settings.spawnStamp, "vagent-local-spawn");
 
   EXPECT_EQ(settings.epistemic.maxSources, 128U);
@@ -59,6 +59,8 @@ TEST(VagentSettingsTest, DefaultFallbacksFromInitializedStore) {
   Store store;
   store.setSystem(true);
   initializeSystemStore(store, SystemDocKind::Settings);
+  // One source: the registry row says 0 (off) for an empty store and a seeded
+  // one alike.
   AgentSettings expected;
 
   const auto settings = AgentSettings::fromStore(store);
@@ -77,6 +79,8 @@ TEST(VagentSettingsTest, DefaultFallbacksFromManifold) {
   Store store;
   store.setSystem(true);
   initializeSystemStore(store, SystemDocKind::Settings);
+  // One source: the registry row says 0 (off) for an empty store and a seeded
+  // one alike.
   AgentSettings expected;
 
   const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
@@ -97,16 +101,20 @@ TEST(VagentSettingsTest, DefaultFallbacksFromManifold) {
 
 TEST(VagentSettingsTest, DefaultFallbacksFromEmptyManifold) {
   zigzag::Manifold emptyManifold;
-  const auto settings = AgentSettings::fromManifold(emptyManifold);
-  EXPECT_EQ(settings, AgentSettings{});
+  // An empty manifold still reads the registry's seeded default, which turns
+  // compaction off, as an initialized store does.
+  AgentSettings expected;
+  expected.compactEvery = 0;
+  const auto settings   = AgentSettings::fromManifold(emptyManifold);
+  EXPECT_EQ(settings, expected);
 
   const auto hostOptions = LocalHost::Options::fromManifold(emptyManifold);
-  EXPECT_EQ(hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(hostOptions.settings, expected);
   EXPECT_EQ(hostOptions.maxInstructions, 10'000'000U);
 
   const auto clusterOptions =
       cluster::ClusterNode::Options::fromManifold(emptyManifold);
-  EXPECT_EQ(clusterOptions.hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(clusterOptions.hostOptions.settings, expected);
   EXPECT_EQ(clusterOptions.hostOptions.maxInstructions, 10'000'000U);
 }
 
@@ -129,8 +137,9 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
                  std::string{"custom-spawn-stamp"});
   v = setSetting(store, v, "vagent.runtime.max_instructions",
                  std::int64_t{25'000'000});
-  v = setSetting(store, v, "vagent.max_sources", std::int64_t{256});
-  v = setSetting(store, v, "vagent.max_candidates", std::int64_t{2048});
+  v = setSetting(store, v, "vagent.epistemic.max_sources", std::int64_t{256});
+  v = setSetting(store, v, "vagent.epistemic.max_candidates",
+                 std::int64_t{2048});
   v = setSetting(store, v, "vagent.epistemic.scope_depth", std::int64_t{64});
   v = setSetting(store, v, "vagent.epistemic.nested_scopes", std::int64_t{16});
   v = setSetting(store, v, "vagent.epistemic.history", std::int64_t{8});
@@ -307,7 +316,8 @@ TEST(VagentSettingsTest,
   // now refused by the editor, and past the editor it costs only that row.
   const auto bad = [](auto apply) {
     return healthSettings([&](Store &store, auto v) {
-      v = setSetting(store, v, "vagent.max_sources", std::int64_t{256});
+      v = setSetting(store, v, "vagent.epistemic.max_sources",
+                     std::int64_t{256});
       return apply(store, v);
     });
   };

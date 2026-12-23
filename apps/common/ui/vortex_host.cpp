@@ -141,6 +141,7 @@ void VortexHost::applyLimits() {
   config_.limits.applyArena();
   config_.limits.applyQuotation();
   config_.limits.applyEvidence();
+  config_.limits.applyStoreAndNetwork();
   config_.limits.apply(vqlOptions_);
 }
 
@@ -429,7 +430,8 @@ bool VortexHost::dispatchAction(std::string_view actionName,
       canonical == "std:zigzag/duplicate") {
     newFocusOut = primary_.stdlib.zzDuplicate(focusedCell);
     if (boundStore_ && newFocusOut && zigzag::isEphemeral(*newFocusOut)) {
-      zigzag::PromotionBudget budget{.maxOps = 1000};
+      zigzag::PromotionBudget budget{
+          .maxOps = xanadu::interactionLimits().host.maxPromoteOps};
       // P39: marked Int64 payloads name cells only the relocation
       // manifest reaches — harvest their referents as roots and restate
       // each payload at its persistent twin, as every other promote
@@ -1194,15 +1196,17 @@ VortexHost::ScriptResult VortexHost::executeVPL(std::string_view expr) {
 }
 
 std::expected<std::vector<LogicSolution>, LogicQueryError>
-VortexHost::solveLogic(std::string_view goalQuery, std::size_t maxSolutions) {
+VortexHost::solveLogic(std::string_view goalQuery,
+                       std::optional<std::size_t> maxSolutions) {
   try {
     xanadu::vprolog::Compiler compiler(primary_.core);
     auto query = compiler.compileQuery(goalQuery);
     if (query.goals.empty()) {
       return {};
     }
-    return primary_.stdlib.solveQuery(query.goals, compiler.customPredicates(),
-                                      maxSolutions);
+    return primary_.stdlib.solveQuery(
+        query.goals, compiler.customPredicates(),
+        maxSolutions.value_or(xanadu::interactionLimits().host.maxSolutions));
   } catch (const std::exception &err) {
     GLEDITOR_LOG_DEBUG("vortex.logic", "solveLogic failed: {}", err.what());
     return std::unexpected(LogicQueryError{err.what()});
@@ -1211,7 +1215,7 @@ VortexHost::solveLogic(std::string_view goalQuery, std::size_t maxSolutions) {
 
 std::vector<std::expected<std::vector<std::string>, LogicQueryError>>
 VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
-                                    std::size_t maxSolutions) {
+                                    std::optional<std::size_t> maxSolutions) {
   std::vector<std::expected<std::vector<std::string>, LogicQueryError>> results(
       goalQueries.size());
   if (goalQueries.empty()) {
@@ -1254,7 +1258,8 @@ VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
         return;
       }
       auto sols = ctx.stdlib.solveQuery(
-          query.goals, compiler.customPredicates(), maxSolutions);
+          query.goals, compiler.customPredicates(),
+          maxSolutions.value_or(xanadu::interactionLimits().host.maxSolutions));
       rendered.reserve(sols.size());
       for (const auto &sol : sols) {
         rendered.push_back(renderSolution(ctx, sol));

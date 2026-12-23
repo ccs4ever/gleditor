@@ -140,8 +140,14 @@ struct LinkPackageExchange::Impl {
       const auto &salt    = dict.at("salt").asString();
       for (const auto &key : dict.at("scrolls").asList())
         job.queried.push_back(key.asString());
-      if (job.queried.size() > 64 ||
-          std::ranges::any_of(job.queried, [](const auto &key) {
+      if (job.queried.size() > publicationLimits().discovery.maxLinkKeys)
+        throw LinkPackageExchangeUnreadable(
+            limitStopText("saved request names too many scroll keys",
+                          publication_key::discoveryLinkKeys,
+                          static_cast<std::int64_t>(
+                              publicationLimits().discovery.maxLinkKeys)),
+            publication_key::discoveryLinkKeys);
+      if (std::ranges::any_of(job.queried, [](const auto &key) {
             return key.empty() || key.size() > 256;
           }))
         throw std::runtime_error("invalid queried scrolls");
@@ -207,7 +213,11 @@ struct LinkPackageExchange::Impl {
             "Package exchange format 1: invalid job directory");
       if (jobs.size() >= options.maximumRequests)
         throw LinkPackageExchangeUnreadable(
-            "Package exchange format 1: request limit exceeded");
+            limitStopText("Package exchange: the store holds more requests "
+                          "than the limit allows; nothing in it was changed",
+                          publication_key::exchangeRequests,
+                          static_cast<std::int64_t>(options.maximumRequests)),
+            publication_key::exchangeRequests);
       auto job = decoded(readRecord(entry.path() / "request"));
       if (job.status.id != entry.path().filename())
         throw LinkPackageExchangeUnreadable(
@@ -489,7 +499,9 @@ std::string LinkPackageExchange::submit(const LinkPackage &pkg, bool announce) {
     return job.status.id;
   }
   if (impl_->jobs.size() >= impl_->options.maximumRequests)
-    throw std::runtime_error("Package request limit reached");
+    throw LimitStop("Package request limit reached",
+                    publication_key::exchangeRequests,
+                    static_cast<std::int64_t>(impl_->options.maximumRequests));
   const auto root = impl_->options.directory / job.status.id;
   retainRequest(root, record);
   for (auto &[id, prior] : impl_->jobs) {
@@ -522,7 +534,9 @@ std::string LinkPackageExchange::fetch(const SignedAuthorCatalog &catalog,
   const std::scoped_lock lock(impl_->guard);
   if (impl_->jobs.contains(job.status.id)) return job.status.id;
   if (impl_->jobs.size() >= impl_->options.maximumRequests)
-    throw std::runtime_error("Package request limit reached");
+    throw LimitStop("Package request limit reached",
+                    publication_key::exchangeRequests,
+                    static_cast<std::int64_t>(impl_->options.maximumRequests));
   const auto root = impl_->options.directory / job.status.id;
   retainRequest(root, record);
   impl_->jobs.emplace(job.status.id, job);

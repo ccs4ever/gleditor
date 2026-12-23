@@ -6999,33 +6999,20 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   settings.maintainBackoff = spacing(
       limits.runtime.maintainBackoffMs, runtimeDefaults.maintainBackoffMs,
       limits.runtime.maintainBackoffSeconds,
-      runtimeDefaults.maintainBackoffSeconds, settings.maintainBackoff);
+      runtimeDefaults.maintainBackoffSeconds,
+      std::chrono::milliseconds(runtimeDefaults.maintainBackoffMs));
   settings.sendRetryInterval = spacing(
       limits.runtime.sendRetryIntervalMs, runtimeDefaults.sendRetryIntervalMs,
       limits.runtime.sendRetryIntervalSeconds,
-      runtimeDefaults.sendRetryIntervalSeconds, settings.sendRetryInterval);
+      runtimeDefaults.sendRetryIntervalSeconds,
+      std::chrono::milliseconds(runtimeDefaults.sendRetryIntervalMs));
   settings.renewFraction = limits.runtime.renewFraction;
 
-  const auto retries =
-      model.getInt64(xanadu::settings::kVagentSendRetries,
-                     static_cast<std::int64_t>(settings.sendRetries));
-  if (retries >= 0) {
-    settings.sendRetries = static_cast<std::size_t>(retries);
-  }
-
-  const auto rpm =
-      model.getInt64(xanadu::settings::kVagentReadyPerMessage,
-                     static_cast<std::int64_t>(settings.readyPerMessage));
-  if (rpm > 0) {
-    settings.readyPerMessage = static_cast<std::size_t>(rpm);
-  }
-
-  const auto compact =
-      model.getInt64(xanadu::settings::kVagentCompactEvery,
-                     static_cast<std::int64_t>(settings.compactEvery));
-  if (compact >= 0) {
-    settings.compactEvery = static_cast<std::size_t>(compact);
-  }
+  settings.sendRetries = static_cast<std::size_t>(limits.executor.sendRetries);
+  settings.readyPerMessage =
+      static_cast<std::size_t>(limits.executor.readyPerMessage);
+  settings.compactEvery =
+      static_cast<std::size_t>(limits.executor.compactEvery);
 
   const auto stamp =
       model.getString(xanadu::settings::kVagentSpawnStamp, settings.spawnStamp);
