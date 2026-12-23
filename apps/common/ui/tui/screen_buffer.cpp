@@ -33,6 +33,55 @@ int codepointWidth(char32_t cp) noexcept {
   return 1;
 }
 
+struct Utf8Decoded {
+  char32_t codepoint;
+  std::size_t length;
+};
+
+/// Decodes one UTF-8 scalar value starting at @p i (which must be in range).
+/// Ill-formed input (stray continuation bytes, invalid lead bytes, overlong
+/// forms, surrogates, values above U+10FFFF, or truncated sequences) decodes
+/// to '?' and consumes only the maximal well-formed prefix (at least the lead
+/// byte), so the offending byte that follows is re-examined on its own.
+Utf8Decoded decodeUtf8(std::string_view text, std::size_t i) noexcept {
+  const auto c0 = static_cast<unsigned char>(text[i]);
+  if (c0 < 0x80) return {c0, 1};
+
+  std::size_t seqLen = 0;
+  char32_t cp        = 0;
+  char32_t secondLo  = 0x80;
+  char32_t secondHi  = 0xBF;
+  if (c0 >= 0xC2 && c0 <= 0xDF) {
+    seqLen = 2;
+    cp     = static_cast<char32_t>(c0 & 0x1F);
+  } else if (c0 >= 0xE0 && c0 <= 0xEF) {
+    seqLen = 3;
+    cp     = static_cast<char32_t>(c0 & 0x0F);
+    if (c0 == 0xE0) secondLo = 0xA0; // reject overlong forms
+    if (c0 == 0xED) secondHi = 0x9F; // reject UTF-16 surrogates
+  } else if (c0 >= 0xF0 && c0 <= 0xF4) {
+    seqLen = 4;
+    cp     = static_cast<char32_t>(c0 & 0x07);
+    if (c0 == 0xF0) secondLo = 0x90; // reject overlong forms
+    if (c0 == 0xF4) secondHi = 0x8F; // reject values above U+10FFFF
+  } else {
+    // Stray continuation byte (0x80-0xBF), overlong lead (0xC0/0xC1), or a
+    // lead byte beyond U+10FFFF (0xF5-0xFF).
+    return {U'?', 1};
+  }
+
+  for (std::size_t j = 1; j < seqLen; ++j) {
+    if (i + j >= text.size()) return {U'?', j};
+    const auto b =
+        static_cast<char32_t>(static_cast<unsigned char>(text[i + j]));
+    const char32_t lo = j == 1 ? secondLo : char32_t{0x80};
+    const char32_t hi = j == 1 ? secondHi : char32_t{0xBF};
+    if (b < lo || b > hi) return {U'?', j};
+    cp = (cp << 6) | (b & 0x3F);
+  }
+  return {cp, seqLen};
+}
+
 std::string encodeUtf8(char32_t cp) {
   std::string out;
   if (cp <= 0x7F) {
@@ -53,6 +102,29 @@ std::string encodeUtf8(char32_t cp) {
     out.push_back('?');
   }
   return out;
+}
+
+struct ClippedText {
+  std::string_view text;
+  int cells;
+};
+
+/// Returns the longest prefix of @p text that putString would render in at
+/// most @p maxCells cells, cut only at decoded character boundaries, together
+/// with the number of cells it occupies. Stops at the first line break, as
+/// putString does.
+ClippedText clipToCells(std::string_view text, int maxCells) noexcept {
+  int cells     = 0;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const Utf8Decoded decoded = decodeUtf8(text, i);
+    if (decoded.codepoint == U'\n' || decoded.codepoint == U'\r') break;
+    const int advance = std::max(1, codepointWidth(decoded.codepoint));
+    if (cells + advance > maxCells) break;
+    cells += advance;
+    i += decoded.length;
+  }
+  return {text.substr(0, i), cells};
 }
 
 struct BoxGlyphs {
@@ -96,8 +168,13 @@ void VirtualScreenBuffer::resize(int width, int height) {
   const int copyH = std::min(height_, newH);
   for (int y = 0; y < copyH; ++y) {
     for (int x = 0; x < copyW; ++x) {
-      newGrid[static_cast<std::size_t>(y * newW + x)] =
-          grid_[static_cast<std::size_t>(y * width_ + x)];
+      const auto newIdx = static_cast<std::size_t>(y * newW + x);
+      newGrid[newIdx]   = grid_[static_cast<std::size_t>(y * width_ + x)];
+      // A wide glyph whose continuation cell was cut off by a narrower width
+      // cannot fit in the final column; blank it, keeping its style.
+      if (x == newW - 1 && newGrid[newIdx].width == 2) {
+        newGrid[newIdx] = ScreenCell{U' ', ' ', 1, newGrid[newIdx].style};
+      }
     }
   }
 
@@ -133,7 +210,12 @@ void VirtualScreenBuffer::put(int x, int y, char32_t cp, Style style) {
 
   if (w == 2) {
     if (x + 1 < width_) {
-      grid_[idx]     = ScreenCell{cp, asciiCh, 2, style};
+      grid_[idx] = ScreenCell{cp, asciiCh, 2, style};
+      // If the new continuation cell overwrites the primary cell of another
+      // double-width glyph, reset that glyph's now-orphaned continuation cell
+      if (grid_[idx + 1].width == 2 && x + 2 < width_) {
+        grid_[idx + 2] = ScreenCell{U' ', ' ', 1, style};
+      }
       grid_[idx + 1] = ScreenCell{U' ', ' ', 0, style};
     } else {
       grid_[idx] = ScreenCell{U' ', ' ', 1, style};
@@ -152,33 +234,9 @@ void VirtualScreenBuffer::putString(int x, int y, std::string_view text,
   int curX      = x;
   std::size_t i = 0;
   while (i < text.size() && curX < width_) {
-    char32_t cp            = 0;
-    const unsigned char c0 = static_cast<unsigned char>(text[i]);
-    std::size_t seqLen     = 1;
-
-    if (c0 < 0x80) {
-      cp     = c0;
-      seqLen = 1;
-    } else if ((c0 & 0xE0) == 0xC0 && i + 1 < text.size()) {
-      cp =
-          ((c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F);
-      seqLen = 2;
-    } else if ((c0 & 0xF0) == 0xE0 && i + 2 < text.size()) {
-      cp = ((c0 & 0x0F) << 12) |
-           ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
-           (static_cast<unsigned char>(text[i + 2]) & 0x3F);
-      seqLen = 3;
-    } else if ((c0 & 0xF8) == 0xF0 && i + 3 < text.size()) {
-      cp = ((c0 & 0x07) << 18) |
-           ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12) |
-           ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6) |
-           (static_cast<unsigned char>(text[i + 3]) & 0x3F);
-      seqLen = 4;
-    } else {
-      cp     = U'?';
-      seqLen = 1;
-    }
-    i += seqLen;
+    const Utf8Decoded decoded = decodeUtf8(text, i);
+    const char32_t cp         = decoded.codepoint;
+    i += decoded.length;
 
     if (cp == U'\n' || cp == U'\r') break;
 
@@ -216,14 +274,10 @@ void VirtualScreenBuffer::drawBox(int x, int y, int w, int h,
 
   // Title centered or left with 1 space offset
   if (!title.empty() && w > 4) {
-    const int maxTitleLen = w - 4;
-    const std::string_view displayTitle =
-        title.size() > static_cast<std::size_t>(maxTitleLen)
-            ? title.substr(0, static_cast<std::size_t>(maxTitleLen))
-            : title;
+    const ClippedText displayTitle = clipToCells(title, w - 4);
     put(x + 1, y, U' ', style);
-    putString(x + 2, y, displayTitle, style);
-    put(x + 2 + static_cast<int>(displayTitle.size()), y, U' ', style);
+    putString(x + 2, y, displayTitle.text, style);
+    put(x + 2 + displayTitle.cells, y, U' ', style);
   }
 }
 
@@ -245,9 +299,26 @@ void VirtualScreenBuffer::drawVLine(int x, int y, int h, BorderStyle border,
 
 void VirtualScreenBuffer::fillRect(int x, int y, int w, int h,
                                    char32_t fillChar, Style style) {
-  for (int row = y; row < y + h; ++row) {
-    for (int col = x; col < x + w; ++col) {
+  if (w <= 0 || h <= 0) return;
+  // Clip to the screen so tiling starts on a visible cell and no visible
+  // part of the rectangle is left unfilled.
+  const int left   = std::max(x, 0);
+  const int right  = std::min(x + w, width_);
+  const int top    = std::max(y, 0);
+  const int bottom = std::min(y + h, height_);
+  // A double-width glyph occupies its cell and the continuation cell after
+  // it, so step past both rather than overwriting the continuation (which
+  // would erase the glyph just written).
+  const int advance = std::max(1, codepointWidth(fillChar));
+  for (int row = top; row < bottom; ++row) {
+    int col = left;
+    for (; col + advance <= right; col += advance) {
       put(col, row, fillChar, style);
+    }
+    // A trailing cell too narrow for a wide glyph is padded with a space
+    // rather than spilling the glyph past the rectangle.
+    for (; col < right; ++col) {
+      put(col, row, U' ', style);
     }
   }
 }

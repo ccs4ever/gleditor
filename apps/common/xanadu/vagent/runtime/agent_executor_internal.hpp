@@ -200,6 +200,10 @@ struct AgentExecutor::State {
   zigzag::CellRef cursor{};
   std::chrono::system_clock::time_point leaseSeen;
   bool adopted{false};
+  /// The continuity secret of each parent and child link, by peer name: the
+  /// parent mints it at spawn, both ends keep it, and a `Moved` between them
+  /// must carry it (§4.5). Travels with a checkpoint in `AgentCheckpoint`.
+  std::map<std::string, std::string> links;
   std::int64_t turnMillis{0};
   bool resumed{false};
   std::map<std::int64_t, AgentExecutor::Flight> flights;
@@ -439,8 +443,14 @@ struct AgentExecutor::Ingress {
   std::map<std::string, std::uint64_t> dependenceAuditSeq;
   std::map<std::uint64_t, IngestOutcome> dependenceOutcomes;
   std::uint64_t nextGroupResolveId{1};
-  std::map<std::uint64_t, std::expected<DependenceResolution, std::string>>
-      groupResolves;
+  /// A group resolve's result, "Pending" until it finishes. Held in a struct
+  /// rather than as the map's value: Apple's libc++ cannot instantiate a map
+  /// of std::expected, whose operator== template it tries against the map's
+  /// own iterators.
+  struct GroupResolveSlot {
+    std::expected<DependenceResolution, std::string> result;
+  };
+  std::map<std::uint64_t, GroupResolveSlot> groupResolves;
   using IncarnationKey = std::tuple<std::string, std::string, std::uint64_t>;
   /// Monotonic highest verified sequence per `(pid, principal, incarnation)`
   /// (SEC-1/ML-6), snapshotted by operator `Clear {code, origin: device}`

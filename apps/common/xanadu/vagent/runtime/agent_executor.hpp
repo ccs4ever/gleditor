@@ -174,6 +174,9 @@ inline constexpr std::string_view kStatChildDown      = "child_down";
 inline constexpr std::string_view kStatBadTell = "bad_tell";
 /// A `stop` from anyone but the parent, refused.
 inline constexpr std::string_view kStatStopRefused = "stop_refused";
+/// A `Moved` that did not carry the link's continuity secret for the peer it
+/// names (§4.5), refused: `$peers` and the parent are left as they were.
+inline constexpr std::string_view kStatMovedRefused = "moved_refused";
 /// An effect's result that no intention or flight was waiting for: it was
 /// cancelled, timed out, or the intention ended (§6.6).
 inline constexpr std::string_view kStatEffectStale = "effect_stale";
@@ -234,6 +237,10 @@ struct AgentCheckpoint {
   std::string parentName;
   std::string programRef;
   bool adopted{false};
+  /// The continuity secret of each parent and child link, by peer name
+  /// (§4.5). Like `adopted` it is kept outside the arena; the resumed agent's
+  /// `Moved` carries it, and peers refuse one that does not.
+  std::map<std::string, std::string> links;
   /// The hash a fresh grant must name as its base (`ActorGrant::baseRef`).
   std::string contentHash;
   std::shared_ptr<xanadu::DirectoryContentSource> source;
@@ -882,6 +889,8 @@ private:
     std::string name;
     std::string parentName;
     std::optional<identity::ActorPid> parent;
+    /// The parent's continuity secret for the link (§4.5); empty without one.
+    std::string link;
     WireRecord args;
   };
 
@@ -908,7 +917,10 @@ private:
   void restoreState(State &state, zigzag::CellRef saved,
                     const zigzag::vortex::mesh::ActorGrant &grant);
   void announceMoved(State &state);
-  void applyMoved(State &state,
+  /// Rebinds the peer a `Moved` names to the message's source. False, and
+  /// nothing changed, unless the envelope carries the secret of this agent's
+  /// link to that peer (§4.5).
+  bool applyMoved(State &state,
                   const zigzag::vortex::mesh::ActorMessage &message,
                   const Envelope &envelope);
   std::expected<std::string, zigzag::vortex::mesh::ActorError>
@@ -1278,6 +1290,9 @@ private:
   /// Per resumed pid, what the arena does not hold: whether the launcher had
   /// adopted it. Consumed by `prepare`.
   std::map<std::string, bool> resumeAdopted_;
+  /// Per resumed pid, the link secrets its checkpoint carried. Consumed by
+  /// `prepare`.
+  std::map<std::string, std::map<std::string, std::string>> resumeLinks_;
   ResumeGrantProbe resumeGrantProbe_;
   /// Per pid, the refusal that ended its first turn (see `lastRefusal`).
   std::map<std::string, TransferRefusal> lastRefusals_;

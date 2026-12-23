@@ -11,10 +11,10 @@ design text was executed: the round had no build slot. A claim about the code wa
 it, with the file and line given; a claim about behavior that only a run can settle is marked
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
-the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and both steps of OAF-25 have landed**
-(§3.7, §4.8, §5.7, §6.7, §8.8, §11), and §3, §4, §5, §6, §8, and §11 now describe the code and not
-the design; the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row
-card at a time.
+the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and both steps of OAF-25 have
+landed** (§3.7, §4.8, §5.7, §6.7, §8.8, §11), and §3, §4, §5, §6, §8, and §11 now describe the code
+and not the design; the other cards stay "designed" until each lands, in the order of §12.1, one
+opcode-row card at a time.
 
 Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner. OAF-25
 step 2 (the VLACE lowering, §8.7's "VLACE (step 2)" row and §8.8) landed after revision 2 was

@@ -836,6 +836,10 @@ inline constexpr std::string_view kWireSpawnAgent = "agent";
 /// Present on a resume request only: the checkpoint hash the fresh grant must
 /// name as its base (`ActorGrant::baseRef`).
 inline constexpr std::string_view kWireSpawnBase = "base";
+/// Present on a child's spawn request only: the continuity secret the parent
+/// minted for the link (§4.5). Only the two ends hold it, so a `Moved` that
+/// carries it is the peer's own and not a stranger's claim to its name.
+inline constexpr std::string_view kWireSpawnLink = "link";
 
 inline constexpr std::string_view kWireTagFloat  = "f";
 inline constexpr std::string_view kWireTagBool   = "b";

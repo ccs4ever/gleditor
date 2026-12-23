@@ -491,7 +491,8 @@ AgentExecutor::requestGroupResolve(const identity::ActorPid &target,
   const std::lock_guard lock(ingress_->mutex);
   if (admissionClosedLocked(target)) return std::nullopt;
   const auto id = ingress_->nextGroupResolveId++;
-  ingress_->groupResolves.emplace(id, std::unexpected(std::string("Pending")));
+  ingress_->groupResolves.emplace(
+      id, Ingress::GroupResolveSlot{std::unexpected(std::string("Pending"))});
   while (ingress_->groupResolves.size() > 256)
     ingress_->groupResolves.erase(ingress_->groupResolves.begin());
 
@@ -508,8 +509,9 @@ AgentExecutor::groupResolveResult(std::uint64_t request) const {
   const std::lock_guard lock(ingress_->mutex);
   const auto found = ingress_->groupResolves.find(request);
   if (found == ingress_->groupResolves.end()) return std::nullopt;
-  if (!found->second && found->second.error() == "Pending") return std::nullopt;
-  return found->second;
+  const auto &result = found->second.result;
+  if (!result && result.error() == "Pending") return std::nullopt;
+  return result;
 }
 
 void AgentExecutor::finishGroupResolve(
@@ -517,7 +519,8 @@ void AgentExecutor::finishGroupResolve(
     std::expected<DependenceResolution, std::string> result) {
   (void)target;
   const std::lock_guard lock(ingress_->mutex);
-  ingress_->groupResolves.insert_or_assign(id, std::move(result));
+  ingress_->groupResolves.insert_or_assign(
+      id, Ingress::GroupResolveSlot{std::move(result)});
 }
 
 AgentExecutor::TurnOutcome AgentExecutor::deliverGroupResolve(

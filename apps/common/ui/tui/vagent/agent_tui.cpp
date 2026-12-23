@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <format>
 #include <sstream>
 
@@ -25,31 +26,39 @@ namespace xanadu::vagent::tui {
 
 namespace {
 
-std::vector<std::string> tokenize(std::string_view line) {
-  std::vector<std::string> tokens;
-  std::string cur;
+/// One word of a command line. The quote characters are stripped from `text`,
+/// so `valueQuoted` remembers whether the part after the first '=' was quoted:
+/// `key="123"` is the text "123", not the integer 123.
+struct CommandToken {
+  std::string text;
+  bool valueQuoted = false;
+};
+
+std::vector<CommandToken> tokenize(std::string_view line) {
+  std::vector<CommandToken> tokens;
+  CommandToken cur;
   bool inQuote = false;
+  bool seenEq  = false;
   for (char c : line) {
     if (c == '"') {
       inQuote = !inQuote;
+      if (seenEq) cur.valueQuoted = true;
     } else if (c == ' ' && !inQuote) {
-      if (!cur.empty()) {
-        tokens.push_back(std::move(cur));
-        cur.clear();
-      }
+      if (!cur.text.empty()) tokens.push_back(std::move(cur));
+      cur    = CommandToken{};
+      seenEq = false;
     } else {
-      cur.push_back(c);
+      if (seenEq && inQuote) cur.valueQuoted = true;
+      if (c == '=') seenEq = true;
+      cur.text.push_back(c);
     }
   }
-  if (!cur.empty()) tokens.push_back(std::move(cur));
+  if (!cur.text.empty()) tokens.push_back(std::move(cur));
   return tokens;
 }
 
-runtime::WireValue parseWireValue(std::string_view s) {
-  if (s.empty()) return runtime::WireValue::text("");
-  if (s.front() == '"' && s.back() == '"' && s.size() >= 2) {
-    return runtime::WireValue::text(std::string(s.substr(1, s.size() - 2)));
-  }
+runtime::WireValue parseWireValue(std::string_view s, bool quoted) {
+  if (quoted || s.empty()) return runtime::WireValue::text(std::string(s));
   if (s == "true") return runtime::WireValue::boolean(true);
   if (s == "false") return runtime::WireValue::boolean(false);
 
@@ -74,19 +83,38 @@ runtime::WireValue parseWireValue(std::string_view s) {
   return runtime::WireValue::text(std::string(s));
 }
 
-runtime::WireRecord parseFields(const std::vector<std::string> &args,
+runtime::WireRecord parseFields(const std::vector<CommandToken> &args,
                                 std::size_t startIdx) {
   runtime::WireRecord record;
   for (std::size_t i = startIdx; i < args.size(); ++i) {
-    const auto &arg = args[i];
+    const auto &arg = args[i].text;
     auto eqPos      = arg.find('=');
     if (eqPos != std::string::npos && eqPos > 0) {
       std::string key = arg.substr(0, eqPos);
       std::string val = arg.substr(eqPos + 1);
-      record.set(key, parseWireValue(val));
+      record.set(key, parseWireValue(val, args[i].valueQuoted));
     }
   }
   return record;
+}
+
+/// Appends `entry` to a submission history bounded by `limit`
+/// (vagent.tui.history_size), evicting the oldest entries first; a zero limit
+/// keeps no history. Returns the navigation index for a fresh draft: one past
+/// the newest entry, so Up/Down never index outside the trimmed history.
+std::size_t appendBoundedHistory(std::vector<std::string> &history,
+                                 std::string entry, std::size_t limit) {
+  if (limit == 0) {
+    history.clear();
+    return 0;
+  }
+  if (history.size() >= limit) {
+    history.erase(history.begin(),
+                  history.begin() +
+                      static_cast<std::ptrdiff_t>(history.size() - limit + 1));
+  }
+  history.push_back(std::move(entry));
+  return history.size();
 }
 
 } // namespace
@@ -350,12 +378,19 @@ std::vector<std::string> AgentTui::queryVlog(std::string_view query) {
   queryPagination_.windowOffset = 0;
 
   if (!selectedPid_) {
-    return {"Error: No actor selected for query"};
+    std::vector<std::string> error{"Error: No actor selected for query"};
+    queryResults_ = error;
+    markDirty();
+    return error;
   }
   auto *ctx = executor_.context(*selectedPid_);
   if (!ctx) ctx = runtime_.context(*selectedPid_);
   if (!ctx) {
-    return {"Error: Selected actor has no execution context"};
+    std::vector<std::string> error{
+        "Error: Selected actor has no execution context"};
+    queryResults_ = error;
+    markDirty();
+    return error;
   }
 
   // Scoped evaluation frame: preserve arena marks and choice depth across turns
@@ -680,6 +715,7 @@ std::expected<void, std::string> AgentTui::stop(const identity::ActorPid &pid) {
 }
 
 void AgentTui::appendActionLog(std::string entry) {
+  if (settings_.maxLogEntries == 0) return;
   if (actionLog_.size() >= settings_.maxLogEntries) {
     actionLog_.erase(actionLog_.begin(),
                      actionLog_.begin() +
@@ -707,15 +743,18 @@ AgentTui::resolveTarget(std::string_view targetStr) const {
 
 std::expected<std::string, std::string>
 AgentTui::executeCommand(std::string_view cmdLine) {
-  auto tokens = tokenize(cmdLine);
-  if (tokens.empty()) return "";
+  const auto words = tokenize(cmdLine);
+  if (words.empty()) return "";
+  std::vector<std::string> tokens;
+  tokens.reserve(words.size());
+  for (const auto &word : words) tokens.push_back(word.text);
 
   const auto &cmd = tokens[0];
   if (cmd == "spawn") {
     if (tokens.size() < 3) {
       return std::unexpected("Usage: spawn <type> <name> [arg=val ...]");
     }
-    auto args = parseFields(tokens, 3);
+    auto args = parseFields(words, 3);
     auto res  = spawn(tokens[1], tokens[2], std::move(args));
     if (!res) return std::unexpected(res.error());
     return std::format("Spawned {} (pid: {})", tokens[2], res->cursor);
@@ -726,7 +765,7 @@ AgentTui::executeCommand(std::string_view cmdLine) {
     }
     auto target = resolveTarget(tokens[1]);
     if (!target) return std::unexpected("Target actor not found");
-    auto fields = parseFields(tokens, 3);
+    auto fields = parseFields(words, 3);
     auto res    = injectPercept(*target, tokens[2], std::move(fields));
     if (!res) return std::unexpected(res.error());
     return std::format("Percept {} sent", tokens[2]);
@@ -737,7 +776,7 @@ AgentTui::executeCommand(std::string_view cmdLine) {
     }
     auto target = resolveTarget(tokens[1]);
     if (!target) return std::unexpected("Target actor not found");
-    auto fields = parseFields(tokens, 3);
+    auto fields = parseFields(words, 3);
     auto res    = injectEvent(*target, tokens[2], std::move(fields));
     if (!res) return std::unexpected(res.error());
     return std::format("Event {} sent", tokens[2]);
@@ -755,9 +794,10 @@ AgentTui::executeCommand(std::string_view cmdLine) {
     long long ms = 1000;
     if (tokens.size() > 1) {
       std::string s = tokens[1];
-      if (s.ends_with("ms"))
+      if (s.ends_with("ms")) {
         s.resize(s.size() - 2);
-      else if (s.ends_with("s")) {
+        ms = std::stoll(s);
+      } else if (s.ends_with("s")) {
         s.resize(s.size() - 1);
         ms = std::stoll(s) * 1000;
       } else {
@@ -1020,8 +1060,8 @@ void AgentTui::handleInput(const KeyEvent &event) {
     if (activePane_ == Pane::Querying) {
       if (event.code == KeyCode::Enter) {
         if (!queryInput_.empty()) {
-          queryHistory_.push_back(queryInput_);
-          queryHistoryIndex_ = queryHistory_.size();
+          queryHistoryIndex_ = appendBoundedHistory(queryHistory_, queryInput_,
+                                                    settings_.historySize);
           queryDraft_.clear();
           (void)queryVlog(queryInput_);
           queryInput_.clear();
@@ -1073,8 +1113,8 @@ void AgentTui::handleInput(const KeyEvent &event) {
     } else if (activePane_ == Pane::Orchestrating) {
       if (event.code == KeyCode::Enter) {
         if (!commandInput_.empty()) {
-          commandHistory_.push_back(commandInput_);
-          commandHistoryIndex_ = commandHistory_.size();
+          commandHistoryIndex_ = appendBoundedHistory(
+              commandHistory_, commandInput_, settings_.historySize);
           commandDraft_.clear();
           const std::string cmd = std::move(commandInput_);
           commandInput_.clear();
