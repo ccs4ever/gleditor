@@ -276,14 +276,15 @@ TEST(VortexStdLibEpistemicScoreTest, I4D1CommittedTsvVectors) {
     }
   };
 
+  test_support::AbiFixture mathAbi;
   for (const auto &vc : cases) {
     if (vc.routine == "libm_exp" || vc.routine == "libm_ln") {
       ++counts[vc.routine];
-      const double x   = parseDoubleExact(vc.in.at("x"));
-      const auto entry = test_support::exportedEntry(
-          env.core, "std:math", vc.routine == "libm_exp" ? "exp" : "ln");
-      ASSERT_TRUE(entry.has_value()) << vc.id;
-      const auto res = env.stdlib.serviceHostOp(*entry, {x});
+      const double x = parseDoubleExact(vc.in.at("x"));
+      // std:math's exp and ln are VM opcodes, so they run through the module
+      // ABI's call, not the host-op bridge that serves native routines.
+      const auto res = mathAbi.call(
+          "std:math", vc.routine == "libm_exp" ? "exp" : "ln", {x});
       ASSERT_EQ(res.size(), 1u) << vc.id;
       ASSERT_TRUE(std::holds_alternative<double>(res[0])) << vc.id;
       checkOutputs(vc, {{"y", std::get<double>(res[0])}});

@@ -72,7 +72,7 @@ struct ExecutorLimits {
   std::uint64_t maxClausesPerGoal{64};
   std::uint64_t reclaimDeadline{64};
   std::uint64_t maxLiveCells{0};
-  std::int64_t compactEvery{64};
+  std::int64_t compactEvery{0};
   std::int64_t intentionBackoffTurns{2};
   std::int64_t maxIntentionFaults{3};
   std::int64_t sendRetries{5};
@@ -128,7 +128,8 @@ inline constexpr std::array kExecutorLimitRows{
         "0 leaves the grant unbounded", LimitBounds{.min = 0}),
     limitRow<&ExecutorLimits::compactEvery>(
         limit::kExecutorCompactEvery, "turns",
-        "turns between post-commit arena compactions", "0 turns compaction off",
+        "turns between post-commit arena compactions",
+        "0 means off, the default; set a positive number to compact that often",
         LimitBounds{.min = 0}),
     limitRow<&ExecutorLimits::intentionBackoffTurns>(
         "vagent.executor.intention_backoff_turns", "turns",

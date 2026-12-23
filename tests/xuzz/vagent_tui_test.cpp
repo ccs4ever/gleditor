@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <expected>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -408,6 +409,48 @@ TEST(AgentTuiTest, AdvanceCommandAppliesMillisecondSuffix) {
   EXPECT_EQ(*bareRes, "Advanced 75ms");
 }
 
+TEST(AgentTuiTest, AdvanceCommandRejectsMalformedDuration) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Orchestrating);
+
+  const auto logMentions = [&](std::string_view needle) {
+    return std::ranges::any_of(tui.actionLog(), [&](const auto &entry) {
+      return entry.find(needle) != std::string::npos;
+    });
+  };
+
+  // A malformed duration is a command error, not an escaping exception, and
+  // the clock is left alone.
+  for (const auto *cmd :
+       {"advance ms", "advance s", "advance garbage", "advance 12abc",
+        "advance 5xms", "advance 99999999999999999999",
+        "advance 9223372036854775807s"}) {
+    std::expected<std::string, std::string> res;
+    ASSERT_NO_THROW(res = tui.executeCommand(cmd)) << cmd;
+    ASSERT_FALSE(res.has_value()) << cmd << " -> " << *res;
+    EXPECT_TRUE(res.error().find("Invalid duration") != std::string::npos)
+        << res.error();
+  }
+  EXPECT_FALSE(logMentions("Advanced clock"));
+
+  // A well-formed duration still advances after the rejected ones.
+  auto okRes = tui.executeCommand("advance 10ms");
+  ASSERT_TRUE(okRes.has_value()) << okRes.error();
+  EXPECT_EQ(*okRes, "Advanced 10ms");
+  EXPECT_TRUE(logMentions("Advanced clock by 10ms"));
+}
+
 TEST(AgentTuiTest, QuotedCommandFieldValuesStayText) {
   auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
   ASSERT_TRUE(compiled.has_value()) << compiled.error();
@@ -465,8 +508,9 @@ TEST(AgentTuiTest, QuotedCommandFieldValuesStayText) {
   EXPECT_EQ(fieldOf("real"), WireValue::text("1.5"));
   EXPECT_EQ(fieldOf("whole"), WireValue::text("key=7"));
   EXPECT_EQ(fieldOf("greeting"), WireValue::text("hello world"));
-  // An empty Str reads back from its cell as `()` (see `readValue`).
-  EXPECT_EQ(fieldOf("empty"), WireValue::unit());
+  // An empty quoted value is empty text: unit has its own `()` content (see
+  // `readValue`), so an empty Str no longer reads back as unit.
+  EXPECT_EQ(fieldOf("empty"), WireValue::text(""));
 
   // Unquoted values keep their inferred types.
   EXPECT_EQ(fieldOf("bareNum"), WireValue::integer(123));
@@ -985,14 +1029,15 @@ TEST(AgentTuiSettings, ZeroHistorySizeKeepsNoSubmissionHistory) {
   ASSERT_EQ(tui.inputMode(), InputMode::Edit);
   feed("alpha\nbeta\n");
   EXPECT_TRUE(tui.commandHistory().empty());
-  EXPECT_NE(std::ranges::find(tui.actionLog(), "> beta"),
+  EXPECT_NE(std::ranges::find(tui.actionLog(), std::string{"> beta"}),
             tui.actionLog().end());
 
   feed("x");
   tui.handleInput(KeyEvent{KeyCode::Up, '\0'});
   tui.handleInput(KeyEvent{KeyCode::Down, '\0'});
   feed("\n");
-  EXPECT_NE(std::ranges::find(tui.actionLog(), "> x"), tui.actionLog().end());
+  EXPECT_NE(std::ranges::find(tui.actionLog(), std::string{"> x"}),
+            tui.actionLog().end());
   EXPECT_TRUE(tui.commandHistory().empty());
 
   // Query history.

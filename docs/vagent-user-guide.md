@@ -2794,7 +2794,7 @@ an executing vagent binary.
 | `vagent.send_retry_interval`            | 1s             | Spacing of redelivery attempts.                                                  |
 | `vagent.renew_fraction`                 | 0.8            | Fraction of lease elapsed when renewal starts.                                   |
 | `vagent.executor.ready_per_message`     | 4              | Wake ceiling between messages; P4 must also provide finite service.              |
-| `vagent.executor.compact_every`         | 64 turns       | Dead-link-run compaction, not whole-arena garbage collection; 64 turns if unset. |
+| `vagent.executor.compact_every`         | 0 (off)        | Dead-link-run compaction, not whole-arena garbage collection; 0 is off, set N to compact every N turns. |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
 by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank
