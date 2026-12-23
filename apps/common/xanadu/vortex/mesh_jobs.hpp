@@ -26,14 +26,14 @@ struct ImmutableJob {
 
 [[nodiscard]] std::string encodeJob(const ImmutableJob &job);
 [[nodiscard]] std::string jobHash(const ImmutableJob &job);
-[[nodiscard]] std::expected<ImmutableJob, std::string>
+[[nodiscard]] std::expected<ImmutableJob, MeshRefusal>
 decodeJob(std::string_view bytes);
 
 struct ProgramSeed {
   xanadu::MadeTorrent torrent;
   std::filesystem::path path;
 };
-[[nodiscard]] std::expected<ProgramSeed, std::string>
+[[nodiscard]] std::expected<ProgramSeed, MeshRefusal>
 publishProgram(std::string_view source, const std::filesystem::path &seedRoot);
 
 struct CapabilityGrant {
@@ -57,9 +57,9 @@ using JobAuthorizer =
 
 [[nodiscard]] std::string grantSigningBuffer(const CapabilityGrant &grant);
 [[nodiscard]] std::string encodeGrant(const CapabilityGrant &grant);
-[[nodiscard]] std::expected<CapabilityGrant, std::string>
+[[nodiscard]] std::expected<CapabilityGrant, MeshRefusal>
 decodeGrant(std::string_view bytes);
-[[nodiscard]] std::expected<void, std::string>
+[[nodiscard]] std::expected<void, MeshRefusal>
 verifyGrant(const ImmutableJob &job, const CapabilityGrant &grant,
             const NodeId &worker,
             const xanadu::identity::Fingerprint &authenticatedPeer,
@@ -74,8 +74,16 @@ struct FutureSnapshot {
   std::optional<PublishedValue> value;
   std::string spoolBundle;
   std::string error;
+  /// The `system://settings` key of the row that failed the job, as data;
+  /// empty when no limit did.
+  std::string_view limit;
 };
 
+/// What a job worker is made with. Its bounds (queue, retained jobs, program
+/// size, envelope size) and the syntax and value budgets it evaluates and
+/// publishes under are the `mesh.job.*`, `mesh.syntax.*` and `mesh.value.*`
+/// rows, read from `meshLimits()` where each is checked, so an edit reaches a
+/// worker that already runs.
 struct JobWorkerOptions {
   NodeId node;
   xanadu::MutableKeys keys;
@@ -87,21 +95,16 @@ struct JobWorkerOptions {
   /// only; a job whose tag has no route fails by name.
   SourceRoutes sources;
   /// Bounds a job's source or artifact before it is parsed or decoded.
-  SyntaxLimits syntax{};
-  ValueLimits values;
-  std::size_t maxQueued{64};
-  std::size_t maxRetained{1024};
-  std::size_t maxProgramBytes{1024 * 1024};
   std::uint8_t hashcashDifficulty{xanadu::identity::kDefaultHashcashDifficulty};
   std::function<std::chrono::steady_clock::time_point()> monotonicNow{
       [] { return std::chrono::steady_clock::now(); }};
   DelegatedKeyVerifier delegation;
   JobAuthorizer authorize;
-  std::function<std::expected<xanadu::SignedProvenance, std::string>(
+  std::function<std::expected<xanadu::SignedProvenance, MeshRefusal>(
       xanadu::Store &)>
       provenance;
   ValuePrimediaProvenanceSigner primediaProvenance;
-  std::function<std::expected<void, std::string>(const ValueSeed &)> seed;
+  std::function<std::expected<void, MeshRefusal>(const ValueSeed &)> seed;
 };
 
 /// No caller thread fetches, evaluates, signs provenance or seeds a result.
@@ -114,7 +117,7 @@ public:
   FutureScheduler(const FutureScheduler &)            = delete;
   FutureScheduler &operator=(const FutureScheduler &) = delete;
 
-  [[nodiscard]] std::expected<std::string, std::string>
+  [[nodiscard]] std::expected<std::string, MeshRefusal>
   submit(const ImmutableJob &job, const CapabilityGrant &grant,
          const xanadu::identity::Fingerprint &authenticatedPeer,
          std::uint64_t now);
@@ -131,7 +134,7 @@ private:
     FutureSnapshot snapshot;
     std::shared_ptr<ValueSeed> seed;
   };
-  [[nodiscard]] std::expected<ValueSeed, std::string>
+  [[nodiscard]] std::expected<ValueSeed, MeshRefusal>
   execute(const ImmutableJob &job);
   void work(std::stop_token stop);
 

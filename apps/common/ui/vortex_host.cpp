@@ -135,6 +135,7 @@ void VortexHost::applyLimits() {
     config_.limits.apply(*context);
   }
   config_.limits.apply(vqlEngine_);
+  config_.limits.applyMesh();
 }
 
 void VortexHost::initHostServices() {

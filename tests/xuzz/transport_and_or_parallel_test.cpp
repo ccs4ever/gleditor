@@ -303,19 +303,19 @@ public:
     return out;
   }
   std::vector<JobAnnouncement> takeAnnouncements() override { return {}; }
-  std::expected<void, std::string> announce(const ImmutableJob &,
+  std::expected<void, MeshRefusal> announce(const ImmutableJob &,
                                             const CapabilityGrant &) override {
     return {};
   }
-  std::expected<void, std::string> prepare(const ImmutableJob &, ValueLimits,
+  std::expected<void, MeshRefusal> prepare(const ImmutableJob &, ValueLimits,
                                            std::size_t) override {
     return {};
   }
-  std::expected<void, std::string> prepareValue(const xanadu::InfoHash &,
+  std::expected<void, MeshRefusal> prepareValue(const xanadu::InfoHash &,
                                                 ValueLimits) override {
     return {};
   }
-  std::expected<void, std::string> seed(const ValueSeed &) override {
+  std::expected<void, MeshRefusal> seed(const ValueSeed &) override {
     return {};
   }
 
@@ -363,11 +363,13 @@ TEST(TransportAndOrParallelTest,
   opts.worker.authorize = [&](const ImmutableJob &, const CapabilityGrant &g) {
     return g.issuer == requesterKeys.publicKey;
   };
-  opts.tick              = 2ms;
-  opts.retry             = 15ms;
-  opts.leaseTimeout      = 25ms;
-  opts.heartbeatInterval = 10ms;
-  opts.maxAttempts       = 2;
+  auto leaseLimits                 = meshDefaults();
+  leaseLimits.host.tickMs          = 2;
+  leaseLimits.host.retryMs         = 15;
+  leaseLimits.host.leaseTimeoutMs  = 25;
+  leaseLimits.host.heartbeatIntervalMs = 10;
+  leaseLimits.host.maxAttempts     = 2;
+  const ScopedMeshLimits leaseScope{leaseLimits};
 
   MeshHost host(opts);
 

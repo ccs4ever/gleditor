@@ -13,15 +13,16 @@
 namespace zigzag::vortex::mesh {
 namespace {
 using V = xanadu::bencode::Value;
-std::string read(const std::filesystem::path &path, std::size_t maximum) {
+std::string read(const std::filesystem::path &path, const ByteBudget maximum) {
   std::ifstream input(path, std::ios::binary);
   if (!input)
     throw std::runtime_error("mesh command: cannot open " + path.string());
   std::string bytes;
   char buffer[4096];
   while (input.read(buffer, sizeof(buffer)) || input.gcount()) {
-    if (static_cast<std::size_t>(input.gcount()) > maximum - bytes.size())
-      throw std::runtime_error("mesh command: file exceeds byte budget");
+    if (static_cast<std::size_t>(input.gcount()) > maximum.bytes - bytes.size())
+      throw LimitStopError(
+          overBudget(maximum, "mesh command: file exceeds byte budget"));
     bytes.append(buffer, static_cast<std::size_t>(input.gcount()));
   }
   if (!input.eof()) throw std::runtime_error("mesh command: file read failed");
@@ -72,10 +73,14 @@ struct Launch {
   std::chrono::seconds timeout;
 };
 Launch load(const std::filesystem::path &configuration) {
-  const auto bytes = read(configuration, 65536);
+  const auto limits = meshLimits();
+  const auto bytes  = read(
+      configuration, ByteBudget{limits->cli.maxConfigBytes, limit::cliMaxConfig});
   const auto value = xanadu::bencode::decode(bytes);
   if (field(value, "version").asInteger() != 1)
     throw std::runtime_error("mesh command: unsupported deployment version");
+  const ByteBudget credentialBudget{limits->cli.maxCredentialBytes,
+                                    limit::cliMaxCredential};
   const auto directory = std::filesystem::absolute(configuration).parent_path();
   auto path            = [&](std::string_view key) {
     auto p = std::filesystem::path(field(value, key).asString());
@@ -90,7 +95,7 @@ Launch load(const std::filesystem::path &configuration) {
   xanadu::MutableKeys keys;
   keys.publicKey =
       xanadu::PublicKey::fromHex(field(value, "device").asString());
-  auto secret = read(path("secret"), 129);
+  auto secret = read(path("secret"), ByteBudget{129});
   if (!secret.empty() && secret.back() == '\n') secret.pop_back();
   keys.secretKey = xanadu::SecretKey::fromHex(secret);
   // Challenge verification also refuses mismatched keys; reject them at
@@ -109,9 +114,10 @@ Launch load(const std::filesystem::path &configuration) {
       return p.is_absolute() ? p : directory / p;
     };
     const auto delegation = xanadu::DeviceDelegation::fromTsv(
-        read(relative("certificate"), 1024 * 1024));
-    if (!delegation || !result.controller->trustDelegation(
-                           *delegation, read(relative("master"), 1024 * 1024)))
+        read(relative("certificate"), credentialBudget));
+    if (!delegation ||
+        !result.controller->trustDelegation(
+            *delegation, read(relative("master"), credentialBudget)))
       throw std::runtime_error("mesh command: unverified device delegation");
   }
   const auto ownKey = result.controller->deviceKeyFor(*author);
@@ -220,7 +226,11 @@ Launch load(const std::filesystem::path &configuration) {
                                         static_cast<std::uint16_t>(port));
   }
   const auto seconds = field(value, "timeout").asInteger();
-  if (seconds <= 0 || seconds > 86400)
+  if (seconds > limits->cli.maxRunSeconds)
+    throw LimitStopError(limitStop(
+        limit::cliMaxRun, limits->cli.maxRunSeconds,
+        "mesh command: timeout outside 1..max_run_seconds seconds"));
+  if (seconds <= 0)
     throw std::runtime_error("mesh command: timeout outside 1..86400 seconds");
   result.timeout = std::chrono::seconds(seconds);
   return result;
@@ -262,7 +272,9 @@ std::optional<int> runMeshCommand(Frontend frontend,
     std::optional<ProgramSeed> program;
     if (!worker) {
       auto sealed = publishProgram(
-          read(argv[4], launch.host.worker.maxProgramBytes), seedRoot);
+          read(argv[4], ByteBudget{meshLimits()->job.maxProgramBytes,
+                                   limit::jobMaxProgram}),
+          seedRoot);
       if (!sealed) throw std::runtime_error(sealed.error());
       program.emplace(std::move(*sealed));
       transport->source().addTorrent(program->torrent.file,
@@ -273,9 +285,10 @@ std::optional<int> runMeshCommand(Frontend frontend,
     std::cout << "mesh-node " << host.node().str() << std::endl;
     if (worker) {
       const auto duration = positive(argv[3]);
-      if (duration > 86400)
-        throw std::runtime_error(
-            "mesh command: worker duration exceeds one day");
+      if (duration > meshLimits()->cli.maxRunSeconds)
+        throw LimitStopError(limitStop(
+            limit::cliMaxRun, meshLimits()->cli.maxRunSeconds,
+            "mesh command: worker duration exceeds the longest run"));
       std::this_thread::sleep_for(std::chrono::seconds(duration));
       return 0;
     }

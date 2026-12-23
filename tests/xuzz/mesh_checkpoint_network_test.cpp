@@ -64,8 +64,13 @@ protected:
   std::string checkpointHash;
   std::size_t executions{};
   std::vector<ActorMessage> replies;
+  /// The `mesh.transport.metadata_timeout_ms` this suite's swarm needs.
+  std::optional<ScopedMeshLimits> limits;
 
   void SetUp() override {
+    auto edited                       = meshDefaults();
+    edited.transport.metadataTimeoutMs = 30'000;
+    limits.emplace(edited);
     const auto host  = std::getenv("XUDU_PEER_HOST");
     const auto port  = std::getenv("XUDU_PEER_PORT");
     const auto local = std::getenv("XUDU_TEST_HOST");
@@ -114,7 +119,6 @@ protected:
     result.swarm.dhtPacketsPerSecond            = 100;
     result.swarm.readTimeout                    = 30s;
     result.swarm.metadataTimeout                = 30s;
-    result.metadataTimeout                      = 30s;
     return result;
   }
   ActorMessage spawnRequest(bool fresh = false) {

@@ -27,11 +27,23 @@ struct SourceBudget {
   std::size_t nesting{0};
 };
 
+/// Why a source was refused, as the message it always carried plus which
+/// ceiling stopped it as data, so a caller that holds a row for that ceiling
+/// can name the row without matching the text.
+struct SourceBudgetStop : std::string {
+  enum class Bound { None, Tokens, Nesting };
+  Bound bound{Bound::None};
+
+  SourceBudgetStop(const char *message) : std::string(message) {}
+  SourceBudgetStop(const char *message, const Bound which)
+      : std::string(message), bound(which) {}
+};
+
 /// Counts @p source's tokens and balanced delimiters against @p limits.
 /// Quoting, comments and operator spellings are the lexer's, so the budget
 /// counts exactly what that front end would parse.
 template <class Lexer>
-[[nodiscard]] std::expected<void, std::string>
+[[nodiscard]] std::expected<void, SourceBudgetStop>
 checkTokenBudget(std::string_view source, SourceBudget limits) {
   Lexer lexer(source);
   std::vector<char> brackets;
@@ -42,7 +54,8 @@ checkTokenBudget(std::string_view source, SourceBudget limits) {
     if (token.kind == Kind::Error)
       return std::unexpected("Invalid source token");
     if (count >= limits.tokens)
-      return std::unexpected("Source token budget exhausted");
+      return std::unexpected(SourceBudgetStop{"Source token budget exhausted",
+                                              SourceBudgetStop::Bound::Tokens});
     std::optional<char> delimiter;
     if constexpr (requires { Kind::OpenParen; }) {
       if (token.kind == Kind::OpenParen) delimiter = '(';
@@ -61,7 +74,9 @@ checkTokenBudget(std::string_view source, SourceBudget limits) {
     if (*delimiter == '(' || *delimiter == '[' || *delimiter == '{') {
       brackets.push_back(*delimiter);
       if (brackets.size() > limits.nesting)
-        return std::unexpected("Source nesting budget exhausted");
+        return std::unexpected(SourceBudgetStop{
+            "Source nesting budget exhausted",
+            SourceBudgetStop::Bound::Nesting});
     } else {
       const char opening = *delimiter == ')'   ? '('
                            : *delimiter == ']' ? '['

@@ -34,6 +34,7 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/policy_limits.hpp"
+#include "common/xanadu/vortex/mesh_limits.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -89,6 +90,7 @@ struct EngineLimits {
   zigzag::vortex::ShapeLimits shape{};
   SchedulerLimits scheduler{};
   vagent::PolicyLimits vagent{};
+  zigzag::vortex::mesh::MeshLimits mesh{};
 
   bool operator==(const EngineLimits &) const = default;
 
@@ -129,6 +131,12 @@ struct EngineLimits {
   void apply(zigzag::vortex::VortexStdLib &stdlib) const;
   /// The shape and path ceilings and the reclaim trigger of a VQL engine.
   void apply(vql::VQLEngine &engine) const;
+  /// Puts the mesh limits in force for the process (`setMeshLimits`): mesh
+  /// objects read them where they check, so an object made before this call
+  /// sees the new values at its next check. `artifactNodes` follows the
+  /// module ABI row `vortex.mesh.max_artifact_nodes`. Called by the host's
+  /// live reload and by a program's start and refresh.
+  void applyMesh() const;
 };
 
 /// The limits a store yields, with every value it refused.

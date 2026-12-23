@@ -24,8 +24,8 @@ public:
     (void)bundleBytes;
     return false;
   }
-  [[nodiscard]] virtual std::expected<void, std::string>
-  ingestBundle(std::string_view bundleBytes, ValueLimits limits = {}) {
+  [[nodiscard]] virtual std::expected<void, MeshRefusal>
+  ingestBundle(std::string_view bundleBytes, ValueLimits limits = meshLimits()->value) {
     (void)bundleBytes;
     (void)limits;
     return {};
@@ -33,13 +33,13 @@ public:
   [[nodiscard]] virtual std::vector<AuthenticatedActorEvent>
   takeActorMessages()                                                    = 0;
   [[nodiscard]] virtual std::vector<JobAnnouncement> takeAnnouncements() = 0;
-  [[nodiscard]] virtual std::expected<void, std::string>
+  [[nodiscard]] virtual std::expected<void, MeshRefusal>
   announce(const ImmutableJob &, const CapabilityGrant &) = 0;
-  [[nodiscard]] virtual std::expected<void, std::string>
+  [[nodiscard]] virtual std::expected<void, MeshRefusal>
   prepare(const ImmutableJob &, ValueLimits, std::size_t) = 0;
-  [[nodiscard]] virtual std::expected<void, std::string>
+  [[nodiscard]] virtual std::expected<void, MeshRefusal>
   prepareValue(const xanadu::InfoHash &, ValueLimits) = 0;
-  [[nodiscard]] virtual std::expected<void, std::string>
+  [[nodiscard]] virtual std::expected<void, MeshRefusal>
   seed(const ValueSeed &) = 0;
 };
 [[nodiscard]] std::shared_ptr<MeshHostTransport>
@@ -72,22 +72,19 @@ struct HostFutureSnapshot {
   std::vector<std::string> deadLetters;
   std::filesystem::path store;
   std::string error;
+  /// The `system://settings` key of the row that failed the job, as data;
+  /// empty when no limit did.
+  std::string_view limit;
 };
+/// What a host is made with. Its bounds (requests, commands, workers per job,
+/// inbound jobs, tick, retry, lease, heartbeat, attempts, worker credits) are
+/// the `mesh.host.*` rows (`HostLimits`), read from `meshLimits()` where each
+/// is checked, so an edit reaches a host that already runs.
 struct MeshHostOptions {
   JobWorkerOptions worker;
   std::shared_ptr<MeshHostTransport> transport;
   std::shared_ptr<xanadu::identity::IdentityNetworkController> identity;
   std::filesystem::path resultRoot;
-  std::size_t maximumRequests{128};
-  std::size_t maximumCommands{128};
-  std::size_t maximumWorkersPerJob{16};
-  std::size_t maximumInboundJobs{128};
-  std::chrono::milliseconds tick{10};
-  std::chrono::milliseconds retry{1000};
-  std::chrono::milliseconds leaseTimeout{5000};
-  std::chrono::milliseconds heartbeatInterval{250};
-  std::size_t maxAttempts{3};
-  std::uint64_t defaultWorkerCredits{4};
 };
 
 /// An asynchronous requester and worker. It owns the network pump and its
@@ -103,10 +100,10 @@ public:
   [[nodiscard]] const NodeId &node() const noexcept {
     return options_.worker.node;
   }
-  [[nodiscard]] std::expected<std::string, std::string>
+  [[nodiscard]] std::expected<std::string, MeshRefusal>
   dispatch(const ImmutableJob &job, std::vector<CapabilityGrant> workers,
            bool announce = false);
-  [[nodiscard]] std::expected<std::string, std::string>
+  [[nodiscard]] std::expected<std::string, MeshRefusal>
   dispatch(const ImmutableJob &job, const CapabilityGrant &worker,
            bool announce = false);
   [[nodiscard]] std::optional<HostFutureSnapshot>
@@ -124,8 +121,8 @@ private:
   void result(const AuthenticatedActorEvent &);
   void commit(Client &);
   void setSnapshot(Client &);
-  [[nodiscard]] std::expected<void, std::string> seed(const ValueSeed &);
-  void fail(Client &, std::string);
+  [[nodiscard]] std::expected<void, MeshRefusal> seed(const ValueSeed &);
+  void fail(Client &, MeshRefusal);
 
   MeshHostOptions options_;
   mutable std::mutex mutex_;
@@ -145,7 +142,7 @@ private:
 
 /// Startup reserves and fsyncs a new device epoch before exposing the host.
 /// The deployment directory must already exist; failures never reset epochs.
-[[nodiscard]] std::expected<std::unique_ptr<MeshHost>, std::string>
+[[nodiscard]] std::expected<std::unique_ptr<MeshHost>, MeshRefusal>
 startSwarmHost(
     MeshHostOptions options,
     std::shared_ptr<xanadu::identity::IdentityNetworkController> identity,

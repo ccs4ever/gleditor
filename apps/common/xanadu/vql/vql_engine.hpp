@@ -6,6 +6,7 @@
 #ifndef COMMON_XANADU_VQL_VQL_ENGINE_HPP
 #define COMMON_XANADU_VQL_VQL_ENGINE_HPP
 
+#include "common/xanadu/source_budget.hpp"
 #include <cstdint>
 #include <expected>
 #include <map>
@@ -41,7 +42,7 @@ using zigzag::vortex::ShapeLimits;
 /// The token and balanced-delimiter budget for VQL source, run before the
 /// engine parses it. It lives with the lexer so a runtime (the mesh
 /// evaluator) can bound source without including the tokenizer itself.
-[[nodiscard]] std::expected<void, std::string>
+[[nodiscard]] std::expected<void, SourceBudgetStop>
 checkSourceSyntax(std::string_view source, std::size_t maxTokens,
                   std::size_t maxNesting);
 

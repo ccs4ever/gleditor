@@ -24,6 +24,24 @@ namespace {
 constexpr std::string_view topic = "vortex-compute";
 using V                          = xanadu::bencode::Value;
 
+/// Whether the inbox has room for one more frame of @p bytes under the rows'
+/// current values; a refusal is counted against the row that stopped it. The
+/// caller holds the inbox's mutex.
+template <class Inbox>
+bool admits(const Inbox &inbox, const std::size_t bytes, LimitStopLog &stops) {
+  const auto limits = meshLimits();
+  if (inbox.events.size() >= limits->transport.maxActorEvents) {
+    stops.record(limit::transportMaxEvents);
+    return false;
+  }
+  if (bytes > limits->transport.maxActorBytes ||
+      inbox.bytes > limits->transport.maxActorBytes - bytes) {
+    stops.record(limit::transportMaxBytes);
+    return false;
+  }
+  return true;
+}
+
 xanadu::SwarmContentSource::Options
 withIdentity(xanadu::SwarmContentSource::Options options,
              const std::shared_ptr<xanadu::identity::IdentityNetworkController>
@@ -99,7 +117,7 @@ bool ensureCryptoInitialized() {
 }
 } // namespace
 
-std::expected<std::string, std::string>
+std::expected<std::string, MeshRefusal>
 encodeQuicStreamFrame(const QuicStreamFrame &frame) {
   if (!ensureCryptoInitialized())
     return std::unexpected("quic frame: crypto subsystem init failed");
@@ -133,7 +151,7 @@ encodeQuicStreamFrame(const QuicStreamFrame &frame) {
       .encode();
 }
 
-std::expected<QuicStreamFrame, std::string>
+std::expected<QuicStreamFrame, MeshRefusal>
 decodeQuicStreamFrame(const std::string_view packetBytes) {
   if (!ensureCryptoInitialized())
     return std::unexpected("quic frame: crypto subsystem init failed");
@@ -208,7 +226,7 @@ struct MeshSwarmTransport::DirectChannelState {
   bool rememberDedupeKey(std::string key) {
     if (!seenDedupeKeys.insert(key).second) return false;
     seenDedupeOrder.push_back(std::move(key));
-    if (seenDedupeOrder.size() > 4096) {
+    while (seenDedupeOrder.size() > meshLimits()->transport.maxDedupeKeys) {
       seenDedupeKeys.erase(seenDedupeOrder.front());
       seenDedupeOrder.pop_front();
     }
@@ -230,7 +248,8 @@ struct MeshSwarmTransport::DirectChannelState {
     peer.dealer = zmq_socket(zmqCtx, ZMQ_DEALER);
     if (peer.dealer) {
       const int linger = 0;
-      const int hwm    = 1024;
+      const int hwm = static_cast<int>(
+          meshLimits()->transport.socketHighWaterMark);
       zmq_setsockopt(peer.dealer, ZMQ_LINGER, &linger, sizeof(linger));
       zmq_setsockopt(peer.dealer, ZMQ_SNDHWM, &hwm, sizeof(hwm));
       if (zmq_connect(peer.dealer, ep.c_str()) == 0) {
@@ -274,18 +293,15 @@ MeshSwarmTransport::MeshSwarmTransport(
     MeshTransportOptions options)
     : identity_(std::move(identity)), options_(std::move(options)),
       swarm_(withIdentity(options_.swarm, identity_)), sliceSource_(&swarm_),
-      inbox_(std::make_shared<Inbox>()),
+      inbox_(std::make_shared<Inbox>()), stops_(std::make_shared<LimitStopLog>()),
       direct_(std::make_shared<DirectChannelState>()) {
   if (!identity_ || options_.downloads.empty() ||
-      options_.maximumActorEvents == 0 || options_.maximumActorBytes == 0 ||
-      options_.peers.size() > 64)
+      options_.peers.size() > meshLimits()->transport.maxPeerHints)
     throw std::invalid_argument(
         "mesh transport: identity, storage and queue budgets required");
   for (const auto &[address, port] : options_.peers)
     if (address.empty() || port == 0)
       throw std::invalid_argument("mesh transport: invalid peer hint");
-  inbox_->maximumEvents = options_.maximumActorEvents;
-  inbox_->maximumBytes  = options_.maximumActorBytes;
 
   if (ensureCryptoInitialized()) {
     direct_->zmqCtx = zmq_ctx_new();
@@ -293,7 +309,8 @@ MeshSwarmTransport::MeshSwarmTransport(
       direct_->router = zmq_socket(direct_->zmqCtx, ZMQ_ROUTER);
       if (direct_->router) {
         const int linger = 0;
-        const int hwm    = 1024;
+        const int hwm = static_cast<int>(
+            meshLimits()->transport.socketHighWaterMark);
         zmq_setsockopt(direct_->router, ZMQ_LINGER, &linger, sizeof(linger));
         zmq_setsockopt(direct_->router, ZMQ_RCVHWM, &hwm, sizeof(hwm));
         zmq_setsockopt(direct_->router, ZMQ_SNDHWM, &hwm, sizeof(hwm));
@@ -331,7 +348,8 @@ MeshSwarmTransport::MeshSwarmTransport(
 
   std::weak_ptr<Inbox> weak = inbox_;
   identity_->setActorHandler(
-      [weak, weakDirect](const auto &peer, const auto &message) {
+      [weak, weakDirect, stops = stops_](const auto &peer,
+                                         const auto &message) {
         const auto inbox = weak.lock();
         if (!inbox) return false;
         const auto encoded = xanadu::identity::encodeActorMessage(message);
@@ -342,9 +360,7 @@ MeshSwarmTransport::MeshSwarmTransport(
           if (!direct->rememberDedupeKey(std::move(dedupeKey))) return true;
         }
         const std::scoped_lock lock(inbox->mutex);
-        if (inbox->events.size() >= inbox->maximumEvents ||
-            encoded->size() > inbox->maximumBytes - inbox->bytes)
-          return false;
+        if (!admits(*inbox, encoded->size(), *stops)) return false;
         inbox->events.push_back({{peer, message}, encoded->size()});
         inbox->bytes += encoded->size();
         return true;
@@ -357,17 +373,22 @@ MeshSwarmTransport::~MeshSwarmTransport() {
   direct_.reset();
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::addPeerHint(std::string address, std::uint16_t port) {
   if (owner_)
     return std::unexpected("mesh transport: peer configuration already closed");
-  if (address.empty() || port == 0 || options_.peers.size() >= 64)
+  if (options_.peers.size() >= meshLimits()->transport.maxPeerHints)
+    return std::unexpected(
+        limitStop(limit::transportMaxPeers,
+                  static_cast<std::int64_t>(meshLimits()->transport.maxPeerHints),
+                  "mesh transport: invalid or excessive peer hints"));
+  if (address.empty() || port == 0)
     return std::unexpected("mesh transport: invalid or excessive peer hints");
   options_.peers.emplace_back(std::move(address), port);
   return {};
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::addDirectPeer(const xanadu::identity::Fingerprint &peer,
                                   std::string address,
                                   const std::uint16_t directPort) {
@@ -454,7 +475,10 @@ bool MeshSwarmTransport::sendDirectFrame(
   std::scoped_lock lock(direct_->mutex);
   auto &peerState = direct_->peers[peer];
   auto &queue     = (lane == 0) ? peerState.lane0Queue : peerState.lane1Queue;
-  if (queue.size() >= 256) return false;
+  if (queue.size() >= meshLimits()->transport.maxLaneQueue) {
+    stops_->record(limit::transportMaxLaneQueue);
+    return false;
+  }
   queue.push_back(envelope);
   direct_->flushPeerLocked(peerState);
   return true;
@@ -462,7 +486,8 @@ bool MeshSwarmTransport::sendDirectFrame(
 
 void MeshSwarmTransport::pollDirectChannel() {
   if (!direct_ || !direct_->router) return;
-  for (std::size_t count = 0; count < 64; ++count) {
+  const auto framesPerPoll = meshLimits()->transport.maxFramesPerPoll;
+  for (std::size_t count = 0; count < framesPerPoll; ++count) {
     zmq_msg_t routingId;
     zmq_msg_init(&routingId);
     const int idBytes = zmq_msg_recv(&routingId, direct_->router, ZMQ_DONTWAIT);
@@ -576,8 +601,7 @@ void MeshSwarmTransport::pollDirectChannel() {
       }
 
       const std::scoped_lock ilock(inbox_->mutex);
-      if (inbox_->events.size() < inbox_->maximumEvents &&
-          quicFrame->payload.size() <= inbox_->maximumBytes - inbox_->bytes) {
+      if (admits(*inbox_, quicFrame->payload.size(), *stops_)) {
         if (actorMsg->type == xanadu::identity::MessageType::ActorCutPrune ||
             actorMsg->type ==
                 xanadu::identity::MessageType::ActorLeaseHeartbeat ||
@@ -613,6 +637,10 @@ bool MeshSwarmTransport::send(const xanadu::identity::Fingerprint &peer,
   return directQueued || bep10Queued;
 }
 
+std::vector<LimitStopCount> MeshSwarmTransport::stops() const {
+  return stops_->snapshot();
+}
+
 std::vector<AuthenticatedActorEvent> MeshSwarmTransport::takeActorMessages() {
   const std::scoped_lock lock(inbox_->mutex);
   std::vector<AuthenticatedActorEvent> result;
@@ -625,7 +653,7 @@ std::vector<AuthenticatedActorEvent> MeshSwarmTransport::takeActorMessages() {
   return result;
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::announce(const ImmutableJob &job,
                              const CapabilityGrant &grant) {
   requireOwner();
@@ -670,7 +698,7 @@ std::vector<JobAnnouncement> MeshSwarmTransport::takeAnnouncements() {
   return result;
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::materializeSliceToSwarm(const VerifiedTorrentSlice &slice) {
   try {
     if (swarm_.metainfo(slice.hash)) return {};
@@ -697,7 +725,7 @@ MeshSwarmTransport::materializeSliceToSwarm(const VerifiedTorrentSlice &slice) {
   }
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::ingestBundle(const std::string_view bundleBytes,
                                  const ValueLimits limits) {
   auto bundle = decodeSpoolSliceBundle(bundleBytes, limits);
@@ -712,17 +740,21 @@ MeshSwarmTransport::ingestBundle(const std::string_view bundleBytes,
   return {};
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::prepareTorrent(const xanadu::InfoHash &hash,
-                                   std::uint64_t maximumBytes) {
+                                   const ByteBudget maximumBytes) {
   requireOwner();
   if (hash.isZero())
     return std::unexpected("mesh transport: empty torrent identity");
   if (sliceSource_.contains(hash)) {
     const auto meta = sliceSource_.metainfo(hash);
-    if (!meta || meta->hash() != hash || meta->totalLength() > maximumBytes)
+    if (!meta || meta->hash() != hash)
       return std::unexpected(
           "mesh transport: cached slice exceeds resource budget");
+    if (meta->totalLength() > maximumBytes.bytes)
+      return std::unexpected(
+          overBudget(maximumBytes,
+                     "mesh transport: cached slice exceeds resource budget"));
     if (const auto exported = sliceSource_.exportSlice(hash)) {
       (void)materializeSliceToSwarm(*exported);
     }
@@ -732,22 +764,30 @@ MeshSwarmTransport::prepareTorrent(const xanadu::InfoHash &hash,
     swarm_.addMagnet("magnet:?xt=urn:btih:" + hash.hex(),
                      (options_.downloads / hash.hex()).string(), true);
     introducePeers(hash);
-    if (!swarm_.waitForMetadata(hash, options_.metadataTimeout))
-      return std::unexpected("mesh transport: metadata unavailable");
+    const auto timeoutMs = meshLimits()->transport.metadataTimeoutMs;
+    if (!swarm_.waitForMetadata(hash, std::chrono::milliseconds{timeoutMs}))
+      return std::unexpected(limitStop(limit::transportMetadataTimeout,
+                                       timeoutMs,
+                                       "mesh transport: metadata unavailable"));
   }
   const auto meta = swarm_.metainfo(hash);
-  if (!meta || meta->hash() != hash || meta->totalLength() > maximumBytes)
+  if (!meta || meta->hash() != hash)
     return std::unexpected("mesh transport: metadata exceeds resource budget");
+  if (meta->totalLength() > maximumBytes.bytes)
+    return std::unexpected(overBudget(
+        maximumBytes, "mesh transport: metadata exceeds resource budget"));
   swarm_.startDownload(hash);
   return {};
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::prepareValue(const xanadu::InfoHash &hash,
                                  ValueLimits limits) {
   requireOwner();
   pollDirectChannel();
-  if (auto prepared = prepareTorrent(hash, limits.manifestBytes); !prepared)
+  if (auto prepared = prepareTorrent(
+          hash, ByteBudget{limits.manifestBytes, limit::valueMaxManifest});
+      !prepared)
     return prepared;
   const auto meta = sliceSource_.metainfo(hash);
   if (!meta || meta->files().size() != 1 ||
@@ -775,19 +815,22 @@ MeshSwarmTransport::prepareValue(const xanadu::InfoHash &hash,
   for (const auto &dependency : dependencies) {
     // Metadata is fetched before starting this dependency's payload, and the
     // remaining aggregate budget prevents many small torrents bypassing it.
-    auto prepared = prepareTorrent(dependency, limits.payloadBytes - total);
+    auto prepared = prepareTorrent(
+        dependency, ByteBudget{limits.payloadBytes - total,
+                               limit::valueMaxPayload, limits.payloadBytes});
     if (!prepared) return prepared;
     total += sliceSource_.metainfo(dependency)->totalLength();
   }
   return {};
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::prepare(const ImmutableJob &job, ValueLimits values,
                             std::size_t maximumProgramBytes) {
   requireOwner();
   pollDirectChannel();
-  if (auto prepared = prepareTorrent(job.program, maximumProgramBytes);
+  if (auto prepared = prepareTorrent(
+          job.program, ByteBudget{maximumProgramBytes, limit::jobMaxProgram});
       !prepared)
     return prepared;
   const auto meta = sliceSource_.metainfo(job.program);
@@ -798,7 +841,7 @@ MeshSwarmTransport::prepare(const ImmutableJob &job, ValueLimits values,
   return {};
 }
 
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 MeshSwarmTransport::seed(const ValueSeed &value) {
   requireOwner();
   (void)sliceSource_.ingestSeed(value);

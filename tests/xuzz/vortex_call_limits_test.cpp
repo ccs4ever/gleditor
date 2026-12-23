@@ -251,9 +251,9 @@ TEST(VortexCallLimitsTest, AHostReadsTheLimitsFromItsStoreAndAppliesThem) {
 }
 
 TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {
-  // vortex.mesh.max_artifact_nodes reaches the mesh evaluator through
-  // syntaxLimitsFor: a five-cell artifact passes the default and is refused
-  // under a four-node cap read from the store.
+  // vortex.mesh.max_artifact_nodes reaches the mesh evaluator through the live
+  // mesh limits (`EngineLimits::applyMesh`): a five-cell artifact passes the
+  // default and is refused under a four-node cap read from the store.
   xanadu::Store store;
   store.setSystem(true);
   auto head = xanadu::initializeSystemStoreGenesis(
@@ -280,18 +280,20 @@ TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {
   const auto sealed = mesh::sealVortexProgram(addition);
   ASSERT_TRUE(sealed) << sealed.error();
   constexpr mesh::EvaluationBudget budget{10'000, 10'000, 1, 1 << 20};
-  const auto capped = mesh::syntaxLimitsFor(config.limits.abi);
+  const mesh::ScopedMeshLimits scope{*mesh::meshLimits()};
+  config.limits.applyMesh();
+  const auto capped = mesh::meshLimits()->syntax;
   EXPECT_EQ(capped.artifactNodes, 4U);
   EXPECT_EQ(capped.tokens, mesh::SyntaxLimits{}.tokens);
-  const auto refused =
-      mesh::evaluateArtifact(*sealed, budget, nullptr, nullptr, capped);
+  // No limits are passed: the evaluator reads the ones in force.
+  const auto refused = mesh::evaluateArtifact(*sealed, budget);
   ASSERT_FALSE(refused);
   EXPECT_NE(refused.error().find("budget exhausted"), std::string::npos)
       << refused.error();
-  EXPECT_TRUE(mesh::evaluateArtifact(
-      *sealed, budget, nullptr, nullptr,
-      mesh::syntaxLimitsFor(VortexHostConfig{}.limits.abi)));
-  EXPECT_FALSE(mesh::sealVortexProgram(addition, capped));
+  EXPECT_EQ(refused.error().limit, "vortex.mesh.max_artifact_nodes");
+  EXPECT_FALSE(mesh::sealVortexProgram(addition));
+  VortexHostConfig{}.limits.applyMesh();
+  EXPECT_TRUE(mesh::evaluateArtifact(*sealed, budget));
 }
 
 } // namespace

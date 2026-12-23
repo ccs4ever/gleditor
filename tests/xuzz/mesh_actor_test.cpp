@@ -123,7 +123,9 @@ TEST(MeshActorTest,
   ASSERT_TRUE(first);
   ASSERT_TRUE(second);
   EXPECT_NE(first->cursor, second->cursor);
-  EXPECT_EQ(runtime.spawn(identity, spawnRequest(), wall), first);
+  const auto again = runtime.spawn(identity, spawnRequest(), wall);
+  ASSERT_TRUE(again);
+  EXPECT_EQ(*again, *first);
   EXPECT_EQ(runtime.actorCount(), 2);
   EXPECT_TRUE(runtime.localCursor(*first));
   EXPECT_TRUE(runtime.localCursor(*second));
@@ -148,9 +150,10 @@ TEST(MeshActorTest,
 }
 
 TEST(MeshActorTest, MailboxBackpressureDeduplicationAndCachedResultRedelivery) {
-  ActorOptions options;
-  options.maxMailboxMessages = 1;
-  MeshActorRuntime runtime("worker", 1, options);
+  auto limits                       = meshDefaults();
+  limits.actor.maxMailboxMessages = 1;
+  const ScopedMeshLimits scope{limits};
+  MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   authorize(runtime, identity);
   const auto pid = runtime.spawn(identity, spawnRequest(), wall);
@@ -229,8 +232,10 @@ TEST(MeshActorTest, DeliveryRetryRequiresMatchingAuthenticatedAck) {
 
 TEST(MeshActorTest, GoneRequiresPhiLeaseAndFreshNoSeederAndLedgerEvidence) {
   ActorOptions options;
-  options.suspectPhi    = 1;
-  options.leaseDuration = 10s;
+  options.suspectPhi = 1;
+  auto limits        = meshDefaults();
+  limits.actor.leaseMs = 10'000;
+  const ScopedMeshLimits scope{limits};
   MeshActorRuntime runtime("worker", 1, options);
   const ActorPid watcher{"worker", "watcher", 1, 1};
   const ActorPid target{"remote", "target", 1, 1};

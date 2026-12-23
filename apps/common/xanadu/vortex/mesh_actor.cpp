@@ -82,13 +82,8 @@ MeshActorRuntime::MeshActorRuntime(std::string node, std::uint64_t epoch,
                                    ActorOptions options)
     : node_(std::move(node)), epoch_(epoch), options_(options) {
   if (!ActorPid{node_, "validation", epoch_, 1}.isValid() ||
-      options_.maxActors == 0 || options_.maxMailboxMessages == 0 ||
-      options_.maxRememberedMessages == 0 ||
-      options_.maxOutstandingDeliveries == 0 || options_.maxMonitors == 0 ||
-      options_.readyPerMessage == 0 ||
-      options_.initialHeartbeatInterval.count() <= 0 ||
-      options_.leaseDuration.count() <= 0 ||
-      !std::isfinite(options_.suspectPhi) || options_.suspectPhi <= 0) {
+      options_.readyPerMessage == 0 || !std::isfinite(options_.suspectPhi) ||
+      options_.suspectPhi <= 0) {
     throw std::invalid_argument("Invalid actor runtime identity or limits");
   }
 }
@@ -137,7 +132,7 @@ MeshActorRuntime::find(const ActorPid &pid) const {
   return found == actors_.end() ? nullptr : found->second.get();
 }
 
-std::expected<ActorPid, ActorError>
+std::expected<ActorPid, ActorFault>
 MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
                         const ActorMessage &request,
                         std::chrono::system_clock::time_point wallNow,
@@ -156,11 +151,15 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   }
   const auto grant = authorizer_(identity, request);
   if (!grant) return std::unexpected(grant.error());
+  const auto limits = meshLimits();
+  if (grant->maxOutputBytes > limits->actor.maxGrantOutputBytes) {
+    return std::unexpected(
+        ActorFault{ActorError::NotAuthorized, limit::actorMaxGrantOutput});
+  }
   if (grant->programRef != request.programRef || grant->baseRef.empty() ||
       grant->maxInstructions == 0 || grant->maxCells == 0 ||
-      grant->maxOutputBytes == 0 || grant->maxOutputBytes > 32768 ||
-      grant->maxSolutions == 0 || grant->maxMailboxBytes == 0 ||
-      wallNow >= grant->expiresAt) {
+      grant->maxOutputBytes == 0 || grant->maxSolutions == 0 ||
+      grant->maxMailboxBytes == 0 || wallNow >= grant->expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
   }
   const auto requestKey = identity.toString() + ":" + request.requestId;
@@ -171,8 +170,11 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
     }
     return prior->second.second;
   }
-  if (actors_.size() >= options_.maxActors ||
-      nextSpawn_ == std::numeric_limits<std::uint64_t>::max()) {
+  if (actors_.size() >= limits->actor.maxActors) {
+    return std::unexpected(
+        ActorFault{ActorError::ResourceLimit, limit::actorMaxActors});
+  }
+  if (nextSpawn_ == std::numeric_limits<std::uint64_t>::max()) {
     return std::unexpected(ActorError::ResourceLimit);
   }
   auto actor          = std::make_unique<Actor>();
@@ -226,7 +228,7 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   return pid;
 }
 
-std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
+std::expected<ActorPid, ActorFault> MeshActorRuntime::resume(
     const xanadu::identity::Fingerprint &identity, const ActorMessage &request,
     ReceivedValue checkpoint,
     std::shared_ptr<const xanadu::ContentSource> sourceLease,
@@ -237,8 +239,9 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
   }
   const auto manifest     = encodeValue(checkpoint.value);
   const auto checked      = decodeValue(manifest);
-  const auto continuation = decodeContinuation(checkpoint.value.continuation,
-                                               options_.maxRememberedMessages);
+  const auto limits       = meshLimits();
+  const auto continuation = decodeContinuation(
+      checkpoint.value.continuation, limits->actor.maxRememberedMessages);
   if (!checked || !continuation ||
       checkpoint.contentHash != xanadu::sha256Hex(manifest) ||
       continuation->pid.node != checkpoint.value.origin.str() ||
@@ -259,11 +262,15 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
   }
   const auto grant = authorizer_(identity, request);
   if (!grant) return std::unexpected(grant.error());
+  if (grant->maxOutputBytes > limits->actor.maxGrantOutputBytes) {
+    return std::unexpected(
+        ActorFault{ActorError::NotAuthorized, limit::actorMaxGrantOutput});
+  }
   if (grant->programRef != continuation->programRef ||
       grant->baseRef != checkpoint.contentHash || grant->maxInstructions == 0 ||
       grant->maxCells == 0 || grant->maxOutputBytes == 0 ||
-      grant->maxOutputBytes > 32768 || grant->maxSolutions == 0 ||
-      grant->maxMailboxBytes == 0 || wallNow >= grant->expiresAt) {
+      grant->maxSolutions == 0 || grant->maxMailboxBytes == 0 ||
+      wallNow >= grant->expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
   }
   const auto requestKey = identity.toString() + ":" + request.requestId;
@@ -276,8 +283,11 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     }
     return prior->second.second;
   }
-  if (actors_.size() >= options_.maxActors ||
-      nextSpawn_ == std::numeric_limits<std::uint64_t>::max()) {
+  if (actors_.size() >= limits->actor.maxActors) {
+    return std::unexpected(
+        ActorFault{ActorError::ResourceLimit, limit::actorMaxActors});
+  }
+  if (nextSpawn_ == std::numeric_limits<std::uint64_t>::max()) {
     return std::unexpected(ActorError::ResourceLimit);
   }
   for (const auto &record : continuation->completed) {
@@ -302,10 +312,10 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
   }
   // Rehydrate from authenticated history rather than accepting a caller's
   // mutable Manifold or its receiver-local numeric root as authority.
-  ValueLimits limits;
-  limits.operations = std::min(limits.operations, grant->maxCells);
-  auto verified     = receiveValue(manifest, *sourceLease,
-                                   checkpoint.store->userPermascrollPtr(), limits);
+  auto valueLimits       = limits->value;
+  valueLimits.operations = std::min(valueLimits.operations, grant->maxCells);
+  auto verified          = receiveValue(manifest, *sourceLease,
+                                        checkpoint.store->userPermascrollPtr(), valueLimits);
   if (!verified) return std::unexpected(ActorError::InvalidMessage);
   try {
     auto actor          = std::make_unique<Actor>();
@@ -395,7 +405,7 @@ bool MeshActorRuntime::emit(std::string_view node,
   return sender_ && sender_(node, message);
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::enqueue(Actor &actor, const ActorMessage &message) {
   const auto encoded = xanadu::identity::encodeActorMessage(message);
   if (!encoded) return std::unexpected(ActorError::InvalidMessage);
@@ -411,9 +421,16 @@ MeshActorRuntime::enqueue(Actor &actor, const ActorMessage &message) {
     return {};
   }
   if (actor.stopped) return std::unexpected(ActorError::UnknownProcess);
-  if (actor.remembered.size() >= options_.maxRememberedMessages ||
-      actor.mailbox.size() >= options_.maxMailboxMessages ||
-      encoded->size() > actor.grant.maxMailboxBytes ||
+  const auto limits = meshLimits();
+  if (actor.remembered.size() >= limits->actor.maxRememberedMessages) {
+    return std::unexpected(
+        ActorFault{ActorError::MailboxFull, limit::actorMaxRemembered});
+  }
+  if (actor.mailbox.size() >= limits->actor.maxMailboxMessages) {
+    return std::unexpected(
+        ActorFault{ActorError::MailboxFull, limit::actorMaxMailbox});
+  }
+  if (encoded->size() > actor.grant.maxMailboxBytes ||
       actor.mailboxBytes > actor.grant.maxMailboxBytes - encoded->size()) {
     return std::unexpected(ActorError::MailboxFull);
   }
@@ -423,7 +440,7 @@ MeshActorRuntime::enqueue(Actor &actor, const ActorMessage &message) {
   return {};
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
                           const ActorMessage &message, ActorTime now,
                           std::chrono::system_clock::time_point wallNow) {
@@ -683,7 +700,7 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
   return false;
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::send(std::string destinationNode, ActorMessage message) {
   if (!message.isValid() ||
       (message.target && message.target->node != destinationNode)) {
@@ -697,8 +714,9 @@ MeshActorRuntime::send(std::string destinationNode, ActorMessage message) {
     }
     if (prior->second.acknowledged) return {};
   } else {
-    if (deliveries_.size() >= options_.maxOutstandingDeliveries) {
-      return std::unexpected(ActorError::ResourceLimit);
+    if (deliveries_.size() >= meshLimits()->actor.maxOutstandingDeliveries) {
+      return std::unexpected(
+          ActorFault{ActorError::ResourceLimit, limit::actorMaxDeliveries});
     }
     deliveries_.emplace(message.requestId,
                         Delivery{destinationNode, message, false});
@@ -725,7 +743,7 @@ bool MeshActorRuntime::deliveryAcknowledged(std::string_view requestId) const {
   return prior != deliveries_.end() && prior->second.acknowledged;
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::monitor(const ActorPid &watcher, const ActorPid &target,
                           ActorTime now) {
   if (!watcher.isValid() || !target.isValid()) {
@@ -733,8 +751,9 @@ MeshActorRuntime::monitor(const ActorPid &watcher, const ActorPid &target,
   }
   auto found = monitors_.find(pidKey(target));
   if (found == monitors_.end()) {
-    if (monitors_.size() >= options_.maxMonitors) {
-      return std::unexpected(ActorError::ResourceLimit);
+    if (monitors_.size() >= meshLimits()->actor.maxMonitors) {
+      return std::unexpected(
+          ActorFault{ActorError::ResourceLimit, limit::actorMaxMonitors});
     }
     found =
         monitors_
@@ -744,14 +763,15 @@ MeshActorRuntime::monitor(const ActorPid &watcher, const ActorPid &target,
   }
   if (std::ranges::find(found->second.watchers, watcher) ==
       found->second.watchers.end()) {
-    if (found->second.watchers.size() >= options_.maxMonitors) {
-      return std::unexpected(ActorError::ResourceLimit);
+    if (found->second.watchers.size() >= meshLimits()->actor.maxMonitors) {
+      return std::unexpected(
+          ActorFault{ActorError::ResourceLimit, limit::actorMaxMonitors});
     }
     found->second.watchers.push_back(watcher);
   }
   return {};
 }
-std::expected<void, ActorError> MeshActorRuntime::link(const ActorPid &watcher,
+std::expected<void, ActorFault> MeshActorRuntime::link(const ActorPid &watcher,
                                                        const ActorPid &target,
                                                        ActorTime now) {
   return monitor(watcher, target, now);
@@ -762,7 +782,9 @@ void MeshActorRuntime::heartbeat(const ActorPid &target, ActorTime now) {
   auto &monitor = found->second;
   monitor.intervals.push_back(
       std::chrono::duration<double>(now - monitor.lastHeartbeat).count());
-  if (monitor.intervals.size() > 64) monitor.intervals.pop_front();
+  while (monitor.intervals.size() > meshLimits()->actor.maxHeartbeatSamples) {
+    monitor.intervals.pop_front();
+  }
   monitor.lastHeartbeat = now;
   monitor.suspectSince.reset();
   monitor.evidence.reset();
@@ -778,12 +800,13 @@ void MeshActorRuntime::observe(const ActorPid &target,
   }
 }
 void MeshActorRuntime::tick(ActorTime now) {
+  const auto limits = meshLimits();
+  const std::chrono::milliseconds heartbeat{limits->actor.heartbeatIntervalMs};
+  const std::chrono::milliseconds lease{limits->actor.leaseMs};
   for (auto &[key, monitor] : monitors_) {
     if (monitor.state == ActorLiveness::Gone || now < monitor.lastHeartbeat)
       continue;
-    double mean =
-        std::chrono::duration<double>(options_.initialHeartbeatInterval)
-            .count();
+    double mean = std::chrono::duration<double>(heartbeat).count();
     if (!monitor.intervals.empty()) {
       mean = 0;
       for (double interval : monitor.intervals) mean += interval;
@@ -795,7 +818,7 @@ void MeshActorRuntime::tick(ActorTime now) {
     if (phi < options_.suspectPhi) continue;
     monitor.state = ActorLiveness::Suspect;
     if (!monitor.suspectSince) monitor.suspectSince = now;
-    const auto leaseExpiredAt = monitor.lastHeartbeat + options_.leaseDuration;
+    const auto leaseExpiredAt = monitor.lastHeartbeat + lease;
     if (now < leaseExpiredAt || !monitor.evidence ||
         monitor.evidence->observedAt < leaseExpiredAt ||
         monitor.evidence->observedAt < *monitor.suspectSince ||

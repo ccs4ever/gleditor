@@ -58,6 +58,30 @@ void add(std::vector<LimitEntry> &into, Owner EngineLimits::*const group,
   }
 }
 
+/// `add` for a group nested one level down: `limits.*outer.*group`.
+template <class Outer, class Owner, std::size_t N>
+void add(std::vector<LimitEntry> &into, Outer EngineLimits::*const outer,
+         Owner Outer::*const group,
+         const std::array<LimitRow<Owner>, N> &rows) {
+  for (const auto &row : rows) {
+    into.push_back(LimitEntry{
+        .key      = row.key,
+        .unit     = row.unit,
+        .min      = row.min,
+        .max      = row.max,
+        .fallback = row.fallback,
+        .notes    = notesOf(row),
+        .get      = [outer, group, get = row.get](const EngineLimits &limits) {
+          return get(limits.*outer.*group);
+        },
+        .set = [outer, group, set = row.set](EngineLimits &limits,
+                                             const std::int64_t value) {
+          set(limits.*outer.*group, value);
+        },
+    });
+  }
+}
+
 std::vector<LimitEntry> buildRegistry() {
   std::vector<LimitEntry> entries;
   add(entries, &EngineLimits::abi, zigzag::vortex::kRuntimeLimitRows);
@@ -66,6 +90,22 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::shape, zigzag::vortex::kShapeLimitRows);
   add(entries, &EngineLimits::scheduler, kSchedulerLimitRows);
   add(entries, &EngineLimits::vagent, vagent::kPolicyLimitRows);
+  using zigzag::vortex::mesh::MeshLimits;
+  const auto mesh = &EngineLimits::mesh;
+  add(entries, mesh, &MeshLimits::actor, zigzag::vortex::mesh::kActorLimitRows);
+  add(entries, mesh, &MeshLimits::host, zigzag::vortex::mesh::kHostLimitRows);
+  add(entries, mesh, &MeshLimits::job, zigzag::vortex::mesh::kJobLimitRows);
+  add(entries, mesh, &MeshLimits::transport,
+      zigzag::vortex::mesh::kTransportLimitRows);
+  add(entries, mesh, &MeshLimits::syntax,
+      zigzag::vortex::mesh::kSyntaxLimitRows);
+  add(entries, mesh, &MeshLimits::value, zigzag::vortex::mesh::kValueLimitRows);
+  add(entries, mesh, &MeshLimits::result,
+      zigzag::vortex::mesh::kResultLimitRows);
+  add(entries, mesh, &MeshLimits::checkpoint,
+      zigzag::vortex::mesh::kCheckpointLimitRows);
+  add(entries, mesh, &MeshLimits::lens, zigzag::vortex::mesh::kLensLimitRows);
+  add(entries, mesh, &MeshLimits::cli, zigzag::vortex::mesh::kCliLimitRows);
   return entries;
 }
 
@@ -182,6 +222,12 @@ void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
 
 void EngineLimits::apply(vql::VQLEngine &engine) const {
   engine.setShapeLimits(shape);
+}
+
+void EngineLimits::applyMesh() const {
+  auto limits                 = mesh;
+  limits.syntax.artifactNodes = abi.meshMaxArtifactNodes;
+  zigzag::vortex::mesh::setMeshLimits(std::move(limits));
 }
 
 std::vector<SettingSpec> seedLimitSpecs() {

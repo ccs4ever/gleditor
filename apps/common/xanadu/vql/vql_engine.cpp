@@ -32,7 +32,7 @@
 
 namespace xanadu::vql {
 
-std::expected<void, std::string>
+std::expected<void, SourceBudgetStop>
 checkSourceSyntax(const std::string_view source, const std::size_t maxTokens,
                   const std::size_t maxNesting) {
   return xanadu::checkTokenBudget<Lexer>(

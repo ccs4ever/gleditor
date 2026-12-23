@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/mesh_limits.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
@@ -27,23 +28,6 @@ struct EvaluationBudget {
   std::size_t maxSolutions;
   std::size_t maxOutputBytes;
 };
-
-/// Parsing has its own structural ceilings before recursive AST consumers run.
-/// Hosts may choose a tighter policy without changing the language parser.
-struct SyntaxLimits {
-  std::size_t bytes{1024 * 1024};
-  /// A source route's parser token bound.
-  std::size_t tokens{512};
-  std::size_t nesting{64};
-  /// Cells, and instructions, one sealed artifact may hold
-  /// (`vortex.mesh.max_artifact_nodes`). Decode memory is linear in it, so it
-  /// is the artifact's own cap, not the parser's token bound.
-  std::size_t artifactNodes{RuntimeLimits{}.meshMaxArtifactNodes};
-};
-
-/// The mesh syntax limits a host's settings ask for: the sealed-artifact cap
-/// comes from `vortex.mesh.max_artifact_nodes`.
-[[nodiscard]] SyntaxLimits syntaxLimitsFor(const RuntimeLimits &limits);
 
 /// References are artifact-local ordinals, relocated on each worker. They
 /// never carry the sender's CellRef or a native callback/program counter.
@@ -86,8 +70,8 @@ struct VortexProgram {
 /// content-hashed bytes suitable for publishProgram/Frontend::Vortex. The
 /// limits' artifact cap, bytes and nesting bound decoding before any graph or
 /// recursive bencode allocation.
-[[nodiscard]] std::expected<std::string, std::string>
-sealVortexProgram(const VortexProgram &program, SyntaxLimits limits = {});
+[[nodiscard]] std::expected<std::string, MeshRefusal>
+sealVortexProgram(const VortexProgram &program, SyntaxLimits limits = meshLimits()->syntax);
 
 struct EvaluatedValue {
   std::unique_ptr<WorkerContext> context;
@@ -141,7 +125,7 @@ public:
 
   /// Refuses a source over the route's token or nesting bound before any
   /// recursive parser runs. The core has already checked bytes and zeroes.
-  [[nodiscard]] virtual std::expected<void, std::string>
+  [[nodiscard]] virtual std::expected<void, MeshRefusal>
   checkSyntax(std::string_view source, SyntaxLimits limits) const = 0;
 
   /// Runs the source in the worker's private arena and appends its values
@@ -172,17 +156,17 @@ private:
 /// d.mesh.items orders the records. Each d.mesh.value link targets a fresh
 /// typed occurrence wrapper; readResultCells decodes the root. A source tag
 /// runs through its route in `routes`.
-[[nodiscard]] std::expected<EvaluatedValue, std::string>
+[[nodiscard]] std::expected<EvaluatedValue, MeshRefusal>
 evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
          EvaluationBudget budget, const Manifold *snapshot = nullptr,
-         const xanadu::SpanReader *reader = nullptr, SyntaxLimits syntax = {});
+         const xanadu::SpanReader *reader = nullptr, SyntaxLimits syntax = meshLimits()->syntax);
 
 /// evaluate() of a sealed artifact, which needs no source route.
-[[nodiscard]] std::expected<EvaluatedValue, std::string>
+[[nodiscard]] std::expected<EvaluatedValue, MeshRefusal>
 evaluateArtifact(std::string_view bytes, EvaluationBudget budget,
                  const Manifold *snapshot         = nullptr,
                  const xanadu::SpanReader *reader = nullptr,
-                 SyntaxLimits syntax              = {});
+                 SyntaxLimits syntax = meshLimits()->syntax);
 
 } // namespace zigzag::vortex::mesh
 #endif

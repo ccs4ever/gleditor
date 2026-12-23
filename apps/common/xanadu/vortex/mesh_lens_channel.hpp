@@ -13,6 +13,7 @@
 #ifndef COMMON_XANADU_VORTEX_MESH_LENS_CHANNEL_HPP
 #define COMMON_XANADU_VORTEX_MESH_LENS_CHANNEL_HPP
 
+#include "common/xanadu/vortex/mesh_limits.hpp"
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -84,7 +85,8 @@ public:
    * in direction @p dir.
    */
   void frontierExpand(ArenaManifold &arena, CellRef currentProxy, DimRef dim,
-                      DimVector dir, std::uint32_t depth = 2,
+                      DimVector dir,
+                      std::uint32_t depth = meshLimits()->lens.frontierDepth,
                       std::uint64_t nowMs = 0);
 
   /**
@@ -99,7 +101,7 @@ public:
    * Disconnected.
    * @return Number of timed out proxies.
    */
-  std::size_t checkTimeouts(std::uint64_t nowMs, std::uint64_t timeoutMs = 500);
+  std::size_t checkTimeouts(std::uint64_t nowMs, std::uint64_t timeoutMs = meshLimits()->lens.requestTimeoutMs);
 
   /**
    * @brief Simulates serving requests from a peer: inspects channel for

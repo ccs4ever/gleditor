@@ -16,10 +16,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include "common/xanadu/limit_row.hpp"
 
 namespace zigzag::vortex {
+
+/// The key of `RuntimeLimits::meshMaxArtifactNodes`, written once so the mesh
+/// layer's refusal can name the row as data.
+inline constexpr std::string_view kMeshMaxArtifactNodesKey =
+    "vortex.mesh.max_artifact_nodes";
 
 /// Activation frames a VM may nest before a call stops with a Depth budget
 /// stop. The default of `vortex.frame.max_depth`: a host that has read the row
@@ -122,7 +128,7 @@ inline constexpr std::array kRuntimeLimitRows{
         "how many times one std:goal while or until loop re-enters its "
         "condition"),
     xanadu::limitRow<&RuntimeLimits::meshMaxArtifactNodes>(
-        "vortex.mesh.max_artifact_nodes", "nodes",
+        kMeshMaxArtifactNodesKey, "nodes",
         "the most cells, and the most instructions, one sealed mesh artifact "
         "may hold",
         "decode memory is linear in nodes"),
