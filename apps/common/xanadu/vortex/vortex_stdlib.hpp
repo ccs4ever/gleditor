@@ -58,6 +58,8 @@ namespace zigzag::vortex {
 inline constexpr std::string_view scanDimensionName = "d.scan";
 
 class VortexWorkerPool;
+class EpistemicOpEmitter;
+struct EpistemicSubgraph;
 namespace logic {
 struct CompileContext;
 }
@@ -97,6 +99,15 @@ struct GridResult {
   std::optional<CellRef> head;
   std::size_t rows{};
   std::size_t cols{};
+};
+
+/// Result of running a `std:epistemic` routine via its ScopedEvaluate
+/// harness (`I4-D2` §6.2 / `ARCH-1`).
+struct EpistemicCallResult {
+  bool ok{false};
+  std::string status;
+  std::vector<CellValue> values;
+  std::optional<ScopedRefusal> scopedRefusal;
 };
 
 /// Why a library could not be imported. Typed rather than a bare false so the
@@ -215,6 +226,33 @@ public:
 
   /// The core modules the constructor installs, in rank order.
   [[nodiscard]] static std::span<const InstallerModuleRow> installerCatalog();
+
+  /// Materializes the `std:epistemic/*` routines on demand. Never called from
+  /// `bootstrap()`, so they stay out of the installer catalog and unrelated
+  /// actors keep their 32 KiB upgrade scratch budget (`I4-D2` §6.3).
+  /// Idempotent.
+  void bootstrapEpistemic();
+
+  /// Runs a `std:epistemic/*` routine, named by its full path, through its
+  /// `ScopedEvaluate` harness under `stepScopedStructure` with an explicit
+  /// cycle budget (`I4-D2` §6.2).
+  [[nodiscard]] EpistemicCallResult
+  callEpistemicEx(std::string_view path, const std::vector<CellValue> &args,
+                  std::size_t maxCycles             = 100'000,
+                  std::optional<CellRef> pinnedRoot = std::nullopt);
+
+  /// Whether bootstrapEpistemic() has made the routine at @p path
+  /// ("std:epistemic/sum").
+  [[nodiscard]] bool hasEpistemic(std::string_view path) const {
+    return epistemicRoutines_.contains(std::string(path));
+  }
+
+  /// Convenience wrapper returning decoded output values on `status == "ok"`,
+  /// or an empty vector on refusal.
+  std::vector<CellValue>
+  callEpistemic(std::string_view path, const std::vector<CellValue> &args,
+                std::size_t maxCycles             = 100'000,
+                std::optional<CellRef> pinnedRoot = std::nullopt);
 
   [[nodiscard]] VortexCore &core() const noexcept { return core_; }
   [[nodiscard]] VortexVM &vm() const noexcept { return vm_; }
@@ -967,6 +1005,34 @@ private:
     std::vector<CellRef> outputParams;
   };
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
+
+  // std:epistemic, built by bootstrapEpistemic() (vortex_stdlib_epistemic_*).
+  void buildEpistemicScoreModule();
+  void buildEpistemicPoolModule();
+  using EpistemicBodyBuilder = std::function<EpistemicSubgraph(
+      EpistemicOpEmitter &, CellRef /*refuseInvalidOp*/,
+      CellRef /*refuseNumericOp*/,
+      std::vector<std::pair<CellRef, CellRef>> & /*defaults*/)>;
+  void registerEpistemicRoutine(std::string_view name,
+                                const EpistemicBodyBuilder &buildBody);
+  struct EpistemicHarness {
+    CellRef invokeOp{noCell};
+    CellRef argsRecord{noCell};
+    CellRef destRecord{noCell};
+    CellRef destResetName{noCell};
+    CellRef pinArgs{noCell};
+    CellRef pinRoot{noCell};
+    std::vector<CellRef> userArgCells;
+    std::vector<std::string> userArgKinds;
+    std::vector<std::string> resultFieldOrder;
+  };
+  bool epistemicBootstrapped_{false};
+  /// Each routine's harness, by its invoke opcode.
+  std::unordered_map<CellRef, EpistemicHarness> epistemicHarnesses_;
+  /// Each routine's invoke opcode, by its full path ("std:epistemic/sum").
+  /// The routines are not installer modules, so the d.stdlib rank does not
+  /// list them.
+  std::unordered_map<std::string, CellRef> epistemicRoutines_;
   /// Native routines by cell, filled by mintRoutine/mintAcknowledgement.
   std::unordered_map<CellRef, RoutineKind> routineKinds_;
   /// The lockstep pairing of this library's cells with a base generation's,

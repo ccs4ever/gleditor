@@ -5973,21 +5973,19 @@ std::optional<TransferRefusal> AgentExecutor::resumeRefusal(
   }
   const auto registry =
       TranslatorRegistry::of(static_cast<bool>(ownedStateTranslator_));
-  const auto plan =
-      planTranslation({.disposition   = Disposition::Resume,
-                       .route         = TransferRoute::Resume,
-                       .from          = view,
-                       .fromAgent     = received.root,
-                       .fromDims      = OwnedGraphDims::byName(dims),
-                       .intoSchema    = program->upgradeSchema(),
-                       .registry      = registry,
-                       .allowance     = allowance,
-                       .healthReasons = settings_.epistemic.healthReasons,
-                       .healthDeviceReasons =
-                           settings_.epistemic.healthDeviceReasons,
-                       .healthEvidenceReasons =
-                           settings_.epistemic.healthEvidenceReasons,
-                       .healthActions = settings_.epistemic.healthActions});
+  const auto plan = planTranslation(
+      {.disposition           = Disposition::Resume,
+       .route                 = TransferRoute::Resume,
+       .from                  = view,
+       .fromAgent             = received.root,
+       .fromDims              = OwnedGraphDims::byName(dims),
+       .intoSchema            = program->upgradeSchema(),
+       .registry              = registry,
+       .allowance             = allowance,
+       .healthReasons         = settings_.epistemic.healthReasons,
+       .healthDeviceReasons   = settings_.epistemic.healthDeviceReasons,
+       .healthEvidenceReasons = settings_.epistemic.healthEvidenceReasons,
+       .healthActions         = settings_.epistemic.healthActions});
   if (!plan) return plan.error();
   return std::nullopt;
 }
