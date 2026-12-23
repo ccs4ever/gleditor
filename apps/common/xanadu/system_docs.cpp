@@ -120,18 +120,12 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "30.\n"
            "vagent.maintain_backoff_ms: Milliseconds before a maintain "
            "intention is re-adopted. Default is 30000.\n"
-           "vagent.send_retries: Redeliveries before an unanswered send is "
-           "abandoned. Default is 5.\n"
            "vagent.send_retry_interval: Seconds between redeliveries. Default "
            "is 1.\n"
            "vagent.send_retry_interval_ms: Milliseconds between redeliveries. "
            "Default is 1000.\n"
            "vagent.renew_fraction: Fraction of a lease elapsed before renewal "
            "starts, in (0, 1). Default is 0.8.\n"
-           "vagent.ready_per_message: Wake turns run between two message "
-           "turns. Default is 4.\n"
-           "vagent.compact_every: Turns between arena compactions. Default is "
-           "64.\n"
            "vagent.max_instructions: Per-turn instruction budget granted to "
            "each agent. Default is 10000000.\n"
            "vagent.spawn_stamp: Fixed hashcash stamp for host-issued spawns. "
@@ -1093,57 +1087,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
                           zigzag::vortex::defaultReclaimTriggerCells)}}}},
-        {.name    = std::string(settings::kVagentReadyPerMessage),
-         .notes   = "Consecutive mailbox services before one local wake is "
-                    "forced; bounds P4 wake starvation (actor-executor §4.1)",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {static_cast<std::int64_t>(
-                          zigzag::vortex::mesh::kDefaultReadyPerMessage)}}}},
-        {.name    = std::string(settings::kVagentJournalSize),
-         .notes   = "Bound on the d.seen percept-journal ringrank",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
-        {.name    = std::string(settings::kVagentConditionTurnFuel),
-         .notes   = "Aggregate condition fuel budget per executor turn",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{256}}}}},
-        {.name    = std::string(settings::kVagentMaxIntentions),
-         .notes   = "Suspended-intention record bound per agent",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{32}}}}},
-        {.name    = std::string(settings::kVagentMaxTimers),
-         .notes   = "Outstanding wait/await timer bound per agent",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{16}}}}},
-        {.name    = std::string(settings::kVagentMaxPending),
-         .notes   = "Pending internal-event bound per agent",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
-        {.name    = std::string(settings::kVagentMaxHostDeliveries),
-         .notes   = "Queued host-step deliveries bound per agent",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
-        {.name    = std::string(settings::kVagentMaxClausesPerPredicate),
-         .notes   = "Clause-bank bound per event/predicate symbol",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
-        {.name    = std::string(settings::kVagentMaxClausesPerGoal),
-         .notes   = "Clause-bank bound per goal symbol",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
-        {.name    = std::string(settings::kVagentReclaimDeadline),
-         .notes   = "Pump ticks before a stopped actor's grant is reclaimed",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
-        {.name    = std::string(settings::kVagentMaxLiveCells),
-         .notes   = "Default grant live-cell ceiling when the spawn request "
-                    "carries none; 0 leaves the grant unbounded",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{0}}}}},
-        {.name    = std::string(settings::kVagentCompactEvery),
-         .notes   = "Turns between post-commit arena compactions; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{64}}}}},
         {.name    = std::string(settings::kVagentMaxActors),
          .notes   = "vagent: agents per runtime; positive",
          .schemas = {{.expectedTypes = {"integer"},
@@ -1180,11 +1123,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
              "after its restorer failed or was dropped",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{30000}}}}},
-        {.name    = std::string(settings::kVagentSendRetries),
-         .notes   = "vagent: redeliveries before an unanswered send is "
-                    "abandoned; zero disables retry",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{5}}}}},
         {.name  = std::string(settings::kVagentSendRetryInterval),
          .notes = "vagent: seconds between redeliveries of an unanswered send",
          .schemas = {{.expectedTypes = {"float"}, .defaultValues = {1.0}}}},

@@ -149,7 +149,8 @@ class Parser::Depth {
 public:
   explicit Depth(Parser &parser) : parser_(parser) {
     if (parser_.depth_ >= parser_.limits_.maxDepth) {
-      parser_.fail("syntax nesting exceeds the configured maxDepth");
+      parser_.failLimit("syntax nesting exceeds the configured maxDepth",
+                        limit::kParseMaxDepth);
     }
     ++parser_.depth_;
   }
@@ -169,7 +170,9 @@ Parser::Parser(std::string_view source, ParseLimits limits) : limits_(limits) {
   } else if (tokens->size() > limits_.maxTokens) {
     lexicalError_ = Diagnostic{DiagnosticCode::Syntax,
                                "token count exceeds the configured maxTokens",
-                               tokens->at(limits_.maxTokens).loc};
+                               tokens->at(limits_.maxTokens).loc,
+                               {},
+                               limit::kParseMaxTokens};
     tokens_.push_back(Token{});
   } else {
     tokens_ = std::move(*tokens);
@@ -241,6 +244,11 @@ void Parser::fail(std::string detail, DiagnosticCode code) const {
   throw Diagnostic{code, std::move(detail), peek().loc};
 }
 
+void Parser::failLimit(std::string detail, std::string_view key) const {
+  throw Diagnostic{
+      DiagnosticCode::Syntax, std::move(detail), peek().loc, {}, key};
+}
+
 bool Parser::startsContinuation(std::size_t position) const {
   const auto &token = tokens_[std::min(position, tokens_.size() - 1)];
   switch (token.kind) {
@@ -307,7 +315,9 @@ ExprPtr Parser::finish(ExprPtr node) {
   if (height > limits_.maxDepth) {
     throw Diagnostic{DiagnosticCode::Syntax,
                      "expression tree exceeds the configured maxDepth",
-                     node->loc};
+                     node->loc,
+                     {},
+                     limit::kParseMaxDepth};
   }
   nodeDepths_[node.get()] = height;
   return node;

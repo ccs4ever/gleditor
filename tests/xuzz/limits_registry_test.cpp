@@ -74,18 +74,29 @@ constexpr Seeded kMigrated[]{
     {"vortex.scheduler.cycle_budget", 1000}, // was vortex.cycle_budget
     {"vortex.scheduler.gc_interval_frames",
      300}, // was vortex.gc_interval_frames
-    {"vagent.ready_per_message", 4},
-    {"vagent.journal_size", 64},
-    {"vagent.condition_turn_fuel", 256},
-    {"vagent.max_intentions", 32},
-    {"vagent.max_timers", 16},
-    {"vagent.max_pending", 64},
-    {"vagent.max_host_deliveries", 64},
-    {"vagent.max_clauses_per_predicate", 64},
-    {"vagent.max_clauses_per_goal", 64},
-    {"vagent.reclaim_deadline", 64},
-    {"vagent.max_live_cells", 0},
-    {"vagent.compact_every", 0},
+    {"vagent.executor.ready_per_message", 4},
+    {"vagent.executor.journal_size", 64},
+    {"vagent.executor.condition_turn_fuel", 256},
+    {"vagent.executor.max_intentions", 32},
+    {"vagent.executor.max_timers", 16},
+    {"vagent.executor.max_pending", 64},
+    {"vagent.executor.max_host_deliveries", 64},
+    {"vagent.executor.max_clauses_per_predicate", 64},
+    {"vagent.executor.max_clauses_per_goal", 64},
+    {"vagent.executor.reclaim_deadline", 64},
+    {"vagent.executor.max_live_cells", 0},
+    {"vagent.executor.compact_every", 64},
+    {"vagent.executor.intention_backoff_turns", 2},
+    {"vagent.executor.max_intention_faults", 3},
+    {"vagent.executor.send_retries", 5},
+    {"vagent.executor.send_retry_interval_turns", 1},
+    {"vagent.executor.maintain_backoff_turns", 1},
+    {"vagent.executor.max_register_ops", 512},
+    {"vagent.executor.max_pending_registers", 64},
+    {"vagent.executor.max_registered_heads", 256},
+    {"vagent.executor.max_register_replay_failures", 1},
+    {"vagent.executor.default_turn_cycles", 100'000},
+    {"vagent.executor.max_turn_cycles", 1'000'000},
     // Card L2.
     {"vortex.frame.max_locals_per_frame", 4'096},
     {"vortex.frame.max_descriptor_records", 8'192},
@@ -167,6 +178,25 @@ constexpr Seeded kMigrated[]{
     {"vlace.expr.max_nesting", 1000},
     {"vlace.run.max_closure_values", 1 << 24},
     {"vlace.run.max_closure_environment_cells", 1 << 28},
+    {"vagent.parse.max_tokens", 1'000'000},
+    {"vagent.parse.max_depth", 256},
+    {"vagent.check.max_inheritance_work", 1'000'000},
+    {"vagent.check.max_purity_work", 1'000'000},
+    {"vagent.check.max_resolution_work", 1'000'000},
+    {"vagent.check.max_expression_depth", 256},
+    {"vagent.check.max_expression_nodes", 1'000'000},
+    {"vagent.check.max_declaration_depth", 256},
+    {"vagent.check.max_type_depth", 256},
+    {"vagent.check.max_ast_nodes", 1'000'000},
+    {"vagent.check.max_expansion_depth", 64},
+    {"vagent.check.max_splices", 10'000},
+    {"vagent.compile.max_nodes", 65'536},
+    {"vagent.compile.max_depth", 256},
+    {"vagent.compile.static_fuel", 100'000},
+    {"vagent.meta.max_entry_chain", 16},
+    {"vagent.inlang.check_cycles", 10'000'000},
+    {"vagent.inlang.emit_cycles", 10'000'000},
+    {"vagent.image.cache_limit", 8},
 };
 
 /// The default `system://settings` store, with @p edits applied.
@@ -279,7 +309,7 @@ TEST(LimitsRegistryTest, FromStoreReadsAnEditedValue) {
       {"vql.shape.max_depth", std::int64_t{7}},
       {"vortex.logic.max_cycles", std::int64_t{10}},
       {"vortex.scheduler.cycle_budget", std::int64_t{500}},
-      {"vagent.journal_size", std::int64_t{9}},
+      {"vagent.executor.journal_size", std::int64_t{9}},
       {"vortex.call.max_cycles", std::int64_t{7}},
   });
   const auto limits = xanadu::EngineLimits::fromStore(*store);
@@ -287,7 +317,7 @@ TEST(LimitsRegistryTest, FromStoreReadsAnEditedValue) {
   EXPECT_EQ(limits.shape.maxDepth, 7U);
   EXPECT_EQ(limits.logic.maxCycles, 10U);
   EXPECT_EQ(limits.scheduler.cycleBudget, 500U);
-  EXPECT_EQ(limits.vagent.journalSize, 9U);
+  EXPECT_EQ(limits.vagent.executor.journalSize, 9U);
   EXPECT_EQ(limits.abi.callMaxCycles, 7U);
   // The rest are untouched.
   EXPECT_EQ(limits.shape.maxRules, zigzag::vortex::defaultShapeMaxRules);
@@ -299,7 +329,7 @@ TEST(LimitsRegistryTest,
       {"vortex.frame.max_depth", 0},
       {"vql.path.max_steps", -5},
       {"vortex.abi.max_handles", 5'000'000'000}, // > uint32
-      {"vagent.max_live_cells", 0},              // 0 is this row's "off"
+      {"vagent.executor.max_live_cells", 0},     // 0 is this row's "off"
   });
   const auto loaded =
       xanadu::EngineLimits::load(xanadu::SystemStoreModel::fromStore(*store));
@@ -307,7 +337,7 @@ TEST(LimitsRegistryTest,
   EXPECT_EQ(loaded.limits.frame, defaults.frame);
   EXPECT_EQ(loaded.limits.shape, defaults.shape);
   EXPECT_EQ(loaded.limits.abi, defaults.abi);
-  EXPECT_EQ(loaded.limits.vagent.maxLiveCells, 0U);
+  EXPECT_EQ(loaded.limits.vagent.executor.maxLiveCells, 0U);
   std::vector<std::string> keys;
   for (const auto &refusal : loaded.refused) keys.push_back(refusal.key);
   std::ranges::sort(keys);

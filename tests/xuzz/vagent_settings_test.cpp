@@ -61,7 +61,6 @@ TEST(VagentSettingsTest, DefaultFallbacksFromInitializedStore) {
   store.setSystem(true);
   initializeSystemStore(store, SystemDocKind::Settings);
   AgentSettings expected;
-  expected.compactEvery = 0;
 
   const auto settings = AgentSettings::fromStore(store);
   EXPECT_EQ(settings, expected);
@@ -80,7 +79,6 @@ TEST(VagentSettingsTest, DefaultFallbacksFromManifold) {
   store.setSystem(true);
   initializeSystemStore(store, SystemDocKind::Settings);
   AgentSettings expected;
-  expected.compactEvery = 0;
 
   const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
   const auto settings =

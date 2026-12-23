@@ -93,7 +93,6 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::logic, zigzag::vortex::kLogicLimitRows);
   add(entries, &EngineLimits::shape, zigzag::vortex::kShapeLimitRows);
   add(entries, &EngineLimits::scheduler, kSchedulerLimitRows);
-  add(entries, &EngineLimits::vagent, vagent::kPolicyLimitRows);
   using zigzag::vortex::mesh::MeshLimits;
   const auto mesh = &EngineLimits::mesh;
   add(entries, mesh, &MeshLimits::actor, zigzag::vortex::mesh::kActorLimitRows);
@@ -124,6 +123,20 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::vlace, vlace::kVlaceLimitRows);
   // L3 rows, grouped.
   add(entries, &EngineLimits::vqlCompile, vql::kVqlCompileLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::executor,
+      vagent::kExecutorLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::parse,
+      vagent::kParseLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::check,
+      vagent::kCheckLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::compile,
+      vagent::kCompileLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::meta,
+      vagent::kMetaLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::inlang,
+      vagent::kInlangLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::image,
+      vagent::kImageLimitRows);
   return entries;
 }
 
@@ -258,6 +271,7 @@ void EngineLimits::applyMesh() const {
 void EngineLimits::applyLanguages() const {
   vql::vqlCompileSnapshot().set(vqlCompile);
   vlace::vlaceSnapshot().set(vlace);
+  vagent::vagentSnapshot().set(vagent);
 }
 
 void EngineLimits::apply(vql::QueryExecutionOptions &options) const {

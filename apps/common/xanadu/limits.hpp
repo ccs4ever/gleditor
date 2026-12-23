@@ -33,7 +33,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vagent/policy_limits.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vlace/run_limits.hpp"
 #include "common/xanadu/vortex/logic_limits.hpp"
 #include "common/xanadu/vortex/mesh_limits.hpp"
@@ -85,7 +85,7 @@ struct EngineLimits {
   zigzag::vortex::LogicLimits logic{};
   zigzag::vortex::ShapeLimits shape{};
   SchedulerLimits scheduler{};
-  vagent::PolicyLimits vagent{};
+  vagent::VagentLimits vagent{};
   zigzag::vortex::mesh::MeshLimits mesh{};
   // L2: the VM structs, the logic and stdlib bounds, and the run cycles of the
   // four languages.

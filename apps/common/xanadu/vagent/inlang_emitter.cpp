@@ -26,6 +26,7 @@
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
@@ -407,7 +408,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     CellRef cursor;
     ~ScopedCursorDispose() { vm.disposeCursor(cursor); }
   } cursorGuard{vm, cursor};
-  constexpr std::size_t kEmitCycleBudget = 10'000'000;
+  const auto kEmitCycleBudget =
+      static_cast<std::size_t>(vagentLimits()->inlang.emitCycles);
 
   struct SpineTail {
     CellValue value;

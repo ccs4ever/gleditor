@@ -444,7 +444,9 @@ void Checker::resolutionWork(SourceLocation loc, std::size_t amount) const {
   if (amount > resolutionWork_)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "symbol resolution exceeds CheckLimits::maxResolutionWork",
-                     loc};
+                     loc,
+                     {},
+                     limit::kCheckMaxResolutionWork};
   resolutionWork_ -= amount;
 }
 
@@ -503,25 +505,31 @@ void Checker::preflight() const {
   std::vector<Item> pending;
   std::size_t astNodes        = 0;
   std::size_t expressionNodes = 0;
-  const auto refuse           = [](SourceLocation loc, std::string_view limit) {
+  const auto refuse           = [](SourceLocation loc, std::string_view name,
+                         std::string_view key) {
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
-                     "AST exceeds CheckLimits::" + std::string(limit), loc};
+                     "AST exceeds CheckLimits::" + std::string(name),
+                     loc,
+                               {},
+                     key};
   };
   const auto push = [&](Item item) {
     // Charge before queueing, so wide trees cannot allocate an unbounded queue.
-    if (astNodes >= limits_.maxAstNodes) refuse(item.loc, "maxAstNodes");
+    if (astNodes >= limits_.maxAstNodes)
+      refuse(item.loc, "maxAstNodes", limit::kCheckMaxAstNodes);
     ++astNodes;
     if (item.expression) {
       if (expressionNodes >= limits_.maxExpressionNodes)
-        refuse(item.loc, "maxExpressionNodes");
+        refuse(item.loc, "maxExpressionNodes", limit::kCheckMaxExpressionNodes);
       ++expressionNodes;
       if (item.depth > limits_.maxExpressionDepth)
-        refuse(item.loc, "maxExpressionDepth");
+        refuse(item.loc, "maxExpressionDepth", limit::kCheckMaxExpressionDepth);
     } else if (item.declaration) {
       if (item.depth > limits_.maxDeclarationDepth)
-        refuse(item.loc, "maxDeclarationDepth");
+        refuse(item.loc, "maxDeclarationDepth",
+               limit::kCheckMaxDeclarationDepth);
     } else if (item.depth > limits_.maxTypeDepth) {
-      refuse(item.loc, "maxTypeDepth");
+      refuse(item.loc, "maxTypeDepth", limit::kCheckMaxTypeDepth);
     }
     pending.push_back(item);
   };
@@ -584,7 +592,10 @@ void Checker::inheritanceWork(SourceLocation loc, std::size_t amount) const {
   if (amount > inheritanceWork_) {
     throw Diagnostic{
         DiagnosticCode::InvalidDeclaration,
-        "inheritance graph exceeds CheckLimits::maxInheritanceWork", loc};
+        "inheritance graph exceeds CheckLimits::maxInheritanceWork",
+        loc,
+        {},
+        limit::kCheckMaxInheritanceWork};
   }
   inheritanceWork_ -= amount;
 }
@@ -1367,7 +1378,10 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
 void Checker::purityWork(SourceLocation loc) {
   if (purityWork_ == 0)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
-                     "purity analysis exceeds CheckLimits::maxPurityWork", loc};
+                     "purity analysis exceeds CheckLimits::maxPurityWork",
+                     loc,
+                     {},
+                     limit::kCheckMaxPurityWork};
   --purityWork_;
 }
 

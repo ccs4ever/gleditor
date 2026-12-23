@@ -198,10 +198,10 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.belief_event_depth", std::int64_t{16}},
       {"vagent.condition_fuel", std::int64_t{1000}},
       {"vagent.maintain_backoff", 30.0},
-      {"vagent.send_retries", std::int64_t{5}},
+      {"vagent.executor.send_retries", std::int64_t{5}},
       {"vagent.send_retry_interval", 1.0},
       {"vagent.renew_fraction", 0.8},
-      {"vagent.ready_per_message", std::int64_t{4}},
+      {"vagent.executor.ready_per_message", std::int64_t{4}},
       {kVagentCompactEvery, std::int64_t{64}},
       {"vagent.max_sources", std::int64_t{128}},
       {"vagent.max_candidates", std::int64_t{1024}},
@@ -639,11 +639,13 @@ TEST(SystemDocsTest, VagentPolicySettingsFileUnderSettings) {
   const auto names = specs | std::views::transform(&xanadu::SettingSpec::name) |
                      std::ranges::to<std::set>();
   for (const std::string_view key :
-       {"vagent.ready_per_message", "vagent.journal_size",
-        "vagent.condition_turn_fuel", "vagent.max_intentions",
-        "vagent.max_timers", "vagent.max_pending", "vagent.max_host_deliveries",
-        "vagent.max_clauses_per_predicate", "vagent.max_clauses_per_goal",
-        "vagent.reclaim_deadline", "vagent.max_live_cells"}) {
+       {"vagent.executor.ready_per_message", "vagent.executor.journal_size",
+        "vagent.executor.condition_turn_fuel", "vagent.executor.max_intentions",
+        "vagent.executor.max_timers", "vagent.executor.max_pending",
+        "vagent.executor.max_host_deliveries",
+        "vagent.executor.max_clauses_per_predicate",
+        "vagent.executor.max_clauses_per_goal",
+        "vagent.executor.reclaim_deadline", "vagent.executor.max_live_cells"}) {
     const auto it = names.find(std::string(key));
     ASSERT_NE(it, names.end()) << key;
     const auto spec = std::ranges::find(specs, *it, &xanadu::SettingSpec::name);

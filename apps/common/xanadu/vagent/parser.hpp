@@ -8,12 +8,17 @@
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu::vagent {
 
+/// The parser's bounds; the defaults are the rows in force
+/// (`vagent.parse.*`), read when the struct is made.
 struct ParseLimits {
-  std::size_t maxTokens{1'000'000};
-  std::size_t maxDepth{256};
+  std::size_t maxTokens{
+      static_cast<std::size_t>(vagentLimits()->parse.maxTokens)};
+  std::size_t maxDepth{
+      static_cast<std::size_t>(vagentLimits()->parse.maxDepth)};
 };
 
 class Parser {
@@ -57,6 +62,7 @@ private:
   Token anyWord();
   [[noreturn]] void fail(std::string detail,
                          DiagnosticCode code = DiagnosticCode::Syntax) const;
+  [[noreturn]] void failLimit(std::string detail, std::string_view key) const;
   void layout();
   void separators();
   void expressionLayout();

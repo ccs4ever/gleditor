@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 
 #include "../vortex/mesh_actor.hpp"
 #include "../vortex/worker_context.hpp"
+#include "vagent_limits.hpp"
 
 namespace xanadu::vagent {
 
@@ -136,12 +138,10 @@ struct Delivery {
 
 class VagentExecutor {
 public:
-  /// The same settings-layer read channel the runtime holds (§4.1) —
-  /// `vagent.journal_size`/`vagent.compact_every` read through it; an
-  /// absent reader falls back to the compiled-in defaults.
-  explicit VagentExecutor(
-      std::function<std::optional<std::int64_t>(std::string_view)>
-          settingReader = {});
+  /// An executor reads its bounds from the process-wide limits
+  /// (`vagentLimits()`) at each turn, so an edit applies to a live agent at its
+  /// next turn. A test may pin its own.
+  explicit VagentExecutor(const std::optional<VagentLimits> &pinned = {});
 
   /// One §3.2 turn. A turn fault returns ExecutionFailed — the pump maps
   /// it to ActorDown, which is what fail_step means mesh-side.
@@ -278,10 +278,9 @@ public:
                zigzag::CellRef agent) const;
 
 private:
-  [[nodiscard]] std::int64_t setting(std::string_view key,
-                                     std::int64_t fallback) const;
+  [[nodiscard]] std::shared_ptr<const VagentLimits> limits() const;
 
-  std::function<std::optional<std::int64_t>(std::string_view)> settingReader_;
+  std::shared_ptr<const VagentLimits> pinned_;
 };
 
 } // namespace xanadu::vagent

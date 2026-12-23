@@ -322,27 +322,14 @@ inline constexpr std::string_view kVqlReclaimTriggerCells =
     "vql.reclaim.trigger_cells";
 
 // Vagent actor-executor policy (design/vagent-actor-executor.md §4.1/§4.2)
+// The rows both vagent front ends share are registry rows
+// (vagent/vagent_limits.hpp); the runtime reads them by these keys.
 inline constexpr std::string_view kVagentReadyPerMessage =
-    "vagent.ready_per_message";
-inline constexpr std::string_view kVagentJournalSize = "vagent.journal_size";
-inline constexpr std::string_view kVagentConditionTurnFuel =
-    "vagent.condition_turn_fuel";
-inline constexpr std::string_view kVagentMaxIntentions =
-    "vagent.max_intentions";
-inline constexpr std::string_view kVagentMaxTimers  = "vagent.max_timers";
-inline constexpr std::string_view kVagentMaxPending = "vagent.max_pending";
-inline constexpr std::string_view kVagentMaxHostDeliveries =
-    "vagent.max_host_deliveries";
-inline constexpr std::string_view kVagentMaxClausesPerPredicate =
-    "vagent.max_clauses_per_predicate";
-inline constexpr std::string_view kVagentMaxClausesPerGoal =
-    "vagent.max_clauses_per_goal";
-inline constexpr std::string_view kVagentReclaimDeadline =
-    "vagent.reclaim_deadline";
-inline constexpr std::string_view kVagentMaxLiveCells = "vagent.max_live_cells";
-inline constexpr std::string_view kVagentCompactEvery = "vagent.compact_every";
-inline constexpr std::string_view kVagentMaxActors    = "vagent.max_actors";
-inline constexpr std::string_view kVagentMaxMailbox   = "vagent.max_mailbox";
+    "vagent.executor.ready_per_message";
+inline constexpr std::string_view kVagentCompactEvery =
+    "vagent.executor.compact_every";
+inline constexpr std::string_view kVagentMaxActors  = "vagent.max_actors";
+inline constexpr std::string_view kVagentMaxMailbox = "vagent.max_mailbox";
 inline constexpr std::string_view kVagentMaxDeliveries =
     "vagent.max_deliveries";
 inline constexpr std::string_view kVagentValueOperations =
@@ -355,7 +342,8 @@ inline constexpr std::string_view kVagentMaintainBackoff =
     "vagent.maintain_backoff";
 inline constexpr std::string_view kVagentMaintainBackoffMs =
     "vagent.maintain_backoff_ms";
-inline constexpr std::string_view kVagentSendRetries = "vagent.send_retries";
+inline constexpr std::string_view kVagentSendRetries =
+    "vagent.executor.send_retries";
 inline constexpr std::string_view kVagentSendRetryInterval =
     "vagent.send_retry_interval";
 inline constexpr std::string_view kVagentSendRetryIntervalMs =

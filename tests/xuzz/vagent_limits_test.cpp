@@ -1,0 +1,141 @@
+/**
+ * @file vagent_limits_test.cpp
+ * @brief Card L3 of design/projects/limits-as-settings.md, the vagent half:
+ * the executor, parser, checker, compiler and image bounds are
+ * `system://settings` rows; each is seeded with the value it had as a
+ * constant, bites when edited, reaches the front ends through the live
+ * snapshot, and a limit stop carries its row's key as data.
+ */
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+#include "common/xanadu/limits.hpp"
+#include "common/xanadu/program_limits.hpp"
+#include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
+
+namespace {
+
+using testing::HasSubstr;
+
+struct Seeded {
+  std::string_view key;
+  std::int64_t value;
+};
+
+/// The values the bounds had as constants, written out here so a changed
+/// default or a lost row fails.
+constexpr Seeded kSeeded[]{
+    {"vagent.parse.max_tokens", 1'000'000},
+    {"vagent.parse.max_depth", 256},
+    {"vagent.check.max_inheritance_work", 1'000'000},
+    {"vagent.check.max_purity_work", 1'000'000},
+    {"vagent.check.max_resolution_work", 1'000'000},
+    {"vagent.check.max_expression_depth", 256},
+    {"vagent.check.max_expression_nodes", 1'000'000},
+    {"vagent.check.max_declaration_depth", 256},
+    {"vagent.check.max_type_depth", 256},
+    {"vagent.check.max_ast_nodes", 1'000'000},
+    {"vagent.check.max_expansion_depth", 64},
+    {"vagent.check.max_splices", 10'000},
+    {"vagent.compile.max_nodes", 65'536},
+    {"vagent.compile.max_depth", 256},
+    {"vagent.compile.static_fuel", 100'000},
+    {"vagent.meta.max_entry_chain", 16},
+    {"vagent.inlang.check_cycles", 10'000'000},
+    {"vagent.inlang.emit_cycles", 10'000'000},
+    {"vagent.image.cache_limit", 8},
+};
+
+TEST(VagentLimitsTest, EveryRowIsSeededWithItsOldDefaultAndNamesItsRole) {
+  for (const auto &[key, value] : kSeeded) {
+    const auto row = xanadu::findLimit(key);
+    ASSERT_TRUE(row) << key << " is not a registry row";
+    EXPECT_EQ(row->get().fallback, value) << key;
+    EXPECT_THAT(row->get().notes, HasSubstr("Role: ")) << key;
+    EXPECT_THAT(row->get().notes, HasSubstr("(unit: ")) << key;
+    EXPECT_EQ(xanadu::EngineLimits{}.value(key), value) << key;
+  }
+}
+
+TEST(VagentLimitsTest, AnEditedRowReachesAFreshParserThroughTheLiveSnapshot) {
+  const xanadu::vagent::ScopedVagentLimits restore{
+      xanadu::vagent::vagentSnapshot(), *xanadu::vagent::vagentLimits()};
+  auto limits = xanadu::EngineLimits{};
+  ASSERT_TRUE(limits.set("vagent.parse.max_depth", 12));
+  limits.applyLanguages();
+  EXPECT_EQ(xanadu::vagent::ParseLimits{}.maxDepth, 12U);
+  std::string nested(30, '(');
+  nested += '1';
+  nested += std::string(30, ')');
+  const auto stopped = xanadu::vagent::Parser(nested).parseExpression();
+  ASSERT_FALSE(stopped);
+  EXPECT_EQ(stopped.error().limitKey, "vagent.parse.max_depth");
+}
+
+TEST(VagentLimitsTest, TheTokenRowBitesAndTheStopNamesIt) {
+  const xanadu::vagent::ScopedVagentLimits restore{
+      xanadu::vagent::vagentSnapshot(), *xanadu::vagent::vagentLimits()};
+  auto limits = xanadu::EngineLimits{};
+  ASSERT_TRUE(limits.set("vagent.parse.max_tokens", 2));
+  limits.applyLanguages();
+  const auto stopped = xanadu::vagent::Parser("event E").parseProgram();
+  ASSERT_FALSE(stopped);
+  EXPECT_EQ(stopped.error().limitKey, "vagent.parse.max_tokens");
+}
+
+TEST(VagentLimitsTest, TheCheckerRowBitesThroughThePipelineAndNamesItsRow) {
+  const xanadu::vagent::ScopedVagentLimits restore{
+      xanadu::vagent::vagentSnapshot(), *xanadu::vagent::vagentLimits()};
+  constexpr std::string_view kSource =
+      "module demo\nevent Tick\nagent A { on Tick { } }";
+  ASSERT_TRUE(xanadu::vagent::compile(kSource));
+  auto limits = xanadu::EngineLimits{};
+  ASSERT_TRUE(limits.set("vagent.check.max_ast_nodes", 2));
+  limits.applyLanguages();
+  const auto stopped = xanadu::vagent::compile(kSource);
+  ASSERT_FALSE(stopped);
+  ASSERT_FALSE(stopped.error().empty());
+  EXPECT_EQ(stopped.error().front().limitKey, "vagent.check.max_ast_nodes");
+  // The program tells the author which row to raise, from the key alone.
+  EXPECT_THAT(xanadu::namingTheRow(
+                  xanadu::vagent::formatDiagnostic(stopped.error().front()),
+                  stopped.error().front().limitKey, limits),
+              HasSubstr("vagent.check.max_ast_nodes = 2"));
+}
+
+TEST(VagentLimitsTest, TheResolverSharesTheCheckerRowsRatherThanKeepingItsOwn) {
+  const xanadu::vagent::ScopedVagentLimits restore{
+      xanadu::vagent::vagentSnapshot(), *xanadu::vagent::vagentLimits()};
+  auto limits = xanadu::EngineLimits{};
+  ASSERT_TRUE(limits.set("vagent.check.max_resolution_work", 7));
+  ASSERT_TRUE(limits.set("vagent.check.max_expression_depth", 9));
+  limits.applyLanguages();
+  const xanadu::vagent::ResolveLimits resolve;
+  const xanadu::vagent::CheckLimits check;
+  EXPECT_EQ(resolve.maxResolutionWork, 7U);
+  EXPECT_EQ(check.maxResolutionWork, 7U);
+  EXPECT_EQ(resolve.maxExpressionDepth, 9U);
+  EXPECT_EQ(check.maxExpressionDepth, 9U);
+}
+
+TEST(VagentLimitsTest, TheExecutorRowsAreOneSharedSetForBothFrontEnds) {
+  // The runtime front end reads ready_per_message, compact_every and
+  // send_retries by these keys; the original executor reads the snapshot.
+  EXPECT_EQ(xanadu::settings::kVagentReadyPerMessage,
+            xanadu::vagent::limit::kExecutorReadyPerMessage);
+  EXPECT_EQ(xanadu::settings::kVagentCompactEvery,
+            xanadu::vagent::limit::kExecutorCompactEvery);
+  EXPECT_EQ(xanadu::settings::kVagentSendRetries,
+            "vagent.executor.send_retries");
+  EXPECT_FALSE(xanadu::findLimit("vagent.compact_every"));
+  EXPECT_FALSE(xanadu::findLimit("vagent.journal_size"));
+}
+
+} // namespace

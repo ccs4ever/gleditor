@@ -264,15 +264,12 @@ void markPeerWaits(zigzag::ArenaManifold &arena,
 
 } // namespace
 
-VagentExecutor::VagentExecutor(
-    std::function<std::optional<std::int64_t>(std::string_view)> settingReader)
-    : settingReader_(std::move(settingReader)) {}
+VagentExecutor::VagentExecutor(const std::optional<VagentLimits> &pinned)
+    : pinned_(pinned ? std::make_shared<const VagentLimits>(*pinned)
+                     : nullptr) {}
 
-std::int64_t VagentExecutor::setting(std::string_view key,
-                                     std::int64_t fallback) const {
-  if (!settingReader_) return fallback;
-  const auto value = settingReader_(key);
-  return (value && *value >= 0) ? *value : fallback;
+std::shared_ptr<const VagentLimits> VagentExecutor::limits() const {
+  return pinned_ ? pinned_ : vagentLimits();
 }
 
 std::expected<std::string, ActorError>
@@ -403,17 +400,18 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   MetaRuntime meta(core, vm, binds);
   meta.setLimits(MetaRuntimeLimits{
       .maxRegisterOps =
-          static_cast<std::size_t>(setting("vagent.max_register_ops", 512)),
+          static_cast<std::size_t>(limits()->executor.maxRegisterOps),
       .maxPendingRegisters =
-          static_cast<std::size_t>(setting("vagent.max_pending_registers", 64)),
+          static_cast<std::size_t>(limits()->executor.maxPendingRegisters),
       .maxRegisteredHeads =
-          static_cast<std::size_t>(setting("vagent.max_registered_heads", 256)),
+          static_cast<std::size_t>(limits()->executor.maxRegisteredHeads),
       .maxReplayFailures = static_cast<std::size_t>(
-          setting("vagent.max_register_replay_failures", 1)),
+          limits()->executor.maxRegisterReplayFailures),
   });
   const auto maxCycles = static_cast<std::size_t>(std::min<std::uint64_t>(
-      exec.grant.maxInstructions == 0 ? 100'000 : exec.grant.maxInstructions,
-      std::uint64_t{1'000'000}));
+      exec.grant.maxInstructions == 0 ? limits()->executor.defaultTurnCycles
+                                      : exec.grant.maxInstructions,
+      limits()->executor.maxTurnCycles));
 
   // One dispatch for both turn kinds: every clause on the named event
   // symbol's +d.clause bank runs — M0 clauses through their +d.spin
@@ -751,9 +749,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         for (const auto &[key, value] : fields) payloadTerm.field(key, value);
         const auto payload = payloadTerm.build();
         const auto seen    = arena.makeCell(name);
-        journalAppend(
-            arena, target, seen, dims.seen,
-            static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+        journalAppend(arena, target, seen, dims.seen,
+                      static_cast<std::size_t>(limits()->executor.journalSize));
         if (const auto rec = varsRecord(arena, core, seen, "grab", true))
           zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                            DimVector::POS,
@@ -796,7 +793,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     meta.setIntentionField(i, "faulted", 1);
     meta.setIntentionField(i, "ready", 1);
     meta.setIntentionField(i, "blocked_until",
-                           turn + setting("vagent.intention_backoff", 2));
+                           turn + limits()->executor.intentionBackoffTurns);
   };
 
   // `consume`'s scratch flag: a handler-side host step sets it and
@@ -1530,12 +1527,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto live = zigzag::rankAfter(arena, agent, dims.intention) |
                         std::ranges::to<std::vector>();
       if (live.size() >=
-          static_cast<std::size_t>(setting("vagent.max_intentions", 32)))
+          static_cast<std::size_t>(limits()->executor.maxIntentions))
         return false;
       std::vector<CellRef> argRefs;
       auto child = meta.adoptGoal(
           *goal, turn,
-          static_cast<std::size_t>(setting("vagent.condition_turn_fuel", 256)),
+          static_cast<std::size_t>(limits()->executor.conditionTurnFuel),
           argValuesOf(goalName, &argRefs), argRefs);
       if (!child) return false;
       // The hoist's result binding: `task := adopt G()` lands the
@@ -1924,12 +1921,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto live = zigzag::rankAfter(arena, agent, dims.intention) |
                         std::ranges::to<std::vector>();
       if (live.size() >=
-          static_cast<std::size_t>(setting("vagent.max_intentions", 32)))
+          static_cast<std::size_t>(limits()->executor.maxIntentions))
         return false;
       std::vector<CellRef> argRefs;
       auto child = meta.adoptGoal(
           *goal, turn,
-          static_cast<std::size_t>(setting("vagent.condition_turn_fuel", 256)),
+          static_cast<std::size_t>(limits()->executor.conditionTurnFuel),
           argValuesOf(goalName, &argRefs), argRefs);
       if (!child) return false;
       zigzag::expectWritten(
@@ -2592,9 +2589,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 arena.linked(*create, core.dims().values, DimVector::POS))
           if (!runSpine(*clause, {}, nullptr)) return failTurn();
       const auto init = arena.makeCell("Initialize");
-      journalAppend(
-          arena, agent, init, dims.seen,
-          static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+      journalAppend(arena, agent, init, dims.seen,
+                    static_cast<std::size_t>(limits()->executor.journalSize));
       if (!dispatchEvent("Initialize", init)) return failTurn();
     }
 
@@ -2602,7 +2598,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     const std::string &eventName = exec.message->value;
     const auto seen              = arena.makeCell(eventName);
     journalAppend(arena, agent, seen, dims.seen,
-                  static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+                  static_cast<std::size_t>(limits()->executor.journalSize));
     if (!dispatchEvent(eventName, seen)) return failTurn();
   }
 
@@ -2611,7 +2607,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // bound (vagent.max_pending) keeps a self-requeueing loop from
   // starving the actor; the remainder carries to the next turn.
   const auto drainBound =
-      static_cast<std::size_t>(setting("vagent.max_pending", 64));
+      static_cast<std::size_t>(limits()->executor.maxPending);
   for (std::size_t drained = 0; !agentStopped && drained < drainBound;
        ++drained) {
     std::optional<CellRef> head;
@@ -2763,10 +2759,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         }
         if (!goal || delegator == noCell) continue;
         std::vector<CellRef> argRefs;
-        auto child = meta.adoptGoal(*goal, turn,
-                                    static_cast<std::size_t>(setting(
-                                        "vagent.condition_turn_fuel", 256)),
-                                    argValuesOf(term, &argRefs), argRefs);
+        auto child = meta.adoptGoal(
+            *goal, turn,
+            static_cast<std::size_t>(limits()->executor.conditionTurnFuel),
+            argValuesOf(term, &argRefs), argRefs);
         if (!child) continue;
         meta.setIntentionRef(*child, "delegator", delegator);
         if (remoteMemberRef(delegator)) {
@@ -2849,8 +2845,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             zigzag::expectWritten(arena.link(
                 *rec, core.dims().values, DimVector::POS,
                 arena.makeScalarCell(
-                    turn + setting("vagent.send_retries", 5) *
-                               setting("vagent.send_retry_interval", 1))));
+                    turn + limits()->executor.sendRetries *
+                               limits()->executor.sendRetryIntervalTurns)));
         }
         continue;
       }
@@ -3388,7 +3384,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // faulted for inspection.
       if (blockedTill > turn) continue;
       const auto faults = meta.intentionField(intention, "faults").value_or(0);
-      if (faults >= setting("vagent.max_intention_faults", 3)) {
+      if (faults >= limits()->executor.maxIntentionFaults) {
         const auto goal = goalOf(intention);
         bool dropped    = false;
         if (goal != noCell)
@@ -3528,11 +3524,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // The refs re-describe off the stored chain so a marked arg
         // survives this re-adoption's own fold.
         std::vector<CellRef> argRefs;
-        auto child =
-            meta.adoptGoal(goalCell, turn,
-                           static_cast<std::size_t>(
-                               setting("vagent.condition_turn_fuel", 256)),
-                           intentionArgs(intention, &argRefs), argRefs);
+        auto child = meta.adoptGoal(
+            goalCell, turn,
+            static_cast<std::size_t>(limits()->executor.conditionTurnFuel),
+            intentionArgs(intention, &argRefs), argRefs);
         if (!child) {
           faultIntention(intention, "restorer");
           continue;
@@ -3544,7 +3539,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         meta.setIntentionField(intention, "delegated", 1);
         meta.setIntentionField(intention, "ready", 0);
         meta.setIntentionField(intention, "blocked_until",
-                               turn + setting("vagent.maintain_backoff", 1));
+                               turn + limits()->executor.maintainBackoffTurns);
       }
       continue;
     }
@@ -3657,11 +3652,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             for (const auto member :
                  zigzag::rankAfter(arena, *triedCell, core.dims().step))
               if (const auto n = arena.handleTarget(member)) tried.insert(*n);
-            const auto picked =
-                meta.selectClause(goalCell, tried,
-                                  static_cast<std::size_t>(setting(
-                                      "vagent.condition_turn_fuel", 256)),
-                                  intentionArgs(intention));
+            const auto picked = meta.selectClause(
+                goalCell, tried,
+                static_cast<std::size_t>(limits()->executor.conditionTurnFuel),
+                intentionArgs(intention));
             if (picked && picked->has_value()) {
               const auto [clause, owner] = **picked;
               // §3.5's resume identity — the same snapshot adoptGoal
@@ -3780,7 +3774,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
 
   // Post-commit work is consumeWork-free: reads and the bounded
   // compaction only — the §3.2 invariant costs nothing.
-  const auto compactEvery = setting("vagent.compact_every", 0);
+  const auto compactEvery = limits()->executor.compactEvery;
   if (compactEvery > 0 && (turn + 1) % compactEvery == 0) {
     (void)arena.compact();
   }
@@ -3977,7 +3971,7 @@ void VagentExecutor::deliver(zigzag::ArenaManifold &arena,
           arena.link(*rec, core.dims().values, DimVector::POS,
                      refCell(arena, core, delivery.payloadCell)));
   journalAppend(arena, delivery.agent, seen, core.findOrMintDimension("d.seen"),
-                static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+                static_cast<std::size_t>(limits()->executor.journalSize));
   const auto pending = core.findOrMintDimension("d.pending");
   const auto pend    = arena.makeCell(delivery.percept);
   // The pending trigger points back at its own seen record — the
@@ -4015,9 +4009,8 @@ void VagentExecutor::deliveryFailed(zigzag::ArenaManifold &arena,
       ->field("kind", arena.makeCell(entry.kind))
       ->field("cause", arena.makeCell(deliveryCauseName(cause)));
   const auto payload = failed.build();
-  queueAdapterPercept(
-      arena, core, entry.sender, "DeliveryFailed", payload,
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, entry.sender, "DeliveryFailed", payload,
+                      static_cast<std::size_t>(limits()->executor.journalSize));
 }
 
 void VagentExecutor::childDown(zigzag::ArenaManifold &arena,
@@ -4038,9 +4031,8 @@ void VagentExecutor::childDown(zigzag::ArenaManifold &arena,
   const auto payload = TermBuilder{core, "ChildDown"}
                            .field("child", refCell(arena, core, child))
                            ->build();
-  queueAdapterPercept(
-      arena, core, agent, "ChildDown", payload,
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, agent, "ChildDown", payload,
+                      static_cast<std::size_t>(limits()->executor.journalSize));
 }
 
 void VagentExecutor::childStopping(zigzag::ArenaManifold &arena,
@@ -4065,17 +4057,15 @@ void VagentExecutor::childStopping(zigzag::ArenaManifold &arena,
   if (const auto rec = varsRecord(arena, core, member, "destroying", true))
     zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                      arena.makeScalarCell(std::int64_t{1})));
-  queueAdapterPercept(
-      arena, core, member, "Destroy", arena.makeCell("Destroy"),
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, member, "Destroy", arena.makeCell("Destroy"),
+                      static_cast<std::size_t>(limits()->executor.journalSize));
   markPeerWaits(arena, core, agent, member, cause);
   TermBuilder stopping{core, "ChildStopping"};
   stopping.field("child", refCell(arena, core, member))
       ->field("cause", arena.makeCell(cause));
   const auto payload = stopping.build();
-  queueAdapterPercept(
-      arena, core, agent, "ChildStopping", payload,
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, agent, "ChildStopping", payload,
+                      static_cast<std::size_t>(limits()->executor.journalSize));
 }
 
 void VagentExecutor::spawnFailed(zigzag::ArenaManifold &arena,
@@ -4098,9 +4088,8 @@ void VagentExecutor::spawnFailed(zigzag::ArenaManifold &arena,
   const auto payload = TermBuilder{core, "SpawnFailed"}
                            .field("child", refCell(arena, core, child))
                            ->build();
-  queueAdapterPercept(
-      arena, core, agent, "SpawnFailed", payload,
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, agent, "SpawnFailed", payload,
+                      static_cast<std::size_t>(limits()->executor.journalSize));
 }
 
 void VagentExecutor::stoppedByParent(zigzag::ArenaManifold &arena,
@@ -4115,9 +4104,8 @@ void VagentExecutor::stoppedByParent(zigzag::ArenaManifold &arena,
   if (const auto rec = varsRecord(arena, core, agent, "destroying", true))
     zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                      arena.makeScalarCell(std::int64_t{1})));
-  queueAdapterPercept(
-      arena, core, agent, "Destroy", arena.makeCell("Destroy"),
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, agent, "Destroy", arena.makeCell("Destroy"),
+                      static_cast<std::size_t>(limits()->executor.journalSize));
   markPeerWaits(arena, core, agent, agent, "stop");
 }
 
@@ -4164,9 +4152,8 @@ void VagentExecutor::moved(zigzag::ArenaManifold &arena,
   const auto payload = TermBuilder{core, "Moved"}
                            .field("name", refCell(arena, core, member))
                            ->build();
-  queueAdapterPercept(
-      arena, core, agent, "Moved", payload,
-      static_cast<std::size_t>(setting("vagent.journal_size", 64)));
+  queueAdapterPercept(arena, core, agent, "Moved", payload,
+                      static_cast<std::size_t>(limits()->executor.journalSize));
 }
 
 void VagentExecutor::injectPercept(
