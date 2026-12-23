@@ -12,7 +12,7 @@ namespace xanadu::evidence {
 struct IrcConnectOperation {};
 struct IrcLiveReadRequest {
   std::string target;
-  std::size_t maxMessages{100};
+  std::size_t maxMessages{IrcLimits{}.maxReadMessages};
 };
 
 using IrcReadOperation = std::variant<IrcConnectOperation, IrcJoinAuthority,

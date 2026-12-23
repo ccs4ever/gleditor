@@ -296,6 +296,7 @@ void ProgramLimits::layerOverrides() {
   limits_.applyLanguages();
   limits_.applyArena();
   limits_.applyQuotation();
+  limits_.applyEvidence();
 }
 
 bool ProgramLimits::refresh() {

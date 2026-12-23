@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_case.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 
 namespace xanadu::evidence {
 
@@ -17,16 +18,6 @@ struct SubscriptionDocumentHandle {
   std::string documentId;
   RecordId caseRoot{};
   std::uint64_t generation{};
-};
-
-struct SubscriptionLimits {
-  std::size_t maxSubscriptions{256};
-  std::size_t maxBatchOccurrences{4096};
-  std::size_t maxBatchGaps{256};
-  std::size_t maxEvidenceReferencesPerOccurrence{64};
-  std::size_t maxStringBytes{4096};
-  std::size_t maxMetadataBytes{1024 * 1024};
-  std::size_t maxEvidenceRecords{100000};
 };
 
 struct SubscriptionDefinitionInput {
@@ -116,9 +107,9 @@ struct SubscriptionCheckpointView {
 /// Construction and reopen never acquire a source or invoke a transport.
 class SubscriptionJournal {
 public:
-  explicit SubscriptionJournal(EvidenceCase &evidence,
-                               SubscriptionDocumentHandle document,
-                               SubscriptionLimits limits = {});
+  explicit SubscriptionJournal(
+      EvidenceCase &evidence, SubscriptionDocumentHandle document,
+      SubscriptionLimits limits = evidenceLimits().subscription);
   ~SubscriptionJournal();
   SubscriptionJournal(const SubscriptionJournal &)            = delete;
   SubscriptionJournal &operator=(const SubscriptionJournal &) = delete;

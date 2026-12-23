@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_case.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 
 namespace xanadu::evidence {
 
@@ -63,15 +64,6 @@ struct WorkflowDefinitionInput {
   std::vector<WorkflowDecisionDefinition> decisions;
 };
 
-struct WorkflowLimits {
-  std::size_t maxSteps{128};
-  std::size_t maxDependencies{512};
-  std::size_t maxInputs{1024};
-  std::size_t maxTransitions{10000};
-  std::size_t maxMetadataBytes{65536};
-  std::size_t maxEvidenceRecords{10000};
-};
-
 struct WorkflowRun {
   std::string documentId;
   RecordId documentRoot;
@@ -105,7 +97,8 @@ struct WorkflowRunView {
 /// inspects work; it never dispatches a step or stores executable callbacks.
 class WorkflowJournal {
 public:
-  explicit WorkflowJournal(EvidenceCase &evidence, WorkflowLimits limits = {});
+  explicit WorkflowJournal(EvidenceCase &evidence,
+                           WorkflowLimits limits = evidenceLimits().workflow);
   ~WorkflowJournal();
   WorkflowJournal(const WorkflowJournal &)            = delete;
   WorkflowJournal &operator=(const WorkflowJournal &) = delete;

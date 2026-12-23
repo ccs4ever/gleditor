@@ -14,6 +14,9 @@ struct Snapshot {
   std::string title;
   std::string path;
   std::string status;
+  // The settings row (`evidence.*`) whose bound the status reports; empty
+  // when the status is not a bound.
+  std::string limit;
   std::vector<Record> records;
   std::optional<RecordId> selected;
   std::vector<std::string> details;

@@ -322,6 +322,31 @@ TEST_F(StandaloneLimitsTest, EveryProgramListsTheArenaAndQuotationRows) {
   }
 }
 
+TEST_F(StandaloneLimitsTest,
+       EveryProgramListsTheEvidenceRowsAndTakesAnOverride) {
+  for (const auto &[name] : kPrograms) {
+    auto ran = run(name, "--show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    for (const std::string_view key :
+         {"evidence.capture.max_rows", "evidence.effect.max_input_bytes",
+          "evidence.communication.max_records", "evidence.mime.max_headers",
+          "evidence.irc.max_line_bytes", "evidence.imap.max_messages",
+          "evidence.smtp.max_message_bytes", "evidence.window.max_work",
+          "evidence.query.max_join_output_pairs",
+          "evidence.credential.max_lease_ms"}) {
+      const auto row = rowOf(ran.output, key);
+      ASSERT_EQ(row.size(), 4U) << name << " " << key << ": " << ran.output;
+      EXPECT_EQ(row[3], "default") << name << " " << key;
+    }
+    ran = run(name, "--limit evidence.capture.max_rows=5 --show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    const auto row = rowOf(ran.output, "evidence.capture.max_rows");
+    ASSERT_EQ(row.size(), 4U) << name;
+    EXPECT_EQ(row[1], "5") << name;
+    EXPECT_EQ(row[3], "command line") << name;
+  }
+}
+
 TEST_F(StandaloneLimitsTest, ABadKeyIsRefusedByName) {
   for (const auto &[name] : kPrograms) {
     const auto ran = run(name, "--limit vql.no.such_row=3 --show-limits");

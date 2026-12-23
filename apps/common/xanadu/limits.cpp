@@ -159,6 +159,42 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, quotation, &QuotationLimits::resolve, kResolveLimitRows);
   add(entries, quotation, &QuotationLimits::preview, kPreviewLimitRows);
   add(entries, quotation, &QuotationLimits::overlay, kOverlayLimitRows);
+  // L8: the evidence adapters.
+  const auto evidenceGroup = &EngineLimits::evidence;
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::capture,
+      evidence::kCaptureLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::effect,
+      evidence::kEffectLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::communication,
+      evidence::kCommunicationLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::mime,
+      evidence::kMimeLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::subscription,
+      evidence::kSubscriptionLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::workflow,
+      evidence::kWorkflowLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::fediverse,
+      evidence::kFediverseLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::irc,
+      evidence::kIrcLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::imap,
+      evidence::kImapLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::smtp,
+      evidence::kSmtpLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::mailDraft,
+      evidence::kMailDraftLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::mailConnect,
+      evidence::kMailConnectLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::query,
+      evidence::kQueryCompositionLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::window,
+      evidence::kWindowCompositionLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::sqlPatch,
+      evidence::kSqlPatchLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::caseStore,
+      evidence::kCaseLimitRows);
+  add(entries, evidenceGroup, &evidence::EvidenceLimits::credential,
+      evidence::kCredentialLimitRows);
   return entries;
 }
 
@@ -303,6 +339,10 @@ void EngineLimits::applyArena() const {
 }
 
 void EngineLimits::applyQuotation() const { setQuotationLimits(quotation); }
+
+void EngineLimits::applyEvidence() const {
+  evidence::setEvidenceLimits(evidence);
+}
 
 void EngineLimits::apply(vql::QueryExecutionOptions &options) const {
   options.maxCycles = vql.maxCycles;

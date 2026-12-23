@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/capture.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 #include "common/xanadu/evidence/fediverse_transport.hpp"
 #include "common/xanadu/evidence/irc_transport.hpp"
 #include "common/xanadu/evidence/mail_transport.hpp"
@@ -32,14 +33,6 @@ enum class EffectOutcome {
   Unknown,
   Partial,
   Accepted
-};
-
-struct EffectLimits {
-  std::uint64_t timeoutMs{5000};
-  std::uint64_t maxOutputBytes{1024 * 1024};
-  std::uint64_t maxInputBytes{64 * 1024};
-  std::uint64_t maxFields{4096};
-  std::uint64_t terminateGraceMs{100};
 };
 
 struct SqlGuard {
@@ -87,6 +80,9 @@ struct EffectResult {
   EffectOutcome outcome{EffectOutcome::Failed};
   std::string resolvedTarget;
   std::string detail;
+  // The `evidence.effect.*` or `evidence.sql_patch.*` row whose bound stopped
+  // or refused this effect, as data; empty when no row did.
+  std::string limit;
   std::string stdoutBytes;
   std::string stderrBytes;
   std::optional<int> exitCode;

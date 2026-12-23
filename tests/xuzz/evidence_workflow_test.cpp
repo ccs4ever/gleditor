@@ -127,8 +127,9 @@ TEST_F(EvidenceWorkflowTest, InvalidDagAndReferencesRefuseBeforeAppend) {
   WorkflowLimits oneStepLimit;
   oneStepLimit.maxSteps = 1;
   WorkflowJournal limited(evidence, oneStepLimit);
+  // Too many steps is a bound, so it names its row (a length_error).
   EXPECT_THROW(static_cast<void>(limited.define(simpleDefinition())),
-               std::invalid_argument);
+               EvidenceLimitExceeded);
   EXPECT_EQ(evidence.records().size(), beforeCycle);
 
   auto badReference =

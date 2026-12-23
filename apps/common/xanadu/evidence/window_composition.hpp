@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_case.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 #include "common/xanadu/vql/windows.hpp"
 
 namespace xanadu::evidence {
@@ -25,17 +26,23 @@ struct SqliteObservationWindowRequest {
   std::int64_t endExclusive{};
   std::int64_t watermark{};
   vql::WindowLatePolicy latePolicy{vql::WindowLatePolicy::Exclude};
-  std::size_t maxInputOccurrences{10000};
-  std::size_t maxSourceGaps{1000};
-  std::size_t maxSourceGapBytes{1024 * 1024};
-  std::size_t maxKeyBytes{1024 * 1024};
-  std::size_t maxOutputOccurrences{1000};
-  std::size_t maxWork{1000000};
-  std::size_t maxScanRecords{100000};
-  std::size_t maxScanBytes{8 * 1024 * 1024};
-  std::size_t maxRetainedRecords{10000};
-  std::size_t maxMetadataBytes{1024 * 1024};
+  std::size_t maxInputOccurrences{
+      WindowCompositionLimits{}.maxInputOccurrences};
+  std::size_t maxSourceGaps{WindowCompositionLimits{}.maxSourceGaps};
+  std::size_t maxSourceGapBytes{WindowCompositionLimits{}.maxSourceGapBytes};
+  std::size_t maxKeyBytes{WindowCompositionLimits{}.maxKeyBytes};
+  std::size_t maxOutputOccurrences{
+      WindowCompositionLimits{}.maxOutputOccurrences};
+  std::size_t maxWork{WindowCompositionLimits{}.maxWork};
+  std::size_t maxScanRecords{WindowCompositionLimits{}.maxScanRecords};
+  std::size_t maxScanBytes{WindowCompositionLimits{}.maxScanBytes};
+  std::size_t maxRetainedRecords{WindowCompositionLimits{}.maxRetainedRecords};
+  std::size_t maxMetadataBytes{WindowCompositionLimits{}.maxMetadataBytes};
 };
+
+/// @p request with the window bounds in force now (`evidence.window.*`): what
+/// a window made now is bounded by.
+void applyWindowLimitsInForce(SqliteObservationWindowRequest &request);
 
 enum class WindowCompositionErrorCode : std::uint8_t {
   InvalidRequest,
@@ -61,7 +68,14 @@ struct WindowCompositionError {
   WindowCompositionErrorCode code{WindowCompositionErrorCode::InvalidRequest};
   std::string message;
   std::optional<std::size_t> occurrence;
+  // The `evidence.window.*` row whose bound caused this error, as data; empty
+  // when no row did. A message never carries it and is never read for it.
+  std::string_view limit;
 };
+
+/// The row a limit-exceeded @p code is the bound of; empty for any other.
+[[nodiscard]] std::string_view
+limitKeyOf(WindowCompositionErrorCode code) noexcept;
 
 // Worker-safe input has only copied scalar/time values, never evidence IDs or
 // engine objects. The owner keeps corresponding retained witnesses below.

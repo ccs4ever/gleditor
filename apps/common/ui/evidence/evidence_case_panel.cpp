@@ -122,6 +122,21 @@ ui::Rect panelBounds(const ui::UiMetrics &metrics,
                           height});
 }
 
+std::string smtpTimeoutLabel() {
+  return "Timeout milliseconds (1–" +
+         std::to_string(evidenceLimits().effect.timeoutMs) + ")";
+}
+
+std::string windowOutputLabel() {
+  return "Maximum output occurrences (default " +
+         std::to_string(evidenceLimits().window.maxOutputOccurrences) + ")";
+}
+
+std::string windowRetainedLabel() {
+  return "Maximum retained records (default " +
+         std::to_string(evidenceLimits().window.maxRetainedRecords) + ")";
+}
+
 std::string limitsDescription(const CaptureLimits &limits) {
   return "Capture budget: up to " + std::to_string(limits.maxRows) + " rows, " +
          std::to_string(limits.maxColumns) + " columns, " +
@@ -239,15 +254,39 @@ EvidenceCasePanel::EvidenceCasePanel(
     : ui::ScreenOverlay(
           ui::Widget{.id = 1, .model = ui::Modal{"Evidence case"}}),
       controller_(std::move(permascroll)) {
-  const SqliteObservationJoinRequest joinDefaults;
-  joinPairs_     = std::to_string(joinDefaults.joinLimits.maxOutputPairs);
-  joinWork_      = std::to_string(joinDefaults.joinLimits.maxWork);
-  joinRows_      = std::to_string(joinDefaults.joinLimits.maxInputRows);
-  joinBytes_     = std::to_string(joinDefaults.joinLimits.maxKeyBytes);
-  joinScan_      = std::to_string(joinDefaults.maxScanRecords);
-  joinScanBytes_ = std::to_string(joinDefaults.maxScanBytes);
-  joinRetained_  = std::to_string(joinDefaults.maxRetainedRecords);
-  joinMetadata_  = std::to_string(joinDefaults.maxMetadataBytes);
+  // Every prefilled budget is the row in force when the panel is made
+  // (`evidence.*` in system://settings), not a copy of its default.
+  SqliteObservationJoinRequest joinDefaults;
+  applyQueryLimitsInForce(joinDefaults);
+  const auto &limits      = evidenceLimits();
+  smtpTimeoutMs_          = std::to_string(limits.effect.timeoutMs);
+  const auto &irc         = limits.irc;
+  ircTimeoutMs_           = std::to_string(irc.timeoutMs);
+  ircLineBudget_          = std::to_string(irc.maxLineBytes);
+  ircTagBudget_           = std::to_string(irc.maxTagBytes);
+  ircBatchDepth_          = std::to_string(irc.maxBatchDepth);
+  ircEventBudget_         = std::to_string(irc.maxEvents);
+  ircReadTargetBudget_    = std::to_string(irc.maxReadTargets);
+  ircPendingReadBudget_   = std::to_string(irc.maxPendingReads);
+  ircPendingRecordBudget_ = std::to_string(irc.maxPendingRecords);
+  ircPendingByteBudget_   = std::to_string(irc.maxPendingBytes);
+  ircMessageLimit_        = std::to_string(limits.irc.maxReadMessages);
+  // The panel always offered the live-read count for history too (100); the
+  // history row (1000) is only the default of a bare request.
+  ircHistoryLimit_ = std::to_string(limits.irc.maxReadMessages);
+  windowOutput_    = std::to_string(limits.window.maxOutputOccurrences);
+  windowRetained_  = std::to_string(limits.window.maxRetainedRecords);
+  windowWork_      = std::to_string(limits.window.maxWork);
+  windowScan_      = std::to_string(limits.window.maxScanRecords);
+  windowScanBytes_ = std::to_string(limits.window.maxScanBytes);
+  joinPairs_       = std::to_string(joinDefaults.joinLimits.maxOutputPairs);
+  joinWork_        = std::to_string(joinDefaults.joinLimits.maxWork);
+  joinRows_        = std::to_string(joinDefaults.joinLimits.maxInputRows);
+  joinBytes_       = std::to_string(joinDefaults.joinLimits.maxKeyBytes);
+  joinScan_        = std::to_string(joinDefaults.maxScanRecords);
+  joinScanBytes_   = std::to_string(joinDefaults.maxScanBytes);
+  joinRetained_    = std::to_string(joinDefaults.maxRetainedRecords);
+  joinMetadata_    = std::to_string(joinDefaults.maxMetadataBytes);
   setVisible(false);
   setActionHandler([this](const ui::WidgetAction &action) { handle(action); });
   rebuild();
@@ -1202,7 +1241,7 @@ void EvidenceCasePanel::rebuild() {
                       }
                     }
                   }
-                  return limitsDescription(CaptureLimits{});
+                  return limitsDescription(evidenceLimits().capture);
                 }(),
                 4),
             field(21, "Source name", sourceName_, "field:source-name"),
@@ -1612,8 +1651,8 @@ void EvidenceCasePanel::rebuild() {
              label(7830, "Account scope label"),
              field(783, "Account scope label", smtpAccount_,
                    "field:smtp-account"),
-             label(7840, "Timeout milliseconds (1–5000)"),
-             field(784, "Timeout milliseconds (1–5000)", smtpTimeoutMs_,
+             label(7840, smtpTimeoutLabel()),
+             field(784, smtpTimeoutLabel(), smtpTimeoutMs_,
                    "field:smtp-timeout"),
              descriptionLabel(
                  786,
@@ -2169,12 +2208,12 @@ void EvidenceCasePanel::rebuild() {
       addFields(
           root,
           {label(872, "Bounded local evaluation and retained lineage"),
-           label(8730, "Maximum output occurrences (default 1000)"),
-           field(873, "Maximum output occurrences (default 1000)",
-                 windowOutput_, "field:window-output"),
-           label(8740, "Maximum retained records (default 10000)"),
-           field(874, "Maximum retained records (default 10000)",
-                 windowRetained_, "field:window-retained"),
+           label(8730, windowOutputLabel()),
+           field(873, windowOutputLabel(), windowOutput_,
+                 "field:window-output"),
+           label(8740, windowRetainedLabel()),
+           field(874, windowRetainedLabel(), windowRetained_,
+                 "field:window-retained"),
            label(8750, "Maximum evaluation work"),
            field(875, "Maximum evaluation work", windowWork_,
                  "field:window-work"),
