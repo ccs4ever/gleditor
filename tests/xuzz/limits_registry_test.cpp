@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -298,8 +299,9 @@ std::unique_ptr<xanadu::Store> handEditedSettingsStore(
     const std::vector<std::pair<std::string, std::int64_t>> &edits) {
   auto owned = settingsStore();
   auto head  = owned->primaryCurrentVersion();
+  // Cell ids survive a scalar edit, so one read of the model finds every row.
+  const auto model = xanadu::SystemStoreModel::fromStore(*owned, head);
   for (const auto &[key, value] : edits) {
-    const auto model = xanadu::SystemStoreModel::fromStore(*owned, head);
     const auto entry = model.find(key);
     EXPECT_TRUE(entry && entry->value.valueCells.size() == 1) << key;
     if (!entry || entry->value.valueCells.size() != 1) continue;
@@ -515,29 +517,53 @@ TEST(LimitsRangeTest, EveryRowsNotesShowItsRange) {
 TEST(LimitsRangeTest, TheReaderAndTheEditorAgreeOnEveryBound) {
   auto store = settingsStore();
   auto head  = store->primaryCurrentVersion();
+  // Probe a value either side of each edge and on it.
+  constexpr std::size_t kProbes = 4;
+  const auto probeOf =
+      [](const auto &row,
+         const std::size_t slot) -> std::optional<std::int64_t> {
+    const std::int64_t probes[kProbes]{row.min - 1, row.min, row.max,
+                                       row.max + 1};
+    const bool wraps = (slot == 0 && row.min == INT64_MIN) ||
+                       (slot == 3 && row.max == INT64_MAX);
+    if (wraps) return std::nullopt;
+    return probes[slot];
+  };
+  const auto isInRange = [](const auto &row, const std::int64_t probe) {
+    return probe >= row.min && probe <= row.max;
+  };
   for (const auto &row : xanadu::limitRegistry()) {
-    // Probe a value either side of each edge and on it.
-    const std::int64_t probes[]{row.min - 1, row.min, row.max, row.max + 1};
-    for (const auto probe : probes) {
-      const bool inRange = probe >= row.min && probe <= row.max;
-      const bool wraps   = (probe == row.min - 1 && row.min == INT64_MIN) ||
-                         (probe == row.max + 1 && row.max == INT64_MAX);
-      if (wraps) continue;
+    for (std::size_t slot = 0; slot < kProbes; ++slot) {
+      const auto probe = probeOf(row, slot);
+      if (!probe) continue;
       bool editorAccepts = true;
       try {
         (void)xanadu::setSetting(*store, head, row.key,
-                                 xanadu::CellValue{probe});
+                                 xanadu::CellValue{*probe});
       } catch (const std::invalid_argument &) {
         editorAccepts = false;
       }
-      // The reader, given the same value in a hand-edited store.
-      const auto hand =
-          handEditedSettingsStore({{std::string{row.key}, probe}});
-      const auto loaded = xanadu::EngineLimits::load(
-          xanadu::SystemStoreModel::fromStore(*hand));
-      const bool readerAccepts = loaded.refused.empty();
-      EXPECT_EQ(editorAccepts, inRange) << row.key << " " << probe;
-      EXPECT_EQ(readerAccepts, inRange) << row.key << " " << probe;
+      EXPECT_EQ(editorAccepts, isInRange(row, *probe))
+          << row.key << " " << *probe;
+    }
+  }
+  // The reader, given the same values in a hand-edited store: one store per
+  // probe slot holds every row's probe, and the refusals name the rows.
+  for (std::size_t slot = 0; slot < kProbes; ++slot) {
+    std::vector<std::pair<std::string, std::int64_t>> edits;
+    for (const auto &row : xanadu::limitRegistry())
+      if (const auto probe = probeOf(row, slot))
+        edits.emplace_back(std::string{row.key}, *probe);
+    const auto hand = handEditedSettingsStore(edits);
+    const auto loaded =
+        xanadu::EngineLimits::load(xanadu::SystemStoreModel::fromStore(*hand));
+    std::set<std::string> refused;
+    for (const auto &refusal : loaded.refused) refused.insert(refusal.key);
+    for (const auto &row : xanadu::limitRegistry()) {
+      const auto probe = probeOf(row, slot);
+      if (!probe) continue;
+      EXPECT_EQ(!refused.contains(std::string{row.key}), isInRange(row, *probe))
+          << row.key << " " << *probe;
     }
   }
 }
