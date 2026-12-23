@@ -1,4 +1,5 @@
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/vagent/runtime/agent_executor_internal.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
 #include "common/xanadu/vagent/vagent_limits.hpp"
@@ -7093,112 +7094,26 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
                       "default",
                       pauseMs, kMinAdmissionPauseMs, kMaxAdmissionPauseMs);
 
-  auto ep                 = settings.epistemic;
-  const auto loadPositive = [&](const std::string_view name,
-                                std::size_t &target) {
-    const auto val = model.getInt64(name, static_cast<std::int64_t>(target));
-    if (val > 0) {
-      target = static_cast<std::size_t>(val);
-    }
-  };
-
-  loadPositive(xanadu::settings::kVagentMaxSources, ep.maxSources);
-  loadPositive(xanadu::settings::kVagentMaxCandidates, ep.maxCandidates);
-  loadPositive(xanadu::settings::kVagentScopeDepth, ep.maxScopeDepth);
-  loadPositive(xanadu::settings::kVagentNestedScopes, ep.maxNestedScopes);
-  loadPositive(xanadu::settings::kVagentEpistemicHistory, ep.history);
-  loadPositive(xanadu::settings::kVagentEpistemicDedup, ep.dedup);
-  loadPositive(xanadu::settings::kVagentEpistemicKeysPerSource,
-               ep.keysPerSource);
-  loadPositive(xanadu::settings::kVagentEpistemicIngressQueue, ep.ingressQueue);
-  loadPositive(xanadu::settings::kVagentEpistemicIngressQueuePerSource,
-               ep.ingressQueuePerSource);
-  loadPositive(xanadu::settings::kVagentEpistemicOutcomeLog, ep.outcomeLog);
-  loadPositive(xanadu::settings::kVagentEpistemicCells, ep.cells);
-  loadPositive(xanadu::settings::kVagentEpistemicIngestPerWake,
-               ep.ingestPerWake);
-  loadPositive(xanadu::settings::kVagentEpistemicArenaSlots, ep.arenaSlots);
-  // The health fields are signed counts so that a value past its domain
-  // reaches validate() and is named, instead of wrapping in a size_t.
-  const auto loadSigned = [&](const std::string_view name,
-                              std::int64_t &target) {
-    const auto val = model.getInt64(name, target);
-    if (val > 0) target = val;
-  };
-  loadSigned(xanadu::settings::kVagentEpistemicHealthHalfLife,
-             ep.healthHalfLife);
+  // The integer bounds are registry rows (`vagent_limits.hpp`), read through
+  // the one reader every program uses; the six real-valued thresholds are not
+  // integers, so they stay documented settings read here.
+  auto ep = xanadu::EngineLimits::fromModel(model).vagent.epistemic;
   // A non-finite value is kept as read so validate() refuses it by name.
   ep.suspectFraction = model.getDouble(
       xanadu::settings::kVagentEpistemicSuspectFraction, ep.suspectFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicSuspectMinEvents,
-             ep.suspectMinEvents);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthReplayRing,
-             ep.healthReplayRing);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthSequenceGap,
-             ep.healthSequenceGap);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthPending, ep.healthPending);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthPendingPerGrant,
-             ep.healthPendingPerGrant);
-  loadSigned(xanadu::settings::kVagentEpistemicControlPerWake,
-             ep.controlPerWake);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthReasons, ep.healthReasons);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthDeviceReasons,
-             ep.healthDeviceReasons);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthEvidenceReasons,
-             ep.healthEvidenceReasons);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthActions, ep.healthActions);
-  // Zero disables report rate limiting, so read directly without clamping.
-  ep.reportIntervalMs = model.getInt64(
-      xanadu::settings::kVagentEpistemicReportIntervalMs, ep.reportIntervalMs);
-  loadSigned(xanadu::settings::kVagentEpistemicTimeClassHalfLife,
-             ep.timeClassHalfLife);
   ep.timeSuspectFraction =
       model.getDouble(xanadu::settings::kVagentEpistemicTimeSuspectFraction,
                       ep.timeSuspectFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicCommonCauseSources,
-             ep.commonCauseSources);
-  loadSigned(xanadu::settings::kVagentEpistemicCommonCauseWindowMs,
-             ep.commonCauseWindowMs);
-  loadSigned(xanadu::settings::kVagentEpistemicClockLineage, ep.clockLineage);
-  // Zero is a legal value of both, so they are not clamped to positive.
-  ep.steadyDriftPpm = model.getInt64(
-      xanadu::settings::kVagentEpistemicSteadyDriftPpm, ep.steadyDriftPpm);
-  ep.wallSyncUncertaintyMs =
-      model.getInt64(xanadu::settings::kVagentEpistemicWallSyncUncertaintyMs,
-                     ep.wallSyncUncertaintyMs);
-  loadSigned(xanadu::settings::kVagentEpistemicHeartbeatFloorMs,
-             ep.heartbeatFloorMs);
-  loadSigned(xanadu::settings::kVagentEpistemicFreezeMinReadings,
-             ep.freezeMinReadings);
   ep.freezeMajority = model.getDouble(
       xanadu::settings::kVagentEpistemicFreezeMajority, ep.freezeMajority);
-  loadSigned(xanadu::settings::kVagentEpistemicGateHalfLife, ep.gateHalfLife);
   ep.gateSuspectFraction =
       model.getDouble(xanadu::settings::kVagentEpistemicGateSuspectFraction,
                       ep.gateSuspectFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
-             ep.gateSuspectMinEvents);
   ep.gateFaultFraction =
       model.getDouble(xanadu::settings::kVagentEpistemicGateFaultFraction,
                       ep.gateFaultFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicGateFaultMinEvents,
-             ep.gateFaultMinEvents);
-  loadSigned(xanadu::settings::kVagentEpistemicGateSlowHalfLife,
-             ep.gateSlowHalfLife);
   ep.gateSlowFraction = model.getDouble(
       xanadu::settings::kVagentEpistemicGateSlowFraction, ep.gateSlowFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicGateSlowMinEvents,
-             ep.gateSlowMinEvents);
-  loadSigned(xanadu::settings::kVagentEpistemicLedgerCap, ep.ledgerCap);
-  loadSigned(xanadu::settings::kVagentEpistemicLedgerGlobalCap,
-             ep.ledgerGlobalCap);
-  loadSigned(xanadu::settings::kVagentEpistemicTokenCap, ep.tokenCap);
-  loadSigned(xanadu::settings::kVagentEpistemicTokenRetentionTurns,
-             ep.tokenRetentionTurns);
-  loadSigned(xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
-             ep.verifyPendingLifeTurns);
-  loadSigned(xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
-             ep.verifyRetransmitBoundTurns);
 
   if (const auto checked = ep.validate(); checked.has_value()) {
     settings.epistemic = ep;

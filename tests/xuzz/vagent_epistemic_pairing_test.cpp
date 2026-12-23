@@ -855,10 +855,9 @@ TEST(VagentEpistemicPairingSettings, TheSixSettingsShipWithTheirDefaults) {
   EXPECT_EQ(limits.wallSyncUncertaintyMs, 100);
   EXPECT_EQ(limits.maxPathLatenessMs, 5000);
 
-  auto ver = xanadu::setSetting(
-      store, store.primaryCurrentVersion(),
-      xanadu::settings::kVagentEpistemicWallSyncUncertaintyMs,
-      std::int64_t{250});
+  auto ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
+                                "vagent.epistemic_wall_sync_uncertainty_ms",
+                                std::int64_t{250});
   store.repointCurrentVersion(ver);
   ver = xanadu::setSetting(
       store, store.primaryCurrentVersion(),
@@ -869,14 +868,10 @@ TEST(VagentEpistemicPairingSettings, TheSixSettingsShipWithTheirDefaults) {
   EXPECT_EQ(changed.wallSyncUncertaintyMs, 250);
   EXPECT_EQ(changed.clockRepairFraction, 0.25);
 
-  // One value out of range keeps every default.
-  ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                           xanadu::settings::kVagentEpistemicClockPairTimeoutMs,
-                           std::int64_t{1});
-  store.repointCurrentVersion(ver);
-  EXPECT_EQ(
-      AdapterLimits::fromModel(xanadu::SystemStoreModel::fromStore(store)),
-      AdapterLimits{});
+  // One value outside its row's range is refused by the editor.
+  EXPECT_ANY_THROW((void)xanadu::setSetting(
+      store, store.primaryCurrentVersion(),
+      "vagent.epistemic_clock_pair_timeout_ms", std::int64_t{1}));
 }
 
 TEST(VagentEpistemicPairingSettings, EachRangeIsChecked) {

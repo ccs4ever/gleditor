@@ -1,4 +1,5 @@
 #include "common/xanadu/vagent/runtime/epistemic_adapter.hpp"
+#include "common/xanadu/limits.hpp"
 
 #include <gleditor/logging.hpp>
 
@@ -158,34 +159,26 @@ std::expected<void, AdapterLimitError> AdapterLimits::validate() const {
 
 AdapterLimits AdapterLimits::fromModel(const SystemStoreModel &model) {
   AdapterLimits out;
-  auto &v             = out.verify;
-  const auto readSize = [&](std::string_view name, std::size_t &target) {
-    const auto read = model.getInt64(name, static_cast<std::int64_t>(target));
-    // Kept as read when it would not fit, so validate() names it.
-    target = read > 0 ? static_cast<std::size_t>(read) : 0;
-  };
-  const auto readSigned = [&](std::string_view name, std::int64_t &target) {
-    target = model.getInt64(name, target);
-  };
-  readSize(settings::kVagentEpistemicSignedMessageBytes, v.signedMessageBytes);
-  readSize(settings::kVagentEpistemicDelegationCache, v.delegationCache);
-  readSigned(settings::kVagentEpistemicVerifyPerPeer, v.verifyPerPeer);
-  readSigned(settings::kVagentEpistemicWallRollbackMs, v.wallRollbackMs);
-  readSigned(settings::kVagentEpistemicHealthReplayRing, v.replayRing);
-  readSigned(settings::kVagentEpistemicIncarnationStep, out.incarnationStep);
-  readSigned(settings::kVagentEpistemicClockDriftPpm, out.clockDriftPpm);
+  auto &v                   = out.verify;
+  const auto loaded         = EngineLimits::fromModel(model).vagent;
+  const auto &a             = loaded.adapter;
+  const auto &e             = loaded.epistemic;
+  v.signedMessageBytes      = a.signedMessageBytes;
+  v.delegationCache         = a.delegationCache;
+  v.verifyPerPeer           = a.verifyPerPeer;
+  v.wallRollbackMs          = a.wallRollbackMs;
+  v.replayRing              = e.healthReplayRing;
+  out.incarnationStep       = a.incarnationStep;
+  out.clockDriftPpm         = a.clockDriftPpm;
+  out.clockPairIntervalMs   = a.clockPairIntervalMs;
+  out.clockPairTimeoutMs    = a.clockPairTimeoutMs;
+  out.wallSyncUncertaintyMs = e.wallSyncUncertaintyMs;
+  out.maxPathLatenessMs     = a.maxPathLatenessMs;
+  out.heartbeatFloorMs      = e.heartbeatFloorMs;
+  out.sequenceGapNote       = a.sequenceGapNote;
+  // The one real-valued setting of the adapter.
   out.clockRepairFraction = model.getDouble(
       settings::kVagentEpistemicClockRepairFraction, out.clockRepairFraction);
-  readSigned(settings::kVagentEpistemicClockPairIntervalMs,
-             out.clockPairIntervalMs);
-  readSigned(settings::kVagentEpistemicClockPairTimeoutMs,
-             out.clockPairTimeoutMs);
-  readSigned(settings::kVagentEpistemicWallSyncUncertaintyMs,
-             out.wallSyncUncertaintyMs);
-  readSigned(settings::kVagentEpistemicMaxPathLatenessMs,
-             out.maxPathLatenessMs);
-  readSigned(settings::kVagentEpistemicHeartbeatFloorMs, out.heartbeatFloorMs);
-  readSigned(settings::kVagentEpistemicSequenceGapNote, out.sequenceGapNote);
   if (const auto checked = out.validate(); !checked) {
     if (const auto ingress = out.verify.validate(); !ingress)
       GLEDITOR_LOG_WARN(kLog,

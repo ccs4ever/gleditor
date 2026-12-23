@@ -652,27 +652,23 @@ TEST(VagentEpistemicAdapterSettings, TheFiveSettingsShipWithTheirDefaults) {
   EXPECT_EQ(AdapterLimits::fromModel(model), AdapterLimits{});
   EXPECT_EQ(AdapterLimits{}.verify.verifyPerPeer, 500);
 
-  auto ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                                xanadu::settings::kVagentEpistemicVerifyPerPeer,
-                                std::int64_t{40});
+  auto ver =
+      xanadu::setSetting(store, store.primaryCurrentVersion(),
+                         "vagent.epistemic_verify_per_peer", std::int64_t{40});
   store.repointCurrentVersion(ver);
-  ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                           xanadu::settings::kVagentEpistemicIncarnationStep,
-                           std::int64_t{8});
+  ver =
+      xanadu::setSetting(store, store.primaryCurrentVersion(),
+                         "vagent.epistemic_incarnation_step", std::int64_t{8});
   store.repointCurrentVersion(ver);
   const auto changed =
       AdapterLimits::fromModel(xanadu::SystemStoreModel::fromStore(store));
   EXPECT_EQ(changed.verify.verifyPerPeer, 40);
   EXPECT_EQ(changed.incarnationStep, 8);
 
-  // One value out of range keeps every default.
-  ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                           xanadu::settings::kVagentEpistemicWallRollbackMs,
-                           std::int64_t{1});
-  store.repointCurrentVersion(ver);
-  EXPECT_EQ(
-      AdapterLimits::fromModel(xanadu::SystemStoreModel::fromStore(store)),
-      AdapterLimits{});
+  // One value outside its row's range is refused by the editor.
+  EXPECT_ANY_THROW((void)xanadu::setSetting(
+      store, store.primaryCurrentVersion(), "vagent.epistemic_wall_rollback_ms",
+      std::int64_t{1}));
 }
 
 // --- M2 Review Regressions: SEC-5, SEC-7 -----------------------------------

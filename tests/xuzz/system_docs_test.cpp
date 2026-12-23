@@ -379,47 +379,42 @@ TEST(SystemDocsTest, EpistemicI4GateLedgerTokenLimitsValidateBoundaries) {
     EXPECT_EQ(AgentSettings::fromModel(model).epistemic, EpistemicLimits{});
 
     auto head = store.primaryCurrentVersion();
-    head      = xanadu::setSetting(store, head,
-                                   xanadu::settings::kVagentEpistemicGateHalfLife,
-                                   std::int64_t{128});
-    head      = xanadu::setSetting(
+    head = xanadu::setSetting(store, head, "vagent.epistemic_gate_half_life",
+                              std::int64_t{128});
+    head = xanadu::setSetting(
         store, head, xanadu::settings::kVagentEpistemicGateSuspectFraction,
         0.25);
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
-        std::int64_t{20});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_gate_suspect_min_events",
+                              std::int64_t{20});
     head = xanadu::setSetting(
         store, head, xanadu::settings::kVagentEpistemicGateFaultFraction, 0.80);
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateFaultMinEvents,
-        std::int64_t{60});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSlowHalfLife,
-        std::int64_t{2048});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_gate_fault_min_events",
+                              std::int64_t{60});
+    head =
+        xanadu::setSetting(store, head, "vagent.epistemic_gate_slow_half_life",
+                           std::int64_t{2048});
     head = xanadu::setSetting(
         store, head, xanadu::settings::kVagentEpistemicGateSlowFraction, 0.75);
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSlowMinEvents,
-        std::int64_t{1024});
-    head = xanadu::setSetting(store, head,
-                              xanadu::settings::kVagentEpistemicLedgerCap,
+    head =
+        xanadu::setSetting(store, head, "vagent.epistemic_gate_slow_min_events",
+                           std::int64_t{1024});
+    head = xanadu::setSetting(store, head, "vagent.epistemic_ledger_cap",
                               std::int64_t{32});
-    head = xanadu::setSetting(store, head,
-                              xanadu::settings::kVagentEpistemicLedgerGlobalCap,
+    head = xanadu::setSetting(store, head, "vagent.epistemic_ledger_global_cap",
                               std::int64_t{512});
-    head = xanadu::setSetting(store, head,
-                              xanadu::settings::kVagentEpistemicTokenCap,
+    head = xanadu::setSetting(store, head, "vagent.epistemic_token_cap",
                               std::int64_t{16});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicTokenRetentionTurns,
-        std::int64_t{300});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
-        std::int64_t{150});
-    head = xanadu::setSetting(
-        store, head,
-        xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
-        std::int64_t{100});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_token_retention_turns",
+                              std::int64_t{300});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_verify_pending_life_turns",
+                              std::int64_t{150});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_verify_retransmit_bound_turns",
+                              std::int64_t{100});
     store.repointCurrentVersion(head);
     const auto customModel = xanadu::SystemStoreModel::fromStore(store);
     ASSERT_TRUE(customModel.isValid()) << customModel.validationError();

@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -76,6 +77,60 @@ constexpr Seeded kSeeded[]{
     {"vagent.cluster.max_pending_fetches", 32},
     {"vagent.cluster.max_pending_fetches_per_peer", 4},
     {"vagent.cluster.fetch_timeout_ms", 30'000},
+    {"vagent.max_sources", 128},
+    {"vagent.max_candidates", 1024},
+    {"vagent.epistemic_scope_depth", 32},
+    {"vagent.epistemic_nested_scopes", 8},
+    {"vagent.epistemic_history", 4},
+    {"vagent.epistemic_dedup", 16},
+    {"vagent.epistemic_keys_per_source", 4},
+    {"vagent.epistemic_ingress_queue", 64},
+    {"vagent.epistemic_ingress_queue_per_source", 8},
+    {"vagent.epistemic_outcome_log", 64},
+    {"vagent.epistemic_cells", 24576},
+    {"vagent.epistemic_ingest_per_wake", 4},
+    {"vagent.epistemic_arena_slots", std::int64_t{1} << 30},
+    {"vagent.epistemic_health_half_life", 32},
+    {"vagent.epistemic_suspect_min_events", 8},
+    {"vagent.epistemic_health_replay_ring", 8},
+    {"vagent.epistemic_health_sequence_gap", 1024},
+    {"vagent.epistemic_health_pending", 16},
+    {"vagent.epistemic_health_pending_per_grant", 2},
+    {"vagent.epistemic_control_per_wake", 32},
+    {"vagent.epistemic_health_reasons", 3},
+    {"vagent.epistemic_health_actions", 4},
+    {"vagent.epistemic_time_class_half_life", 32},
+    {"vagent.epistemic_common_cause_sources", 3},
+    {"vagent.epistemic_common_cause_window_ms", 10000},
+    {"vagent.epistemic_clock_lineage", 8},
+    {"vagent.epistemic_steady_drift_ppm", 200},
+    {"vagent.epistemic_wall_sync_uncertainty_ms", 100},
+    {"vagent.epistemic_heartbeat_floor_ms", 100},
+    {"vagent.epistemic_freeze_min_readings", 4},
+    {"vagent.epistemic_health_device_reasons", 1},
+    {"vagent.epistemic_health_evidence_reasons", 3},
+    {"vagent.epistemic_report_interval_ms", 1000},
+    {"vagent.epistemic_gate_half_life", 64},
+    {"vagent.epistemic_gate_suspect_min_events", 16},
+    {"vagent.epistemic_gate_fault_min_events", 48},
+    {"vagent.epistemic_gate_slow_half_life", 4096},
+    {"vagent.epistemic_gate_slow_min_events", 2048},
+    {"vagent.epistemic_ledger_cap", 64},
+    {"vagent.epistemic_ledger_global_cap", 256},
+    {"vagent.epistemic_token_cap", 32},
+    {"vagent.epistemic_token_retention_turns", 256},
+    {"vagent.epistemic_verify_pending_life_turns", 128},
+    {"vagent.epistemic_verify_retransmit_bound_turns", 64},
+    {"vagent.epistemic_signed_message_bytes", 4096},
+    {"vagent.epistemic_delegation_cache", 256},
+    {"vagent.epistemic_verify_per_peer", 500},
+    {"vagent.epistemic_wall_rollback_ms", 1000},
+    {"vagent.epistemic_incarnation_step", 1024},
+    {"vagent.epistemic_clock_drift_ppm", 100},
+    {"vagent.epistemic_clock_pair_interval_ms", 1000},
+    {"vagent.epistemic_clock_pair_timeout_ms", 2000},
+    {"vagent.epistemic_max_path_lateness_ms", 5000},
+    {"vagent.epistemic_sequence_gap_note", 64},
 };
 
 TEST(VagentLimitsTest, EveryRowIsSeededWithItsOldDefaultAndNamesItsRole) {
@@ -183,6 +238,55 @@ TEST(VagentLimitsTest, TheExecutorRowsAreOneSharedSetForBothFrontEnds) {
             "vagent.executor.send_retries");
   EXPECT_FALSE(xanadu::findLimit("vagent.compact_every"));
   EXPECT_FALSE(xanadu::findLimit("vagent.journal_size"));
+}
+
+// -- the epistemic rows -------------------------------------------------------
+
+TEST(VagentLimitsTest,
+     AnEpistemicRowIsOverriddenByLimitAndReachesTheTypedView) {
+  xanadu::LimitOptions options;
+  options.noSettings = true;
+  options.overrides  = {"vagent.epistemic_ingress_queue=128"};
+  std::ostringstream diagnostics;
+  const auto opened = xanadu::ProgramLimits::open(options, diagnostics);
+  ASSERT_TRUE(opened) << opened.error();
+  EXPECT_EQ(opened->get().vagent.epistemic.ingressQueue, 128U);
+  EXPECT_TRUE(opened->get().vagent.epistemic.validate());
+  // `--show-limits` lists it with its source.
+  EXPECT_THAT(opened->table(), HasSubstr("vagent.epistemic_ingress_queue"));
+}
+
+TEST(VagentLimitsTest, AnEpistemicRowOutsideItsRangeIsRefusedByName) {
+  xanadu::LimitOptions options;
+  options.noSettings = true;
+  options.overrides  = {"vagent.epistemic_health_half_life=0"};
+  std::ostringstream diagnostics;
+  const auto opened = xanadu::ProgramLimits::open(options, diagnostics);
+  ASSERT_FALSE(opened);
+  EXPECT_THAT(opened.error(), HasSubstr("vagent.epistemic_health_half_life"));
+}
+
+TEST(VagentLimitsTest, AnInvalidEpistemicCombinationIsStillRefusedNamingARow) {
+  xanadu::LimitOptions options;
+  options.noSettings = true;
+  // Each is in range alone; a queue per source above the queue is not.
+  options.overrides = {"vagent.epistemic_ingress_queue_per_source=100",
+                       "vagent.epistemic_ingress_queue=64"};
+  std::ostringstream diagnostics;
+  const auto opened = xanadu::ProgramLimits::open(options, diagnostics);
+  ASSERT_FALSE(opened);
+  EXPECT_THAT(opened.error(),
+              HasSubstr("vagent.epistemic_ingress_queue_per_source"));
+  EXPECT_THAT(opened.error(), HasSubstr("do not fit together"));
+}
+
+TEST(VagentLimitsTest, TheAdapterAndTheExecutorShareTheEpistemicRows) {
+  auto limits = xanadu::EngineLimits{};
+  ASSERT_TRUE(limits.set("vagent.epistemic_heartbeat_floor_ms", 250));
+  EXPECT_EQ(limits.vagent.epistemic.heartbeatFloorMs, 250);
+  // The adapter has no row of its own for it.
+  EXPECT_FALSE(xanadu::findLimit("vagent.adapter.heartbeat_floor_ms"));
+  EXPECT_TRUE(xanadu::findLimit("vagent.epistemic_signed_message_bytes"));
 }
 
 } // namespace

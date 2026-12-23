@@ -1361,6 +1361,9 @@ int runRun(const argparse::ArgumentParser &command,
       static_cast<std::size_t>(limits.vagent.executor.readyPerMessage);
   hostOptions.settings.compactEvery =
       static_cast<std::size_t>(limits.vagent.executor.compactEvery);
+  // The epistemic rows: refused at startup when a `--limit` leaves them
+  // inconsistent, so the runtime never sees an invalid set.
+  hostOptions.settings.epistemic = limits.vagent.epistemic;
 
   if (path.ends_with(".vnprog")) {
     const auto text = readFile(path);
