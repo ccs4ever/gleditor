@@ -25,6 +25,7 @@
 
 #include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/session_container.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -424,9 +425,15 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     newFocusOut = primary_.stdlib.zzDuplicate(focusedCell);
     if (boundStore_ && newFocusOut && zigzag::isEphemeral(*newFocusOut)) {
       zigzag::PromotionBudget budget{.maxOps = 1000};
+      // P39: marked Int64 payloads name cells only the relocation
+      // manifest reaches — harvest their referents as roots and restate
+      // each payload at its persistent twin, as every other promote
+      // boundary does.
+      const auto extraRoots =
+          xanadu::harvestRelocationTargetsFor(primary_.arena, *newFocusOut);
       auto promoted =
           zigzag::promote(*boundStore_, boundStore_->primaryCurrentVersion(),
-                          primary_.arena, *newFocusOut, budget);
+                          primary_.arena, *newFocusOut, budget, extraRoots);
       if (!promoted || promoted->cells.empty()) {
         GLEDITOR_LOG_WARN("vortex.edit",
                           "duplicate promotion refused for arena cell {}: {}",
@@ -436,6 +443,8 @@ bool VortexHost::dispatchAction(std::string_view actionName,
         newFocusOut = std::nullopt;
         return false;
       }
+      promoted->version = xanadu::restateMarkedSlots(
+          *boundStore_, promoted->version, primary_.arena, *promoted);
       boundStore_->repointCurrentVersion(promoted->version);
       // promote() lists newly minted cells in discovery order, root first.
       newFocusOut = promoted->cells.front();

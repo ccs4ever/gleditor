@@ -13,9 +13,11 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/xanadu/scalar.hpp"
@@ -36,6 +38,15 @@ using zigzag::CellRef;
 using zigzag::DimVector;
 using zigzag::Posward;
 using zigzag::vortex::VortexCore;
+
+/// Resolves a bare identifier in term position to the arena cell holding
+/// its runtime value — the spine frame's shared-cell channel (§5.2). A
+/// `let` in an earlier +d.step segment exports name → that cell, so a
+/// host-step arg like `emit Seen{v: x}` marshals `x` as the cell itself
+/// and factValue/evalMetaArg read the value the declaring segment wrote.
+/// Returning noCell leaves the name unresolved and the identifier keeps
+/// the literal-term refusal every non-frame name gets.
+using TermIdentResolver = std::function<CellRef(std::string_view)>;
 
 /// The term cell for @p expr over already-marshalled @p values. Records label
 /// each argument with its field; a record that names a field twice has no
@@ -67,7 +78,13 @@ termOf(VortexCore &core, const Expr &expr, std::span<const CellRef> values) {
 /// take.
 [[nodiscard]] inline std::expected<CellRef, Diagnostic>
 marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
-                const Expr &expr) {
+                const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
+  // A bare identifier naming a spine-frame local marshals as the shared
+  // cell holding its value — the same slot later scalar segments read.
+  // Unresolved names fall through to the literal-term refusal below.
+  if (expr.kind == ExprKind::Identifier && resolveIdent)
+    if (const auto cell = resolveIdent(expr.text); cell != zigzag::noCell)
+      return cell;
   const auto namedLiteral = [&](const Expr &literal) -> CellRef {
     const auto cell = arena.makeCell(literal.text);
     switch (literal.kind) {
@@ -82,10 +99,6 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
           cell, xanadu::ValueKind::Double,
           xanadu::canonicalDoubleBits(std::stod(literal.text))));
       break;
-    case ExprKind::Boolean:
-      zigzag::expectWritten(arena.setValueBits(cell, xanadu::ValueKind::Bool,
-                                               literal.text == "true" ? 1 : 0));
-      break;
     default:
       break;
     }
@@ -96,7 +109,7 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   case ExprKind::Term: {
     std::vector<CellRef> values;
     for (const auto &child : expr.children) {
-      auto arg = marshalTermExpr(arena, core, *child);
+      auto arg = marshalTermExpr(arena, core, *child, resolveIdent);
       if (!arg) return arg;
       values.push_back(*arg);
     }
@@ -105,7 +118,6 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   case ExprKind::String:
   case ExprKind::Integer:
   case ExprKind::Float:
-  case ExprKind::Boolean:
     return namedLiteral(expr);
   default:
     return std::unexpected(Diagnostic{
@@ -126,7 +138,8 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
 /// fact.
 [[nodiscard]] inline std::expected<CellRef, Diagnostic>
 marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
-                   const Expr &expr, PatternVars &vars, PatternScope &scope) {
+                   const Expr &expr, PatternVars &vars, PatternScope &scope,
+                   const TermIdentResolver &resolveIdent = {}) {
   if (expr.kind == ExprKind::LogicVariable) {
     const bool wildcard = expr.text == "_";
     const auto cell     = vars.make(wildcard ? std::string_view{} : expr.text);
@@ -146,7 +159,8 @@ marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   if (expr.kind == ExprKind::Term || expr.kind == ExprKind::Record) {
     std::vector<CellRef> values;
     for (const auto &child : expr.children) {
-      auto arg = marshalPatternExpr(arena, core, *child, vars, scope);
+      auto arg =
+          marshalPatternExpr(arena, core, *child, vars, scope, resolveIdent);
       if (!arg) return arg;
       values.push_back(*arg);
     }
@@ -157,16 +171,17 @@ marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
     if (term && expr.kind == ExprKind::Record) core.vlog().markOpen(*term);
     return term;
   }
-  return marshalTermExpr(arena, core, expr);
+  return marshalTermExpr(arena, core, expr, resolveIdent);
 }
 
 /// One pattern, one variable scope.
 [[nodiscard]] inline std::expected<CellRef, Diagnostic>
 marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
-                   const Expr &expr) {
+                   const Expr &expr,
+                   const TermIdentResolver &resolveIdent = {}) {
   auto vars = PatternVars::over(core);
   PatternScope scope;
-  return marshalPatternExpr(arena, core, expr, vars, scope);
+  return marshalPatternExpr(arena, core, expr, vars, scope, resolveIdent);
 }
 
 } // namespace xanadu::vagent

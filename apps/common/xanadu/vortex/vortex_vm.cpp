@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <expected>
@@ -20,7 +21,9 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
@@ -31,6 +34,14 @@
 namespace zigzag::vortex {
 
 namespace {
+
+ExecutionResult cursorlessScopeRefusal(CellRef opcode) {
+  return ExecutionResult{.success       = false,
+                         .failingClause = opcode,
+                         .errorMessage =
+                             "ScopedEvaluate requires owner-cursor dispatch",
+                         .scopedRefusal = ScopedRefusal::InvalidOperands};
+}
 
 constexpr std::size_t maxParameterPipelineInstructions = 1000;
 
@@ -165,6 +176,23 @@ bool readsHostState(const OpcodeKind kind) {
   return opcodeInfo(kind).readsHostState;
 }
 
+/// The string and scan instructions' integer reading of an operand: numbers
+/// truncate, text parses (0 when it does not), anything else reads 0.
+std::int64_t toInt(const CellValue &val) {
+  if (const auto *i = std::get_if<std::int64_t>(&val)) return *i;
+  if (const auto *d = std::get_if<double>(&val))
+    return static_cast<std::int64_t>(*d);
+  if (const auto *b = std::get_if<bool>(&val)) return *b ? 1 : 0;
+  if (const auto *text = std::get_if<std::string>(&val)) {
+    try {
+      return std::stoll(*text);
+    } catch (...) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
 std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   if (const auto *integer = std::get_if<std::int64_t>(&value)) return *integer;
   if (const auto *boolean = std::get_if<bool>(&value)) return *boolean ? 1 : 0;
@@ -253,13 +281,7 @@ std::size_t guardCapturedCells(const RuntimeGuardStack &guards,
 
 VortexVM::VortexVM(VortexCore &core) : core_(core) { installWriteGuard(); }
 
-VortexVM::~VortexVM() {
-  // The installed predicate captures this VM — releasing the slot keeps
-  // a longer-lived core from invoking a dangling guard.
-  if (guardInstalled_) {
-    core_.setWriteGuard(nullptr);
-  }
-}
+VortexVM::~VortexVM() { core_.clearWriteGuard(this); }
 
 VortexVM *VortexVM::installWriteGuard() {
   // P15 (spec §6.5/M10): the funnel's kind predicate tests *this*
@@ -268,10 +290,9 @@ VortexVM *VortexVM::installWriteGuard() {
   // registered op is unregistered yet writes the registered master's
   // bits. Fresh cells are never claimed: an unregistered cell's
   // content is its kind and cannot desync the map.
-  core_.setWriteGuard([this](const CellRef master) {
+  core_.setWriteGuard(this, [this](const CellRef master) {
     return hasOpcodeKind(master) || groupOwners_.contains(master);
   });
-  guardInstalled_ = true;
   return this;
 }
 
@@ -531,6 +552,35 @@ std::optional<CellRef> VortexVM::fieldMemberOf(const CellRef term,
   return std::nullopt;
 }
 
+void VortexVM::syncFieldPayloadMark(const CellRef member,
+                                    const std::vector<CellValue> &inputs) {
+  // P39 deep-marks: FieldSet's optional fourth input licenses a relocation
+  // mark on the written payload — bit0 = the value may be a cell index. The
+  // write lands on the member's clone master, so the mark and its
+  // stale-clear check both address the master. A licensed payload that
+  // decodes to an ephemeral cell gets the mark; anything else drops a stale
+  // one, or the harvest would read the plain integer as a position at the
+  // next fold — the same discipline std:map:set applies per slot.
+  auto &arena = core_.arena();
+  const auto marks =
+      inputs.size() >= 4 ? requireInteger(inputs[3]) : std::int64_t{0};
+  const bool licensed = (marks & xanadu::fieldSetMarkValue) != 0;
+  const CellRef slot =
+      arena.cloneMaster(member, core_.dims().clone).value_or(member);
+  const auto target = xanadu::relocationTarget(arena, slot);
+  if (licensed && target && zigzag::isEphemeral(*target)) {
+    const auto reloc =
+        core_.findOrMintDimension(xanadu::cellRelocationDimension);
+    // markCellRelocation is not idempotent: the linked() guard decides.
+    if (!arena.linked(slot, reloc, zigzag::DimVector::POS))
+      xanadu::markCellRelocation(arena, core_, slot);
+  } else if (const auto reloc = xanadu::findDimensionByName(
+                 arena, xanadu::cellRelocationDimension, &core_)) {
+    if (arena.linked(slot, *reloc, zigzag::DimVector::POS))
+      zigzag::expectWritten(arena.unlink(slot, *reloc, zigzag::DimVector::POS));
+  }
+}
+
 std::optional<CellRef> VortexVM::resultCell(const CellRef slot) const {
   if (isGroupsPort(slot))
     throw std::invalid_argument("private Groups port cannot be read as a cell");
@@ -602,6 +652,28 @@ std::vector<CellRef> VortexVM::activeCursors() const {
          std::ranges::to<std::vector>();
 }
 
+void VortexVM::disposeCursor(CellRef cursor) {
+  if (cursor == noCell || !core_.arena().contains(cursor)) return;
+  const DimRef dim = core_.dims().cursors;
+  const auto pred  = core_.arena().linked(cursor, dim, zigzag::Negward);
+  const auto succ  = core_.arena().linked(cursor, dim, zigzag::Posward);
+  if (succ)
+    zigzag::expectWritten(core_.arena().unlink(cursor, dim, zigzag::Posward));
+  if (pred) {
+    if (succ)
+      zigzag::expectWritten(
+          core_.arena().link(*pred, dim, zigzag::Posward, *succ));
+    else
+      zigzag::expectWritten(core_.arena().unlink(*pred, dim, zigzag::Posward));
+  }
+  cursorPC_.erase(cursor);
+  // getCursorOpcode falls back to the cell's Int64 content for cursors
+  // arriving through a snapshot — clear it so a disposed cursor never
+  // decodes as live.
+  zigzag::expectWritten(
+      core_.arena().setValueBits(cursor, xanadu::ValueKind::None, 0));
+}
+
 void VortexVM::pruneCursors(CellRef keep) {
   const DimRef dim = core_.dims().cursors;
   for (const CellRef member : activeCursors()) {
@@ -649,6 +721,7 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
         (streamSlots_.contains(slot) || iteratorSlots_.contains(slot)))
       continue;
     clearTypedRegister(slot);
+    valueReferenceSlots_.erase(slot);
     std::optional<CellRef> target;
     if (i < values.size()) {
       if (const auto *const reference =
@@ -698,16 +771,22 @@ std::optional<CellRef> VortexVM::writeOutput(const CellRef slot,
   if (std::holds_alternative<Absent>(value)) {
     // The empty reference, as writeCellReferences records it.
     cellReferences_[slot] = std::nullopt;
+    valueReferenceSlots_.erase(slot);
     if (fault != nullptr) *fault = WriteFault::None;
     return core_.writeValue(slot, 0, std::nullopt, value, fault);
   }
   if (std::holds_alternative<CellReference>(value)) {
     const auto slots = std::array{slot};
     writeCellReferences(slots, {value});
+    // The reference is the value this op produced, not a structure the slot
+    // stands for: reads see through it, and a later whole-value write to the
+    // slot replaces it instead of writing into the cell it names.
+    if (cellReferences_.contains(slot)) valueReferenceSlots_.insert(slot);
     if (fault != nullptr) *fault = WriteFault::None;
     return slot;
   }
   cellReferences_.erase(slot);
+  valueReferenceSlots_.erase(slot);
   return core_.writeValue(slot, 0, std::nullopt, value, fault);
 }
 
@@ -737,6 +816,21 @@ VortexVM::controlTargetCell(const OpcodeKind kind,
                                           : std::optional<CellRef>{operand};
   if (!named || !getOpcodeKind(*named)) return std::nullopt;
   return named;
+}
+
+std::optional<CellRef> VortexVM::scanFailTarget(const CellRef opcode,
+                                                const std::size_t at) const {
+  const auto inCells = inputsOf(opcode);
+  if (at >= inCells.size()) return std::nullopt;
+  const CellRef target = inCells[at];
+  if (!core_.arena().contains(target) || !getOpcodeKind(target))
+    return std::nullopt;
+  return target;
+}
+
+DimRef VortexVM::scanDim() {
+  if (!scanDim_) scanDim_ = core_.findOrMintDimension("d.scan");
+  return *scanDim_;
 }
 
 std::optional<CellRef>
@@ -1344,8 +1438,8 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
 VortexVM *VortexVM::setRelationProvider(std::string relation,
                                         RelationProvider provider) {
   if (provider)
-    relationProviders_.insert_or_assign(std::move(relation),
-                                        std::move(provider));
+    relationProviders_.insert_or_assign(
+        std::move(relation), HeldRelationProvider{std::move(provider)});
   else
     relationProviders_.erase(relation);
   return this;
@@ -1415,7 +1509,7 @@ ExecutionResult VortexVM::executeRelationNext(const CellRef opcode) {
                   *relationName + "'");
     // A copy: the provider may legitimately replace itself, which would
     // destroy the function this call is running inside.
-    const RelationProvider provider = registered->second;
+    const RelationProvider provider = registered->second.call;
 
     std::vector<CellRef> arguments;
     arguments.reserve(arity);
@@ -2005,6 +2099,9 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
 
 void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
                                    const CellRef altOp, const bool scoped) {
+  if (!scopedFrames_.empty() && (cursor != scopedFrames_.back().cursor ||
+                                 !scopedFrames_.back().graph.contains(altOp)))
+    throw std::invalid_argument("Scoped choice escapes its owner or graph");
   if (cursor && *cursor == noCell) {
     throw std::invalid_argument(
         "choice-point cursor must be a cell or nullopt");
@@ -2035,7 +2132,7 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
   auto nextDewey = currentDeweyPath_;
   if (scoped) {
     altDewey = currentDeweyPath_;
-  } else if (!oraclePath_.empty() || cutCallback_) {
+  } else if (deweyTracking()) {
     altDewey = currentDeweyPath_;
     altDewey.push_back(1);
     nextDewey.push_back(0);
@@ -2058,6 +2155,10 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
           .mutationCheckpointId = std::nullopt,
       .choiceId                 = nextChoiceId_++,
       .scoped                   = scoped,
+      .scopedAssignmentTail =
+          scopedFrames_.empty()
+              ? std::nullopt
+              : std::optional{scopedFrames_.back().assignmentTrail.size()},
   });
   // Finish all allocating snapshots before taking a LIFO arena mark.
   try {
@@ -2070,6 +2171,8 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
 }
 
 bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
+  if (!scopedFrames_.empty() && cursor != scopedFrames_.back().cursor)
+    return false;
   if (cursor && *cursor == noCell) {
     throw std::invalid_argument("backtrack cursor must be a cell or nullopt");
   }
@@ -2085,7 +2188,8 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
       active != mutationGroups_.end() && (!cursor || active->first != *cursor))
     throw std::invalid_argument(
         "backtrack cursor does not match the active mutation group");
-  while (!choiceStack_.empty()) {
+  while (choiceStack_.size() >
+         (scopedFrames_.empty() ? 0 : scopedFrames_.back().choiceFloor)) {
     if (choiceStack_.back().mutationCheckpointId) return false;
     // A choice point owned by a different activation is never this cursor's
     // to unwind: consuming it would drop its mark (and the rollback it
@@ -2094,14 +2198,26 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
         *choiceStack_.back().cursor != *cursor) {
       return false;
     }
+    // Owner isolation in both directions: a disengaged evaluation may only
+    // unwind disengaged points -- a cursor-owned point below is foreign and
+    // must survive untouched -- and a cursor run treats a disengaged point as
+    // foreign too: its mark sits under allocations the run may already have
+    // minted, so releasing it could truncate live work. Detached points are
+    // the eval sites' own hygiene to cut, never a cursor's to consume.
+    if (!cursor ? choiceStack_.back().cursor.has_value()
+                : !choiceStack_.back().cursor.has_value()) {
+      return false;
+    }
     ChoicePoint cp = choiceStack_.back();
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       zigzag::expectMarkOrder(core_.arena().release(cp.mark));
+      if (cp.scopedAssignmentTail)
+        restoreScopedAssignments(*cp.scopedAssignmentTail);
       // Only the tables are swapped out; the Dewey path, alternative and stack
       // frame are read from cp below.
       restoreFrom(std::move(cp));
-      if (cp.scoped || !oraclePath_.empty() || cutCallback_) {
+      if (cp.scoped || deweyTracking()) {
         currentDeweyPath_ = cp.deweyPath;
       }
       if (cursor) {
@@ -2118,6 +2234,7 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
 }
 
 void VortexVM::cut(std::size_t cutBarrier) {
+  if (!scopedFrames_.empty() && !scopedCut_) return;
   // Read here, not by the opcode, so no caller of cut can reach below the
   // floor an enclosing call or stream set (module ABI §7.5).
   cutBarrier = std::max(cutBarrier, cutFloor_);
@@ -2159,15 +2276,16 @@ void VortexVM::cut(std::size_t cutBarrier) {
     choiceStack_.pop_back();
     zigzag::expectMarkOrder(core_.arena().discard(cp.mark));
     removedOrdinary |= !internal;
-    if (!internal && cutCallback_ && !cp.deweyPath.empty()) {
+    if (!internal && scopedFrames_.empty() && cutCallback_ &&
+        !cp.deweyPath.empty()) {
       const auto parentSpan =
           std::span<const std::uint16_t>{cp.deweyPath}.subspan(
               0, cp.deweyPath.size() - 1);
       cutCallback_(formatDeweyPath(parentSpan));
     }
   }
-  if (removedOrdinary && cutCallback_ && choiceStack_.empty() &&
-      !currentDeweyPath_.empty()) {
+  if (removedOrdinary && scopedFrames_.empty() && cutCallback_ &&
+      choiceStack_.empty() && !currentDeweyPath_.empty()) {
     const auto parentSpan =
         std::span<const std::uint16_t>{currentDeweyPath_}.subspan(
             0, currentDeweyPath_.size() - 1);
@@ -2231,8 +2349,8 @@ VortexVM *VortexVM::setCurrentDeweyPath(std::span<const std::uint16_t> path) {
 }
 
 std::optional<ChoicePoint> VortexVM::stealNearRootChoicePoint() {
-  if (choiceStack_.empty() || hasScopedChoices() || !streams_.empty() ||
-      !iterators_.empty() || hasActiveGuards()) {
+  if (!scopedFrames_.empty() || choiceStack_.empty() || hasScopedChoices() ||
+      !streams_.empty() || !iterators_.empty() || hasActiveGuards()) {
     return std::nullopt;
   }
   ChoicePoint stolen = std::move(choiceStack_.front());
@@ -2252,7 +2370,20 @@ VortexVM::setCutCallback(std::function<void(std::string_view deweyPrefix)> cb) {
   return this;
 }
 
+VortexVM *VortexVM::setHostOpHandler(HostOpHandler handler) {
+  hostOp_ = std::move(handler);
+  return this;
+}
+
 ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
+  if (!scopedFrames_.empty()) {
+    ExecutionResult result;
+    result.success       = false;
+    result.scopedRefusal = ScopedRefusal::InvalidGraph;
+    result.errorMessage =
+        "Pipeline dispatch is unavailable during ScopedEvaluate";
+    return result;
+  }
   // The funnel's refusal mapped to the per-site typed failure — the
   // executing pipeline op is the failing clause, like the numeric
   // contract faults' convention.
@@ -2273,6 +2404,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (!preflightSeen.insert(*preflightOp).second)
       throw std::invalid_argument("cyclic parameter pipeline");
     const auto kind = getOpcodeKind(*preflightOp).value_or(OpcodeKind::Nop);
+    if (kind == OpcodeKind::ScopedEvaluate)
+      return cursorlessScopeRefusal(*preflightOp);
     if (isFrameOrClosure(kind))
       throw std::invalid_argument(
           "frame and closure opcodes cannot run in parameter pipelines");
@@ -2306,6 +2439,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
   while (pipeOp && limit-- > 0) {
     auto kindOpt    = getOpcodeKind(*pipeOp);
     OpcodeKind kind = kindOpt ? *kindOpt : OpcodeKind::Nop;
+    if (kind == OpcodeKind::ScopedEvaluate)
+      return cursorlessScopeRefusal(*pipeOp);
     if (kind == OpcodeKind::Halt || kind == OpcodeKind::Return) {
       break;
     }
@@ -2374,6 +2509,13 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (executed.contractViolation == ContractViolationKind::KindImmutability) {
       return executed;
     }
+    // A refused scope and an elementary-math domain fault keep their typed
+    // result, naming the pipeline op as the failing clause; every other
+    // failure stays a pipeline fault.
+    if (!executed.success &&
+        (executed.scopedRefusal || kind == OpcodeKind::Exp ||
+         kind == OpcodeKind::Ln || kind == OpcodeKind::Sqrt))
+      return executed;
     if (!executed.success) throw std::runtime_error(executed.errorMessage);
 
     if (activeCursor_) {
@@ -2441,9 +2583,10 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
                          .errorMessage      = ""};
 }
 
-bool VortexVM::evaluateCondition(CellRef clause,
-                                 const std::vector<CellValue> &oldInputs,
-                                 const std::vector<CellValue> &outputs) {
+std::expected<bool, ExecutionResult>
+VortexVM::evaluateCondition(CellRef clause,
+                            const std::vector<CellValue> &oldInputs,
+                            const std::vector<CellValue> &outputs) {
   const CellRef actualClause =
       core_.arena().cloneMaster(clause, core_.dims().clone).value_or(clause);
   auto kindOpt = getOpcodeKind(actualClause);
@@ -2452,6 +2595,10 @@ bool VortexVM::evaluateCondition(CellRef clause,
   }
 
   OpcodeKind kind = *kindOpt;
+  // A scope has no cursor to own here, so it refuses by name instead of
+  // reading as a frame opcode or passing by truthiness.
+  if (kind == OpcodeKind::ScopedEvaluate)
+    return std::unexpected(cursorlessScopeRefusal(actualClause));
   if (hasActiveGuards() &&
       sourceMutatingPrimitive(kind, inputsOf(actualClause).size()))
     return false;
@@ -2502,7 +2649,10 @@ bool VortexVM::evaluateCondition(CellRef clause,
   bool jumped       = false;
   const auto result = executeOpcodeBody(kind, actualClause, inVals, outVals,
                                         std::nullopt, jumped);
-  if (!result.success) return false;
+  if (!result.success) {
+    if (result.scopedRefusal) return std::unexpected(result);
+    return false;
+  }
   if (!outVals.empty()) {
     return VortexCore::evaluateTruthiness(outVals[0]);
   }
@@ -3180,6 +3330,20 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     return {.success = false,
             .errorMessage =
                 "guard and mutation-scope opcodes require a VM cursor"};
+  // A disengaged evaluation (pipeline stage, condition clause) shares
+  // the caller's global choice stack: a point it leaves uncut would
+  // sit between the caller's own points and corrupt its backtracking.
+  // Cut back to the entry depth on every exit — the eval's results are
+  // already extracted into `outputs`, so discarding drops retry state
+  // while keeping its writes. Cursor-driven bodies keep their points.
+  struct DetachedChoiceCut {
+    VortexVM &vm;
+    std::size_t base;
+    bool armed;
+    ~DetachedChoiceCut() {
+      if (armed) vm.cut(base);
+    }
+  } detachedCut{*this, choiceStack_.size(), !cursor.has_value()};
   const auto overflowFailure = [opcode] {
     return ExecutionResult{.success = false,
                            .contractViolation =
@@ -3229,6 +3393,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                            .errorMessage =
                                std::format("{} needs one input operand",
                                            opcodeInfo(kind).identifier)};
+  };
+  const auto mathFailure = [opcode](std::string message) {
+    return ExecutionResult{.success = false,
+                           .contractViolation =
+                               ContractViolationKind::Precondition,
+                           .failingClause = opcode,
+                           .errorMessage  = message};
   };
   constexpr auto minInt = std::numeric_limits<std::int64_t>::min();
   // The stream family is the table's `stream` rows, so a new stream opcode is
@@ -3794,6 +3965,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
               core_.writeValue(*member, 0, std::nullopt, inputs[2], &fault);
           if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
           wrote = res.has_value();
+          if (wrote) syncFieldPayloadMark(*member, inputs);
         }
       }
       outputs.push_back(wrote);
@@ -3870,7 +4042,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
 
       // The caller-bindable signature: the descriptor's +d.grab chain via
       // +d.step, each member +d.name-labelled. Every parameter on it is the
-      // caller's to bind.
+      // caller's to bind; a front end that binds one itself (VAgent's
+      // `$owner`) keeps it off this chain, so the VM reads no names here.
       std::vector<CellRef> boundParams;
       for (auto cell =
                core_.arena().linked(*descriptor, dims.grab, zigzag::Posward);
@@ -3917,22 +4090,32 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         zigzag::expectWritten(
             core_.arena().link(frame, dims.stack, zigzag::Posward, *oldStack));
       }
+      // P18: the frame keeps a reference to the caller's +d.vars head so
+      // the callee's Return restores it — Call's shape. A reference, not
+      // the head itself: linking the head to the frame would move it off
+      // the cursor and hide the caller's bindings (a member caller's
+      // `$owner` among them) from the callee's #RESOLVE prologue.
+      if (const auto callerVars =
+              core_.arena().linked(*cursor, dims.vars, zigzag::Posward)) {
+        const auto saved = core_.makeReference(*callerVars);
+        if (!saved) {
+          failJump();
+          break;
+        }
+        zigzag::expectWritten(
+            core_.arena().link(frame, dims.vars, zigzag::Posward, *saved));
+      }
 
       // Bind each value by its parameter's +d.name label — #BIND's
       // name-keyed +d.vars/+d.values channel so the callee's #RESOLVE
       // prologue reads them verbatim; labelOf's argN fallback stands
       // for an unlabelled parameter.
-      for (std::size_t i = 0; i < boundParams.size(); ++i) {
-        core_.arena().consumeWork();
-        const auto label =
-            core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
-        const auto name =
-            label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
+      const auto pushVar = [&](std::string_view name, const CellValue &value) {
         CellRef varCell  = core_.arena().makeCell(name);
         CellRef valCell  = core_.arena().makeCell();
         WriteFault fault = WriteFault::None;
-        core_.writeValue(valCell, 0, std::nullopt, argValues[i], &fault);
-        if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
+        core_.writeValue(valCell, 0, std::nullopt, value, &fault);
+        if (fault == WriteFault::OpcodeKind) return false;
         zigzag::expectWritten(
             core_.arena().link(varCell, dims.values, zigzag::Posward, valCell));
         if (const auto varsHead =
@@ -3941,6 +4124,27 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                                                    zigzag::Posward, *varsHead));
         zigzag::expectWritten(
             core_.arena().link(*cursor, dims.vars, zigzag::Posward, varCell));
+        return true;
+      };
+      for (std::size_t i = 0; i < boundParams.size(); ++i) {
+        core_.arena().consumeWork();
+        const auto label =
+            core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
+        const auto name =
+            label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
+        auto value = argValues[i];
+        // Same Str-param deref runFragment applies (meta.cpp): Str
+        // scalars arrive as int64 referents to their text cells, and
+        // the callee's str ops must read text, not the referent's
+        // decimal rendering.
+        if (const auto typeCell = core_.arena().linked(
+                boundParams[i], dims.values, zigzag::Posward);
+            typeCell && core_.arena().textOf(*typeCell) == "Str")
+          if (const auto n = std::get_if<std::int64_t>(&value);
+              n && core_.arena().contains(static_cast<CellRef>(*n)))
+            value = CellValue{
+                std::string{core_.arena().textOf(static_cast<CellRef>(*n))}};
+        if (!pushVar(name, value)) return kindImmutabilityFault();
       }
 
       setCursorOpcode(*cursor, *resolved);
@@ -3998,6 +4202,419 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         setCursorOpcode(*cursor, failOp);
         jumped = true;
       }
+    }
+    break;
+  }
+  case OpcodeKind::ScanPush: {
+    if (!inputs.empty()) {
+      CellRef subjCell = noCell;
+      if (std::holds_alternative<std::string>(inputs[0])) {
+        subjCell = core_.arena().makeCell(std::get<std::string>(inputs[0]));
+      } else if (const auto named = resolveCell(
+                     inputsOf(opcode), {}, cellReferences_, 0, core_.arena());
+                 named && cellReferences_.contains(inputsOf(opcode)[0])) {
+        subjCell = *named;
+      } else if (const auto *const reference =
+                     std::get_if<CellReference>(&inputs[0])) {
+        subjCell = reference->cell;
+      } else {
+        subjCell = core_.arena().makeCell(std::to_string(toInt(inputs[0])));
+      }
+      const CellRef cursorCell =
+          core_.arena().makeScalarCell(static_cast<std::int64_t>(1));
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      zigzag::expectWritten(
+          core_.arena().link(tail, scanDim(), DimVector::POS, cursorCell));
+      zigzag::expectWritten(core_.arena().link(cursorCell, core_.dims().grab,
+                                               DimVector::POS, subjCell));
+      outputs.emplace_back(CellReference{cursorCell});
+    }
+    break;
+  }
+  case OpcodeKind::ScanPop: {
+    if (!inputs.empty()) {
+      const CellRef cursorCell = resolveCell(inputsOf(opcode), inputs,
+                                             cellReferences_, 0, core_.arena())
+                                     .value_or(noCell);
+      if (cursorCell != noCell && core_.arena().contains(cursorCell)) {
+        const auto prev =
+            zigzag::step(core_.arena(), cursorCell, scanDim(), DimVector::NEG);
+        const auto next =
+            zigzag::step(core_.arena(), cursorCell, scanDim(), DimVector::POS);
+        zigzag::expectWritten(
+            core_.arena().unlink(cursorCell, scanDim(), DimVector::NEG));
+        zigzag::expectWritten(
+            core_.arena().unlink(cursorCell, scanDim(), DimVector::POS));
+        if (prev.has_value() && next.has_value()) {
+          zigzag::expectWritten(
+              core_.arena().link(*prev, scanDim(), DimVector::POS, *next));
+        }
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanTab: {
+    if (inputs.size() >= 2) {
+      const auto targetPos  = toInt(inputs[0]);
+      const auto failTarget = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj    = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      const std::int64_t len    = static_cast<std::int64_t>(subj.size());
+      const std::int64_t target =
+          targetPos <= 0 ? (len + 1 + targetPos) : targetPos;
+      if (target < 1 || target > len + 1) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      std::ignore             = core_.writeValue(tail, 0, std::nullopt, target);
+      const std::int64_t from = std::min(curPos, target);
+      const std::int64_t to   = std::max(curPos, target);
+      const std::size_t start = static_cast<std::size_t>(from - 1);
+      const std::size_t count = static_cast<std::size_t>(to - from);
+      outputs.emplace_back(subj.substr(start, count));
+    }
+    break;
+  }
+  case OpcodeKind::ScanMove: {
+    if (inputs.size() >= 2) {
+      const auto delta      = toInt(inputs[0]);
+      const auto failTarget = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj       = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos    = core_.arena().asInt64(tail).value_or(1);
+      const std::int64_t targetPos = curPos + delta;
+      const std::int64_t len       = static_cast<std::int64_t>(subj.size());
+      const std::int64_t target =
+          targetPos <= 0 ? (len + 1 + targetPos) : targetPos;
+      if (target < 1 || target > len + 1) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      std::ignore             = core_.writeValue(tail, 0, std::nullopt, target);
+      const std::int64_t from = std::min(curPos, target);
+      const std::int64_t to   = std::max(curPos, target);
+      const std::size_t start = static_cast<std::size_t>(from - 1);
+      const std::size_t count = static_cast<std::size_t>(to - from);
+      outputs.emplace_back(subj.substr(start, count));
+    }
+    break;
+  }
+  case OpcodeKind::ScanMatch: {
+    if (inputs.size() >= 2) {
+      const std::string prefix = std::holds_alternative<std::string>(inputs[0])
+                                     ? std::get<std::string>(inputs[0])
+                                     : std::to_string(toInt(inputs[0]));
+      const auto failTarget    = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj    = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      if (curPos < 1 || curPos > static_cast<std::int64_t>(subj.size() + 1)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::size_t offset = static_cast<std::size_t>(curPos - 1);
+      if (offset + prefix.size() <= subj.size() &&
+          std::string_view(subj).substr(offset, prefix.size()) == prefix) {
+        outputs.emplace_back(curPos + static_cast<std::int64_t>(prefix.size()));
+      } else {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanMany: {
+    if (inputs.size() >= 2) {
+      const std::string charset = std::holds_alternative<std::string>(inputs[0])
+                                      ? std::get<std::string>(inputs[0])
+                                      : std::to_string(toInt(inputs[0]));
+      const auto failTarget     = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj    = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      if (curPos < 1 || curPos > static_cast<std::int64_t>(subj.size())) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::size_t offset = static_cast<std::size_t>(curPos - 1);
+      std::size_t count        = 0;
+      while (offset + count < subj.size() &&
+             charset.find(subj[offset + count]) != std::string::npos) {
+        ++count;
+      }
+      if (count > 0) {
+        outputs.emplace_back(curPos + static_cast<std::int64_t>(count));
+      } else {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanUpto: {
+    if (inputs.size() >= 2) {
+      const std::string charset = std::holds_alternative<std::string>(inputs[0])
+                                      ? std::get<std::string>(inputs[0])
+                                      : std::to_string(toInt(inputs[0]));
+      const auto failTarget     = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj    = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      if (curPos < 1 || curPos > static_cast<std::int64_t>(subj.size() + 1)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::size_t offset = static_cast<std::size_t>(curPos - 1);
+      const auto idx           = subj.find_first_of(charset, offset);
+      if (idx != std::string::npos) {
+        outputs.emplace_back(static_cast<std::int64_t>(idx + 1));
+      } else {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanAny: {
+    if (inputs.size() >= 2) {
+      const std::string charset = std::holds_alternative<std::string>(inputs[0])
+                                      ? std::get<std::string>(inputs[0])
+                                      : std::to_string(toInt(inputs[0]));
+      const auto failTarget     = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj    = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      if (curPos < 1 || curPos > static_cast<std::int64_t>(subj.size())) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::size_t offset = static_cast<std::size_t>(curPos - 1);
+      if (charset.find(subj[offset]) != std::string::npos) {
+        outputs.emplace_back(curPos + 1);
+      } else {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanFind: {
+    if (inputs.size() >= 2) {
+      const std::string needle = std::holds_alternative<std::string>(inputs[0])
+                                     ? std::get<std::string>(inputs[0])
+                                     : std::to_string(toInt(inputs[0]));
+      const auto failTarget    = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::string subj    = core_.arena().textOf(*subjCell);
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      if (curPos < 1 || curPos > static_cast<std::int64_t>(subj.size() + 1)) {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::size_t offset = static_cast<std::size_t>(curPos - 1);
+      const auto idx           = subj.find(needle, offset);
+      if (idx != std::string::npos) {
+        outputs.emplace_back(static_cast<std::int64_t>(idx + 1));
+      } else {
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanPos: {
+    if (!inputs.empty()) {
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        const auto failTarget =
+            scanFailTarget(opcode, inputsOf(opcode).size() - 1);
+        if (!failTarget) return noControlTarget(kind);
+        const CellRef failOp = *failTarget;
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
+      if (inputs.size() >= 2) {
+        const auto targetPos  = toInt(inputs[0]);
+        const auto failTarget = scanFailTarget(opcode, 1);
+        if (!failTarget) return noControlTarget(kind);
+        const CellRef failOp   = *failTarget;
+        const std::string subj = core_.arena().textOf(*subjCell);
+        const std::int64_t len = static_cast<std::int64_t>(subj.size());
+        const std::int64_t target =
+            targetPos <= 0 ? (len + 1 + targetPos) : targetPos;
+        if (curPos == target) {
+          outputs.emplace_back(target);
+        } else {
+          if (cursor) {
+            setCursorOpcode(*cursor, failOp);
+            jumped = true;
+          }
+        }
+      } else {
+        outputs.emplace_back(curPos);
+      }
+    }
+    break;
+  }
+  case OpcodeKind::ScanSubject: {
+    if (!inputs.empty()) {
+      const CellRef tail =
+          zigzag::rankTail(core_.arena(), core_.home(), scanDim());
+      const auto subjCell =
+          tail != core_.home()
+              ? core_.arena().linked(tail, core_.dims().grab, DimVector::POS)
+              : std::nullopt;
+      if (!subjCell || !core_.arena().contains(*subjCell)) {
+        const auto failTarget = scanFailTarget(opcode, 0);
+        if (!failTarget) return noControlTarget(kind);
+        const CellRef failOp = *failTarget;
+        if (cursor) {
+          setCursorOpcode(*cursor, failOp);
+          jumped = true;
+        }
+        break;
+      }
+      outputs.emplace_back(core_.arena().textOf(*subjCell));
     }
     break;
   }
@@ -4066,7 +4683,31 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       std::optional<CellValue> repl = inputs.size() >= 4
                                           ? std::optional<CellValue>(inputs[3])
                                           : std::nullopt;
-      if (c) {
+      // A whole-value write to a slot that holds a reference some op
+      // produced replaces that value: the slot was only reading through to
+      // the cell, never standing for it (writeOutput).
+      const bool whole =
+          repl && !inCells.empty() && *off == 0 && (!len || *len == -1);
+      // An empty place is still a place: a whole-value write to a cell that
+      // holds the absence marker fills it (or empties it again) instead of
+      // finding no cell to write. A register that holds the empty reference
+      // (an entry in the table) names no place, and a write to it stays a
+      // no-op.
+      const bool emptied = whole && !c && core_.arena().contains(inCells[0]) &&
+                           core_.arena().holdsAbsent(inCells[0]) &&
+                           !cellReferences_.contains(inCells[0]);
+      const bool rebinds =
+          emptied || (whole && valueReferenceSlots_.contains(inCells[0]) &&
+                      cellReferences_.contains(inCells[0]));
+      if (rebinds) {
+        cellReferences_.erase(inCells[0]);
+        valueReferenceSlots_.erase(inCells[0]);
+        WriteFault fault = WriteFault::None;
+        const auto res   = core_.writeValue(inCells[0], 0, len, *repl, &fault);
+        if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
+        outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
+                                 : absentAnswer());
+      } else if (c) {
         if (repl) {
           WriteFault fault = WriteFault::None;
           const auto res   = core_.writeValue(*c, *off, len, *repl, &fault);
@@ -4200,6 +4841,20 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           zigzag::expectWritten(
               core_.arena().link(*frame, core_.dims().stack, false, *oldStack));
         }
+        // P18: the frame keeps the caller's +d.vars head so Return restores
+        // it. A Call keeps a reference to the head rather than the head
+        // itself: linking the head to the frame would move it off the cursor
+        // (a cell has one neighbour each way along a dimension) and hide the
+        // caller's bindings from the callee, and a Vicon call binds its
+        // arguments before its Call.
+        const auto callerVars =
+            core_.arena().linked(*cursor, core_.dims().vars, false);
+        if (callerVars) {
+          const auto saved = core_.makeReference(*callerVars);
+          if (!saved) return noControlTarget(kind);
+          zigzag::expectWritten(
+              core_.arena().link(*frame, core_.dims().vars, false, *saved));
+        }
       }
       setCursorOpcode(*cursor, *targetOp);
       jumped = true;
@@ -4216,6 +4871,15 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           return noControlTarget(kind);
         const auto nextStack =
             core_.arena().linked(*frame, core_.dims().stack, false);
+        // P18: Restore caller's +d.vars head recorded on frame: a Call's
+        // reference to it, or the head itself where the call moved it there.
+        const auto recorded =
+            core_.arena().linked(*frame, core_.dims().vars, false);
+        const auto saved =
+            recorded ? core_.referenceTarget(*recorded) : std::nullopt;
+        const auto callerVars = saved ? saved : recorded;
+        zigzag::expectWritten(
+            core_.arena().link(*cursor, core_.dims().vars, false, callerVars));
         zigzag::expectWritten(
             core_.arena().link(*cursor, core_.dims().stack, false, nextStack));
         setCursorOpcode(*cursor, *returnOp);
@@ -4306,6 +4970,32 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     }
     break;
   }
+  case OpcodeKind::Exp:
+  case OpcodeKind::Ln:
+  case OpcodeKind::Sqrt: {
+    if (inputs.size() != 1 || !std::holds_alternative<double>(inputs[0])) {
+      return mathFailure("Math opcode requires exactly one Float input");
+    }
+    const double value = std::get<double>(inputs[0]);
+    if (!std::isfinite(value)) {
+      return mathFailure("Math opcode requires a finite Float input");
+    }
+    if (kind == OpcodeKind::Ln && value <= 0.0) {
+      return mathFailure("Ln requires a positive Float input");
+    }
+    if (kind == OpcodeKind::Sqrt && value < 0.0) {
+      return mathFailure("Sqrt requires a nonnegative Float input");
+    }
+
+    const double result = kind == OpcodeKind::Exp  ? std::exp(value)
+                          : kind == OpcodeKind::Ln ? std::log(value)
+                                                   : std::sqrt(value);
+    if (!std::isfinite(result)) {
+      return mathFailure("Math opcode result is not finite");
+    }
+    outputs.emplace_back(result);
+    break;
+  }
   case OpcodeKind::Min: {
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
@@ -4389,6 +5079,116 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     }
     break;
   }
+  case OpcodeKind::StrLen: {
+    if (!inputs.empty()) {
+      const std::string s = std::holds_alternative<std::string>(inputs[0])
+                                ? std::get<std::string>(inputs[0])
+                                : std::to_string(toInt(inputs[0]));
+      outputs.emplace_back(static_cast<std::int64_t>(s.size()));
+    }
+    break;
+  }
+  case OpcodeKind::ByteAt: {
+    if (inputs.size() >= 2) {
+      const std::string s    = std::holds_alternative<std::string>(inputs[0])
+                                   ? std::get<std::string>(inputs[0])
+                                   : std::to_string(toInt(inputs[0]));
+      const std::int64_t idx = toInt(inputs[1]);
+      const auto sz          = static_cast<std::int64_t>(s.size());
+      std::int64_t eff       = 0;
+      bool valid             = false;
+      if (idx > 0) {
+        eff   = idx;
+        valid = (eff <= sz);
+      } else if (idx < 0) {
+        eff   = sz + 1 + idx;
+        valid = (eff >= 1 && eff <= sz);
+      }
+      if (!valid) {
+        if (backtrack(cursor)) {
+          jumped = true;
+          break;
+        }
+        return ExecutionResult{.success           = false,
+                               .contractViolation = ContractViolationKind::None,
+                               .failingClause     = opcode,
+                               .errorMessage = "ByteAt index out of bounds"};
+      }
+      outputs.emplace_back(static_cast<std::int64_t>(
+          static_cast<unsigned char>(s[static_cast<std::size_t>(eff - 1)])));
+    }
+    break;
+  }
+  case OpcodeKind::StrSlice: {
+    if (inputs.size() >= 3) {
+      const std::string s = std::holds_alternative<std::string>(inputs[0])
+                                ? std::get<std::string>(inputs[0])
+                                : std::to_string(toInt(inputs[0]));
+      const std::int64_t rawStart = toInt(inputs[1]);
+      const std::int64_t rawEnd   = toInt(inputs[2]);
+      const auto sz               = static_cast<std::int64_t>(s.size());
+      const std::int64_t start    = rawStart < 0 ? sz + 1 + rawStart : rawStart;
+      const std::int64_t end      = rawEnd < 0 ? sz + 1 + rawEnd : rawEnd;
+
+      if (end == start - 1) {
+        outputs.emplace_back(std::string{});
+        break;
+      }
+      if (start < 1 || end > sz || end < start - 1) {
+        if (backtrack(cursor)) {
+          jumped = true;
+          break;
+        }
+        return ExecutionResult{.success           = false,
+                               .contractViolation = ContractViolationKind::None,
+                               .failingClause     = opcode,
+                               .errorMessage = "StrSlice index out of bounds"};
+      }
+      outputs.emplace_back(s.substr(static_cast<std::size_t>(start - 1),
+                                    static_cast<std::size_t>(end - start + 1)));
+    }
+    break;
+  }
+  case OpcodeKind::IntToStr: {
+    if (!inputs.empty()) {
+      outputs.emplace_back(std::to_string(toInt(inputs[0])));
+    }
+    break;
+  }
+  case OpcodeKind::StrToInt: {
+    if (!inputs.empty()) {
+      if (std::holds_alternative<std::int64_t>(inputs[0])) {
+        outputs.emplace_back(std::get<std::int64_t>(inputs[0]));
+        break;
+      }
+      const auto *s = std::get_if<std::string>(&inputs[0]);
+      if (!s || s->empty()) {
+        if (backtrack(cursor)) {
+          jumped = true;
+          break;
+        }
+        return ExecutionResult{.success           = false,
+                               .contractViolation = ContractViolationKind::None,
+                               .failingClause     = opcode,
+                               .errorMessage = "StrToInt invalid integer text"};
+      }
+      std::int64_t parsed = 0;
+      const auto [ptr, ec] =
+          std::from_chars(s->data(), s->data() + s->size(), parsed);
+      if (ec != std::errc{} || ptr != s->data() + s->size()) {
+        if (backtrack(cursor)) {
+          jumped = true;
+          break;
+        }
+        return ExecutionResult{.success           = false,
+                               .contractViolation = ContractViolationKind::None,
+                               .failingClause     = opcode,
+                               .errorMessage = "StrToInt invalid integer text"};
+      }
+      outputs.emplace_back(parsed);
+    }
+    break;
+  }
   case OpcodeKind::Unify: {
     std::vector<CellRef> inCells = inputsOf(opcode);
     const auto a =
@@ -4407,11 +5207,17 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // The value says it: Absent is a CellValue of its own, so a copy or a memo
     // hit that moved only the value still answers true. A reference to a cell
     // that was released names nothing either, which only the table knows.
+    // Only a reference asks the table: a number or text that is present is
+    // present, though it names no cell.
     const auto inCells = inputsOf(opcode);
     core_.arena().consumeWork();
+    const bool held   = !inputs.empty();
+    const bool absent = held && std::holds_alternative<Absent>(inputs[0]);
+    const bool names =
+        !held || std::holds_alternative<CellReference>(inputs[0]);
     outputs.emplace_back(
-        (!inputs.empty() && std::holds_alternative<Absent>(inputs[0])) ||
-        !resolveCell(inCells, inputs, cellReferences_, 0, core_.arena()));
+        absent || (names && !resolveCell(inCells, inputs, cellReferences_, 0,
+                                         core_.arena())));
     break;
   }
   case OpcodeKind::IsNumber:
@@ -4494,7 +5300,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     const CellRef altOp = *alternative;
     if (oracleCursor_ < oraclePath_.size()) {
       const std::uint16_t directive = oraclePath_[oracleCursor_++];
-      currentDeweyPath_.push_back(directive);
+      if (deweyTracking()) currentDeweyPath_.push_back(directive);
       if (directive > 0 && cursor) {
         setCursorOpcode(*cursor, altOp);
         jumped = true;
@@ -4545,8 +5351,99 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::ChoiceDepth:
     outputs.emplace_back(static_cast<std::int64_t>(choiceDepth()));
     break;
+  case OpcodeKind::Point: {
+    // Outputs are not followed (wingOf), so this rebinds the handle itself;
+    // nothing is emitted, so step() writes no value over it.
+    const auto outCells     = core_.outputsOf(opcode);
+    const auto invalidPoint = [opcode] {
+      return ExecutionResult{
+          .success           = false,
+          .contractViolation = ContractViolationKind::None,
+          .failingClause     = opcode,
+          .errorMessage =
+              "Point requires an output and a valid cell reference"};
+    };
+    if (outCells.size() != 1 || inputs.size() != 1) return invalidPoint();
+    // The operand names its target as a cell reference, or as the cell
+    // number a Value/Link/FieldSet op output.
+    CellRef target = noCell;
+    // A register that is itself a reference cell is read as the reference it
+    // holds, not through it: Point copies where it points.
+    // A register holding a cell number (the Value/Link/FieldSet output
+    // convention) names that cell.
+    const auto operand   = core_.inputsOf(opcode);
+    const auto published = operand.empty()
+                               ? cellReferences_.end()
+                               : cellReferences_.find(operand.front());
+    if (published != cellReferences_.end()) {
+      // A reference an op published into the register (Link, Deref).
+      if (!published->second) return invalidPoint();
+      target = *published->second;
+    } else if (const auto held = operand.empty()
+                                     ? std::nullopt
+                                     : core_.referenceTarget(operand.front())) {
+      target = *held;
+    } else if (const auto number =
+                   operand.empty() ||
+                           core_.arena().valueKindOf(operand.front()) !=
+                               xanadu::ValueKind::Int64
+                       ? std::nullopt
+                       : cellNumber(core_.arena(), operand.front())) {
+      target = *number;
+    } else if (const auto *ref = std::get_if<CellReference>(&inputs.front())) {
+      target = ref->cell;
+    } else if (const auto *raw = std::get_if<std::int64_t>(&inputs.front())) {
+      if (*raw <= 0 || static_cast<std::uint64_t>(*raw) >
+                           std::numeric_limits<CellRef>::max())
+        return invalidPoint();
+      target = static_cast<CellRef>(*raw);
+    } else {
+      return invalidPoint();
+    }
+    auto &arena = core_.arena();
+    if (!arena.contains(target) ||
+        !arena.setValueBits(outCells[0], xanadu::ValueKind::OpHandle, target)) {
+      return ExecutionResult{.success           = false,
+                             .contractViolation = ContractViolationKind::None,
+                             .failingClause     = opcode,
+                             .errorMessage      = "Point: no such cell"};
+    }
+    // promote() refuses a handle to an arena cell unless it carries the
+    // relocation marker, which is what makes it remap the target on
+    // checkpoint instead of copying the number.
+    if (!xanadu::isCellRelocationHandle(arena, outCells[0])) {
+      const CellRef marker = arena.makeCell(xanadu::cellRelocationMarker);
+      zigzag::expectWritten(arena.link(
+          outCells[0], arena.ensureDimension(xanadu::cellRelocationDimension),
+          DimVector::POS, marker));
+    }
+    break;
+  }
+  case OpcodeKind::ScopedEvaluate:
+    return cursorlessScopeRefusal(opcode);
   case OpcodeKind::Halt:
-  case OpcodeKind::Nop:
+    break;
+  case OpcodeKind::Nop: {
+    // Track 4C/4E: a Nop whose content is a `#`-labelled stdlib host op
+    // is a function descriptor the driver services through the
+    // registered handler — the rendered inputs arrive on `inputs` and
+    // the produced values land on `outputs`, the same contract
+    // `VortexStdLib::serviceHostOp(CellRef, args)` honours for module ops. An
+    // unlabelled Nop (or one with no handler) stays inert.
+    if (hostOp_) {
+      const auto label = core_.arena().textOf(opcode);
+      if (label.starts_with("#")) {
+        outputs = hostOp_(opcode, inputs);
+        if (outputs.empty()) {
+          // A host op that produced no value is an `Opt` miss — surface
+          // the canonical `none` cell ref so `?`/`??`/`is_some` have a
+          // defined payload to test rather than a stale output wing.
+          outputs.push_back(CellReference{core_.noneCell()});
+        }
+      }
+    }
+    break;
+  }
   default:
     break;
   }
@@ -4578,6 +5475,24 @@ ExecutionResult VortexVM::step(CellRef cursor) {
     abortOwnedMutationGroups(cursor, std::nullopt);
     return ExecutionResult::budgetFailure("mutation-group cycle limit exceeded",
                                           std::nullopt);
+  }
+  if (!scopedFrames_.empty()) {
+    if (scopedFrames_.back().cursor != cursor) {
+      ExecutionResult result;
+      result.success       = false;
+      result.scopedRefusal = ScopedRefusal::CursorOwnership;
+      result.errorMessage  = "ScopedEvaluate owns another cursor";
+      return result;
+    }
+    auto result = stepScope(cursor);
+    if (!result.success && !scopedFrames_.empty())
+      return refuseScopes(
+          result.scopedRefusal.value_or(ScopedRefusal::CallbackFault));
+    return result;
+  }
+  if (auto op = getCursorOpcode(cursor);
+      op && getOpcodeKind(*op) == OpcodeKind::ScopedEvaluate) {
+    return enterScope(cursor, *op);
   }
   ExecutionResult result;
   try {
@@ -5074,6 +5989,15 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .errorMessage  = "RelationNext does not support parameter "
                                "pipelines"};
   }
+  // A scope as a condition has no cursor to own: it refuses by name, ahead
+  // of the generic frame-condition refusal, and never passes by truthiness.
+  for (const auto &clauses :
+       {core_.preconditionsOf(*op), core_.postconditionsOf(*op)})
+    for (const CellRef clause : clauses)
+      if (getOpcodeKind(core_.arena()
+                            .cloneMaster(clause, core_.dims().clone)
+                            .value_or(clause)) == OpcodeKind::ScopedEvaluate)
+        return cursorlessScopeRefusal(clause);
   if (hasFrameCondition(core_.preconditionsOf(*op)) ||
       hasFrameCondition(core_.postconditionsOf(*op))) {
     return {.success = false,
@@ -5232,7 +6156,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   // 1. Precondition Evaluation (-d.contract)
   std::vector<CellRef> preconds = core_.preconditionsOf(*op);
   for (CellRef clause : preconds) {
-    if (!evaluateCondition(clause, {}, {})) {
+    const auto condition = evaluateCondition(clause, {}, {});
+    if (!condition) return condition.error();
+    if (!*condition) {
       return ExecutionResult{
           .success           = false,
           .contractViolation = ContractViolationKind::Precondition,
@@ -5457,7 +6383,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
 
   std::vector<CellRef> postconds = core_.postconditionsOf(*op);
   for (CellRef clause : postconds) {
-    if (!evaluateCondition(clause, oldInputs, finalOutputs)) {
+    const auto condition = evaluateCondition(clause, oldInputs, finalOutputs);
+    if (!condition) return condition.error();
+    if (!*condition) {
       return ExecutionResult{
           .success           = false,
           .contractViolation = ContractViolationKind::Postcondition,
@@ -5568,6 +6496,8 @@ VortexVM::haltOperandRefusal(const CellRef halt) const {
 
 ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                               std::stop_token stopToken) {
+  if (!scopedFrames_.empty() && scopedFrames_.back().cursor != cursor)
+    return step(cursor);
   if (hasScopedChoices() && !scopedChoicesOwnedBy(cursor)) {
     return {.success = false,
             .errorMessage =
@@ -5593,6 +6523,8 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
   };
   for (; i < maxCycles; ++i) {
     if (stopToken.stop_requested()) {
+      if (!scopedFrames_.empty())
+        return counted(refuseScopes(ScopedRefusal::Cancelled));
       abortOwnedMutationGroups(cursor, std::nullopt);
       auto cancelled =
           counted({.success           = false,
@@ -5603,7 +6535,7 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
       return cancelled;
     }
     const auto op = getCursorOpcode(cursor);
-    if (!op) {
+    if (!op && scopedFrames_.empty()) {
       if (mutationGroupActive(cursor)) {
         abortOwnedMutationGroups(cursor, std::nullopt);
         return counted(
@@ -5639,8 +6571,8 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                           .failingClause     = std::nullopt,
                           .errorMessage      = "Finished"});
     }
-    auto kind = getOpcodeKind(*op);
-    if (kind && *kind == OpcodeKind::Halt) {
+    auto kind = op ? getOpcodeKind(*op) : std::nullopt;
+    if (scopedFrames_.empty() && kind && *kind == OpcodeKind::Halt) {
       if (const auto refusal = haltOperandRefusal(*op))
         return counted(*refusal);
       if (mutationGroupActive(cursor)) {
@@ -5686,11 +6618,14 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
     }
     i += static_cast<std::size_t>(cycleSurcharge_);
   }
+  if (!scopedFrames_.empty())
+    return counted(refuseScopes(ScopedRefusal::ResourceLimit));
   return counted(ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
                                                 BudgetDimension::Cycles));
 }
 
 std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {
+  if (!scopedFrames_.empty()) return 0;
   if (stopToken.stop_requested()) {
     for (const auto cursor : activeCursors())
       abortOwnedMutationGroups(cursor, std::nullopt);

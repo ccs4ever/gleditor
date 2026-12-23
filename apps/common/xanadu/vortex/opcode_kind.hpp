@@ -414,6 +414,43 @@ enum class OpcodeKind : std::uint8_t {
   // ext.tail-call (OAF-25): ApplyClosure that replaces the active frame.
   // Operands as ApplyClosure's, no outputs, no successor; see TailInvokeFrame.
   TailApplyClosure,
+
+  // String primitives for the self-hosted compiler: length, the byte at a
+  // 1-based index, a slice, and the Int/Str conversions. All pure. Appended to
+  // preserve persisted opcode-kind integers.
+  StrLen,
+  ByteAt,
+  StrSlice,
+  IntToStr,
+  StrToInt,
+
+  // Goal-directed string scanning (§6.1 / §6.2). ScanPush opens a scan on its
+  // subject and publishes the scan cursor; ScanPop closes it. The rest read
+  // the innermost open scan and, where they can fail, take the instruction a
+  // failure goes to as their last operand. Appended to preserve persisted
+  // opcode-kind integers.
+  ScanPush,
+  ScanPop,
+  ScanTab,
+  ScanMove,
+  ScanMatch,
+  ScanMany,
+  ScanUpto,
+  ScanAny,
+  ScanFind,
+  ScanPos,
+  ScanSubject,
+
+  // P19 (epistemic arbitration). `#Point out, ref`: out becomes a handle to
+  // the cell `ref` names. Exp, Ln and Sqrt are the Float math the epistemic
+  // policy needs. ScopedEvaluate runs a bounded, cursor-owned sub-evaluation
+  // (vortex_scoped_evaluation.cpp). Appended to preserve persisted
+  // opcode-kind integers.
+  Point,
+  Exp,
+  Ln,
+  Sqrt,
+  ScopedEvaluate,
 };
 
 } // namespace zigzag::vortex

@@ -5,9 +5,15 @@ cooperate with other agents. It combines typed messages and belief predicates wi
 expressions: an expression can produce a value, try another possibility, or fail. Each agent runs
 one turn at a time. Work that can take time is expressed as a wait between turns.
 
-This guide introduces the language specified by [vagent v3.9](../design/vagent-agent-language.md).
+This guide introduces the language specified by [vagent v4.1](../design/vagent-agent-language.md).
 The design document defines the exact contract; this guide teaches how to use it and why its
 distinctions matter.
+
+The unified `vagent` command provides both `check` and `check-runtime`; `run` defaults to the actor
+runtime and accepts `--engine=lineage` for the single-node lineage runner. `vagent check` uses the
+bounded frontend, so successful checking there does not establish runtime compatibility. Examples in
+this guide retain their stated validation level. See the
+[implementation progress](../design/vagent-implementation.md) for this integration boundary.
 
 ## Contents
 
@@ -32,6 +38,10 @@ distinctions matter.
 - [A complete workshop project](#a-complete-workshop-project)
 - [Persistence, checkpoints and agent identity](#persistence-checkpoints-and-agent-identity)
 - [Metaprogramming and self-modifying agents](#metaprogramming-and-self-modifying-agents)
+- [Native host modules and sandboxing](#native-host-modules-and-sandboxing)
+- [Multi-target cluster packaging](#multi-target-cluster-packaging)
+- [Concurrent cluster nodes and peer routing](#concurrent-cluster-nodes-and-peer-routing)
+- [Interactive terminal dashboard](#interactive-terminal-dashboard)
 - [Configuration and operational limits](#configuration-and-operational-limits)
 - [Testing agents](#testing-agents)
 - [Diagnosing problems](#diagnosing-problems)
@@ -129,16 +139,14 @@ predictions; [Appendix A](#appendix-a-implementation-status) records current exe
 
 ### Run Counter
 
-The planned launcher starts this agent with an initial count of zero using:
+The launcher starts this agent with an initial count of zero using:
 
 ```sh
-build/vagent run 'demo:counter/Counter(0)'
+build/vagent run counter.vagent --agent Counter --arg start=0
 ```
 
-`demo:counter` is the logical module name from the first line, `/Counter` selects the agent, and `0`
-supplies its start parameter. Quote the argument so the shell passes the parentheses literally. The
-current executable's `run` takes a source file instead and passes no start parameters, so Counter,
-whose `start` has no default, does not run yet. An agent without parameters does:
+`demo:counter` is the logical module name from the first line, `--agent Counter` selects the agent,
+and `--arg start=0` supplies its start parameter. An agent without parameters can be run with:
 
 ```sh
 build/vagent run tests/samples/vagent/mini_01.vagent \
@@ -165,19 +173,45 @@ outgoing message as immediate terminal output.
 
 Type-like names use `PascalCase`: events, records, goals, agents, behaviors, skills and capacities.
 Predicates, questions, fields, locals and methods use `snake_case`. Names beginning with `$` belong
-to the runtime; source code cannot declare or assign them. `_` binds nothing.
+to the runtime; source code cannot declare or assign them. `_` binds nothing as a wildcard pattern.
 
 Write `//` line comments or non-nesting `/* block comments */`. Strings use double quotes, including
 escapes such as `\n`, `\t`, `\"`, `\\` and `\u{...}`. Literals include `1_000`, `0x2A`, `3.5`,
-`1e-3`, `true`, `false`, `()`, `none`, `250ms`, `2s` and `5min`.
+`1e-3`, `()`, `none`, `250ms`, `2s`, `5min`, tree-backed map literals (`map { key => val }`) and
+`MicroVersion` literals (`@0`, `@2a4`, `@17b1c3`). There are no `true` and `false`: a condition is
+whether an expression succeeds, not a value it produces.
 
-A newline normally separates statements inside a block. A leading continuation such as `&`, `|`,
-`++`, a comparison, `.`, `?`, `to`, `by`, `then`, `else` or `do` continues the preceding expression.
-A leading `-`, `!`, `*`, `(`, `[` or `{` can start a new expression and does not imply continuation.
-Use parentheses when a long expression would otherwise be hard to read. Newlines inside grouping,
-lists and record literals are whitespace; nested statement blocks regain significant newlines.
-Declarations outside blocks need no statement separators. A semicolon can separate statements on one
-line.
+### Delimiter orthogonality
+
+Delimiters in VAgent are strictly and orthogonally partitioned by construct:
+
+- **Parentheses `(...)`**: Fixed-arity heterogeneous tuples (e.g. `(?x, ?y)`, `(Int, Str)`),
+  function call arguments, and expression grouping. Single-element tuple patterns require a trailing
+  comma: `(?a,)`, distinguishing them from parenthesized grouping.
+- **Square brackets `[...]`**: Homogeneous dynamic lists (`[1, 2, 3]`, `[Int]`), 1-based element
+  subscripting (`arr[1]`), interval slicing (`text[1..3]`), and list destructuring patterns
+  (`[?head, ...?tail]`). The ellipsis spread operator `...` avoids lexical collision with the
+  alternation operator `|`.
+- **Curly braces `{...}`**: Structured records, event payloads, map literals, and procedural blocks
+  (`Point { x: 3, y: 4 }`, `Move { destination: ... }`, `map { "k" => 42 }`, and
+  `{ stmt1; stmt2 }`).
+
+### Statements, newlines, and semicolons
+
+A newline normally separates sequential statements inside a block. A semicolon (`;`) can optionally
+separate statements on one line or terminate a statement.
+
+> [!IMPORTANT] The semicolon (`;`) is strictly and exclusively a procedural statement separator or
+> terminator (Tier 1 procedural sequencing). The semicolon **NEVER** denotes disjunction or
+> alternation anywhere in VAgent! Prolog's overloaded semicolon is banished; disjunction is
+> expressed exclusively with goal-directed alternation `|`.
+
+A leading continuation such as `&`, `|`, `++`, a comparison, `.`, `?`, `to`, `by`, `then`, `else` or
+`do` continues the preceding expression. A leading `-`, `!`, `*`, `(`, `[` or `{` can start a new
+expression and does not imply continuation. Use parentheses when a long expression would otherwise
+be hard to read. Newlines inside grouping, lists, and record literals are whitespace; nested
+statement blocks regain significant newlines. Declarations outside blocks need no statement
+separators.
 
 The token `<-` is reversible assignment. `a<-1` does not mean “a is less than negative one”; write
 `a < -1` for that comparison and add spaces around assignments for clarity.
@@ -187,24 +221,27 @@ The token `<-` is reversible assignment. `a<-1` does not mean “a is less than 
 The language is statically typed. Parameters, fields, event fields, records, predicates and
 questions declare types; locals can infer their type from an initializer.
 
-| Type                          | Use                                                                                                                                                                       |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Int`, `Float`, `Str`, `Bool` | Numeric values, text and Boolean data. Comparisons require matching static types; `1 == 1.0` is rejected.                                                                 |
-| `()`                          | Unit: a successful action with no useful value. It is not failure.                                                                                                        |
-| `Duration`, `Time`            | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
-| `Agent`, `Space`              | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
-| `Intention`, `Timer`          | Scalar ids used to refer to work within an agent.                                                                                                                         |
-| `Opt<T>`                      | A value that may be absent. Absence is `none`; reading it produces its value or fails.                                                                                    |
-| `[T]`                         | A homogeneous list. Values are copied when stored.                                                                                                                        |
-| `Map<K, V>`                   | Specified typed key/value collection. Source operations need the future linked prelude/runtime; no implemented map API is advertised here.                                |
-| `Cell`                        | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
-| `Code<T>`                     | A `code"…"` fragment that produces a `T` when run; a bare `Code` accepts any `T`. See [metaprogramming](#metaprogramming-and-self-modifying-agents).                      |
-| Declared record/event         | Named fields with static types. An event also has message meaning.                                                                                                        |
+| Type                  | Use                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Int`, `Float`, `Str` | Numeric values and text. Comparisons require matching static types; `1 == 1.0` is rejected.                                                                               |
+| `()`                  | Unit: a successful action with no useful value. It is not failure.                                                                                                        |
+| `Duration`, `Time`    | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
+| `Agent`, `Space`      | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
+| `Intention`, `Timer`  | Scalar ids used to refer to work within an agent.                                                                                                                         |
+| `[T]`                 | A homogeneous list. Values are copied when stored. 1-based indexing `[1..N]`.                                                                                             |
+| `Map<K, V>`           | Tree-backed associative key/value map on orthogonal dimensions `d.left` and `d.right`. Literals `map { k => v }`, with $O(\log N)$ lookup, insertion and membership.      |
+| `MicroVersion`        | An exact OSMIC hypertime commit point (`@0`, `@2a4`, `@17b1c3`) sealed in a Merkle ops spool. Passed to `spawn image` and `std:hypertime` navigation.                     |
+| `Cell`                | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
+| `Code<T>`             | A `code"…"` fragment that produces a `T` when run; a bare `Code` accepts any `T`. See [metaprogramming](#metaprogramming-and-self-modifying-agents).                      |
+| Declared record/event | Named fields with static types. An event also has message meaning.                                                                                                        |
 
 Use `var name: Type := value` for a field and `let name := value` for a local. Fields require an
-initial value. A field that cannot yet have a value usually starts as an optional initialized to
-`none`. A plan's locals are saved when that plan suspends; a handler's locals last only for its
-activation in the turn.
+initial value. A field that cannot yet have a value starts as `none`: `var courier: Agent := none`
+declares a place that may be empty. Reading an empty place fails, so `if courier then …` tests
+whether it holds a value, and assigning `none` empties it again. Only a `var` or a plan's annotated
+`let` may be empty; record and event fields are always present, and there is no optional type. A
+plan's locals are saved when that plan suspends; a handler's locals last only for its activation in
+the turn.
 
 Stored lists, maps, records and events copy their values. Assigning the same list to two fields does
 not create a shared mutable list. Agent names and intention ids still name the same entity when
@@ -239,6 +276,160 @@ enclosing Move event supplies the delivery meaning. On a copy, change the last a
 **Check your reasoning.** The edit is accepted; the predicted last_x is 4. An Int cannot be
 substituted for the Point-valued destination.
 
+### Universal 1-based indexing and slicing
+
+In harmony with relational logic, ISO Prolog, VQL, Vicon, and ZigZag manifold ranks (`+d.step`),
+indexing in VAgent is strictly **1-based**:
+
+```text
+Sequence of length N:
+Elements:      [  e_1  ,  e_2  ,  e_3  , ... ,  e_N  ]
+1-Based Index:     1       2       3             N
+Reverse Index:    -N    -(N-1)  -(N-2)          -1
+```
+
+- **Domain**: For any sequence of length $N$ (lists, strings, grids), valid element indices belong
+  to the closed integer set $\{1, 2, \dots, N\}$.
+
+- **Subscript access**: `arr[1]` accesses the first element (head); `arr[N]` accesses the final
+  element.
+
+- **Symmetrical negative indexing**: Negative indices count backward from the tail:
+
+  ```math
+  \text{effective}(k) = \begin{cases} k & \text{if } k > 0 \\ N + 1 + k & \text{if } k < 0 \end{cases}
+  ```
+
+  `arr[-1]` yields element $N$ (the last element), `arr[-2]` yields element $N-1$, and `arr[-N]`
+  yields element 1.
+
+- **Strict rejection of index 0**: Index 0 does not belong to either forward or reverse element
+  coordinates. Subscripting with a literal integer `0` (e.g. `arr[0]`, `str[0]`) triggers a fatal
+  compile-time diagnostic:
+
+  ```text
+  error[E101]: 1-based indexing violation: index 0 is invalid in 1-based indexing
+  ```
+
+  At run time, an index expression evaluating to `0` triggers goal failure (`#Fail`) in
+  goal-directed contexts or raises `IndexOutOfBounds` in deterministic expressions.
+
+- **Goal-directed out-of-bounds failure**: Subscripting beyond sequence bounds ($i < -N$ or $i > N$)
+  fails goal-directed evaluation (`#Fail`), participating directly in backtracking search or
+  recovering via `else`:
+
+  ```vagent-harmonized
+  let first := arr[1] else return none
+  ```
+
+- **Inclusive interval slices**: Slicing uses closed inclusive intervals $[start..end]$:
+
+  ```vagent-harmonized
+  let sub := text[1..3]    // Yields characters 1, 2, and 3 (length 3)
+  let tail := text[2..-1]  // Yields from character 2 to the end
+  ```
+
+  Slice length is $L = end - start + 1$. When $end = start - 1$, an empty sequence is produced; when
+  $end < start - 1$, the slice fails (`#Fail`).
+
+- **Loop ranges**: Range iteration `for i in start..end do` iterates through inclusive values from
+  `start` to `end`.
+
+### No empty values, no sentinels
+
+A value is never empty, so VAgent has no option type, no `Some(...)`, no unwrap operator and no `?.`
+or `??`. Emptiness belongs to a place: a field or a plan's annotated `let` declared `:= none` may be
+empty (see [types](#types)). Reading an empty place fails, and `|` gives the fallback:
+
+```vagent-harmonized
+var current_target: Str := none                 // may be empty
+let target := current_target | "base_station"   // falls back when the place is empty
+current_target := none                          // empties it again
+```
+
+- **Goals, not sentinels**: A def that has no answer fails instead of returning `-1`, `""` or `0`.
+  The caller picks a fallback with `|`, or lets the failure propagate:
+
+  ```vagent-harmonized
+  let config := load_file("custom.cfg") | load_file("default.cfg") | fallback_config
+  let port := str_to_int(text) | 8080
+  ```
+
+- **Map reads fail on a miss**: `m[k]` has the map's value type and fails when `k` is absent, so
+  `m[k] | 0` reads with a default and `if m[k] then …` tests membership.
+
+### Tree-backed maps on orthogonal dimensions
+
+Throughout complex agent systems, high-performance associative lookups are required for symbol
+tables, token registries, and route tables. In Nelsonian ZigZag, every dimension is strictly a
+2-regular graph with reciprocal links ($A \xrightarrow{+D} B \iff B \xrightarrow{-D} A$).
+
+Because an internal binary search tree node has 3 incident edges (parent, left child, right child),
+embedding left and right branches along a single dimension violates 2-degree reciprocity. To
+preserve topological purity, VAgent allocates **two orthogonal branching dimensions**:
+
+- `+d.left`: Parent links `POS` to left child ($< \text{key}$); child reciprocally links `NEG` back
+  to parent (`-d.left`).
+- `+d.right`: Parent links `POS` to right child ($> \text{key}$); child reciprocally links `NEG`
+  back to parent (`-d.right`).
+- `+d.values`: Links from each key node cell to its associated value cell.
+- `+d.step`: Links all key node cells in symmetric in-order traversal rank ($O(N)$ iteration).
+
+Every map is anchored by a persistent `mapRoot` container cell (text `"map"`):
+
+- `mapRoot` links along `+d.grab` to the root key cell, and along `+d.step` to the minimum key cell.
+- **Rotation invariance**: Tree balancing rotations modify branch pointers on `d.left` and
+  `d.right`, but the in-order traversal rank on `+d.step` is strictly invariant
+  ($\text{InOrder}(R(T)) \equiv \text{InOrder}(T)$). Tree balancing **never modifies `+d.step`
+  links**, guaranteeing active sequential iterators are never disturbed by tree rebalancing.
+
+```text
+                       mapRoot Container Cell ["map"]
+                      /                          \
+               (+d.grab)                      (+d.step)
+                  /                                \
+          Root Cell ["pure"]                Min Key Cell ["closed"]
+         /                  \                         |
+    (+d.left)            (+d.right)               (+d.step)
+      /                        \                      |
+Left Child ["closed"]     Right Child ["result"]     ...
+   (+d.values)                 (+d.values)
+        |                           |
+   Value Cell                  Value Cell
+```
+
+Map syntax and operations:
+
+- **Literals**: `let scores := map { "alice" => 95, "bob" => 88 }`, empty map `map {}`.
+- **Search**: `scores["alice"]` or `scores.get("alice")` performs an $O(\log N)$ descent and fails
+  (`#Fail`) if the key is absent.
+- **Insertion & update**: `scores["charlie"] := 92` or `scores.set("charlie", 92)` in $O(\log N)$.
+- **Membership**: `scores.has("alice")` succeeds when the key is present and fails otherwise, in
+  $O(\log N)$.
+- **Keys and length**: `scores.keys()` returns `[K]` in $O(N)$ via `+d.step`; `scores.len()` gives
+  the element count.
+- **Iteration**: `for (k, v) in scores do { ... }` iterates along `+d.step` in $O(N)$.
+- **Fuel accounting**: Every descent along `d.left` or `d.right` and every step along `+d.step`
+  calls `consumeWork()`, deducting cycle fuel under Spool-Mesh turn quotas.
+
+### First-class MicroVersion literals
+
+VAgent provides native, first-class **`MicroVersion` literals** of the form `@<id>`, where `<id>` is
+a base-36 hexadecimal or bijective-base-26 microversion identifier:
+
+- `@0`: The genesis commit of an OSMIC store.
+- `@2a4`: Branch `a`, generation 4 off root commit 2.
+- `@17b1c3`: Complex hypertime branch state.
+
+These literals represent exact, immutable commit points in the append-only `SegmentedOpsSpool`. The
+compiler statically verifies version literal syntax, preventing malformed or invalid version
+identifiers at compile time.
+
+MicroVersion values are first-class: they can be stored in fields
+(`var snapshot: MicroVersion := @0`), passed across messages, queried with `std:hypertime`
+functions, and used to spawn actors directly from a specific historical or branch state via
+`spawn image(@2a4)`.
+
 ## Events and handlers
 
 Declare each event type and named fields. Event patterns use fields by name, so adding or reordering
@@ -247,12 +438,12 @@ handlers for the subtype and its supertypes can match it.
 
 Every delivered event also exposes these implicit fields, which a declaration cannot redefine:
 
-| Field                | Meaning                                            |
-| -------------------- | -------------------------------------------------- |
-| `source: Opt<Agent>` | Emitter's stable name; absent for a host delivery. |
-| `space: Opt<Space>`  | Space through which it arrived, or absence.        |
-| `time: Time`         | The turn's time.                                   |
-| `ordinal: Int`       | Emitter's emission counter.                        |
+| Field           | Meaning                                                      |
+| --------------- | ------------------------------------------------------------ |
+| `source: Agent` | Emitter's stable name; reading it fails for a host delivery. |
+| `space: Space`  | Space it arrived through; reading it fails if there is none. |
+| `time: Time`    | The turn's time.                                             |
+| `ordinal: Int`  | Emitter's emission counter.                                  |
 
 A handler's bracketed guard is a test before the body. It must be **pure**: it cannot change state
 or stage actions, including through helpers it calls. Numeric comparisons such as `a.severity > 5`
@@ -287,28 +478,29 @@ ranks through behaviors; there is still one event dispatcher and one sequential 
 
 An expression produces a value or fails. Some expressions can produce alternatives. A comparison
 succeeds with its right operand when it matches and fails otherwise. A condition asks whether an
-expression succeeds; it does not convert the expression's value to a Boolean.
+expression succeeds; it never inspects the value the expression produces.
 
-That matters for `Bool`: both `true` and `false` are values that successfully evaluate. Write
-`enabled == true`, not `if enabled`. The checker rejects a bare Bool-valued condition to catch this
-mistake.
+That is why VAgent has no `Bool`, no `true` and no `false`. A test is any expression used as a goal:
+`count > 5` succeeds with 5 or fails, `believes enabled()` succeeds or fails, and `&` and `|`
+combine goals. A def that answers a question simply succeeds or fails, so its callers never compare
+a flag with `true`.
 
-**Try.** Suppose an `enabled: Bool` field currently holds `false`. Before looking at the table,
-write down which expressions produce a value and which fail. In particular, distinguish the
-comparison's result from the result of the surrounding `if`.
+**Try.** Suppose the agent does not believe `enabled()`. Before looking at the table, write down
+which expressions produce a value and which fail. In particular, distinguish the query's result from
+the result of the surrounding `if`.
 
 ______________________________________________________________________
 
 **Check your reasoning.** These are expression traces, not complete source units or CLI output:
 
-| Expression while enabled is false      | Predicted result                                                                         |
-| -------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `enabled`                              | Succeeds with the value `false`; using this bare Bool as a condition is a checker error. |
-| `enabled == true`                      | Fails: it produces no value.                                                             |
-| `if enabled == true then ()`           | Skips the body and succeeds with `()`.                                                   |
-| `if enabled == true then () else fail` | Runs the failing else arm, so the whole expression fails.                                |
+| Expression while enabled() is not believed | Predicted result                                          |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `believes enabled()`                       | Fails: it produces no value.                              |
+| `not believes enabled()`                   | Succeeds with `()`, because the goal inside it fails.     |
+| `if believes enabled() then ()`            | Skips the body and succeeds with `()`.                    |
+| `if believes enabled() then () else fail`  | Runs the failing else arm, so the whole expression fails. |
 
-When enabled is true, the comparison succeeds with `true`, and either `if` form runs its body and
+Once the agent believes `enabled()`, the query succeeds, and either `if` form runs its body and
 succeeds with `()`. The following complete unit uses that distinction:
 
 **Checkable source; runtime predicted.** Save as `switch.vagent`.
@@ -316,13 +508,13 @@ succeeds with `()`. The following complete unit uses that distinction:
 ```vagent
 event Enable
 event Work
+predicate enabled()
 
 agent Switch {
-  var enabled: Bool := false
   var count: Int := 0
-  on Enable { enabled := true }
+  on Enable { believe enabled() }
   on Work {
-    if enabled == true then count := count + 1
+    if believes enabled() then count := count + 1
   }
 }
 ```
@@ -338,21 +530,98 @@ explicit `else fail`.
 predicted field after Add amounts 3 and -2 starting from 0. Explain whether the second handler
 fails.
 
-In a copy of Switch, deliberately replace `enabled == true` with `enabled`. Record whether checking
-accepts the edit and what its diagnostic means. Restore the comparison and check again. Make your
-predictions before reading the feedback below.
+In a copy of Switch, replace the condition with `not believes enabled()`. Predict the count after
+Work, Enable, Work starting from 0. Make your predictions before reading the feedback below.
 
 ______________________________________________________________________
 
 **Check your reasoning.** The Counter edit checks successfully. Its predicted count is 3 after both
-inputs: the negative input skips the update, and that handler still succeeds. The Switch edit is
-rejected with a diagnostic containing
-`TypeMismatch: a Bool condition must compare with '== true' or '== false'`; restoring the comparison
-makes the source check successfully again.
+inputs: the negative input skips the update, and that handler still succeeds. The Switch edit also
+checks. Its predicted count is 1: the first Work runs the body because the agent does not yet
+believe `enabled()`, and the second Work skips it.
 
 Those acceptance/rejection results are observable today. The counter values remain predictions until
 an executor exists. Before continuing, identify a field, a handler local, an event binding and a
 condition without needing search or goal syntax.
+
+### Algebraic pattern matching and destructuring
+
+Beyond `if` conditions, VAgent provides algebraic pattern matching via `match ... with` and
+destructuring `let` bindings:
+
+```ebnf
+MatchExpr      ::= "match" Expr "with" "{" (MatchArm ("," | "\n")*)* "}"
+MatchArm       ::= Pattern ("where" Expr)? "=>" (Expr | Block)
+DestructureLet ::= "let" Pattern ":=" Expr ("else" Block)?
+```
+
+The mandatory `with` keyword distinguishes match expressions from record literals
+(`Point { x: 1 }`). Match arms are separated by commas or newlines.
+
+#### Comprehensive pattern vocabulary
+
+Patterns decompose data structures cleanly:
+
+- **Literals**: Match exact values (`1`, `3.14`, `"ready"`). A value is never empty, so `none` is
+  not a pattern.
+- **Wildcard (`_`)**: Matches any value without binding a variable.
+- **Variables (`?var`)**: Binds an unbound logic variable accessible in the arm's guard and body.
+- **Tuples (`(...)`)**: Fixed-arity tuples `(?a, ?b)`. Single-element tuple patterns require a
+  trailing comma: `(?a,)`.
+- **Dynamic lists (`[...]`)**: Lists with head and tail decomposition via the ellipsis spread
+  operator: `[?head, ...?tail]`.
+- **Records (`{...}`)**: Named field destructuring: `Point { x: ?x, y: ?y }`.
+- **Variants & constructors**: Tagged variants such as `Ok(?val)` and `Err(?err)`.
+
+#### Deterministic lowering without choice points
+
+Unlike search and goal-directed backtracking, pattern matching compiles down to **deterministic
+decision trees** using `#Equal`, `#Branch`, and `#ExtractField` VM opcodes:
+
+- **Zero choice points**: Pattern matching emits no `#Choice` or `#Fail` instructions. This
+  guarantees choice depth is untouched, preventing trail rollback from destroying side effects
+  executed within arm bodies.
+
+- **Compile-time exhaustiveness (`E310`)**: The compiler statically verifies that match expressions
+  cover all possible variants and shapes. Non-exhaustive matches trigger a fatal diagnostic:
+
+  ```text
+  error[E310]: Non-exhaustive match: missing cases
+  ```
+
+- **Refutable `let` bindings (`E313`)**: Binding a refutable pattern in a `let` statement requires
+  an explicit `else` diverging block:
+
+  ```vagent-harmonized
+  let Ok(?target) := lookup_target() else {
+    return Err("No active target")
+  }
+  ```
+
+  Omitting the `else` block on a refutable pattern triggers
+  `error[E313]: Refutable pattern in let binding requires else clause`.
+
+#### Worked example: Packet dispatching
+
+```vagent-harmonized
+event Packet { id: Str, payload: Str }
+
+agent Dispatcher {
+  on Packet as p {
+    match p with {
+      Packet { id: ?id, payload: "PING" } => {
+        emit Pong(id: id)
+      },
+      Packet { id: ?id, payload: ?body } where body.len() > 0 => {
+        process_payload(id, body)
+      },
+      _ => {
+        log("Ignored malformed or empty packet")
+      }
+    }
+  }
+}
+```
 
 ## Search and expression reference
 
@@ -366,43 +635,70 @@ alternate spellings of `&&` and `||`.
 event Check
 agent Choices(value: Int) {
   var first: Int := 0
-  var accepted: Bool := false
+  var matched: Int := 0
   on Check {
     let n := (1 | 2)
     first := n
-    if value == (1 | 2) then accepted := true
+    matched := value == (1 | 2)
   }
 }
 ```
 
 For `Choices(2)`, `first` becomes 1 because the local binding is bounded. The comparison searches
-its right operand, so `accepted` becomes true after trying the second alternative. Parentheses are
-necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always succeeds.
+its right operand and succeeds with the alternative that matched, so `matched` becomes 2. For
+`Choices(3)` the comparison fails, so the handler fails and its write to `first` is undone.
+Parentheses are necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always
+succeeds.
 
-`not expression` succeeds with unit if the expression fails and fails if it succeeds. It does not
-negate a returned Bool value. `!list` generates list elements, `!string` generates characters,
-`*value` obtains a size, and `++` concatenates lists or strings.
+`not expression` succeeds with unit if the expression fails and fails if it succeeds. Prefix `!` is
+generation: `!list` generates list elements and `!string` generates characters; any other operand is
+a type error. A postfix `!` or `?` is not an operator, and `??` and `?.` do not exist. `*value`
+obtains a size, and `++` concatenates lists or strings.
+
+### The evaluation tiers
+
+VAgent partitions computation into three distinct, non-interfering evaluation tiers. There is no
+boolean tier: a condition is whether an expression succeeds, and `&`, `|` and `not` are the only
+connectives.
+
+| Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
+| :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
+| **Tier 2** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation, not a choice-point cut.                                                                                                                                                 |
+| **Tier 3** | **Relational Belief Queries** | `believes (...)` | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 2 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
+
+#### Multi-predicate belief queries
+
+In BDI plans and conditional guards, belief queries compose using Tier 2 operators:
+
+```vagent-harmonized
+if believes (At(self, ?x, ?y) & Clear(?x, ?y)) then {
+  log("Position verified clear at " ++ int_to_str(?x) ++ "," ++ int_to_str(?y))
+}
+```
+
+Inside `believes (...)`, `&` conjoins predicates and `|` alternates between them, while commas (`,`)
+remain strictly term argument separators.
 
 ### Operator precedence
 
-The following is ordered from strongest binding to weakest. Comparisons do not chain; use
-`a < b & b < c`. Assignment is right-associative, but its unit result makes ordinary chained
-assignment ill-typed.
+The following is ordered from strongest binding (level 10) to weakest (level 1). Under this
+harmonized hierarchy, infix string scanning `?` sits below goal conjunction `&`, allowing
+`subject ? tab(a) & tab(b)` to parse naturally as `subject ? (tab(a) & tab(b))` without requiring
+extra parentheses. Comparisons do not chain; use `a < b & b < c`.
 
-| Level | Operators                        |
-| ----- | -------------------------------- |
-| 1     | Call, index, field access        |
-| 2     | Unary `-`, `!`, `*`              |
-| 3     | `*`, `/`, `%`                    |
-| 4     | `+`, `-`                         |
-| 5     | `++`                             |
-| 6     | `<`, `<=`, `>`, `>=`, `==`, `!=` |
-| 7     | `not`                            |
-| 8     | `\|`                             |
-| 9     | `to` with optional `by`          |
-| 10    | `?` for string scanning          |
-| 11    | `:=`, `<-`                       |
-| 12    | `&`                              |
+| Level        | Category              | Operators                                    |
+| ------------ | --------------------- | -------------------------------------------- |
+| 10 (Highest) | Primary               | Member access `.`, Subscript `[]`, Call `()` |
+| 9            | Unary                 | Unary `-`, `not`, generation `!`, size `*`   |
+| 8            | Multiplicative        | `*`, `/`, `%`                                |
+| 7            | Additive              | `+`, `-`, concatenation `++`                 |
+| 6            | Range                 | `..` (and `to` with optional `by`)           |
+| 5            | Comparison & Equality | `<`, `<=`, `>`, `>=`, `==`, `!=`             |
+| 4            | Goal Conjunction      | `&`                                          |
+| 3            | Alternation / Choice  | `\|`                                         |
+| 2            | String Scanning       | Infix `?`                                    |
+| 1 (Lowest)   | Assignment            | `:=`, `<-`                                   |
 
 ## Assignment and rollback boundaries
 
@@ -418,8 +714,8 @@ agent Routes {
   var budget: Int := 5
   var route: Str := ""
   on Choose {
-    let selected := (budget <- 1 & budget > 2 & "first")
-                  | (budget <- 3 & "second")
+    let selected := ((budget <- 1) & budget > 2 & "first")
+                  | ((budget <- 3) & "second")
     route := selected
   }
 }
@@ -461,8 +757,8 @@ agent NestedRollback {
   plan choose for ChooseRoute {
     budget := 6
     {
-      let route := (budget <- 1 & budget > 2 & "first")
-                   | (budget <- 3 & "second")
+      let route := ((budget <- 1) & budget > 2 & "first")
+                   | ((budget <- 3) & "second")
       budget := 9
       fail
     }
@@ -521,10 +817,7 @@ explicit bounded `return` can exit early. Preconditions and postconditions are p
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int {
-    if value > 5 then return 5
-    value
-  }
+  def capped(value: Int) { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -532,6 +825,9 @@ agent Limits {
 }
 ```
 
+`capped` needs no `if` or `return`: `value > 5` succeeds with its right operand, 5, and when the
+comparison fails, `|` tries `value` instead. It needs no `: Int` either: a `def` without a result
+type takes the type of the value its body produces. A `def` that calls itself must still declare it.
 Set with value 9 stores 5. Set with value -2 fails the precondition and leaves the previous field
 unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
 language exception that stops the actor. Since `store` writes a field, it is not callable from a
@@ -539,8 +835,58 @@ pure condition or an answer. The purity restriction follows calls transitively.
 
 ### String scanning
 
-The binary `text ? expression` establishes a scanning subject and position. This differs from the
-`?name` query binding used in a belief term.
+VAgent provides Icon-inspired string scanning with 1-based coordinates and goal-directed failure.
+Scanning comes in two forms: a structured block form and an inline infix expression.
+
+#### Form A: Structured block form (`scan subject with { ... }`)
+
+Recommended for multi-statement scanning and packet parsing workflows:
+
+```vagent-harmonized
+scan packet with {
+  tab(match("HEADER:"))
+  let id := tab(upto(";"))
+  move(1)
+  let payload := tab_end()
+  emit PacketParsed(id: id, body: payload)
+}
+```
+
+The `scan ... with` block pushes a new scanning environment (`#ScanPush`), initializing `subject()`
+to the packet text and cursor position `pos()` to 1. Upon block exit, the previous scanning
+environment is automatically restored (`#ScanPop`). Inside the block:
+
+- **State inspection**: The current subject and cursor position are accessed via standard nullary
+  built-in functions `subject()` and `pos()`. (Icon's archaic prefix `&` sigils, such as `&subject`
+  and `&pos`, are banished).
+- **Scanner routines**:
+  - `tab(n)`: Sets cursor position to $n$ ($1 \le n \le N+1$) and returns the spanned substring
+    between the old and new position.
+  - `tab_end()`: Advances cursor to the end of the subject ($N+1$) and returns the remainder.
+  - `move(n)`: Moves the cursor forward by $n$ characters and returns the spanned substring.
+  - `match(prefix)`: Matches `prefix` at the current cursor and advances past it; fails (`#Fail`) if
+    `prefix` does not match.
+  - `many(charset)`: Consumes one or more consecutive characters belonging to `charset`.
+  - `upto(charset)`: Scans forward up to the next character belonging to `charset` (generator).
+  - `any(charset)`: Matches a single character belonging to `charset`.
+  - `find(needle)`: Generates successive positions where `needle` occurs in the subject.
+
+#### Form B: Inline infix form (`subject ? scan_expr`)
+
+Retained for concise, single-expression parsing:
+
+```vagent-harmonized
+let id := packet ? (tab(match("ID:")) & tab(upto(";")))
+```
+
+Under VAgent's 13-tier operator precedence, the infix scanning operator `?` sits at level 2, binding
+below goal conjunction `&` (level 4). This guarantees that `s ? tab(a) & tab(b)` parses naturally as
+`s ? (tab(a) & tab(b))` without requiring manual parentheses.
+
+`?` is only the infix scan. There is no postfix `?`: a `?` with no operand after it is a syntax
+error.
+
+The following complete checkable unit demonstrates inline scanning:
 
 **Checkable source; runtime predicted.** Save as `tags.vagent`.
 
@@ -720,17 +1066,17 @@ otherwise retry forever. Use the application state, a timer, and an explicit ret
 
 ### Saving an intention id
 
-This unit demonstrates optional presence without a magic “no intention” number:
+This unit keeps an intention id in a place that may be empty, without a magic “no intention” number:
 
-**Checkable source; runtime predicted.** Save as `optionalwork.vagent`.
+**Checkable source; runtime predicted.** Save as `savedwork.vagent`.
 
 ```vagent
 event Start
 event Cancel
 goal Work() perform
 
-agent OptionalWork {
-  var task: Opt<Intention> := none
+agent SavedWork {
+  var task: Intention := none
   on Start { task := adopt Work() }
   on Cancel {
     if task then {
@@ -742,9 +1088,9 @@ agent OptionalWork {
 }
 ```
 
-`if task` tests whether the optional read succeeds with an intention id. `not task` would test
-absence. This is not a bare `Bool` condition. A saved id can outlive the intention it once named;
-`drop` on an ended id is a successful no-op, and storing an id does not keep an intention alive.
+`if task` tests whether reading the place succeeds with an intention id. `not task` would test that
+it is empty. A saved id can outlive the intention it once named; `drop` on an ended id is a
+successful no-op, and storing an id does not keep an intention alive.
 
 ### Achievement and maintenance conditions
 
@@ -785,7 +1131,7 @@ goal Enough(minimum: Int) maintain {
 }
 
 agent Watcher {
-  var watch: Opt<Intention> := none
+  var watch: Intention := none
   on Level as l {
     revise level(l.value)
     if not watch then watch := adopt Enough(3)
@@ -803,6 +1149,101 @@ The runtime raises `PlanFailed`, `GoalAchieved`, `GoalFailed` and `GoalDropped` 
 corresponding transitions. A parent subgoal call receives its child's outcome; dropping only a
 subgoal causes the parent's waiting statement to fail with cause `dropped`.
 
+### Multi-arm plan guards and BDI deliberation
+
+In practical BDI agents, complex goals require distinct execution strategies depending on the
+agent's belief state. Formerly, declaring alternative strategies required duplicating the entire
+goal signature for every plan:
+
+```vagent-harmonized
+// BEFORE: Redundant goal signature duplication
+plan RouteDrone for DeliverPackage(?pkg, ?dest) where pkg.weight <= 5 & drone_available() {
+  achieve FlyTo(dest)
+}
+plan RouteTruck for DeliverPackage(?pkg, ?dest) where pkg.weight > 5 & truck_available() {
+  achieve DriveTo(dest)
+}
+plan RouteDelay for DeliverPackage(?pkg, ?dest) {
+  emit DeliveryDelayed(pkg.id)
+}
+```
+
+VAgent eliminates this boilerplate via **multi-arm plan declarations**, permitting multiple guarded
+arms under a single plan header:
+
+```vagent-harmonized
+plan RouteCargo for DeliverPackage(?pkg, ?dest) {
+  where pkg.weight <= 5 & drone_available() => {
+    achieve FlyTo(dest)
+  },
+  where pkg.weight > 5 & truck_available() => {
+    achieve DriveTo(dest)
+  },
+  default => {
+    emit DeliveryDelayed(pkg.id)
+  }
+}
+```
+
+#### Discriminator arms and pattern specialization
+
+Plan arms are distinguished by three explicit keywords:
+
+- `where Expr => Block`: Guarded arm selected when the guard `Expr` succeeds.
+- `case Pattern where Expr => Block`: Pattern specialization arm matching against the goal's
+  argument payload, with an optional guard.
+- `default => Block`: Unconditional fallback arm executed when prior arms fail or do not apply.
+
+When strategies inspect distinct structural variants of a goal argument, pattern specialization is
+embedded directly in the arms:
+
+```vagent-harmonized
+plan ProcessTokenPlan for ProcessToken(?tok) {
+  case Token { kind: Ident, text: ?t } where is_keyword(t) => {
+    emit KeywordFound(t)
+  },
+  case Token { kind: Ident, text: ?t } => {
+    emit IdentifierFound(t)
+  },
+  case Token { kind: Number, text: ?t } => {
+    emit NumberFound(str_to_int(t))
+  },
+  default => {
+    emit UnknownToken(tok)
+  }
+}
+```
+
+#### BDI deliberation semantics and turn atomicity
+
+Multi-arm deliberation operates under strict transactional guarantees:
+
+- **Applicability selection**: When a goal is adopted, the deliberation engine evaluates arms in
+  declaration order. The first arm whose pattern matches and whose `where` guard succeeds is
+  selected.
+- **Goal payload matching and scoping**:
+  - For an $N$-ary goal ($N \ge 1$), `case Pattern` matches the argument value (if $N = 1$) or the
+    argument tuple `(?arg1, ..., ?argN)` (if $N > 1$). Attempting to match a pattern on a nullary
+    goal ($N = 0$) emits compile diagnostic
+    `error[E315]: Cannot match pattern on nullary goal; use where or default`.
+  - Variables bound by `?ident` within a `case Pattern` arm are lexically scoped strictly to that
+    arm's guard and body block.
+- **Turn atomicity and arm-scoped rollback**:
+  - Executing an arm body within a turn captures an arm-scoped arena mark: `m_arm = arena.mark()`.
+  - If an arm body fails prior to irrevocable external commit (e.g. subgoal failure, expired
+    deadline, or explicit `#Fail`), the executor calls `arena.release(m_arm)`. This rolls back
+    speculative arena cells and un-stages any pending `+d.outbox` entries before advancing to the
+    next untried arm, preventing phantom messages across branches.
+- **Untried arm reconsideration**:
+  - When an arm body fails during execution, the failure does not fault the actor.
+  - The executor appends the failed clause cell to the intention's `tried` rank along `+d.step`.
+  - The intention scheduler re-evaluates untried arms; if no untried arms remain, execution
+    escalates to the standard `GoalFailed` transition.
+- **Substrate lowering**:
+  - Compiles into sequential clause cells along the goal's `+d.clause` rank (`PlanName`,
+    `PlanName$2`, ..., `PlanName$M`), requiring 0 extra runtime bytes while eliminating ~70% of AST
+    and source boilerplate.
+
 ## Waiting without blocking
 
 Plans can suspend on a subgoal, delegated outcome, question, belief, event, effect, or `yield`. A
@@ -818,13 +1259,13 @@ Start with one intention and no belief queries:
 ```vagent
 event Start
 event Done
+predicate complete()
 goal WaitOnce() perform
 agent OneWait {
-  var complete: Bool := false
   on Start { adopt WaitOnce() }
   plan wait_once for WaitOnce {
     await Done as done within 2s
-    complete := true
+    believe complete()
   }
 }
 ```
@@ -832,18 +1273,18 @@ agent OneWait {
 Use a fresh OneWait for each scenario. This timeline selects turns explicitly; the language does not
 promise the displayed wall-clock schedule under load.
 
-| Selected input/work and time   | Predicted state afterward                                      |
-| ------------------------------ | -------------------------------------------------------------- |
-| Deliver Start at time 0        | A WaitOnce intention is ready; complete is false.              |
-| Select its plan at time 0      | Await suspends with a deadline at 2s; complete is still false. |
-| Deliver Done at 1s             | The wait captures the event and becomes ready to resume.       |
-| Select that continuation at 1s | complete becomes true and the perform goal ends successfully.  |
+| Selected input/work and time   | Predicted state afterward                                                 |
+| ------------------------------ | ------------------------------------------------------------------------- |
+| Deliver Start at time 0        | A WaitOnce intention is ready; `complete()` is not believed.              |
+| Select its plan at time 0      | Await suspends with a deadline at 2s; `complete()` is still not believed. |
+| Deliver Done at 1s             | The wait captures the event and becomes ready to resume.                  |
+| Select that continuation at 1s | The agent believes `complete()` and the perform goal ends successfully.   |
 
 Alternative: if Done never arrives, select the deadline wake at 2s. The waiting statement and plan
-fail, WaitOnce ends failed, and complete stays false. A Done delivered before the await suspends is
-not saved for this event wait. You can check the source now; selecting these turns requires the
-future harness. Try changing the deadline to `3s`, then predict which rows change before checking
-that edit.
+fail, WaitOnce ends failed, and `complete()` is never believed. A Done delivered before the await
+suspends is not saved for this event wait. You can check the source now; selecting these turns
+requires the future harness. Try changing the deadline to `3s`, then predict which rows change
+before checking that edit.
 
 ### Await a fact or a future event
 
@@ -944,7 +1385,7 @@ agent Child {
   on Ping { emit Pong{} in outer for parent }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
@@ -996,23 +1437,24 @@ goal Deliver() perform
 agent Courier {
   plan deliver for Deliver { () }
 }
+predicate finished()
 agent Dispatch {
-  var courier: Opt<Agent> := none
-  var finished: Bool := false
+  var courier: Agent := none
   on Initialize { courier := spawn Courier() in inner }
   on Start { adopt Send() }
   goal Send() perform
   plan send for Send {
     achieve Deliver() by courier within 2s
-    finished := true
+    believe finished()
   }
 }
 ```
 
 Predicted sequence: initialize the child, deliver Start, select Send, let the child accept and
-finish Deliver, then resume Send on the successful outcome. `finished` becomes true only after that
-outcome. This unit sends no `delivered` fact and does not ask a stock question. A failed/refused
-outcome fails the wait and leaves finished false; a timeout also stages cancellation.
+finish Deliver, then resume Send on the successful outcome. The agent believes `finished()` only
+after that outcome. This unit sends no `delivered` fact and does not ask a stock question. A
+failed/refused outcome fails the wait, so `finished()` is never believed; a timeout also stages
+cancellation.
 
 The workshop adds a separate fact message to this same outcome conversation. They are distinct
 messages, so the fact can arrive before or after the outcome. Use a belief await when an already
@@ -1063,15 +1505,15 @@ capacity Lamp {
 }
 native skill HostLamp implements Lamp
 goal Light() perform
+predicate finished()
 
 agent Lighting {
   uses Lamp
   install HostLamp()
-  var finished: Bool := false
   on Start { adopt Light() }
   plan light for Light {
     set_level(3)
-    finished := true
+    believe finished()
   }
 }
 ```
@@ -1170,7 +1612,7 @@ each expression.
 event Tick
 event StopTicks
 agent Heartbeat(period: Duration) {
-  var timer: Opt<Timer> := none
+  var timer: Timer := none
   var count: Int := 0
   on Initialize { timer := Schedules.periodic(period, Tick{}) }
   on Tick { count := count + 1 }
@@ -1247,8 +1689,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
   var completed: Int := 0
 
   on Initialize {
@@ -1299,14 +1741,14 @@ top level, add this event declaration:
 event Shortage { order_id: Str }
 ```
 
-Replace the original `if available < count then fail` statement with two separate statements:
+Replace the original `available >= count` statement with two separate statements:
 
 ```text
 if available < count then emit Shortage{order_id: order_id}
-if available < count then fail
+available >= count
 ```
 
-The first if succeeds and retains its staged Shortage. The second if fails only its own statement;
+The if succeeds and retains its staged Shortage. The comparison then fails only its own statement;
 earlier staged output remains, so no Fetch follows and completed stays 0. PlanFailed records that
 attempt. At the next selection wake, no untried plan remains, so Handle ends with GoalFailed.
 Putting both actions in `if available < count then { emit Shortage{order_id: order_id}; fail }`
@@ -1325,8 +1767,8 @@ then delivers one `Order{order_id: "o-1", item: "bolt", count: 3}`:
 1. Initialize stages the warehouse and courier spawns. Their names are available to later turns.
 1. The Order handler adopts Handle and returns; it does not query or deliver synchronously.
 1. Handle asks stock and suspends. Warehouse answers 40 in its own turn; Handle resumes.
-1. `available < count` does not match (40 is not less than 3), so the `if` skips its body. Handle
-   delegates Fetch and waits.
+1. The statement `available >= count` succeeds (40 is at least 3), so Handle delegates Fetch and
+   waits.
 1. Courier accepts its parent's delegation, tells its parent `delivered("o-1")`, and ends Fetch.
 1. The outcome and tell can arrive in either order. After the outcome, the belief await either finds
    the fact already present or waits for it.
@@ -1340,7 +1782,7 @@ outcome. A delayed delivered fact from another order cannot satisfy this order's
 predicate includes the order id.
 
 For an insufficient-stock case, use a fresh Dispatcher with units 2 and the same order count 3. Now
-`available < count` succeeds, its `fail` body fails the current plan, and no Fetch is delegated.
+the statement `available >= count` fails, which fails the current plan, and no Fetch is delegated.
 With its only plan tried, Handle ends failed at the next plan-selection wake. The same branch is
 chosen if the question times out and its fallback supplies 0. There is no application Shortage event
 in this unit: failure is reported through the goal lifecycle.
@@ -1353,8 +1795,148 @@ source check cannot tell you that your predicted message schedule occurred.
 ## Persistence, checkpoints and agent identity
 
 Fields, beliefs and sources, installed skill/behavior state, intentions/locals/waits, children,
-spaces, timers and readiness information live in the private arena. Ordinary working-state updates
-mint no operations in a user document. The initial language has no StoreWriter operation.
+spaces, timers and readiness information live in the agent's private arena. Ordinary working-state
+updates mint no operations in a user document.
+
+### Epistemic ingestion and host boundaries
+
+VAgent provides standard read-only ingestion primitives to import external source code and data into
+ephemeral strings:
+
+```vagent-harmonized
+module std:io
+
+// Reads the entire contents of a UTF-8 host file into an ephemeral string.
+def read_file(path: Str) : Result<Str, IoError>
+
+// Reads from standard input until EOF.
+def read_stdin() : Result<Str, IoError>
+
+// Writes diagnostic text to standard output (interactive REPL / diagnostics).
+def print(text: Str) : ()
+
+// Writes diagnostic text to standard error.
+def eprint(text: Str) : ()
+```
+
+```vagent-harmonized
+module std:env
+
+// Returns process arguments passed from the host CLI.
+def args() : [Str]
+```
+
+- **Resource accounting**: File ingestion allocates an ephemeral scratch buffer capped at **64
+  MiB**. Exceeding this limit halts the operation with `ActorError::ResourceLimit`.
+- **Fuel deduction**: Epistemic I/O deducts cycle fuel via `core_.arena().consumeWork()`
+  proportional to the bytes read.
+
+### The Nelsonian persistence invariant: zero host file writes
+
+VAgent provides **zero arbitrary host filesystem write primitives** (`std:io:write_file` is strictly
+forbidden). In the Nelsonian Xanadu and ZigZag hyperstructural architecture, the traditional mutable
+filesystem is an obsolete persistence model:
+
+1. **No unversioned side effects**: Host filesystem writes forge side effects outside the Merkle
+   audit log, destroying deterministic replay and reproducibility.
+1. **Distributed sandbox security**: Allowing arbitrary file writes would create unsandboxed disk
+   escape vectors for distributed swarm actors executing under `MeshActorRuntime`.
+1. **Nelsonian permanence**: Content bytes exist exclusively on the author's append-only
+   permascroll, and structural operations exist as 64-byte `CompactOpNode` records sealed into
+   Merkle-piece-aligned segments.
+
+> [!IMPORTANT] The **single and exclusive path to permanent persistence in VAgent is Arena
+> Promotion** (`std:zigzag:promote`).
+
+```mermaid
+flowchart TD
+  subgraph Ingestion ["Epistemic Ingestion: Read-Only"]
+    FS["Host Filesystem / Stdin / CLI"] -->|std:io:read_file| EphemStr["Ephemeral Memory String"]
+    EphemStr -->|Tokenize / Parse| EphemCells["ArenaManifold: In-Memory Cells & Links"]
+  end
+
+  subgraph Forbidden ["Strictly Refused: Uncontrolled Mutation"]
+    EphemCells -.->|FORBIDDEN: write_file| RawFS["Raw Host Disk: No Provenance, No Merkle Root"]
+  end
+
+  subgraph PermPersistence ["The Single Path to Permanent Persistence"]
+    EphemCells -->|std:zigzag:promote| PromoteWalk["promote(store, parent, arena, root)"]
+    PromoteWalk --> Spool["SegmentedOpsSpool: 64-byte CompactOpNodes"]
+    PromoteWalk --> Scroll["UserPermascroll: Append-Only Primedia"]
+    Spool --> Seal["MicroversionId Seal + Ed25519 Provenance"]
+    Scroll --> Seal
+  end
+```
+
+When an agent executes `std:zigzag.promote(root, budget)` (the host binds the store, parent and
+arena):
+
+- Reachable cells from the in-memory `ArenaManifold` are walked and committed as 64-byte
+  `CompactOpNode` records in `SegmentedOpsSpool`.
+- String primedia is appended to the author's append-only `UserPermascroll`.
+- The commit is sealed with an immutable `MicroversionId` and cryptographically signed with Ed25519
+  keys and X.509 delegation certificates in `AUTHORSHIP.tsv`.
+- The store's working head advances to the new microversion via `repoint_head()`.
+- The call yields the sealed `MicroVersion`, and fails when the promote fails. A `none` budget means
+  unbounded.
+
+### Hypertime navigation with std:hypertime
+
+VAgent exposes full hypertime branch awareness and ancestry analysis through the `std:hypertime`
+module, operating directly over first-class `MicroVersion` literals:
+
+| Function Signature                                           | Underlying Substrate Method            | Complexity             | Description                                                            |
+| ------------------------------------------------------------ | -------------------------------------- | ---------------------- | ---------------------------------------------------------------------- |
+| `lca(a: MicroVersion, b: MicroVersion) -> MicroVersion`      | `Chronofilade::lowestCommonAncestor()` | $O(\log N)$            | Lowest Common Ancestor state using binary lifting table (`up_`).       |
+| `is_ancestor_of(a: MicroVersion, d: MicroVersion)`           | `MicroversionId::isAncestorOf()`       | $O(\text{segments})$   | Succeeds when state `a` lies along the replay path of state `d`.       |
+| `depth(v: MicroVersion) -> Int`                              | `Chronofilade::depth()`                | $O(1)$                 | Ancestral distance from genesis `@0`.                                  |
+| `jump_ancestor(v: MicroVersion, steps: Int) -> MicroVersion` | `Chronofilade::jumpAncestor()`         | $O(\log \text{steps})$ | Jumps up `steps` ancestral generations via binary lifting.             |
+| `path(v: MicroVersion) -> [MicroVersion]`                    | `MicroversionId::path()`               | $O(\text{depth})$      | Ordered list of states from `@0` to `@v` required to replay state `v`. |
+| `parent(v: MicroVersion) -> MicroVersion`                    | `MicroversionId::parent()`             | $O(1)$                 | Immediate ancestral predecessor along branch chain.                    |
+| `next(v: MicroVersion) -> MicroVersion`                      | `MicroversionId::next()`               | $O(1)$                 | Immediate successor state along same branch chain.                     |
+| `latest() -> MicroVersion`                                   | `Store::latest()`                      | $O(1)$                 | Most recently appended state in bound store spool.                     |
+| `head() -> MicroVersion`                                     | `Store::primaryCurrentVersion()`       | $O(1)$                 | Active working head version of current store branch.                   |
+| `heads() -> [MicroVersion]`                                  | `Store::currentVersions()`             | $O(1)$                 | All active concurrent working heads.                                   |
+| `repoint_head(v: MicroVersion) -> ()`                        | `Store::repointCurrentVersion()`       | $O(1)$                 | Advances store working head to `v`.                                    |
+| `to_str(v: MicroVersion) -> Str`                             | `MicroversionId::str()`                | $O(\text{segments})$   | Canonical string representation (`@2a4` $\to$ `"2a4"`).                |
+| `parse(s: Str) -> Result<MicroVersion, HypertimeError>`      | `MicroversionId::parse()`              | $O(\text{length})$     | Validates and parses external string into `MicroVersion`.              |
+
+#### Worked example: Branch reconciliation and LCA analysis
+
+```vagent-harmonized
+use std:io { print }
+use std:hypertime { lca, path, depth, is_ancestor_of }
+
+agent BranchMerger {
+  on ReconcileUnits { base: MicroVersion, feature: MicroVersion } do {
+    // Calculate lowest common ancestor in O(log N) via Chronofilade
+    let common_base := lca(base, feature)
+    print("Branch divergence point: @" ++ to_str(common_base))
+    print("Ancestral depth: " ++ int_to_str(depth(common_base)))
+
+    if is_ancestor_of(common_base, feature) then {
+      print("Feature branch is a direct descendant of common base.")
+    }
+  }
+}
+```
+
+### Dynamic image spawning
+
+VAgent allows spawning actors directly from a compiled Store microversion or cell manifold:
+
+```vagent-harmonized
+// Spawning from a sealed microversion
+let pid := spawn image(@2a4)
+
+// Spawning from an in-memory manifold root
+let worker_pid := spawn image(worker_manifold_root)
+```
+
+Dynamic image spawning dispatches through `MeshActorRuntime::spawn`, anchoring
+`ActorLineage{fold, store}` and verifying capability authorization against the caller's grant.
+
+### Checkpoints and agent migration
 
 A checkpoint explicitly promotes reachable state into the checkpoint value's own transient store; it
 is not navigation history in a visited document. It needs no live marks or choice points, a
@@ -1382,6 +1964,52 @@ busy-agent replacement and shared program bases are deferred extensions. Design 
 workloads around the supported bounds and measure them; neither extension is supplied by the syntax
 checker.
 
+### Upgrading and resuming an agent that arbitrates
+
+An agent whose program has an `arbitrated by` predicate carries source profiles, observation
+histories and health records. Resume and the in-place schema upgrade carry all of it through one
+routine, `translateEpistemicState`; the reconciler road (`LocalHost::upgrade(pid, CompiledProgram)`)
+does not, and refuses populated state with `RouteCarriesNoEpistemicState` naming the other overload.
+Every refusal is a typed `TransferRefusal` decided before anything changes. An agent holding an
+active intention, a changed or removed policy, a different predicate signature, an unknown shape
+version or a state the registry does not own is refused by name.
+
+Quiet the agent first. A busy source never becomes quiescent on its own, so the operator path is:
+
+1. `pauseAdmission(pid, ttl)`, so readings and health actions are refused `AdmissionClosed`.
+1. Run the reactor until `quiescence(pid)->quiet()`.
+1. `upgrade(...)`.
+1. `resumeAdmission(pid)`.
+
+`LocalHost::upgradeQuiescing(pid, program, timeout)` is those four steps. The host must serialise
+mesh `receive` and `upgrade`; the executor counts a non-empty mailbox and refuses on it but cannot
+close it. A percept posted during the swap is consumed by the new program.
+
+An in-place upgrade copies into an arena whose scratch an upgrade grant caps at 32 KiB, so a profile
+graph with many distinct strings can be refused (`PeakCopyBudget` naming the scratch bytes, or a
+`Runtime` refusal with `ResourceLimit` when the clauses fill the rest) where a resume of the same
+agent succeeds. The refusal leaves the actor as it was.
+
+What the host keeps or loses across a swap (the same rows as `hostState()` in
+`epistemic_translate_registry.cpp`):
+
+| State                                          | In-process upgrade                      | Resume                                           |
+| ---------------------------------------------- | --------------------------------------- | ------------------------------------------------ |
+| Bindings and aliases                           | kept                                    | lost; the host rebinds                           |
+| Replay floors                                  | kept                                    | lost; relearned from the first stale advance     |
+| Outcome and change logs                        | kept                                    | lost; a resend meets the arena's dedup window    |
+| Queued readings, in-flight set                 | zero at quiescence                      | lost                                             |
+| Open charges, uncounted, refused-while-faulted | kept                                    | lost                                             |
+| Estimator replay marks                         | kept                                    | lost; one replay can count again                 |
+| Health grants                                  | kept                                    | lost; operators re-grant                         |
+| Reset marks                                    | kept                                    | lost; the arena's `reset_epoch` is authoritative |
+| Pending health tickets                         | zero at quiescence                      | refused earlier by `checkpoint`                  |
+| Health outcome ring                            | kept                                    | lost with the executor                           |
+| Health action sequence (host)                  | kept                                    | restarts; the profile's `action_seq` carries     |
+| Latch cache                                    | cleared after the commit                | the new executor's, empty                        |
+| `last_receive`, `last_contact`                 | kept                                    | cleared; liveness restarts at first contact      |
+| Admission record                               | kept until `resumeAdmission` or its ttl | not applicable                                   |
+
 ## Metaprogramming and self-modifying agents
 
 Everything so far treats a program as fixed text that runs. vagent can also treat a program as
@@ -1395,8 +2023,8 @@ This is the basis of the design's *plasticity* path: mutating behaviour structur
 state. A weight is a scalar cell; a learned plan is structure. The full contract is
 [vagent-metaprogramming.md](../design/vagent-metaprogramming.md); this section teaches the usable
 surface. As throughout this guide, each fenced unit is checked by `build/vagent check` — which now
-runs the complete parse → resolve → **expand** → check pipeline — while the runtime stories remain
-predicted behaviour until a `vagent run` command exists.
+runs the complete parse → resolve → **expand** → check pipeline — and the single-node lineage runner
+is available with `build/vagent run --engine=lineage`.
 
 ### Cells and the `cells"…"` path
 
@@ -1513,8 +2141,8 @@ resolved is refused at expand time rather than left to fail at run time.
 `static e` evaluates `e` in the compile arena and substitutes the literal result — a compile-time
 constant the language computes rather than you hand-writing it. The operand must be pure, *closed*
 (every name bound to a literal or another `static` value — a `var` or a handler local is not) and of
-a literal-expressible type: `Int`, `Float`, `Str`, `Bool` or `()`. It may not call methods, host
-functions, `run`, or read cells.
+a literal-expressible type: `Int`, `Float`, `Str` or `()`. It may not call methods, host functions,
+`run`, or read cells.
 
 **Checkable source; runtime predicted.** Save as `static_fold.vagent`.
 
@@ -1545,29 +2173,29 @@ The mutations and the read surface live behind `import std:meta`; until then `ru
 verbs are unknown names, so a unit that only uses `code"…"`/`splice`/`static` needs no import. Once
 imported, the following are available — the reads are `pure`, the rest impure:
 
-| Form                                  | Result            | Meaning                                                            |
-| ------------------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `program()`                           | `Cell`            | this agent's program-image root                                    |
-| `agent_cell()`                        | `Cell`            | this agent's own cell                                              |
-| `module_named(name)`                  | `Opt<Cell>`       | a module cell by name                                              |
-| `symbol_named(owner, name)`           | `Opt<Cell>`       | a goal/event/symbol cell on the named module                       |
-| `clauses_of(cell)`                    | `[Cell]`          | the `d.clause` rank — plans of a goal, handlers of an event type   |
-| `plan_named(qualified)`               | `Opt<Cell>`       | a clause cell by its qualified `module:Agent.plan` name            |
-| `code_named(label)`                   | `Opt<Code<Cell>>` | a fragment head by its `#label`                                    |
-| `test_of(clause)` / `body_of(clause)` | `Opt<Code<Cell>>` | the clause's `where` test / `spin` body wrapped as a `Code` handle |
-| `label_of(cell)`                      | `Opt<Str>`        | a head's `#label` or a learned clause's minted `patch:<n>`         |
-| `patch_heads(patch)`                  | `[Cell]`          | the registered heads a `d.patch` record installed, in chain order  |
-| `validate(cell)`                      | `Bool`            | well-formedness walk over a fragment head's graph                  |
-| `weight_of(cell)`                     | `Opt<Float>`      | the `d.weight`/`d.vars` scalar of a junction or named clause       |
-| `value_of(cell)`                      | `any`             | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`         |
-| `next_rand(seed)`                     | `Int`             | deterministic pseudo-random mix from a state cell's seed           |
-| `run(c)` / `run(c, [args])`           | `T`               | run a fragment in its own frame; `args` a list literal             |
-| `reify(c)`                            | `Code<T>`         | mint a fresh closed copy of a fragment                             |
+| Form                                  | Result       | Meaning                                                               |
+| ------------------------------------- | ------------ | --------------------------------------------------------------------- |
+| `program()`                           | `Cell`       | this agent's program-image root                                       |
+| `agent_cell()`                        | `Cell`       | this agent's own cell                                                 |
+| `module_named(name)`                  | `Cell`       | a module cell by name                                                 |
+| `symbol_named(owner, name)`           | `Cell`       | a goal/event/symbol cell on the named module                          |
+| `clauses_of(cell)`                    | `[Cell]`     | the `d.clause` rank — plans of a goal, handlers of an event type      |
+| `plan_named(qualified)`               | `Cell`       | a clause cell by its qualified `module:Agent.plan` name               |
+| `code_named(label)`                   | `Code<Cell>` | a fragment head by its `#label`                                       |
+| `test_of(clause)` / `body_of(clause)` | `Code<Cell>` | the clause's `where` test / `spin` body wrapped as a `Code` handle    |
+| `label_of(cell)`                      | `Str`        | a head's `#label` or a learned clause's minted `patch:<n>`            |
+| `patch_heads(patch)`                  | `[Cell]`     | registered heads recorded by a patch, in chain order                  |
+| `validate(cell)`                      | `()`         | succeeds when a fragment head's graph is well formed, fails otherwise |
+| `weight_of(cell)`                     | `Float`      | the `d.weight`/`d.vars` scalar of a junction or named clause          |
+| `value_of(cell)`                      | `any`        | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`            |
+| `next_rand(seed)`                     | `Int`        | deterministic pseudo-random mix from a state cell's seed              |
+| `run(c)` / `run(c, [args])`           | `T`          | run a fragment in its own frame; `args` a list literal                |
+| `reify(c)`                            | `Code<T>`    | mint a fresh closed copy of a fragment                                |
 
-Two honest types recur here. `Opt<…>` is a *presence guard*, not an auto-unwrapping argument —
+A lookup with no answer fails rather than returning an empty value:
 `module_named`/`symbol_named`/`plan_named`/`code_named`/`weight_of`/`test_of`/`body_of`/`label_of`
-all return one, so read them with `if [x] then … else …`, which tests presence and binds the
-unwrapped value for the `then` body. And `Code<Cell>` is the type the reflect-wrapped graphs carry
+each produce their result or fail, so a fallback is an alternative, as in
+`weight_of(c) + 0.1 | 0.1`. And `Code<Cell>` is the type the reflect-wrapped graphs carry
 (`test_of`, `body_of`, `code_named`): their produced value's type is not statically known, so `run`
 on one yields a `Cell` whose bits `value_of` reads — not a statically-typed `Int`.
 
@@ -1610,15 +2238,15 @@ agent Copier {
   }
 
   def lookup(): Cell {
-    let named := code_named("inc")
-    if [named] then run(named, [1]) else cells"##"[0]
+    run(code_named("inc"), [1]) | cells"##"[1]
   }
 }
 ```
 
 `run(copy, [41])` returns `42` — the literal's type `Code<Int>` makes the result an `Int`. The
 `lookup` method resolves the same fragment by its `#inc` label; `code_named` yields a `Code<Cell>`,
-so `run` on it returns a `Cell` rather than an `Int`.
+so `run` on it returns a `Cell` rather than an `Int` When no fragment has that label, `code_named`
+fails and `|` falls back to the empty cell.
 
 ### `graft_*` and `learn_*`: changing the behaviour structure
 
@@ -1668,18 +2296,18 @@ agent Guard {
   }
 
   on Attack as a {
-    let c := plan_named("demo:Guard.cautious")
-    if [c] then learn_where(c, code"believes threat(?t) & t > 0.9")
+    learn_where(plan_named("demo:Guard.cautious"), code"believes threat(?t) & t > 0.9")
   }
 }
 ```
 
 `plan_named` resolves the clause by its qualified `demo:Guard.cautious` name (the `module demo`
-header is what makes that module exist); `learn_where` requires the new test to be closed, re-points
-the clause's `where` at it and records the patch. Because the replaced test is program-original,
-resuming restores the skeleton's own attachment and re-applies the learned test on top — the change
-affects the *next* plan selection, since `where` is evaluated per selection. A `?t` bound inside the
-test stays inside it: a grafted test cannot export `?`-bindings to the clause body.
+header is what makes that module exist) and fails when there is none; `learn_where` requires the new
+test to be closed, re-points the clause's `where` at it and records the patch. Because the replaced
+test is program-original, resuming restores the skeleton's own attachment and re-applies the learned
+test on top — the change affects the *next* plan selection, since `where` is evaluated per
+selection. A `?t` bound inside the test stays inside it: a grafted test cannot export `?`-bindings
+to the clause body.
 
 `learn_plan` grows a clause rather than re-pointing one:
 `learn_plan("Feed", "near_water", test, body)` appends a fresh clause to `Feed`'s rank, mints its
@@ -1723,11 +2351,7 @@ agent Forager {
 
   on Meal as m {   // it worked — strengthen the whole rank
     let feed := symbol_named("demo", "Feed")
-    if [feed] then
-      for c in clauses_of(feed) do {
-        let w := weight_of(c)
-        if [w] then set_weight(c, w + 0.1) else set_weight(c, 0.1)
-      }
+    for c in clauses_of(feed) do set_weight(c, (weight_of(c) | 0.0) + 0.1)
   }
 }
 ```
@@ -1756,10 +2380,399 @@ Checking today verifies everything in these units: the `code"…"` literal parse
 type-check against their signatures, and the purity/position rules are enforced — `run` refused in a
 pure position, `splice` refused on a non-statically-known operand, `static` refused on a non-closed
 name, `validate`/`set_weight` refused on a `Code` where a `Cell` is required, and a mutating
-`cells"…%"` path refused in a pure position. The runtime behaviour the prose describes — patch
-records surviving a resume, learned clauses entering plan selection — is implemented and exercised
-by the integration tests, but `vagent` still has no `run` command: as elsewhere, a successful
-`check` verifies the source, not that a mutation executed.
+`cells"…%"` path refused in a pure position. The lineage runner executes these paths; a successful
+`check` verifies the source, while `run --engine=lineage` exercises the runtime behaviour.
+
+## Native host modules and sandboxing
+
+While pure vagent programs compile to native Vortex opcode graphs and run within the core mesh actor
+runtime, high-performance computing, domain-specific hardware accelerators, and specialized system
+integrations require native code execution. The `vagent` native subsystem
+([P20](../design/vagent-native-agent.md)) enables agents whose behavior is backed by compiled shared
+libraries (`.so`, `.dylib`, or `.dll`) while strictly preserving the agent safety contract.
+
+To external peers, spaces, and supervisory schedulers, a native agent is indistinguishable from a
+pure vagent actor. Its interface, types, and event handlers are constructed through deterministic
+native ops that produce an actor program tree identical to one parsed from source.
+
+### Isolation and the two-phase sandbox
+
+Native code never runs inside the node's supervisory process. Instead, the runtime supervisor spawns
+a dedicated, unprivileged child process: `vagent-native-host`. This native host is placed under
+rigorous OS-level sandboxing before foreign library code executes:
+
+- **Two-phase OS lockdown:**
+  - **Phase 1 (Staging & loading):** The host stages the module binary into an isolated, read-only
+    directory (`mode 0500`) owned by the supervisor. Filesystem write capabilities are revoked using
+    kernel sandboxing primitives: Linux Landlock, OpenBSD `unveil`, macOS Seatbelt, or Windows
+    AppContainer. Dynamic loading (`dlopen` with `RTLD_NOW | RTLD_GLOBAL`) loads dependencies in
+    topological order.
+  - **Phase 2 (Runtime lockdown):** Immediately following library loading, the host invokes
+    irreversible OS lockdowns: Linux seccomp-bpf filters and `PR_SET_MDWE` (Memory Deny Write
+    Execute), OpenBSD `pledge("stdio rpath recvfd")`, and Windows ACG (`ProhibitDynamicCode = 1`).
+    These prevent the creation of executable memory, memory remapping (`MREMAP_MAYMOVE`), and
+    arbitrary system calls.
+- **Dual shared-memory ring buffers:** Communication between the control plane and the native host
+  avoids kernel socket overhead. The supervisor configures two lockless ring buffers in shared
+  memory:
+  - **Ring A (`shm_a`):** Control plane to native host. The shared memory region is mapped
+    **read-only** in the native host process (`PROT_READ`).
+  - **Ring B (`shm_b`):** Native host to control plane. Mapped read-write (`PROT_READ | PROT_WRITE`)
+    for outgoing frames and consumer cursor updates.
+  - **Doorbells:** Inter-process wakeups use non-blocking eventfd doorbells on Linux, non-blocking
+    pipes on macOS/BSD, or auto-reset Event handles on Windows.
+- **No raw paths or network authority:** The sandboxed process has zero direct network sockets and
+  zero file write access. Capabilities such as interactive terminal output must be granted by the
+  operator as pre-opened file descriptors via an authority broker, never as ambient filesystem
+  paths.
+
+### Sealing native programs: `vagent native seal`
+
+A compiled native shared library is sealed into a `.vnprog` artifact containing the recorded native
+ops, module filename, and cryptographically verified digests:
+
+```sh
+build/vagent native seal build/greeter.so -o build/greeter.vnprog
+```
+
+During sealing, `vagent` executes the module's constructor twice in isolation. It compares the
+resulting op logs byte-for-byte; if any non-determinism is detected, the operation aborts with
+`NondeterministicBuild`. The generated `.vnprog` binds the op log to the SHA-256 digest of the
+shared library, establishing the immutable logical `programRef`:
+
+```text
+programRef = SHA-256(L(kProgramFormat) || L("vagent-native/1") || L(op_log) || L(module_digest))
+```
+
+### Authority ledgers: approve and withdraw
+
+When a native agent requires external device or host capabilities (such as terminal access), it must
+be approved in the deployment's authority ledger (`authorities/`):
+
+```sh
+# Grant terminal authority to a native program
+build/vagent native approve build/greeter.vnprog \
+  --kind terminal --as deployer --ledger authorities/
+
+# Revoke authority when retiring a version
+build/vagent native withdraw build/greeter.vnprog \
+  --kind terminal --as deployer --ledger authorities/
+```
+
+When executing agents with `vagent run`, operator policy is enforced via `--grant-policy`:
+`--grant-policy approved` permits execution only when an explicit, unrevoked approval entry exists
+in the specified `--ledger`.
+
+## Multi-target cluster packaging
+
+In a multi-node cluster, nodes may run on different operating systems and CPU architectures
+(`x86_64-linux-gnu`, `aarch64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-windows-msvc`).
+Furthermore, native modules often depend on third-party companion libraries (such as numerical
+kernels or specialized drivers) that cannot be assumed to exist in host system paths (`/usr/lib`).
+
+The cluster packaging specification ([P21](../design/vagent-cluster-packaging.md)) introduces the
+`.vnpkg` container format. A `.vnpkg` package bundles program definitions, target architecture
+slices, companion shared libraries, and cryptographic author signatures into a unified,
+content-addressed distribution unit.
+
+### Package kinds and architecture-agnostic `programRef`
+
+A package manifest declares one of three package kinds:
+
+- `pure`: Portable vagent source text or canonical bencoded AST.
+- `native`: Native ops with target architecture binary slices.
+- `source+native`: Source declarations binding native target implementations.
+
+To support seamless migration across heterogeneous nodes, the logical `programRef` commits to the
+program body and a canonical `targets_digest`:
+
+```text
+targets_digest = SHA-256(canonical target slices, bundled libraries, and system aliases)
+programRef     = SHA-256(L(kProgramFormat) || L("vnpkg-1") || L(kind) || L(program_body) || L(targets_digest))
+```
+
+Because `programRef` is uniform across architectures, an agent checkpointed on `x86_64` can migrate
+and resume on `aarch64` without altering identity or invalidating authority approvals.
+
+### Bundling shared libraries and security rules
+
+The packager validates every bundled dependency against strict security constraints:
+
+- **SONAME allowlist & no path traversal:** Library basenames must match clean ASCII identifiers
+  (`<= 255` bytes). Slashes, backslashes, or directory traversal (`../../`) fail with
+  `InvalidSonamePath`.
+- **System library shadowing forbidden:** Packages cannot bundle host system libraries such as
+  `libc.so.6`, `libm.so.6`, or `ld-linux-*.so.*`. Collisions fail with
+  `SystemLibraryShadowingForbidden`.
+- **Topological dependency resolution:** The packager inspects dynamic ELF tags (`DT_NEEDED`,
+  `DT_SONAME`) and sorts bundled libraries in topological load order for `dlopen`.
+- **System library aliases:** When identical interfaces have platform-varying names, aliases map
+  canonical sonames to host equivalents (e.g.,
+  `--alias x86_64-linux-gnu=libncurses.so.6:libncursesw.so.6`).
+- **Cryptographic signing:** Author provenance is signed using Ed25519 keys
+  (`--author <name> --key <path>`). Private keys must have strict file permissions `0600`.
+
+### Building and inspecting packages
+
+Build a multi-target cluster package with `vagent package`:
+
+```sh
+# Package a pure source program
+build/vagent package app.vagent -o app.vnpkg
+
+# Package a multi-target agent with bundled companion libraries
+build/vagent package app.vagent \
+  --target x86_64-linux-gnu=build/x86_64/skills.so \
+  --target aarch64-linux-gnu=build/aarch64/skills.so \
+  --bundle-lib x86_64-linux-gnu=build/x86_64/libengine.so.1 \
+  --bundle-dir aarch64-linux-gnu=build/aarch64/libs \
+  --author "alice" --key ~/.vagent/keys/alice.key \
+  -o app.vnpkg
+```
+
+Inspect a package's contents, dependencies, and cryptographic digests with `vagent package inspect`:
+
+```sh
+build/vagent package inspect app.vnpkg
+```
+
+Sample output:
+
+```text
+Package Format:    vagent-package-1
+Kind:              source+native
+Logical Ref:       sha256:d8a4e1f7c2b09a...
+Author:            alice (ed25519:3b2a104c...)
+Signature:         Valid (verified against author public key)
+
+Target: x86_64-linux-gnu
+  Module:          skills.so (size: 245,760, sha256: 4a5b6c...)
+  Bundled Libs (topological load order):
+    1. libengine.so.1 (canonical: libengine.so.1, size: 524,288, sha256: 1c2b3a...)
+  System Library Aliases:
+    - none
+
+Target: aarch64-linux-gnu
+  Module:          skills.so (size: 258,048, sha256: 7d8e9f...)
+  Bundled Libs (topological load order):
+    1. libengine.so.1 (canonical: libengine.so.1, size: 536,576, sha256: 5e6f7a...)
+  System Library Aliases:
+    - none
+```
+
+### Swarm distribution and Content-Addressed Storage (CAS)
+
+Cluster nodes store received blobs in a local Content-Addressed Store (`CAS`). Packages under 1 MiB
+are pushed inline over QUIC stream Lane 1 as `PackageBundle` records. Larger packages stream
+on-demand across cluster peers using BitTorrent piece verification and 1 KiB Merkle leaf validation,
+ensuring tamper-evident delivery before staging.
+
+## Concurrent cluster nodes and peer routing
+
+A production vagent deployment runs as a cluster of cooperating nodes. Each cluster node
+(`ClusterNode`) runs an independent `MeshActorRuntime` with its own `LocalHost` actor turn
+scheduler, non-blocking TCP listener, and inter-node peer routing engine.
+
+### Node architecture and routing rules
+
+Nodes connect to designated peers over standard TCP endpoints. When an agent on one node emits an
+event `in outer`, configured forward rules route the event across the network and deliver it
+directly into the target agent's mailbox on the receiving peer.
+
+Launch a cluster node with `vagent node`:
+
+```text
+build/vagent node \
+  --node <node-id> \
+  --listen <port> \
+  [--listen-host <host>] \
+  [--peer <peer-id>=<host:port> ...] \
+  [--forward <Event>=<target-node>:<TargetAgent> ...] \
+  --program <source.vagent|pkg.vnpkg> \
+  [--agent <AgentType>] \
+  [--arg <name=value> ...] \
+  [--send 'Event{field: value}' ...] \
+  [--timeout <duration>] \
+  [--exit-on <Event>]
+```
+
+| Option                          | Meaning                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| `--node <id>`                   | Logical node identity (e.g. `node-1`, `worker-east`).                    |
+| `--listen <port>`               | TCP port to listen for incoming cluster peer traffic (0 for dynamic).    |
+| `--peer <id>=<host:port>`       | Connect to a remote peer endpoint. Repeatable for mesh topologies.       |
+| `--forward <Ev>=<node>:<Agent>` | Forward rule: route outgoing event `Ev` to agent `Agent` on peer `node`. |
+| `--program <path>`              | Program source (`.vagent`) or cluster package (`.vnpkg`) to execute.     |
+| `--agent <type>`                | Agent type to launch on this node upon startup.                          |
+| `--arg <name=value>`            | Constructor argument passed to the launched agent.                       |
+| `--send <Event{...}>`           | Initial event delivered to the agent on this node.                       |
+| `--timeout <dur>`               | Maximum duration to run before orderly shutdown (e.g. `10s`, `30s`).     |
+| `--exit-on <Event>`             | Event type whose emission or receipt triggers immediate exit.            |
+
+### Worked example: Three-node distributed pipeline
+
+The following complete program implements a distributed sensor acquisition, processing, and auditing
+pipeline split across three cooperating cluster nodes:
+
+**Checkable source; runtime predicted.** Save as `pipeline.vagent`.
+
+```vagent
+module demo:pipeline
+
+predicate reading(batch_id: Str, sensor: Str, count: Int, raw: Int)
+predicate computed(batch_id: Str, score: Int)
+predicate audited(batch_id: Str, status: Str)
+
+event StartSensor { batch_id: Str, readings: Int, raw: Int }
+event SensorBatch { batch_id: Str, sensor_id: Str, readings_count: Int, total_raw: Int }
+event ComputeResult { batch_id: Str, node_id: Str, total_raw: Int, scaled_score: Int }
+event AuditVerdict { batch_id: Str, nodes_verified: Int, total_score: Int, status: Str }
+
+agent SensorProducer {
+  on StartSensor as s {
+    emit SensorBatch{batch_id: s.batch_id, sensor_id: "node-1-sensor", readings_count: s.readings, total_raw: s.raw} in outer
+  }
+}
+
+agent ComputeWorker {
+  on SensorBatch as b {
+    believe reading(b.batch_id, b.sensor_id, b.readings_count, b.total_raw)
+    let score := b.total_raw * 2
+    believe computed(b.batch_id, score)
+    emit ComputeResult{batch_id: b.batch_id, node_id: "node-2-compute", total_raw: b.total_raw, scaled_score: score} in outer
+  }
+}
+
+agent ClusterAuditor {
+  on ComputeResult as c {
+    if c.scaled_score >= 100 then {
+      believe audited(c.batch_id, "VERIFIED")
+      emit AuditVerdict{batch_id: c.batch_id, nodes_verified: 3, total_score: c.scaled_score, status: "VERIFIED"} in outer
+    }
+  }
+}
+```
+
+### Running the cluster pipeline
+
+Start the three nodes in order across separate terminals:
+
+```sh
+# Terminal 3: Start Node 3 (Auditor) on port 9003
+build/vagent node --node node-3 --listen 9003 \
+  --program pipeline.vagent --agent ClusterAuditor \
+  --exit-on AuditVerdict
+
+# Terminal 2: Start Node 2 (Worker) on port 9002, peering with Node 3
+build/vagent node --node node-2 --listen 9002 \
+  --peer node-3=127.0.0.1:9003 \
+  --forward ComputeResult=node-3:ClusterAuditor \
+  --program pipeline.vagent --agent ComputeWorker
+
+# Terminal 1: Start Node 1 (Sensor) on port 9001, peering with Node 2, and trigger pipeline
+build/vagent node --node node-1 --listen 9001 \
+  --peer node-2=127.0.0.1:9002 \
+  --forward SensorBatch=node-2:ComputeWorker \
+  --program pipeline.vagent --agent SensorProducer \
+  --send 'StartSensor{batch_id: "batch-101", readings: 5, raw: 75}' \
+  --timeout 5s
+```
+
+Trace across the cluster:
+
+1. Node 1 receives `StartSensor`, and `SensorProducer` emits `SensorBatch` with `total_raw: 75`.
+1. Node 1's forward rule transmits `SensorBatch` over TCP to Node 2 (`127.0.0.1:9002`).
+1. Node 2 delivers `SensorBatch` to `ComputeWorker`. The worker asserts `reading(...)`, doubles the
+   raw count (`75 * 2 = 150`), records `computed("batch-101", 150)`, and emits `ComputeResult`.
+1. Node 2's forward rule transmits `ComputeResult` over TCP to Node 3 (`127.0.0.1:9003`).
+1. Node 3 delivers `ComputeResult` to `ClusterAuditor`. Since `150 >= 100`, the auditor asserts
+   `audited("batch-101", "VERIFIED")` and emits:
+   `AuditVerdict {batch_id: "batch-101", nodes_verified: 3, status: "VERIFIED", total_score: 150}`.
+1. The `AuditVerdict` emission satisfies Node 3's `--exit-on` rule, gracefully terminating the run.
+
+## Interactive terminal dashboard
+
+`vagent tui` provides an interactive, terminal-based NCurses dashboard for monitoring live agents,
+inspecting epistemic facts and uncertainty scores, and issuing orchestration commands in real time.
+
+```sh
+# Launch interactive dashboard with an agent program
+build/vagent tui demo.vagent --agent Tracker
+
+# Run in headless mode (dumps virtual screen buffer to stdout, ideal for tests)
+build/vagent tui demo.vagent --agent Tracker --step --headless
+```
+
+**Checkable source; runtime predicted.** Save as `dashboard.vagent`.
+
+```vagent
+module demo:dashboard
+
+predicate at(who: Str, x: Float, y: Float)
+predicate status(text: Str)
+
+event Ping
+event StepTick
+
+agent Tracker {
+  var x: Float := 10.0
+  var y: Float := 20.0
+
+  on Ping {
+    believe at("scout", 12.5, 40.0)
+    x := 12.5
+    y := 40.0
+  }
+
+  on StepTick {
+    x := x + 1.0
+  }
+}
+```
+
+### The three functional panes
+
+The TUI is organized into three dedicated operational panes, toggled with the `Tab` key or number
+keys `1`, `2`, and `3`:
+
+- **Monitoring Pane (Key `1`):**
+  - **Live actor table:** Lists all living agents with their `ActorPid`, short PID, agent type,
+    name, and lifecycle state (`RUNNING`, `QUIESCENT`, `STOPPED`, `BUSY`).
+  - **Resource metrics:** Real-time displays of remaining fuel quota, CPU cycle counts, scratch
+    arena cells, and epistemic cells.
+  - **Queue statistics:** Outstanding mailbox depth, staged outbox counts, delivery drop counters,
+    malformed envelope counters, and active deadline timers.
+  - Use `Up` and `Down` arrow keys to highlight and select an actor for inspection.
+- **Querying Pane (Key `2`):**
+  - **Belief inspector:** Displays all asserted beliefs held by the selected agent, their asserting
+    sources, and status flags (`current`, `retired`, `stale`, `fact`).
+  - **Epistemic arbitration scores:** Inspects Bayesian epistemic metrics: uncertainty, certainty
+    scores (0.0 to 1.0), and incarnation numbers computed by the Vlog unification engine.
+  - **Interactive logic query bar:** Type Prolog / Vlog queries directly into the query prompt to
+    interrogate the agent's live knowledge base (e.g. `?at(Who, X, Y)`).
+- **Orchestrating Pane (Key `3`):**
+  - **Action repl:** An interactive prompt to drive, manipulate, and step actors.
+  - **Action log:** A persistent log showing execution outcomes and dispatch acknowledgments.
+
+| Command in Orchestrating Pane | Action performed                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| `step [N]`                    | Advances the runtime scheduler by N turns (default 1).                                     |
+| `advance <duration>`          | Advances the manual virtual clock (e.g. `advance 250ms`, `advance 2s`) to fire due timers. |
+| `inject <pid> <Event{...}>`   | Injects an event into the target actor's mailbox.                                          |
+| `spawn <AgentType> <name>`    | Instantiates a new agent actor under the runtime.                                          |
+| `upgrade <pid> <programRef>`  | Performs an atomic live upgrade of the target actor to a new program version.              |
+| `stop <pid>`                  | Requests an orderly shutdown and triggers the actor's `on Destroy` handler.                |
+
+### Navigation and controls
+
+| Key           | Function                                                                 |
+| ------------- | ------------------------------------------------------------------------ |
+| `Tab`         | Cycles through active panes (Monitoring -> Querying -> Orchestrating).   |
+| `1`, `2`, `3` | Direct jump to Monitoring (`1`), Querying (`2`), or Orchestrating (`3`). |
+| `Up` / `Down` | Selects previous / next actor in the monitoring table.                   |
+| `Enter`       | Submits command input or opens selected actor details.                   |
+| `s`           | Quick single-turn step from any pane.                                    |
+| `q` or `Esc`  | Exits the TUI dashboard.                                                 |
 
 ## Configuration and operational limits
 
@@ -1781,7 +2794,7 @@ an executing vagent binary.
 | `vagent.send_retry_interval` | 1s             | Spacing of redelivery attempts.                                                         |
 | `vagent.renew_fraction`      | 0.8            | Fraction of lease elapsed when renewal starts.                                          |
 | `vagent.ready_per_message`   | 4              | Wake ceiling between messages; P4 must also provide finite service.                     |
-| `vagent.compact_every`       | 64 turns       | Dead-link-run compaction, not whole-arena garbage collection.                           |
+| `vagent.compact_every`       | 0 (off)        | Dead-link-run compaction, not whole-arena garbage collection; 64 turns if unset.        |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
 by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank
@@ -1831,7 +2844,6 @@ trace does not claim to reconstruct whole-node timing or crash-safe exactly-once
 
 | Symptom                                          | Check first                                                                                                  |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| A condition containing a Bool is rejected        | Compare it explicitly with true/false; a Bool value is not a success test.                                   |
 | A fallback always succeeds                       | Parenthesize alternation on the right of comparisons.                                                        |
 | A state write vanished                           | Identify whether a branch, statement, handler or whole turn failed. `:=` does not bypass outer rollback.     |
 | The goal fails without trying to wait            | No applicable untried plan remained. Put an await inside a plan or design a bounded re-adoption policy.      |
@@ -1859,32 +2871,36 @@ The table groups words by purpose. Some words are contextual rather than reserve
 access and record keys admit words that cannot be used as bare local names. Follow the exact lexical
 rules in §8.1 of the design when choosing identifiers.
 
-| Words                                               | Role and common interaction                                                                               |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `module`, `import`, `as`                            | Logical module declaration/import, aliasing, event or await binding.                                      |
-| `record`, `event`, `extends`                        | Typed values/events and event/capacity subtype relationships; see [records](#records-named-values).       |
-| `agent`, `behavior`, `mount`, `unmount`             | Actor declaration and reusable in-actor contributions.                                                    |
-| `capacity`, `skill`, `native`, `implements`, `uses` | Method contract, implementation, host binding, and caller visibility.                                     |
-| `install`, `uninstall`                              | Add/remove a skill; replacing a conflict removes its whole implementation.                                |
-| `def`, `return`, `requires`, `ensures`              | Ordinary methods and pure call contracts; return exits a method, not an intention.                        |
-| `effect`, `preempts`, `within`                      | Asynchronous native work, explicit preemption contract and deadlines.                                     |
-| `var`, `let`, `none`                                | Persistent field, local declaration, optional absence.                                                    |
-| `if`, `then`, `else`, `not`                         | Success/failure control flow and local recovery; else associates with the nearest eligible construct.     |
-| `for`, `in`, `while`, `do`, `to`, `by`              | Deterministic traversal/loops and inclusive ranges; in/by also occur in message/delegation forms.         |
-| `predicate`, `key`, `believe`, `revise`, `forget`   | Typed fact declaration, replacement key and self-source updates.                                          |
-| `believes`, `from`, `findall`                       | Pure matching, source restriction and materialized matches.                                               |
-| `tell`, `untell`                                    | Staged source-bearing belief messages.                                                                    |
-| `goal`, `achieve`, `perform`, `maintain`            | Goal kinds; achieve at a call site also waits for a local/delegated goal.                                 |
-| `succeed`, `when`, `holds`, `drop`                  | Pure commitment conditions and explicit cancellation of an intention.                                     |
-| `plan`, `where`, `adopt`                            | Goal implementation, pure applicability and nonwaiting top-level adoption.                                |
-| `on`, `occurrence`, `priority`, `consume`           | Event handling/binding, within-event order, and stopping later handlers.                                  |
-| `emit`, `in`, `for`                                 | Stage an event, choose its space, restrict recipients.                                                    |
-| `question`, `answer`, `ask`                         | Typed read-only remote queries and a plan's wait for their result.                                        |
-| `await`, `as`, `within`                             | Wait for a fact or future event; capture the match and bound its lifetime.                                |
-| `spawn`, `self`, `parent`, `inner`, `outer`         | Named actors, family relationships and space context.                                                     |
-| `yield`, `fail`, `stop`, `terminate`                | Cooperate, fail computation, request a child's stop, or stop self.                                        |
-| `code`, `splice`, `static`, `cells`                 | Prefix forms — fragment literal, compile-time substitution/eval, arena path — contextual, not bare names. |
-| `run`, `reify`, `graft_*`, `learn_*`, `unlearn`     | `std:meta` special forms and mutation verbs — available only after `import std:meta`.                     |
+| Words                                                | Role and common interaction                                                                               |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `module`, `import`, `as`, `use`                      | Logical module declaration/import, aliasing, event or await binding.                                      |
+| `record`, `event`, `extends`                         | Typed values/events and event/capacity subtype relationships; see [records](#records-named-values).       |
+| `agent`, `behavior`, `mount`, `unmount`              | Actor declaration and reusable in-actor contributions.                                                    |
+| `capacity`, `skill`, `native`, `implements`, `uses`  | Method contract, implementation, host binding, and caller visibility.                                     |
+| `install`, `uninstall`                               | Add/remove a skill; replacing a conflict removes its whole implementation.                                |
+| `def`, `return`, `requires`, `ensures`               | Ordinary methods and pure call contracts; return exits a method, not an intention.                        |
+| `effect`, `preempts`, `within`                       | Asynchronous native work, explicit preemption contract and deadlines.                                     |
+| `var`, `let`, `none`                                 | Persistent field, local declaration, empty place.                                                         |
+| `if`, `then`, `else`, `not`                          | Success/failure control flow and local recovery; else associates with the nearest eligible construct.     |
+| `match`, `with`, `case`, `default`                   | Pattern matching and multi-arm plan discriminators/fallbacks.                                             |
+| `for`, `in`, `while`, `do`, `to`, `by`               | Deterministic traversal/loops and inclusive ranges; in/by also occur in message/delegation forms.         |
+| `scan`                                               | Structured string scanning block (`scan subject with { ... }`) with `subject()` and `pos()`.              |
+| `map`                                                | Tree-backed binary search tree associative container literal (`map { key => val }`).                      |
+| `@` / `@<id>`                                        | First-class `MicroVersion` literals (`@0`, `@2a4`) representing exact hypertime store commit points.      |
+| `predicate`, `key`, `believe`, `revise`, `forget`    | Typed fact declaration, replacement key and self-source updates.                                          |
+| `believes`, `from`, `findall`                        | Pure matching, source restriction and materialized matches.                                               |
+| `tell`, `untell`                                     | Staged source-bearing belief messages.                                                                    |
+| `goal`, `achieve`, `perform`, `maintain`             | Goal kinds; achieve at a call site also waits for a local/delegated goal.                                 |
+| `succeed`, `when`, `holds`, `drop`                   | Pure commitment conditions and explicit cancellation of an intention.                                     |
+| `plan`, `where`, `adopt`                             | Goal implementation, pure applicability and nonwaiting top-level adoption.                                |
+| `on`, `occurrence`, `priority`, `consume`            | Event handling/binding, within-event order, and stopping later handlers.                                  |
+| `emit`, `in`, `for`                                  | Stage an event, choose its space, restrict recipients.                                                    |
+| `question`, `answer`, `ask`                          | Typed read-only remote queries and a plan's wait for their result.                                        |
+| `await`, `as`, `within`                              | Wait for a fact or future event; capture the match and bound its lifetime.                                |
+| `spawn`, `image`, `self`, `parent`, `inner`, `outer` | Named actors, dynamic store image spawning, family relationships and space context.                       |
+| `yield`, `fail`, `stop`, `terminate`                 | Cooperate, fail computation, request a child's stop, or stop self.                                        |
+| `code`, `splice`, `static`, `cells`                  | Prefix forms — fragment literal, compile-time substitution/eval, arena path — contextual, not bare names. |
+| `run`, `reify`, `graft_*`, `learn_*`, `unlearn`      | `std:meta` special forms and mutation verbs — available only after `import std:meta`.                     |
 
 ## Initial boundaries and where to continue
 
@@ -1901,41 +2917,36 @@ guide's operational scenarios as runnable deployment instructions.
 
 ## Appendix A: Implementation status
 
-Implementation is proceeding in iterations. `check` checks source, and `run` drives one source
-file's agent on a single node. You can practice writing accepted units and diagnosing rejected edits
-today. Most runtime stories in this guide teach the specified language for the future executor.
+`vagent check` validates standalone source; `vagent check-runtime` checks the runtime dialect.
+`vagent run` supports the runtime and lineage engines, with the latter exercising the self-hosted
+metaprogramming path. Runtime commands also include cluster nodes, packaging, native-host
+management, and the TUI; examples below distinguish syntax checking from runtime execution.
 
-| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                          |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                           |
-| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                         |
-| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                     |
-| Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form. |
-| REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                       |
-| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                      |
-| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                 |
-| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                  |
+| Area                                  | Status and what it means for this guide                                                                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Syntax, types and static restrictions | `build/vagent check FILE...` runs parse, resolve, expand, and check; `check-runtime` validates the runtime compiler dialect.                               |
+| Metaprogramming                       | `code"…"`, `Code<T>`, `cells"…"`, `splice`/`static`, and `std:meta` check and expand; use the lineage engine to execute supported meta operations.         |
+| Internal Vortex compiler              | Programs compile to Vortex opcode graphs and run through `LocalHost`/`AgentExecutor` or the single-node `MeshActorRuntime`/`VagentAdapter` lineage runner. |
+| Running an agent                      | `vagent run FILE [--engine runtime\|lineage] [--agent NAME] [--arg K=V] [--send ...] [--advance DUR]` runs a local agent; the default engine is `runtime`. |
+| Cluster nodes and routing             | `vagent node` runs concurrent nodes with non-blocking TCP peer routing.                                                                                    |
+| Cluster packaging                     | `vagent package` builds or inspects multi-target `.vnpkg` packages with bundled libraries and author provenance.                                           |
+| Native host sandbox                   | `vagent native seal`, `approve`, and `withdraw` manage sandboxed `.vnprog` modules.                                                                        |
+| Terminal user interface (TUI)         | `vagent tui` launches the interactive NCurses dashboard for monitoring, querying, and orchestrating agents.                                                |
+| Deferred extensions                   | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations, and shared programs remain deferred.                    |
 
-Use the implementation's tests and progress record to determine which stage has passed its gates. Do
-not infer that a feature executes because its syntax is accepted. In particular, static checking
-neither sends messages nor starts agents, devices, timers or a network listener.
-
-The checker currently handles standalone source units. Cross-file imports are refused; standard
-module aliases/selectors and global goal/plan templates checked in an adopting agent's scope still
-have known checking gaps. Acceptance of those forms is not yet a complete conformance check. See the
-[implementation progress record](../design/vagent-implementation.md) for the remaining work and
-verified test results.
-
-### Checker command reference
+### Command line reference
 
 ```text
 build/vagent --help
 build/vagent check FILE...
 build/vagent check -
-build/vagent run FILE [--send 'EVENT{f: v, ...}']...
+build/vagent check-runtime [--upgrade] FILE...
+build/vagent run FILE [--engine runtime|lineage] [--agent NAME] [--arg K=V] [--send 'Event{...}'] [--advance DUR] [--turns N]
+build/vagent node --node ID --listen PORT [--peer ID=HOST:PORT] [--forward EV=NODE:AGENT] --program PROG
+build/vagent package INPUTS... -o PKG.vnpkg [--target TRIPLE=SO] [--bundle-lib TRIPLE=SO] [--bundle-dir TRIPLE=DIR]
+build/vagent package inspect FILE.vnpkg
+build/vagent native seal MODULE.so [-o PROG.vnprog]
+build/vagent native approve TARGET --kind KIND [--as AUTHOR] [--ledger DIR]
+build/vagent native withdraw TARGET --kind KIND [--as AUTHOR] [--ledger DIR]
+build/vagent tui [FILE] [--agent NAME] [--step] [--headless]
 ```
-
-`-` reads one standalone unit from standard input. Success prints `FILENAME: checked`; rejected
-source reports its location and reason. Exit status 0 means every supplied file was accepted, 1
-means a source or read error, and 2 means incorrect command usage. Files are checked independently;
-passing several files does not link their modules.

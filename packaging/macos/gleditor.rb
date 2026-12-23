@@ -35,6 +35,7 @@ class Gleditor < Formula
   depends_on "libtorrent-rasterbar"
   depends_on "libunibreak"
   depends_on "lmdb"
+  depends_on "ncurses"
   depends_on "openssl@3"
   depends_on "poppler"
   depends_on "rnp"

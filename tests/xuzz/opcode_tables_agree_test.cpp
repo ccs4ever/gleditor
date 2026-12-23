@@ -106,6 +106,16 @@ constexpr bool expectedMemoizable(const OpcodeKind kind) {
   case OpcodeKind::ToUpper:
   case OpcodeKind::Pow:
   case OpcodeKind::IsNumber:
+  // The string and elementary math rows came from the self-hosting compiler's
+  // pure set, where they sat beside Trim and ToLower.
+  case OpcodeKind::StrLen:
+  case OpcodeKind::ByteAt:
+  case OpcodeKind::StrSlice:
+  case OpcodeKind::IntToStr:
+  case OpcodeKind::StrToInt:
+  case OpcodeKind::Exp:
+  case OpcodeKind::Ln:
+  case OpcodeKind::Sqrt:
     return true;
   default:
     return false;
@@ -128,7 +138,7 @@ TEST(OpcodeTablesAgreeTest, MemoizationIsExplicitOptInForEveryRow) {
     EXPECT_EQ(row.memoizable, expectedMemoizable(row.kind)) << row.identifier;
     if (row.memoizable) ++eligible;
   }
-  EXPECT_EQ(eligible, 25U);
+  EXPECT_EQ(eligible, 33U);
 }
 
 // OA-P: publication is a route, not a guess from an opcode's name. The
@@ -151,6 +161,7 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::CellOfInt:
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
+  case OpcodeKind::ScanPush:
     return OutputPublication::Reference;
   case OpcodeKind::BoxScalar:
   case OpcodeKind::CurrentTimestamp:
@@ -162,6 +173,8 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::ProbeNamedLink:
   case OpcodeKind::MaskLinks:
   case OpcodeKind::RelationNext:
+  case OpcodeKind::Point:
+  case OpcodeKind::ScopedEvaluate:
     return OutputPublication::Executor;
   case OpcodeKind::New:
   case OpcodeKind::Clone:
@@ -209,6 +222,7 @@ constexpr bool expectedFrameCondition(const OpcodeKind kind) {
   case OpcodeKind::TailInvokeFrame:
   case OpcodeKind::GroupBegin:
   case OpcodeKind::GroupNext:
+  case OpcodeKind::ScopedEvaluate:
     return true;
   default:
     return false;
@@ -261,19 +275,19 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
   }
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
-      13U);
+      14U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::AtomicReference)],
             2U);
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Executor)],
-      7U);
+      9U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::Structural)],
             3U);
   EXPECT_EQ(typedCarriers, 4U);
   EXPECT_EQ(rawSnapshots, 10U);
-  EXPECT_EQ(frameRows, 5U);
+  EXPECT_EQ(frameRows, 6U);
   EXPECT_EQ(probeRows, 2U);
 }
 
@@ -617,7 +631,7 @@ TEST(OpcodeTablesAgreeTest, TheVmRefusesAnOperandCountOtherThanTheRows) {
     const auto &row = opcodeInfo(kind);
     ASSERT_FALSE(row.in.variadic() && row.out.variadic()) << row.identifier;
     // One input too many, and (separately) one output too many.
-    for (const auto [inputs, outputs] :
+    for (const auto &[inputs, outputs] :
          {std::pair<std::size_t, std::size_t>{row.in.fixed + 1U, row.out.fixed},
           std::pair<std::size_t, std::size_t>{row.in.fixed,
                                               row.out.fixed + 1U}}) {

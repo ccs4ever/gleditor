@@ -258,8 +258,9 @@ struct FrameTestAccess {
     auto stream             = std::make_shared<std::vector<CellRef>>(1, named);
     vm.opcodeMap_[key]      = OpcodeKind::Nop;
     vm.cellReferences_[key] = named;
-    vm.streams_[key]        = stream;
-    vm.iterators_[key]      = std::make_shared<IteratorState>(
+    vm.valueReferenceSlots_.insert(key);
+    vm.streams_[key]   = stream;
+    vm.iterators_[key] = std::make_shared<IteratorState>(
         SequenceIteratorState{.chunks = {stream}});
     vm.streamSlots_.insert(key);
     vm.iteratorSlots_.insert(key);

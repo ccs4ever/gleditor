@@ -78,7 +78,17 @@ struct LoweredImage {
   /// `vagent.declarations` block, whose `+d.decl` rank holds every
   /// declaration symbol and whose `+d.holder` names the agent.
   CellRef declarations{noCell};
+  /// The module cell a member's binds.ownModule reads: the declaration
+  /// table, which the runner registers as the module's image.
+  CellRef ownModule{noCell};
+  // `agentCell` is the *primary* agent — the first `agent` decl, which
+  // genesis binds as the actor's self and every external consumer
+  // (executor, ImageSpawner, the test suite) reads. `agents` is the
+  // full declared-agent set in declaration order, chained on
+  // `+d.agents` from the primary. A single-agent program has
+  // agents == {agentCell}.
   CellRef agentCell{noCell};
+  std::vector<CellRef> agents;
   /// The Initializer's status op (module.hpp).
   CellRef initializer{noCell};
   /// The finalizeProgramImage-shaped record of `ops`, filed on the

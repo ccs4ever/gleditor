@@ -148,6 +148,14 @@ enum class RoutineKind : std::uint8_t {
   GoalIf,
   GoalWhile,
   GoalUntil,
+  GoalTab,
+  GoalMove,
+  GoalMatch,
+  GoalFind,
+  GoalUpto,
+  GoalAny,
+  GoalMany,
+  GoalBal,
   /// A host's routines (std:ui, std:bridge, installed by VortexHost): the
   /// host owns the effect, so running the routine only acknowledges. Each
   /// carries its own label.
@@ -160,7 +168,7 @@ struct RoutineRow {
   RoutineKind kind;
   std::string_view label;
 };
-inline constexpr std::array<RoutineRow, 21> kRoutineTable{{
+inline constexpr std::array<RoutineRow, 29> kRoutineTable{{
     {RoutineKind::ArrayIota, "#ARRAY_IOTA"},
     {RoutineKind::ArrayTally, "#ARRAY_TALLY"},
     {RoutineKind::ArrayTake, "#ARRAY_TAKE"},
@@ -182,6 +190,14 @@ inline constexpr std::array<RoutineRow, 21> kRoutineTable{{
     {RoutineKind::GoalIf, "#GOAL_IF"},
     {RoutineKind::GoalWhile, "#GOAL_WHILE"},
     {RoutineKind::GoalUntil, "#GOAL_UNTIL"},
+    {RoutineKind::GoalTab, "#GOAL_TAB"},
+    {RoutineKind::GoalMove, "#GOAL_MOVE"},
+    {RoutineKind::GoalMatch, "#GOAL_MATCH"},
+    {RoutineKind::GoalFind, "#GOAL_FIND"},
+    {RoutineKind::GoalUpto, "#GOAL_UPTO"},
+    {RoutineKind::GoalAny, "#GOAL_ANY"},
+    {RoutineKind::GoalMany, "#GOAL_MANY"},
+    {RoutineKind::GoalBal, "#GOAL_BAL"},
 }};
 
 /// The label a routine kind's cell is minted with; empty for Acknowledge.
@@ -260,6 +276,13 @@ public:
   [[nodiscard]] std::expected<std::vector<CellValue>, HostRoutineRefusal>
   runHostRoutine(CellRef entry, std::span<const CellValue> args);
 
+  /// Services a `#`-labelled host operation the vagent compiler emits inline
+  /// (maps, ranks, ranges, hypertime, zigzag cell access, env, io), a native
+  /// routine, or a wing routine, over @p args: its results, empty when it
+  /// produced none. The VM's host-op handler is the caller (host_ops.cpp).
+  std::vector<CellValue> serviceHostOp(CellRef fnOp,
+                                       const std::vector<CellValue> &args);
+
   // -- Module 1: std:memoize --------------------------------------------------
   /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
   /// An opcode whose row is not memoizable is refused by name before any pin
@@ -318,9 +341,14 @@ public:
   }
 
   // -- Module 5: std:collections ----------------------------------------------
-  /// The head of a non-empty list; nullopt is a valid empty list.
+  /// The head of a non-empty list; empty input names `emptyListCell()`.
   std::optional<CellRef> createList(const std::vector<CellValue> &items,
                                     std::optional<DimRef> dim = std::nullopt);
+  /// The element sequence of either rank shape — the compiler's
+  /// container head (-grab→ e0 -step→ e1…) and the stdlib's own
+  /// element-headed chain — normalized to rendered values.
+  [[nodiscard]] std::vector<CellValue>
+  rankElements(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   [[nodiscard]] std::vector<CellValue>
   listToVector(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   void pushBack(CellRef head, const CellValue &val,
@@ -333,13 +361,6 @@ public:
                                   std::optional<DimRef> dim = std::nullopt);
   [[nodiscard]] std::size_t
   listLength(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
-
-  CellRef createMap();
-  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val);
-  [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
-                                                std::string_view key) const;
-  [[nodiscard]] bool mapHas(CellRef mapRoot, std::string_view key) const;
-  [[nodiscard]] std::vector<std::string> mapKeys(CellRef mapRoot) const;
 
   /// The first cell and dimensions; a zero-sized grid has no head but retains
   /// its shape in the result.
@@ -396,9 +417,8 @@ public:
   CellRef addClause(CellRef predCell, CellRef headTerm,
                     std::span<const CellRef> bodyGoals = {});
 
-  void setBoundStore(const xanadu::Store *store) noexcept {
-    boundStore_ = store;
-  }
+  void setBoundStore(xanadu::Store *store) noexcept { boundStore_ = store; }
+  [[nodiscard]] xanadu::Store *boundStore() noexcept { return boundStore_; }
   [[nodiscard]] const xanadu::Store *boundStore() const noexcept {
     return boundStore_;
   }
@@ -573,6 +593,91 @@ public:
   std::optional<CellRef> zzDelete(CellRef cell);
   std::optional<CellRef> zzCloneToChain(CellRef symbolOp, CellRef targetCell);
   std::optional<CellRef> zzDuplicate(CellRef cell);
+  std::optional<CellRef> zzMakeCell(std::string_view text);
+  [[nodiscard]] std::optional<std::string> zzTextOf(CellRef cell);
+  bool zzSetText(CellRef cell, std::string_view text);
+  bool zzSetValue(CellRef cell, const CellValue &val);
+  [[nodiscard]] std::optional<DimRef> zzResolveDim(std::string_view name);
+  std::optional<std::string>
+  zzPromote(CellRef root, std::optional<std::size_t> maxOps = std::nullopt);
+
+  // -- Module 11: std:env -----------------------------------------------------
+  void setArgs(std::vector<std::string> args) { cliArgs_ = std::move(args); }
+  [[nodiscard]] const std::vector<std::string> &args() const noexcept {
+    return cliArgs_;
+  }
+  std::optional<CellRef> envArgs();
+  [[nodiscard]] std::optional<std::string> envGetVar(std::string_view key);
+
+  // -- Module 12: std:io ------------------------------------------------------
+  [[nodiscard]] std::optional<std::string> ioReadFile(std::string_view path);
+  [[nodiscard]] std::optional<std::string> ioReadStdin();
+  void ioPrint(std::string_view text);
+  void ioEprint(std::string_view text);
+
+  // -- Module 13: std:map -----------------------------------------------------
+  CellRef createMap();
+  /// `marks` is the P39 license bitmask (mapSetMarkKey/mapSetMarkValue):
+  /// bit 0 marks the key slot, bit 1 the value slot, and only when that
+  /// slot's stored payload decodes to an ephemeral cell index.
+  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, const char *key, const CellValue &val,
+              std::int64_t marks = 0) {
+    mapSet(mapRoot, std::string_view(key), val, marks);
+  }
+  [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
+                                                const CellValue &key) const;
+  [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
+                                                std::string_view key) const;
+  [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
+                                                const char *key) const {
+    return mapGet(mapRoot, std::string_view(key));
+  }
+  [[nodiscard]] bool mapHas(CellRef mapRoot, const CellValue &key) const;
+  [[nodiscard]] bool mapHas(CellRef mapRoot, std::string_view key) const;
+  [[nodiscard]] bool mapHas(CellRef mapRoot, const char *key) const {
+    return mapHas(mapRoot, std::string_view(key));
+  }
+  [[nodiscard]] std::vector<CellValue> mapKeys(CellRef mapRoot) const;
+  [[nodiscard]] std::size_t mapLen(CellRef mapRoot) const;
+  [[nodiscard]] std::optional<CellRef> mapKeyCell(CellRef mapRoot,
+                                                  const CellValue &key) const;
+  [[nodiscard]] std::optional<CellRef> mapKeyCell(CellRef mapRoot,
+                                                  std::string_view key) const;
+  [[nodiscard]] std::optional<CellRef> mapKeyCell(CellRef mapRoot,
+                                                  const char *key) const {
+    return mapKeyCell(mapRoot, std::string_view(key));
+  }
+
+  // -- Module 14: std:hypertime -----------------------------------------------
+  // Decodes a "@…"/HEAD cell argument to a MicroversionId for the hyper ops.
+  [[nodiscard]] std::optional<xanadu::MicroversionId>
+  resolveMvArg(std::string_view text);
+  [[nodiscard]] std::optional<std::int64_t> hyperCmp(std::string_view a,
+                                                     std::string_view b);
+  [[nodiscard]] std::optional<std::string> hyperLca(std::string_view a,
+                                                    std::string_view b);
+  [[nodiscard]] std::vector<std::string> hyperPath(std::string_view v);
+  [[nodiscard]] bool hyperIsAncestorOf(std::string_view a, std::string_view d);
+  [[nodiscard]] std::optional<std::int64_t> hyperDepth(std::string_view v);
+  [[nodiscard]] std::optional<std::string>
+  hyperJumpAncestor(std::string_view v, std::int64_t steps);
+  [[nodiscard]] std::optional<std::string> hyperParent(std::string_view v);
+  [[nodiscard]] std::optional<std::string> hyperNext(std::string_view v);
+  [[nodiscard]] std::optional<std::vector<std::string>>
+  hyperChildren(std::string_view v);
+  [[nodiscard]] std::optional<std::string> hyperBranch(std::string_view v,
+                                                       std::int64_t ordinal);
+  [[nodiscard]] std::string hyperBranchLetters(std::int64_t ordinal);
+  [[nodiscard]] std::optional<std::string> hyperLatest();
+  [[nodiscard]] std::optional<std::string> hyperHead();
+  [[nodiscard]] std::vector<std::string> hyperHeads();
+  bool hyperRepointHead(std::string_view v);
+  [[nodiscard]] std::optional<std::string> hyperToStr(std::string_view v);
+  [[nodiscard]] std::optional<std::string> hyperParse(std::string_view s);
 
   // -- Module 11: std:gc ------------------------------------------------------
   std::size_t gcSweep();
@@ -683,10 +788,64 @@ public:
   [[nodiscard]] std::optional<CellRef> scanSubject() const;
   /// &pos: the current cursor's content as a 1-based position.
   [[nodiscard]] std::optional<std::int64_t> scanPos() const;
+  /// Test &pos against @p target (normalizing negative indices: i <= 0 -> len +
+  /// 1 + i), or return current &pos when target is nullopt.
+  std::optional<std::int64_t>
+  scanPos(std::optional<std::int64_t> target,
+          std::optional<CellRef> cursor = std::nullopt);
+  /// tab: moves 1-based &pos to @p targetPos (normalizing non-positive: len + 1
+  /// + i), producing the traversed substring. Fails (nullopt) and leaves &pos
+  /// unchanged if targetPos is out of bounds (< 1 || > len + 1).
+  std::optional<std::string>
+  scanTab(std::int64_t targetPos, std::optional<CellRef> cursor = std::nullopt);
+  /// move: relative tab(&pos + offset), producing traversed substring.
+  std::optional<std::string>
+  scanMove(std::int64_t offset, std::optional<CellRef> cursor = std::nullopt);
+  /// match: tests if subject starting at &pos begins with @p prefix.
+  /// If match: returns &pos + prefix.size() WITHOUT advancing &pos.
+  std::optional<std::int64_t>
+  scanMatch(std::string_view prefix,
+            std::optional<CellRef> cursor = std::nullopt);
+  /// find: generates 1-based start positions in subject at or after &pos where
+  /// @p needle occurs, WITHOUT advancing &pos.
+  std::vector<std::int64_t>
+  scanFind(std::string_view needle,
+           std::optional<CellRef> cursor = std::nullopt);
+  /// upto: generates 1-based positions in subject at or after &pos whose
+  /// character is in @p cset, WITHOUT advancing &pos.
+  std::vector<std::int64_t>
+  scanUpto(std::string_view cset, std::optional<CellRef> cursor = std::nullopt);
+  /// any: tests if character at &pos is in @p cset. If so, returns &pos + 1
+  /// WITHOUT advancing &pos.
+  std::optional<std::int64_t>
+  scanAny(std::string_view cset, std::optional<CellRef> cursor = std::nullopt);
+  /// many: matches longest non-empty run of characters from @p cset starting
+  /// at &pos. Returns 1-based position past matched run WITHOUT advancing &pos.
+  std::optional<std::int64_t>
+  scanMany(std::string_view cset, std::optional<CellRef> cursor = std::nullopt);
+  /// bal: generates 1-based positions in subject at or after &pos where a
+  /// character from @p cset occurs outside balanced open/close delimiters,
+  /// WITHOUT advancing &pos.
+  std::vector<std::int64_t>
+  scanBal(std::string_view cset, std::string_view open = "(",
+          std::string_view close        = ")",
+          std::optional<CellRef> cursor = std::nullopt);
   /// Set &pos on the current cursor. A write under a live mark is trailed,
   /// so an enclosing #Fail restores it (spec section 6.2). false when no
   /// scan is open.
   bool scanSetPos(std::int64_t pos);
+
+  // String Scanning goal routines (spec section 6.2)
+  std::optional<std::string> goalTab(std::int64_t targetPos);
+  std::optional<std::string> goalMove(std::int64_t delta);
+  std::optional<std::int64_t> goalMatch(std::string_view prefix);
+  std::optional<std::int64_t> goalMany(std::string_view charset);
+  std::optional<std::int64_t> goalUpto(std::string_view charset);
+  std::optional<std::int64_t> goalAny(std::string_view charset);
+  std::optional<std::int64_t> goalFind(std::string_view needle);
+  std::optional<std::int64_t>
+  goalPos(std::optional<std::int64_t> target = std::nullopt);
+  std::optional<std::string> goalSubjectText();
 
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
   /// Exports one module with abi::exportModule, bounded by
@@ -723,9 +882,6 @@ private:
   CellRef copyValueCell(CellRef source);
   /// @p dim, or d.step when a list builtin was handed no dimension.
   [[nodiscard]] DimRef listDim(std::optional<DimRef> dim) const noexcept;
-  /// The key cell on @p mapRoot's d.vars rank reading @p key.
-  [[nodiscard]] std::optional<CellRef> mapKeyCell(CellRef mapRoot,
-                                                  std::string_view key) const;
   /// The cell @p r hops along @p dRow then @p c along @p dCol from the root.
   [[nodiscard]] std::optional<CellRef> gridCell(CellRef gridRoot, std::size_t r,
                                                 std::size_t c, DimRef dRow,
@@ -750,11 +906,39 @@ private:
   void buildGCModule(abi::ModuleInstaller &mod);
   void buildNavModule(abi::ModuleInstaller &mod);
   void buildShapeModule(abi::ModuleInstaller &mod);
+  void buildEnvModule(abi::ModuleInstaller &mod);
+  void buildIoModule(abi::ModuleInstaller &mod);
+  void buildMapModule(abi::ModuleInstaller &mod);
+  void buildHypertimeModule(abi::ModuleInstaller &mod);
 
   VortexCore &core_;
   VortexVM &vm_;
   DimRef scanDim_;
-  const xanadu::Store *boundStore_{nullptr};
+  /// std:map's binary-tree branch dims, minted beside d.scan.
+  DimRef mapLeftDim_;
+  DimRef mapRightDim_;
+  std::optional<DimRef> mapHeightDim_;
+
+  // -- std:map AVL balancing (Track 1C) ---------------------------------------
+  /// The dim map nodes record subtree heights on, minted on first use.
+  [[nodiscard]] DimRef mapHeightDim();
+  /// @p node's recorded +d.height payload, or nullopt when absent/corrupt.
+  [[nodiscard]] std::optional<std::int64_t> mapStoredHeight(CellRef node) const;
+  /// @p node's subtree height, deriving and caching it on first touch.
+  [[nodiscard]] std::int64_t mapNodeHeight(CellRef node);
+  /// Rewrite @p node's +d.height payload in place.
+  void mapSetNodeHeight(CellRef node, std::int64_t height);
+  /// Refresh @p node's +d.height from its children's recorded heights.
+  void mapUpdateHeight(CellRef node);
+  /// @p node's child on d.left (left=true) or d.right.
+  [[nodiscard]] std::optional<CellRef> mapChild(CellRef node, bool left) const;
+  /// Rotations of the subtree rooted at @p x; @return its new root.
+  CellRef mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
+                        DimRef parentDim);
+  CellRef mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
+                         DimRef parentDim);
+  xanadu::Store *boundStore_{nullptr};
+  std::vector<std::string> cliArgs_;
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller
   /// (the mesh evaluator's budget.maxCycles) sets it.
   std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
@@ -782,6 +966,21 @@ private:
   /// The module cells the installer wrote on this core.
   std::unordered_set<CellRef> installerModules_;
   bool ranInPlace_{false};
+
+  // Routine entries that are `#`-labelled Nops re-enter serviceHostOp() through
+  // the VM host-op bridge when their spawnCursor'd run steps the entry opcode.
+  // The stack names the entries currently mid-run so that re-entry returns
+  // inert instead of recursing; the entry's own step is a marker, the bound
+  // wings carry the call.
+  struct HostOpSuppression {
+    VortexStdLib &owner;
+    CellRef op;
+    HostOpSuppression(VortexStdLib &o, CellRef c) : owner(o), op(c) {
+      owner.suppressedHostOps_.push_back(c);
+    }
+    ~HostOpSuppression() { owner.suppressedHostOps_.pop_back(); }
+  };
+  std::vector<CellRef> suppressedHostOps_;
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
   CellRef goalHalt_{noCell};     ///< the produce-side Jump target

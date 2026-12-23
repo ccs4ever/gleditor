@@ -181,28 +181,29 @@ std::optional<std::int64_t> settingDefault(const std::string_view name) {
   return std::nullopt;
 }
 
-TEST(VortexCallLimitsTest,
-     TheFourteenLimitsAreSettingsSeededWithTheirDefaults) {
+TEST(VortexCallLimitsTest, TheFifteenLimitsAreSettingsSeededWithTheirDefaults) {
   namespace keys = xanadu::settings;
   const RuntimeLimits limits;
   const auto expect = [](const std::string_view key, const auto value) {
     EXPECT_EQ(settingDefault(key), static_cast<std::int64_t>(value)) << key;
   };
-  expect("vortex.module.max_closure_cells", limits.moduleMaxClosureCells);
-  expect("vortex.module.max_manifest_bytes", limits.moduleMaxManifestBytes);
-  expect("vortex.module.max_descriptor_records",
+  expect(keys::kVortexModuleMaxClosureCells, limits.moduleMaxClosureCells);
+  expect(keys::kVortexModuleMaxCompilerClosureCells,
+         limits.moduleMaxCompilerClosureCells);
+  expect(keys::kVortexModuleMaxManifestBytes, limits.moduleMaxManifestBytes);
+  expect(keys::kVortexModuleMaxDescriptorRecords,
          limits.moduleMaxDescriptorRecords);
-  expect("vortex.module.max_dependencies", limits.moduleMaxDependencies);
-  expect("vortex.abi.max_handles", limits.abiMaxHandles);
-  expect("vortex.abi.max_scope_depth", limits.abiMaxScopeDepth);
-  expect("vortex.abi.reclaim_cells", limits.abiReclaimCells);
-  expect("vortex.call.max_fuel", limits.callMaxFuel);
-  expect("vortex.call.max_cells", limits.callMaxCells);
-  expect("vortex.call.max_scratch_bytes", limits.callMaxScratchBytes);
-  expect("vortex.call.max_depth", limits.callMaxDepth);
-  expect("vortex.call.max_cycles", limits.callMaxCycles);
-  expect("vortex.goal.max_iterations", limits.goalMaxIterations);
-  expect("vortex.mesh.max_artifact_nodes", limits.meshMaxArtifactNodes);
+  expect(keys::kVortexModuleMaxDependencies, limits.moduleMaxDependencies);
+  expect(keys::kVortexAbiMaxHandles, limits.abiMaxHandles);
+  expect(keys::kVortexAbiMaxScopeDepth, limits.abiMaxScopeDepth);
+  expect(keys::kVortexAbiReclaimCells, limits.abiReclaimCells);
+  expect(keys::kVortexCallMaxFuel, limits.callMaxFuel);
+  expect(keys::kVortexCallMaxCells, limits.callMaxCells);
+  expect(keys::kVortexCallMaxScratchBytes, limits.callMaxScratchBytes);
+  expect(keys::kVortexCallMaxDepth, limits.callMaxDepth);
+  expect(keys::kVortexCallMaxCycles, limits.callMaxCycles);
+  expect(keys::kVortexGoalMaxIterations, limits.goalMaxIterations);
+  expect(keys::kVortexMeshMaxArtifactNodes, limits.meshMaxArtifactNodes);
 }
 
 // Each default is the existing limit it inherits (§7.8), so moving a literal

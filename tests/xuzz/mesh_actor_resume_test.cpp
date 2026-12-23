@@ -56,16 +56,16 @@ protected:
   ~MeshActorResumeTest() override { std::filesystem::remove_all(directory); }
 
   ActorGrant grant(const ActorMessage &message, std::string base) {
-    return {message.programRef,
-            std::move(base),
-            100000,
-            10000,
-            0,
-            32768,
-            100,
-            65536,
-            wall + 100s,
-            true};
+    return {.programRef      = message.programRef,
+            .baseRef         = std::move(base),
+            .maxInstructions = 100000,
+            .maxCells        = 10000,
+            .maxOutputBytes  = 32768,
+            .maxSolutions    = 100,
+            .maxMailboxBytes = 65536,
+            .expiresAt       = wall + 100s,
+            .immutable       = true,
+            .maxLiveCells    = 0};
   }
 
   void configure(MeshActorRuntime &runtime, bool resuming = false) {

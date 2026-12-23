@@ -1,0 +1,39 @@
+Running main() from gmock_main.cc
+Note: Google Test filter = *S0Spike*:Translate.AnUpgradeWithinTheScratchBudgetCarriesAndIsMeasured
+[==========] Running 4 tests from 2 test suites.
+[----------] Global test environment set-up.
+[----------] 3 tests from S0Spike
+[ RUN      ] S0Spike.LaunchArenaBudgetAndPinLifecycleInRealActorTurn
+[2026-12-14 11:46:42.809] [vortex.agent] [warning] epistemic cells 24576 cannot hold 128 sources at their health bound (206 cells each with the profile): ingestion refuses EpistemicBudget once the reserve does not fit
+[2026-12-14 11:46:42.844] [vortex.agent] [warning] epistemic cells 24576 cannot hold 128 sources at their health bound (206 cells each with the profile): ingestion refuses EpistemicBudget once the reserve does not fit
+S0-LAUNCH baseline_slots=40846 s0_delta_slots=703 total_slots=41549 baseline_scratch=37081 s0_delta_scratch=2395 total_scratch=39476
+S0-VALUE outcome=Value score=2.345207879911715 expected=2.345207879911715 best_handle=2147525602 handleTarget=2147525575 (obs[1]=2147525575) pins_after=0
+S0-EMPTY outcome=Empty dropped=0 pins_after=0
+S0-REFUSED-TURN dropped=1 failed.epistemic.CallbackFault=1 pins_after=0
+S0-REFUSED-DIRECT outcome=Refused error=CallbackFault has_payload=0
+[       OK ] S0Spike.LaunchArenaBudgetAndPinLifecycleInRealActorTurn (78 ms)
+[ RUN      ] S0Spike.TenRepeatedInvocationsZeroLeakAndWorkCharges
+[2026-12-14 11:46:42.888] [vortex.agent] [warning] epistemic cells 24576 cannot hold 128 sources at their health bound (206 cells each with the profile): ingestion refuses EpistemicBudget once the reserve does not fit
+S0-10X-TURNS epist_live_delta=0 dest_live_delta=0 pins_delta=0 arena_slots_delta_10x=390 (per_turn=39.0) vm_cycles_10x=3400 (per_turn=340.0)
+S0-ISOLATED-SCOPE vm_steps=18 vm_cycles=17 scope_codec_work=3716 post_release_pub_slots=11 post_release_pub_scratch_bytes=43
+[       OK ] S0Spike.TenRepeatedInvocationsZeroLeakAndWorkCharges (51 ms)
+[ RUN      ] S0Spike.LedgerEntryCellCensusP25
+P2-5-CENSUS base_10_fields_scalar_pred         cells=22 scratch_bytes=142 fit_in_24576=1117
+P2-5-CENSUS base_10_fields_opt_pred_none       cells=22 scratch_bytes=144 fit_in_24576=1117
+P2-5-CENSUS base_10_fields_opt_pred_some       cells=23 scratch_bytes=152 fit_in_24576=1068
+P2-5-CENSUS base+4feat_list_float              cells=28 scratch_bytes=160 fit_in_24576=877
+P2-5-CENSUS base+4feat_record_named            cells=33 scratch_bytes=181 fit_in_24576=744
+P2-5-CENSUS base+4feat_list_kv_records         cells=48 scratch_bytes=232 fit_in_24576=512
+[       OK ] S0Spike.LedgerEntryCellCensusP25 (0 ms)
+[----------] 3 tests from S0Spike (130 ms total)
+
+[----------] 1 test from Translate
+[ RUN      ] Translate.AnUpgradeWithinTheScratchBudgetCarriesAndIsMeasured
+[2026-12-14 11:46:42.939] [vortex.agent] [warning] epistemic cells 24576 cannot hold 128 sources at their health bound (206 cells each with the profile): ingestion refuses EpistemicBudget once the reserve does not fit
+T1C-MEASURE upgrade cells=1163 charges=17149 per_cell=14.75
+[       OK ] Translate.AnUpgradeWithinTheScratchBudgetCarriesAndIsMeasured (229 ms)
+[----------] 1 test from Translate (229 ms total)
+
+[----------] Global test environment tear-down
+[==========] 4 tests from 2 test suites ran. (360 ms total)
+[  PASSED  ] 4 tests.

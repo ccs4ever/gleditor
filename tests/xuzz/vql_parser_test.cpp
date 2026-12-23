@@ -733,6 +733,65 @@ TEST(VQLParserTest, RootSelectorSteps) {
   }
 }
 
+TEST(VQLParserTest, PostfixClosureCallsReuseTheRuntimeCallNode) {
+  for (const auto *source : {
+           "($f)(1)",
+           "$m[0](1)",
+           "$m[d.x](1)",
+           "($m/d.f)(1)",
+           R"((\($x) $x + 1)(5))",
+           R"(\($x) { return ($x) }(5))",
+           "f(1)(2)",
+           "($f)((/+d.x))",
+       }) {
+    SCOPED_TRACE(source);
+    const auto query = Parser(source).parseQuery();
+    ASSERT_EQ(query.body.statements.size(), 1U);
+    const auto *block = std::get_if<ExecutionBlock>(&query.expr);
+    ASSERT_NE(block, nullptr);
+    const auto &items = std::get<ReturnClause>(block->action.clause).items;
+    ASSERT_EQ(items.size(), 1U);
+    const auto &value = std::get<ReturnValue>(items.front().item).expression;
+    EXPECT_TRUE(
+        std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+            value.kind));
+  }
+}
+
+TEST(VQLParserTest, MacroGroupsAfterCallsAndBracketsAreStillStatements) {
+  for (const auto *source : {"return f($x)(/d.x)*", "$m[0](/d.x)*"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser(source).parseQuery();
+    ASSERT_EQ(query.body.statements.size(), 2U);
+    const auto &macro = std::get<PathExpression>(query.body.statements[1]);
+    ASSERT_EQ(macro.steps.size(), 1U);
+    const auto &group =
+        std::get<std::shared_ptr<MacroDimensionGroup>>(macro.steps[0].selector);
+    ASSERT_TRUE(group);
+    EXPECT_EQ(group->repetition, Repetition::ZeroOrMore);
+  }
+}
+
+TEST(VQLParserTest, ASelectedStepCallKeepsItsFunctionName) {
+  const auto query = Parser("$m/d.f(1)").parseQuery();
+  const auto &path = std::get<PathExpression>(query.expr);
+  ASSERT_EQ(path.steps.size(), 1U);
+  EXPECT_EQ(std::get<FunctionInvocation>(path.steps.front().selector).name,
+            "d.f");
+}
+
+TEST(VQLParserTest, AnUnbracedLambdaKeepsApplicationInItsBody) {
+  const auto query = Parser(R"(let $f := \($x) $x(5); return $f)").parseQuery();
+  const auto &block = std::get<ExecutionBlock>(query.expr);
+  ASSERT_EQ(block.bindings.size(), 1U);
+  const auto &binding = std::get<LetClause>(block.bindings.front());
+  const auto &lambda  = std::get<std::shared_ptr<PathLambda>>(
+      std::get<ValueExpr>(binding.target).kind);
+  const auto &body = *std::get<std::shared_ptr<ValueExpr>>(lambda->body);
+  EXPECT_TRUE(std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+      body.kind));
+}
+
 TEST(VQLParserTest, AnonymousPathStepLambdas) {
   {
     Parser p("## / \\(.) ./+d.tag");

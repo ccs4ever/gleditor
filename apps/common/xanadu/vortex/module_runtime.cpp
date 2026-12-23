@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -28,6 +29,7 @@
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_capability.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_extensions.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
@@ -354,6 +356,20 @@ struct Runtime::Shared {
   std::unordered_map<std::string, std::uint32_t> schemas;
   ExtensionRegistry extensions;
   TargetRegistry targets;
+  /// ext.capabilities (extensions §5, OAF-36): which ScopeKind a host
+  /// enforces, one bit each; a GrantSpec or required CapabilityRequest of an
+  /// unregistered kind is refused (Refused{ScopeNotEnforced},
+  /// Unsupported{ExtensionDetail}).
+  std::array<bool, 6> scopes{};
+
+  [[nodiscard]] bool hasScope(const ScopeKind kind) {
+    const std::scoped_lock lock{mutex};
+    return scopes[static_cast<std::size_t>(kind)];
+  }
+  void enableScope(const ScopeKind kind) {
+    const std::scoped_lock lock{mutex};
+    scopes[static_cast<std::size_t>(kind)] = true;
+  }
 
   /// Unsupported, naming the namespace, for the first required block of
   /// @p blocks that has no schema here or a lower version than it asks for.
@@ -437,6 +453,30 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   std::uint64_t collections{0};
   std::uint64_t declines{0};
   std::optional<CollectionDecline> lastDecline;
+
+  // -- ext.capabilities (extensions §5, OAF-36): one table per context ------
+  std::uint64_t nextGrant{1};
+  std::unordered_map<std::uint64_t, ScopeGrant> grants;
+  std::unordered_set<std::uint64_t> revokedGrants;
+  /// Which instance (its handle bits) each grant id belongs to.
+  std::unordered_map<std::uint64_t, std::uint64_t> grantOwner;
+  std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>
+      grantsOfInstance;
+
+  /// Marks @p id and every grant whose parent chain reaches it revoked.
+  void revoke(const std::uint64_t id) {
+    revokedGrants.insert(id);
+    for (const auto &[gid, grant] : grants)
+      if (grant.parent && revokedGrants.contains(*grant.parent) &&
+          !revokedGrants.contains(gid))
+        revoke(gid);
+  }
+  [[nodiscard]] bool grantLive(const ScopeGrant &grant) const {
+    if (revokedGrants.contains(grant.id)) return false;
+    if (grant.expiresAt && *grant.expiresAt <= std::chrono::system_clock::now())
+      return false;
+    return true;
+  }
 
   [[nodiscard]] ArenaManifold &arena() noexcept { return worker->arena; }
   [[nodiscard]] VortexCore &core() noexcept { return worker->core; }
@@ -855,11 +895,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
 
   /// Pops choice points down to @p base. A step that stops short leaves the
   /// VM and the arena disagreeing, which poisons the context.
+  ///
+  /// The VM pops a point only for its owner: a call's points belong to the
+  /// pooled cursor that ran it, a detached evaluation's to no cursor. Each
+  /// step names the top point's own owner, so the unwind reaches @p base
+  /// whichever ran above it; the caller idles the cursors afterwards.
   void unwindTo(const std::size_t base) {
     const auto floor = vm().cutFloor();
     vm().setCutFloor(0);
     while (vm().choiceDepth() > base)
-      if (!vm().backtrack(std::nullopt)) break;
+      if (!vm().backtrack(vm().choiceStack().back().cursor)) break;
     vm().setCutFloor(floor);
     if (vm().choiceDepth() != base) poison();
   }
@@ -1263,10 +1308,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void blameFor(const CellRef module, const ModuleId &id, const CellRef cell,
                 WriteDetail &detail, std::optional<SymbolRef> &blame) {
     const auto dims = dimensionRank(core());
-    const ClosureWalkRequest request{.module     = module,
-                                     .home       = core().home(),
-                                     .dimensions = dims,
-                                     .maxCells = limits.moduleMaxClosureCells};
+    const ClosureWalkRequest request{
+        .module     = module,
+        .home       = core().home(),
+        .dimensions = dims,
+        .maxCells   = limits.closureCellsFor(arena().textOf(module))};
     if (const auto closure = walkModuleClosure(arena(), nullptr, request)) {
       const auto at = std::ranges::find(closure->digestSet, cell);
       if (at != closure->digestSet.end())
@@ -2356,12 +2402,77 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
       return std::unexpected(
           fault(FaultKind::MissingModule,
                 "no module " + module.hex() + " in the set"));
+
+    // ext.capabilities (extensions §5, OAF-36): validate the host's grants
+    // and reduce them, with the module's own requests, to a granted service
+    // list, before any sandbox state or cell is created.
+    std::vector<std::uint64_t> newGrantIds;
+    std::vector<std::string> grantedServices;
+    bool requiredServiceGate = false;
+    if (impl.shared->extensions.has(kCapabilitiesExtension)) {
+      auto info = readModuleInfo(impl.vm(), *impl.dims,
+                                 (*snapshot)->modules[found->second].module);
+      if (!info) return std::unexpected(std::move(info.error()));
+      for (const CapabilityRequest &request : info->capabilityRequests) {
+        if (abi::kindOf(request.scope) == ScopeKind::Service &&
+            request.required)
+          requiredServiceGate = true;
+        if (request.required &&
+            !impl.shared->hasScope(abi::kindOf(request.scope)))
+          return std::unexpected(unsupportedExtension(
+              std::string{kCapabilitiesExtension} + ".scope." +
+                  std::string{scopeKindName(abi::kindOf(request.scope))},
+              "a required capability request of " + module.hex() +
+                  " names a scope kind this runtime does not enforce"));
+      }
+      for (const GrantSpec &spec : options.grants) {
+        const ScopeKind kind = abi::kindOf(spec.scope);
+        if (!impl.shared->hasScope(kind))
+          return std::unexpected(refused(
+              RefusalReason::ScopeNotEnforced,
+              "a grant of scope kind " + std::string{scopeKindName(kind)} +
+                  " is refused: this runtime does not enforce it"));
+        if (spec.parent) {
+          const auto parent = impl.grants.find(*spec.parent);
+          if (parent == impl.grants.end() || !impl.grantLive(parent->second) ||
+              !isContained(parent->second.scope, spec.scope))
+            return std::unexpected(
+                refused(RefusalReason::NotAttenuated,
+                        "a grant is not contained in grant " +
+                            std::to_string(*spec.parent)));
+        }
+        const std::uint64_t id = impl.nextGrant++;
+        impl.grants.emplace(id, ScopeGrant{.id        = id,
+                                           .scope     = spec.scope,
+                                           .parent    = spec.parent,
+                                           .expiresAt = spec.expiresAt});
+        newGrantIds.push_back(id);
+        if (kind == ScopeKind::Service && impl.grantLive(impl.grants.at(id)))
+          grantedServices.push_back(std::get<ServiceScope>(spec.scope).service);
+      }
+      std::ranges::sort(grantedServices);
+      grantedServices.erase(std::ranges::unique(grantedServices).begin(),
+                            grantedServices.end());
+    }
+
     std::shared_ptr<SandboxState> sandbox;
-    if (options.sandbox) {
-      sandbox = std::make_shared<SandboxState>(
-          SandboxState{.profile   = *options.sandbox,
-                       .used      = {},
-                       .remainder = options.sandbox->lifetime});
+    const bool needsCapabilityGate =
+        !grantedServices.empty() || requiredServiceGate;
+    if (options.sandbox || needsCapabilityGate) {
+      SandboxProfile profile = options.sandbox.value_or(SandboxProfile{
+          .opcodes = OpcodeProfile::Full, .services = {}, .lifetime = {}});
+      if (options.sandbox && needsCapabilityGate) {
+        std::vector<std::string> sortedServices = profile.services;
+        std::ranges::sort(sortedServices);
+        std::vector<std::string> intersected;
+        std::ranges::set_intersection(sortedServices, grantedServices,
+                                      std::back_inserter(intersected));
+        profile.services = std::move(intersected);
+      } else if (!options.sandbox) {
+        profile.services = grantedServices;
+      }
+      sandbox = std::make_shared<SandboxState>(SandboxState{
+          .profile = profile, .used = {}, .remainder = profile.lifetime});
       if (auto refusal =
               impl.checkSandboxClosure(*snapshot, found->second, *sandbox))
         return std::unexpected(std::move(*refusal));
@@ -2394,6 +2505,10 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
                                           .body   = std::move(*body),
                                           .root   = {}});
     if (!bits) return std::unexpected(std::move(bits.error()));
+    for (const std::uint64_t id : newGrantIds) {
+      impl.grantOwner[id] = *bits;
+      impl.grantsOfInstance[*bits].push_back(id);
+    }
     return handleOf<InstanceHandle>(*bits);
   });
 }
@@ -2484,6 +2599,34 @@ Result<void> Context::unload(const InstanceHandle instance) noexcept {
     impl.maybeCollect(false);
     return {};
   });
+}
+
+Result<void> Context::revokeGrant(const std::uint64_t grant) noexcept {
+  return guarded([&]() -> Result<void> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    if (!impl.grants.contains(grant))
+      return std::unexpected(
+          fault(FaultKind::InvalidHandle,
+                "grant " + std::to_string(grant) + " is not this context's"));
+    impl.revoke(grant);
+    return {};
+  });
+}
+
+std::vector<ScopeGrant>
+Context::grants(const InstanceHandle instance) const noexcept {
+  auto &impl       = *impl_;
+  const auto owned = impl.grantsOfInstance.find(bitsOf(instance));
+  std::vector<ScopeGrant> out;
+  if (owned == impl.grantsOfInstance.end()) return out;
+  out.reserve(owned->second.size());
+  for (const std::uint64_t id : owned->second) {
+    const auto found = impl.grants.find(id);
+    if (found != impl.grants.end()) out.push_back(found->second);
+  }
+  return out;
 }
 
 Result<CallScope> Context::beginScope(const ScopeOptions &options) noexcept {
@@ -2895,7 +3038,8 @@ const BaseRanges *Context::Impl::baseRanges() {
                             {.module     = module,
                              .home       = home,
                              .dimensions = dimensions,
-                             .maxCells   = limits.moduleMaxClosureCells});
+                             .maxCells   = limits.closureCellsFor(
+                                 source.textOf(module, *base->reader))});
       if (!closure || !closure->recordedId) continue;
       auto cells = closure->copySet;
       std::ranges::sort(cells);
@@ -3049,10 +3193,11 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                 std::ranges::binary_search(range.cells, shadow))
               walk = true;
   const auto dimensions = dimensionRank(core());
-  const ClosureWalkRequest request{.module     = entry.module,
-                                   .home       = core().home(),
-                                   .dimensions = dimensions,
-                                   .maxCells   = limits.moduleMaxClosureCells};
+  const ClosureWalkRequest request{
+      .module     = entry.module,
+      .home       = core().home(),
+      .dimensions = dimensions,
+      .maxCells   = limits.closureCellsFor(arena().textOf(entry.module))};
   if (walk) {
     auto closure = walkModuleClosure(arena(), nullptr, request);
     if (!closure) return std::unexpected(std::move(closure.error()));
@@ -3431,8 +3576,8 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
     const ClosureWalkRequest request{.module     = module.module,
                                      .home       = impl.core().home(),
                                      .dimensions = dimensions,
-                                     .maxCells =
-                                         impl.limits.moduleMaxClosureCells};
+                                     .maxCells   = impl.limits.closureCellsFor(
+                                         impl.arena().textOf(module.module))};
     const std::array<CellRef, 1> roots{entry};
     auto tree = walkPartialClosure(impl.arena(), nullptr, request, roots);
     if (!tree) return std::unexpected(std::move(tree.error()));
@@ -3867,11 +4012,11 @@ namespace {
   if (auto refusal = verifyInlineTemplates(impl.vm(), module, *info))
     return refusal;
   const auto dimensions = dimensionRank(core);
-  const ClosureWalkRequest request{.module     = module,
-                                   .home       = core.home(),
-                                   .dimensions = dimensions,
-                                   .maxCells =
-                                       impl.limits.moduleMaxClosureCells};
+  const ClosureWalkRequest request{
+      .module     = module,
+      .home       = core.home(),
+      .dimensions = dimensions,
+      .maxCells   = impl.limits.closureCellsFor(core.arena().textOf(module))};
   const FrameVerifyNames names{
       .exportOf =
           [&](const CellRef frame) {
@@ -3992,7 +4137,8 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                           {.module     = built->module,
                            .home       = source.home(),
                            .dimensions = sourceDims,
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+                           .maxCells   = impl.limits.closureCellsFor(
+                               source.arena().textOf(built->module))});
     if (!closure) return std::unexpected(std::move(closure.error()));
 
     CellRef module = built->module;
@@ -4032,12 +4178,12 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
       return ContextAccess::handle<ModuleHandle>(*bits);
     }
     // The id recomputed in the context equals the compiler's.
-    auto here =
-        walkModuleClosure(impl.arena(), nullptr,
-                          {.module     = module,
-                           .home       = impl.core().home(),
-                           .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    auto here = walkModuleClosure(
+        impl.arena(), nullptr,
+        {.module     = module,
+         .home       = impl.core().home(),
+         .dimensions = dimensionRank(impl.core()),
+         .maxCells = impl.limits.closureCellsFor(impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != built->id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -4120,12 +4266,12 @@ Context::verifyAndLink(const PackageView &package,
     for (const CellRef cell : closure.copySet)
       cells.push_back(imported->cellMap.at(cell));
 
-    auto here =
-        walkModuleClosure(impl.arena(), nullptr,
-                          {.module     = module,
-                           .home       = impl.core().home(),
-                           .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    auto here = walkModuleClosure(
+        impl.arena(), nullptr,
+        {.module     = module,
+         .home       = impl.core().home(),
+         .dimensions = dimensionRank(impl.core()),
+         .maxCells = impl.limits.closureCellsFor(impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != closure.id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -4331,12 +4477,20 @@ Runtime::~Runtime() = default;
 Runtime *Runtime::enableExtension(std::string id) {
   // ext.targets names the two built-in targets, so enabling it is enough to
   // accept a declaration of either; enableTarget implements others.
-  const bool targets = id == kTargetsExtension;
+  const bool targets      = id == kTargetsExtension;
+  const bool capabilities = id == kCapabilitiesExtension;
   shared_->extensions.enable(std::move(id));
   if (targets) {
     installBuiltInTargets(shared_->targets);
     registerPayloadSchema(std::string{kTargetsExtension},
                           kTargetsPayloadVersion);
+  }
+  if (capabilities) {
+    // The one kind this runtime enforces today (extensions §5.1); a host
+    // that wants another calls enableScope directly.
+    shared_->enableScope(ScopeKind::Service);
+    registerPayloadSchema(std::string{kCapabilitiesExtension},
+                          kCapabilitiesPayloadVersion);
   }
   return this;
 }
@@ -4359,6 +4513,15 @@ bool Runtime::hasTarget(const std::string_view id) const noexcept {
   return shared_->targets.has(id);
 }
 
+Runtime *Runtime::enableScope(const ScopeKind kind) {
+  shared_->enableScope(kind);
+  return this;
+}
+
+bool Runtime::hasScope(const ScopeKind kind) const noexcept {
+  return shared_->hasScope(kind);
+}
+
 Runtime *Runtime::registerPayloadSchema(std::string namespaceId,
                                         const std::uint32_t version) {
   const std::scoped_lock lock{shared_->mutex};
@@ -4372,6 +4535,8 @@ Runtime::create(const RuntimeOptions &options) noexcept {
     const RuntimeLimits &l                                = options.limits;
     const std::pair<const char *, std::uint64_t> fields[] = {
         {"vortex.module.max_closure_cells", l.moduleMaxClosureCells},
+        {"vortex.module.max_compiler_closure_cells",
+         l.moduleMaxCompilerClosureCells},
         {"vortex.module.max_manifest_bytes", l.moduleMaxManifestBytes},
         {"vortex.module.max_descriptor_records", l.moduleMaxDescriptorRecords},
         {"vortex.module.max_dependencies", l.moduleMaxDependencies},

@@ -258,7 +258,7 @@ enum class ArenaRefusal : std::uint8_t {
   UnknownCell,       ///< the subject is not a cell this arena can reach
   UnknownDimension,  ///< the dimension is not a cell this arena can reach
   UnknownTarget,     ///< the far end is not a cell this arena can reach
-  MarksOutstanding,  ///< compact() inside a choice point would corrupt undo
+  MarksOutstanding,  ///< compaction or hydration would invalidate live undo
   ContentRunTooLong, ///< a cell's CSR content count does not fit CellSlot
   MalformedPrefix,   ///< a prefix snapshot has inconsistent floors or ranges
   UnsupportedPrefixState, ///< the prefix would omit foreign identity state
@@ -417,6 +417,9 @@ struct PromotionBudget {
   gleditor::cpp26::optional<gleditor::cpp26::function_ref<bool(
       CellRef from, std::optional<DimRef> dim, DimVector dir, CellRef to)>>
       followEdge{};
+  /// Include the d.dims registry rank during promotion. The d.lineage rank
+  /// remains excluded. Appended to preserve existing aggregate initializers.
+  bool wholeSpace{false};
 };
 
 /// What promote() produced: the state the store reached, and the real CellRef
@@ -429,6 +432,7 @@ struct Promoted {
   xanadu::MicroversionId version;
   std::vector<CellRef> cells;
   std::vector<CellRef> arena;
+  std::unordered_map<CellRef, CellRef> mapping{};
 };
 
 /// Why promote() wrote nothing. Every refusal is decided before the first
@@ -514,7 +518,11 @@ struct Reclaimed {
  */
 class ArenaManifold {
 public:
-  ArenaManifold() = default;
+  ArenaManifold()                                 = default;
+  ArenaManifold(const ArenaManifold &)            = default;
+  ArenaManifold &operator=(const ArenaManifold &) = default;
+  ArenaManifold(ArenaManifold &&other) noexcept;
+  ArenaManifold &operator=(ArenaManifold &&other) noexcept;
 
   /// An arena over @p base: reads fall through, writes shadow. @p base must
   /// outlive this, and must not be mutated while it is being read through --
@@ -531,6 +539,14 @@ public:
   ArenaManifold *
   setDefaultSpanReader(const xanadu::SpanReader *reader) noexcept {
     defaultReader_ = reader;
+    if (base_ != nullptr && reader != nullptr) {
+      for (const auto dim : base_->dimensions()) {
+        std::string name = base_->textOf(dim, *reader);
+        if (!name.empty() && !arenaDims_.contains(name)) {
+          arenaDims_.emplace(std::move(name), dim);
+        }
+      }
+    }
     return this;
   }
   [[nodiscard]] const Manifold *base() const noexcept { return base_; }
@@ -657,6 +673,11 @@ public:
   CellRef makeQuote(std::uint32_t space,
                     std::span<const xanadu::PrimediaSpan> content);
 
+  /// Explicit content namespace for proxies, occurrences and quotations.
+  /// Native arena/base content has no namespace override.
+  [[nodiscard]] std::optional<std::uint32_t>
+  contentSpaceOf(CellRef ref) const noexcept;
+
   /// Spans in a store's own scroll namespace, and the store.
   struct QuotedContent {
     const xanadu::Store *store{nullptr};
@@ -745,6 +766,20 @@ public:
   void
   restoreWorkRemaining(const std::optional<std::size_t> work) const noexcept {
     workRemaining_ = work;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  remainingExecutionWork() const noexcept {
+    return workRemaining_;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  remainingScratchBytes() const noexcept {
+    if (!scratchLimit_) return std::nullopt;
+    return scratch_.size() < *scratchLimit_ ? *scratchLimit_ - scratch_.size()
+                                            : 0;
+  }
+  [[nodiscard]] std::size_t remainingCellAllowance() const noexcept {
+    return slots_.size() < allocationLimit_ ? allocationLimit_ - slots_.size()
+                                            : 0;
   }
   void consumeWork() const {
     if (workRemaining_) {
@@ -985,6 +1020,12 @@ public:
   /// Append @p text to the scratch buffer and answer its span.
   xanadu::PrimediaSpan intern(std::string_view text);
 
+  /// Restate @p cell's content with text interned in scratch.
+  ArenaResult setText(CellRef cell, std::string_view text) {
+    auto span = intern(text);
+    return setContent(cell, std::span<const xanadu::PrimediaSpan>{&span, 1});
+  }
+
   /// Restate @p cell's content as @p spans. A run, not one span: U3's reason
   /// applies here too, and an arena cell can hold one where an op cannot yet.
   ArenaResult setContent(CellRef cell,
@@ -1187,6 +1228,9 @@ public:
     return outstandingMarks_;
   }
 
+  /// Live caller-owned marks, excluding an explicitly tracked hydration floor.
+  [[nodiscard]] std::uint32_t liveMarks() const noexcept;
+
   /// Entries the conditional trail holds. Stays at zero through a
   /// deterministic call that only binds variables it minted itself.
   [[nodiscard]] std::size_t trailSize() const noexcept { return trail_.size(); }
@@ -1278,10 +1322,10 @@ public:
   [[nodiscard]] std::expected<PrefixSnapshot, ArenaRefusal>
   exportPrefix(const Mark &m) const;
 
-  /// Hydrate this arena with a parent's prefix snapshot, rebuilding overlay_
-  /// from shadowed base cells and pushing a split floor on floors_ so
-  /// subsequent child branch writes are trailed properly. A refusal leaves
-  /// this arena unchanged.
+  /// Hydrate a mark-free arena with a parent's prefix snapshot, rebuilding
+  /// overlay_ from shadowed base cells and installing one synthetic, evictable
+  /// split floor on floors_ so subsequent child branch writes are trailed
+  /// properly. A refusal leaves this arena unchanged.
   ArenaResult hydratePrefix(const PrefixSnapshot &snapshot);
 
   /// Evict the oldest mark floor when a near-root choice point is stolen by
@@ -1289,6 +1333,8 @@ public:
   ArenaManifold *evictOldestMark() noexcept;
 
 private:
+  void swap(ArenaManifold &other) noexcept;
+
   [[nodiscard]] std::expected<std::string, DimensionLookupRefusal>
   boundedTextOf(CellRef ref, DimensionLookupBudget &budget,
                 std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
@@ -1363,6 +1409,8 @@ private:
   std::size_t liveLinks_{0};
   std::size_t liveContent_{0};
   std::uint32_t outstandingMarks_{0};
+  /// The oldest floor is synthetic iff this explicit flag is set.
+  bool hasHydrationFloor_{false};
 
   /// One outstanding mark's arena lengths: §5.3's comparands. `cells` is what
   /// decides whether a cell is old enough to trail; `links` and `content` are
@@ -1421,6 +1469,9 @@ private:
   /// The refusal for releasing or discarding @p m now, if any.
   [[nodiscard]] std::optional<MarkRefusal>
   markOrderRefusal(const Mark &m) const noexcept;
+  /// Whether @p m would consume the sole hydration floor without being the
+  /// mark that floor was hydrated under.
+  [[nodiscard]] bool staleAgainstHydrationFloor(const Mark &m) const noexcept;
 
   // Federation storage (§5.7)
   std::vector<Space> spaces_;
@@ -1474,6 +1525,18 @@ private:
 };
 
 /**
+ * @brief Whether @p text, inferred as user text, is @p cell's typed value.
+ *
+ * True when inferTextValue() gives @p cell's own kind and canonical bits. The
+ * copy-to-store roads (promote(), promoteOverlay(), VQL export) ask this to
+ * decide between keeping a typed cell's spelling and rendering its bits: R6
+ * keeps the spelling, and a cell whose bits were restated without its text no
+ * longer reads as what it holds. False for a cell with no scalar kind.
+ */
+[[nodiscard]] bool textReadsAsValue(const ArenaManifold &arena, CellRef cell,
+                                    std::string_view text);
+
+/**
  * @brief Write an arena's answer into a document, as operations.
  *
  * The one road from the ephemeral side to the persistent one, and it works by
@@ -1487,7 +1550,11 @@ private:
  *    spooled into the author's permascroll and the span is rewritten to name
  *    it. This is where vlog §5.5's deferral is paid off.
  * 2. **A deferred scalar rendering is written.** An arena scalar carries bits
- *    only; Store::makeScalarCell() restores R6's other half.
+ *    only; Store::makeScalarCell() restores R6's other half. A typed cell
+ *    that has text of its own keeps it instead -- its store span, address and
+ *    all, or its scratch bytes -- whenever textReadsAsValue() holds, so a
+ *    user's "1e3" or "007" survives any number of promotions. Text that no
+ *    longer reads as the bits is rendered like a computed scalar.
  * 3. **The links are minted**, after every cell exists, because a link needs
  *    both of its ends.
  *
@@ -1512,6 +1579,19 @@ private:
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         const ArenaManifold &from, CellRef root, PromotionBudget budget = {},
         std::span<const CellRef> extraRoots = {});
+
+/**
+ * @brief Write only the overlay cells reachable from @p root into @p
+ * targetStore, seeding canonical dimensions in segment 0 so all intra-state
+ * links validate locally.
+ */
+[[nodiscard]] std::optional<Promoted> promoteOverlay(
+    const ArenaManifold &arena, CellRef root, xanadu::Store *targetStore,
+    const xanadu::MicroversionId &parent = {}, PromotionBudget budget = {});
+
+[[nodiscard]] std::optional<Promoted> promoteOverlay(
+    const ArenaManifold &arena, CellRef root, xanadu::Store &targetStore,
+    const xanadu::MicroversionId &parent = {}, PromotionBudget budget = {});
 
 [[nodiscard]] std::string
 encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot);

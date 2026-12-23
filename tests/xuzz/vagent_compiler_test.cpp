@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -5,11 +6,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
 
 namespace {
 
@@ -41,12 +45,44 @@ struct ScalarHarness {
     EXPECT_TRUE(result.success) << result.errorMessage;
     const auto pc = vm.getCursorOpcode(cursor);
     EXPECT_TRUE(pc);
-    if (pc) EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    if (pc) {
+      EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    }
     return cursor;
   }
 
   bool produced(const CompiledStatement &statement) {
     const auto value = arena.asBool(statement.produced);
+    EXPECT_TRUE(value.has_value());
+    return value.value_or(false);
+  }
+};
+
+// The WorkerContext twin of ScalarHarness: identical compile/run/produced
+// surface, but its VortexVM carries the stdlib host-op handler, so `#`-labelled
+// Nop ops (#RANK_SIZE/#RANK_AT/#MAP_*/module calls) actually execute instead
+// of sitting inert. Lowerings that read ranks or call std:* need this harness.
+struct HostHarness {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+
+  std::expected<CompiledStatement, Diagnostic>
+  compile(std::string_view source, const CompilerBindings &bindings = {},
+          ResultUse use = ResultUse::Value) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return std::unexpected(expression.error());
+    return compiler.compileStatement(**expression, bindings, use);
+  }
+
+  void run(const CompiledStatement &statement) {
+    const auto cursor = ctx.vm.spawnCursor(statement.entry);
+    ctx.vm.setCursorOpcode(cursor, statement.entry);
+    const auto result = ctx.vm.run(cursor);
+    EXPECT_TRUE(result.success) << result.errorMessage;
+  }
+
+  bool produced(const CompiledStatement &statement) {
+    const auto value = ctx.arena.asBool(statement.produced);
     EXPECT_TRUE(value.has_value());
     return value.value_or(false);
   }
@@ -82,19 +118,16 @@ TEST(VAgentCompilerTest, FloatingPointAndStringResultsKeepTheirScalarTypes) {
   EXPECT_EQ(h.core.render(text->result), CellValue(std::string("7 bolts")));
 }
 
-TEST(VAgentCompilerTest, FalseAndUnitAreSuccessfulValuesRatherThanFailure) {
+TEST(VAgentCompilerTest, UnitIsASuccessfulValueRatherThanFailure) {
   ScalarHarness h;
-  for (const auto source : {"false", "false == false", "()", "() == ()"}) {
+  for (const auto source : {"()", "() == ()"}) {
     SCOPED_TRACE(source);
     auto statement = h.compile(source);
     ASSERT_TRUE(statement) << (statement ? ""
                                          : formatDiagnostic(statement.error()));
     h.run(*statement);
     EXPECT_TRUE(h.produced(*statement));
-    if (statement->resultType == Type{"Bool", {}})
-      EXPECT_EQ(h.core.render(statement->result), CellValue(false));
-    else
-      EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
+    EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
   }
 }
 
@@ -153,8 +186,12 @@ TEST(VAgentCompilerTest, ReversibleAssignmentRollsBackTheRejectedArm) {
   ScalarHarness h;
   const auto budget = h.arena.makeScalarCell(std::int64_t{5});
   CompilerBindings bindings{{"budget", {budget, Type{"Int", {}}}}};
-  auto statement = h.compile("(budget <- 1 & budget > 2 & \"first\") | "
-                             "(budget <- 3 & \"second\")",
+  // §8.4 puts assignment at level 1 — loosest — so `budget <- 1 & …` now
+  // parses as `budget <- (1 & …)`. The inner parens keep the landed
+  // reading `(budget <- 1) & (budget > 2) & "first"` this test means:
+  // assign, then fail the comparison, then roll the write back.
+  auto statement = h.compile("((budget <- 1) & budget > 2 & \"first\") | "
+                             "((budget <- 3) & \"second\")",
                              bindings);
   ASSERT_TRUE(statement) << (statement ? ""
                                        : formatDiagnostic(statement.error()));
@@ -318,11 +355,283 @@ TEST(VAgentCompilerTest,
   EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{5}));
 }
 
+TEST(VAgentCompilerTest, WhileLoopsUntilItsConditionFails) {
+  ScalarHarness h;
+  const auto counter = h.arena.makeScalarCell(std::int64_t{0});
+  const auto total   = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement = h.compile("while counter < 5 do { total := total + counter; "
+                             "counter := counter + 1 }",
+                             {{"counter", {counter, Type{"Int", {}}}},
+                              {"total", {total, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value());
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(counter), CellValue(std::int64_t{5}));
+  EXPECT_EQ(h.core.render(total), CellValue(std::int64_t{10}));
+}
+
+TEST(VAgentCompilerTest, WhileWithAFalseConditionNeverRunsItsBody) {
+  ScalarHarness h;
+  const auto counter = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement     = h.compile("while counter < 0 do counter := counter + 1",
+                                 {{"counter", {counter, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value());
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(counter), CellValue(std::int64_t{0}));
+}
+
+// `for x in list` reads its iterable through #RANK_SIZE/#RANK_AT — `#` host
+// ops, so these need HostHarness's WorkerContext stdlib handler the bare
+// ScalarHarness VM does not register.
+TEST(VAgentCompilerTest, ForRunsItsBodyOncePerElement) {
+  HostHarness h;
+  const auto n   = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  auto statement = h.compile("for x in [1, 2, 3, 4] do { n := n + 1 }",
+                             {{"n", {n, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{4}));
+}
+
+TEST(VAgentCompilerTest, ForIteratesAListBindingEachElement) {
+  HostHarness h;
+  const auto total = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  auto statement = h.compile("for x in [1, 2, 3, 4] do { total := total + x }",
+                             {{"total", {total, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.ctx.core.render(total), CellValue(std::int64_t{10}));
+}
+
+TEST(VAgentCompilerTest, ForOverAnEmptyListNeverRunsItsBody) {
+  HostHarness h;
+  const auto n = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  // `[]` is List<any>, so `x` binds Any — the body must not depend on x's
+  // element type to prove the loop simply never runs.
+  auto statement =
+      h.compile("for x in [] do { n := n + 1 }", {{"n", {n, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{0}));
+}
+
+// `for k in map` iterates the keys (#MAP_KEYS → the shared rank walk) and
+// `for (k, v) in map` additionally binds each value through #MAP_GET —
+// both `#` host ops, so HostHarness again.
+TEST(VAgentCompilerTest, ForIteratesMapKeysAndKeyValuePairs) {
+  HostHarness h;
+  const auto mapType = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  auto mapStmt       = h.compile("Map { \"a\": 1, \"b\": 2, \"c\": 3 }");
+  ASSERT_TRUE(mapStmt.has_value()) << (mapStmt ? "" : mapStmt.error().detail);
+  h.run(*mapStmt);
+  ASSERT_TRUE(h.produced(*mapStmt));
+  const CompilerBindings mbind{{"m", {mapStmt->result, mapType}}};
+
+  // Single binding receives each key — three entries, so three bodies.
+  const auto n             = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  CompilerBindings keyBind = mbind;
+  keyBind.emplace("n", CompilerBinding{n, Type{"Int", {}}, false});
+  auto keys = h.compile("for k in m do { n := n + 1 }", keyBind);
+  ASSERT_TRUE(keys.has_value()) << (keys ? "" : keys.error().detail);
+  h.run(*keys);
+  EXPECT_TRUE(h.produced(*keys));
+  EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{3}));
+
+  // (k, v) destructures — the Int values sum to 1+2+3.
+  const auto total          = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  CompilerBindings pairBind = mbind;
+  pairBind.emplace("total", CompilerBinding{total, Type{"Int", {}}, false});
+  auto pairs = h.compile("for (k, v) in m do { total := total + v }", pairBind);
+  ASSERT_TRUE(pairs.has_value()) << (pairs ? "" : pairs.error().detail);
+  h.run(*pairs);
+  EXPECT_TRUE(h.produced(*pairs));
+  EXPECT_EQ(h.ctx.core.render(total), CellValue(std::int64_t{6}));
+}
+
+// `for i in a..b` / `a to b [by c]` iterates the inclusive Int range
+// arithmetically — no rank and no `#` host op — so ScalarHarness's bare VM
+// runs it. The `(hi-cur)*step >= 0 && step != 0` bound admits ascending,
+// descending and stepped forms and yields zero iterations when the step
+// cannot reach the far bound or is zero.
+TEST(VAgentCompilerTest, ForIteratesAnInclusiveIntRange) {
+  ScalarHarness h;
+  const auto total = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement   = h.compile("for i in 1..5 do { total := total + i }",
+                               {{"total", {total, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(total), CellValue(std::int64_t{15}));
+
+  // `to` spells the same inclusive range; expressions evaluate once.
+  const auto n = h.arena.makeScalarCell(std::int64_t{0});
+  auto counted = h.compile("for i in 2 to 4 do { n := n + 1 }",
+                           {{"n", {n, Type{"Int", {}}}}});
+  ASSERT_TRUE(counted.has_value()) << (counted ? "" : counted.error().detail);
+  h.run(*counted);
+  EXPECT_EQ(h.core.render(n), CellValue(std::int64_t{3}));
+
+  // A `by` step strides the same inclusive interval: 1,3,5,7,9.
+  const auto stepped = h.arena.makeScalarCell(std::int64_t{0});
+  auto byTwo = h.compile("for i in 1 to 9 by 2 do { stepped := stepped + i }",
+                         {{"stepped", {stepped, Type{"Int", {}}}}});
+  ASSERT_TRUE(byTwo.has_value()) << (byTwo ? "" : byTwo.error().detail);
+  h.run(*byTwo);
+  EXPECT_EQ(h.core.render(stepped), CellValue(std::int64_t{25}));
+
+  // A negative step walks the interval down: 5,4,3,2,1.
+  const auto down = h.arena.makeScalarCell(std::int64_t{0});
+  auto backward   = h.compile("for i in 5 to 1 by -1 do { down := down + i }",
+                              {{"down", {down, Type{"Int", {}}}}});
+  ASSERT_TRUE(backward.has_value())
+      << (backward ? "" : backward.error().detail);
+  h.run(*backward);
+  EXPECT_EQ(h.core.render(down), CellValue(std::int64_t{15}));
+
+  // The default +1 step cannot descend, and a zero step never advances —
+  // both run zero iterations rather than looping.
+  const auto empty = h.arena.makeScalarCell(std::int64_t{0});
+  for (const auto source : {"for i in 5..1 do { empty := empty + 1 }",
+                            "for i in 1 to 5 by 0 do { empty := empty + 1 }"}) {
+    SCOPED_TRACE(source);
+    auto run = h.compile(source, {{"empty", {empty, Type{"Int", {}}}}});
+    ASSERT_TRUE(run.has_value()) << (run ? "" : run.error().detail);
+    h.run(*run);
+  }
+  EXPECT_EQ(h.core.render(empty), CellValue(std::int64_t{0}));
+}
+
+// `str[start..end]` / `str[start to end]` lowers to StrSlice's 1-based
+// inclusive interval — the same op single-char `s[k]` uses as [k,k].
+// Map/tuple slicing still refuse (no rank-slice semantics for them).
+TEST(VAgentCompilerTest, StringSliceLowersToInclusiveStrSlice) {
+  ScalarHarness h;
+  auto slice = h.compile(R"("hello"[2..4])");
+  ASSERT_TRUE(slice.has_value()) << (slice ? "" : slice.error().detail);
+  EXPECT_EQ(slice->resultType, (Type{"Str", {}}));
+  h.run(*slice);
+  EXPECT_TRUE(h.produced(*slice));
+  EXPECT_EQ(h.core.render(slice->result), CellValue(std::string("ell")));
+
+  // `to` spells the same bounds; end == start-1 is the empty slice.
+  auto to = h.compile(R"("hello"[1 to 2])");
+  ASSERT_TRUE(to.has_value()) << (to ? "" : to.error().detail);
+  h.run(*to);
+  EXPECT_EQ(h.core.render(to->result), CellValue(std::string("he")));
+
+  auto empty = h.compile(R"("hello"[3..2])");
+  ASSERT_TRUE(empty.has_value()) << (empty ? "" : empty.error().detail);
+  h.run(*empty);
+  EXPECT_EQ(h.core.render(empty->result), CellValue(std::string{}));
+
+  // Bounds are expressions evaluated once; a non-Str/non-List base refuses.
+  auto dyn = h.compile(R"({ let lo := 2; "hello"[lo..4] })");
+  ASSERT_TRUE(dyn.has_value()) << (dyn ? "" : dyn.error().detail);
+  h.run(*dyn);
+  EXPECT_EQ(h.core.render(dyn->result), CellValue(std::string("ell")));
+
+  auto mapSlice = h.compile(R"(Map { "a": 1 }[1..2])");
+  ASSERT_FALSE(mapSlice);
+}
+
+// `list[start..end]` lowers to the #RANK_SLICE host op — the rank analogue
+// of StrSlice's 1-based inclusive interval — so like `list[i]` it needs
+// HostHarness's WorkerContext stdlib handler. Slice then index to observe
+// the elements; the slice itself is a rank head ref, not a scalar.
+TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
+  HostHarness h;
+  auto sum = h.compile("{ let s := [10, 20, 30, 40][2..3]; s[1] + s[2] }");
+  ASSERT_TRUE(sum.has_value()) << (sum ? "" : sum.error().detail);
+  h.run(*sum);
+  EXPECT_EQ(h.ctx.core.render(sum->result), CellValue(std::int64_t{50}));
+
+  // `to` spells the same bounds; negative indices wrap from the end.
+  auto neg = h.compile("{ let s := [10, 20, 30, 40][-2..-1]; s[1] + s[2] }");
+  ASSERT_TRUE(neg.has_value()) << (neg ? "" : neg.error().detail);
+  h.run(*neg);
+  EXPECT_EQ(h.ctx.core.render(neg->result), CellValue(std::int64_t{70}));
+
+  // Map/tuple Range indexing still refuses before minting.
+  EXPECT_FALSE(h.compile(R"(Map { "a": 1 }[1..2])"));
+  EXPECT_FALSE(h.compile("(1, 2)[1..2]"));
+}
+
+// A standalone `a..b`/`a to b [by c]` is a first-class List<Int> value —
+// #RANGE_LIST materializes the same inclusive sequence `for` iterates
+// arithmetically, so indexing/slicing/nested-for all reuse list rules.
+TEST(VAgentCompilerTest, RangeLiteralMaterializesToListOfInt) {
+  HostHarness h;
+  auto forward = h.compile("{ let r := 1..5; r[1] + r[5] }");
+  ASSERT_TRUE(forward.has_value()) << (forward ? "" : forward.error().detail);
+  h.run(*forward);
+  EXPECT_EQ(h.ctx.core.render(forward->result), CellValue(std::int64_t{6}));
+
+  // `by c` steps and descending bounds produce the same sequence `for`
+  // would walk: 1 to 9 by 2 → [1,3,5,7,9]; 5 to 1 by -1 → [5..1].
+  auto stepped = h.compile("{ let r := 1 to 9 by 2; r[1] + r[4] }");
+  ASSERT_TRUE(stepped.has_value()) << (stepped ? "" : stepped.error().detail);
+  h.run(*stepped);
+  EXPECT_EQ(h.ctx.core.render(stepped->result), CellValue(std::int64_t{8}));
+
+  auto down = h.compile("{ let r := 5 to 1 by -1; r[1] + r[5] }");
+  ASSERT_TRUE(down.has_value()) << (down ? "" : down.error().detail);
+  h.run(*down);
+  EXPECT_EQ(h.ctx.core.render(down->result), CellValue(std::int64_t{6}));
+
+  // A materialized range iterates and slices like any List<Int>.
+  auto nested = h.compile(
+      "{ let r := 1..4; let n := 0; for x in r do { n := n + x }; n }");
+  ASSERT_TRUE(nested.has_value()) << (nested ? "" : nested.error().detail);
+  h.run(*nested);
+  EXPECT_EQ(h.ctx.core.render(nested->result), CellValue(std::int64_t{10}));
+}
+
+// MicroVersion comparisons are Bool-valued and order by
+// MicroversionId::operator<=> (segment-wise branch-ordinal then number),
+// NOT by the lexical order of the "@…" str() cells — "@aa1" (branch 27)
+// sorts AFTER "@z1" (branch 26) even though "aa" < "z" as strings. #HYPER_CMP
+// is a host op, so this needs the WorkerContext harness.
+TEST(VAgentCompilerTest, MicroVersionComparisonsUseMicroversionIdOrder) {
+  HostHarness h;
+  // A comparison succeeds with its right operand or fails.
+  const auto check = [&](std::string_view source, bool expected) {
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement) << (statement ? "" : statement.error().detail);
+    EXPECT_EQ(statement->resultType, (Type{"MicroVersion", {}}));
+    h.run(*statement);
+    EXPECT_EQ(h.produced(*statement), expected) << source;
+  };
+  check("@a1 == @a1", true);
+  check("@a1 != @b1", true);
+  check("@a1 < @b1", true); // branch a(1) < b(2)
+  check("@b1 > @a1", true);
+  check("@a1 <= @a1", true);
+  check("@b1 >= @a1", true);
+  check("@a1 >= @b1", false);
+  // The case string comparison gets wrong: branch aa is ordinal 27 > z(26),
+  // so @aa1 > @z1 even though "@aa1" < "@z1" lexically.
+  check("@aa1 > @z1", true);
+  check("@z1 < @aa1", true);
+  check("@aa1 < @z1", false);
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
+  // `[1, 2]` (List), `while`, single-binding `for x in
+  // list`/`map`, `for (k, v) in map`, `for i in a..b`/`a to b [by c]`
+  // and standalone range literals (now List<Int> via #RANGE_LIST) all
+  // have lowerings — they compile rather than refuse, so they left this
+  // list. For-destructuring over a non-map, for-believes, durations and
+  // unresolved names still refuse before any cell mints.
   for (const auto source :
-       {"unknown", "method()", "[1, 2]", "1 to 3", "while 1 < 2 do ()",
-        "for x in [1] do ()", "none", "1s"}) {
+       {"unknown", "method()", "for (k, v) in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);
@@ -337,9 +646,8 @@ TEST(VAgentCompilerTest,
   ScalarHarness h;
   const auto value = h.arena.makeScalarCell(std::int64_t{5});
   CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
-  for (const auto source :
-       {"1 + 2.0", "\"1\" + \"2\"", "true & 1", "not false",
-        "(value := 1) | ()", "value := \"bad\"", "true < false"}) {
+  for (const auto source : {"1 + 2.0", "\"1\" + \"2\"", "(value := 1) | ()",
+                            "value := \"bad\"", "true"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings));
@@ -467,11 +775,10 @@ TEST(VAgentCompilerTest, BlockFailureAllowsSurroundingAlternative) {
   EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{3}));
 }
 
-TEST(VAgentCompilerTest, IfTestsSuccessIncludingSuccessfulFalseComparison) {
+TEST(VAgentCompilerTest, IfTestsSuccessOfItsConditionNotAValue) {
   ScalarHarness h;
-  for (const auto source :
-       {"if 0 then 1 else 2", "if false == false then 1 else 2",
-        "if (1 | 2) == 2 then 1 else 2"}) {
+  for (const auto source : {"if 0 then 1 else 2", "if () == () then 1 else 2",
+                            "if (1 | 2) == 2 then 1 else 2"}) {
     SCOPED_TRACE(source);
     auto branch = h.compile(source);
     ASSERT_TRUE(branch);
@@ -527,8 +834,7 @@ TEST(VAgentCompilerTest, ScopeAndConditionErrorsMintNoGraph) {
   for (const auto source :
        {"{ let local := 1; { let hidden := 2 }; hidden }",
         "{ let local := 1; let local := 2 }", "{ let local: Str := 1; local }",
-        "{ let _: Int := 1 }", "if false then 1 else 2",
-        "if value <- 1 then () else ()",
+        "{ let _: Int := 1 }", "if value <- 1 then () else ()",
         "if { value := 1; () } then () else ()", "if 1 then 2",
         "if 1 then 2 else ()", "(if 1 then value := 1 else value := 2) | ()",
         "{ value := 1 } | ()"}) {
@@ -561,7 +867,8 @@ TEST(VAgentCompilerTest, BoundedAssignmentStillParticipatesInOuterRollback) {
 TEST(VAgentCompilerTest, DiscardedRootProducesUnitAcrossUnlikeConditionalArms) {
   ScalarHarness h;
   for (const auto source :
-       {"if 1 then 2 else ()", "if fail then 2 else false", "false", "3 + 4"}) {
+       {"if 1 then 2 else ()", "if fail then 2 else \"two\"", "\"text\"",
+        "3 + 4"}) {
     SCOPED_TRACE(source);
     auto statement = h.compile(source, {}, ResultUse::Discard);
     ASSERT_TRUE(statement);
@@ -602,7 +909,9 @@ TEST(VAgentCompilerTest, DiscardDoesNotChangeFailureOrSelectedArmBehavior) {
     ASSERT_TRUE(statement);
     h.run(*statement);
     EXPECT_FALSE(h.produced(*statement));
-    if (source == std::string_view("fail")) EXPECT_FALSE(statement->resultType);
+    if (source == std::string_view("fail")) {
+      EXPECT_FALSE(statement->resultType);
+    }
   }
 }
 
@@ -610,8 +919,7 @@ TEST(VAgentCompilerTest, DiscardDoesNotPermitAmbiguousOrImpureConditions) {
   ScalarHarness h;
   const auto value = h.arena.makeScalarCell(std::int64_t{1});
   const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
-  for (const auto source : {"if false then 1 else ()",
-                            "if value <- 2 then 1 else ()", "if 1 then 2"}) {
+  for (const auto source : {"if value <- 2 then 1 else ()", "if 1 then 2"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings, ResultUse::Discard));
@@ -919,10 +1227,6 @@ TEST(VAgentCompilerTest, StaticFoldsScalarValuesIntoTheEnclosingGraph) {
   ASSERT_TRUE(real);
   h.run(*real);
   EXPECT_EQ(h.core.render(real->result), CellValue(3.0));
-  auto truth = h.compile("static (true)");
-  ASSERT_TRUE(truth);
-  h.run(*truth);
-  EXPECT_EQ(h.core.render(truth->result), CellValue(true));
   auto nothing = h.compile("static ()");
   ASSERT_TRUE(nothing);
   h.run(*nothing);
@@ -1082,6 +1386,561 @@ TEST(VAgentCompilerTest, CapAnchorsResolveOnlyOnStateSideCaptures) {
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
   EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{child});
+}
+
+TEST(VAgentCompilerTest, MatchLowersToEqBranchChainWithoutChoicePoints) {
+  ScalarHarness h;
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"match 2 with { 1 => { 10 }; 2 => { 20 }; _ => { 30 } }",
+       CellValue(std::int64_t{20})},
+      {"match 9 with { 1 => { 10 }; 2 => { 20 }; _ => { 30 } }",
+       CellValue(std::int64_t{30})},
+      {"match \"b\" with { \"a\" => { 1 }; \"b\" => { 2 }; _ => { 3 } }",
+       CellValue(std::int64_t{2})},
+      {"match 7 with { ?n where n > 5 => { n * 2 }; _ => { 0 } }",
+       CellValue(std::int64_t{14})},
+      {"match 3 with { ?n where n > 5 => { n * 2 }; _ => { 0 } }",
+       CellValue(std::int64_t{0})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = h.compile(testCase.source);
+    ASSERT_TRUE(statement) << (statement ? ""
+                                         : formatDiagnostic(statement.error()));
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    EXPECT_EQ(h.core.render(statement->result), testCase.expected);
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+    EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+  }
+}
+
+// Track 4A: `S{f: p}` destructures record fields through #FIND,
+// lowering to the Eq/gate chain with zero #Choice.
+TEST(VAgentCompilerTest, MatchLowersRecordPatterns) {
+  ScalarHarness h;
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"match Point{x: 3, y: 4} with { Point{x: 3, y: 4} => { 42 }; "
+       "Point{x: ?a, y: ?b} => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{42})},
+      {"match Point{x: 3, y: 5} with { Point{x: 3, y: 4} => { 42 }; "
+       "Point{x: ?a, y: ?b} => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{1})},
+      {"match Point{x: 9, y: 9} with { Point{x: 3, y: 4} => { 42 }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{0})},
+      // MicroVersionLiteral patterns compare the canonical "@…" cell.
+      {"match @HEAD with { @HEAD => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{1})},
+      {"match @HEAD with { @2a4 => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{0})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = h.compile(testCase.source);
+    ASSERT_TRUE(statement) << (statement ? ""
+                                         : formatDiagnostic(statement.error()));
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    EXPECT_EQ(h.core.render(statement->result), testCase.expected);
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+    EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+  }
+}
+
+// Track 4A residual: `(p0, …, pn)` destructures the sequence rank
+// through #RANK_AT — a `#` host op, so this needs the WorkerContext
+// stdlib handler the bare ScalarHarness VM does not register. Compound
+// elements round-trip as int64 refs, so nested tuple patterns lower
+// through the same path.
+TEST(VAgentCompilerTest, MatchLowersTuplePatterns) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"match (1, \"a\") with { (1, ?s) => { s }; _ => { \"x\" } }",
+       CellValue(std::string{"a"})},
+      {"match (1, \"a\") with { (2, ?s) => { s }; (1, ?s) => { s }; "
+       "_ => { \"x\" } }",
+       CellValue(std::string{"a"})},
+      {"match (10, 20, 30) with { (?a, ?b, ?c) => { a + b + c }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{60})},
+      {"match (1, \"a\") with { (_, \"a\") => { 5 }; _ => { 0 } }",
+       CellValue(std::int64_t{5})},
+      {"match ((1, 2), 3) with { ((?a, ?b), ?c) => { a + b + c }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{6})},
+      // A record element also round-trips as an int64 ref, so a
+      // RecordPattern child #FINDs through the same temps cell. Field
+      // bindings stay honestly Any (no record-decl metadata), so the
+      // arm verifies through literal field tests plus the typed ?n.
+      {"match (Point{x: 3, y: 4}, 9) with { (Point{x: 3, y: 4}, ?n) => "
+       "{ n }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      {"match (Point{x: 3, y: 5}, 9) with { (Point{x: 3, y: 4}, ?n) => "
+       "{ n }; _ => { 0 } }",
+       CellValue(std::int64_t{0})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+}
+
+// `[p0, …, pn]` is exact-length: #RANK_SIZE must equal n before the
+// positional reads run, so a short list falls through without binding
+// partial variables. `...rest` spread stays a named refusal until a
+// rank-tail host op exists.
+TEST(VAgentCompilerTest, MatchLowersListPatterns) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"match [10, 20, 30] with { [?a, ?b, ?c] => { a + b + c }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{60})},
+      // Wrong length falls through — no partial bindings leak.
+      {"match [10, 20] with { [?a, ?b, ?c] => { a + b + c }; "
+       "_ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      {"match [10, 20, 30, 40] with { [?a, ?b, ?c] => { a }; "
+       "_ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      {"match [1, 2, 3] with { [1, ?b, 3] => { b }; _ => { 0 } }",
+       CellValue(std::int64_t{2})},
+      {"match [\"a\", \"b\"] with { [\"a\", ?s] => { s }; _ => { \"x\" } }",
+       CellValue(std::string{"b"})},
+      {"match [1, 2] with { [?a, _] => { a * 10 }; _ => { 0 } }",
+       CellValue(std::int64_t{10})},
+      // A list element that is itself a list round-trips as an int64
+      // ref — the nested pattern lowers through the same reads.
+      {"match [[1, 2], [3, 4]] with { [[?x, ?y], [?z, ?w]] => "
+       "{ x + y + z + w }; _ => { 0 } }",
+       CellValue(std::int64_t{10})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+}
+
+// `[p0, …, pn, ...rest]` — the fixed prefix gates on #RANK_SIZE >= n
+// and the tail binds through #RANK_TAIL as a fresh List<T>, so the
+// tail can be indexed and re-matched like any list. Malformed spreads
+// (non-trailing, doubled) are Syntax refusals at parse time — the
+// pinned grammar admits `...` only as the final element, once.
+TEST(VAgentCompilerTest, MatchLowersListSpread) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return CompiledStatement{};
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      // [1,2,3,4] → h=1, t=[2,3,4] → t[1]+t[3]*10 = 2+40 = 42.
+      {"match [1, 2, 3, 4] with { [?h, ...?t] => { h + t[1] + t[3] * 10 "
+       "- h }; _ => { 0 } }",
+       CellValue(std::int64_t{42})},
+      // [...?t] alone binds the whole list.
+      {"match [4, 5] with { [...?t] => { t[1] + t[2] }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      // An exhausted tail is the canonical empty list — re-matching it
+      // against [] succeeds.
+      {"match [1, 2] with { [?a, ?b, ...?t] => { match t with { [] => "
+       "{ 9 }; _ => { 0 } } }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      // Too few elements for the fixed prefix falls through.
+      {"match [1] with { [?a, ?b, ...?t] => { a }; _ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      // `..._` ignores the tail but still relaxes the length gate.
+      {"match [1, 2, 3] with { [?a, ..._] => { a * 10 }; _ => { 0 } }",
+       CellValue(std::int64_t{10})},
+      // The tail is a real List<T>: nested spread re-matches it.
+      {"match [1, 2, 3, 4] with { [?h, ...[?a, ...?t2]] => { h + a + "
+       "t2[1] }; _ => { 0 } }",
+       CellValue(std::int64_t{6})},
+      // Spread over the canonical empty list binds [] — no phantom.
+      {"match [] with { [...?t] => { match t with { [] => { 3 }; "
+       "_ => { 0 } } }; _ => { 0 } }",
+       CellValue(std::int64_t{3})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+
+  for (const char *bad :
+       {"match [1, 2] with { [...?r, ?x] => { x }; _ => { 0 } }",
+        "match [1, 2] with { [...?a, ...?b] => { a }; _ => { 0 } }"}) {
+    SCOPED_TRACE(bad);
+    auto expression = Parser(bad).parseExpression();
+    ASSERT_FALSE(expression.has_value());
+    EXPECT_EQ(expression.error().code, DiagnosticCode::Syntax);
+  }
+}
+
+// `[]` names the canonical empty-list cell (plan Track 3A): rank ops
+// check the identity before shape normalization, so it reads as length
+// 0 — never as a lone unlinked head holding one empty element. Stdlib
+// producers (`#MAP_KEYS` on an empty map → `createList({})`) name the
+// same cell.
+TEST(VAgentCompilerTest, EmptyListIsTheCanonicalCell) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return CompiledStatement{};
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      // Length 0: the [] pattern matches; [?a] must not bind a phantom
+      // empty-string element out of the bare container head. (`[]` is
+      // List<any>, so arms that return the binding stay same-typed via
+      // a typed [9] scrutinee instead.)
+      {"match [] with { [] => { 1 }; _ => { 0 } }", CellValue(std::int64_t{1})},
+      {"match [] with { [?a] => { 1 }; _ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      {"match [9] with { [?a] => { a }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      // A positional read past the end fails, so the alternation's
+      // right side supplies the answer.
+      {"[9][2] | 5", CellValue(std::int64_t{5})},
+      {"[9, 8][2]", CellValue(std::int64_t{8})},
+      // `#MAP_KEYS` on an empty map produces the same canonical cell —
+      // the [] pattern matches it identically.
+      {"match keys(Map {}) with { [] => { 3 }; _ => { 0 } }",
+       CellValue(std::int64_t{3})},
+      {"match keys(Map { \"a\": 1 }) with { [?k] => { 1 }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{1})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest, IndexHitAnswersAndMissFailsToTheAlternative) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source,
+                              const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const auto produced = [&](const CompiledStatement &s) {
+    return ctx.arena.asBool(s.produced).value_or(false);
+  };
+
+  auto map = compileRun("Map { 1: 41 }");
+  ASSERT_TRUE(produced(map));
+  const auto root = ctx.core.render(map.result);
+  ASSERT_TRUE(root.has_value());
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
+  const CompilerBindings bindings{
+      {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
+
+  // `m[1]` hits, so the arithmetic runs on the answer.
+  auto hit = compileRun("m[1] + 1 | 0", bindings);
+  ASSERT_TRUE(produced(hit));
+  EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{42}));
+
+  // `m[2]` misses, so the left side fails and `| 7` answers.
+  auto miss = compileRun("m[2] + 1 | 7", bindings);
+  ASSERT_TRUE(produced(miss));
+  EXPECT_EQ(ctx.core.render(miss.result), CellValue(std::int64_t{7}));
+
+  // With no alternative the miss fails the statement.
+  auto bare = compileRun("m[2] + 1", bindings);
+  EXPECT_FALSE(produced(bare));
+}
+
+// Track 4A residual: `let Pattern := expr else block` reuses the
+// match pattern machinery — the pattern test binds on success and the
+// else-block runs on failure (the checker requires it to diverge).
+TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
+  ScalarHarness h;
+
+  // Irrefutable `?x` needs no else and binds for the rest of the block.
+  auto simple = h.compile("{ let ?x := 40 + 2; x + 1 }");
+  ASSERT_TRUE(simple) << (simple ? "" : formatDiagnostic(simple.error()));
+  h.run(*simple);
+  EXPECT_TRUE(h.produced(*simple));
+  EXPECT_EQ(h.core.render(simple->result), CellValue(std::int64_t{43}));
+
+  // Record destructuring binds named fields into the block scope.
+  // Field bindings honestly type as Any (no record-decl metadata), so
+  // the result is the field value itself rather than arithmetic on it.
+  auto record = h.compile(
+      "{ let Point{x: ?a, y: ?b} := Point{x: 20, y: 22} else { fail }; "
+      "a }");
+  ASSERT_TRUE(record) << (record ? "" : formatDiagnostic(record.error()));
+  h.run(*record);
+  EXPECT_TRUE(h.produced(*record));
+  EXPECT_EQ(h.core.render(record->result), CellValue(std::int64_t{20}));
+
+  // `?x` over a map index needs the WorkerContext's stdlib handler for
+  // `Map {…}`/`m[k]`: a hit binds, a miss fails the statement.
+  zigzag::vortex::WorkerContext ctx;
+  Compiler ctxCompiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source,
+                              const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        ctxCompiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    return *statement;
+  };
+
+  auto map             = compileRun("Map { 1: 41 }");
+  const auto mapCursor = ctx.vm.spawnCursor(map.entry);
+  ctx.vm.setCursorOpcode(mapCursor, map.entry);
+  ASSERT_TRUE(ctx.vm.run(mapCursor).success);
+  const auto root = ctx.core.render(map.result);
+  ASSERT_TRUE(root.has_value());
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
+  const CompilerBindings bindings{
+      {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
+
+  auto hit             = compileRun("{ let ?x := m[1]; x + 1 }", bindings);
+  const auto hitCursor = ctx.vm.spawnCursor(hit.entry);
+  ctx.vm.setCursorOpcode(hitCursor, hit.entry);
+  ASSERT_TRUE(ctx.vm.run(hitCursor).success);
+  EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{42}));
+
+  // The statement wrapper turns a body failure into produced=false +
+  // Halt: the failed index surfaces as an unproduced halt, not a VM
+  // error.
+  auto miss             = compileRun("{ let ?x := m[2]; x }", bindings);
+  const auto missCursor = ctx.vm.spawnCursor(miss.entry);
+  ctx.vm.setCursorOpcode(missCursor, miss.entry);
+  ASSERT_TRUE(ctx.vm.run(missCursor).success);
+  EXPECT_FALSE(ctx.arena.asBool(miss.produced).value_or(true));
+}
+
+// Track 4C/4E: `#`-labelled host ops execute through the WorkerContext's
+// stdlib handler — the path `m[k]`, `Map {…}`, `m.len()` and `has(m,k)`
+// all lower onto.
+TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source,
+                              const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const auto produced = [&](const CompiledStatement &s) {
+    return ctx.arena.asBool(s.produced).value_or(false);
+  };
+
+  // `Map { "a": 1, "b": 2 }` lowers to #MAP_CREATE + a #MAP_SET chain.
+  const auto mapType = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  auto map           = compileRun("Map { \"a\": 1, \"b\": 2 }");
+  ASSERT_TRUE(produced(map));
+  const auto root = ctx.core.render(map.result);
+  ASSERT_TRUE(root.has_value());
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
+
+  const CompilerBindings bindings{{"m", {map.result, mapType}}};
+
+  // `m["a"]` is the logarithmic #MAP_GET — the value on a hit.
+  auto hit = compileRun("m[\"a\"]", bindings);
+  ASSERT_TRUE(produced(hit));
+  EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{1}));
+
+  // A miss fails the statement: there is no answer to carry.
+  auto miss = compileRun("m[\"missing\"]", bindings);
+  EXPECT_FALSE(produced(miss));
+
+  // `m["missing"] | 99` takes the alternative when the index fails.
+  auto coal = compileRun("m[\"missing\"] | 99", bindings);
+  ASSERT_TRUE(produced(coal));
+  EXPECT_EQ(ctx.core.render(coal.result), CellValue(std::int64_t{99}));
+
+  // `m.len()` is the map-method host call; `has(m,"a")` the bare import.
+  auto len = compileRun("m.len()", bindings);
+  ASSERT_TRUE(produced(len));
+  EXPECT_EQ(ctx.core.render(len.result), CellValue(std::int64_t{2}));
+  // `has` succeeds with () when the key is there and fails otherwise.
+  auto has = compileRun("has(m, \"a\")", bindings);
+  EXPECT_TRUE(produced(has));
+  auto hasMiss = compileRun("has(m, \"zzz\")", bindings);
+  EXPECT_FALSE(produced(hasMiss));
+}
+
+TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
+  // r2 vortex/codebase: #MAP_SET's marks bitmask must mark every payload
+  // kind that can carry a cell index — Map/Cell/List/Tuple — not
+  // just Scalar::Cell, or ephemeral refs stored through them go stale
+  // across promote. Definite scalars must stay unmarked: syncMark decodes
+  // the bits as a CellRef, so a marked int64 could alias an ephemeral
+  // index.
+  ScalarHarness h;
+  const auto grab          = h.core.dims().grab;
+  const auto step          = h.core.dims().step;
+  const auto marksOperands = [&](std::string_view source,
+                                 const CompilerBindings &bindings = {}) {
+    const auto base = h.compiler.programOps().size();
+    auto statement  = h.compile(source, bindings);
+    EXPECT_TRUE(statement.has_value());
+    if (!statement) return std::vector<std::int64_t>{};
+    const auto &ops = h.compiler.programOps();
+    std::vector<std::int64_t> marks;
+    for (std::size_t i = base; i < ops.size(); ++i) {
+      const CellRef op = ops[i];
+      if (h.arena.textOf(op) != "#MAP_SET") continue;
+      const auto first = h.arena.linked(op, grab, zigzag::DimVector::POS);
+      EXPECT_TRUE(first.has_value());
+      if (!first) continue;
+      // Inputs chain grab(POS)→step(POS); the last slot names the
+      // marks literal cell, whose content is the bitmask itself.
+      CellRef last = zigzag::noCell;
+      for (CellRef slot = *first; slot != zigzag::noCell;
+           slot         = h.arena.linked(slot, step, zigzag::DimVector::POS)
+                      .value_or(zigzag::noCell))
+        last = slot;
+      EXPECT_NE(last, zigzag::noCell);
+      if (last == zigzag::noCell) continue;
+      // The slot is a reference cell naming the marks literal.
+      const auto named = h.arena.handleTarget(last);
+      EXPECT_TRUE(named.has_value());
+      if (!named) continue;
+      const auto marksCell = *named;
+      const auto value     = h.core.render(marksCell);
+      EXPECT_TRUE(value.has_value() &&
+                  std::holds_alternative<std::int64_t>(*value));
+      if (!value || !std::holds_alternative<std::int64_t>(*value)) continue;
+      marks.push_back(std::get<std::int64_t>(*value));
+    }
+    return marks;
+  };
+
+  // A List value payload marks the value channel; the Str key does not.
+  EXPECT_EQ(marksOperands("Map { \"k\": [1, 2] }"),
+            std::vector<std::int64_t>{2});
+  // A scalar value stays unmarked — marking it could alias a cell index.
+  EXPECT_EQ(marksOperands("Map { \"k\": 5 }"), std::vector<std::int64_t>{0});
+  // A nested Map literal emits its own #MAP_SET chain too — the outer
+  // value marks 2, the inner scalar pair marks 0.
+  const auto nested = marksOperands("Map { \"k\": Map { \"a\": 1 } }");
+  ASSERT_EQ(nested.size(), 2u);
+  EXPECT_NE(std::ranges::find(nested, 0), nested.end());
+  EXPECT_NE(std::ranges::find(nested, 2), nested.end());
+
+  // An index answer marks iff it can carry a cell index: `mc["a"]` is a
+  // Cell (marks), `mi["a"]` is an Int (scalar payload — unmarked).
+  const auto cellMapType = Type{"Map", {Type{"Str", {}}, Type{"Cell", {}}}};
+  const auto intMapType  = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  const auto anchor      = h.arena.makeCell();
+  const CompilerBindings bindings{{"mc", {anchor, cellMapType}},
+                                  {"mi", {anchor, intMapType}}};
+  EXPECT_EQ(marksOperands("Map { \"k\": mc[\"a\"] }", bindings),
+            std::vector<std::int64_t>{2});
+  EXPECT_EQ(marksOperands("Map { \"k\": mi[\"a\"] }", bindings),
+            std::vector<std::int64_t>{0});
 }
 
 } // namespace

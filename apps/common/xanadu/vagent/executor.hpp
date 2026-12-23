@@ -246,8 +246,8 @@ public:
       const std::vector<std::pair<std::string, zigzag::vortex::CellValue>>
           &fields,
       std::string_view id, std::string_view kind = {},
-      std::string_view correlation = {},
-      zigzag::CellRef sender       = zigzag::noCell) const;
+      std::string_view correlation          = {},
+      std::optional<zigzag::CellRef> sender = std::nullopt) const;
 
   /// §4.5's orderly stop as a wire arrival runs it: the `stop`
   /// performative passed the adapter's parent-only check, so @p agent

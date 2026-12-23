@@ -23,8 +23,29 @@ struct CompilerBinding {
   // `closed` re-verification (a linked capture is discoverable by edge;
   // `cells"$cap_N"` anchors resolve only on stable captures).
   bool stateSide{false};
+  // §5.2's spine-let marker: the cell is a compile-time-unvalued frame
+  // slot a sibling +d.step segment wrote at run time — like a capture or
+  // state-side slot it carries no render contract, so identifier
+  // resolution skips the declared-type value check. Distinct from
+  // stateSide, which names durable checkpointed agent state.
+  bool spineLocal{false};
 };
 using CompilerBindings = std::map<std::string, CompilerBinding, std::less<>>;
+
+// §5.2 spine-let scope visibility: a spine body is one lexical scope the
+// +d.step lowering splits into scalar segments at host steps. The frame
+// carries the body's accumulated top-level `let` bindings — name →
+// {cell,type} — which each segment resolves through its bindings table
+// (inherited reads) and appends to (its own exports). `exportLets` gates
+// the append: only an unguarded segment's lets are unconditionally bound,
+// so a guarded segment reads but never writes. One map serves both
+// directions — a segment's bindings_ snapshots it at seed time (reads
+// earlier lets) while the Emitter appends this segment's lets at
+// emitFragmentBody's end (for later segments).
+struct SpineFrame {
+  CompilerBindings *bindings{};
+  bool exportLets{false};
+};
 
 // §5.8's owner-relative fields: the names a skill/behavior member body
 // resolves against the *runtime* owner (installed frame, mounted
@@ -157,6 +178,16 @@ struct FragmentBodyRequest {
   // map carries alias → field so the find hop names the field, not
   // the alias.
   const std::map<std::string, std::string, std::less<>> *capFieldNames{};
+  // The body's result feeds a goal-condition consumer (FragmentInfo's
+  // `condition`): a Bool-typed, non-comparison root gets the implicit
+  // truthiness gate so falsy reads as fragment failure (plan §10.1).
+  bool condition{false};
+  // §5.2's spine-let frame — set only when this body is one +d.step
+  // scalar segment of a spine body: `bindings` is the body's accumulated
+  // let table (inherited reads merge into `bindings`; this segment's own
+  // top-level lets append when `exportLets`), and the shared cells join
+  // `temps_` so the caller-save spill still covers them.
+  const SpineFrame *spine{};
 };
 
 // First Vortex-lowering iteration: scalar literals/typed bindings, arithmetic,
@@ -166,7 +197,7 @@ struct FragmentBodyRequest {
 // outstanding, and folded in as a literal). A block is one nested expression
 // in this API, not a plan-body sequencer: failure rolls the whole statement
 // back. Each child statement takes its first result. Conditional conditions
-// are pure and test success, not Bool truth. Value-producing conditional
+// are pure and test success, never a value. Value-producing conditional
 // arms share a scalar type (or fail); discarded arms may differ and produce
 // Unit on success. Surviving code"…"/splice nodes are named compile
 // refusals — expansion completes before lowering. Unsupported syntax is

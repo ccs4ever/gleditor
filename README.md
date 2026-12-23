@@ -4,7 +4,7 @@ A GPU-rendered text editor library, a plain editor, and `xuzz` — one applicati
 documents and ZigZag spaces — with query and language tools over their shared store. The project
 uses C++23, GNU Make, and pkg-config; there is no CMake build.
 
-[![C/C++ CI][ci-badge]][ci-workflow]
+[![C/C++ CI][ci-badge]][ci-workflow] [![Ubuntu][ubuntu-badge]][ubuntu-workflow]
 
 The project is under active development. The [design notes](design/) explain architectural
 decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
@@ -31,7 +31,7 @@ decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
 | `build/vquery`, `build/vqueryc` | VQL query runner/REPL and standalone compiler.                                 |
 | `build/vpl`, `build/vplc`       | VPL array-language runner/REPL and compiler.                                   |
 | `build/vprolog`                 | Prolog REPL over the Vortex/Vlog logic runtime.                                |
-| `build/vagent`                  | vagent agent-language checker and single-node runner.                          |
+| `build/vagent`                  | vagent agent-language checker, runner, cluster node, packager, and TUI.        |
 | `build/store-dump`              | Inspect a store or `ops.nodes` directly, including one the loader refuses.     |
 | `build/xudu-swarm-peer`         | Peer used by the network-namespace swarm tests.                                |
 
@@ -65,10 +65,10 @@ MIME parsing, draft serialization) wants LibEtPan and GMime 3 and probes for the
 without them those adapters compile refusing stubs and the rest of the tree builds normally.
 `GLEDITOR_MAIL=1` makes them required, `GLEDITOR_MAIL=0` skips the probes entirely. `gnupg` is
 needed at run time for signed publication. For Ubuntu, the
-[CI build job's apt package list](.github/workflows/c-cpp.yml#L134) is a tested Linux dependency
-set; other distributions use their equivalent library and tool packages. Native external-source
-adapters require libcurl with asynchronous DNS support; an unsupported resolver is refused
-explicitly.
+[CI build job's apt package list](.github/workflows/ubuntu.yml#L110) is a tested Linux dependency
+set for 26.04 (24.04 lacks what the Xanadu apps need); other distributions use their equivalent
+library and tool packages. Native external-source adapters require libcurl with asynchronous DNS
+support; an unsupported resolver is refused explicitly.
 
 ```sh
 make -j$(nproc) lib       # shared library
@@ -102,17 +102,28 @@ which commands are implemented. Build, check, and run a program with:
 make -j$(nproc) vagent vagent_frontend_test
 make -j$(nproc) test/vagent-frontend
 ./build/vagent check tests/samples/vagent/mini_01.vagent
+./build/vagent check-runtime tests/samples/vagent/mini_01.vagent
 ./build/vagent run tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
+./build/vagent run --engine=lineage tests/samples/vagent/mini_01.vagent \
   --send 'Add{amount: 3}' --send 'Add{amount: 2}'
 ```
 
-`run` lowers the program into a module, instantiates it in a module-ABI context, registers the
-instance image's agent, seeds that image into a fresh local lineage, and drives the agent on a
-single-node `MeshActorRuntime` until quiescence. Remote deliveries ride the adapter's wire arm —
-member-addressed sends render `Name{f: v}` onto `ActorSend`, the runner's loopback turns them into
-real mailbox deliveries — while remote spawn requests and multi-node transport between two runtimes
-stay undispatched integration work. The REPL and network execution remain tracked work in the
-[implementation progress](design/vagent-implementation.md).
+`vagent check` runs the staged frontend pipeline (`parse → resolve → expand → check`), including
+metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`), while
+`vagent check-runtime` validates the runtime compiler dialect (and `--upgrade` schema
+compatibility). `vagent run` defaults to `--engine=runtime` — compiling an agent, `.vnprog`, or
+`.vnpkg` onto a local actor mesh (`--agent`, `--arg`, `--send`, `--advance`) — and accepts
+`--engine=lineage` to seed a fresh local lineage and drive the single-node `MeshActorRuntime` +
+`VagentAdapter` metaprogramming runner until quiescence. Additional subcommands cover concurrent
+cluster nodes (`vagent node`), multi-target packaging (`vagent package` and
+`vagent package inspect`), sandboxed native modules and authority ledgers
+(`vagent native seal|approve|withdraw`), and the interactive terminal dashboard (`vagent tui`).
+Dedicated vagent test targets include `test/vagent-frontend`, `test/vagent-actor`,
+`test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and `test/vagent-genesis`.
+The runtime runner uses built-in `vagent.*` settings; the lineage runner also accepts the shared
+`--settings`, `--no-settings`, and repeatable `--limit KEY=VALUE` options. See the
+[implementation progress](design/vagent-implementation.md) for integration boundaries and open work.
 
 ## Library and rendering
 
@@ -211,3 +222,5 @@ The repository includes the GNU General Public License version 3; see [LICENSE](
 
 [ci-badge]: https://github.com/ccs4ever/gleditor/actions/workflows/c-cpp.yml/badge.svg
 [ci-workflow]: https://github.com/ccs4ever/gleditor/actions/workflows/c-cpp.yml
+[ubuntu-badge]: https://github.com/ccs4ever/gleditor/actions/workflows/ubuntu.yml/badge.svg
+[ubuntu-workflow]: https://github.com/ccs4ever/gleditor/actions/workflows/ubuntu.yml

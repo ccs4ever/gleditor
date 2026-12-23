@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <format>
 #include <limits>
@@ -27,9 +28,97 @@ namespace zigzag {
 
 ArenaManifold::ArenaManifold(const Manifold *base, const xanadu::Store *store)
     : base_(base), store_(store) {
+  if (base_ != nullptr && store_ == nullptr) {
+    store_ = base_->store();
+  }
+  if (base_ != nullptr) {
+    for (const auto dim : base_->dimensions()) {
+      std::string name;
+      if (store_ != nullptr) {
+        name = base_->textOf(dim, *store_);
+      } else if (base_->store() != nullptr) {
+        name = base_->textOf(dim, *base_->store());
+      }
+      if (!name.empty() && !arenaDims_.contains(name)) {
+        arenaDims_.emplace(std::move(name), dim);
+      }
+    }
+  }
   if (store_ != nullptr) {
     projectProvenance(*store_);
   }
+}
+
+ArenaManifold::ArenaManifold(ArenaManifold &&other) noexcept : ArenaManifold() {
+  swap(other);
+}
+
+ArenaManifold &ArenaManifold::operator=(ArenaManifold &&other) noexcept {
+  if (this != &other) {
+    // Assignment replaces the cells, so the epoch has to move strictly past
+    // both operands' (as the defaulted copy assignment does through
+    // EpochState): a witness taken before must not validate a reused id.
+    const EpochState prior = epochs_;
+    ArenaManifold moved(std::move(other));
+    swap(moved);
+    epochs_ = prior;
+  }
+  return *this;
+}
+
+void ArenaManifold::swap(ArenaManifold &other) noexcept {
+  using std::swap;
+  swap(slots_, other.slots_);
+  swap(links_, other.links_);
+  swap(content_, other.content_);
+  swap(scratch_, other.scratch_);
+  swap(trail_, other.trail_);
+  swap(base_, other.base_);
+  swap(store_, other.store_);
+  swap(authorshipRoot_, other.authorshipRoot_);
+  swap(provenanceCells_, other.provenanceCells_);
+  swap(arenaDims_, other.arenaDims_);
+  swap(dimensionOrder_, other.dimensionOrder_);
+  swap(overlay_, other.overlay_);
+  swap(shadowOrder_, other.shadowOrder_);
+  swap(liveLinks_, other.liveLinks_);
+  swap(liveContent_, other.liveContent_);
+  swap(outstandingMarks_, other.outstandingMarks_);
+  swap(hasHydrationFloor_, other.hasHydrationFloor_);
+  swap(floors_, other.floors_);
+  swap(lastMarkSerial_, other.lastMarkSerial_);
+  swap(spaces_, other.spaces_);
+  swap(spaceAdoptions_, other.spaceAdoptions_);
+  swap(spaceProxies_, other.spaceProxies_);
+  swap(proxyOrder_, other.proxyOrder_);
+  swap(spaceStoreRefsTail_, other.spaceStoreRefsTail_);
+  swap(spaceStoreRefsDimensions_, other.spaceStoreRefsDimensions_);
+  swap(occurrenceToCanonical_, other.occurrenceToCanonical_);
+  swap(occurrenceToView_, other.occurrenceToView_);
+  swap(viewCanonicalToOccurrence_, other.viewCanonicalToOccurrence_);
+  swap(quoteOccurrenceOrder_, other.quoteOccurrenceOrder_);
+  swap(quoteSpace_, other.quoteSpace_);
+  swap(quoteSpaceOrder_, other.quoteSpaceOrder_);
+  swap(boundDimensions_, other.boundDimensions_);
+  swap(proxyShadowedEdges_, other.proxyShadowedEdges_);
+  swap(proxyShadowedEdgeOrder_, other.proxyShadowedEdgeOrder_);
+  swap(storesRankTail_, other.storesRankTail_);
+  swap(allocationLimit_, other.allocationLimit_);
+  swap(defaultReader_, other.defaultReader_);
+  swap(workRemaining_, other.workRemaining_);
+  swap(scratchLimit_, other.scratchLimit_);
+  swap(dimensionLookupLimits_, other.dimensionLookupLimits_);
+  // Field by field: EpochState's own assignment moves the epoch forward,
+  // which a plain exchange must not do.
+  swap(epochs_.epoch, other.epochs_.epoch);
+  swap(epochs_.floor, other.epochs_.floor);
+  swap(epochs_.runs, other.epochs_.runs);
+}
+
+std::uint32_t ArenaManifold::liveMarks() const noexcept {
+  assert(!hasHydrationFloor_ || (!floors_.empty() && outstandingMarks_ > 0));
+  return hasHydrationFloor_ && outstandingMarks_ > 0 ? outstandingMarks_ - 1
+                                                     : outstandingMarks_;
 }
 
 std::optional<CellRef> ArenaManifold::home() const noexcept {
@@ -824,7 +913,8 @@ ArenaManifold::snapshotLinks(
   if (!contains(owner)) {
     return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
   }
-  const auto foreignOwner = isProxy(owner) ? foreignOf(owner) : std::nullopt;
+  const auto foreignOwner =
+      isProxy(owner) ? foreignOf(owner) : decltype(foreignOf(owner)){};
 
   std::size_t workRemaining     = limits.maxWork;
   std::size_t candidateAttempts = 0;
@@ -1172,6 +1262,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.pos = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.pos}};
           linkedCount++;
         }
@@ -1180,6 +1271,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.neg = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.neg}};
           linkedCount++;
         }
@@ -1662,23 +1754,16 @@ OptionalCell ArenaManifold::linked(const CellRef from, const DimRef dim,
   if (!dense.has_value()) {
     return nullptr == base_ ? std::nullopt : base_->linked(from, dim, dir);
   }
-  const auto d = *dense;
-  if (isQuoteOccurrence(from)) {
-    // Only authored / materialized local edges exist in this presentation view
-    const auto &cell = slots_[d];
-    for (std::uint16_t i = 0; i < cell.linkCount; i++) {
-      const auto &edge = links_[static_cast<std::size_t>(cell.linkOffset) + i];
-      if (edge.dim == dim) {
-        return edge.neighbor(dir);
-      }
-    }
-    return std::nullopt;
-  }
-  if (isProxy(from)) {
+  const auto d     = *dense;
+  const auto &cell = slots_[d];
+  const auto isExternRef =
+      cell.valueKind == static_cast<std::uint8_t>(xanadu::ValueKind::ExternRef);
+  // Occurrences expose only their own presentation edges, even if their
+  // mutable value is ExternRef.
+  if (isExternRef && isEphemeral(from) && !isQuoteOccurrence(from)) {
     // Check if explicitly shadowed locally
     if (proxyShadowedEdges_.contains(
             ShadowEdgeKey{.dense = d, .dim = dim, .dir = dir})) {
-      const auto &cell = slots_[d];
       for (std::uint16_t i = 0; i < cell.linkCount; i++) {
         const auto &edge =
             links_[static_cast<std::size_t>(cell.linkOffset) + i];
@@ -1705,7 +1790,6 @@ OptionalCell ArenaManifold::linked(const CellRef from, const DimRef dim,
     }
     return std::nullopt;
   }
-  const auto &cell = slots_[d];
   for (std::uint16_t i = 0; i < cell.linkCount; i++) {
     const auto &edge = links_[static_cast<std::size_t>(cell.linkOffset) + i];
     if (edge.dim == dim) {
@@ -2093,6 +2177,20 @@ ArenaManifold::makeQuote(const std::uint32_t space,
   quoteSpace_.emplace(cell, space);
   quoteSpaceOrder_.push_back(cell);
   return cell;
+}
+
+std::optional<std::uint32_t>
+ArenaManifold::contentSpaceOf(CellRef ref) const noexcept {
+  if (!contains(ref)) return std::nullopt;
+  if (isQuoteOccurrence(ref)) {
+    const auto canonical = canonicalProxyOf(ref);
+    if (!canonical) return std::nullopt;
+    ref = *canonical;
+  }
+  if (const auto foreign = foreignOf(ref)) return foreign->space;
+  if (const auto quote = quoteSpace_.find(ref); quote != quoteSpace_.end())
+    return quote->second;
+  return std::nullopt;
 }
 
 std::optional<ArenaManifold::QuotedContent>
@@ -2660,7 +2758,21 @@ std::string toString(const MarkRefusal &refusal) {
       outstanding);
 }
 
+bool ArenaManifold::staleAgainstHydrationFloor(const Mark &m) const noexcept {
+  // The sole hydration floor is consumed only by the mark the prefix was
+  // exported under: releasing that mark rolls the hydrated arena back, while
+  // any other (stale) mark would otherwise reach the floor and undo it.
+  return hasHydrationFloor_ && outstandingMarks_ == 1 &&
+         (floors_.empty() || floors_.back().serial != m.serial);
+}
+
 MarkResult ArenaManifold::discard(const Mark &m) noexcept {
+  if (staleAgainstHydrationFloor(m)) {
+    return std::unexpected{
+        MarkRefusal{.reason      = MarkRefusal::Reason::NotOutstanding,
+                    .requested   = m.serial,
+                    .outstanding = std::nullopt}};
+  }
   if (const auto refusal = markOrderRefusal(m)) {
     return std::unexpected{*refusal};
   }
@@ -2668,8 +2780,10 @@ MarkResult ArenaManifold::discard(const Mark &m) noexcept {
   floors_.pop_back();
   // An enclosing choice point still needs this mark's undo records. Once
   // the last mark is gone, no release can use them and committed turns must
-  // not retain an ever-growing trail.
+  // not retain an ever-growing trail. A hydration floor can only be the
+  // oldest floor, so popping the last floor always takes it with it.
   if (0 == outstandingMarks_) {
+    hasHydrationFloor_ = false;
     trail_.clear();
     dimensionOrder_.clear();
   }
@@ -2677,6 +2791,12 @@ MarkResult ArenaManifold::discard(const Mark &m) noexcept {
 }
 
 MarkResult ArenaManifold::release(const Mark &m) noexcept {
+  if (staleAgainstHydrationFloor(m)) {
+    return std::unexpected{
+        MarkRefusal{.reason      = MarkRefusal::Reason::NotOutstanding,
+                    .requested   = m.serial,
+                    .outstanding = std::nullopt}};
+  }
   if (const auto refusal = markOrderRefusal(m)) {
     return std::unexpected{*refusal};
   }
@@ -2688,7 +2808,6 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
     }
   }
   dimensionOrder_.resize(m.dimensionCount);
-
   for (std::size_t i = quoteSpaceOrder_.size(); i > m.quoteSpaceCount; i--) {
     quoteSpace_.erase(quoteSpaceOrder_[i - 1]);
   }
@@ -2847,6 +2966,7 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
     outstandingMarks_--;
     floors_.pop_back();
     if (outstandingMarks_ == 0) {
+      hasHydrationFloor_ = false;
       dimensionOrder_.clear();
     }
   }
@@ -3134,6 +3254,119 @@ std::string toString(const PromoteRefusal &refusal) {
   return std::format("promote refused: {}{}{}", why, cell, target);
 }
 
+namespace {
+/// @p cell's typed value as inference would spell it, or nothing for a cell
+/// with no scalar kind.
+[[nodiscard]] std::optional<xanadu::InferredTextValue>
+heldValue(const ArenaManifold &arena, const CellRef cell) {
+  const auto kind = arena.valueKindOf(cell);
+  if (xanadu::ValueKind::Double == kind) {
+    const auto value = arena.asDouble(cell);
+    if (!value) return std::nullopt;
+    return xanadu::InferredTextValue{
+        .kind = kind, .bits = xanadu::canonicalDoubleBits(*value)};
+  }
+  if (xanadu::ValueKind::Bool == kind) {
+    const auto value = arena.asBool(cell);
+    if (!value) return std::nullopt;
+    return xanadu::InferredTextValue{.kind = kind,
+                                     .bits = *value ? 1ULL : 0ULL};
+  }
+  if (xanadu::ValueKind::Int64 == kind) {
+    const auto value = arena.asInt64(cell);
+    if (!value) return std::nullopt;
+    return xanadu::InferredTextValue{
+        .kind = kind, .bits = std::bit_cast<std::uint64_t>(*value)};
+  }
+  return std::nullopt;
+}
+} // namespace
+
+bool textReadsAsValue(const ArenaManifold &arena, const CellRef cell,
+                      const std::string_view text) {
+  const auto held = heldValue(arena, cell);
+  return held && xanadu::inferTextValue(text) == *held;
+}
+
+namespace {
+/// Whether @p kind is one of the scalar kinds a cell's text can be read as.
+[[nodiscard]] bool isScalarKind(const xanadu::ValueKind kind) noexcept {
+  return xanadu::ValueKind::Double == kind || xanadu::ValueKind::Bool == kind ||
+         xanadu::ValueKind::Int64 == kind;
+}
+
+/// How a typed cell's text reaches the store.
+enum class ScalarText : std::uint8_t {
+  /// Bits and their canonical rendering, as for a computed scalar.
+  Render,
+  /// The cell's own spans; the store re-infers the same kind and bits.
+  Keep,
+  /// The cell's own span, which the store cannot read to re-infer (a quoted
+  /// scroll it holds no bytes of), followed by a SetValue restating the bits.
+  KeepAndRestate,
+};
+
+/**
+ * @brief How @p cell, typed, is to be promoted, given its @p spans already in
+ *        @p store's namespace (scratch spans excepted).
+ *
+ * Re-rendering a typed cell on promotion would spell a user's "1e3" as
+ * "1000" on every copy back into a store, so a checkpoint resumed and
+ * checkpointed again would no longer say what the user typed, and a typed
+ * store-span copy would lose its transclusion.
+ */
+[[nodiscard]] ScalarText
+scalarTextOf(const ArenaManifold &from, const CellRef cell,
+             const std::span<const xanadu::PrimediaSpan> spans,
+             const xanadu::Store &store) {
+  if (spans.empty()) return ScalarText::Render;
+  std::uint64_t length = 0;
+  for (const auto &span : spans) length += span.length;
+  // Longer text cannot infer at all, so there is no point reading it.
+  if (length > xanadu::maxInferredScalarTextBytes) return ScalarText::Render;
+  const auto held = heldValue(from, cell);
+  if (!held) return ScalarText::Render;
+
+  std::string stored;
+  stored.reserve(length);
+  try {
+    for (const auto &span : spans) {
+      if (xanadu::scratchScroll == span.scroll) {
+        stored += from.scratchTextOf(span);
+      } else {
+        stored += store.read(span);
+      }
+    }
+  } catch (const std::exception &) {
+    // Bytes this store cannot reach fall to the arena's reading below.
+    stored.clear();
+  }
+  if (xanadu::inferTextValue(stored) == *held) return ScalarText::Keep;
+  // The arena may read through a store the target has no bytes of yet (a
+  // resumed image's scroll); its reading is still the cell's own text. A
+  // SetValue restates one span only, and a run would have to be spliced back
+  // after it, each splice re-inferring from bytes the store cannot read.
+  if (spans.size() == 1 && xanadu::inferTextValue(from.textOf(cell)) == *held)
+    return ScalarText::KeepAndRestate;
+  return ScalarText::Render;
+}
+
+/// Mint @p cell's value as a computed scalar: bits and their canonical text.
+[[nodiscard]] xanadu::MicroversionId
+mintRenderedScalar(xanadu::Store &store, const xanadu::MicroversionId &parent,
+                   const ArenaManifold &from, const CellRef cell) {
+  switch (from.valueKindOf(cell)) {
+  case xanadu::ValueKind::Double:
+    // R6's deferred half, written here: bits *and* a rendering.
+    return store.makeScalarCell(parent, from.asDouble(cell).value_or(0.0));
+  case xanadu::ValueKind::Bool:
+    return store.makeScalarCell(parent, from.asBool(cell).value_or(false));
+  default:
+    return store.makeScalarCell(parent, from.asInt64(cell).value_or(0));
+  }
+}
+} // namespace
+
 std::expected<Promoted, PromoteRefusal>
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         const ArenaManifold &from, const CellRef root,
@@ -3147,6 +3380,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     GLEDITOR_LOG_DEBUG("zigzag.arena", "{}", toString(refusal));
     return std::unexpected{refusal};
   };
+
   if (!from.contains(root) || from.isProvenanceCell(root)) {
     return refuse(PromoteReason::RootNotInArena, root);
   }
@@ -3201,7 +3435,9 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
     for (const auto &edge : from.dimensionsOf(current)) {
-      if (from.textOf(edge.dim) == "d.dims") {
+      if (const auto dimName = from.textOf(edge.dim);
+          dimName == "d.lineage" ||
+          (dimName == "d.dims" && !budget.wholeSpace)) {
         continue;
       }
       auto discover = [&](const CellRef next, const bool expand) {
@@ -3243,6 +3479,18 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         seen.insert(dim).second)
       order.push_back(dim);
   }
+  // A base dimension of another store that the answer's links run along. Its
+  // CellRef is an operation of the base's store, which names some other cell
+  // (or nothing) in the destination, so it is carried as a minted dimension is:
+  // re-found by name on the destination's rank, else minted under its name.
+  // A base cell the walk also reached as a cell keeps its own identity.
+  std::unordered_set<CellRef> foreignDimensions;
+  if (nullptr != from.base() && nullptr != from.base()->store() &&
+      from.base()->store() != &store) {
+    for (const CellRef cell : order)
+      if (!isEphemeral(cell) && !from.isProxy(cell) && !queued.contains(cell))
+        foreignDimensions.insert(cell);
+  }
 
   // An arena cell has no operation yet. Explicit cell relocations may name
   // its eventual birth. Cycles acquire births before their values are set,
@@ -3262,8 +3510,12 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   std::vector<CellRef> cyclicHandles;
   std::unordered_set<CellRef> ready;
   for (const auto cell : order) {
-    if (from.valueKindOf(cell) == xanadu::ValueKind::OpHandle &&
-        isEphemeral(cell) && !from.isProxy(cell)) {
+    if (from.valueKindOf(cell) == xanadu::ValueKind::OpHandle) {
+      // A proxy op handle's target lives in foreign space promote cannot
+      // translate, and handleTarget() reads proxies as absent; refuse before
+      // any operation is written rather than dereference mid-mint.
+      if (from.isProxy(cell))
+        return refuse(PromoteReason::ForeignTargetUnnameable, cell);
       const auto target = from.handleTarget(cell);
       if (!target) return refuse(PromoteReason::HandleWithoutTarget, cell);
       if (isEphemeral(*target)) {
@@ -3285,7 +3537,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   while (!deferred.empty()) {
     const auto before = deferred.size();
     std::erase_if(deferred, [&](CellRef cell) {
-      if (!ready.contains(*from.handleTarget(cell))) return false;
+      const auto target = from.handleTarget(cell);
+      if (!target || !ready.contains(*target)) return false;
       mintOrder.push_back(cell);
       ready.insert(cell);
       return true;
@@ -3371,6 +3624,32 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   // a refusal leaves the store exactly as it was.
   std::unordered_map<CellRef, CellRef> real;
   real.reserve(order.size());
+  std::vector<std::pair<CellRef, std::uint64_t>> labelled;
+  Promoted out{.version = parent, .cells = {}};
+  // An absent cell's marker must be a dimension of the destination, so the
+  // destination needs a real d.dims rank before the first cell written here
+  // becomes home/d.dims by R5's first-two-cells rule. A fresh destination gets
+  // sliceGenesis; one that already has a home (its first cell) gets the d.dims
+  // cell and its self-link.
+  // A dimension carried by name is filed on that rank too, so it needs the
+  // same seeding: minted first into an empty store it would itself become
+  // home or d.dims.
+  if ((!absentCells.empty() || !foreignDimensions.empty()) &&
+      !store.dimsDimension()) {
+    if (!store.homeCell()) {
+      out.version = store.sliceGenesis(out.version);
+    } else {
+      const auto withDims = store.makeCell(out.version, "d.dims");
+      const auto dims     = store.cellRefOf(withDims);
+      if (!dims) {
+        throw std::logic_error(
+            "promote: minting the d.dims cell yielded no cell");
+      }
+      out.version = store.setLink(withDims, *store.homeCell(), *dims,
+                                  DimVector::POS, *dims);
+      zigzag::DimensionRegistry::instance().registerDim(store, "d.dims", *dims);
+    }
+  }
   // A dimension the evaluation minted may already be on the destination's
   // d.dims rank, filed by an earlier promotion of a program built over the
   // store as it was before. A dimension is named once on the rank, so it is
@@ -3384,6 +3663,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       if (isEphemeral(dim) && seen.contains(dim) &&
           std::ranges::find(carried, dim) == carried.end())
         carried.push_back(dim);
+    for (const CellRef dim : order)
+      if (foreignDimensions.contains(dim)) carried.push_back(dim);
     for (const CellRef arena : order) {
       if (from.isProxy(arena) || !from.holdsOwn(arena)) continue;
       for (const auto &edge : from.dimensionsOf(arena))
@@ -3394,7 +3675,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     const auto rankHead = store.dimsDimension();
     const auto home     = store.homeCell();
     if (!carried.empty() && rankHead && home) {
-      const auto filed = store.rebuildManifold(parent);
+      const auto filed = store.rebuildManifold(out.version);
       if (filed.contains(*home) && filed.contains(*rankHead)) {
         for (const CellRef arena : carried) {
           const auto name = from.textOf(arena);
@@ -3411,28 +3692,6 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
   }
-  std::vector<std::pair<CellRef, std::uint64_t>> labelled;
-  Promoted out{.version = parent, .cells = {}};
-  // An absent cell's marker must be a dimension of the destination, so the
-  // destination needs a real d.dims rank before the first cell written here
-  // becomes home/d.dims by R5's first-two-cells rule. A fresh destination gets
-  // sliceGenesis; one that already has a home (its first cell) gets the d.dims
-  // cell and its self-link.
-  if (!absentCells.empty() && !store.dimsDimension()) {
-    if (!store.homeCell()) {
-      out.version = store.sliceGenesis(out.version);
-    } else {
-      const auto withDims = store.makeCell(out.version, "d.dims");
-      const auto dims     = store.cellRefOf(withDims);
-      if (!dims) {
-        throw std::logic_error(
-            "promote: minting the d.dims cell yielded no cell");
-      }
-      out.version = store.setLink(withDims, *store.homeCell(), *dims,
-                                  DimVector::POS, *dims);
-      zigzag::DimensionRegistry::instance().registerDim(store, "d.dims", *dims);
-    }
-  }
   std::optional<CellRef> destinationHome;
   if (needsHome) {
     destinationHome = store.homeCell();
@@ -3443,11 +3702,28 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   }
   out.cells.reserve(order.size());
 
+  // Scalar-valued cells that also carry real content -- an opcode's "#NAME"
+  // label sits beside its opcode bits -- cannot take the makeScalarCell arm:
+  // that op restates the value's own rendering and drops the content. They
+  // mint their content in the loop and take their bits in the setValue pass
+  // below, the same two-phase shape cyclicHandles uses.
+  struct PendingScalar {
+    CellRef arena;
+    xanadu::ValueKind kind;
+    std::uint64_t bits;
+  };
+  std::vector<PendingScalar> pendingScalars;
+
   for (const CellRef arena : mintOrder) {
     // A cell the overlay was only reading through already has a name in this
     // document, so promotion maps it to itself and mints nothing. Only what
     // the evaluation invented is new.
     if (refiled.contains(arena)) continue;
+    if (foreignDimensions.contains(arena)) {
+      out.version = store.makeCell(out.version, from.textOf(arena));
+      real.emplace(arena, store.cellRefOf(out.version).value());
+      continue;
+    }
     if (!isEphemeral(arena)) {
       real.emplace(arena, arena);
       continue;
@@ -3532,8 +3808,10 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         return std::nullopt;
       }
     }();
+    // An empty span is no role, and minting it as text would leave the cell
+    // with no content for the value to sit beside.
     const bool labelledScalar =
-        scalarBits && spans.size() == 1 &&
+        scalarBits && spans.size() == 1 && spans.front().length > 0 &&
         from.textOf(arena) !=
             (xanadu::ValueKind::Double == kind
                  ? xanadu::scalarValue(from.asDouble(arena).value_or(0.0)).text
@@ -3541,8 +3819,19 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
                  ? xanadu::scalarValue(from.asBool(arena).value_or(false)).text
                  : xanadu::scalarValue(from.asInt64(arena).value_or(0)).text);
 
+    const auto scalarText = isScalarKind(kind)
+                                ? scalarTextOf(from, arena, spans, store)
+                                : ScalarText::Keep;
+    // Text that reads as some other scalar is not a role but a spelling the
+    // bits have moved off (R6): it renders. Only text that reads as no scalar
+    // at all, or as these very bits, is kept beside the value.
+    const bool keepsLabel =
+        labelledScalar && (ScalarText::Render != scalarText ||
+                           xanadu::inferTextValue(from.textOf(arena)).kind ==
+                               xanadu::ValueKind::None);
+
     xanadu::MicroversionId minted = out.version;
-    if (labelledScalar) {
+    if (keepsLabel) {
       if (spans.front().scroll == xanadu::scratchScroll)
         minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));
       else
@@ -3592,6 +3881,11 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     const CellRef realCell = store.cellRefOf(minted).value();
     real.emplace(arena, realCell);
     out.cells.push_back(realCell);
+    if (!keepsLabel && ScalarText::KeepAndRestate == scalarText) {
+      const auto held = *heldValue(from, arena);
+      out.version     = store.setValue(out.version, realCell, spans.front(),
+                                       held.kind, held.bits);
+    }
 
     // Every span after the first is a splice, since one operation carries one
     // span until U3.4's CompactBinaryV4.
@@ -3627,12 +3921,13 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       const auto content = current.contentOf(born);
       const std::vector<xanadu::PrimediaSpan> spans(content.begin(),
                                                     content.end());
-      const auto target = *from.handleTarget(handle);
+      const auto target = from.handleTarget(handle);
+      if (!target) return refuse(PromoteReason::HandleWithoutTarget, handle);
       out.version =
           store.setValue(out.version, born,
                          spans.empty() ? xanadu::PrimediaSpan{} : spans.front(),
                          xanadu::ValueKind::OpHandle,
-                         isEphemeral(target) ? real.at(target) : target);
+                         isEphemeral(*target) ? real.at(*target) : *target);
       std::uint64_t offset = spans.empty() ? 0 : spans.front().length;
       for (std::size_t i = 1; i < spans.size(); ++i) {
         out.version =
@@ -3673,7 +3968,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     std::optional<CellRef> marker;
     if (const auto own = from.absentDimension(); own && real.contains(*own)) {
       marker = real.at(*own);
-      if (isEphemeral(*own)) usedDimensions.insert(*own);
+      if (isEphemeral(*own) || foreignDimensions.contains(*own))
+        usedDimensions.insert(*own);
     }
     if (!marker && store.dimsDimension() && store.homeCell() &&
         known.contains(*store.homeCell())) {
@@ -3732,7 +4028,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     for (const auto &edge : from.dimensionsOf(arena)) {
       // A carried dimension's place on the arena's own rank is not copied: the
       // destination's rank files it below, after whatever is already there.
-      if (carriedHere.contains(arena) && from.textOf(edge.dim) == "d.dims")
+      if ((carriedHere.contains(arena) || foreignDimensions.contains(arena)) &&
+          from.textOf(edge.dim) == "d.dims")
         continue;
       // Net-state diff against the base: emit only edges whose posward target
       // changed. A shadow is a whole-cell copy, so shadow-vs-base is complete.
@@ -3757,7 +4054,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       if (dim == real.end()) {
         continue;
       }
-      if (isEphemeral(edge.dim)) usedDimensions.insert(edge.dim);
+      if (isEphemeral(edge.dim) || foreignDimensions.contains(edge.dim))
+        usedDimensions.insert(edge.dim);
       if (isClear) {
         out.version = store.setLink(out.version, real.at(arena), dim->second,
                                     false, std::nullopt);
@@ -3806,8 +4104,9 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       !mintedHere(*homeCell) && known.contains(*homeCell) &&
       known.contains(*dimsRank)) {
     for (const CellRef arena : order) {
-      if (!isEphemeral(arena) || from.isProxy(arena) ||
-          !usedDimensions.contains(arena) || refiled.contains(arena)) {
+      if ((!isEphemeral(arena) && !foreignDimensions.contains(arena)) ||
+          from.isProxy(arena) || !usedDimensions.contains(arena) ||
+          refiled.contains(arena)) {
         continue;
       }
       const auto dimCell = real.at(arena);
@@ -3827,6 +4126,412 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
   }
+  out.mapping = real;
+  return out;
+}
+
+namespace {
+constexpr std::array<std::string_view, 34> kCanonicalVortexDimensions{
+    "d.grab",
+    "d.step",
+    "d.spin",
+    "d.stack",
+    "d.contract",
+    "d.clone",
+    "d.cursors",
+    "d.cache",
+    "d.vars",
+    "d.values",
+    "d.pinning-cursors",
+    "d.name",
+    "d.stdlib",
+    "d.clause",
+    "d.scan",
+    "d.stores",
+    "d.role",
+    "d.runtime-object",
+    "d.mesh.items",
+    "d.mesh.value",
+    "d.mesh.arguments",
+    "d.mesh.next",
+    "d.mesh.relocation",
+    "d.mesh.enclosed",
+    "d.mesh.axes",
+    "d.mesh.axis",
+    "d.mesh.extent",
+    "d.mesh.direction",
+    "d.or",
+    "d.branch",
+    "d.frontier",
+    "d.submission",
+    "d.require",
+    "d.ensure"};
+
+constexpr std::array<std::string_view, 15> kCanonicalAgentDimensions{
+    "d.behavior", "d.skill",     "d.capacity", "d.space",  "d.member",
+    "d.holon",    "d.intention", "d.subgoal",  "d.outbox", "d.belief",
+    "d.pending",  "d.source",    "d.extends",  "d.trust",  "d.epistemic"};
+} // namespace
+
+std::optional<Promoted> promoteOverlay(const ArenaManifold &arena,
+                                       const CellRef root,
+                                       xanadu::Store *targetStore,
+                                       const xanadu::MicroversionId &parent,
+                                       const PromotionBudget budget) {
+  if (targetStore == nullptr) {
+    return std::nullopt;
+  }
+  return promoteOverlay(arena, root, *targetStore, parent, budget);
+}
+
+std::optional<Promoted> promoteOverlay(const ArenaManifold &from,
+                                       const CellRef root, xanadu::Store &store,
+                                       const xanadu::MicroversionId &parent,
+                                       const PromotionBudget budget) {
+  if (!from.contains(root) || from.isProvenanceCell(root)) {
+    return std::nullopt;
+  }
+
+  // The reachable subgraph of overlay cells, in discovery order.
+  std::vector<CellRef> order;
+  std::vector<CellRef> frontier{root};
+  std::unordered_set<CellRef> seen{root};
+  std::unordered_set<CellRef> queued{root};
+  if (isEphemeral(root) || from.holdsOwn(root)) {
+    order.push_back(root);
+  }
+
+  for (std::size_t i = 0; i < frontier.size(); i++) {
+    const CellRef current = frontier[i];
+    if ((current != root && !isEphemeral(current) && !from.holdsOwn(current)) ||
+        from.isProxy(current)) {
+      continue;
+    }
+    if (xanadu::isCellRelocationHandle(from, current)) {
+      const auto target = from.handleTarget(current);
+      if (!target || !from.contains(*target)) return std::nullopt;
+      if (isEphemeral(*target) || from.holdsOwn(*target)) {
+        if (seen.insert(*target).second) order.push_back(*target);
+        if (queued.insert(*target).second) frontier.push_back(*target);
+      }
+    }
+    for (const auto &edge : from.dimensionsOf(current)) {
+      if (from.textOf(edge.dim) == "d.dims") {
+        continue;
+      }
+      auto discover = [&](const CellRef next, const bool expand) {
+        if (noCell == next || !from.contains(next) ||
+            from.isProvenanceCell(next)) {
+          return;
+        }
+        if (isEphemeral(next) || from.holdsOwn(next)) {
+          if (seen.insert(next).second) {
+            order.push_back(next);
+          }
+          if (expand && queued.insert(next).second) {
+            frontier.push_back(next);
+          }
+        }
+      };
+      discover(edge.pos, true);
+      discover(edge.neg, true);
+    }
+    if (order.size() > budget.maxOps) {
+      return std::nullopt;
+    }
+  }
+
+  // Topological sorting for handle targets (same as promote)
+  std::vector<CellRef> mintOrder;
+  std::vector<CellRef> deferred;
+  std::vector<CellRef> cyclicHandles;
+  std::unordered_set<CellRef> ready;
+  for (const auto cell : order) {
+    if (from.valueKindOf(cell) == xanadu::ValueKind::OpHandle &&
+        (isEphemeral(cell) || from.holdsOwn(cell)) && !from.isProxy(cell)) {
+      const auto target = from.handleTarget(cell);
+      if (!target) return std::nullopt;
+      if (isEphemeral(*target) || from.holdsOwn(*target)) {
+        if (!xanadu::isCellRelocationHandle(from, cell) ||
+            !seen.contains(*target))
+          return std::nullopt;
+        deferred.push_back(cell);
+        continue;
+      }
+      if (!store.getCompactOp(*target)) return std::nullopt;
+    }
+    mintOrder.push_back(cell);
+    ready.insert(cell);
+  }
+  while (!deferred.empty()) {
+    const auto before = deferred.size();
+    std::erase_if(deferred, [&](CellRef cell) {
+      if (!ready.contains(*from.handleTarget(cell))) return false;
+      mintOrder.push_back(cell);
+      ready.insert(cell);
+      return true;
+    });
+    if (deferred.size() == before) {
+      cyclicHandles = std::move(deferred);
+      mintOrder.insert(mintOrder.end(), cyclicHandles.begin(),
+                       cyclicHandles.end());
+      break;
+    }
+  }
+  if (order.size() > budget.maxOps ||
+      cyclicHandles.size() > budget.maxOps - order.size())
+    return std::nullopt;
+  const std::unordered_set<CellRef> delayed(cyclicHandles.begin(),
+                                            cyclicHandles.end());
+
+  for (const CellRef arena : mintOrder) {
+    if (from.valueKindOf(arena) == xanadu::ValueKind::ForeignOpHandle &&
+        !xanadu::foreignOpTarget(from, arena)) {
+      return std::nullopt;
+    }
+    if ((!isEphemeral(arena) && !from.holdsOwn(arena)) || from.isProxy(arena)) {
+      continue;
+    }
+    if (const auto quoted = from.quotedContent(arena);
+        quoted && quoted->store != &store &&
+        !std::ranges::all_of(
+            quoted->spans, [&](const xanadu::PrimediaSpan &span) {
+              return xanadu::canCarry(*quoted->store, store, span);
+            })) {
+      return std::nullopt;
+    }
+  }
+
+  // Validate reachability and budgets before emitting any persistent
+  // operations.
+  xanadu::MicroversionId curHead = parent;
+  if (!store.homeCell()) {
+    curHead = store.sliceGenesis(curHead, "state");
+  }
+
+  // Seed canonical dimensions in segment 0
+  for (const auto dimName : kCanonicalVortexDimensions) {
+    if (!DimensionRegistry::instance().get(store, dimName)) {
+      const auto minted = store.makeDimension(curHead, dimName);
+      curHead           = minted.version;
+    }
+  }
+  for (const auto dimName : kCanonicalAgentDimensions) {
+    if (!DimensionRegistry::instance().get(store, dimName)) {
+      const auto minted = store.makeDimension(curHead, dimName);
+      curHead           = minted.version;
+    }
+  }
+
+  auto getOrMakeStoreDim = [&](DimRef fromDim) -> std::optional<DimRef> {
+    if (noCell == fromDim) return std::nullopt;
+    std::string name = from.textOf(fromDim);
+    if (name.empty() && from.base() != nullptr) {
+      if (from.store() != nullptr) {
+        name = from.base()->textOf(fromDim, *from.store());
+      } else if (from.base()->store() != nullptr) {
+        name = from.base()->textOf(fromDim, *from.base()->store());
+      }
+    }
+    if (name.empty()) return std::nullopt;
+    if (name == "d.dims") return store.dimsDimension();
+    if (const auto existing = DimensionRegistry::instance().get(store, name)) {
+      return *existing;
+    }
+    const auto minted = store.makeDimension(curHead, name);
+    curHead           = minted.version;
+    return minted.dim;
+  };
+
+  std::unordered_map<CellRef, CellRef> real;
+  real.reserve(order.size());
+  Promoted out{.version = curHead, .cells = {}};
+  out.cells.reserve(order.size());
+
+  for (const CellRef arena : mintOrder) {
+    if (!isEphemeral(arena) && !from.holdsOwn(arena)) {
+      real.emplace(arena, arena);
+      continue;
+    }
+    if (from.isProxy(arena)) {
+      const auto foreign = from.foreignOf(arena);
+      if (foreign) {
+        const auto s = from.spaceAt(foreign->space);
+        if (s && s->store) {
+          xanadu::MicroversionId produces;
+          std::string globalKey;
+          if (s->sealedAs != nullptr) {
+            const auto globalOp =
+                opRefOf(*s->store, foreign->index, *s->sealedAs);
+            if (globalOp) {
+              globalKey = globalOp->scroll;
+              produces  = globalOp->produces;
+            }
+          }
+          if (produces.isZero()) {
+            produces = s->store->segmentedOps().idOf(foreign->index).value();
+          }
+          if (globalKey.empty()) {
+            globalKey = !s->label.empty()
+                            ? s->label
+                            : ("store_" + std::to_string(foreign->space));
+          }
+          auto scrollIdOpt = store.scrollRegistry().scrollIdForKey(globalKey);
+          if (!scrollIdOpt.has_value()) {
+            out.version = store.registerScroll(out.version, globalKey);
+            scrollIdOpt = store.scrollRegistry().scrollIdForKey(globalKey);
+          }
+          if (scrollIdOpt.has_value()) {
+            const xanadu::ExternOpRef targetRef{.scroll   = *scrollIdOpt,
+                                                .produces = produces};
+            out.version = store.makeExternRef(out.version, targetRef);
+            const auto placeholder = store.placeholderForExtern(targetRef);
+            if (placeholder.has_value()) {
+              real.emplace(arena, *placeholder);
+              out.cells.push_back(*placeholder);
+              continue;
+            }
+          }
+        }
+      }
+    }
+    const auto content = from.contentOf(arena);
+    std::vector<xanadu::PrimediaSpan> spans(content.begin(), content.end());
+    if (const auto quoted = from.quotedContent(arena);
+        quoted && quoted->store != &store) {
+      for (auto &span : spans) {
+        if (const auto carried =
+                xanadu::carrySpan(*quoted->store, store, span)) {
+          span = *carried;
+        }
+      }
+    }
+    const auto kind = from.valueKindOf(arena);
+
+    const auto scalarText = isScalarKind(kind)
+                                ? scalarTextOf(from, arena, spans, store)
+                                : ScalarText::Keep;
+
+    xanadu::MicroversionId minted = out.version;
+    if (ScalarText::Render == scalarText) {
+      minted = mintRenderedScalar(store, out.version, from, arena);
+      // The rendering is the whole text; the cell's own spans are not spliced
+      // onto it.
+      spans.clear();
+    } else if (xanadu::ValueKind::OpHandle == kind && delayed.contains(arena)) {
+      if (spans.empty())
+        minted = store.makeCell(out.version, std::string_view{});
+      else if (spans.front().scroll == xanadu::scratchScroll)
+        minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));
+      else
+        minted = store.makeCell(out.version, spans.front());
+    } else if (xanadu::ValueKind::OpHandle == kind) {
+      const auto target = *from.handleTarget(arena);
+      minted            = store.makeOpHandle(out.version,
+                                  (isEphemeral(target) || from.holdsOwn(target))
+                                                 ? real.at(target)
+                                                 : target,
+                                             from.textOf(arena));
+    } else if (xanadu::ValueKind::ForeignOpHandle == kind) {
+      const auto target = xanadu::foreignOpTarget(from, arena);
+      minted            = store.makeForeignOpHandle(out.version, *target);
+      spans.clear();
+    } else if (spans.empty()) {
+      minted = store.makeCell(out.version, std::string_view{});
+    } else if (xanadu::scratchScroll == spans.front().scroll) {
+      minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));
+    } else {
+      minted = store.makeCell(out.version, spans.front());
+    }
+    out.version            = minted;
+    const CellRef realCell = store.cellRefOf(minted).value();
+    real.emplace(arena, realCell);
+    out.cells.push_back(realCell);
+    if (ScalarText::KeepAndRestate == scalarText) {
+      const auto held = *heldValue(from, arena);
+      out.version     = store.setValue(out.version, realCell, spans.front(),
+                                       held.kind, held.bits);
+    }
+
+    std::uint64_t at = spans.empty() ? 0 : spans.front().length;
+    for (std::size_t i = 1; i < spans.size(); i++) {
+      const auto &span = spans[i];
+      if (xanadu::scratchScroll == span.scroll) {
+        out.version = store.spliceCell(out.version, realCell, at, 0,
+                                       from.scratchTextOf(span));
+      } else {
+        out.version = store.spliceCellSpan(out.version, realCell, at, 0, span);
+      }
+      at += span.length;
+    }
+  }
+
+  if (!cyclicHandles.empty()) {
+    auto current = store.rebuildManifold(out.version);
+    for (const auto handle : cyclicHandles) {
+      const auto born    = real.at(handle);
+      const auto content = current.contentOf(born);
+      const std::vector<xanadu::PrimediaSpan> spans(content.begin(),
+                                                    content.end());
+      const auto target = *from.handleTarget(handle);
+      out.version       = store.setValue(
+          out.version, born,
+          spans.empty() ? xanadu::PrimediaSpan{} : spans.front(),
+          xanadu::ValueKind::OpHandle,
+          (isEphemeral(target) || from.holdsOwn(target)) ? real.at(target)
+                                                               : target);
+      std::uint64_t offset = spans.empty() ? 0 : spans.front().length;
+      for (std::size_t i = 1; i < spans.size(); ++i) {
+        out.version =
+            store.spliceCellSpan(out.version, born, offset, 0, spans[i]);
+        offset += spans[i].length;
+      }
+    }
+  }
+  out.cells.clear();
+  out.arena.clear();
+  for (const auto cell : order) {
+    if (isEphemeral(cell) || from.holdsOwn(cell)) {
+      out.arena.push_back(cell);
+      out.cells.push_back(real.at(cell));
+    }
+  }
+
+  auto known = store.rebuildManifold(out.version);
+  for (const CellRef arena : order) {
+    if (!from.holdsOwn(arena) || from.isProxy(arena)) {
+      continue;
+    }
+    for (const auto &edge : from.dimensionsOf(arena)) {
+      if (noCell == edge.pos) {
+        continue;
+      }
+      auto dimIt = real.find(edge.dim);
+      if (dimIt == real.end()) {
+        const auto storeDim = getOrMakeStoreDim(edge.dim);
+        if (storeDim.has_value()) {
+          dimIt = real.emplace(edge.dim, *storeDim).first;
+        } else {
+          continue;
+        }
+      }
+      const auto to = real.find(edge.pos);
+      if (to == real.end()) {
+        continue;
+      }
+      out.version = store.setLink(out.version, real.at(arena), dimIt->second,
+                                  false, to->second);
+      if (const auto stepped = known.advance(store, out.version); !stepped) {
+        GLEDITOR_LOG_WARN(
+            "zigzag.arena",
+            "promoteOverlay: the fold refused a link it just minted "
+            "(kind {}, {})",
+            static_cast<int>(stepped.error().kind),
+            toString(stepped.error().refusal));
+      }
+    }
+  }
+  out.mapping = real;
   return out;
 }
 
@@ -4205,10 +4910,11 @@ ArenaResult ArenaManifold::hydratePrefix(const PrefixSnapshot &snapshot) {
   authorshipRoot_.reset();
   storesRankTail_.reset();
   floors_.swap(floors);
-  lastMarkSerial_   = std::max(lastMarkSerial_, m.serial);
-  liveLinks_        = m.liveLinks;
-  liveContent_      = m.liveContent;
-  outstandingMarks_ = 1;
+  lastMarkSerial_    = std::max(lastMarkSerial_, m.serial);
+  liveLinks_         = m.liveLinks;
+  liveContent_       = m.liveContent;
+  outstandingMarks_  = 1;
+  hasHydrationFloor_ = true;
   return this;
 }
 
@@ -4218,6 +4924,9 @@ ArenaManifold *ArenaManifold::evictOldestMark() noexcept {
   }
   floors_.erase(floors_.begin());
   outstandingMarks_--;
+  if (hasHydrationFloor_) {
+    hasHydrationFloor_ = false;
+  }
   return this;
 }
 

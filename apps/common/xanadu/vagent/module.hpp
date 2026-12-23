@@ -68,6 +68,17 @@ ownModuleOf(zigzag::ArenaManifold &arena, VortexCore &core, CellRef home);
 [[nodiscard]] std::optional<CellRef>
 ownDeclarations(zigzag::ArenaManifold &arena, VortexCore &core, CellRef home);
 
+/// The module of the directory that holds @p agent: the stamp
+/// registerAgentImage files on each module's directory, falling back to the
+/// home `ownModule` record when the directory carries none.
+[[nodiscard]] std::optional<CellRef>
+agentModuleOf(zigzag::ArenaManifold &arena, VortexCore &core, CellRef agent);
+
+/// The declaration table of agentModuleOf(@p agent).
+[[nodiscard]] std::optional<CellRef>
+agentDeclarations(zigzag::ArenaManifold &arena, VortexCore &core,
+                  CellRef agent);
+
 /// What registerAgentImage wrote, so teardown unlinks exactly that.
 struct AgentRegistration {
   CellRef module{noCell};

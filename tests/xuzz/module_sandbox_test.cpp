@@ -121,8 +121,8 @@ TEST(SandboxGoldenTest,
     EXPECT_FALSE(row.headOperand.has_value()) << row.identifier;
   }
   // Pinned so a changed decision shows up in review, with the file.
-  EXPECT_EQ(allowed, 94U);
-  EXPECT_EQ(denied, 19U);
+  EXPECT_EQ(allowed, 102U);
+  EXPECT_EQ(denied, 32U);
 }
 
 TEST(SandboxGoldenTest, TheRowsTheDesignNamesAreDenied) {
@@ -178,8 +178,8 @@ TEST(SandboxProfileTest,
   // meshRunnable is what the sealed-artifact evaluator accepts (pinned by
   // OpcodeTablesAgreeTest). The two contract rows are the difference: a sealed
   // artifact is decoded where no service is installed.
-  EXPECT_EQ(mesh, 64U);
-  EXPECT_EQ(sealed, 62U);
+  EXPECT_EQ(mesh, 69U);
+  EXPECT_EQ(sealed, 67U);
   for (const auto kind :
        {OpcodeKind::MatchContract, OpcodeKind::RequireContract}) {
     EXPECT_TRUE(opcodeInfo(kind).meshRunnable);
@@ -1322,10 +1322,12 @@ std::string readFile(const std::string &path) {
 
 // The design expected VAgent not to fit Isolated because its fragments use
 // RunCall. Measured over the ten mini samples: Full admits every one, and
-// Isolated refuses only mini_06, for a RunResume (the logic-fragment call).
+// Isolated refuses mini_06, for a RunResume (the logic-fragment call), and
+// mini_07, for a ScanPush: its `?` string scan reads the open scan from the
+// arena, which the opcode table marks as host state.
 // The enumeration is all this sees: ops that graft and learn mint at run time
 // are registered and in no enumeration (§4.4), so the fit says nothing of them.
-TEST(SandboxVagentFitTest, NineOfTheTenSamplesFitIsolatedAndAllFitFull) {
+TEST(SandboxVagentFitTest, EightOfTheTenSamplesFitIsolatedAndAllFitFull) {
   std::vector<int> refused;
   for (int n = 1; n <= 10; ++n) {
     char name[64];
@@ -1340,10 +1342,12 @@ TEST(SandboxVagentFitTest, NineOfTheTenSamplesFitIsolatedAndAllFitFull) {
     if (iso->refusal) {
       refused.push_back(n);
       EXPECT_EQ(refusalOf(*iso->refusal), RefusalReason::OpcodeForbidden);
-      EXPECT_THAT(iso->refusal->message, HasSubstr("RunResume")) << name;
+      EXPECT_THAT(iso->refusal->message,
+                  HasSubstr(n == 7 ? "ScanPush" : "RunResume"))
+          << name;
     }
   }
-  EXPECT_EQ(refused, std::vector<int>{6});
+  EXPECT_EQ(refused, (std::vector<int>{6, 7}));
 }
 
 // -- the base is the boundary

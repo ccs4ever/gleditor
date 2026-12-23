@@ -8,11 +8,14 @@
 #include <array>
 #include <bit>
 #include <format>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "common/xanadu/publication.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
@@ -106,9 +109,7 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // first two positions, and the d.dims rank is the one rank promote's
   // discovery walk skips outright.
   const auto dimNamed = [&](std::string_view name) {
-    for (const auto dim : arena.dimensions())
-      if (arena.textOf(dim) == name) return dim;
-    return zigzag::DimRef{zigzag::noCell};
+    return findDimensionByName(arena, name).value_or(zigzag::noCell);
   };
   const auto dimsDim = dimNamed("d.dims");
 
@@ -206,7 +207,7 @@ fileDimensionNames(Store &lineage, MicroversionId head,
 
 std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
-               const std::uint32_t imageExtent) {
+               const std::uint32_t imageExtent, const std::uint32_t maxOps) {
   // The store's shape before anything is promoted: an agent written in an
   // older shape must not have its old-shape records carried into the next
   // fold and only then refused. runGenesis checks the same version on the
@@ -234,9 +235,22 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   //    at or below the image band — are verb-replayed writes genesis
   //    re-derives; seeding them would promote the installed copy the
   //    replay then re-mints.
+  const auto homeCell = lineage.homeCell();
+  std::unordered_set<CellRef> baseDims;
+  if (arena.base() != nullptr) {
+    for (const auto dim : arena.base()->dimensions()) {
+      baseDims.insert(dim);
+    }
+  }
   std::vector<CellRef> durable;
   for (const CellRef ref : arena.shadowOrder()) {
-    if (!zigzag::isEphemeral(ref) && ref > imageExtent) {
+    // `home` and filed dimension cells on `d.dims` host VM-global ranks
+    // (d.stdlib, d.cursors, d.dirs, and stdlib's per-dim anchor ranks)
+    // re-derived on every fresh WorkerContext. Exclude them from state-side
+    // shadow seeds so neither `imageExtent == 0` nor session-filed dims
+    // above `imageExtent` pull VortexStdLib into promote().
+    if (!zigzag::isEphemeral(ref) && ref > imageExtent &&
+        (!homeCell || ref != *homeCell) && !baseDims.contains(ref)) {
       durable.push_back(ref);
     }
   }
@@ -247,6 +261,7 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   // never Values and carry no edge-drops, so they stay additive.
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
+  budget.maxOps         = maxOps;
   budget.commitShadowed = commitPolicy;
   // The same vouching for every operand slot the agent's walk meets: the
   // collector from the agent and its durable shadows. This promote is the

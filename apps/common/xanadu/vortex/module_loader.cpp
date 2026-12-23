@@ -174,7 +174,7 @@ importFrom(VortexCore &destination, const Source &source,
       if (name == "d.dims" || name == "d.stdlib" || name == "d.vars") continue;
       if (request.skipSymbolLinks && name == "d.symbols") continue;
       const CellRef dim = dimensionMap.at(link.dim);
-      for (const auto [neighbour, dir] :
+      for (const auto &[neighbour, dir] :
            {std::pair{link.pos, DimVector::POS},
             std::pair{link.neg, DimVector::NEG}}) {
         const auto to = out.cellMap.find(neighbour);

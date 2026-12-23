@@ -108,7 +108,7 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
     event Tick
     agent A {
       goal Reach(target: Int) perform
-      plan direct for Reach(target) { }
+      plan direct for Reach(?target) { }
       on Tick { }
       def value(): Int { 1 }
     }
@@ -193,6 +193,26 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
 
   // Bodies emitted ops — the image record exists.
   EXPECT_NE(image->imageRecord, noCell);
+}
+
+TEST(VagentDeclsTest, PositionalCtorPatternsSeeForwardDeclarations) {
+  // The record is declared AFTER the agent whose `def` destructures
+  // it positionally — the lowerer's ctor-params pre-pass must collect
+  // declarations before the member walk or this body would refuse.
+  DeclHarness h;
+  auto image = h.lower(R"(
+    module demo
+    agent A {
+      def pick(): Int {
+        match Point{x: 1, y: 2} with {
+          Point(?a, ?b) => { a * 10 + b }
+          _ => { 0 }
+        }
+      }
+    }
+    record Point { x: Int, y: Int }
+  )");
+  ASSERT_TRUE(image.has_value());
 }
 
 TEST(VagentDeclsTest, StubKindsMintSymbolsAndRecord) {
@@ -408,16 +428,17 @@ TEST(VagentDeclsTest, GapStubsFileUnderStubbedButDesignedOnesDoNot) {
     goal Work() perform
     agent A {
       plan p for Work { emit Done{} }
-      def f(): Opt<Int> { none }
-      def g(): Opt<Int> { none }
+      def f(): Duration { 5s }
+      def g(): Duration { 10s }
     }
   )");
   ASSERT_TRUE(image.has_value());
   if (!image) return;
-  // `none` type-checks for Opt<Int> but has no scalar lowering — the
-  // stub is a gap, so both f and g join the audit. The plan body's
-  // emit is a host verb: its head stubs by design (+d.step carries
-  // the verbs), and the designed shadow stays out of the audit.
+  // `Duration` literals type-check but the scalar lowering has no
+  // `ExprKind::Duration` case — preflight's default refuses them, so the
+  // gap stubs both f and g. The plan body's emit is a host verb: its
+  // head stubs by design (+d.step carries the verbs), and the designed
+  // shadow stays out of the audit.
   EXPECT_THAT(image->stubbed, ::testing::UnorderedElementsAre("f", "g"));
 }
 

@@ -29,6 +29,7 @@
 #include <gleditor/doc_switcher.hpp>
 #include <gleditor/form.hpp>
 #include <gleditor/media_widget.hpp>
+#include <gleditor/paths.hpp>
 #include <gleditor/radial_menu.hpp>
 #include <gleditor/render_state.hpp>
 #include <gleditor/renderer.hpp>

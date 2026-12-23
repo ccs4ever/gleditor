@@ -322,14 +322,19 @@ private:
     const auto kind = kindOf(cell);
     if (kind == contractKindBasic) {
       const auto spelled = text(cell);
-      const auto found =
-          std::ranges::find(basicSpellings, spelled,
-                            &decltype(basicSpellings)::value_type::second);
-      if (found == basicSpellings.end())
-        malformed("a basic type has an unknown spelling");
+      // A plain loop rather than ranges::find and a dereference: gcc's
+      // -Warray-bounds cannot see that malformed() leaves before the
+      // past-the-end iterator would be read.
+      std::optional<decltype(basicSpellings)::value_type::first_type> basic;
+      for (const auto &[basicKind, spelling] : basicSpellings)
+        if (spelling == spelled) {
+          basic = basicKind;
+          break;
+        }
+      if (!basic) malformed("a basic type has an unknown spelling");
       // The parser fills a basic type's name with its spelling; the same here,
       // so a type read back is the type that was written.
-      result.kind = BasicType{.kind = found->first, .name = spelled};
+      result.kind = BasicType{.kind = *basic, .name = spelled};
     } else if (kind == contractKindContextual) {
       auto name = text(cell);
       if (name.empty()) malformed("a contextual type has no name");

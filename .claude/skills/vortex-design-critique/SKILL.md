@@ -284,16 +284,16 @@ cheapest capable model available) so they run concurrently at low cost:
 
 When the six subagents report back:
 
-1. **Verify every `BLOCKING` and `MAJOR` finding** against the actual codebase (`file:line`).
-1. **Write `r<N>-disposition.md`** recording the orchestrator's ruling on every finding:
-   - **Accepted**: How the design document was changed to resolve it.
-   - **Deferred (`U-X<k>`)**: Recorded in the document's Open Questions table with a concrete
-     default or scope boundary.
-   - **Refused**: The technical reason why the critic's premise does not hold or conflicts with a
-     higher-priority invariant (so follow-up rounds do not re-litigate it without new evidence).
-   - **Proposal Register Updates (`P<k>`)**: Any newly identified changes to existing C++ files.
-1. **Revise the design document**, bump its version header, and run `mdformat --wrap 100` and
-   `mdl -i` on the updated document and review files.
+- **Verify every `BLOCKING` and `MAJOR` finding** against the actual codebase (`file:line`).
+- **Write `r<N>-disposition.md`** recording the orchestrator's ruling on every finding:
+  - **Accepted**: How the design document was changed to resolve it.
+  - **Deferred (`U-X<k>`)**: Recorded in the document's Open Questions table with a concrete default
+    or scope boundary.
+  - **Refused**: The technical reason why the critic's premise does not hold or conflicts with a
+    higher-priority invariant (so follow-up rounds do not re-litigate it without new evidence).
+  - **Proposal Register Updates (`P<k>`)**: Any newly identified changes to existing C++ files.
+- **Revise the design document**, bump its version header, and run `mdformat --wrap 100` and
+  `mdl -i` on the updated document and review files.
 
 ### Step 4: Follow-Up and Focused Rounds Until Convergence
 

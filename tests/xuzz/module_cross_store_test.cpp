@@ -105,8 +105,9 @@ TEST(ModuleCrossStoreTest, ALocatorChecksTheBytesAgainstItsId) {
   for (const CellRef cell : closure->digestSet)
     if (mounted.manifold.asInt64(cell) == 7) constant = cell;
   ASSERT_TRUE(constant);
-  version             = mounted.store.setValue(version, *constant,
-                                               mounted.store.userPermascroll().append("8"),
+  const auto eight = mounted.store.userPermascroll().append("8");
+  ASSERT_TRUE(eight);
+  version             = mounted.store.setValue(version, *constant, *eight,
                                                xanadu::ValueKind::Int64, 8);
   const auto tampered = mounted.store.rebuildManifold(version);
   const auto refused  = locateModule(

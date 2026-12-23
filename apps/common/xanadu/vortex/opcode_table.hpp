@@ -403,6 +403,10 @@ inline constexpr std::string_view kMeshShapeProject =
 inline constexpr std::string_view kMeshApplyLens =
     "Vortex mesh does not support ApplyLens: a held lens is a cell of the "
     "evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshScan =
+    "the scan opcodes read the cursor's open scan, which a sealed form does "
+    "not "
+    "carry";
 inline constexpr std::string_view kMeshProjectTopology =
     "Vortex mesh does not support ProjectTopology: it mints cells on every "
     "run";
@@ -1507,6 +1511,191 @@ describe(const OpcodeKind kind) noexcept {
                       .family      = Family::Closure,
                       .meshRefusal = kMeshClosures,
                       .extension   = kTailCallExtension};
+  case OpcodeKind::StrLen: // 113
+    return OpcodeInfo{.kind         = OpcodeKind::StrLen,
+                      .identifier   = "StrLen",
+                      .name         = "STR_LEN",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::ByteAt: // 114
+    return OpcodeInfo{.kind         = OpcodeKind::ByteAt,
+                      .identifier   = "ByteAt",
+                      .name         = "BYTE_AT",
+                      .in           = exactly(2),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::StrSlice: // 115
+    return OpcodeInfo{.kind         = OpcodeKind::StrSlice,
+                      .identifier   = "StrSlice",
+                      .name         = "STR_SLICE",
+                      .in           = exactly(3),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::IntToStr: // 116
+    return OpcodeInfo{.kind         = OpcodeKind::IntToStr,
+                      .identifier   = "IntToStr",
+                      .name         = "INT_TO_STR",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::StrToInt: // 117
+    return OpcodeInfo{.kind         = OpcodeKind::StrToInt,
+                      .identifier   = "StrToInt",
+                      .name         = "STR_TO_INT",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::ScanPush: // 118
+    return OpcodeInfo{.kind               = OpcodeKind::ScanPush,
+                      .identifier         = "ScanPush",
+                      .name               = "SCAN_PUSH",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .readsHostState     = true,
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .meshRefusal        = kMeshScan};
+  case OpcodeKind::ScanPop: // 119
+    return OpcodeInfo{.kind           = OpcodeKind::ScanPop,
+                      .identifier     = "ScanPop",
+                      .name           = "SCAN_POP",
+                      .in             = exactly(1),
+                      .out            = exactly(0),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan};
+  case OpcodeKind::ScanTab: // 120
+    return OpcodeInfo{.kind           = OpcodeKind::ScanTab,
+                      .identifier     = "ScanTab",
+                      .name           = "SCAN_TAB",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanMove: // 121
+    return OpcodeInfo{.kind           = OpcodeKind::ScanMove,
+                      .identifier     = "ScanMove",
+                      .name           = "SCAN_MOVE",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanMatch: // 122
+    return OpcodeInfo{.kind           = OpcodeKind::ScanMatch,
+                      .identifier     = "ScanMatch",
+                      .name           = "SCAN_MATCH",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanMany: // 123
+    return OpcodeInfo{.kind           = OpcodeKind::ScanMany,
+                      .identifier     = "ScanMany",
+                      .name           = "SCAN_MANY",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanUpto: // 124
+    return OpcodeInfo{.kind           = OpcodeKind::ScanUpto,
+                      .identifier     = "ScanUpto",
+                      .name           = "SCAN_UPTO",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanAny: // 125
+    return OpcodeInfo{.kind           = OpcodeKind::ScanAny,
+                      .identifier     = "ScanAny",
+                      .name           = "SCAN_ANY",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanFind: // 126
+    return OpcodeInfo{.kind           = OpcodeKind::ScanFind,
+                      .identifier     = "ScanFind",
+                      .name           = "SCAN_FIND",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanPos: // 127
+    return OpcodeInfo{.kind                   = OpcodeKind::ScanPos,
+                      .identifier             = "ScanPos",
+                      .name                   = "SCAN_POS",
+                      .in                     = between(1, 2),
+                      .out                    = exactly(1),
+                      .executorChecksOperands = true,
+                      .readsHostState         = true,
+                      .meshRefusal            = kMeshScan};
+  case OpcodeKind::ScanSubject: // 128
+    return OpcodeInfo{.kind           = OpcodeKind::ScanSubject,
+                      .identifier     = "ScanSubject",
+                      .name           = "SCAN_SUBJECT",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 0, .transfers = true}};
+  case OpcodeKind::Point: // 129
+    return OpcodeInfo{.kind              = OpcodeKind::Point,
+                      .identifier        = "Point",
+                      .name              = "POINT",
+                      .in                = exactly(1),
+                      .out               = exactly(1),
+                      .outputPublication = OutputPublication::Executor};
+  // The elementary math rows stay outside the persisted pure-job range,
+  // which ends at Cut, so no mesh artifact may carry them yet.
+  case OpcodeKind::Exp: // 130
+    return OpcodeInfo{.kind       = OpcodeKind::Exp,
+                      .identifier = "Exp",
+                      .name       = "EXP",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .memoizable = true};
+  case OpcodeKind::Ln: // 131
+    return OpcodeInfo{.kind       = OpcodeKind::Ln,
+                      .identifier = "Ln",
+                      .name       = "LN",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .memoizable = true};
+  case OpcodeKind::Sqrt: // 132
+    return OpcodeInfo{.kind       = OpcodeKind::Sqrt,
+                      .identifier = "Sqrt",
+                      .name       = "SQRT",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .memoizable = true};
+  case OpcodeKind::ScopedEvaluate: // 133
+    return OpcodeInfo{.kind              = OpcodeKind::ScopedEvaluate,
+                      .identifier        = "ScopedEvaluate",
+                      .name              = "SCOPED_EVALUATE",
+                      .in                = exactly(5),
+                      .out               = exactly(1),
+                      .outputPublication = OutputPublication::Executor,
+                      .frameCondition    = true};
   }
   return std::nullopt;
 }

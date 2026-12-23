@@ -50,7 +50,7 @@ TEST(ApplyLensRowTest, TheRowIsOpcode104InTheClosureFamilyAndRefusesTheMesh) {
   EXPECT_EQ(opcodeInfoNamed("APPLY_LENS")->kind, OpcodeKind::ApplyLens);
   // Later opcodes were appended after it, so it is no longer the last opcode.
   EXPECT_EQ(static_cast<int>(OpcodeKind::ApplyLens), 104);
-  EXPECT_EQ(lastOpcode, OpcodeKind::TailApplyClosure);
+  EXPECT_EQ(lastOpcode, OpcodeKind::ScopedEvaluate);
 }
 
 TEST(ApplyLensRowTest, TheMeshRefusesASealedProgramThatAppliesOne) {
@@ -112,7 +112,9 @@ struct LensHarness {
     const auto dimension = core.findOrMintDimension(lensDimensionName);
     const auto record    = arena.makeCell();
     EXPECT_TRUE(arena.link(get, dimension, DimVector::POS, record));
-    if (put) EXPECT_TRUE(arena.link(record, dimension, DimVector::POS, *put));
+    if (put) {
+      EXPECT_TRUE(arena.link(record, dimension, DimVector::POS, *put));
+    }
     return get;
   }
 

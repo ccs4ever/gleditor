@@ -62,6 +62,10 @@ struct FragmentObject {
 struct MethodTarget {
   zigzag::CellRef head{};
   Type result{};
+  // §5.2: the body holds a host verb, so the method lowers as a `+d.step`
+  // spine (sym +d.values → spine root) rather than a `+d.entry` fragment —
+  // statement-position calls dispatch through runSpine, not RunCall.
+  bool spine{};
 };
 
 // A closed `let` carried into a deferred `static` eval: the name bound
@@ -111,6 +115,14 @@ struct FragmentContext {
   // against — flat member names (an agent's `def`s); capacity or
   // qualified calls are not in it and refuse as before.
   const std::map<std::string, MethodTarget, std::less<>> *methods{};
+  // Positional constructor patterns `S(p1,…,pn)` resolve parameter
+  // names through the record/event declarations — collected before
+  // the lowering walk so a pattern may precede its declaration in
+  // program order. Kept apart from the lowerer's `signatures` table:
+  // that one feeds arity checks whose lookups are order-sensitive,
+  // and populating it early would change which decls they see.
+  const std::map<std::string, std::vector<Parameter>, std::less<>>
+      *ctorParams{};
   // §5.5's deferred-eval sink — set by the program lowerer so `static`
   // operands evaluate once after the member walk, when every `def`
   // head carries its body, rather than at their emission
@@ -120,6 +132,21 @@ struct FragmentContext {
   // The compiling unit's module name — the `src:<module>:<line>:<col>`
   // head label's first segment (§6.7); absent for a module-less unit.
   std::optional<std::string> module;
+  // Import-qualifier → module-path resolution for `Alias.export(...)`
+  // callees. The checker resolves these for typing via program.imports;
+  // the emitter needs the same map or a qualified call through an `as`
+  // alias (`zz.make_cell`) misses moduleCallee's `std:`-prefix test and
+  // lowers to emitRun instead of its `#` host op. Keys are both the
+  // canonical `std:` path and any `as` alias; values are the path
+  // moduleCall keys on. Absent, only literal `std:`-qualified bases
+  // resolve — the pre-alias behavior.
+  const std::map<std::string, std::string, std::less<>> *moduleAliases{};
+  // §5.2's spine-let frame — set by the spine lowerer only while it
+  // compiles one +d.step scalar segment, so the segment resolves the
+  // body's accumulated `let` bindings and (when exportLets) publishes
+  // its own top-level lets for later segments. Null for every other
+  // fragment, leaving their bindings untouched.
+  const SpineFrame *spineFrame{};
   mutable std::map<FragmentKey, FragmentObject> emitted;
 };
 

@@ -162,6 +162,24 @@ std::optional<CellRef> ownDeclarations(zigzag::ArenaManifold &arena,
   return declarationTable(arena, core, *module);
 }
 
+std::optional<CellRef> agentModuleOf(zigzag::ArenaManifold &arena,
+                                     VortexCore &core, const CellRef agent) {
+  const auto dirs   = core.findOrMintDimension("d.dirs");
+  const auto agents = core.findOrMintDimension("d.agents");
+  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs))
+    if (std::ranges::contains(zigzag::rankAfter(arena, dir, agents), agent))
+      if (const auto module = ownModuleOf(arena, core, dir)) return module;
+  return ownModuleOf(arena, core, core.home());
+}
+
+std::optional<CellRef> agentDeclarations(zigzag::ArenaManifold &arena,
+                                         VortexCore &core,
+                                         const CellRef agent) {
+  const auto module = agentModuleOf(arena, core, agent);
+  if (!module) return std::nullopt;
+  return declarationTable(arena, core, *module);
+}
+
 std::expected<AgentRegistration, std::string>
 registerAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
                    const CellRef module) {
@@ -199,17 +217,37 @@ registerAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
   const auto home   = core.home();
   const auto dirs   = core.findOrMintDimension("d.dirs");
   const auto agents = core.findOrMintDimension("d.agents");
-  // Find-or-replace: the fold under the context may already hold a
-  // directory (spawn's pinned fold, resume's rebuild, an earlier cycle's
-  // promote). The first one is the agent's; a context never gets a second.
-  if (const auto first = arena.linked(home, dirs, DimVector::POS)) {
-    out.directory = *first;
+  // Find-or-replace per module: the fold under the context may already hold
+  // a directory (spawn's pinned fold, resume's rebuild, an earlier cycle's
+  // promote). A module's agent replaces the head of the directory stamped
+  // with the same module path, or of an unstamped one; another module's
+  // agent gets a directory of its own, appended and stamped, so several
+  // modules' agents share one context (the staged compiler's shape).
+  const auto stampedPath = [&](CellRef dir) -> std::optional<std::string> {
+    const auto stamped = ownModuleOf(arena, core, dir);
+    if (!stamped) return std::nullopt;
+    return std::string(arena.textOf(*stamped));
+  };
+  const std::string path(arena.textOf(module));
+  std::optional<CellRef> chosen;
+  std::optional<CellRef> last;
+  for (const CellRef dir : zigzag::rankAfter(arena, home, dirs)) {
+    last = dir;
+    if (chosen) continue;
+    const auto stamp = stampedPath(dir);
+    if (!stamp || *stamp == path) chosen = dir;
+  }
+  if (chosen) {
+    out.directory = *chosen;
   } else {
     out.directory = arena.makeCell();
     zigzag::expectWritten(
-        arena.link(home, dirs, DimVector::POS, out.directory));
+        arena.link(last.value_or(home), dirs, DimVector::POS, out.directory));
     out.mintedDirectory = true;
   }
+  if (const auto stamp = stampedPath(out.directory); !stamp || *stamp != path)
+    fileRecord(arena, core, out.directory, kOwnModuleKey,
+               refCell(arena, core, module));
   const auto head = arena.linked(out.directory, agents, DimVector::POS);
   if (head != std::optional{*agent}) {
     const auto second =

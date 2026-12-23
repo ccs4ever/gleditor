@@ -22,35 +22,47 @@ lands inside the mutation phase: *sanctioned* mutation is what makes opcode-kind
 always forge it (documented-unguarded, §11) — so phase 3's `reflect`/`reify`/`run` ship under the
 same pre-existing caveat, and phase 4's guards are what first make claims trustworthy.
 
-## Preconditions — owed substrate this plan does not build
+## Preconditions — substrate status (updated against the landed tree)
 
-The spec's status line is explicit: vagent's "source frontend and the scalar lowering kernel exist;
-the actor executor does not" — and `vagent-implementation.md`'s table shows iterations 3–9 open.
-Four pieces of that substrate are consumed here and produced nowhere:
+The spec's status line was written when vagent's "source frontend and the scalar lowering kernel
+exist; the actor executor does not" — that is no longer the tree's state. Through `68a0a1ef` the
+adapter/executor substrate this plan consumes has **landed**: `adapter.cpp`/`executor.cpp` are real
+translation units, `VagentExecutor` carries the full turn callback surface and runs inside
+`MeshActorRuntime::pumpOne` (`mesh_actor.cpp`), `runGenesis` is wired on the receive path
+(`adapter.cpp`), the agent cell binds through the meta bind set, and `d.clause` is a genesis-minted
+system dim (`vortex_core.cpp`). `vagent-implementation.md`'s iteration table still reads iterations
+3–9 open — that table is dated relative to the landed code; treat the code, not the table, as truth.
+What remains owed is not the substrate but its *consumers*: the genesis-hook wiring on the real
+spawn/resume paths, the P16 flag windows, and the checkpoint ceremony — all named per-phase below.
 
 - **Call ABI** (vagent §5.8/§11.1 — `#Call` + frame + spill + the `+d.entry` head-hop attach
-  convention): the VM-side frame mechanism exists (`vortex_vm.cpp:854-893`); the compiler-side
-  per-activation binding does not — `localCells_` is the interim no-call shape
-  (`compiler.cpp:853-855`). Phase 3 prices a fragment-local minimal convention as its own work item;
-  the full §11.1 discipline stays owed.
-- **The vagent adapter / actor executor** (iterations 4+): no `Executor` callback inside `pumpOne`,
-  no adapter TU, no bound agent cell or `d.clause` ranks exist — everything the spec calls "the
-  adapter" is greenfield. Phases 5–6 name harness substitutes where an exit can run without it.
-- **V10's adapter dim-binding mechanism** (`vagent-agent-language.md` V10): the pattern `std:meta`'s
-  bind set and genesis (b)'s `ensureDimension` sweep reuse — no-marks minting through
-  `ensureDimension`.
+  convention): the VM-side frame mechanism exists (`vortex_vm.cpp`'s `RunCall`/`RunResume` frame
+  pushes and `+d.vars` name-keyed binding); `run(c, [args])` is a landed checker special form, and
+  the executor dispatches fragment calls through it. `localCells_` remains the emitter's
+  within-fragment local-binding shape — §11.1's full frame discipline stays owed.
+- **The vagent adapter / actor executor**: landed — see above. Phases 5–6 name harness substitutes
+  only where an exit still cannot run without a piece of the *ceremony* (spawn/resume hook wiring,
+  P16 windows), not the executor itself.
+- **V10's adapter dim-binding mechanism** (`vagent-agent-language.md` V10): landed — the
+  `kAgentDimensionNames` vocabulary and the `ensureDimension` sweep file the `std:agent` dims
+  (`lineage.hpp`); `std:meta`'s bind set and genesis (b)'s sweep reuse the same mechanism.
 - **The linked-prelude path** (iteration 3): `std:meta` is "linked like `std:agent`", and no
-  linkable `std:agent` prelude source exists yet — member *checking* is testable once the checker
-  tables land; member *execution through a linked prelude* is not, so phases 3–4 drive the routines
-  engine-level.
+  linkable `std:agent` prelude source exists yet — `prelude/` holds only `meta.vagent`, and
+  `stdlib/*.vagent` is a scaffold, not a linked prelude. Member *checking* and engine/executor-level
+  driving are testable today (the executor's `meta:*` host-step dispatch reaches every `std:meta`
+  verb); member *execution through a linked prelude* is not, so phases 3–4's prelude-execution exits
+  still wait on iteration 3.
 
-Also owed — and *owned* here as a phase-6 work item: **P4's approved `wake(pid)`**
-(`vagent-agent-language.md:1670`), unimplemented — `mesh_actor` has `pending(pid)`
-(`mesh_actor.cpp:659`) but no `wake`, and `ActorExecution::message` is a non-optional `ActorMessage`
-(`mesh_actor.hpp:81`).
+Also owed — and *owned* here as a phase-6 work item reduced to its consumption half: **P4's approved
+`wake(pid)`** (`vagent-agent-language.md:1670`) is **implemented** — `MeshActorRuntime::wake` queues
+a message-less executor turn (`mesh_actor.cpp`, declared `mesh_actor.hpp`),
+`ActorExecution::message` is `std::optional<ActorMessage>`, and `pending(pid)` counts mailbox depth
+for the sole-queued test. What phase 6 still owns is *invoking* the wake from the checkpoint
+ceremony, not the mesh change itself.
 
 Each phase carries a **Requires** line marking its exit kernel-simulable (provable in
-`xuzz_test`-linked harnesses on today's tree) or adapter-gated (waiting on the substrate above).
+`xuzz_test`-linked harnesses on today's tree) or adapter-gated (waiting on a ceremony consumer named
+above — the executor itself is no longer the gate).
 
 ## Phase map
 
@@ -183,12 +195,12 @@ independently shippable.
 - `checker.cpp`: `static`'s checker-side refusal set, all four §5.5 arms — the `pureBody` impurity
   bar, the arena-reading *form* bar (`cells"…"` any mode, `believes`, `findall`, `run`, the implicit
   `self`/`parent`/`inner`/`outer`/`occurrence` names), the literal-expressible result-type rule
-  (`Int`/`Float`/`Str`/`Bool`/`()` — a `Cell`/`Code` result is a stale-handle refusal), and
-  closedness; position-mask re-verification; stamp-honoring (resolve owns name truth) — the
-  un-stamped-input rule resolves to **env-walk fallback**: `check()` is a public API
-  (`checker.hpp:30`) whose ~25 existing `vagent_checker_test.cpp` call sites never run resolve, so
-  refusing un-stamped `Identifier`s breaks the suite — stamps are honored where present, the env
-  walk covers their absence; a `Code` node with no table record is a named refusal. **Per-fragment
+  (`Int`/`Float`/`Str`/`()` — a `Cell`/`Code` result is a stale-handle refusal), and closedness;
+  position-mask re-verification; stamp-honoring (resolve owns name truth) — the un-stamped-input
+  rule resolves to **env-walk fallback**: `check()` is a public API (`checker.hpp:30`) whose ~25
+  existing `vagent_checker_test.cpp` call sites never run resolve, so refusing un-stamped
+  `Identifier`s breaks the suite — stamps are honored where present, the env walk covers their
+  absence; a `Code` node with no table record is a named refusal. **Per-fragment
   arity/purity/`closed` tables** (§5.6) — `closed` is computed here off the per-fragment
   *outside-reference classification* `expand` leaves behind: state-side refs (`cap$N` captures,
   `cells"…"`-path ref-box `int64` slots) and name-resolvable program refs count *toward* `closed`; a
@@ -279,26 +291,28 @@ structure, still session scope.
   head-vs-op discriminator — resolve an op directly, follow `+d.entry` once on a head (spec
   :1141-1144) — is a read rule and lands here with the readers, not with the verbs.
 - **The adapter bind set, harness-supplied in this phase** — `std:meta`'s runtime roots: the program
-  root cell, `agent_cell()`, the twelve data-minted apparatus dims
-  `d.code`/`d.patch`/`d.weight`/`d.synapse`/
-  `d.entry`/`d.patch-head`/`d.validate`/`d.refs`/`d.ref`/`d.recipe`/ `d.refFor`/`d.mesh.relocation`,
-  and the `validate` constants (Linked ceiling, per-op arity table, impure-kind set — §6.1
-  :1053-1060), minted through the V10 mechanism on the no-marks path. Resolvers walk these roots, so
-  the phase's tests supply them; phase 5's filing owns their persistent form — the twelve apparatus
-  *dim names* file there, while the bound non-dim members (program root, agent cell, `validate`
-  constants) bind at genesis (c) and never file.
+  root cell, `agent_cell()`, the apparatus dims the bind set carries — the `MetaDimensions` members
+  `d.code`/`d.patch`/`d.weight`/`d.synapse`/`d.entry`/`d.patch-head`/`d.validate`/`d.refs`/`d.ref`/
+  `d.recipe`/`d.refFor`/`d.mesh.relocation` plus the landed `d.lineage`/`d.kind-registered`/
+  `d.pending-reg`/`d.ast.kinds` (`meta.hpp`) — and the `validate` constants (Linked ceiling, per-op
+  arity table, impure-kind set — §6.1 :1053-1060), minted through the V10 mechanism on the no-marks
+  path. Resolvers walk these roots, so the phase's tests supply them; phase 5's filing owns their
+  persistent form — the filed vocabulary is `kMetaDimensionNames`'s seventeen names (`lineage.hpp` —
+  the sixteen bind dims plus `d.marshal`, which `marshalTermExpr` mints lazily and which files so a
+  fresh context cannot mint a twin the fold cannot resolve), while the bound non-dim members
+  (program root, agent cell, `validate` constants) bind at genesis (c) and never file.
 - **`run`'s minimal call convention** — priced work: the `#Call` frame convention (the frame writes
-  of `vortex_vm.cpp:854-893`) — the operand slot stays head-valued, never a `Call`-opcode operand
-  (`Call` executes `toInt(inputs[0])`, an entry-valued slot that cannot name a head — spec :259-262)
-  — `d.vars`/`d.values` name-keyed binding + `result`/`produced` spill + the `+d.entry` head hop,
-  kernel-simulable under the harness. The coverage floor is nullary plus positional args bound
-  name-keyed on the frame; the statement of *which binding classes are frame-bound* lands before the
-  capture-slot refusal rules — `def`/plan/handler parameters *and* `let` locals are frame-bound
-  under the language spec's §5.8 (design doc :847-854), and frame-bound captures are the class the
-  `cap$N` anchor rules refuse (§5.3) — the named arm lands here with the classification; pre-phase-3
-  a `$cap$N` anchor resolves under the single-activation shape or fails the kernel's generic
-  `bindings_` lookup (`compiler.cpp:475-483`), an accepted interim. §11.1's full frame discipline
-  remains owed.
+  of `vortex_vm.cpp`'s `RunCall` arm, ~:1110-1140) — the operand slot stays head-valued, never a
+  `Call`-opcode operand (`Call` executes `toInt(inputs[0])`, an entry-valued slot that cannot name a
+  head — spec :259-262) — `d.vars`/`d.values` name-keyed binding + `result`/`produced` spill + the
+  `+d.entry` head hop, kernel-simulable under the harness. The coverage floor is nullary plus
+  positional args bound name-keyed on the frame; the statement of *which binding classes are
+  frame-bound* lands before the capture-slot refusal rules — `def`/plan/handler parameters *and*
+  `let` locals are frame-bound under the language spec's §5.8 (design doc :847-854), and frame-bound
+  captures are the class the `cap$N` anchor rules refuse (§5.3) — the named arm lands here with the
+  classification; pre-phase-3 a `$cap$N` anchor resolves under the single-activation shape or fails
+  the kernel's generic `bindings_` lookup (`compiler.cpp:475-483`), an accepted interim. §11.1's
+  full frame discipline remains owed.
 - Reserved-name refusals, this phase's half: `run`/`value_of` declarations and bindings refused
   *when `std:meta` is imported* (§5.1 — unimported, a user `def run` stays legal); the
   `src:`/`reify:`/`patch:` reserved-prefix refusal at module declaration (§6.7 :2500-2504 — those
@@ -308,8 +322,9 @@ structure, still session scope.
   untrailed map, `arena_manifold.cpp:78-105` — the P17-class desync §6.5 rules out).
 
 **Requires:** kernel-linked harness (the ScalarHarness shape); bind set harness-supplied; minimal
-call convention per above. Kernel-simulable: `run`, resolvers, `reify` engine-level. Adapter-gated:
-`std:meta` executed through a linked prelude, real `program()`/`agent_cell()` binds.
+call convention per above. Kernel-simulable: `run`, resolvers, `reify` engine-level — and, since the
+executor landed, `std:meta` verbs also dispatch through `VagentExecutor`'s `meta:*` host-step
+channel. Still adapter-gated: `std:meta` executed through a *linked* prelude (iteration 3).
 
 **Exit:** `run(code"…")` executes — nullary plus positional args bound name-keyed on the frame, the
 convention's coverage floor; fragment shape tests asserting the full record schema (name-record vs
@@ -340,7 +355,13 @@ and the resolvers read them immediately.
   durable twins (§6.1 :1168-1174; §9.2's worked example calls `learn_where`) — `unlearn`,
   `set_weight` with its full dispatch (junction arm writes its own `+d.weight` scalar; clause arm
   mints the keyed `d.vars` record on first write; a `+d.name`-less clause refused — §8.1),
-  `sprout_synapse`.
+  `sprout_synapse`. Language reachability is clause-body-only today: the `meta:*` host-step dispatch
+  rides `emitSpine`, which member `def`/`answer` bodies never get (`decls.cpp:1869-1904` lowers them
+  through `emitDeclHead` and silently stubs host verbs to `()`/`true`) — so `.vagent` call sites for
+  these verbs must be `on`/lifecycle/clause bodies until the member-`def` spine residual lands
+  (`design/vagent-metacircular-compiler.md` §3.2;
+  `design/vagent-metacircular-compiler-implementation.md` Stage 1;
+  `design/vagent-stdlib-refactoring-plan.md`).
 - `graft`/`prune` typed attachment points (§6.3); mutation-under-execution and under-marks rules
   (§6.4); **sideness/`closed` guards** — the closed taxonomy's conjunction (outbound
   `program()`-walk reachability over the structural-dim vocabulary *and* a persistent ref `≤ E_ops`
@@ -364,8 +385,10 @@ and the resolvers read them immediately.
   serves waits for phase 6's P16 ceremony, so nothing here falsely inverts into transport work.
 
 **Requires:** phase 3's bind set, emission contract and minimal call convention. Kernel-simulable:
-session mutation, the write-funnel refusals, the mark/trail arms of the guards. Adapter-gated: the
-under-*execution* (turn-boundary) arm of §6.4 — actor turns do not exist yet.
+session mutation, the write-funnel refusals, the mark/trail arms of the guards. The under-
+*execution* (turn-boundary) arm of §6.4 is no longer substrate-blocked — actor turns exist
+(`VagentExecutor` inside `pumpOne`) — but still gates on this phase's own mutation surface being
+reachable in-language.
 
 **Exit:** mutation tests incl. guard refusals; a P15 write-refusal test per funnel site; `reflect`
 after mutation reports true kinds; `learn_*`→`unlearn` round-trips asserting the `d.patch`/`d.code`/
@@ -395,23 +418,28 @@ itself.
   (`arena_manifold.cpp:34-46`, `:87-88`) — *never* the arena-local `d.dims` rank, which appends only
   under `dimDims && home` (`:91-103`), so a rank enumeration would miss exactly the session-minted
   class filing exists to cover. Plus the fixed list — filing is name-table entries, not cells: **the
-  bind set's name-bearing members** — the twelve apparatus dims — file here, while its bound non-dim
-  members (program root, agent cell, `validate` constants) bind at (c) and never file; the **17
-  system dims** `initGenesis` mints (`d.grab`…`d.role`, `vortex_core.cpp:50-69`) plus the
-  `home`/`d.dims` genesis pair beside (`:35`,`:44`) — nineteen cells, eighteen filed names (`home`
-  is a plain genesis cell, not a dimension); the thirteen V10 `std:agent` dims the adapter
-  `ensureDimension`-mints *before* filing runs (`vagent-agent-language.md` V10); `attach()`'s
-  `d.store-refs` (`arena_manifold.cpp:289-290`); every `dimConstant`/`findOrMintDimension` mint
-  (`compiler.cpp:769-772`). Filing re-enumerates per cycle — the same name-table sweep runs before
-  each `rebuildManifold`, filing only what the rank lacks, so session mints *and* the (b)/(e)
-  genesis re-mints file rather than orphan per fold (each `makeDimension` is a permanent rank
-  append, so the sweep is idempotent by name). The emit lineage obeys the twin rule — the artifact's
-  own image emission files the same vocabulary before *its* compile arena's `initGenesis`
-  (`vortex_core.cpp:14` — the ctor's call; the body at `:29-70`) — an owed-substrate note, the
-  artifact-emission pipeline being outside this plan. Coverage is names whose edges can fold; an
-  unfiled session-minted dim costs one `dimensionNamed`-invisible orphan at its *first* fold — the
-  first-use edge split: `makeDimension`'s store cell `B` while the session's edges named arena cell
-  `A`, and `discover`→promote mints `A'` carrying them (`store.cpp:1066`,
+  bind set's name-bearing members** — the sixteen apparatus dims — file here, while its bound
+  non-dim members (program root, agent cell, `validate` constants) bind at (c) and never file; the
+  **system dims** `initGenesis` mints — twenty names (`vortex_core.cpp:51-76`) — file through
+  `kGenesisDimensionNames` (`lineage.hpp`, whose own comment prices the set: "twenty-two cells,
+  twenty-one filed names, plus the one `attach()` adds" — `home` is a plain genesis cell, not a
+  dimension) beside the `home`/`d.dims` genesis pair (`:35`,`:44`); the twenty-three V10 `std:agent`
+  dims the adapter `ensureDimension`-mints *before* filing runs (`kAgentDimensionNames`,
+  `lineage.hpp`; `vagent-agent-language.md` V10); `attach()`'s `d.store-refs`
+  (`arena_manifold.cpp:289-290`); every `dimConstant`/`findOrMintDimension` mint
+  (`compiler.cpp:769-772`). The filed apparatus vocabulary itself is `kMetaDimensionNames` —
+  seventeen names: the sixteen bind dims plus `d.marshal` (`lineage.hpp`), which files because
+  `marshalTermExpr` mints it lazily and an unfiled name forks the fold into a promoted twin. Filing
+  re-enumerates per cycle — the same name-table sweep runs before each `rebuildManifold`, filing
+  only what the rank lacks, so session mints *and* the (b)/(e) genesis re-mints file rather than
+  orphan per fold (each `makeDimension` is a permanent rank append, so the sweep is idempotent by
+  name). The emit lineage obeys the twin rule — the artifact's own image emission files the same
+  vocabulary before *its* compile arena's `initGenesis` (`vortex_core.cpp:14` — the ctor's call; the
+  body at `:29-70`) — an owed-substrate note, the artifact-emission pipeline being outside this
+  plan. Coverage is names whose edges can fold; an unfiled session-minted dim costs one
+  `dimensionNamed`-invisible orphan at its *first* fold — the first-use edge split:
+  `makeDimension`'s store cell `B` while the session's edges named arena cell `A`, and
+  `discover`→promote mints `A'` carrying them (`store.cpp:1066`,
   `arena_manifold.cpp:1781`,`:2030-2042`) — not a per-checkpoint accrual (spec :2397-2402's
   per-checkpoint figure is the once-only-filing case; the per-cycle sweep bounds it — today's
   unfiled session mints include `d.op-label` at `mesh_value.cpp:473`, `or_parallel`'s four —
@@ -541,10 +569,10 @@ are the citable units; the repo's list style renders every marker `1.`.)
    which takes `const Manifold *`, not a `Store`) before `initGenesis` — **the pin on the spawn
    lineage**, consuming the fold phase 5's filing returned; (ii) `resume` take-or-verify of the
    transported `Store` (`mesh_actor.cpp:182`,`:188`,`:261` — the pin on the resume lineage is the
-   rebuild behind it); (iv) **P4's approved wake implemented** — `wake(pid)` plus
-   `ActorExecution::message`→`std::optional` (`mesh_actor.hpp:81`, `vagent-agent-language.md:1670`)
-   with mesh executor/test updates — implementable and testable on today's tree at mesh level; only
-   its *invocation* from the checkpoint ceremony is adapter-gated; (v) the `documentId`-adoption arm
+   rebuild behind it); (iv) **P4's approved wake — implemented; only its ceremony invocation
+   remains** — `wake(pid)` and `ActorExecution::message`→`std::optional` have landed
+   (`mesh_actor.cpp`/`mesh_actor.hpp`; `vagent-agent-language.md:1670`), so this step reduces to
+   invoking the wake from the checkpoint ceremony; (v) the `documentId`-adoption arm
    (`historyFromSeal` mints `Store()` with no id, `publication.cpp:1097`, `store.cpp:123`); (iii)
    the segment-apply surface — listed last because it is conditional: owed only if the kept-in-step
    twin arm is kept (the `base()->store()` verify arm stands alone).
@@ -568,9 +596,10 @@ are the citable units; the repo's list style renders every marker `1.`.)
    the same callback — the no-interleave discipline, spec :2171-2179); the three-state flag and the
    kind-guarded restore on every exit path.
 
-**Requires:** the actor executor + adapter `Executor` callback — adapter-gated, except (iv)'s
-`wake`/`std::optional` mesh change, which is implemented and mesh-testable here and only consumed by
-the ceremony later.
+**Requires:** the actor executor + adapter `Executor` callback — both landed (`adapter.cpp`/
+`executor.cpp`, invoked per turn inside `pumpOne`), so the remaining gate is the ceremony wiring
+itself: the spawn/resume hook placement, the flag windows, and (iv)'s wake invocation — all
+mesh/adapter-testable on today's tree, none waiting on further substrate.
 
 **Exit:** the P16 acceptance test — learn → checkpoint → resume → learn → checkpoint → resume
 round-trip; comparand-refusal test on permuted lineage; orphan-twin test asserting exactly one cell
@@ -586,8 +615,10 @@ per filed dim name after resume (the V10 test extended to the bind set).
 - Full §9 worked-example suite as integration tests — §9.2 exercises `learn_where` (phase 4); §9.3
   `learn_plan` + `set_weight`.
 
-**Requires:** the full actor executor (vagent iterations 4–5+) — §9.2/§9.3 sit outside today's
-scalar subset; adapter-gated.
+**Requires:** the actor executor — landed (`adapter.cpp`/`executor.cpp` drive real turns through
+`VagentExecutor`); §9.2/§9.3 still sit outside the scalar subset, so these exercises run as
+adapter-level turns, gated on the `std:meta` mutation surface phases 3–4 deliver rather than on
+substrate.
 
 **Exit:** §9.2/§9.3 run green; a learned-weight schedule survives checkpoint→resume (uses phase 5+6
 machinery).

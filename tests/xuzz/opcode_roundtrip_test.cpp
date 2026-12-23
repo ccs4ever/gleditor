@@ -1438,6 +1438,70 @@ std::vector<Recipe> recipes() {
   refused(OpcodeKind::PinHistorical, 2, 1, "does not name a valid attached");
   refused(OpcodeKind::GroupBegin, 1, 1, "is not a Groups port");
   refused(OpcodeKind::GroupNext, 1, 2, "is not a group iterator");
+  // Scoped evaluation runs only under the owner cursor's dispatch, with a
+  // descriptor and a frame register: operands that are none of these are
+  // refused before anything runs.
+  refused(OpcodeKind::ScopedEvaluate, 5, 1, "ScopedEvaluate");
+
+  // Strings: positions count from 1, inclusive at both ends.
+  add({OpcodeKind::StrLen,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::StrLen, {a.text("abc")})}); }});
+  add({OpcodeKind::ByteAt, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::ByteAt, {a.text("abc"), a.num(2)})});
+       }});
+  add({OpcodeKind::StrSlice, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::StrSlice,
+                        {a.text("hello"), a.num(2), a.num(4)})});
+       }});
+  add({OpcodeKind::IntToStr,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::IntToStr, {a.num(42)})}); }});
+  add({OpcodeKind::StrToInt,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::StrToInt, {a.text("42")})}); }});
+  add({OpcodeKind::Exp,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::Exp, {a.real(0.0)})}); }});
+  add({OpcodeKind::Ln,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::Ln, {a.real(1.0)})}); }});
+  add({OpcodeKind::Sqrt,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::Sqrt, {a.real(4.0)})}); }});
+  // Point rebinds its output to the cell a reference names: the answer is a
+  // relocating handle, so the cell it names is what is compared.
+  add({OpcodeKind::Point,
+       [](Asm &a) {
+         a.halt({a.step(OpcodeKind::Point, {a.ref(a.text("a cell"))})});
+       },
+       std::nullopt, Norm::CellNumber});
+
+  // Scanning: a subject pushed on the scan rank, one scanner over it (its
+  // second operand is where a failure goes), the subject popped again.
+  const auto scanning = [](const OpcodeKind kind,
+                           std::function<CellRef(Asm &)> argument) {
+    return [=](Asm &a) {
+      const auto subject = a.step(OpcodeKind::ScanPush, {a.text("hello")});
+      std::vector<CellRef> operands;
+      if (argument) operands.push_back(argument(a));
+      operands.push_back(a.op(OpcodeKind::Fail));
+      const auto result = a.step(kind, operands);
+      a.step(OpcodeKind::ScanPop, {subject}, false);
+      a.halt({result});
+    };
+  };
+  const auto number = [](const std::int64_t value) {
+    return [=](Asm &a) { return a.num(value); };
+  };
+  const auto word = [](const char *value) {
+    return [=](Asm &a) { return a.text(value); };
+  };
+  add({OpcodeKind::ScanPush, scanning(OpcodeKind::ScanSubject, {})});
+  add({OpcodeKind::ScanPop, scanning(OpcodeKind::ScanPos, {})});
+  add({OpcodeKind::ScanTab, scanning(OpcodeKind::ScanTab, number(3))});
+  add({OpcodeKind::ScanMove, scanning(OpcodeKind::ScanMove, number(2))});
+  add({OpcodeKind::ScanMatch, scanning(OpcodeKind::ScanMatch, word("he"))});
+  add({OpcodeKind::ScanMany, scanning(OpcodeKind::ScanMany, word("eh"))});
+  add({OpcodeKind::ScanUpto, scanning(OpcodeKind::ScanUpto, word("l"))});
+  add({OpcodeKind::ScanAny, scanning(OpcodeKind::ScanAny, word("h"))});
+  add({OpcodeKind::ScanFind, scanning(OpcodeKind::ScanFind, word("lo"))});
+  add({OpcodeKind::ScanPos, scanning(OpcodeKind::ScanPos, number(1))});
+  add({OpcodeKind::ScanSubject, scanning(OpcodeKind::ScanSubject, {})});
   add({OpcodeKind::ProbeNamedLink, [](Asm &a) {
          a.halt({a.step(OpcodeKind::ProbeNamedLink,
                         {a.text("owner"), a.text("field"), a.num(1)})});

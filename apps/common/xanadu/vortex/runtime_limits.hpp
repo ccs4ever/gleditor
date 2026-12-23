@@ -1,6 +1,6 @@
 /**
  * @file runtime_limits.hpp
- * @brief The defaults of the module ABI's fourteen `system://settings` limits
+ * @brief The defaults of the module ABI's fifteen `system://settings` limits
  *        (design/vortex-module-abi.md §7.8), in one place below every reader:
  *        system_docs seeds the settings from these, and the engine falls back
  *        to them when no store supplies a setting.
@@ -39,6 +39,13 @@ struct RuntimeLimits {
   /// `vortex.module.max_closure_cells`: cells one module's closure walk and
   /// promotion may copy.
   std::uint32_t moduleMaxClosureCells{200'000};
+  /// `vortex.module.max_compiler_closure_cells`: the same bound for the
+  /// self-hosted compiler's own modules (paths under `std:compiler:`), whose
+  /// emitters are several times an ordinary module's size.
+  /// TODO: a performance and code size pass on the self-hosted compiler; the
+  /// expression emitter alone is about 1M cells, which is high for one
+  /// component. Lower this bound once that pass shrinks it.
+  std::uint32_t moduleMaxCompilerClosureCells{2'000'000};
   /// `vortex.module.max_manifest_bytes`: bound on a manifest before decode.
   std::uint64_t moduleMaxManifestBytes{4'194'304};
   /// `vortex.module.max_descriptor_records`: preflight records per module.
@@ -68,6 +75,18 @@ struct RuntimeLimits {
   /// `vortex.mesh.max_artifact_nodes`: cells, and instructions, one sealed
   /// mesh artifact may hold.
   std::uint32_t meshMaxArtifactNodes{512};
+  /// The closure bound for the module at @p path: the compiler bound for a
+  /// self-hosted compiler module, the ordinary bound for every other.
+  [[nodiscard]] constexpr std::uint32_t
+  closureCellsFor(const std::string_view path) const noexcept {
+    return path.starts_with(kCompilerModulePrefix)
+               ? moduleMaxCompilerClosureCells
+               : moduleMaxClosureCells;
+  }
+
+  /// The path prefix of the self-hosted compiler's modules.
+  static constexpr std::string_view kCompilerModulePrefix = "std:compiler:";
+
   bool operator==(const RuntimeLimits &) const = default;
 };
 
@@ -80,6 +99,10 @@ inline constexpr std::array kRuntimeLimitRows{
         "the most cells one module's closure walk and promotion may copy",
         "a module that needs more is refused. The walk and the copy are "
         "linear in cells"),
+    xanadu::limitRow<&RuntimeLimits::moduleMaxCompilerClosureCells>(
+        "vortex.module.max_compiler_closure_cells", "cells",
+        "the closure bound for the self-hosted compiler's modules",
+        "compiler modules have larger emitters than ordinary modules"),
     xanadu::limitRow<&RuntimeLimits::moduleMaxManifestBytes>(
         "vortex.module.max_manifest_bytes", "bytes",
         "the largest module manifest read",

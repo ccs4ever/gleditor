@@ -6,10 +6,12 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/truthiness.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -253,15 +255,13 @@ VortexCore::writeValue(CellRef cell, const std::int64_t offset,
     return std::nullopt;
   }
   const CellRef master = masterOf(cell);
-  // P15 (spec §6.5/M10): kind immutability. The VM-installed predicate
-  // tests opcodeMap_ membership of the resolved master — a clone of a
-  // registered op is unregistered but writes the registered master's
-  // bits, so the master is the cell to test. Restating a registered
-  // cell's content would desync the map's recorded kind, and the map
-  // is VM-private — no trail can undo it. A write to an unregistered
-  // cell stays free: its content is its kind, which is exactly how
-  // New+Value mints runtime ops.
-  if (writeGuard_ && writeGuard_(master)) {
+  // P15 (spec §6.5/M10): each live VM protects its own registered opcode
+  // masters; a write is refused if any map claims this cell.
+  const bool guarded =
+      std::ranges::any_of(writeGuards_, [master](const auto &entry) {
+        return entry.second(master);
+      });
+  if (guarded) {
     if (fault != nullptr) {
       *fault = WriteFault::OpcodeKind;
     }
@@ -427,6 +427,34 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
 }
 
+CellRef VortexCore::sentinel(std::optional<Sentinel> &slot,
+                             const std::string_view content) {
+  // Minted on first use, which may be inside a mark: if that mark is
+  // released the number goes back to the arena and the next cell minted
+  // takes it, so a held ref would silently name that cell. The epoch
+  // witness catches it, and the sentinel is minted again.
+  if (!slot || arena_.epochOfCell(slot->cell) != slot->epoch) {
+    const CellRef cell = arena_.makeCell(content);
+    slot =
+        Sentinel{.cell = cell, .epoch = arena_.epochOfCell(cell).value_or(0)};
+  }
+  return slot->cell;
+}
+
+CellRef VortexCore::noneCell() {
+  // The payload is the ref, not the content: the `#`-host ops' empty arm
+  // carries `int64(noneCell())`, so the cell only needs a stable identity.
+  // Naming it keeps a stray render legible in a dump.
+  return sentinel(noneCell_, "none");
+}
+
+CellRef VortexCore::emptyListCell() {
+  // Same contract as noneCell(): the payload is the ref identity, and
+  // the cell must never gain links or content — rank ops treat it as
+  // the empty sequence before any shape walk.
+  return sentinel(emptyListCell_, "[]");
+}
+
 std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {
   return [this, source]() -> CellRef {
     const CellRef fresh = arena_.makeCell();
@@ -504,12 +532,37 @@ std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
          std::ranges::to<std::vector>();
 }
 
+std::expected<std::vector<CellRef>, ScopedRefusal>
+VortexCore::rawWingSlotsOf(CellRef opcode, DimVector side,
+                           std::size_t maxSlots) const {
+  std::vector<CellRef> slots;
+  std::unordered_set<CellRef> seen;
+  auto slot = arena_.linked(opcode, dims().grab, side);
+  while (slot) {
+    arena_.consumeWork();
+    if (slots.size() >= maxSlots || !seen.insert(*slot).second)
+      return std::unexpected(ScopedRefusal::InvalidOperands);
+    slots.push_back(*slot);
+    slot = arena_.linked(*slot, dims().step, DimVector::POS);
+  }
+  return slots;
+}
+
 std::vector<CellRef> VortexCore::inputsOf(CellRef opcode) const {
   return wingOf(opcode, DimVector::POS);
 }
 
 std::vector<CellRef> VortexCore::outputsOf(CellRef opcode) const {
   return wingOf(opcode, DimVector::NEG);
+}
+
+std::vector<CellRef> VortexCore::rawWingSlotsOf(CellRef opcode,
+                                                bool rightWing) const {
+  const auto side  = rightWing ? DimVector::NEG : DimVector::POS;
+  const auto first = arena_.linked(opcode, dims().grab, side);
+  if (!first) return {};
+  return zigzag::rank(arena_, *first, dims().step) |
+         std::ranges::to<std::vector>();
 }
 
 void VortexCore::bindInput(CellRef opcode, CellRef operand) {

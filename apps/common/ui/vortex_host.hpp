@@ -89,9 +89,7 @@ struct VortexHostConfig {
   /// §6.4 / design/vicon-andor-parallelism.md).
   bool orParallelSearch{false};
 
-  /// Every `system://settings` limit row (limits.hpp): the scheduler budget and
-  /// GC cadence this host reads itself, and the rest it applies to each
-  /// context and to its VQL engine.
+  /// Every limit read from `system://settings`, applied to each host context.
   xanadu::EngineLimits limits{};
 
   [[nodiscard]] static VortexHostConfig fromStore(const xanadu::Store &store);

@@ -250,11 +250,12 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
 
   // Built aside and swapped in, so an allocation failure leaves every table as
   // it was.
-  auto opcodeMap      = renamedMap(opcodeMap_, rename, keep);
-  auto memoizedOps    = renamedMap(memoizedOps_, rename, keep);
-  auto cursorPC       = renamedMap(cursorPC_, rename, cell);
-  auto cellReferences = renamedMap(cellReferences_, rename, cell);
-  auto streams        = renamedMap(
+  auto opcodeMap           = renamedMap(opcodeMap_, rename, keep);
+  auto memoizedOps         = renamedMap(memoizedOps_, rename, keep);
+  auto cursorPC            = renamedMap(cursorPC_, rename, cell);
+  auto cellReferences      = renamedMap(cellReferences_, rename, cell);
+  auto valueReferenceSlots = renamedSet(valueReferenceSlots_, rename);
+  auto streams             = renamedMap(
       streams_, rename, [&](std::shared_ptr<std::vector<CellRef>> &payload) {
         if (!payload) return true;
         payload = memo.cells(payload);
@@ -274,6 +275,7 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
   memoizedOps_.swap(memoizedOps);
   cursorPC_.swap(cursorPC);
   cellReferences_.swap(cellReferences);
+  valueReferenceSlots_.swap(valueReferenceSlots);
   streams_.swap(streams);
   iterators_.swap(iterators);
   streamSlots_.swap(streamSlots);

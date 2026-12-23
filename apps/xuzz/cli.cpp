@@ -500,7 +500,8 @@ std::optional<CliOptions> CliParser::parse(argparse::ArgumentParser &parser,
   }
 
   CliOptions opts;
-  const std::string progName = fs::path(argv[0]).filename().string();
+  // stem() rather than filename(), so xudu.exe on Windows is xudu too.
+  const std::string progName = fs::path(argv[0]).stem().string();
   if (progName == "zigzag") {
     opts.viewMode = ViewMode::ZigzagOnly;
   } else if (progName == "xudu") {

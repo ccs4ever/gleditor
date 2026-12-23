@@ -418,6 +418,19 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     // scanning arbitrary values.
     bindProgramOpcodes(workerCore, workerVm);
   }
+  // Safety guard (P6 / ARCHITECT-5): When backed by a base manifold, ensure any
+  // entry opcode to be scheduled on workerVm is contained in workerArena and
+  // not an ephemeral cell that does not exist in base.
+  if (base != nullptr && spark.entryOpcode != noCell &&
+      (!workerArena.contains(spark.entryOpcode) ||
+       (spark.model == SparkModelKind::OracleRecompute &&
+        zigzag::isEphemeral(spark.entryOpcode)))) {
+    return ExecutionResult{
+        .success           = false,
+        .contractViolation = ContractViolationKind::None,
+        .failingClause     = std::nullopt,
+        .errorMessage      = "Entry opcode is unbound or ephemeral on worker"};
+  }
   workerVm.setCutCallback([&coordinator](std::string_view prefix) {
     coordinator.prunePrefix(prefix);
   });

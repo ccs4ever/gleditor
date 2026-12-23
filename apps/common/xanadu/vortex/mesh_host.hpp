@@ -111,7 +111,14 @@ public:
   bool pruneSubtree(std::string_view job, std::string_view deweyPrefix);
 
 private:
-  struct Dispatch;
+  // Defined here rather than only declared: a std::deque of it is a member
+  // below, and std::deque, unlike std::vector, does not have to accept an
+  // incomplete element type (libc++'s does not).
+  struct Dispatch {
+    ImmutableJob job;
+    std::vector<CapabilityGrant> grants;
+    bool announce{};
+  };
   struct Client;
   struct Incoming;
   struct OwnerRequest;

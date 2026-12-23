@@ -3,6 +3,7 @@
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/vortex/actor_scheduler.hpp"
 #include "common/xanadu/vortex/mesh_limits.hpp"
+#include "common/xanadu/vortex/mesh_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
@@ -14,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -56,6 +58,10 @@ enum class ActorError {
   /// requester learns only that the host declined, not which of
   /// its own refuse paths did.
   Refused,
+  /// The id lies below a floor the sender has already advanced past.
+  StaleRequest,
+  /// Admission deferred while programRef is fetched across the cluster.
+  ProgramPending,
 };
 
 /// An actor-layer refusal: the `ActorError` and, when a limit row stopped the
@@ -91,6 +97,19 @@ struct ActorGrant {
   std::size_t maxMailboxBytes{};
   std::chrono::system_clock::time_point expiresAt;
   bool immutable{false};
+  /// Track 4D: the promotion capability, deliberately distinct from
+  /// `immutable` — redispatch/migration still requires `immutable`,
+  /// while sealing a fresh image version for a spawned child consumes
+  /// `mayPromote`. The authorizer sets it per request; an image spawn
+  /// without it is refused before promote runs.
+  bool mayPromote{false};
+};
+
+/// A sender's promise that it will never again use an id in
+/// [prefix, floorId); the receiver may forget those ids and must refuse them.
+struct FloorMark {
+  std::string prefix;
+  std::string floorId;
 };
 
 /// What an actor runtime is made with. Its bounds (actors, mailbox, remembered
@@ -98,6 +117,9 @@ struct ActorGrant {
 /// `mesh.actor.*` rows (`ActorLimits`), read from `meshLimits()` where each is
 /// checked, so an edit reaches a runtime that already exists.
 struct ActorOptions {
+  /// Interprets a message that carries a floor; the runtime knows no wire
+  /// grammar for it, so the layer that defines request ids supplies this.
+  std::function<std::optional<FloorMark>(const ActorMessage &)> floorOf;
   double suspectPhi{8.0};
   /// Consecutive mailbox services before one queued local wake is forced,
   /// so wakes cannot starve behind a busy mailbox. Positive. A language's
@@ -124,6 +146,11 @@ struct ActorDiscoveryEvidence {
 struct ActorExecution {
   ActorPid pid;
   ActorGrant grant;
+  /// The `ActorSpawn` this actor was created or resumed from, so an executor
+  /// recovers spawn parameters without a side table. Points into the actor
+  /// record, which the runtime keeps alive until the executor returns; null
+  /// for an execution a caller assembles by hand.
+  const ActorMessage *spawnRequest{nullptr};
   /// Absent on a local wake turn: the executor runs with no mailbox message
   /// and sends no reply.
   std::optional<ActorMessage> message;
@@ -145,6 +172,12 @@ struct ActorExecution {
 struct ActorLineage {
   const Manifold *base{nullptr};
   const xanadu::SpanReader *reader{nullptr};
+  /// Shared ownership of @p base when the lineage is a cached image fold:
+  /// the image LRU may evict its entry while a live actor still reads
+  /// through the pointer, so the actor holds this for its whole life.
+  /// Null for caller-owned bases (the runner's fold), which outlive the
+  /// runtime by contract.
+  std::shared_ptr<const Manifold> ownedBase{nullptr};
 };
 
 /// What the genesis hook sees on each lineage: the actor's fresh pid and,
@@ -213,6 +246,15 @@ public:
   using SpawnResultHook =
       std::function<void(const ActorMessage &request,
                          const std::expected<ActorPid, ActorError> &result)>;
+  using ProgramManifoldResolver =
+      std::function<const zigzag::Manifold *(std::string_view programRef)>;
+  using StateReconciler = std::function<std::expected<CellRef, ActorError>(
+      const ActorPid &pid, const ArenaManifold &oldArena,
+      std::optional<CellRef> oldStateRoot, WorkerContext &newContext)>;
+  using PreparedStateReconciler =
+      std::function<std::expected<CellRef, ActorError>(
+          const ActorPid &, const ArenaManifold &, std::optional<CellRef>,
+          WorkerContext &, CellRef newCursor)>;
 
   MeshActorRuntime(std::string node, std::uint64_t epoch,
                    ActorOptions options = {});
@@ -225,6 +267,7 @@ public:
   MeshActorRuntime *setSender(Sender sender);
   MeshActorRuntime *setGenesisHook(GenesisHook hook);
   MeshActorRuntime *setSpawnResultHook(SpawnResultHook hook);
+  MeshActorRuntime *setProgramResolver(ProgramManifoldResolver resolver);
   /// Install only after verifying the node's device delegation to this master.
   MeshActorRuntime *trustNode(std::string node,
                               xanadu::identity::Fingerprint identity);
@@ -241,6 +284,22 @@ public:
         const ActorMessage &request,
         std::chrono::system_clock::time_point wallNow,
         std::optional<ActorLineage> lineage = std::nullopt);
+
+  /// Track 4D `spawn image`: admit an actor whose base is a sealed image
+  /// fold carried by `lineage->ownedBase` (the image cache's shared
+  /// ownership — required, since the cache may evict while the actor
+  /// lives) with `lineage->reader` bound as the child's span reader.
+  /// `request.programRef` must carry the `"vagent-image:@"` marker the
+  /// genesis hook parses. When @p parent names a live actor, the issued
+  /// grant's quotas attenuate to the parent's remaining budget — cells,
+  /// instructions, live cells — so recursive image spawns cannot
+  /// multiply resources; the other grant fields cap at the parent's own
+  /// grant values.
+  [[nodiscard]] std::expected<ActorPid, ActorError>
+  spawnImage(const xanadu::identity::Fingerprint &identity,
+             const ActorMessage &request,
+             std::chrono::system_clock::time_point wallNow,
+             ActorLineage lineage, const ActorPid *parent = nullptr);
 
   /// Re-admit a signed message-boundary checkpoint under a fresh capability.
   /// The new grant must name the exact checkpoint content hash as its base.
@@ -294,12 +353,51 @@ public:
   [[nodiscard]] std::expected<void, ActorError>
   raiseCheckpointFlag(const ActorPid &pid);
   [[nodiscard]] CheckpointFlag checkpointFlag(const ActorPid &pid) const;
+  /// Runs the executor for one actor with no message: no dedup entry, no
+  /// reply. Same lease check as pumpOne; an executor error stops the actor.
+  [[nodiscard]] std::expected<void, ActorError>
+  wake(const ActorPid &pid, std::chrono::system_clock::time_point wallNow);
+
+  /// Replaces the grant of a live (or lease-expired) actor under a fresh
+  /// capability for the same program; pid, arena and mailbox are kept.
+  [[nodiscard]] std::expected<void, ActorError>
+  renew(const ActorPid &pid, const xanadu::identity::Fingerprint &identity,
+        const ActorMessage &request,
+        std::chrono::system_clock::time_point wallNow);
+
+  /// Live upgrade: atomically validates newGrant and transitions an actor
+  /// in-place at a quiescent turn boundary to the new program manifold,
+  /// executing reconciler to migrate state into newContext.
+  [[nodiscard]] std::expected<void, ActorError>
+  upgrade(const ActorPid &pid, const ActorGrant &newGrant,
+          std::chrono::system_clock::time_point wallNow,
+          const StateReconciler &reconciler);
+  [[nodiscard]] std::expected<void, ActorError>
+  upgrade(const ActorPid &pid, const ActorGrant &newGrant,
+          std::chrono::system_clock::time_point wallNow,
+          const PreparedStateReconciler &reconciler);
+
+  /// Marks the actor stopped, tells its monitors, and erases it once its
+  /// outstanding deliveries have drained. Safe from inside its own executor.
+  [[nodiscard]] std::expected<void, ActorError> stop(const ActorPid &pid);
+
+  /// Erases the actor's remembered ids that start with prefix; returns how
+  /// many went immediately (the id being executed is erased afterwards).
+  [[nodiscard]] std::expected<std::size_t, ActorError>
+  forgetSender(const ActorPid &pid, std::string_view prefix);
 
   [[nodiscard]] std::expected<void, ActorFault>
   send(std::string destinationNode, ActorMessage message);
   [[nodiscard]] std::expected<void, ActorError>
   retry(std::string_view requestId);
+  /// Emits the stored message again even if it was acknowledged.
+  [[nodiscard]] std::expected<void, ActorError>
+  redeliver(std::string_view requestId);
+  /// Forgets an incomplete delivery; a late reply to it is then ignored.
+  [[nodiscard]] std::expected<void, ActorError>
+  abandon(std::string_view requestId);
   [[nodiscard]] bool deliveryAcknowledged(std::string_view requestId) const;
+  [[nodiscard]] std::size_t deliveryCount() const noexcept;
 
   [[nodiscard]] std::expected<void, ActorFault>
   monitor(const ActorPid &watcher, const ActorPid &target, ActorTime now);
@@ -320,10 +418,30 @@ public:
   [[nodiscard]] std::size_t actorCount() const noexcept;
   [[nodiscard]] std::size_t pending(const ActorPid &pid) const;
   [[nodiscard]] std::optional<CellRef> localCursor(const ActorPid &pid) const;
+  [[nodiscard]] WorkerContext *context(const ActorPid &pid);
+  [[nodiscard]] const WorkerContext *context(const ActorPid &pid) const;
   /// Owner-thread borrow: publish before resuming execution. Refuses pending
   /// mailboxes, queued wakes, outstanding replies and choice stacks.
   [[nodiscard]] std::expected<ActorCheckpointView, ActorError>
   checkpointView(const ActorPid &pid, CellRef stateRoot) const;
+
+  /// Registers a programRef as pending cluster fetch.
+  void markProgramPending(std::string_view programRef);
+
+  /// Checks whether programRef is pending cluster fetch.
+  [[nodiscard]] bool isProgramPending(std::string_view programRef) const;
+
+  /// Completes a pending program fetch across the cluster.
+  /// If result is ok, unmarks programRef, credits elapsed fetch wait time, and
+  /// unblocks actors. If result has an error, stops affected actors and
+  /// notifies monitors.
+  void completePendingProgram(std::string_view programRef,
+                              std::expected<void, ActorError> result);
+
+  [[nodiscard]] std::vector<ActorPid> actorPids() const;
+  [[nodiscard]] bool isRunning(const ActorPid &pid) const;
+  [[nodiscard]] bool isStopped(const ActorPid &pid) const;
+  [[nodiscard]] std::optional<ActorGrant> grant(const ActorPid &pid) const;
 
 private:
   struct Actor;
@@ -335,6 +453,20 @@ private:
   std::expected<void, ActorFault> enqueue(Actor &actor,
                                           const ActorMessage &message);
   bool emit(std::string_view node, const ActorMessage &message);
+  /// The shared admit path behind spawn()/spawnImage(): validation,
+  /// authorization, dedup, context mint, limits, cursor, genesis. @p
+  /// parentBudget, when non-null, attenuates the issued grant to that
+  /// actor's remaining budget before the actor is stored.
+  std::expected<ActorPid, ActorError>
+  spawnAdmitted(const xanadu::identity::Fingerprint &identity,
+                const ActorMessage &request,
+                std::chrono::system_clock::time_point wallNow,
+                std::optional<ActorLineage> lineage, const Actor *parentBudget);
+  std::expected<std::string, ActorError>
+  execute(Actor &actor, const std::optional<ActorMessage> &message,
+          std::size_t wakeStreak = 0, std::size_t msgStreak = 0);
+  bool drained(const ActorPid &pid) const;
+  void reapStopped();
 
   std::string node_;
   std::uint64_t epoch_;
@@ -349,10 +481,12 @@ private:
   /// pumpOne resumes the busy-actor scan where the previous call
   /// stopped instead of restarting at actors_.begin().
   std::string scanCursorKey_;
+  ProgramManifoldResolver programResolver_;
   std::map<std::string, std::unique_ptr<Actor>> actors_;
   std::map<std::string, std::pair<std::string, ActorPid>> spawns_;
   std::map<std::string, Monitor> monitors_;
   std::map<std::string, Delivery> deliveries_;
   std::map<std::string, xanadu::identity::Fingerprint> trustedNodes_;
+  std::set<std::string> pendingPrograms_;
 };
 } // namespace zigzag::vortex::mesh

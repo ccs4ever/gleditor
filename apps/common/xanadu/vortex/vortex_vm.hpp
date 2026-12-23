@@ -36,6 +36,8 @@
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
+
+#include "common/xanadu/vortex/scoped_evaluation.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu {
@@ -512,7 +514,7 @@ using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
  *
  * The resume pair is one row in two entries (resumeTokenIds_, keyed by cell,
  * and resumeValues_, keyed by token id and naming cells in its value), so the
- * macro has 19 entries for 18 rows. Adding a table here adds it to every site
+ * macro has 20 entries for 19 rows. Adding a table here adds it to every site
  * the macro generates: the members, the ChoicePoint fields, the snapshot view,
  * the restore, the stream handover, forEachCellKeyedTable, pruneAssemblyState,
  * forgetCells and rekeyAfterReclaim.
@@ -521,6 +523,8 @@ using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
   X(opcodeMap_, opcodeMap, OpcodeKindMap, Persistent, Unrestored,              \
     NoStreamGroup, NotBackingKeyed)                                            \
   X(cellReferences_, cellReferences, CellReferenceMap, Persistent, Restored,   \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(valueReferenceSlots_, valueReferenceSlots, CellSet, Persistent, Restored,  \
     NoStreamGroup, BackingKeyed)                                               \
   X(streams_, streams, StreamMap, Persistent, Restored, StreamGroup,           \
     BackingKeyed)                                                              \
@@ -603,6 +607,7 @@ struct ChoicePoint {
   std::optional<std::uint64_t> mutationCheckpointId;
   std::uint64_t choiceId{};
   bool scoped{false};
+  std::optional<std::size_t> scopedAssignmentTail;
 };
 
 namespace detail {
@@ -625,11 +630,11 @@ inline constexpr std::size_t restoredCellTables =
 #undef VORTEX_COUNT_RESTORED
 } // namespace detail
 
-// ChoicePoint holds eleven fields of its own plus one per Restored table, so a
+// ChoicePoint holds twelve fields of its own plus one per Restored table, so a
 // table field written into ChoicePoint by hand, outside the macro, fails here.
-static_assert(detail::restoredCellTables == 14);
+static_assert(detail::restoredCellTables == 15);
 static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
-              11 + detail::restoredCellTables);
+              12 + detail::restoredCellTables);
 
 enum class GuardDriveState : std::uint8_t { Complete, Suspended };
 
@@ -645,10 +650,16 @@ class VortexVM {
 
 public:
   explicit VortexVM(VortexCore &core);
-  /// The funnel predicate this VM installed captures `this`; a core
-  /// that outlives the VM must never run a dangling guard, so the
-  /// slot is released when this VM installed it.
+  /// The funnel predicate this VM installs captures `this`; the core removes
+  /// this VM's owner-keyed entry at destruction.
   ~VortexVM();
+
+  // Registered guard callbacks and choice-point ownership require a stable VM
+  // identity. A default copy would retain opcode state without owning a guard.
+  VortexVM(const VortexVM &)            = delete;
+  VortexVM &operator=(const VortexVM &) = delete;
+  VortexVM(VortexVM &&)                 = delete;
+  VortexVM &operator=(VortexVM &&)      = delete;
 
   [[nodiscard]] VortexCore &core() noexcept { return core_; }
   [[nodiscard]] const VortexCore &core() const noexcept { return core_; }
@@ -730,10 +741,9 @@ public:
   [[nodiscard]] bool hasOpcodeKind(CellRef opCell) const {
     return opcodeMap_.contains(opCell);
   }
-  /// Install this VM's kind predicate on the core's write funnel —
-  /// P15's `opcodeMap_.contains(masterOf(cell))`. The constructor calls
-  /// it; re-call it when a second VM over the same core re-installed
-  /// its own map's view (production contexts are one VM per core).
+  /// Install or update this VM's kind predicate on the core's write funnel —
+  /// P15's `opcodeMap_.contains(masterOf(cell))`. Repeated calls are
+  /// idempotent and do not affect guards registered by other VMs.
   VortexVM *installWriteGuard();
 
   // -- P15 Image Re-Registration ----------------------------------------------
@@ -754,6 +764,11 @@ public:
   // -- Cursor Creation & Process Scheduler ------------------------------------
   CellRef spawnCursor(CellRef entryOpcode, std::string_view name = {});
   [[nodiscard]] std::vector<CellRef> activeCursors() const;
+  /// Unlink one cursor minted for speculative work: removes its
+  /// home+d.cursors rank member and its cursorPC_ entry so the tick
+  /// scheduler never steps it again. The cell itself stays — arena
+  /// reclamation owns dead cells, as with any discarded mint.
+  void disposeCursor(CellRef cursor);
   /// §5.2: unlink every home+d.cursors rank member other than @p keep — the
   /// dead twins earlier incarnations leave behind on a resumed image. Called
   /// at cursor spawn sites before further work can accrete another twin.
@@ -804,6 +819,7 @@ public:
   /// The caller must immediately close the cursor before executing again.
   VortexVM *abortScopedChoices(CellRef cursor) noexcept;
   [[nodiscard]] std::size_t choiceDepth() const noexcept;
+  [[nodiscard]] std::size_t scopedDepth() const noexcept { return 0; }
   void clearChoicePoints();
   VortexVM *setScopedChoiceLimits(ScopedChoiceLimits limits);
   [[nodiscard]] ScopedChoiceLimits scopedChoiceLimits() const noexcept {
@@ -811,11 +827,16 @@ public:
   }
 
   // -- Distributed / Intra-Node OR-Parallelism Extensions ---------------------
-  // Path tracking is opt-in through a nonempty oracle or a cut callback.
-  // OR-parallel victims must register their callback before creating choices;
-  // installing one after choices exist cannot reconstruct their branch paths.
+  // Tracking is opt-in; an oracle or cut observer also requires branch paths.
   VortexVM *setOraclePath(std::span<const std::uint16_t> path);
   VortexVM *setCurrentDeweyPath(std::span<const std::uint16_t> path);
+  VortexVM *setDeweyTracking(bool enabled) noexcept {
+    deweyTracking_ = enabled;
+    return this;
+  }
+  [[nodiscard]] bool deweyTracking() const noexcept {
+    return deweyTracking_ || !oraclePath_.empty() || bool(cutCallback_);
+  }
   [[nodiscard]] std::span<const std::uint16_t>
   currentDeweyPath() const noexcept {
     return currentDeweyPath_;
@@ -832,6 +853,41 @@ public:
   [[nodiscard]] std::optional<ChoicePoint> stealNearRootChoicePoint();
   VortexVM *
   setCutCallback(std::function<void(std::string_view deweyPrefix)> cb);
+
+  /// Track 4C/4E host-op interception: a `#`-labelled Nop is a stdlib
+  /// host function descriptor, not an inert marker. When a handler is
+  /// registered the step loop forwards the op cell and its rendered
+  /// inputs to it and writes the returned values onto the output wing —
+  /// the same contract `VortexStdLib::serviceHostOp(CellRef, args)` already
+  /// honours for module-resident ops. Without a handler the cell stays
+  /// a Nop (pre-interception behaviour).
+  using HostOpHandler = std::function<std::vector<CellValue>(
+      CellRef opcode, const std::vector<CellValue> &inputs)>;
+  VortexVM *setHostOpHandler(HostOpHandler handler);
+  // Whether a host-op handler (a WorkerContext's, say) is installed, so a
+  // scoped caller can leave it in place rather than replace and clear it.
+  [[nodiscard]] bool hasHostOpHandler() const noexcept {
+    return static_cast<bool>(hostOp_);
+  }
+  [[nodiscard]] std::expected<VortexVM *, ScopedRefusal>
+  setScopedEvaluationLimits(ScopedEvaluationLimits limits) {
+    if (!limits.valid() || !scopedFrames_.empty())
+      return std::unexpected(ScopedRefusal::ResourceLimit);
+    scopeLimits_ = limits;
+    return this;
+  }
+  /// Withdraw the host grant; ScopedEvaluate refuses until one is installed.
+  [[nodiscard]] std::expected<VortexVM *, ScopedRefusal>
+  revokeScopedEvaluationLimits() {
+    if (!scopedFrames_.empty())
+      return std::unexpected(ScopedRefusal::ResourceLimit);
+    scopeLimits_.reset();
+    return this;
+  }
+  [[nodiscard]] std::optional<ScopedEvaluationLimits>
+  scopedEvaluationLimits() const noexcept {
+    return scopeLimits_;
+  }
 
   // -- Execution Lifecycle ----------------------------------------------------
   ExecutionResult step(CellRef cursor);
@@ -1236,10 +1292,71 @@ private:
   using ResumeValueMap = std::unordered_map<std::uint64_t, ResumeValue>;
   std::uint64_t nextResumeTokenId_{1};
   std::optional<CellRef> activeCursor_;
+  struct ScopedAssignment {
+    CellRef cell;
+    std::optional<std::size_t> parent;
+    bool assigned;
+    bool required;
+  };
+  struct ScopedFrame {
+    CellRef cursor{};
+    CellRef completion{};
+    CellRef destination{};
+    CellRef frame{};
+    std::optional<CellRef> successor;
+    std::optional<CellRef> stack;
+    zigzag::Mark mark;
+    std::size_t choiceFloor{};
+    std::size_t steps{};
+    bool completionArmed{false};
+    std::vector<std::uint16_t> dewey;
+    std::vector<std::uint16_t> oracle;
+    std::size_t oracleCursor{};
+    ScopedEvaluationLimits limits;
+    std::shared_ptr<ScopedEvaluationBudget> budget;
+    ScopeDescriptor descriptor;
+    std::unordered_set<CellRef> graph;
+    std::unordered_set<CellRef> readable;
+    std::unordered_set<CellRef> writable;
+    std::map<std::string, CellRef> pins;
+    // Publication replaces this owned record graph; its old cells cannot
+    // become escaped references, even when independently caller-pinned.
+    std::unordered_set<CellRef> publicationProtected;
+    // Pre-mark caller cells reached from a pin, with every root reaching
+    // them. The scope can never relink caller cells, so a reached cell stays
+    // reachable and the record may only grow; backtracking needs no trail.
+    std::unordered_multimap<CellRef, std::string> reach;
+    std::unordered_map<CellRef, CellRef> bindingTargets;
+    std::unordered_map<CellRef, ScopeType> bindingTypes;
+    std::vector<ScopedAssignment> assignments;
+    std::unordered_map<CellRef, std::size_t> assignmentIndex;
+    std::vector<std::size_t> assignmentTrail;
+  };
+  std::vector<ScopedFrame> scopedFrames_;
+  std::optional<ScopedEvaluationLimits> scopeLimits_;
+  bool scopedCut_{false};
+  ExecutionResult enterScope(CellRef cursor, CellRef opcode);
+  ExecutionResult stepScope(CellRef cursor);
+  ExecutionResult
+  finishScope(ScopedOutcome outcome,
+              std::optional<ScopedRefusal> refusal = std::nullopt);
+  ExecutionResult refuseScopes(ScopedRefusal refusal);
+  void assignScopedValue(ScopedFrame &frame, CellRef cell, ScopeCodec &codec);
+  void restoreScopedAssignments(std::size_t tail) noexcept;
+  void requireScopedPublicationStable(CellRef target, ScopeCodec &codec) const;
+  ExecutionResult stepScopedStructure(ScopedFrame &frame, ScopeCodec &codec,
+                                      OpcodeKind kind, CellRef op,
+                                      const std::vector<CellRef> &in,
+                                      const std::vector<CellRef> &out,
+                                      CellRef cursor);
+  void verifyScope(ScopedFrame &frame, ScopeCodec &codec, CellRef entry,
+                   CellRef frameRegister, CellRef args, CellRef descriptor);
   // Internal execution phases
-  [[nodiscard]] bool evaluateCondition(CellRef clause,
-                                       const std::vector<CellValue> &oldInputs,
-                                       const std::vector<CellValue> &outputs);
+  /// The clause's verdict, or the typed refusal of a scope that cannot run
+  /// without an owning cursor.
+  [[nodiscard]] std::expected<bool, ExecutionResult>
+  evaluateCondition(CellRef clause, const std::vector<CellValue> &oldInputs,
+                    const std::vector<CellValue> &outputs);
 
   ExecutionResult executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                                     const std::vector<CellValue> &inputs,
@@ -1306,6 +1423,9 @@ private:
   [[nodiscard]] std::optional<CellRef>
   referenceOperand(const std::vector<CellRef> &operands,
                    std::size_t index) const;
+  /// FieldSet's P39 payload-mark license: mark or clear the written slot.
+  void syncFieldPayloadMark(CellRef member,
+                            const std::vector<CellValue> &inputs);
   /// The value of the argument of @p term that fills field @p field, for Find
   /// and FieldSet. Names are read through Vlog::fieldNameOf, so there is one
   /// definition of a field, and a term is read as Vlog builds it: arguments off
@@ -1318,8 +1438,15 @@ private:
   /// else is a target, so a number written there finds none.
   [[nodiscard]] std::optional<CellRef>
   controlTargetCell(OpcodeKind kind, std::span<const CellRef> inCells) const;
+  /// The fail instruction a string-scanning opcode names at operand @p at:
+  /// the operand itself, when it is an instruction. Nothing else is a target.
+  [[nodiscard]] std::optional<CellRef> scanFailTarget(CellRef opcode,
+                                                      std::size_t at) const;
+  /// Home's string-scanning cursor rank (d.scan), minted on first use.
+  DimRef scanDim();
 
   VortexCore &core_;
+  std::optional<DimRef> scanDim_;
 #define VORTEX_VM_MEMBER(member, field, type, cls, restore, group, backing)    \
   type member;
   VORTEX_VM_CELL_TABLES(VORTEX_VM_MEMBER)
@@ -1348,7 +1475,15 @@ private:
     ExecutingScope(const ExecutingScope &)            = delete;
     ExecutingScope &operator=(const ExecutingScope &) = delete;
   };
-  std::unordered_map<std::string, RelationProvider> relationProviders_;
+  /// A provider is held in a struct of this namespace, not as the bare
+  /// std::function: libc++ looks for == on the map's iterators in the classes
+  /// their template arguments name, and the function type's std::expected
+  /// result then brings in an operator== whose constraint recurses through
+  /// std::optional's and stops the build.
+  struct HeldRelationProvider {
+    RelationProvider call;
+  };
+  std::unordered_map<std::string, HeldRelationProvider> relationProviders_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
   std::size_t closureEnvironmentCellsCreated_{};
@@ -1367,6 +1502,7 @@ private:
   std::vector<std::uint16_t> currentDeweyPath_;
   std::vector<std::uint16_t> oraclePath_;
   std::size_t oracleCursor_{0};
+  bool deweyTracking_{false};
   std::uint64_t totalCycles_{0};
   /// Cycles an opcode charged beyond the step's own, and how many more the
   /// running step may charge before run()'s budget is spent. run() sets the
@@ -1376,10 +1512,7 @@ private:
   std::uint64_t cycleSurcharge_{0};
   std::optional<std::uint64_t> cycleRoom_;
   std::function<void(std::string_view deweyPrefix)> cutCallback_;
-  /// Tracks the funnel-guard slot's owner so ~VortexVM only releases
-  /// what this VM installed — a second VM over the same core that
-  /// never installed leaves the first's guard in place.
-  bool guardInstalled_{false};
+  HostOpHandler hostOp_;
 };
 
 } // namespace zigzag::vortex
