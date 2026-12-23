@@ -112,7 +112,13 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
   if (fn.name == "one" || fn.name == "optional_one" || fn.name == "first") {
     requireArity(fn, 1);
     requirePositional(fn);
+    // first() of a path reads one item, so the path need answer no more.
+    if (fn.name == "first" &&
+        std::holds_alternative<std::shared_ptr<PathExpression>>(
+            fn.args[0].kind))
+      firstOnly_ = true;
     const auto cells = compileArgument(fn.args[0], context);
+    firstOnly_       = false;
     const auto begin = emitOp(OpcodeKind::StreamBegin, "#CARDINALITY_BEGIN");
     for (const auto cell : cells) emitInput(begin, cell);
     const auto iterator = core_.arena().makeCell();

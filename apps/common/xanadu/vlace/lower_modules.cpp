@@ -221,18 +221,27 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
                  const SourceLocation loc) {
   auto &state       = modules(ctx);
   const auto &link  = foreign.target.link;
-  const bool linked = state.building;
-  if (link.image && !linked)
-    return lower::fail(
-        CompileError::NotExportable,
-        "vlace: import: " + name + " " + std::string{abi::kImagePlainRun}, loc);
+  // A plain run calls image code through a link site of its own, in a
+  // scratch instance made for the run.
+  const bool plainImage = link.image && !state.building;
+  const bool linked     = state.building || plainImage;
   std::vector<lower::Operand> values;
   for (const auto &arg : args) {
     auto forced = lower::forceOperand(ctx, arg, loc);
     if (!forced) return forced;
     values.push_back(*forced);
   }
-  const CellRef holder = ctx.arena().makeCell();
+  CellRef holder = zigzag::noCell;
+  if (plainImage) {
+    auto site = abi::plainImageLink(ctx.vm(), foreign.target);
+    if (!site)
+      return lower::fail(CompileError::NotExportable,
+                         "vlace: import: " + name + ": " + site.error().message,
+                         loc);
+    holder = *site;
+  } else {
+    holder = ctx.arena().makeCell();
+  }
   const std::string label =
       std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
       foreign.target.path + " " + name;
@@ -285,7 +294,7 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
     }
     ctx.emitOutput(call, result.cell);
   }
-  if (linked)
+  if (linked && !plainImage)
     state.sites.push_back(
         {.holder = holder, .id = foreign.target.id, .key = name});
   if (!streamResult)

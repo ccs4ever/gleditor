@@ -1424,7 +1424,13 @@ the calling cursor, as a live image call in the cell table `imageCalls_`, which 
 snapshot like the other restored tables, so backtracking into a callee's choice point makes its call
 live again. A callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth`
 allows, counted together with activation frames; code from an image that is still running is not
-entered again. Each argument must be one value.
+entered again. An argument may hold several values, or none (amended 2026-12-23, owner's choice):
+the callee is called once for each combination of the arguments' values, the last argument's
+varying fastest, as goal-directed evaluation resumes its last generator first. The combinations
+still to run wait on a choice point whose alternative is the call's op, which the callee's
+exhaustion lands on; they are kept by that choice point's identity outside the snapshots
+(`imageCallResumes_`). An argument with no value calls nothing: the hand-back form fails and the
+collecting form answers an empty stream.
 
 **Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114,
 the same operands) succeeds once per answer: each value the callee yields reaches the caller as a
@@ -1437,8 +1443,34 @@ sentinel whose alternative is the goal sentinel, keeps each answer aside (outsid
 snapshots) and backtracks for the next, and when the callee is exhausted the sentinel has undone the
 callee's writes and the answers go to the caller as one stream, with no cap beyond the run's own
 budgets. A value naming a cell the callee made is refused there, because that cell is gone with its
-writes. VQL, VPL and VLACE take a stream as a value, so they use this form. A plain run has no
-instance, so every frontend refuses an image callee there at compile time (`abi::kImagePlainRun`).
+writes. VPL and VLACE take a stream as a value, so they use this form, as VQL does wherever it
+needs the whole stream.
+
+**Collections that outlive backtracking** (amended 2026-12-23, owner's choice). The caller's side of
+the hand-back is two rows under the same extension. `Collect` (row 115; in: the end op as a control
+target, a mode, a limit; out: the result) pushes a sentinel whose alternative is the end and opens a
+collection on the cursor, kept outside the choice snapshots with the collecting `LinkedCall`'s.
+`Keep` (row 116; in: what to keep, read as `StreamAppend` reads its operands) adds to the innermost
+open collection and goes on. When backtracking reaches the sentinel, the result is written (mode 0:
+the kept cells as a stream; mode 1: how many) and the run goes on at the end; when the limit is met,
+`Keep` cuts to the sentinel and backtracks to it at once. A kept cell made after the sentinel is
+gone with everything else made there, so `Keep` also records the value it held, which is minted
+again; one that held no value is refused. VQL lowers a path step that calls a linked generator as a
+stage of its fused nest: a choice point past the stage, a `LinkedCallEach`, the later stages over
+its one-item answer, and a `Fail` for the next answer, all inside a `Collect` whose `Keep` takes what
+the last stage yields. `count()` after it keeps only the count, and `first()` of such a path sets a
+limit of one, so a generator runs only as far as the path reads.
+
+**Plain runs** (amended 2026-12-23, owner's choice of a scratch instance). A plain run has no
+instance whose image an image callee could run in. Its frontend lowers the call as a module build
+would, through `abi::plainImageLink`: the binding row hangs from a dependency record of a caller
+cell of its own (no manifest), and the VM's `preparePlainImage` asks the context, before the run,
+for a scratch instance of the callee's module, unconfined and with no grants, its initializers run.
+The planner, finding no running instance, uses the scratch instance whose closure holds the callee,
+and when the outermost run that used it ends (`setRunEndHook`) the context drops it, so the next run
+gets a fresh one. A module that requires capabilities is refused there, since only an instance the
+host makes is granted any, and so is a VM no context runs (the Vicon and Vprolog compilers' own
+VMs).
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,
 `PredicateSet`, `Data`, `View`, a routine that takes captures, and an image routine with an

@@ -4481,6 +4481,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     }
     break;
   }
+  case OpcodeKind::Collect:
+    return executeCollect(opcode, cursor, inputs);
+  case OpcodeKind::Keep:
+    return executeKeep(opcode, cursor, jumped);
   case OpcodeKind::Choice: {
     const auto invalidChoice = [opcode] {
       return ExecutionResult{.success           = false,
@@ -5594,6 +5598,22 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
       vm.cycleSurcharge_ = surcharge;
     }
   } const restoreRoom{*this, cycleRoom_, cycleSurcharge_};
+  // The outermost run's end tells the context (a plain run's scratch
+  // instances go then).
+  struct RunDepth {
+    VortexVM &vm;
+    explicit RunDepth(VortexVM &owner) : vm(owner) { ++vm.runDepth_; }
+    RunDepth(const RunDepth &)            = delete;
+    RunDepth &operator=(const RunDepth &) = delete;
+    ~RunDepth() {
+      if (--vm.runDepth_ != 0 || !vm.runEndHook_) return;
+      try {
+        vm.runEndHook_();
+      } catch (...) { // NOLINT(bugprone-empty-catch): a destructor must not
+                      // throw, and the hook only drops what it owns.
+      }
+    }
+  } const runDepth{*this};
   // Every return says how many steps it charged, so a caller can report the
   // cycles a call used without differencing totalCycles_.
   std::size_t i      = 0;

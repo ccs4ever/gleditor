@@ -252,6 +252,39 @@ Result<ImportTarget> findImportTarget(const VortexVM &vm,
   return ImportTarget{.link = *link, .id = *id, .path = path, .key = key};
 }
 
+Result<CellRef> plainImageLink(VortexVM &vm, const ImportTarget &target) {
+  auto &core      = vm.core();
+  auto &arena     = core.arena();
+  const auto dims = findModuleDimensions(core);
+  if (!dims)
+    return std::unexpected(
+        fault(FaultKind::MissingModule, "this core holds no modules"));
+  const auto module = findModuleById(core, *dims, target.id);
+  if (!module)
+    return std::unexpected(fault(FaultKind::MissingModule,
+                                 target.path + " is not published here"));
+  const auto *name = std::get_if<std::string>(&target.key);
+  if (name == nullptr)
+    return std::unexpected(fault(FaultKind::Unsupported,
+                                 target.path + " " + keyName(target.key) +
+                                     ": a plain run calls image code by name"));
+  if (auto refused = vm.preparePlainImage(*module))
+    return std::unexpected(fault(FaultKind::Unsupported,
+                                 target.path + " " + *name + ": " + *refused));
+  const CellRef caller  = arena.makeCell("a plain run");
+  const CellRef record  = arena.makeCell(target.id.hex());
+  const CellRef binding = arena.makeCell(*name);
+  zigzag::expectWritten(arena.link(caller, (*dims)[ModuleDim::Dependency],
+                                   DimVector::POS, record));
+  zigzag::expectWritten(
+      arena.link(record, (*dims)[ModuleDim::Binding], DimVector::POS, binding));
+  const auto holder = core.makeReference(binding);
+  if (!holder)
+    return std::unexpected(
+        fault(FaultKind::Malformed, "the call's binding has no reference"));
+  return *holder;
+}
+
 std::vector<CellRef> bindingRowsOf(const VortexCore &core,
                                    const ModuleDimensions &dims,
                                    const CellRef module) {

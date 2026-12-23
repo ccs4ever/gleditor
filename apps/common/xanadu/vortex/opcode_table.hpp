@@ -1535,6 +1535,33 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = "a linked call needs a module registry",
                       .extension      = kLinkedCallsExtension};
+  case OpcodeKind::Collect: // 115
+    // Its result is written when backtracking reaches its sentinel, by the
+    // VM, never by the generic output path.
+    return OpcodeInfo{
+        .kind              = OpcodeKind::Collect,
+        .identifier        = "Collect",
+        .name              = "COLLECT",
+        .in                = exactly(3),
+        .out               = exactly(1),
+        .outputPublication = OutputPublication::Executor,
+        .meshRefusal   = "a collection that outlives backtracking needs the VM",
+        .controlTarget = ControlTarget{.operand = 0, .transfers = false},
+        .extension     = kLinkedCallsExtension};
+  case OpcodeKind::Keep: // 116
+    // Reads its operands as StreamAppend does, streams included.
+    return OpcodeInfo{
+        .kind                 = OpcodeKind::Keep,
+        .identifier           = "Keep",
+        .name                 = "KEEP",
+        .in                   = atLeast(0),
+        .out                  = exactly(0),
+        .acceptedForms        = {form(atLeast(0), exactly(0))},
+        .outputPublication    = OutputPublication::Executor,
+        .typedRegisterCarrier = true,
+        .rawOperandSnapshot   = true,
+        .meshRefusal = "a collection that outlives backtracking needs the VM",
+        .extension   = kLinkedCallsExtension};
   }
   return std::nullopt;
 }

@@ -542,6 +542,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
       throw QueryRefusal(QueryErrorCategory::Malformed,
                          "invalid initial invocation marker on path");
   }
+  const bool takeFirst = std::exchange(firstOnly_, false);
   if (path.anchor.versionPin) return compileVersionPinnedPath(path, ctxCell);
   // Steps of this path may meet a view handle when they start from something
   // the compiler did not make from a plain anchor: a variable (a handle bound
@@ -634,6 +635,10 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
   }
   if (path.anchorProjection)
     stream = applyShapeProjection(stream, *path.anchorProjection, true);
+  // first() over this path reads one item: the walk's last nest stops
+  // there, when nothing after the steps reshapes what they answer.
+  if (takeFirst && !path.shapeProjection && !path.cloneTail)
+    finalStepsLimit_ = 1;
   stream =
       compileSteps(path.steps, std::move(stream),
                    path.anchor.kind != AnchorKind::Context ||

@@ -950,12 +950,20 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
                   "imported " + c.name + ": " + read.error().message, {});
     frame = std::move(*read);
   }
-  const bool linked = exports_;
-  if (link.image && !linked)
-    return fail(CompileError::UnsupportedConstruct,
-                "imported " + c.name + " " + std::string{abi::kImagePlainRun},
-                {});
-  const CellRef holder = core_.arena().makeCell();
+  // A plain run calls image code through a link site of its own, in a
+  // scratch instance made for the run.
+  const bool plainImage = link.image && !exports_;
+  const bool linked     = exports_ || plainImage;
+  CellRef holder        = zigzag::noCell;
+  if (plainImage) {
+    auto site = abi::plainImageLink(vm_, target);
+    if (!site)
+      return fail(CompileError::UnsupportedConstruct,
+                  "imported " + c.name + ": " + site.error().message, {});
+    holder = *site;
+  } else {
+    holder = core_.arena().makeCell();
+  }
   const auto label =
       std::string{linked ? "VICON_LINKED_CALL " : "VICON_IMPORT_CALL "} +
       target.path + " " + c.name;
@@ -1030,7 +1038,7 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
     core_.bindOutput(call, answer);
     chain.push_back(call);
   }
-  if (linked)
+  if (linked && !plainImage)
     links_.push_back({.holder = holder, .id = target.id, .key = c.name});
 
   if (streamPort) {

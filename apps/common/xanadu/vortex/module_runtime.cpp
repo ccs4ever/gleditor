@@ -544,7 +544,18 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                          " arguments; it takes " +
                          std::to_string(link.minFormals),
                      FaultKind::Malformed);
-    const auto root = activeRoots.empty() ? nullptr : activeRoots.back();
+    auto root = activeRoots.empty() ? nullptr : activeRoots.back();
+    if (!root)
+      // A plain run: the scratch instance prepared for it, which goes when
+      // the run ends.
+      for (const auto &[module, body] : scratch)
+        if (std::ranges::any_of(body->closure, [&](const auto &candidate) {
+              return candidate->module == link.module;
+            })) {
+          root = body;
+          scratchUsed.insert(module);
+          break;
+        }
     if (!root)
       return refusal(what + " runs in an instance's image of the module, and "
                             "this run has no instance");
@@ -564,6 +575,62 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                        .image  = exported->second,
                        .blame  = std::move(blame),
                        .what   = std::move(what)};
+  }
+
+  /// A plain run's scratch instances (§9.3, amended 2026-12-23), by the
+  /// module each was made for: a plain run has no instance, so a frontend
+  /// that compiles a call into image code asks for one before the run, and
+  /// it goes when the run that used it ends.
+  std::unordered_map<CellRef, std::shared_ptr<InstanceBody>> scratch;
+  std::unordered_set<CellRef> scratchUsed;
+
+  /// Makes the scratch instance of @p module for a plain run, unless one is
+  /// ready: unconfined, with no grants, its initializers run. Why it cannot,
+  /// or nothing.
+  [[nodiscard]] std::optional<std::string>
+  prepareScratch(const CellRef module) {
+    if (scratch.contains(module)) return std::nullopt;
+    if (auto refusal = entryRefusal()) return refusal->message;
+    if (auto refusal = openScopeRefusal("a plain run's scratch instance"))
+      return refusal->message;
+    const auto id = recordedModuleId(core(), *dims, module);
+    if (!id) return std::string{"the module records no module id"};
+    const SetRef set = snapshot();
+    const auto found = set->byId.find(*id);
+    if (found == set->byId.end())
+      return "module " + id->hex() + " is not published here";
+    if (auto refusal = linkRefusalOf(module)) return refusal->message;
+    if (shared->extensions.has(kCapabilitiesExtension)) {
+      auto info = readModuleInfo(vm(), *dims, module);
+      if (!info) return info.error().message;
+      if (std::ranges::any_of(info->capabilityRequests,
+                              [](const CapabilityRequest &request) {
+                                return request.required;
+                              }))
+        return "module " + id->hex() +
+               " requires capabilities, which only an instance the host "
+               "makes is granted";
+    }
+    auto armed = arm({}, nullptr);
+    std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
+    std::vector<ModuleId> visiting;
+    const Unwind unwind{*this, armed, nullptr};
+    auto body       = instantiateBody(set, found->second, made, visiting);
+    const auto used = sample(armed, 0);
+    restore(armed, used, nullptr);
+    if (!body) return body.error().message;
+    if (auto failed = runInitializers(*body, {}))
+      return "an initializer of " + id->hex() + " failed: " + failed->message;
+    scratch.emplace(module, std::move(*body));
+    return std::nullopt;
+  }
+
+  /// Drops the scratch instances a plain run used, once no instance's code
+  /// is running.
+  void releaseScratch() {
+    if (!activeRoots.empty()) return;
+    for (const CellRef module : scratchUsed) scratch.erase(module);
+    scratchUsed.clear();
   }
 
   /// The image-class export @p binding links to (a wing routine or
@@ -4878,6 +4945,16 @@ Runtime::createContext(const ContextOptions &options) noexcept {
         return std::unexpected(VortexVM::ImageLinkFailure{
             .message = "the context is gone", .kind = {}, .steps = 0});
       return owner->planImageLink(binding, arguments);
+    });
+    w.vm.setPlainImagePreparer(
+        [weak = std::weak_ptr<Context::Impl>(impl)](
+            const CellRef module) -> std::optional<std::string> {
+          const auto owner = weak.lock();
+          if (!owner) return std::string{"the context is gone"};
+          return owner->prepareScratch(module);
+        });
+    w.vm.setRunEndHook([weak = std::weak_ptr<Context::Impl>(impl)] {
+      if (const auto owner = weak.lock()) owner->releaseScratch();
     });
     // One idle cursor per depth, spawned before any mark exists so the pool
     // lies inside the base region and no collection ever moves it.

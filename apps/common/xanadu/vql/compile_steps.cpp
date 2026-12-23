@@ -118,6 +118,9 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     stream = emitFusedStream(stream, pending);
     pending.clear();
   };
+  // Only the first item of this walk is read (first() over it): the last
+  // nest stops after it, so a generator in it runs no further.
+  const auto finalLimit = std::exchange(finalStepsLimit_, 0);
   for (std::size_t stepIndex = 0; stepIndex < steps.size(); ++stepIndex) {
     const auto &written = steps[stepIndex];
     // A stream that may hold view handles (a variable, a context, or the
@@ -143,33 +146,56 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     }
     const auto *fusibleDimension =
         std::get_if<SignedDimensionStep>(&written.selector);
-    const bool fusible =
-        !viewDims && !written.versionPin && !written.capturedFunctor &&
-        fusibleDimension && !fusibleDimension->dimName.starts_with('$') &&
-        fusibleDimension->creates.empty() &&
-        !mounts_.contains(mountKey(fusibleDimension->dimName)) &&
-        written.yieldMode == YieldMode::Default;
-    const auto *countStep = std::get_if<FunctionInvocation>(&written.selector);
+    const bool plainStep = !viewDims && !written.versionPin &&
+                           !written.capturedFunctor &&
+                           written.yieldMode == YieldMode::Default;
+    const bool fusible = plainStep && fusibleDimension &&
+                         !fusibleDimension->dimName.starts_with('$') &&
+                         fusibleDimension->creates.empty() &&
+                         !mounts_.contains(mountKey(fusibleDimension->dimName));
+    // A call of a linked generator in an instance's image hands its answers
+    // back one at a time (LinkedCallEach), so it joins the nest as a stage
+    // that backtracks, and nothing it answers is gathered before the next
+    // stage reads it. A first step that may run with no receiver keeps the
+    // collecting call.
+    const auto *callStep = std::get_if<FunctionInvocation>(&written.selector);
+    const bool generatorStage = plainStep && callStep &&
+                                !definitions_.contains(callStep->name) &&
+                                isLinkedImageCall(callStep->name) &&
+                                !(allowInitialEmptyCall && stepIndex == 0);
+    const auto *countStep = callStep;
     const bool fusedCount =
         !pending.empty() && !viewDims && countStep &&
         countStep->name == "count" && countStep->args.empty() && hasContext &&
         !definitions_.contains(countStep->name) && !isImported(countStep->name);
-    if (fusible) {
-      pending.push_back([this, &written, context = hasContext](CellRef item) {
-        return compileSelector(written, item, context);
-      });
+    if (fusible || generatorStage) {
+      if (generatorStage)
+        pending.push_back(
+            {.emit =
+                 [this, callStep, context = hasContext](CellRef item) {
+                   return compileImportedCall(callStep->name, *callStep,
+                                              context ? std::optional{item}
+                                                      : std::nullopt,
+                                              true, true);
+                 },
+             .backtracks = true});
+      else
+        pending.push_back(
+            {.emit = [this, &written, context = hasContext](CellRef item) {
+              return compileSelector(written, item, context);
+            }});
       if (written.derefMaster)
-        pending.push_back([this](CellRef candidate) {
+        pending.push_back({.emit = [this](CellRef candidate) {
           return std::vector<CellRef>{emitDereference(candidate)};
-        });
+        }});
       for (const auto &predicate : written.predicates)
-        pending.push_back([&filter, &predicate](CellRef candidate) {
+        pending.push_back({.emit = [&filter, &predicate](CellRef candidate) {
           return filter(predicate, candidate);
-        });
+        }});
       for (const auto &shape : written.shapePredicates)
-        pending.push_back([&shapeFilter, &shape](CellRef candidate) {
+        pending.push_back({.emit = [&shapeFilter, &shape](CellRef candidate) {
           return shapeFilter(shape, candidate);
-        });
+        }});
       if (written.rangeClamp) {
         flush();
         stream = emitClamp(stream, *written.rangeClamp);
@@ -464,7 +490,10 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       stream = applyShapeProjection(stream, *step.projectionAfter);
     hasContext = true;
   }
-  flush();
+  if (!pending.empty()) {
+    stream = emitFusedStream(stream, pending, finalLimit);
+    pending.clear();
+  }
   return stream;
 }
 } // namespace xanadu::vql

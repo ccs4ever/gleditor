@@ -463,18 +463,42 @@ private:
               body);
   /// One per-item stage of a fused path: a step's selector, a master
   /// dereference, or a predicate, compiled for the one item it is handed.
-  using FusedStage =
-      std::function<std::vector<zigzag::CellRef>(zigzag::CellRef)>;
+  /// A linked generator's call `backtracks`: its emit answers one of the
+  /// generator's answers each time it succeeds, and the next comes when the
+  /// nest fails back into it, so the nest runs inside a Collect.
+  /// Set while first() compiles a path argument: that path's walk need
+  /// answer only its first item. compilePathExpression takes it.
+  bool firstOnly_{false};
+  /// The limit compileSteps puts on its walk's last nest (0: none), set for
+  /// one call by compilePathExpression.
+  std::int64_t finalStepsLimit_{0};
+  struct FusedStage {
+    std::function<std::vector<zigzag::CellRef>(zigzag::CellRef)> emit;
+    bool backtracks{false};
+  };
   /// The stages run as one nest of loops over @p source: each item goes
   /// through every stage before the next is read, and what comes out of the
   /// last stage goes to @p sink. No stream between stages is materialized.
+  /// A backtracking stage is a loop of its own: a choice point whose
+  /// alternative is past it, then a Fail after its items for its next
+  /// answer, so @p sink must keep what it is handed with Keep.
   void emitFused(std::span<const zigzag::CellRef> source,
                  std::span<const FusedStage> stages,
                  gleditor::cpp26::function_ref<void(zigzag::CellRef)> sink);
-  /// emitFused whose sink appends to one stream, which it answers.
+  /// Whether any of @p stages backtracks.
+  [[nodiscard]] static bool fusedBacktracks(std::span<const FusedStage> stages);
+  /// emitFused inside a Collect whose result @p mode (0: the cells, 1: how
+  /// many) is answered, with Keep as the sink; @p limit (0: none) ends the
+  /// nest early.
+  zigzag::CellRef emitFusedCollect(std::span<const zigzag::CellRef> source,
+                                   std::span<const FusedStage> stages,
+                                   std::int64_t mode, std::int64_t limit);
+  /// emitFused whose sink appends to one stream, which it answers. With a
+  /// backtracking stage the stream is a Collect's, ending after @p limit
+  /// items when it is not 0.
   std::vector<zigzag::CellRef>
   emitFusedStream(std::span<const zigzag::CellRef> source,
-                  std::span<const FusedStage> stages);
+                  std::span<const FusedStage> stages, std::int64_t limit = 0);
   /// count() at the end of a fused path: the items are counted as they come
   /// out of the last stage, and none is kept.
   std::vector<zigzag::CellRef>
@@ -1002,10 +1026,15 @@ private:
   /// callee's descriptor, which lives on this core. With @p ufcs and a
   /// context, the context is the first actual when the callee takes more
   /// than the call passes, as for a def.
-  std::vector<zigzag::CellRef>
-  compileImportedCall(const std::string &name,
-                      const FunctionInvocation &invocation,
-                      std::optional<zigzag::CellRef> context, bool ufcs);
+  /// With @p each, a linked call is a LinkedCallEach, which answers once
+  /// per answer of the callee, each a one-item stream.
+  std::vector<zigzag::CellRef> compileImportedCall(
+      const std::string &name, const FunctionInvocation &invocation,
+      std::optional<zigzag::CellRef> context, bool ufcs, bool each = false);
+  /// Whether a path step calling @p name can run as a backtracking stage of
+  /// a fused nest: an imported generator or routine in an instance's image,
+  /// called by a module build.
+  [[nodiscard]] bool isLinkedImageCall(const std::string &name) const;
   [[nodiscard]] bool isImported(const std::string &name) const {
     return importedFunctions_.contains(name);
   }

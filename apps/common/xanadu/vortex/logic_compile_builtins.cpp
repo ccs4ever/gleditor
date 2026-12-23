@@ -489,7 +489,9 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   // directly.
   std::optional<CellRef> holder;
   if (foreign.image && !foreign.binding)
-    throw LogicRefusal(foreign.label + " " + std::string{abi::kImagePlainRun});
+    throw LogicRefusal(foreign.label +
+                       " runs in a module instance's image of its module, and "
+                       "the goal has no link to it");
   if (foreign.binding) {
     holder = ctx.core.makeReference(*foreign.binding);
     if (!holder)

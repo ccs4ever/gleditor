@@ -72,11 +72,6 @@ struct ResolvedLink {
   bool image{false};
 };
 
-/// How a frontend refuses an image callee in a plain run, after its name.
-inline constexpr std::string_view kImagePlainRun =
-    "runs in a module instance's image of its module; only a module build "
-    "can call it";
-
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
 /// (none: nothing is revoked). Unresolved{LinkDetail} for a module that is
 /// unpublished, superseded at its path or revoked; MissingSymbol for a key
@@ -111,6 +106,15 @@ struct ImportTarget {
                                                     const ModulePath &path,
                                                     const ExportKey &key,
                                                     const std::string &caller);
+
+/// A plain run's call into image code (§9.3, amended 2026-12-23): a plain
+/// run has no manifest and no instance, so the call's binding row hangs from
+/// a dependency record of a caller cell of its own, and the context makes a
+/// scratch instance of @p target's module for the run, which goes when the
+/// run that used it ends. Answers the holder to pass a LinkedCall or
+/// LinkedCallEach as its first operand.
+[[nodiscard]] Result<CellRef> plainImageLink(VortexVM &vm,
+                                             const ImportTarget &target);
 
 /// Every binding row of @p module's dependency records, in record order.
 [[nodiscard]] std::vector<CellRef> bindingRowsOf(const VortexCore &core,

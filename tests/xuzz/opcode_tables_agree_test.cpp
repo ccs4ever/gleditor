@@ -162,6 +162,8 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::ProbeNamedLink:
   case OpcodeKind::MaskLinks:
   case OpcodeKind::RelationNext:
+  case OpcodeKind::Collect:
+  case OpcodeKind::Keep:
     return OutputPublication::Executor;
   case OpcodeKind::New:
   case OpcodeKind::Clone:
@@ -178,6 +180,7 @@ constexpr bool expectedTypedRegisterCarrier(const OpcodeKind kind) {
   case OpcodeKind::ClearCellRefs:
   case OpcodeKind::MatchContract:
   case OpcodeKind::RequireContract:
+  case OpcodeKind::Keep:
     return true;
   default:
     return false;
@@ -196,6 +199,7 @@ constexpr bool expectedRawOperandSnapshot(const OpcodeKind kind) {
   case OpcodeKind::FreshnessOfCell:
   case OpcodeKind::ScopedChoice:
   case OpcodeKind::RelationNext:
+  case OpcodeKind::Keep:
     return true;
   default:
     return false;
@@ -269,12 +273,12 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
             2U);
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Executor)],
-      7U);
+      9U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::Structural)],
             3U);
-  EXPECT_EQ(typedCarriers, 4U);
-  EXPECT_EQ(rawSnapshots, 10U);
+  EXPECT_EQ(typedCarriers, 5U);
+  EXPECT_EQ(rawSnapshots, 11U);
   EXPECT_EQ(frameRows, 7U);
   EXPECT_EQ(probeRows, 2U);
 }

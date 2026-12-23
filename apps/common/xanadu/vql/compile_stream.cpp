@@ -196,6 +196,15 @@ void VQLCompiler::emitFused(
       sink(item);
       return;
     }
+    // A backtracking stage's answers come one per success: the choice point
+    // here is where its exhaustion goes on, past the Fail that asks it for
+    // the next answer once this one's items are through.
+    std::optional<CellRef> resume;
+    if (stages[stage].backtracks) {
+      resume            = mintOpcode(OpcodeKind::Nop, "#FUSED_RESUME_END");
+      const auto choice = emitOp(OpcodeKind::Choice, "#FUSED_RESUME");
+      emitInput(choice, *resume);
+    }
     std::vector<CellRef> outputs;
     {
       struct RestoreContext {
@@ -205,7 +214,7 @@ void VQLCompiler::emitFused(
       };
       const RestoreContext restore{ambientContext_, ambientContext_};
       ambientContext_ = item;
-      outputs         = stages[stage](item);
+      outputs         = stages[stage].emit(item);
     }
     // A stage answers cells, streams or a cell left empty (a predicate that
     // dropped its item); each is read as a stream of what it holds, as an
@@ -216,6 +225,10 @@ void VQLCompiler::emitFused(
     emitOutput(begin, iterator);
     emitIteratorLoop(iterator,
                      [&](const CellRef next) { self(self, stage + 1, next); });
+    if (resume) {
+      emitOp(OpcodeKind::Fail, "#FUSED_NEXT_ANSWER");
+      appendOpcode(*resume);
+    }
   };
   const auto begin = emitOp(OpcodeKind::StreamBegin, "#FUSED_SOURCE");
   for (const auto input : source) emitInput(begin, input);
@@ -224,9 +237,44 @@ void VQLCompiler::emitFused(
   emitIteratorLoop(iterator, [&](const CellRef item) { run(run, 0, item); });
 }
 
+bool VQLCompiler::fusedBacktracks(const std::span<const FusedStage> stages) {
+  return std::ranges::any_of(
+      stages, [](const FusedStage &stage) { return stage.backtracks; });
+}
+
+CellRef VQLCompiler::emitFusedCollect(const std::span<const CellRef> source,
+                                      const std::span<const FusedStage> stages,
+                                      const std::int64_t mode,
+                                      const std::int64_t limit) {
+  // What the nest yields outlives the backtracking that asks a generator for
+  // its next answer: Keep adds it to the Collect, and when the last answer
+  // has been read (or the limit met) backtracking reaches the Collect's
+  // sentinel, which writes the result and goes on at its end.
+  const auto end     = mintOpcode(OpcodeKind::Nop, "#COLLECT_END");
+  const auto result  = core_.arena().makeCell();
+  const auto collect = emitOp(OpcodeKind::Collect, "#COLLECT");
+  emitInput(collect, end);
+  emitInputConstant(collect, mode);
+  emitInputConstant(collect, limit);
+  emitOutput(collect, result);
+  emitFused(source, stages, [&](const CellRef item) {
+    const auto keep = emitOp(OpcodeKind::Keep, "#FUSED_KEEP");
+    emitInput(keep, item);
+  });
+  emitOp(OpcodeKind::Fail, "#COLLECT_DONE");
+  appendOpcode(end);
+  return result;
+}
+
 std::vector<CellRef>
 VQLCompiler::emitFusedStream(const std::span<const CellRef> source,
-                             const std::span<const FusedStage> stages) {
+                             const std::span<const FusedStage> stages,
+                             const std::int64_t limit) {
+  if (fusedBacktracks(stages)) {
+    const auto result = emitFusedCollect(source, stages, 0, limit);
+    dynamicStreams_.insert(result);
+    return {result};
+  }
   const auto result = emitStreamClear();
   emitFused(source, stages, [&](const CellRef item) {
     const auto append = emitOp(OpcodeKind::StreamAppend, "#FUSED_YIELD");
@@ -239,6 +287,15 @@ VQLCompiler::emitFusedStream(const std::span<const CellRef> source,
 std::vector<CellRef>
 VQLCompiler::emitFusedCount(const std::span<const CellRef> source,
                             const std::span<const FusedStage> stages) {
+  const auto boxScalar = [&](const CellRef count) {
+    const auto box = emitOp(OpcodeKind::BoxScalar, "#COUNT_WALK_BOX");
+    emitInput(box, count);
+    const auto boxed = core_.arena().makeCell();
+    emitOutput(box, boxed);
+    return std::vector<CellRef>{boxed};
+  };
+  if (fusedBacktracks(stages))
+    return boxScalar(emitFusedCollect(source, stages, 1, 0));
   // As compilePathFunctionWalk counts: minted by an Add, so an empty walk
   // leaves a present zero.
   const auto add = [&](CellRef left, CellRef right, CellRef destination) {
@@ -252,11 +309,7 @@ VQLCompiler::emitFusedCount(const std::span<const CellRef> source,
   const auto count = core_.arena().makeCell();
   add(zero, zero, count);
   emitFused(source, stages, [&](CellRef) { add(count, one, count); });
-  const auto box = emitOp(OpcodeKind::BoxScalar, "#COUNT_WALK_BOX");
-  emitInput(box, count);
-  const auto boxed = core_.arena().makeCell();
-  emitOutput(box, boxed);
-  return {boxed};
+  return boxScalar(count);
 }
 
 void VQLCompiler::emitAppendStream(CellRef output,

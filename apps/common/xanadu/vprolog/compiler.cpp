@@ -284,8 +284,21 @@ void Compiler::importDirective(const Clause &directive) {
 zigzag::vortex::logic::CompileContext Compiler::logicContext() {
   const auto custom = customPredicates();
   auto context      = stdlib_.makeLogicContext(custom);
-  for (const auto &imported : imports_)
-    context.foreign.insert_or_assign(imported.key, imported.predicate);
+  for (const auto &imported : imports_) {
+    // A plain run calls image code through a link site of its own, in a
+    // scratch instance made for each solve (a module's goals are linked by
+    // the context, through its manifest).
+    auto predicate = imported.predicate;
+    if (predicate.image && !predicate.binding) {
+      auto site = zigzag::vortex::abi::plainImageLink(vm_, imported.target);
+      if (!site)
+        throw zigzag::vortex::logic::LogicRefusal(
+            "import: " + imported.key.name + " from \"" + imported.target.path +
+            "\": " + site.error().message);
+      predicate.binding = vm_.core().referenceTarget(*site);
+    }
+    context.foreign.insert_or_assign(imported.key, std::move(predicate));
+  }
   return context;
 }
 

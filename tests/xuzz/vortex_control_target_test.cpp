@@ -302,7 +302,7 @@ TEST(VortexControlTargetTest, ALiveChoicePointRefusesExportBeforeWriting) {
   EXPECT_EQ(store.latest(), before);
 }
 
-TEST(VortexControlTargetTest, TheTableNamesTheNineTargetsAndNothingElse) {
+TEST(VortexControlTargetTest, TheTableNamesTheTenTargetsAndNothingElse) {
   using namespace zigzag::vortex;
   std::vector<OpcodeKind> withTarget;
   for (std::size_t ordinal = 0; ordinal < opcodeCount; ++ordinal) {
@@ -318,9 +318,11 @@ TEST(VortexControlTargetTest, TheTableNamesTheNineTargetsAndNothingElse) {
                   OpcodeKind::Jump, OpcodeKind::Branch, OpcodeKind::Call,
                   OpcodeKind::Choice, OpcodeKind::BranchFalseCell,
                   OpcodeKind::ScopedChoice, OpcodeKind::JumpIndirect,
-                  OpcodeKind::RunCall, OpcodeKind::RunResume));
+                  OpcodeKind::RunCall, OpcodeKind::RunResume,
+                  OpcodeKind::Collect));
   EXPECT_EQ(controlTargetOf(OpcodeKind::Branch)->operand, 1);
   EXPECT_FALSE(transferTargetOperand(OpcodeKind::Choice));
+  EXPECT_FALSE(transferTargetOperand(OpcodeKind::Collect));
   EXPECT_FALSE(transferTargetOperand(OpcodeKind::ScopedChoice));
   EXPECT_EQ(transferTargetOperand(OpcodeKind::Call), std::uint8_t{0});
 }

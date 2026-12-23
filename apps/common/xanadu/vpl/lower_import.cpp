@@ -141,11 +141,19 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                            " arguments; the call passes " +
                            std::to_string(operands.size()));
 
-  const bool linked = ctx.buildingModule();
-  if (link.image && !linked)
-    refuseImport(name, std::string{abi::kImagePlainRun});
-  auto &arena       = ctx.core().arena();
-  const auto holder = arena.makeCell();
+  // A plain run calls image code through a link site of its own, in a
+  // scratch instance made for the run.
+  const bool plainImage = link.image && !ctx.buildingModule();
+  const bool linked     = ctx.buildingModule() || plainImage;
+  auto &arena           = ctx.core().arena();
+  CellRef holder        = zigzag::noCell;
+  if (plainImage) {
+    auto site = abi::plainImageLink(ctx.vm(), *target);
+    if (!site) refuseImport(name, site.error().message);
+    holder = *site;
+  } else {
+    holder = arena.makeCell();
+  }
   const auto label  = std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
                      target->path + " " + name;
 
@@ -176,7 +184,7 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
     const auto result =
         streamResult ? freshStream(ctx, "#IMPORT_RESULTS") : arena.makeCell();
     ctx.emitOutput(call, result);
-    if (linked) ctx.addLinkSite(holder, target->id, name);
+    if (linked && !plainImage) ctx.addLinkSite(holder, target->id, name);
     return streamResult ? rankOfStream(ctx, result, operands) : result;
   }
 
@@ -204,7 +212,7 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
   }
   const auto result = arena.makeCell();
   ctx.emitOutput(call, result);
-  if (linked) ctx.addLinkSite(holder, target->id, name);
+  if (linked && !plainImage) ctx.addLinkSite(holder, target->id, name);
   return rankOfStream(ctx, result, operands);
 }
 

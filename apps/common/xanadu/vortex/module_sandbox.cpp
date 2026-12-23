@@ -138,6 +138,8 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     // against the same profile (the closure walk takes every dependency).
     {OpcodeKind::LinkedCall, true, "core"},
     {OpcodeKind::LinkedCallEach, true, "core"},
+    {OpcodeKind::Collect, true, "core"},
+    {OpcodeKind::Keep, true, "core"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {

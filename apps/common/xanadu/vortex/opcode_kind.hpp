@@ -436,6 +436,21 @@ enum class OpcodeKind : std::uint8_t {
   // backtracks past the call. Any other callee answers once, as LinkedCall
   // does. Appended to preserve persisted opcode-kind integers.
   LinkedCallEach,
+  // ext.linked-calls, the caller's side of the hand-back (115): opens a
+  // collection that outlives backtracking. In: the alternative op (the
+  // collection's end, as Choice's), the mode (0: the kept cells as a stream,
+  // 1: how many were kept) and a limit (0: none). Out: the result. It pushes
+  // a sentinel choice point whose alternative is the end; Keep adds to the
+  // collection, and when backtracking reaches the sentinel (every answer
+  // read, or the limit met) the result is written and the run goes on at the
+  // end. Appended to preserve persisted opcode-kind integers.
+  Collect,
+  // ext.linked-calls (116): adds the cells its inputs name (as StreamAppend
+  // reads them) to the cursor's innermost open collection, which keeps them
+  // through backtracking, and goes on. When the collection's limit is met it
+  // backtracks to the collection's sentinel instead. Appended to preserve
+  // persisted opcode-kind integers.
+  Keep,
 };
 
 } // namespace zigzag::vortex

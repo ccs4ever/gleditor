@@ -1065,6 +1065,39 @@ std::vector<Recipe> recipes() {
          });
        }});
 
+  // A Collect counting what two alternatives Keep: 7, then 8 and 9, kept
+  // through the backtracking between them; with a limit of 1 the first Keep
+  // ends it.
+  const auto collect = [](const std::int64_t limit) {
+    return [limit](Asm &a) {
+      const auto end     = a.op(OpcodeKind::Nop);
+      const auto collect = a.op(OpcodeKind::Collect);
+      const auto count   = a.blank();
+      a.in(collect, end);
+      a.in(collect, a.num(1));
+      a.in(collect, a.num(limit));
+      a.out(collect, count);
+      a.place(collect);
+      const auto second = a.op(OpcodeKind::Keep);
+      a.in(second, a.num(8));
+      a.in(second, a.num(9));
+      const auto choice = a.op(OpcodeKind::Choice);
+      a.in(choice, second);
+      a.place(choice);
+      const auto first = a.op(OpcodeKind::Keep);
+      a.in(first, a.num(7));
+      a.place(first);
+      a.place(a.op(OpcodeKind::Fail));
+      a.link(*a.tail, second);
+      a.tail = second;
+      a.place(a.op(OpcodeKind::Fail));
+      a.place(end);
+      a.halt({count});
+    };
+  };
+  add({OpcodeKind::Collect, collect(0)});
+  add({OpcodeKind::Keep, collect(1)});
+
   // Guards: a validator frame that copies its argument, pushed, checked and
   // popped.
   const auto guarded = [](Asm &a, const bool scoped) {

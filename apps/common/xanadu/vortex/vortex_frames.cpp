@@ -755,6 +755,135 @@ VortexVM *VortexVM::setImageLinkPlanner(const ImageLinkPlanner &planner) {
   return this;
 }
 
+VortexVM *VortexVM::setPlainImagePreparer(const PlainImagePreparer &preparer) {
+  plainImagePreparer_ = preparer;
+  return this;
+}
+
+std::optional<std::string> VortexVM::preparePlainImage(const CellRef module) {
+  if (!plainImagePreparer_)
+    return std::string{"a plain run calls image code only on a VM a module "
+                       "context runs"};
+  return plainImagePreparer_(module);
+}
+
+VortexVM *VortexVM::setRunEndHook(const RunEndHook &hook) {
+  runEndHook_ = hook;
+  return this;
+}
+
+ExecutionResult VortexVM::executeCollect(const CellRef opcode,
+                                         const std::optional<CellRef> cursor,
+                                         const std::vector<CellValue> &inputs) {
+  const auto refuse = [opcode](const std::string &message) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = "Collect " + message};
+  };
+  if (!cursor) return refuse("needs a VM cursor");
+  const auto operands = inputsOf(opcode);
+  const auto slots    = outputsOf(opcode);
+  if (operands.size() != 3 || inputs.size() != 3 || slots.size() != 1)
+    return refuse("takes its end, a mode and a limit, and one result");
+  const auto end = controlTargetCell(OpcodeKind::Collect, operands);
+  if (!end) return refuse("needs its end as an op");
+  const auto *mode  = std::get_if<std::int64_t>(&inputs[1]);
+  const auto *limit = std::get_if<std::int64_t>(&inputs[2]);
+  if (!mode || (*mode != 0 && *mode != 1))
+    return refuse("takes mode 0 (the kept cells) or 1 (how many)");
+  if (!limit || *limit < 0)
+    return refuse("takes a limit that is a count, or 0 for none");
+  const std::size_t base = choiceStack_.size();
+  auto &open             = collections_[*cursor];
+  // One whose sentinel is gone (a run that stopped inside it) can never
+  // finish.
+  std::erase_if(open,
+                [base](const Collection &stale) { return stale.base >= base; });
+  pushChoicePoint(cursor, *end);
+  open.push_back(Collection{
+      .kind     = *mode == 0 ? CollectionKind::Cells : CollectionKind::Count,
+      .base     = base,
+      .endOp    = *end,
+      .sentinel = choiceStack_.back().choiceId,
+      .slot     = slots.front(),
+      .continuation = *end,
+      .values       = {},
+      .epochs       = {},
+      .fallbacks    = {},
+      .count        = 0,
+      .limit        = static_cast<std::uint64_t>(*limit),
+      .op           = opcode,
+      .what         = "Collect",
+  });
+  return ExecutionResult{.success = true};
+}
+
+ExecutionResult VortexVM::executeKeep(const CellRef opcode,
+                                      const std::optional<CellRef> cursor,
+                                      bool &jumped) {
+  const auto refuse = [opcode](const std::string &message,
+                               const std::optional<FaultCause> cause = {}) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = "Keep " + message,
+                           .fault         = cause};
+  };
+  if (!cursor) return refuse("needs a VM cursor");
+  const auto found = collections_.find(*cursor);
+  if (found != collections_.end()) {
+    auto &open = found->second;
+    // A collection is open while its sentinel is where it was pushed.
+    while (!open.empty() &&
+           (open.back().base >= choiceStack_.size() ||
+            choiceStack_[open.back().base].choiceId != open.back().sentinel))
+      open.pop_back();
+  }
+  if (found == collections_.end() || found->second.empty() ||
+      found->second.back().kind == CollectionKind::Image)
+    return refuse("has no Collect open on its cursor", FaultKind::Unsupported);
+  Collection &collection = found->second.back();
+  auto &arena            = core_.arena();
+  const auto keep        = [&](const CellRef cell) {
+    arena.consumeWork();
+    ++collection.count;
+    if (collection.kind != CollectionKind::Cells) return;
+    collection.values.emplace_back(CellReference{.cell = cell});
+    collection.epochs.push_back(arena.epochOfCell(cell));
+    std::optional<CellValue> fallback = core_.render(cell);
+    if (fallback && std::holds_alternative<CellReference>(*fallback))
+      fallback.reset();
+    collection.fallbacks.push_back(std::move(fallback));
+  };
+  // Read as StreamAppend reads its operands: a stream for its cells, and any
+  // other operand for the cell it holds.
+  for (const CellRef input : inputsOf(opcode)) {
+    if (iteratorSlots_.contains(input))
+      return refuse("cannot keep an iterator register");
+    if (const auto stream = streams_.find(input); stream != streams_.end()) {
+      if (stream->second)
+        for (const CellRef cell : *stream->second) keep(cell);
+      continue;
+    }
+    if (streamSlots_.contains(input)) continue;
+    if (const auto cell = resultCell(input)) keep(*cell);
+  }
+  if (collection.limit == 0 || collection.count < collection.limit)
+    return ExecutionResult{.success = true};
+  // The limit is met: nothing after the sentinel is wanted, so its choice
+  // points go and backtracking lands on it.
+  const std::uint64_t sentinel = collection.sentinel;
+  cut(collection.base + 1);
+  if (choiceStack_.size() != collection.base + 1 ||
+      choiceStack_.back().choiceId != sentinel)
+    return refuse("cannot end its collection at the limit: a choice point "
+                  "above the collection cannot be cut",
+                  FaultKind::Unsupported);
+  if (!backtrack(*cursor))
+    return refuse("lost its collection's sentinel", FaultKind::Internal);
+  jumped = true;
+  return ExecutionResult{.success = true};
+}
+
 const ImageCallStack *VortexVM::liveImageCalls(const CellRef cursor) const {
   const auto found = imageCalls_.find(cursor);
   if (found == imageCalls_.end() || !found->second || found->second->empty())
@@ -781,7 +910,7 @@ namespace {
 /// The one-value arguments of a call into image code, read from the actuals
 /// after mode, hidden context and count; or why they cannot be read.
 template <class Unsupported, class Each>
-std::expected<std::vector<CellValue>, std::string>
+std::expected<std::vector<std::vector<CellValue>>, std::string>
 imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
                Unsupported &&unsupported, Each &&forEachCell) {
   auto &arena = core.arena();
@@ -798,24 +927,20 @@ imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
       inputs.size() != 4 + 2 * static_cast<std::size_t>(*rawCount))
     return std::unexpected(std::string{
         "LinkedCall operand count does not match its actual count"});
-  std::vector<CellValue> arguments;
+  // Each argument's values; the callee is called once for each combination.
+  std::vector<std::vector<CellValue>> arguments;
   for (std::size_t index = 0; index < static_cast<std::size_t>(*rawCount);
        ++index) {
     const CellRef slot = inputs[5 + index * 2];
     if (unsupported(slot))
       return std::unexpected(
           std::string{"LinkedCall iterator arguments are unsupported"});
-    std::vector<CellRef> cells;
+    std::vector<CellValue> values;
     forEachCell(slot, [&](const CellRef cell) {
       arena.consumeWork();
-      cells.push_back(cell);
+      values.push_back(core.render(cell).value_or(Absent{}));
     });
-    if (cells.size() != 1)
-      return std::unexpected(
-          "an argument of a linked call into image code is one value; "
-          "argument " +
-          std::to_string(index + 1) + " has " + std::to_string(cells.size()));
-    arguments.push_back(core.render(cells.front()).value_or(Absent{}));
+    arguments.push_back(std::move(values));
   }
   return arguments;
 }
@@ -838,22 +963,86 @@ ExecutionResult VortexVM::enterImageLinkCall(
                 "descriptor, and nothing here runs image code");
   if (outputs.size() > 1)
     return fail("LinkedCall to image code answers on one output");
-  auto arguments = imageArguments(
-      core_, inputs,
-      [this](const CellRef slot) {
-        return iteratorSlots_.contains(slot) || isGroupsPort(slot);
-      },
-      [this](const CellRef slot, auto &&visit) {
-        forEachResultCell(slot, visit);
-      });
-  if (!arguments) return fail(std::move(arguments.error()));
+  const std::optional<CellRef> slot =
+      outputs.empty() ? std::nullopt : std::optional<CellRef>{outputs.front()};
+  // An argument may hold several values, or none: the callee is called once
+  // for each combination, the last argument's values varying fastest, as
+  // goal-directed evaluation resumes the last generator first. The next
+  // combination waits on a choice point whose alternative is this op, so the
+  // callee's exhaustion (or, for a collecting call, its last answer kept)
+  // lands there and the call goes on with it.
+  std::vector<std::vector<CellValue>> lists;
+  std::size_t index = 0;
+  std::size_t total = 1;
+  bool resuming     = false;
+  if (const auto resume = imageCallResumes_.find(lastBacktrackedChoice_);
+      resume != imageCallResumes_.end() && resume->second.cursor == cursor &&
+      resume->second.op == opcode &&
+      resume->second.depth == choiceStack_.size()) {
+    lists    = std::move(resume->second.lists);
+    index    = resume->second.index;
+    total    = resume->second.total;
+    resuming = true;
+    imageCallResumes_.erase(resume);
+  } else {
+    auto arguments = imageArguments(
+        core_, inputs,
+        [this](const CellRef cell) {
+          return iteratorSlots_.contains(cell) || isGroupsPort(cell);
+        },
+        [this](const CellRef cell, auto &&visit) {
+          forEachResultCell(cell, visit);
+        });
+    if (!arguments) return fail(std::move(arguments.error()));
+    lists = std::move(*arguments);
+    for (const auto &values : lists) {
+      if (values.empty()) {
+        total = 0;
+        break;
+      }
+      if (total > std::numeric_limits<std::size_t>::max() / values.size())
+        return fail("its arguments' values make more combinations than can "
+                    "be counted",
+                    FaultKind::Unsupported);
+      total *= values.size();
+    }
+  }
+  // A waiting combination whose choice point is gone (cut, or a run that
+  // stopped) is never resumed.
+  std::erase_if(imageCallResumes_, [this](const auto &entry) {
+    return entry.second.depth >= choiceStack_.size() ||
+           choiceStack_[entry.second.depth].choiceId != entry.first;
+  });
+  if (total == 0) {
+    // No combination: a collecting call answers nothing, and the hand-back
+    // form fails.
+    if (collect) {
+      if (slot) {
+        streamSlots_.insert(*slot);
+        iteratorSlots_.erase(*slot);
+        cellReferences_.erase(*slot);
+        iterators_.erase(*slot);
+        streams_[*slot] = std::make_shared<std::vector<CellRef>>();
+      }
+      setCursorOpcode(cursor, continuation);
+      return ExecutionResult{.success = true};
+    }
+    if (!backtrack(cursor))
+      return fail("Logic failure: no remaining choice points");
+    return ExecutionResult{.success = true};
+  }
+  std::vector<CellValue> arguments(lists.size());
+  for (std::size_t rest = index, at = lists.size(); at-- > 0;) {
+    arguments[at] = lists[at][rest % lists[at].size()];
+    rest /= lists[at].size();
+  }
   // A call running on this cursor holds the depth an activation frame
   // would, so the frame budget bounds how deep they nest.
   if (imageCallDepth(cursor) + activationDepth(cursor) >= frameLimits_.maxDepth)
     return ExecutionResult::budgetFailure(
         "calls into image code nest deeper than vortex.frame.max_depth",
         BudgetDimension::Depth);
-  auto plan = imageLinkPlanner_(binding, *arguments);
+  auto plan = imageLinkPlanner_(binding, arguments);
   if (!plan) {
     std::optional<FaultCause> cause;
     if (plan.error().kind) cause = *plan.error().kind;
@@ -869,22 +1058,20 @@ ExecutionResult VortexVM::enterImageLinkCall(
       }))
     return fail(plan->what + " re-enters an image whose code is running",
                 FaultKind::Unsupported);
-  const std::optional<CellRef> slot =
-      outputs.empty() ? std::nullopt : std::optional<CellRef>{outputs.front()};
-  if (collect) {
+  if (collect && !resuming) {
     if (!core_.arena().contains(plan->endOp) || !getOpcodeKind(plan->endOp))
       return fail(plan->what + ": its plan has no end op");
     // The sentinel the callee's exhaustion lands on; its snapshot holds the
     // live calls without this one.
     const std::size_t base = choiceStack_.size();
-    auto &collections      = imageCollections_[cursor];
+    auto &collections      = collections_[cursor];
     // A collection whose sentinel is gone (a run that stopped inside its
     // callee) can never finish.
-    std::erase_if(collections, [base](const ImageCollection &stale) {
+    std::erase_if(collections, [base](const Collection &stale) {
       return stale.base >= base;
     });
     pushChoicePoint(cursor, plan->endOp);
-    collections.push_back(ImageCollection{
+    collections.push_back(Collection{
         .base         = base,
         .endOp        = plan->endOp,
         .sentinel     = choiceStack_.back().choiceId,
@@ -895,6 +1082,18 @@ ExecutionResult VortexVM::enterImageLinkCall(
         .op           = opcode,
         .what         = plan->what,
     });
+  }
+  if (index + 1 < total) {
+    pushChoicePoint(cursor, opcode);
+    imageCallResumes_.emplace(choiceStack_.back().choiceId,
+                              ImageCallResume{
+                                  .cursor = cursor,
+                                  .op     = opcode,
+                                  .index  = index + 1,
+                                  .total  = total,
+                                  .lists  = std::move(lists),
+                                  .depth  = choiceStack_.size() - 1,
+                              });
   }
   auto next = live ? std::make_shared<ImageCallStack>(*live)
                    : std::make_shared<ImageCallStack>();
@@ -939,14 +1138,15 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
     return ExecutionResult{.success = true};
   };
 
-  // A collecting call whose callee is exhausted: backtracking reached its
-  // sentinel, which undid the callee's writes, and its answers go to the
-  // caller as a stream.
-  if (const auto found = imageCollections_.find(cursor);
-      found != imageCollections_.end() && !found->second.empty()) {
+  // A finished collection: backtracking reached its sentinel, which undid
+  // everything after it (a collecting call's callee exhausted, or a
+  // Collect's last answer read or its limit met), and what it kept goes to
+  // the caller.
+  if (const auto found = collections_.find(cursor);
+      found != collections_.end() && !found->second.empty()) {
     auto &collections = found->second;
-    // One whose sentinel is gone (a run that stopped inside its callee) can
-    // never finish.
+    // One whose sentinel is gone (a run that stopped inside it) can never
+    // finish.
     while (!collections.empty() &&
            collections.back().base > choiceStack_.size())
       collections.pop_back();
@@ -954,26 +1154,53 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
         collections.back().base == choiceStack_.size() &&
         collections.back().sentinel == lastBacktrackedChoice_ && op &&
         *op == collections.back().endOp) {
-      ImageCollection done = std::move(collections.back());
+      Collection done = std::move(collections.back());
       collections.pop_back();
-      if (collections.empty()) imageCollections_.erase(found);
+      if (collections.empty()) collections_.erase(found);
+      if (done.kind == CollectionKind::Count) {
+        if (done.slot) {
+          streamSlots_.erase(*done.slot);
+          iteratorSlots_.erase(*done.slot);
+          cellReferences_.erase(*done.slot);
+          iterators_.erase(*done.slot);
+          streams_.erase(*done.slot);
+          core_.writeValue(*done.slot, 0, std::nullopt,
+                           CellValue{static_cast<std::int64_t>(done.count)});
+        }
+        setCursorOpcode(cursor, done.continuation);
+        return ExecutionResult{.success = true};
+      }
       std::vector<CellRef> cells;
       cells.reserve(done.values.size());
       for (std::size_t index = 0; index < done.values.size(); ++index) {
         arena.consumeWork();
         const auto &value = done.values[index];
         if (const auto *reference = std::get_if<CellReference>(&value)) {
-          if (!arena.contains(reference->cell) ||
-              arena.epochOfCell(reference->cell) != done.epochs[index])
-            return ExecutionResult{
-                .success       = false,
-                .failingClause = done.op,
-                .errorMessage  = done.what +
-                                " answers a cell it made, which is gone after "
-                                "the call",
-                .fault = FaultCause{FaultKind::Unsupported}};
-          cells.push_back(reference->cell);
-          continue;
+          if (arena.contains(reference->cell) &&
+              arena.epochOfCell(reference->cell) == done.epochs[index]) {
+            cells.push_back(reference->cell);
+            continue;
+          }
+          // A cell made after the sentinel is gone with everything else made
+          // there; a value it held is minted again.
+          if (index < done.fallbacks.size() && done.fallbacks[index]) {
+            const CellRef cell = arena.makeCell();
+            core_.writeValue(cell, 0, std::nullopt, *done.fallbacks[index]);
+            cells.push_back(cell);
+            continue;
+          }
+          return ExecutionResult{
+              .success       = false,
+              .failingClause = done.op,
+              .errorMessage =
+                  done.kind == CollectionKind::Image
+                      ? done.what +
+                            " answers a cell it made, which is gone after "
+                            "the call"
+                      : done.what +
+                            " keeps a cell made after it began that holds no "
+                            "value, which backtracking has released",
+              .fault = FaultCause{FaultKind::Unsupported}};
         }
         const CellRef cell = arena.makeCell();
         core_.writeValue(cell, 0, std::nullopt, value);
@@ -1027,9 +1254,9 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
     cut(done.base);
 
   if (done.collect) {
-    auto found = imageCollections_.find(cursor);
-    if (found == imageCollections_.end() || found->second.empty() ||
-        found->second.back().base + 1 != done.base)
+    auto found = collections_.find(cursor);
+    if (found == collections_.end() || found->second.empty() ||
+        found->second.back().base >= done.base)
       return fail("its collection is lost", FaultKind::Internal);
     auto &collection = found->second.back();
     for (const auto &value : values) {

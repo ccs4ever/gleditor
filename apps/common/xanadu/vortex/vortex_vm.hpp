@@ -537,27 +537,55 @@ struct ImageCall {
   std::string what;
 };
 using ImageCallStack = std::vector<ImageCall>;
-/// A LinkedCall into image code collecting its callee's answers: they
-/// outlive the backtracking that resumes the callee, so they are kept here,
-/// outside the choice snapshots, until the callee is exhausted.
-struct ImageCollection {
-  /// The choice depth below the call's sentinel; back at it, with the cursor
-  /// at @p endOp, the callee is exhausted.
+/// What a collection keeps: a LinkedCall's image callee's answers, or the
+/// cells a Collect's Keep ops add, or only how many they add.
+enum class CollectionKind : std::uint8_t { Image, Cells, Count };
+/// Answers that outlive the backtracking that finds the next one, kept here,
+/// outside the choice snapshots: a LinkedCall into image code collecting
+/// its callee's answers until the callee is exhausted, or a Collect whose
+/// Keep ops add to it until backtracking reaches its sentinel
+/// (ext.linked-calls).
+struct Collection {
+  CollectionKind kind{CollectionKind::Image};
+  /// The choice depth below the sentinel; back at it, with the cursor at
+  /// @p endOp, the collection is finished.
   std::size_t base{0};
   CellRef endOp{noCell};
   /// The sentinel's choice identity: only backtracking into that choice
   /// point ends this collection, never a stale entry's depth and op.
   std::uint64_t sentinel{0};
+  /// Where the result goes: a stream slot (Image, Cells) or a cell that is
+  /// given the count (Count).
   std::optional<CellRef> slot;
   std::optional<CellRef> continuation;
   /// Each answer, and for a cell it names, the epoch that cell was born in.
   std::vector<CellValue> values;
   std::vector<std::optional<std::uint64_t>> epochs;
+  /// Keep's: the value a kept cell held, minted again if backtracking
+  /// released the cell, when it held a value that is not a reference.
+  std::vector<std::optional<CellValue>> fallbacks;
+  /// How many were kept (Count), and how many end the collection early
+  /// (0: no limit).
+  std::uint64_t count{0};
+  std::uint64_t limit{0};
   CellRef op{noCell};
   std::string what;
 };
 using ImageCallMap =
     std::unordered_map<CellRef, std::shared_ptr<const ImageCallStack>>;
+/// The combinations of a call into image code still to run when an argument
+/// held several values: they wait on a choice point whose alternative is the
+/// call's op, which the callee's exhaustion lands on.
+struct ImageCallResume {
+  CellRef cursor{noCell};
+  CellRef op{noCell};
+  /// The next combination, of @p total, over each argument's values.
+  std::size_t index{0};
+  std::size_t total{0};
+  std::vector<std::vector<CellValue>> lists;
+  /// Where the choice point stands on the choice stack.
+  std::size_t depth{0};
+};
 
 /**
  * @brief The VM's cell-keyed tables, declared once (module ABI §7.14, PR-20).
@@ -1081,6 +1109,17 @@ public:
       std::function<std::expected<ImageCallPlan, ImageLinkFailure>(
           CellRef binding, const std::vector<CellValue> &arguments)>;
   VortexVM *setImageLinkPlanner(const ImageLinkPlanner &planner);
+  /// A plain run has no instance whose image an image callee could run in:
+  /// the context makes a scratch instance of @p module (and its closure)
+  /// for it, before the run, and throws it away when the run that used it
+  /// ends. Answers why it cannot, or nothing. None installed refuses.
+  using PlainImagePreparer =
+      std::function<std::optional<std::string>(CellRef module)>;
+  VortexVM *setPlainImagePreparer(const PlainImagePreparer &preparer);
+  [[nodiscard]] std::optional<std::string> preparePlainImage(CellRef module);
+  /// Called when an outermost run() returns (one not nested in a step).
+  using RunEndHook = std::function<void()>;
+  VortexVM *setRunEndHook(const RunEndHook &hook);
   /// How many LinkedCallEach calls into image code are running on @p cursor.
   [[nodiscard]] std::size_t imageCallDepth(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
@@ -1340,10 +1379,18 @@ private:
   const ContractExecutor *contractExecutor_{nullptr};
   LinkResolver linkResolver_;
   ImageLinkPlanner imageLinkPlanner_;
-  /// Collecting calls into image code, per cursor, innermost last.
-  std::unordered_map<CellRef, std::vector<ImageCollection>> imageCollections_;
+  PlainImagePreparer plainImagePreparer_;
+  RunEndHook runEndHook_;
+  /// How many run() calls are on the C++ stack.
+  std::size_t runDepth_{0};
+  /// Open collections (collecting image calls and Collects), per cursor,
+  /// innermost last.
+  std::unordered_map<CellRef, std::vector<Collection>> collections_;
   /// The identity of the choice point backtracking last resumed at.
   std::uint64_t lastBacktrackedChoice_{0};
+  /// Image calls' combinations still to run, by their choice point's
+  /// identity; kept outside the choice snapshots, as collections are.
+  std::unordered_map<std::uint64_t, ImageCallResume> imageCallResumes_;
   /// A call into image code: checks and plans it, makes it live on
   /// @p cursor and starts the callee there. A collecting call first pushes
   /// the sentinel its callee's exhaustion lands on.
@@ -1360,6 +1407,15 @@ private:
   /// Nothing when neither.
   std::optional<ExecutionResult> imageCallStep(CellRef cursor,
                                                std::optional<CellRef> op);
+  /// ext.linked-calls, Collect: opens a collection on @p cursor behind a
+  /// sentinel whose alternative is its end.
+  ExecutionResult executeCollect(CellRef opcode, std::optional<CellRef> cursor,
+                                 const std::vector<CellValue> &inputs);
+  /// ext.linked-calls, Keep: adds the cells @p opcode's operands name to the
+  /// innermost open collection on @p cursor; at its limit, backtracks to its
+  /// sentinel. Sets @p jumped when it does.
+  ExecutionResult executeKeep(CellRef opcode, std::optional<CellRef> cursor,
+                              bool &jumped);
   /// The live image calls on @p cursor, or nullptr.
   [[nodiscard]] const ImageCallStack *liveImageCalls(CellRef cursor) const;
   /// The choice depth below which the code running on the active cursor may

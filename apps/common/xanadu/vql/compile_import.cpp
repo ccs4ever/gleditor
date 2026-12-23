@@ -53,15 +53,16 @@ void VQLCompiler::resolveImports(const QueryExpression &query) {
   }
 }
 
+bool VQLCompiler::isLinkedImageCall(const std::string &name) const {
+  const auto found = importedFunctions_.find(name);
+  return found != importedFunctions_.end() && found->second.link.image;
+}
+
 std::vector<CellRef> VQLCompiler::compileImportedCall(
     const std::string &name, const FunctionInvocation &invocation,
-    const std::optional<CellRef> context, const bool ufcs) {
+    const std::optional<CellRef> context, const bool ufcs, const bool each) {
   const auto &target = importedFunctions_.at(name);
   const auto &link   = target.link;
-  if (link.image && !buildingModule_)
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "imported " + name + " " +
-                           std::string{abi::kImagePlainRun});
   if (invocation.isSliceRead)
     throw QueryRefusal(QueryErrorCategory::Unsupported,
                        "imported " + name + " does not support slice reads");
@@ -95,8 +96,22 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
                        std::to_string(link.maxFormals)) +
             " arguments; the call passes " + std::to_string(actuals.size()));
 
-  const bool linked    = buildingModule_;
-  const CellRef holder = core_.arena().makeCell();
+  // A plain run calls image code through a link site of its own, in a
+  // scratch instance made for the run.
+  const bool plainImage = link.image && !buildingModule_;
+  const bool linked     = buildingModule_ || plainImage;
+  const auto linkedKind =
+      each ? OpcodeKind::LinkedCallEach : OpcodeKind::LinkedCall;
+  CellRef holder = zigzag::noCell;
+  if (plainImage) {
+    auto site = abi::plainImageLink(vm_, target);
+    if (!site)
+      throw QueryRefusal(QueryErrorCategory::Unsupported,
+                         "imported " + name + ": " + site.error().message);
+    holder = *site;
+  } else {
+    holder = core_.arena().makeCell();
+  }
   const auto label = std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
                      target.path + " " + name;
   if (link.form == abi::CallForm::Frame) {
@@ -104,8 +119,8 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
     if (!frame)
       throw QueryRefusal(QueryErrorCategory::Unsupported,
                          "imported " + name + ": " + frame.error().message);
-    const CellRef call = emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+    const CellRef call =
+        emitOp(linked ? linkedKind : OpcodeKind::InvokeFrame, label);
     emitInput(call, linked ? holder : link.descriptor);
     for (const CellRef actual : actuals) emitInput(call, actual);
     std::vector<CellRef> results;
@@ -117,7 +132,7 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
       if (port.kind == FramePortKind::Stream) dynamicStreams_.insert(result);
       results.push_back(result);
     }
-    if (linked)
+    if (linked && !plainImage)
       pendingLinkSites_.push_back(
           {.holder = holder, .id = target.id, .key = name});
     lastResultCells_ = results;
@@ -135,7 +150,7 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
     emitOutput(create, callee);
   }
   const CellRef call =
-      emitOp(linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
+      emitOp(linked ? linkedKind : OpcodeKind::ApplyClosure, label);
   emitInput(call, callee);
   emitInputConstant(call, static_cast<std::int64_t>(ClosureCallMode::Explicit));
   emitInput(call, contextStream);
@@ -147,7 +162,7 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
   const CellRef result = core_.arena().makeCell();
   emitOutput(call, result);
   dynamicStreams_.insert(result);
-  if (linked)
+  if (linked && !plainImage)
     pendingLinkSites_.push_back(
         {.holder = holder, .id = target.id, .key = name});
   lastResultCells_ = {result};

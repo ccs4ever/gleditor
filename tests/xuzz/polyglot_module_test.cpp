@@ -508,17 +508,17 @@ TEST(PolyglotModuleTest, AModuleCallsAVagentDefAsLinked) {
       std::vector<std::int64_t>{41});
 }
 
-TEST(PolyglotModuleTest, APlainRunRefusesAnImageCalleeByName) {
-  // A plain run has no instance, so nothing holds the callee's image.
+TEST(PolyglotModuleTest, APlainRunCallsAnImageCalleeInAScratchInstance) {
+  // A plain run has no instance: the context makes one for it from the
+  // module's published code, and it goes when the run that used it ends, so
+  // the next run gets a fresh one.
   Polyglot f;
   publishIcon(f);
   publishIcon(f.source);
-  const std::string why{abi::kImagePlainRun};
-
-  EXPECT_NE(f.vlace("import \"lib:icon\" (twice);\ntwice 21").find(why),
-            std::string::npos);
-  EXPECT_NE(f.vplRefusal("import 'lib:icon' (twice)\ntwice 21").find(why),
-            std::string::npos);
+  EXPECT_EQ(f.vlace("import \"lib:icon\" (twice);\ntwice 21"), "[42]");
+  EXPECT_EQ(f.vpl("import 'lib:icon' (twice)\ntwice 21"),
+            std::vector<std::int64_t>{42});
+  EXPECT_EQ(f.vlace("import \"lib:icon\" (twice);\ntwice 4"), "[8]");
 }
 
 TEST(PolyglotModuleTest, AnImageCalleeAnswersAnArgumentOfOneValue) {
@@ -593,6 +593,72 @@ TEST(PolyglotModuleTest, ACollectingCallKeepsMoreThanTenThousandAnswers) {
   ASSERT_EQ(items.size(), 50U);
   EXPECT_EQ(items.front(), 1);
   EXPECT_EQ(items.back(), 50);
+}
+
+/// Publishes, in @p f, a VQL module at @p path whose defs @p names are
+/// @p source's, over lib:seq.
+Published publishVql(Polyglot &f, const std::string &source,
+                     const std::string &path, std::vector<std::string> names) {
+  xanadu::vql::CompilationOptions options;
+  options.module = xanadu::vql::CompilationOptions::ModuleBuild{
+      .path = path, .version = "1", .definitions = std::move(names)};
+  xanadu::vql::VQLCompiler vql(f.core, f.vm);
+  auto compiled = vql.compile(source, options);
+  if (!compiled.success) throw std::runtime_error(compiled.errorMessage);
+  return publish(f, *compiled.module);
+}
+
+TEST(PolyglotModuleTest, AVqlPathTakesAGeneratorsFirstAnswerWithoutTheRest) {
+  // first() of a path over a linked generator stops the nest at its first
+  // item, so a
+  // hundred million answers cost no more than one.
+  Polyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  const auto head = publishVql(
+      f, "import \"lib:seq\" (seqn); def head($a) := first(##/seqn($a)); ##",
+      "lib:head", {"head"});
+  const auto headAt = f.instantiate(head);
+  EXPECT_EQ(f.call(head, headAt, "lib:head", "head",
+                   {abi::Value{std::int64_t{100'000'000}}}),
+            std::vector<std::int64_t>{1});
+}
+
+TEST(PolyglotModuleTest, AVqlPathStreamsAGeneratorThroughItsSteps) {
+  // Each answer goes through the filter as it comes, the generator's writes
+  // undone before the next; what the filter keeps outlives that, in order,
+  // and count() keeps only how many.
+  Polyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  const auto lib = publishVql(f,
+                              "import \"lib:seq\" (seqn); "
+                              "def big($a) := ##/seqn($a)[. > 3]; "
+                              "def cnt($a) := ##/seqn($a)/count(); ##",
+                              "lib:walk", {"big", "cnt"});
+  const auto at  = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "lib:walk", "big", {abi::Value{std::int64_t{6}}}),
+            (std::vector<std::int64_t>{4, 5, 6}));
+  EXPECT_EQ(f.call(lib, at, "lib:walk", "cnt", {abi::Value{std::int64_t{500}}}),
+            std::vector<std::int64_t>{500});
+  EXPECT_EQ(f.call(lib, at, "lib:walk", "cnt", {abi::Value{std::int64_t{0}}}),
+            std::vector<std::int64_t>{0});
+}
+
+TEST(PolyglotModuleTest, AnArgumentOfSeveralValuesCallsTheCalleeForEach) {
+  // seqn over 1, 2 and 3 answers each one's answers in turn: the callee is
+  // called once per value, as goal-directed evaluation would.
+  Polyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  const auto lib = publishVql(f,
+                              "import \"lib:seq\" (seqn); "
+                              "def tri($a) := seqn(##/seqn($a)); "
+                              "def none($a) := seqn(##/seqn($a)[. > 9]); ##",
+                              "lib:tri", {"tri", "none"});
+  const auto at  = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "lib:tri", "tri", {abi::Value{std::int64_t{3}}}),
+            (std::vector<std::int64_t>{1, 1, 2, 1, 2, 3}));
+  // An argument with no value calls nothing.
+  EXPECT_EQ(f.call(lib, at, "lib:tri", "none", {abi::Value{std::int64_t{3}}}),
+            std::vector<std::int64_t>{});
 }
 
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
