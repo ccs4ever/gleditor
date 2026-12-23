@@ -197,6 +197,39 @@ TEST(TuiFoundationScreenBuffer, ResizePreservesOverlappingCells) {
   EXPECT_EQ(buf.at(2, 0).codepoint, U'c');
 }
 
+TEST(TuiFoundationScreenBuffer, ResizeBlanksWideGlyphCutAtFinalColumn) {
+  VirtualScreenBuffer buf(6, 2);
+  const Style style{.fg = Color::Green, .bold = true};
+  // U+4E00 occupies cells 2-3; shrinking to three columns keeps its primary
+  // cell in the final column but drops its continuation, so the glyph can no
+  // longer fit and becomes a single-width blank that keeps its style.
+  buf.putString(0, 0, "ab");
+  buf.put(2, 0, U'\x4E00', style);
+  buf.putString(0, 1, "xyz");
+  buf.resize(3, 2);
+  EXPECT_EQ(buf.at(2, 0).codepoint, U' ');
+  EXPECT_EQ(buf.at(2, 0).ch, ' ');
+  EXPECT_EQ(buf.at(2, 0).width, 1);
+  EXPECT_EQ(buf.at(2, 0).style, style);
+  EXPECT_EQ(buf.line(0), "ab");
+  // Narrow cells in the final column are copied unchanged.
+  EXPECT_EQ(buf.at(2, 1).codepoint, U'z');
+  EXPECT_EQ(buf.line(1), "xyz");
+}
+
+TEST(TuiFoundationScreenBuffer, ResizeKeepsWideGlyphThatStillFits) {
+  VirtualScreenBuffer buf(6, 1);
+  // U+4E00 occupies cells 1-2, so a three-column buffer still holds both its
+  // primary and continuation cells.
+  buf.putString(0, 0, "a");
+  buf.put(1, 0, U'\x4E00');
+  buf.resize(3, 1);
+  EXPECT_EQ(buf.at(1, 0).codepoint, U'\x4E00');
+  EXPECT_EQ(buf.at(1, 0).width, 2);
+  EXPECT_EQ(buf.at(2, 0).width, 0);
+  EXPECT_EQ(buf.line(0), "a\xE4\xB8\x80");
+}
+
 TEST(TuiFoundationScreenBuffer, DrawBoxRendersBordersAndTitle) {
   VirtualScreenBuffer buf(20, 5);
   buf.drawBox(0, 0, 20, 5, BorderStyle::Ascii, {}, "Frame");

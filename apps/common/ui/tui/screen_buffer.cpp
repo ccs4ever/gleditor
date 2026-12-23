@@ -168,8 +168,13 @@ void VirtualScreenBuffer::resize(int width, int height) {
   const int copyH = std::min(height_, newH);
   for (int y = 0; y < copyH; ++y) {
     for (int x = 0; x < copyW; ++x) {
-      newGrid[static_cast<std::size_t>(y * newW + x)] =
-          grid_[static_cast<std::size_t>(y * width_ + x)];
+      const auto newIdx = static_cast<std::size_t>(y * newW + x);
+      newGrid[newIdx]   = grid_[static_cast<std::size_t>(y * width_ + x)];
+      // A wide glyph whose continuation cell was cut off by a narrower width
+      // cannot fit in the final column; blank it, keeping its style.
+      if (x == newW - 1 && newGrid[newIdx].width == 2) {
+        newGrid[newIdx] = ScreenCell{U' ', ' ', 1, newGrid[newIdx].style};
+      }
     }
   }
 
