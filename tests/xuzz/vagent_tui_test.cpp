@@ -865,6 +865,29 @@ TEST(AgentTuiSettings, FromModelOverridesDefaultsAndDashboardHonorsThem) {
   EXPECT_EQ(tui.actionLog().back(), "e-50");
 }
 
+TEST(AgentTuiSettings, ZeroMaxLogEntriesDropsEntriesWithoutUndefinedBehavior) {
+  // vagent.tui.max_log_entries = 0 disables the action log: appending must
+  // neither erase past the end of the empty log nor retain any entry.
+  TuiSettings s;
+  s.maxLogEntries = 0;
+
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value());
+  LocalHost host(std::move(*compiled));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor, s);
+  EXPECT_EQ(tui.settings().maxLogEntries, 0U);
+
+  for (int i = 1; i <= 5; ++i) {
+    tui.appendActionLog(std::format("z-{}", i));
+  }
+  EXPECT_TRUE(tui.actionLog().empty());
+}
+
 TEST(AgentTuiTest, TheTuiPrintsTheTypedReason) {
   // Two versions of one arbitrating agent whose policy differs: the schema
   // road refuses, and the log names the code instead of an integer.

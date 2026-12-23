@@ -695,6 +695,7 @@ std::expected<void, std::string> AgentTui::stop(const identity::ActorPid &pid) {
 }
 
 void AgentTui::appendActionLog(std::string entry) {
+  if (settings_.maxLogEntries == 0) return;
   if (actionLog_.size() >= settings_.maxLogEntries) {
     actionLog_.erase(actionLog_.begin(),
                      actionLog_.begin() +
