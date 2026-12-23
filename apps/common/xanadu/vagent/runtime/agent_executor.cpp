@@ -6898,10 +6898,16 @@ AgentExecutor::upgrade(const identity::ActorPid &pid,
     newGrant = *state.grant;
   } else {
     newGrant.maxInstructions = 10'000'000;
-    newGrant.maxCells        = 1U << 22;
-    newGrant.maxOutputBytes  = 32768;
-    newGrant.maxSolutions    = 1U << 12;
-    newGrant.maxMailboxBytes = 1U << 20;
+    // The local host's grant defaults are rows, the same ones `program.cpp`
+    // grants a fresh agent: the output ceiling is
+    // `mesh.actor.max_grant_output_bytes`, which is also the turn's scratch
+    // allowance above what the arena already holds.
+    const auto limits = vagentLimits();
+    newGrant.maxCells = limits->runtime.localMaxCells;
+    newGrant.maxOutputBytes =
+        zigzag::vortex::mesh::meshLimits()->actor.maxGrantOutputBytes;
+    newGrant.maxSolutions    = limits->runtime.localMaxSolutions;
+    newGrant.maxMailboxBytes = limits->runtime.localMaxMailboxBytes;
     newGrant.expiresAt       = wallNow() + std::chrono::hours(24);
     newGrant.immutable       = true;
   }
