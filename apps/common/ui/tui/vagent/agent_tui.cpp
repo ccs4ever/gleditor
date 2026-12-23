@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <format>
 #include <sstream>
 
@@ -95,6 +96,25 @@ runtime::WireRecord parseFields(const std::vector<CommandToken> &args,
     }
   }
   return record;
+}
+
+/// Appends `entry` to a submission history bounded by `limit`
+/// (vagent.tui.history_size), evicting the oldest entries first; a zero limit
+/// keeps no history. Returns the navigation index for a fresh draft: one past
+/// the newest entry, so Up/Down never index outside the trimmed history.
+std::size_t appendBoundedHistory(std::vector<std::string> &history,
+                                 std::string entry, std::size_t limit) {
+  if (limit == 0) {
+    history.clear();
+    return 0;
+  }
+  if (history.size() >= limit) {
+    history.erase(history.begin(),
+                  history.begin() + static_cast<std::ptrdiff_t>(
+                                        history.size() - limit + 1));
+  }
+  history.push_back(std::move(entry));
+  return history.size();
 }
 
 } // namespace
@@ -1040,8 +1060,8 @@ void AgentTui::handleInput(const KeyEvent &event) {
     if (activePane_ == Pane::Querying) {
       if (event.code == KeyCode::Enter) {
         if (!queryInput_.empty()) {
-          queryHistory_.push_back(queryInput_);
-          queryHistoryIndex_ = queryHistory_.size();
+          queryHistoryIndex_ = appendBoundedHistory(queryHistory_, queryInput_,
+                                                    settings_.historySize);
           queryDraft_.clear();
           (void)queryVlog(queryInput_);
           queryInput_.clear();
@@ -1093,8 +1113,8 @@ void AgentTui::handleInput(const KeyEvent &event) {
     } else if (activePane_ == Pane::Orchestrating) {
       if (event.code == KeyCode::Enter) {
         if (!commandInput_.empty()) {
-          commandHistory_.push_back(commandInput_);
-          commandHistoryIndex_ = commandHistory_.size();
+          commandHistoryIndex_ = appendBoundedHistory(
+              commandHistory_, commandInput_, settings_.historySize);
           commandDraft_.clear();
           const std::string cmd = std::move(commandInput_);
           commandInput_.clear();

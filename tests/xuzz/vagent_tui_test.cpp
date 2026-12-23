@@ -888,6 +888,133 @@ TEST(AgentTuiSettings, ZeroMaxLogEntriesDropsEntriesWithoutUndefinedBehavior) {
   EXPECT_TRUE(tui.actionLog().empty());
 }
 
+TEST(AgentTuiSettings, HistorySizeBoundsSubmissionHistoriesAndRecall) {
+  // vagent.tui.history_size bounds both the query and the command history:
+  // the oldest submissions are evicted and Up/Down recall stays within the
+  // retained entries.
+  TuiSettings s;
+  s.historySize = 2;
+
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value());
+  LocalHost host(std::move(*compiled));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor, s);
+  const auto feed = [&](std::string_view text) {
+    actor->injectInput(text);
+    while (auto ev = actor->pollInput()) {
+      tui.handleInput(*ev);
+    }
+  };
+  const auto press = [&](KeyCode code, int times) {
+    for (int i = 0; i < times; ++i) {
+      tui.handleInput(KeyEvent{code, '\0'});
+    }
+  };
+
+  // Command history.
+  tui.setPane(Pane::Orchestrating);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("alpha\nbeta\ngamma\n");
+  EXPECT_EQ(tui.commandHistory(),
+            (std::vector<std::string>{"beta", "gamma"}));
+
+  // Pressing Up past the oldest retained entry stops on it.
+  press(KeyCode::Up, 5);
+  feed("\n");
+  EXPECT_EQ(tui.commandHistory(),
+            (std::vector<std::string>{"gamma", "beta"}));
+
+  // Down past the newest entry restores the (empty) draft: Enter submits
+  // nothing.
+  press(KeyCode::Up, 1);
+  press(KeyCode::Down, 5);
+  const auto logSize = tui.actionLog().size();
+  feed("\n");
+  EXPECT_EQ(tui.actionLog().size(), logSize);
+  EXPECT_EQ(tui.commandHistory(),
+            (std::vector<std::string>{"gamma", "beta"}));
+
+  // Query history.
+  tui.setPane(Pane::Querying);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("a.\nb.\nc.\n");
+  EXPECT_EQ(tui.queryHistory(), (std::vector<std::string>{"b.", "c."}));
+  EXPECT_EQ(tui.queryPagination().activeQuery, "c.");
+
+  press(KeyCode::Up, 5);
+  feed("\n");
+  EXPECT_EQ(tui.queryPagination().activeQuery, "b.");
+  EXPECT_EQ(tui.queryHistory(), (std::vector<std::string>{"c.", "b."}));
+
+  press(KeyCode::Up, 1);
+  press(KeyCode::Down, 5);
+  feed("\n");
+  EXPECT_EQ(tui.queryPagination().activeQuery, "b.");
+  EXPECT_EQ(tui.queryHistory(), (std::vector<std::string>{"c.", "b."}));
+}
+
+TEST(AgentTuiSettings, ZeroHistorySizeKeepsNoSubmissionHistory) {
+  // vagent.tui.history_size = 0 disables recall: submissions still run, no
+  // entry is retained, and Up/Down leave the typed input untouched.
+  TuiSettings s;
+  s.historySize = 0;
+
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value());
+  LocalHost host(std::move(*compiled));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor, s);
+  EXPECT_EQ(tui.settings().historySize, 0U);
+  const auto feed = [&](std::string_view text) {
+    actor->injectInput(text);
+    while (auto ev = actor->pollInput()) {
+      tui.handleInput(*ev);
+    }
+  };
+
+  // Command history.
+  tui.setPane(Pane::Orchestrating);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("alpha\nbeta\n");
+  EXPECT_TRUE(tui.commandHistory().empty());
+  EXPECT_NE(std::ranges::find(tui.actionLog(), "> beta"),
+            tui.actionLog().end());
+
+  feed("x");
+  tui.handleInput(KeyEvent{KeyCode::Up, '\0'});
+  tui.handleInput(KeyEvent{KeyCode::Down, '\0'});
+  feed("\n");
+  EXPECT_NE(std::ranges::find(tui.actionLog(), "> x"), tui.actionLog().end());
+  EXPECT_TRUE(tui.commandHistory().empty());
+
+  // Query history.
+  tui.setPane(Pane::Querying);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("a.\nb.\n");
+  EXPECT_TRUE(tui.queryHistory().empty());
+  EXPECT_EQ(tui.queryPagination().activeQuery, "b.");
+
+  feed("c.");
+  tui.handleInput(KeyEvent{KeyCode::Up, '\0'});
+  tui.handleInput(KeyEvent{KeyCode::Down, '\0'});
+  feed("\n");
+  EXPECT_EQ(tui.queryPagination().activeQuery, "c.");
+  EXPECT_TRUE(tui.queryHistory().empty());
+}
+
 TEST(AgentTuiTest, TheTuiPrintsTheTypedReason) {
   // Two versions of one arbitrating agent whose policy differs: the schema
   // road refuses, and the log names the code instead of an integer.
