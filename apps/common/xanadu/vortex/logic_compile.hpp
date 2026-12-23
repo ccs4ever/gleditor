@@ -83,16 +83,16 @@ class FrameLimitScope {
 public:
   FrameLimitScope(VortexVM &vm, const LogicLimits &logic)
       : vm_(vm), saved_(vm.frameLimits()) {
-    FrameLimits raised            = saved_;
-    raised.maxDepth               = logic.maxFrameDepth;
-    raised.maxDepthRow            = limit_key::kLogicMaxFrameDepth;
+    FrameLimits raised = saved_;
+    raised.maxDepth    = logic.maxFrameDepth;
+    raised.maxDepthRow = limit_key::kLogicMaxFrameDepth;
     // Never decremented by the VM, so a long-lived VM would otherwise run out
     // across many solves.
-    raised.maxBackingCells = std::numeric_limits<std::size_t>::max();
-    raised.maxLocalsPerFrame        = logic.maxLocalsPerFrame;
-    raised.maxLocalsRow             = limit_key::kLogicMaxLocals;
-    raised.maxDescriptorRecords     = logic.maxDescriptorRecords();
-    raised.maxDescriptorRecordsRow  = limit_key::kLogicMaxLocals;
+    raised.maxBackingCells         = std::numeric_limits<std::size_t>::max();
+    raised.maxLocalsPerFrame       = logic.maxLocalsPerFrame;
+    raised.maxLocalsRow            = limit_key::kLogicMaxLocals;
+    raised.maxDescriptorRecords    = logic.maxDescriptorRecords();
+    raised.maxDescriptorRecordsRow = limit_key::kLogicMaxLocals;
     vm_.setFrameLimits(raised);
   }
   ~FrameLimitScope() { vm_.setFrameLimits(saved_); }

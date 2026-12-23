@@ -74,11 +74,12 @@ inline constexpr std::size_t closureEnvironmentCeiling = 1U << 28;
 /// default): a lazy list or an IO loop of a few thousand steps spends about 250
 /// per step and was refused with "activation frame backing-cell limit
 /// exceeded" long before the cycle budget. The ceiling a VLace run raises it to
-/// is the most one run can allocate: a run executes at most `vlace.run.max_cycles`
-/// opcodes, an InvokeFrame is one opcode, and it allocates at most
-/// maxLocalsPerFrame cells. The cycle cap and the arena's own work fuel are
-/// what bound a run; this ceiling only keeps the VM's lifetime counter from
-/// firing first. Saturates on a platform whose size_t cannot hold the product.
+/// is the most one run can allocate: a run executes at most
+/// `vlace.run.max_cycles` opcodes, an InvokeFrame is one opcode, and it
+/// allocates at most maxLocalsPerFrame cells. The cycle cap and the arena's own
+/// work fuel are what bound a run; this ceiling only keeps the VM's lifetime
+/// counter from firing first. Saturates on a platform whose size_t cannot hold
+/// the product.
 [[nodiscard]] constexpr std::size_t
 backingCellCeiling(const std::size_t maxCycles,
                    const std::size_t maxLocalsPerFrame) noexcept {
@@ -96,11 +97,11 @@ public:
     // A lazy recursion needs more than the VM's default depth, so vlace has
     // its own row, which replaces `vortex.frame.max_depth` for the run in
     // either direction: lower or higher, with no floor beneath it.
-    frame.maxDepth        = limits.maxDepth;
-    frame.maxDepthRow     = kVlaceEvalMaxDepthKey;
-    frame.maxBackingCells = std::max(
-        frame.maxBackingCells,
-        backingCellCeiling(limits.maxCycles, frame.maxLocalsPerFrame));
+    frame.maxDepth    = limits.maxDepth;
+    frame.maxDepthRow = kVlaceEvalMaxDepthKey;
+    frame.maxBackingCells =
+        std::max(frame.maxBackingCells,
+                 backingCellCeiling(limits.maxCycles, frame.maxLocalsPerFrame));
     vm_.setFrameLimits(frame);
     auto closure = closure_;
     closure.maxValuesCreated =
@@ -188,7 +189,7 @@ Compiler *setRunLimits(Compiler &compiler, const VlaceLimits &limits) {
 
 Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   if (!block.entry) return result; // nothing to execute: constants only
-  auto &vm = ctx.vm();
+  auto &vm    = ctx.vm();
   auto &state = ctx.state().cardState<RunState>(Card::Scalars);
   const RunLimits limits(vm, state.limits);
   beginEvaluation(ctx);
@@ -240,10 +241,10 @@ driverEvaluate(const Program &prog, DriverResult partial,
   Compiler compiler(core, vm);
   setRunLimits(compiler, limits.vlace);
   const auto driverFailure = [](const EvalError &e, std::string_view phase) {
-    return std::unexpected(DriverError{.code   = e.code,
-                                       .detail = e.detail,
-                                       .loc    = e.loc,
-                                       .phase  = std::string(phase),
+    return std::unexpected(DriverError{.code     = e.code,
+                                       .detail   = e.detail,
+                                       .loc      = e.loc,
+                                       .phase    = std::string(phase),
                                        .limitKey = e.limitKey});
   };
   auto value = evaluateStaged(

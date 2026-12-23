@@ -455,7 +455,8 @@ int main(int argc, char *argv[]) {
     if (!execution) {
       std::cerr << "Query failed: "
                 << xanadu::namingTheRow(execution.error().message,
-                                    execution.error().limitKey, limits.get())
+                                          execution.error().limitKey,
+                                          limits.get())
                 << "\n";
       return false;
     }

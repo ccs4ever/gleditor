@@ -83,7 +83,8 @@ std::unique_ptr<xanadu::Store> storeWith(const std::string_view name,
   xanadu::SettingSpec spec;
   spec.name  = std::string{name};
   spec.notes = "test";
-  spec.schemas.push_back({{std::string{"integer"}}, {xanadu::CellValue{value}}});
+  spec.schemas.push_back(
+      {{std::string{"integer"}}, {xanadu::CellValue{value}}});
   head = xanadu::ensureSetting(store, head, spec);
   store.repointCurrentVersion(head);
   return owned;
@@ -101,7 +102,8 @@ TEST(LimitStopsTest, EveryNewRowIsSeededWithItsOldDefaultAndNamesItsRole) {
 }
 
 TEST(LimitStopsTest, ARowTiedToAFixedLayoutHasThatLayoutsMaximum) {
-  const auto closure = xanadu::findLimit("vortex.closure.max_metadata_relations");
+  const auto closure =
+      xanadu::findLimit("vortex.closure.max_metadata_relations");
   ASSERT_TRUE(closure);
   EXPECT_LE(closure->get().max, 64);
   const auto path = xanadu::findLimit("vortex.or_parallel.max_path_steps");
@@ -120,7 +122,8 @@ std::string sumTo(const int n) {
          std::to_string(n) + ")";
 }
 
-TEST(LimitStopsTest, AFrameDepthStopCarriesItsRowAsDataAndAnEditReachesALiveHost) {
+TEST(LimitStopsTest,
+     AFrameDepthStopCarriesItsRowAsDataAndAnEditReachesALiveHost) {
   zigzag::vortex::VortexHost host;
   const auto before = host.executeVQLChecked(sumTo(200));
   ASSERT_FALSE(before);

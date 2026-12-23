@@ -7,6 +7,7 @@
 #ifndef COMMON_XANADU_VORTEX_OR_PARALLEL_HPP
 #define COMMON_XANADU_VORTEX_OR_PARALLEL_HPP
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -17,7 +18,6 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <array>
 #include <unordered_map>
 #include <vector>
 

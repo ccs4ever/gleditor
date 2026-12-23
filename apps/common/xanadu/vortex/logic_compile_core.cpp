@@ -611,8 +611,8 @@ void emitUnknownPredicate(CompileContext &ctx, FrameScope &scope, Chain &chain,
   // A relation called at an arity it lacks is a mistake about a builtin the
   // system does own, so it is named instead of failing like an unknown user
   // predicate (which keeps the recorded fail-quietly ruling).
-  for (std::size_t arity = 0; arity <= ctx.stdlib.logicLimits().maxRelationArity;
-       ++arity) {
+  for (std::size_t arity = 0;
+       arity <= ctx.stdlib.logicLimits().maxRelationArity; ++arity) {
     if (arity != key.arity &&
         ctx.relations.find(PredicateKey{key.name, arity}) != nullptr)
       refuseUnlowered("P1", key.display() + " is not a relation; " + key.name +
@@ -832,7 +832,8 @@ LoweredQuery lowerQuery(CompileContext &ctx, std::span<const CellRef> goals) {
 
 struct SolutionDriver::Impl {
   Impl(CompileContext &context, const LoweredQuery &lowered)
-      : ctx(context), query(lowered), limits(context.vm, context.stdlib.logicLimits()),
+      : ctx(context), query(lowered),
+        limits(context.vm, context.stdlib.logicLimits()),
         mark(context.core.arena().mark()), baseDepth(context.vm.choiceDepth()),
         startCycles(context.vm.totalCycles()),
         sentinel(context.vm.mintOpcode(OpcodeKind::Halt, "#LOGIC_EXHAUSTED")),

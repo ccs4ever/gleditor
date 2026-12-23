@@ -48,10 +48,11 @@ closureError(std::string message,
 
 /// The stream-count row a descriptor exceeds, when it is a limit that it
 /// exceeds and not a malformed arity.
-std::optional<LimitKey>
-streamLimitKey(const std::size_t captures, const std::size_t maxFormals,
-               const std::size_t minFormals, const bool variadic,
-               const LogicalClosureLimits &limits) {
+std::optional<LimitKey> streamLimitKey(const std::size_t captures,
+                                       const std::size_t maxFormals,
+                                       const std::size_t minFormals,
+                                       const bool variadic,
+                                       const LogicalClosureLimits &limits) {
   if (captures > limits.maxCaptureStreams)
     return limit_key::kClosureMaxCaptureStreams;
   if (maxFormals > limits.maxAppliedStreams ||
@@ -235,7 +236,8 @@ std::expected<void, ClosureDescriptorError>
 validateClosureSpec(const VortexVM &vm, const ClosureDescriptorSpec &spec) {
   const auto fail =
       [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt) -> std::expected<void, ClosureDescriptorError> {
+         const std::optional<LimitKey> key =
+             std::nullopt) -> std::expected<void, ClosureDescriptorError> {
     return std::unexpected(closureError(std::move(message), key));
   };
   const auto limits = vm.closureLimits();
@@ -399,7 +401,7 @@ mapClosureActualNames(ArenaManifold &arena,
                       const ParsedClosureDescriptor &descriptor,
                       const std::vector<std::string> &names) {
   const auto fail = [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt)
+                       const std::optional<LimitKey> key = std::nullopt)
       -> std::expected<ClosureActualMapping, ClosureDescriptorError> {
     return std::unexpected(closureError(std::move(message), key));
   };
@@ -649,7 +651,8 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
     savepoint.commit();
     return root;
   } catch (const std::exception &error) {
-    return std::unexpected(closureError(error.what(), zigzag::limitKeyOf(error)));
+    return std::unexpected(
+        closureError(error.what(), zigzag::limitKeyOf(error)));
   }
 } catch (const std::exception &error) {
   return std::unexpected(closureError(error.what(), zigzag::limitKeyOf(error)));
@@ -659,7 +662,7 @@ std::expected<ParsedClosureDescriptor, ClosureDescriptorError>
 VortexVM::closureDescriptor(const CellRef root) const try {
   const auto &arena = core_.arena();
   const auto fail   = [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt)
+                       const std::optional<LimitKey> key = std::nullopt)
       -> std::expected<ParsedClosureDescriptor, ClosureDescriptorError> {
     return std::unexpected(closureError(std::move(message), key));
   };
@@ -683,7 +686,8 @@ VortexVM::closureDescriptor(const CellRef root) const try {
   auto firstRecord =
       boundedMetadataLink(arena, root, core_.dims().grab, DimVector::POS,
                           closureLimits_.maxMetadataRelations);
-  if (!firstRecord) return fail(firstRecord.error().message, firstRecord.error().limitKey);
+  if (!firstRecord)
+    return fail(firstRecord.error().message, firstRecord.error().limitKey);
   auto record = *firstRecord;
   while (record) {
     arena.consumeWork();
@@ -758,7 +762,8 @@ VortexVM::closureDescriptor(const CellRef root) const try {
       const auto nameCell =
           boundedMetadataLink(arena, *record, core_.dims().name, DimVector::POS,
                               closureLimits_.maxMetadataRelations);
-      if (!nameCell) return fail(nameCell.error().message, nameCell.error().limitKey);
+      if (!nameCell)
+        return fail(nameCell.error().message, nameCell.error().limitKey);
       if (!*nameCell)
         return fail("closure formal-name record has no name cell");
       const auto name =
@@ -847,10 +852,11 @@ VortexVM::closureDescriptor(const CellRef root) const try {
 std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
     const CellRef descriptor,
     const std::span<const std::vector<CellRef>> resolvedActuals) try {
-  auto &arena     = core_.arena();
-  const auto fail = [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt)
-      -> std::expected<CellRef, ClosureDescriptorError> {
+  auto &arena = core_.arena();
+  const auto fail =
+      [](std::string message,
+         const std::optional<LimitKey> key =
+             std::nullopt) -> std::expected<CellRef, ClosureDescriptorError> {
     return std::unexpected(closureError(std::move(message), key));
   };
   const auto parsed = closureDescriptor(descriptor);
@@ -859,17 +865,17 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
     return fail("closure capture arity does not match its descriptor");
   // The two lifetime caps are budget stops a host may raise or reset, so they
   // are typed; the per-call caps below stay descriptor refusals.
-  const auto spent = [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt)
-      -> std::expected<CellRef, ClosureDescriptorError> {
-    return std::unexpected(ClosureDescriptorError{
-        .message  = std::move(message),
-        .fault    = FaultKind::Budget,
-        .limitKey = key});
+  const auto spent =
+      [](std::string message,
+         const std::optional<LimitKey> key =
+             std::nullopt) -> std::expected<CellRef, ClosureDescriptorError> {
+    return std::unexpected(ClosureDescriptorError{.message = std::move(message),
+                                                  .fault   = FaultKind::Budget,
+                                                  .limitKey = key});
   };
   if (closureValuesCreated_ >= closureLimits_.maxValuesCreated)
     return spent("closure value creation limit exceeded",
-                  limit_key::kClosureMaxValuesCreated);
+                 limit_key::kClosureMaxValuesCreated);
   std::size_t capturedRefs = 0;
   for (const auto &actual : resolvedActuals) {
     if (!addWithin(capturedRefs, actual.size(), closureLimits_.maxCapturedRefs))
@@ -909,7 +915,7 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
                        std::min(closureEnvironmentCellsCreated_,
                                 closureLimits_.maxEnvironmentCellsCreated))
     return spent("closure environment-cell creation limit exceeded",
-                  limit_key::kClosureMaxEnvironmentCells);
+                 limit_key::kClosureMaxEnvironmentCells);
   if (valueDescriptorRole.size() > closureLimits_.maxMetadataBytes ||
       environmentStreamRole.size() > closureLimits_.maxMetadataBytes ||
       environmentMemberRole.size() > closureLimits_.maxMetadataBytes ||
@@ -955,7 +961,7 @@ std::expected<ClosureValue, ClosureDescriptorError>
 VortexVM::closureValue(const CellRef root) const try {
   const auto &arena = core_.arena();
   const auto fail   = [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt)
+                       const std::optional<LimitKey> key = std::nullopt)
       -> std::expected<ClosureValue, ClosureDescriptorError> {
     return std::unexpected(closureError(std::move(message), key));
   };
@@ -973,7 +979,8 @@ VortexVM::closureValue(const CellRef root) const try {
   auto firstRecord =
       boundedMetadataLink(arena, root, core_.dims().grab, DimVector::POS,
                           closureLimits_.maxMetadataRelations);
-  if (!firstRecord) return fail(firstRecord.error().message, firstRecord.error().limitKey);
+  if (!firstRecord)
+    return fail(firstRecord.error().message, firstRecord.error().limitKey);
   auto record = *firstRecord;
   while (record) {
     arena.consumeWork();
@@ -1154,7 +1161,7 @@ std::expected<std::vector<CellRef>, ClosureDescriptorError>
 VortexVM::closureReferences(const CellRef root) const try {
   const auto &arena = core_.arena();
   const auto fail   = [](std::string message,
-                               const std::optional<LimitKey> key = std::nullopt)
+                       const std::optional<LimitKey> key = std::nullopt)
       -> std::expected<std::vector<CellRef>, ClosureDescriptorError> {
     return std::unexpected(closureError(std::move(message), key));
   };
@@ -1252,7 +1259,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   const auto rawInputWing =
       closureWing(core_, opcode, DimVector::POS, inputLimit,
                   closureLimits_.maxMetadataRelations);
-  if (!rawInputWing) return fail(rawInputWing.error().message, rawInputWing.error().limitKey);
+  if (!rawInputWing)
+    return fail(rawInputWing.error().message, rawInputWing.error().limitKey);
   const auto rawOutputWing =
       closureWing(core_, opcode, DimVector::NEG,
                   kind == OpcodeKind::CreateClosure ||
@@ -1261,7 +1269,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
                       ? 1
                       : frameLimits_.maxDescriptorRecords,
                   closureLimits_.maxMetadataRelations);
-  if (!rawOutputWing) return fail(rawOutputWing.error().message, rawOutputWing.error().limitKey);
+  if (!rawOutputWing)
+    return fail(rawOutputWing.error().message, rawOutputWing.error().limitKey);
   const auto &rawInputs = *rawInputWing;
   auto inputs           = rawInputs;
   auto outputs          = *rawOutputWing;
@@ -1292,7 +1301,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
         !arena.contains(rawInputs.front()))
       return fail("CreateClosure descriptor must be a direct graph reference");
     const auto descriptor = closureDescriptor(rawInputs.front());
-    if (!descriptor) return fail(descriptor.error().message, descriptor.error().limitKey);
+    if (!descriptor)
+      return fail(descriptor.error().message, descriptor.error().limitKey);
     if (inputs.size() - 1 != descriptor->captureStreamCount)
       return fail("CreateClosure capture arity does not match its descriptor");
     const CellRef output = outputs.front();
@@ -1353,7 +1363,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       zigzag::ArenaSavepoint savepoint(arena);
       const auto value = makeClosureValue(rawInputs.front(), captures);
       if (!value) {
-        auto refused  = fail(value.error().message, value.error().limitKey);
+        auto refused     = fail(value.error().message, value.error().limitKey);
         refused.fault    = value.error().fault;
         refused.limitKey = value.error().limitKey;
         return refused;
@@ -1441,7 +1451,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     if (!value->descriptor)
       return fail("CheckClosureCall closure has no descriptor");
     const auto descriptor = closureDescriptor(*value->descriptor);
-    if (!descriptor) return fail(descriptor.error().message, descriptor.error().limitKey);
+    if (!descriptor)
+      return fail(descriptor.error().message, descriptor.error().limitKey);
     if (!descriptor->frameDescriptor)
       return fail("CheckClosureCall descriptor has no frame");
     const auto frame = frameDescriptor(*descriptor->frameDescriptor);
@@ -1454,7 +1465,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
         [this](const CellRef cell) { return isGroupsPort(cell); });
     if (!names) return fail(names.error().message, names.error().limitKey);
     const auto mapping = mapClosureActualNames(arena, *descriptor, *names);
-    if (!mapping) return fail(mapping.error().message, mapping.error().limitKey);
+    if (!mapping)
+      return fail(mapping.error().message, mapping.error().limitKey);
     const std::size_t effectiveArguments =
         mode == ClosureCallMode::Contextual
             ? static_cast<std::size_t>(descriptor->maxFormalCount != 0)
@@ -1604,7 +1616,8 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
   if (!value) return fail(value.error().message, value.error().limitKey);
   if (!value->descriptor) return fail(who + " closure has no descriptor");
   const auto descriptor = closureDescriptor(*value->descriptor);
-  if (!descriptor) return fail(descriptor.error().message, descriptor.error().limitKey);
+  if (!descriptor)
+    return fail(descriptor.error().message, descriptor.error().limitKey);
   const std::size_t rawArgumentCount = application.arguments.size();
   const auto names =
       application.nameSlots
@@ -1618,7 +1631,8 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
                 std::vector<std::string>(rawArgumentCount)};
   if (!names) return fail(names.error().message, names.error().limitKey);
   auto actualMapping = mapClosureActualNames(arena, *descriptor, *names);
-  if (!actualMapping) return fail(actualMapping.error().message, actualMapping.error().limitKey);
+  if (!actualMapping)
+    return fail(actualMapping.error().message, actualMapping.error().limitKey);
   const std::size_t effectiveArgumentCount =
       mode == ClosureCallMode::Contextual
           ? static_cast<std::size_t>(descriptor->maxFormalCount != 0)
@@ -1649,8 +1663,9 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       arena.consumeWork();
       if (!arena.contains(cell) ||
           !addWithin(count, 1, closureLimits_.maxInvocationRefs))
-        throw zigzag::LimitExceeded(who + " invocation-reference limit exceeded",
-                                    limit_key::kClosureMaxInvocationRefs);
+        throw zigzag::LimitExceeded(who +
+                                          " invocation-reference limit exceeded",
+                                      limit_key::kClosureMaxInvocationRefs);
     });
   };
   try {
@@ -1666,7 +1681,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       if (!addWithin(sourceRefs, sourceCounts[index],
                      closureLimits_.maxInvocationRefs))
         return fail(who + " invocation-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                    limit_key::kClosureMaxInvocationRefs);
     }
   } catch (const std::exception &error) {
     return fail(error.what()).causedBy(error);
@@ -1685,7 +1700,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
   if (contextualRest &&
       !addWithin(groupHeaders, 1, closureLimits_.maxInvocationRefs))
     return fail(who + " invocation-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                limit_key::kClosureMaxInvocationRefs);
   if (std::ranges::any_of(descriptor->frameInputs, [](const auto &input) {
         return input.source == ClosureInputSource::AppliedRestGroups;
       })) {
@@ -1694,7 +1709,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       if (!addWithin(payloadUnits, sourceCounts[actual],
                      frameLimits_.maxRetainedGroupsReferences))
         return fail(who + " retained-Groups reference limit exceeded",
-                  limit_key::kFrameMaxRetainedGroups);
+                    limit_key::kFrameMaxRetainedGroups);
     if (contextualRest && !addWithin(payloadUnits, contextCount,
                                      frameLimits_.maxRetainedGroupsReferences))
       return fail(who + " retained-Groups reference limit exceeded",
@@ -1708,7 +1723,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
                   limit_key::kClosureMaxInvocationRefs);
   if (!addWithin(sourceRefs, capturedRefs, closureLimits_.maxInvocationRefs))
     return fail(who + " invocation-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                limit_key::kClosureMaxInvocationRefs);
 
   std::size_t fanoutRefs = 0;
   for (std::size_t index = 0; index < descriptor->frameInputs.size(); ++index) {
@@ -1726,7 +1741,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
               !addWithin(count, sourceCounts[actual],
                          closureLimits_.maxInvocationRefs))
             return fail(who + " mapped-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                        limit_key::kClosureMaxInvocationRefs);
       }
       break;
     case ClosureInputSource::Context:
@@ -1741,11 +1756,11 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
         if (!addWithin(count, sourceCounts[actual],
                        closureLimits_.maxInvocationRefs))
           return fail(who + " mapped-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                      limit_key::kClosureMaxInvocationRefs);
       if (contextualRest &&
           !addWithin(count, contextCount, closureLimits_.maxInvocationRefs))
         return fail(who + " mapped-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                    limit_key::kClosureMaxInvocationRefs);
       break;
     case ClosureInputSource::AppliedRestGroups:
       count = groupHeaders;
@@ -1753,11 +1768,11 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
         if (!addWithin(count, sourceCounts[actual],
                        closureLimits_.maxInvocationRefs))
           return fail(who + " mapped-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                      limit_key::kClosureMaxInvocationRefs);
       if (contextualRest &&
           !addWithin(count, contextCount, closureLimits_.maxInvocationRefs))
         return fail(who + " mapped-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                    limit_key::kClosureMaxInvocationRefs);
       break;
     }
     if (frame->argumentPorts[index].kind == FramePortKind::Cell && count > 1)
@@ -1770,11 +1785,11 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
   if (!addWithin(retainedAndMappedRefs, groupHeaders,
                  closureLimits_.maxInvocationRefs))
     return fail(who + " invocation-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                limit_key::kClosureMaxInvocationRefs);
   if (!addWithin(retainedAndMappedRefs, fanoutRefs,
                  closureLimits_.maxInvocationRefs))
     return fail(who + " aggregate-reference limit exceeded",
-                  limit_key::kClosureMaxInvocationRefs);
+                limit_key::kClosureMaxInvocationRefs);
   for (std::size_t index = 0; index < sourceRefs; ++index) arena.consumeWork();
   for (std::size_t index = 0; index < fanoutRefs; ++index) arena.consumeWork();
 

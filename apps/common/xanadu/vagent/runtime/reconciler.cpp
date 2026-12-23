@@ -1000,7 +1000,7 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
         // handler ran out of an allowance, it did not fail a statement.
         failure = result.budgetDimension() == zigzag::BudgetDimension::Cycles
                       ? std::string(kFailCycles)
-                  : result.budgetExhausted()          ? std::string(kFailFuel)
+                  : result.budgetExhausted() ? std::string(kFailFuel)
                                              : std::string(kFailStatement);
         break;
       }

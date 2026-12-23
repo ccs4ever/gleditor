@@ -51,7 +51,7 @@ struct WorkerContext;
 namespace xanadu::vql {
 class VQLEngine;
 struct QueryExecutionOptions;
-}
+} // namespace xanadu::vql
 namespace xanadu::vpl {
 class VPLEngine;
 }

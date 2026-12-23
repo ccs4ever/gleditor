@@ -132,8 +132,7 @@ void runREPL(Driver &driver, xanadu::ProgramLimits &limits) {
     auto result = driver.run(trimmed);
     if (!result) {
       std::cout << xanadu::namingTheRow(Driver::formatError(result.error()),
-                                        result.error().limitKey,
-                                        limits.get())
+                                        result.error().limitKey, limits.get())
                 << "\n";
       continue;
     }

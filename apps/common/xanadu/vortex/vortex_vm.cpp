@@ -1623,9 +1623,8 @@ VortexVM::planMaskRemovals(const OpcodeKind kind,
   const std::string_view name = opcodeInfo(kind).identifier;
   const auto fail             = [name](const std::string_view message,
                            const std::optional<LimitKey> key = std::nullopt) {
-    return std::unexpected(Refusal{std::string{name} + " " +
-                                       std::string{message},
-                                   std::nullopt, key});
+    return std::unexpected(Refusal{
+        std::string{name} + " " + std::string{message}, std::nullopt, key});
   };
   try {
     auto &arena = core_.arena();
@@ -1664,7 +1663,8 @@ VortexVM::planMaskRemovals(const OpcodeKind kind,
     return planMaskRemovalsFor(name, *owner, *defaultKeep, rules,
                                alwaysSkipStoreRefIndex);
   } catch (const std::exception &error) {
-    return std::unexpected(Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)});
+    return std::unexpected(
+        Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)});
   }
 }
 
@@ -1788,7 +1788,8 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
                                         : std::nullopt,
                     .removals     = std::move(removals)};
   } catch (const std::exception &error) {
-    return std::unexpected(Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)});
+    return std::unexpected(
+        Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)});
   }
 }
 
@@ -2112,9 +2113,8 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
     total += entries;
   }
   if (total > scopedChoiceLimits_.maxSnapshotEntries) {
-    throw zigzag::BudgetExhausted(
-        "scoped choice snapshot entry limit exceeded",
-        limit_key::kChoiceMaxSnapshotEntries);
+    throw zigzag::BudgetExhausted("scoped choice snapshot entry limit exceeded",
+                                  limit_key::kChoiceMaxSnapshotEntries);
   }
 }
 
@@ -3299,15 +3299,15 @@ GuardDriveResult VortexVM::driveGuardValidation(const CellRef cursor,
   if (!arena.linked(resumeOpcode, core_.dims().spin, false))
     return fail("guard validation requires a continuation");
   if (guards->size() > guardLimits_.maxGuards) {
-    auto spent              = fail("guard count budget limit exceeded");
+    auto spent               = fail("guard count budget limit exceeded");
     spent.execution.fault    = FaultKind::Budget;
     spent.execution.limitKey = limit_key::kGuardMaxGuards;
     return spent;
   }
   const auto captured = guardCapturedCells(guards, arena);
   if (captured > guardLimits_.maxCapturedCells) {
-    auto spent               = fail("guard captured-cell budget limit exceeded");
-    spent.execution.fault    = FaultKind::Budget;
+    auto spent            = fail("guard captured-cell budget limit exceeded");
+    spent.execution.fault = FaultKind::Budget;
     spent.execution.limitKey = limit_key::kGuardMaxCapturedCells;
     return spent;
   }
@@ -5385,7 +5385,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
               .failingClause = opcode,
               .errorMessage  = error.what(),
               .fault         = faultOf(error),
-              .limitKey         = zigzag::limitKeyOf(error)};
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
     break;
   }
@@ -5550,7 +5550,7 @@ ExecutionResult VortexVM::step(CellRef cursor) {
     result = {.success      = false,
               .errorMessage = error.what(),
               .fault        = faultOf(error),
-              .limitKey        = zigzag::limitKeyOf(error)};
+              .limitKey     = zigzag::limitKeyOf(error)};
   }
   if (!result.success) abortOwnedMutationGroups(cursor, std::nullopt);
   return result;
@@ -5690,7 +5690,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success      = false,
               .errorMessage = error.what(),
               .fault        = faultOf(error),
-              .limitKey        = zigzag::limitKeyOf(error)};
+              .limitKey     = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -5717,7 +5717,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .failingClause = *op,
               .errorMessage  = error.what(),
               .fault         = faultOf(error),
-              .limitKey         = zigzag::limitKeyOf(error)};
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
   if (kind == OpcodeKind::RestoreBindings) {
@@ -5730,7 +5730,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .failingClause = *op,
               .errorMessage  = error.what(),
               .fault         = faultOf(error),
-              .limitKey         = zigzag::limitKeyOf(error)};
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -5758,7 +5758,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .failingClause = *op,
               .errorMessage  = error.what(),
               .fault         = faultOf(error),
-              .limitKey         = zigzag::limitKeyOf(error)};
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -6202,7 +6202,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success      = false,
               .errorMessage = error.what(),
               .fault        = faultOf(error),
-              .limitKey        = zigzag::limitKeyOf(error)};
+              .limitKey     = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -6239,7 +6239,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         return {.success      = false,
                 .errorMessage = error.what(),
                 .fault        = faultOf(error),
-                .limitKey        = zigzag::limitKeyOf(error)};
+                .limitKey     = zigzag::limitKeyOf(error)};
       }
     }
   }
@@ -6262,7 +6262,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     return {.success      = false,
             .errorMessage = error.what(),
             .fault        = faultOf(error),
-            .limitKey        = zigzag::limitKeyOf(error)};
+            .limitKey     = zigzag::limitKeyOf(error)};
   }
 
   // 4. Memoization Check (d.cache)
@@ -6333,7 +6333,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .failingClause = *op,
               .errorMessage  = error.what(),
               .fault         = faultOf(error),
-              .limitKey         = zigzag::limitKeyOf(error)};
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
   const auto rollbackAtomicPublication = [&] {
@@ -6362,7 +6362,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success      = false,
               .errorMessage = error.what(),
               .fault        = faultOf(error),
-              .limitKey        = zigzag::limitKeyOf(error)};
+              .limitKey     = zigzag::limitKeyOf(error)};
     }
     if (!execRes.success) {
       rollbackAtomicPublication();
@@ -6393,7 +6393,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                   .failingClause = *op,
                   .errorMessage  = error.what(),
                   .fault         = faultOf(error),
-                  .limitKey         = zigzag::limitKeyOf(error)};
+                  .limitKey      = zigzag::limitKeyOf(error)};
         }
       } else {
         writeCellReferences(outCells, newOutputs,
@@ -6424,7 +6424,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             return {.success      = false,
                     .errorMessage = error.what(),
                     .fault        = faultOf(error),
-                    .limitKey        = zigzag::limitKeyOf(error)};
+                    .limitKey     = zigzag::limitKeyOf(error)};
           }
         }
       }
@@ -6533,7 +6533,7 @@ ExecutionResult VortexVM::prepareTypeContract(OpcodeKind kind, CellRef opcode) {
     return {.success      = false,
             .errorMessage = error.what(),
             .fault        = faultOf(error),
-            .limitKey        = zigzag::limitKeyOf(error)};
+            .limitKey     = zigzag::limitKeyOf(error)};
   }
   return {.success = true};
 }
@@ -6554,10 +6554,9 @@ VortexVM::haltOperandRefusal(const CellRef halt) const {
           row.identifier, inputs.size(), outputs.size())};
 }
 
-ExecutionResult VortexVM::run(CellRef cursor,
-                              const std::optional<std::size_t> maxCyclesOrDefault,
-                              std::stop_token stopToken,
-                              const std::optional<LimitKey> cycleLimitKey) {
+ExecutionResult VortexVM::run(
+    CellRef cursor, const std::optional<std::size_t> maxCyclesOrDefault,
+    std::stop_token stopToken, const std::optional<LimitKey> cycleLimitKey) {
   const std::size_t maxCycles =
       maxCyclesOrDefault.value_or(stepLimits_.defaultRunCycles);
   // A caller that names a ceiling names its row; the default's row is ours.
@@ -6588,8 +6587,7 @@ ExecutionResult VortexVM::run(CellRef cursor,
   // A spent step ceiling names the row it came from, whichever opcode body
   // noticed it, so the stop carries its setting as data.
   const auto keyed = [&cycleKey](ExecutionResult result) {
-    if (!result.limitKey &&
-        result.budgetDimension() == BudgetDimension::Cycles)
+    if (!result.limitKey && result.budgetDimension() == BudgetDimension::Cycles)
       result.limitKey = cycleKey;
     return result;
   };

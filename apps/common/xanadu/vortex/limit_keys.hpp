@@ -126,7 +126,8 @@ inline constexpr std::string_view kOrParallelMaxPathSteps =
     "vortex.or_parallel.max_path_steps";
 
 // -- StdLibLimits ----------------------------------------------------------
-inline constexpr std::string_view kIoMaxInputBytes = "vortex.io.max_input_bytes";
+inline constexpr std::string_view kIoMaxInputBytes =
+    "vortex.io.max_input_bytes";
 inline constexpr std::string_view kPromoteMaxCells = "vortex.promote.max_cells";
 
 // -- EpistemicLimits: the scope a scored call is granted ------------------

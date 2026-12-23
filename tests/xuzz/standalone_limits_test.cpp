@@ -531,8 +531,7 @@ TEST_F(StandaloneLimitsTest, ALimitFlagBitesTheRunCycleRowOfEachLanguage) {
     const auto ran = run(c.program, c.args);
     EXPECT_THAT(ran.output, HasSubstr(std::string{c.row} + " = "))
         << c.program << ": " << ran.output;
-    EXPECT_THAT(ran.output, HasSubstr("raise it with --limit"))
-        << c.program;
+    EXPECT_THAT(ran.output, HasSubstr("raise it with --limit")) << c.program;
   }
 }
 
@@ -542,8 +541,7 @@ TEST_F(StandaloneLimitsTest, VlaceDepthIsItsOwnRowAndCanBeLoweredBelow512) {
       "--no-settings --headless --no-typecheck --limit vlace.eval.max_depth=20 "
       "-e 'letrec count = fn n => if n == 0 then 0 else 1 + count (n - 1) in "
       "count 100'");
-  EXPECT_THAT(ran.output, HasSubstr("vlace.eval.max_depth = 20"))
-      << ran.output;
+  EXPECT_THAT(ran.output, HasSubstr("vlace.eval.max_depth = 20")) << ran.output;
   const auto fine = run(
       "vlace",
       "--no-settings --headless --no-typecheck -e 'letrec count = fn n => if n "

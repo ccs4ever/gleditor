@@ -56,8 +56,9 @@ public:
       : core_(core), vm_(vm) {}
 
   [[nodiscard]] std::expected<ExecutionResult, ExecutionError>
-  execute(std::string_view source, std::size_t maxCycles = VplRunLimits{}.maxCycles,
-          bool optimize = false);
+  execute(std::string_view source,
+          std::size_t maxCycles = VplRunLimits{}.maxCycles,
+          bool optimize         = false);
   [[nodiscard]] std::expected<ExecutionResult, ExecutionError>
   execute(const AstNode &ast, std::size_t maxCycles = VplRunLimits{}.maxCycles,
           bool optimize = false);
@@ -81,7 +82,8 @@ public:
   /// is compile plus this; it is public so a graph assembled by hand can be
   /// run and its result read back through exactly the same code.
   [[nodiscard]] std::expected<ExecutionResult, ExecutionError>
-  run(CompilationResult compiled, std::size_t maxCycles = VplRunLimits{}.maxCycles);
+  run(CompilationResult compiled,
+      std::size_t maxCycles = VplRunLimits{}.maxCycles);
 
 private:
   zigzag::vortex::VortexCore &core_;

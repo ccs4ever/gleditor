@@ -20,8 +20,10 @@
 namespace xanadu::vlace {
 
 /// The keys, named once: each row and the VM stop that carries it use these.
-inline constexpr std::string_view kVlaceRunMaxCyclesKey = "vlace.run.max_cycles";
-inline constexpr std::string_view kVlaceEvalMaxDepthKey = "vlace.eval.max_depth";
+inline constexpr std::string_view kVlaceRunMaxCyclesKey =
+    "vlace.run.max_cycles";
+inline constexpr std::string_view kVlaceEvalMaxDepthKey =
+    "vlace.eval.max_depth";
 
 struct VlaceLimits {
   /// VM steps one run of a block may take. A run is capped even when the arena

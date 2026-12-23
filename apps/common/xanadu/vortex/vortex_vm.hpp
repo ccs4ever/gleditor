@@ -311,15 +311,13 @@ inline constexpr std::array kClosureLimitRows{
         "the most capture streams one closure may close over",
         "sizes a per-closure array, so it cannot exceed that array's 64",
         xanadu::LimitBounds{
-            .min = 1,
-            .max = static_cast<std::int64_t>(closureStreamCapacity)}),
+            .min = 1, .max = static_cast<std::int64_t>(closureStreamCapacity)}),
     xanadu::limitRow<&LogicalClosureLimits::maxAppliedStreams>(
         limit_key::kClosureMaxAppliedStreams, "streams",
         "the most arguments one closure call may apply",
         "sizes a per-call array, so it cannot exceed that array's 64",
         xanadu::LimitBounds{
-            .min = 1,
-            .max = static_cast<std::int64_t>(closureStreamCapacity)}),
+            .min = 1, .max = static_cast<std::int64_t>(closureStreamCapacity)}),
     xanadu::limitRow<&LogicalClosureLimits::maxCapturedRefs>(
         limit_key::kClosureMaxCapturedRefs, "references",
         "the most cell references one closure value may capture",
@@ -1128,8 +1126,8 @@ public:
   /// ceiling from (the default's own row when @p maxCycles is absent), so the
   /// stop names its setting as data.
   ExecutionResult run(CellRef cursor,
-                      std::optional<std::size_t> maxCycles = std::nullopt,
-                      std::stop_token stopToken            = {},
+                      std::optional<std::size_t> maxCycles  = std::nullopt,
+                      std::stop_token stopToken             = {},
                       std::optional<LimitKey> cycleLimitKey = std::nullopt);
   std::size_t stepScheduler(std::stop_token stopToken = {});
 

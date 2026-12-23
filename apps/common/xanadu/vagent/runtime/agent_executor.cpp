@@ -132,9 +132,9 @@ constexpr std::string_view kFailFuel       = "fuel";
 constexpr std::string_view kFailStatement  = "fail";
 constexpr std::string_view kFailUnfinished = "unfinished";
 
-/// A stop is a cycle stop or a fuel stop by the counter it ran out of, which the
-/// result carries as data, never by what its message says. Fuel is the arena's
-/// own allowance: its work fuel, scratch bytes or cell ceiling.
+/// A stop is a cycle stop or a fuel stop by the counter it ran out of, which
+/// the result carries as data, never by what its message says. Fuel is the
+/// arena's own allowance: its work fuel, scratch bytes or cell ceiling.
 bool isVmFuelFailure(
     const std::optional<zigzag::BudgetDimension> dimension) noexcept {
   using zigzag::BudgetDimension;

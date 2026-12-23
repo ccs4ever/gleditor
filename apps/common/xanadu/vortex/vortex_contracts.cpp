@@ -94,7 +94,7 @@ ExecutionResult VortexVM::executeTypeContract(OpcodeKind kind, CellRef opcode,
             .failingClause = opcode,
             .errorMessage  = error.what(),
             .fault         = faultOf(error),
-            .limitKey         = zigzag::limitKeyOf(error)};
+            .limitKey      = zigzag::limitKeyOf(error)};
   }
 }
 

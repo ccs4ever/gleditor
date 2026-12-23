@@ -74,10 +74,8 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::guard, zigzag::vortex::kGuardLimitRows);
   add(entries, &EngineLimits::choice, zigzag::vortex::kChoiceLimitRows);
   add(entries, &EngineLimits::bindings, zigzag::vortex::kBindingsLimitRows);
-  add(entries, &EngineLimits::projection,
-      zigzag::vortex::kProjectionLimitRows);
-  add(entries, &EngineLimits::orParallel,
-      zigzag::vortex::kOrParallelLimitRows);
+  add(entries, &EngineLimits::projection, zigzag::vortex::kProjectionLimitRows);
+  add(entries, &EngineLimits::orParallel, zigzag::vortex::kOrParallelLimitRows);
   add(entries, &EngineLimits::stdlib, zigzag::vortex::kStdLibLimitRows);
   add(entries, &EngineLimits::vql, vql::kVqlRunLimitRows);
   add(entries, &EngineLimits::vpl, vpl::kVplRunLimitRows);

@@ -4895,8 +4895,8 @@ VortexStdLib::zzPromote(CellRef root, std::optional<std::size_t> maxOps) {
   extraRoots.insert(extraRoots.end(), shadows.begin(), shadows.end());
 
   zigzag::PromotionBudget budget{};
-  budget.maxOps = static_cast<std::uint32_t>(
-      maxOps.value_or(stdLimits_.promoteMaxCells));
+  budget.maxOps =
+      static_cast<std::uint32_t>(maxOps.value_or(stdLimits_.promoteMaxCells));
 
   auto promoted =
       zigzag::promote(*boundStore_, boundStore_->primaryCurrentVersion(),

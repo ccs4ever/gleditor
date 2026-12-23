@@ -1092,8 +1092,8 @@ void installRelationProvider(CompileContext &ctx) {
   for (const auto nameView : kAllRelationNames) {
     const std::string name(nameView);
     bool hasAny = false;
-    for (std::size_t arity = 1; arity <= ctx.stdlib.logicLimits().maxProviderArity;
-         ++arity) {
+    for (std::size_t arity = 1;
+         arity <= ctx.stdlib.logicLimits().maxProviderArity; ++arity) {
       if (auto *provider = ctx.relations.find(PredicateKey{name, arity})) {
         hasAny = true;
         if (auto *bound = dynamic_cast<CoreBoundProvider *>(provider)) {

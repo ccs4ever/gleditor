@@ -593,7 +593,7 @@ public:
   std::vector<LogicSolution>
   solveQuery(std::span<const CellRef> goals,
              std::span<const CellRef> customPredicates = {},
-             std::optional<std::size_t> maxSolutions = std::nullopt);
+             std::optional<std::size_t> maxSolutions   = std::nullopt);
 
   /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
   /// budget or any VM failure throws std::runtime_error, and a builtin or
@@ -601,14 +601,14 @@ public:
   bool solve(CellRef goal,
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
-             std::optional<std::size_t> maxSolutions = std::nullopt);
+             std::optional<std::size_t> maxSolutions   = std::nullopt);
   /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
   /// budget or any VM failure throws std::runtime_error, and a builtin or
   /// relation not yet lowered refuses by name (std::logic_error).
   bool solve(std::span<const CellRef> goals,
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
-             std::optional<std::size_t> maxSolutions = std::nullopt);
+             std::optional<std::size_t> maxSolutions   = std::nullopt);
 
   // -- Module 9: sys:array ----------------------------------------------------
   /// Nullopt is the valid empty array for n == 0. A supplied origin must exist.

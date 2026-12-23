@@ -281,7 +281,7 @@ CompiledQuery Compiler::compileQuery(std::string_view queryString) {
 
 std::vector<zigzag::vortex::LogicSolution>
 Compiler::solve(const CompiledQuery &query,
-                 const std::optional<std::size_t> maxSolutions) {
+                const std::optional<std::size_t> maxSolutions) {
   return stdlib_.solveQuery(query.goals, customPredicates(), maxSolutions);
 }
 

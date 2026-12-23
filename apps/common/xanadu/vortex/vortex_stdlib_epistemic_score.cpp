@@ -748,7 +748,7 @@ EpistemicCallResult VortexStdLib::callEpistemicEx(
     }
   }
 
-  const auto &grant = stdLimits_;
+  const auto &grant               = stdLimits_;
   const std::size_t traversalWork = std::max<std::size_t>(
       grant.epistemicMinTraversalWork, maxCycles * grant.epistemicWorkPerCycle);
   const std::size_t byteLimit = std::max<std::size_t>(
