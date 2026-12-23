@@ -891,7 +891,15 @@ DriveOutcome SolutionDriver::next() {
 
   const auto result = vm.run(impl.cursor, remaining);
   if (!result.success) {
-    if (result.budgetExhausted()) return DriveOutcome::BudgetSpent;
+    if (result.budgetDimension() == zigzag::BudgetDimension::Cycles)
+      return DriveOutcome::BudgetSpent;
+    // Any other spent budget (frame depth, locals, arena fuel) says what it
+    // ran out of, and names its own row when it has one, instead of being
+    // reported as the cycle budget.
+    if (result.limitKey && result.budgetExhausted())
+      throw zigzag::BudgetExhausted(result.errorMessage, *result.limitKey);
+    if (const auto dimension = result.budgetDimension())
+      throw zigzag::BudgetExhausted(result.errorMessage, *dimension);
     throw std::runtime_error("Prolog resolution failed: " +
                              result.errorMessage);
   }

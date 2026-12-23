@@ -288,6 +288,29 @@ TEST(LimitStopsTest, NamingTheRowReadsTheKeyAndNeverTheMessage) {
               Not(HasSubstr("no.such.row")));
 }
 
+// A consumer that must tell a cycle stop from a fuel stop (the agent executor
+// and reconciler) reads the counter the result carries, never its message.
+TEST(LimitStopsTest, ACycleStopAndAFuelStopAreToldApartByDataNotWords) {
+  using zigzag::BudgetDimension;
+  auto cycles = zigzag::vortex::ExecutionResult::budgetFailure(
+      "some other wording", BudgetDimension::Cycles);
+  auto fuel = zigzag::vortex::ExecutionResult::budgetFailure(
+      "Exceeded max cycles", BudgetDimension::Fuel);
+  EXPECT_EQ(cycles.budgetDimension(), BudgetDimension::Cycles);
+  EXPECT_EQ(fuel.budgetDimension(), BudgetDimension::Fuel);
+
+  zigzag::ArenaManifold arena;
+  arena.setExecutionLimits(1, 0, 0);
+  try {
+    for (int i = 0; i < 5; ++i) (void)arena.makeCell("x");
+    FAIL() << "the arena fuel did not run out";
+  } catch (const std::exception &error) {
+    const auto fault = zigzag::vortex::faultOf(error);
+    ASSERT_TRUE(fault);
+    EXPECT_EQ(fault->dimension, BudgetDimension::Fuel);
+  }
+}
+
 TEST(LimitStopsTest, RewordingAThrownStopLeavesItsKeyUnchanged) {
   const zigzag::BudgetExhausted first("one wording", "vortex.logic.max_cycles");
   const zigzag::BudgetExhausted second("a different wording",
