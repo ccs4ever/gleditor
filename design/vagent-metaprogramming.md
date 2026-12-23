@@ -1137,7 +1137,7 @@ sits in the top half — `reflect` names the program-structure subset of it (`pr
 | `plan_named(qualified: Str): Cell`                                                 | pure          | `Cell`                                                               | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
 | `code_named(label: Str): Code<Cell>`                                               | pure          | `Code<Cell>`                                                         | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
 | `label_of(c: Cell): Str`                                                           | pure          | `Str`                                                                | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
-| `patch_heads(patch: Cell): List<Cell>`                                             | pure          | `List<Cell>`                                                         | the registered heads installed or replaced by a patch, in chain order; each is read through its `+d.ref` cell (card PATCHHEAD)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `patch_heads(patch: Cell): List<Cell>`                                             | pure          | `List<Cell>`                                                         | the registered heads installed or replaced by a patch, in chain order; each is read through its `+d.ref` cell (card PATCHHEAD)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `validate(c: Cell)`                                                                | pure          | `()`                                                                 | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`; succeeds when the graph is well formed and fails otherwise                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `weight_of(cell: Cell): Float`                                                     | pure          | `Float`                                                              | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `value_of(c: Cell): any`                                                           | pure          | `any`                                                                | reads a `Cell`'s content — the `Code<Cell>` companion: `run` yields the produced cell, `value_of` reads its bits (§6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -1823,32 +1823,32 @@ the same split: `learn_where`/`learn_body` re-point the target descriptor's reso
 with its own `+d.ref` cell naming one **registered** head — the pristine `d.code`-resident original
 the patch names, never the installed copy (`learn_plan` records registered test head then registered
 body head, followed by any recorded prior head). Heads are recorded **by reference through the
-record's own `+d.ref` cell**: a head may be named by multiple patches without a second direct
-`+d.*` edge evicting an earlier record. `unlearn` and genesis replay require each referenced head to
-remain registered on `d.code`; a removed head is a fault, not a lookup by label. An `unlearn`
-re-point never installs the registered head in place — it installs a `reify` of the prior head, per
-the same never-graft-a-registered-head rule (§6.3). The target
-descriptor records the target's resolved name, and the convention has two arms: the **qualified**
-`[<module>:][<Agent>.]<member>` spelling for program-original clause and member targets (intentions'
-qualified names — two-part `module:Name` for goals and events, three-part where an `Agent.` member
-segment applies), and the clause's **verbatim `+d.name`** — the `patch:<n>` the learning verb minted
-— for learned-clause targets: a learned clause's name lives on its `+d.name` verbatim, so the record
-stores it exactly, never a canonicalized `<module>:<Agent>.patch:<n>` the `plan_named` match would
-then miss (§6.7). For graft verbs the descriptor also carries the parent the clause attaches under —
-the `goal`/`event` name replay needs to re-run the attach. *Where the name is read off* splits by
-verb, because the name lives on different dims for a clause than for a method/symbol. A **clause**
-target (`learn_plan`, `learn_where`, `learn_body`, `learn_handler`) resolves through `plan_named`:
-`plan_named` matches the clause's verbatim `+d.name` label (§6.7). A **method or symbol** target
-(`learn_method`) resolves through `symbol_named`: the qualified spelling is walked `module_named` on
-the qualifier, `symbol_named` on the module and the dotted remainder against the module's `d.vars`
-(§6.7's owner rule) — the argument's symbol cell stores bare `Agent.member` content while the record
-carries the composed qualified `module:Agent.member`, the same composition `unlearn`'s symbol arm
-must re-do — a method has no `+d.name` label to match, so `plan_named` cannot name it. A `learn_*`
-whose target has no resolvable name (an anonymous grafted clause) is refused, because a patch that
-cannot be re-found at genesis is a patch that lies — and the gap reaches declared handlers too: a
-kernel-emitted handler clause is anonymous under spec V15 (`on Event [guard] { }` mints no `+d.name`
-— only plan clauses are named), so `learn_where`/`learn_body` on a *declared* handler hits the same
-refusal — durable guard/body patching works on named plans and on learned handlers
+record's own `+d.ref` cell**: a head may be named by multiple patches without a second direct `+d.*`
+edge evicting an earlier record. `unlearn` and genesis replay require each referenced head to remain
+registered on `d.code`; a removed head is a fault, not a lookup by label. An `unlearn` re-point
+never installs the registered head in place — it installs a `reify` of the prior head, per the same
+never-graft-a-registered-head rule (§6.3). The target descriptor records the target's resolved name,
+and the convention has two arms: the **qualified** `[<module>:][<Agent>.]<member>` spelling for
+program-original clause and member targets (intentions' qualified names — two-part `module:Name` for
+goals and events, three-part where an `Agent.` member segment applies), and the clause's **verbatim
+`+d.name`** — the `patch:<n>` the learning verb minted — for learned-clause targets: a learned
+clause's name lives on its `+d.name` verbatim, so the record stores it exactly, never a
+canonicalized `<module>:<Agent>.patch:<n>` the `plan_named` match would then miss (§6.7). For graft
+verbs the descriptor also carries the parent the clause attaches under — the `goal`/`event` name
+replay needs to re-run the attach. *Where the name is read off* splits by verb, because the name
+lives on different dims for a clause than for a method/symbol. A **clause** target (`learn_plan`,
+`learn_where`, `learn_body`, `learn_handler`) resolves through `plan_named`: `plan_named` matches
+the clause's verbatim `+d.name` label (§6.7). A **method or symbol** target (`learn_method`)
+resolves through `symbol_named`: the qualified spelling is walked `module_named` on the qualifier,
+`symbol_named` on the module and the dotted remainder against the module's `d.vars` (§6.7's owner
+rule) — the argument's symbol cell stores bare `Agent.member` content while the record carries the
+composed qualified `module:Agent.member`, the same composition `unlearn`'s symbol arm must re-do — a
+method has no `+d.name` label to match, so `plan_named` cannot name it. A `learn_*` whose target has
+no resolvable name (an anonymous grafted clause) is refused, because a patch that cannot be re-found
+at genesis is a patch that lies — and the gap reaches declared handlers too: a kernel-emitted
+handler clause is anonymous under spec V15 (`on Event [guard] { }` mints no `+d.name` — only plan
+clauses are named), so `learn_where`/`learn_body` on a *declared* handler hits the same refusal —
+durable guard/body patching works on named plans and on learned handlers
 (`graft_handler`/`learn_handler` mint named clauses), never on declared ones, which are likewise
 un-*replaceable* and un-*removable* durably: dedupe-by-name cannot match a nameless clause, so
 `learn_handler` on the same event is always additive — it coexists with the declared clause under
