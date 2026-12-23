@@ -880,6 +880,7 @@ TEST(SettingsRangeStartTest, AStoreWithoutBoundsGetsThemAndKeepsEveryValue) {
       *old, old->primaryCurrentVersion(), xanadu::SystemDocKind::Settings);
   old->repointCurrentVersion(head);
   for (const auto &row : xanadu::limitRegistry()) {
+    if (row.real) continue; // real_rows_test.cpp
     EXPECT_EQ(boundsInStore(*old, row.key),
               (xanadu::IntegerBounds{.min = row.min, .max = row.max}))
         << row.key;
@@ -892,6 +893,7 @@ TEST(SettingsRangeStartTest, AStoreWithoutBoundsGetsThemAndKeepsEveryValue) {
   }
   EXPECT_EQ(after.getInt64("vortex.frame.max_depth"), 600);
   for (const auto &row : xanadu::limitRegistry()) {
+    if (row.real) continue;
     EXPECT_THAT(after.find(row.key)->notes,
                 HasSubstr(std::format("range: {} to {}", row.min, row.max)))
         << row.key;
