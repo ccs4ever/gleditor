@@ -30,8 +30,20 @@ struct LimitBounds {
   std::int64_t max{std::numeric_limits<std::int64_t>::max()};
 };
 
+/// The real range a real row accepts, both ends inclusive. A bound a real row
+/// does not state is the member's own finite range, so a value the member
+/// cannot hold is refused, never rounded.
+struct RealLimitBounds {
+  double min{std::numeric_limits<double>::lowest()};
+  double max{std::numeric_limits<double>::max()};
+};
+
 /// One limit of the struct @p Owner. `get` and `set` are stateless, so a row
-/// is a literal type and a table of them is `constexpr`.
+/// is a literal type and a table of them is `constexpr`. A row has one type:
+/// an integer row fills `min`, `max`, `fallback`, `get` and `set`; a real row
+/// (`real` true) fills `realMin`, `realMax`, `realFallback`, `getReal` and
+/// `setReal` and leaves the integer fields zero. Neither converts to the
+/// other.
 template <class Owner> struct LimitRow {
   std::string_view
       key; ///< `system://settings` name, e.g. `vql.shape.max_depth`
@@ -44,6 +56,12 @@ template <class Owner> struct LimitRow {
       fallback; ///< the default, read from `Owner{}` when the row is built
   std::int64_t (*get)(const Owner &) noexcept;
   void (*set)(Owner &, std::int64_t) noexcept;
+  bool real{false};
+  double realMin{0.0};
+  double realMax{0.0};
+  double realFallback{0.0};
+  double (*getReal)(const Owner &) noexcept {nullptr};
+  void (*setReal)(Owner &, double) noexcept {nullptr};
 };
 
 /// The most a settings edit may raise a hostile-input guard above its default,
@@ -112,6 +130,50 @@ limitRow(const std::string_view key, const std::string_view unit,
           },
       .set =
           [](Owner &owner, const std::int64_t value) noexcept {
+            owner.*Member = static_cast<Field>(value);
+          },
+  };
+}
+
+/// The row for `Member`, a pointer to a double member of a literal
+/// struct. Its default is that member's initialiser, bit for bit: it is read
+/// from `Owner{}`, never written a second time. `bounds` must be finite and
+/// hold the default; a non-finite value is never a value of the row.
+template <auto Member>
+[[nodiscard]] consteval auto
+realRow(const std::string_view key, const std::string_view unit,
+        const std::string_view role, const std::string_view cost = {},
+        const RealLimitBounds bounds = {}) {
+  using Traits = detail::MemberTraits<decltype(Member)>;
+  using Owner  = typename Traits::owner;
+  using Field  = typename Traits::field;
+  static_assert(std::is_same_v<Field, double>,
+                "a real row reads a double member, so no bit is lost");
+  const double fallback = static_cast<double>(Owner{}.*Member);
+  if (!(bounds.min <= fallback && fallback <= bounds.max) ||
+      !(bounds.min > -std::numeric_limits<double>::infinity()) ||
+      !(bounds.max < std::numeric_limits<double>::infinity()))
+    throw "a real row's range must be finite and hold its default";
+  return LimitRow<Owner>{
+      .key          = key,
+      .unit         = unit,
+      .role         = role,
+      .cost         = cost,
+      .min          = 0,
+      .max          = 0,
+      .fallback     = 0,
+      .get          = nullptr,
+      .set          = nullptr,
+      .real         = true,
+      .realMin      = bounds.min,
+      .realMax      = bounds.max,
+      .realFallback = fallback,
+      .getReal =
+          [](const Owner &owner) noexcept {
+            return static_cast<double>(owner.*Member);
+          },
+      .setReal =
+          [](Owner &owner, const double value) noexcept {
             owner.*Member = static_cast<Field>(value);
           },
   };

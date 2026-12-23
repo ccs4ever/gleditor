@@ -127,7 +127,7 @@ private:
 
   EngineLimits limits_;
   std::vector<LimitSource> sources_;
-  std::vector<std::pair<std::string, std::int64_t>> overrides_;
+  std::vector<std::pair<std::string, LimitValue>> overrides_;
   std::string origin_;
   /// The store directory being followed: the author's, or the one
   /// `--settings` named; none for `--no-settings`.

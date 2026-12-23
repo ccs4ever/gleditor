@@ -247,7 +247,7 @@ by (principal, incarnation, event ID), one log per source (section 14).
 - A failed turn that set no `$turn_result` (statement failure, settle depth) is `Refused` with code
   `IngestionFault`, class needs-host-action: it indicates a program or runtime defect, not data.
 
-`TransportReceipt` means queued, never committed. The outcome log (`vagent.epistemic_outcome_log`)
+`TransportReceipt` means queued, never committed. The outcome log (`vagent.epistemic.outcome_log`)
 is a bounded host log of execution outcomes, not learned state. Ingestion events are host
 deliveries. They drain before a checkpoint is accepted, and the queue bound caps how long a flood
 can delay one.
@@ -289,7 +289,7 @@ Then the generated `rtObserve` routine runs, in this order:
    match the binding and the advance turn runs first, the step is defensive. A rebooted device's
    reused event ID therefore never meets the old window, which the advance cleared.
 
-1. **Dedup.** The window (`vagent.epistemic_dedup`, newest first) holds (incarnation, event ID,
+1. **Dedup.** The window (`vagent.epistemic.dedup`, newest first) holds (incarnation, event ID,
    digest) triples and is cleared on advance. The same triple sets `Duplicate`, which refreshes and
    commits nothing, as P19 section 2.1 requires of an exact retry. The same (incarnation, event ID)
    with another digest refuses `ConflictingEvent`. An ID older than the window falls to the sequence
@@ -315,7 +315,7 @@ Then the generated `rtObserve` routine runs, in this order:
      `d.epistemic` edge is broken (`breakOp`) and the history is linked onto the new support before
      `rtBDrop` drops the old one. One owner holds the history throughout, every edge stays
      reciprocal, and exactly one support exists per (principal, key).
-   - A new key beyond `vagent.epistemic_keys_per_source` refuses `EpistemicKeyLimit`.
+   - A new key beyond `vagent.epistemic.keys_per_source` refuses `EpistemicKeyLimit`.
 
 1. **Record.** Append a record, with an owned value cell per field:
 
@@ -340,11 +340,11 @@ Then the generated `rtObserve` routine runs, in this order:
    Only a directly received (no `relayedBy`) committed event refreshes last contact.
 
 1. **Bound and budget.** First excise the oldest unpinned retired records beyond
-   `vagent.epistemic_history`, with their clone occurrences; current and pinned records are never
+   `vagent.epistemic.history`, with their clone occurrences; current and pinned records are never
    excised. Then check the net increase against the ceiling. Every cell minted or excised, including
    dedup and list evictions and pinned records, adjusts a maintained `$epistemic_cells` counter on
    the agent. Admission refuses `EpistemicBudget` when the net increase would pass
-   `vagent.epistemic_cells`.
+   `vagent.epistemic.cells`.
 
 1. **Settle and result.** Run `rtSettle_`, set `$turn_result` to `Committed` and halt. Settling runs
    only on this commit path, so `+pred`/`-pred` handlers never see a refused observation.
@@ -401,15 +401,15 @@ updated). Each setting gets a `defaultSettingSpecs` entry with schema notes:
 
 | Setting                                     | Default | Meaning                                       |
 | ------------------------------------------- | ------- | --------------------------------------------- |
-| `vagent.epistemic_history`                  | 4       | records retained per (principal, key) support |
-| `vagent.epistemic_dedup`                    | 16      | dedup triples per profile                     |
-| `vagent.epistemic_keys_per_source`          | 4       | keys one principal may support per predicate  |
-| `vagent.epistemic_ingress_queue`            | 64      | queued ingestions per actor                   |
-| `vagent.epistemic_ingress_queue_per_source` | 8       | queued ingestions per principal               |
-| `vagent.epistemic_outcome_log`              | 64      | host outcome entries per source of an actor   |
-| `vagent.epistemic_ingest_per_wake`          | 4       | ingestion turns per wake before others run    |
-| `vagent.epistemic_arena_slots`              | 2^30    | slot allowance past which `ArenaExhausted`    |
-| `vagent.epistemic_cells`                    | 24576   | maintained epistemic cell ceiling             |
+| `vagent.epistemic.history`                  | 4       | records retained per (principal, key) support |
+| `vagent.epistemic.dedup`                    | 16      | dedup triples per profile                     |
+| `vagent.epistemic.keys_per_source`          | 4       | keys one principal may support per predicate  |
+| `vagent.epistemic.ingress_queue`            | 64      | queued ingestions per actor                   |
+| `vagent.epistemic.ingress_queue_per_source` | 8       | queued ingestions per principal               |
+| `vagent.epistemic.outcome_log`              | 64      | host outcome entries per source of an actor   |
+| `vagent.epistemic.ingest_per_wake`          | 4       | ingestion turns per wake before others run    |
+| `vagent.epistemic.arena_slots`              | 2^30    | slot allowance past which `ArenaExhausted`    |
+| `vagent.epistemic.cells`                    | 24576   | maintained epistemic cell ceiling             |
 
 The cell estimate comes from the field list:
 
@@ -424,7 +424,7 @@ The cell estimate comes from the field list:
 **Physical slots.** Excision and retirement return logical budget only; unlinking never reclaims
 arena slots, as P19 section 2.2 states. Every ingestion therefore mints slots that are never reused:
 measured at about 250 (section 14), of which the record itself is about 80 and the program's own
-handler frames most of the rest. The bound is `vagent.epistemic_arena_slots`, A, which memory
+handler frames most of the rest. The bound is `vagent.epistemic.arena_slots`, A, which memory
 usually caps well below 2^31, since each slot costs at least 32 bytes. An actor lasts about A / (250
 × R) seconds at an aggregate rate of R ingestions per second: the 2^30 default gives roughly 50 days
 at 1 Hz in aggregate, and an allowance of 2^24 slots under a day. Past the allowance, ingestion
@@ -668,7 +668,7 @@ silent or wrong:
 - **Queue.** Slots are held until the ingestion's turn completes, not until it is drained. Each
   principal, and each relay, may hold a fair share of the actor queue: the per-source bound, shrunk
   to the queue divided among the bound sources. A wake runs at most
-  `vagent.epistemic_ingest_per_wake` ingestions, so a flooded actor yields the pump. An ingestion
+  `vagent.epistemic.ingest_per_wake` ingestions, so a flooded actor yields the pump. An ingestion
   that can never run (its actor stopped or could not be woken) is logged `Undelivered`.
 - **Wall clock.** The synchronised flag starts unknown: wall-basis observations refuse
   `ClockUnsynchronised` until the host's time service reports. A host that steps its clock clears

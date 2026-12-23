@@ -70,7 +70,7 @@ struct SignedIngressLimits {
   std::size_t delegationCache{kDefaultDelegationCache};
   std::int64_t verifyPerPeer{kDefaultVerifyPerPeer};
   std::int64_t wallRollbackMs{kDefaultWallRollbackMs};
-  /// `vagent.epistemic_health_replay_ring`: observation sequences per issuer
+  /// `vagent.epistemic.health_replay_ring`: observation sequences per issuer
   /// step 4 remembers.
   std::int64_t replayRing{kDefaultEpistemicHealthReplayRing};
 

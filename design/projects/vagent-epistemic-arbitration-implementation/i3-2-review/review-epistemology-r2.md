@@ -87,7 +87,7 @@ new epoch.
 
 ### M2. The lowest-privilege action can erase the `actions` audit; a reset forgets who latched
 
-Problem. Section 5: `actions` is bounded by `vagent.epistemic_health_actions` (default 8), "oldest
+Problem. Section 5: `actions` is bounded by `vagent.epistemic.health_actions` (default 8), "oldest
 evicted", and a repeated `degrade` with an existing code "adds no reason ... and is recorded only in
 `actions`". Reset records "the codes it removed", not the removed fault's issuer, grant, incarnation
 or time, and `fault` is erased by the reset (7.4). The claim in section 5 that "the profile always

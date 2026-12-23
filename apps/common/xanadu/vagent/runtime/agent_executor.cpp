@@ -6983,102 +6983,36 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   settings.admissionPause =
       std::chrono::milliseconds(limits.runtime.admissionPauseMs);
 
-  const auto msEntry  = model.find(xanadu::settings::kVagentMaintainBackoffMs);
-  const auto secEntry = model.find(xanadu::settings::kVagentMaintainBackoff);
-  if (msEntry.has_value() &&
-      model.getInt64(xanadu::settings::kVagentMaintainBackoffMs, 30000) !=
-          30000) {
-    const auto ms =
-        model.getInt64(xanadu::settings::kVagentMaintainBackoffMs, 30000);
-    if (ms >= 0) {
-      settings.maintainBackoff = std::chrono::milliseconds(ms);
-    }
-  } else if (secEntry.has_value() &&
-             model.getDouble(xanadu::settings::kVagentMaintainBackoff, 30.0) !=
-                 30.0) {
-    const auto sec =
-        model.getDouble(xanadu::settings::kVagentMaintainBackoff, 30.0);
-    if (sec >= 0.0) {
-      settings.maintainBackoff =
-          std::chrono::milliseconds(static_cast<std::int64_t>(sec * 1000.0));
-    }
-  } else if (msEntry.has_value()) {
-    const auto ms =
-        model.getInt64(xanadu::settings::kVagentMaintainBackoffMs, 30000);
-    if (ms >= 0) {
-      settings.maintainBackoff = std::chrono::milliseconds(ms);
-    }
-  } else if (secEntry.has_value()) {
-    const auto sec =
-        model.getDouble(xanadu::settings::kVagentMaintainBackoff, 30.0);
-    if (sec >= 0.0) {
-      settings.maintainBackoff =
-          std::chrono::milliseconds(static_cast<std::int64_t>(sec * 1000.0));
-    }
-  }
+  // A spacing is a row in milliseconds and a row in seconds that say the same
+  // thing: the milliseconds win when they are not at their default, then the
+  // seconds, else the default stands.
+  const auto spacing = [](const std::int64_t ms, const std::int64_t msDefault,
+                          const double seconds, const double secondsDefault,
+                          const std::chrono::milliseconds fallback) {
+    if (ms != msDefault) return std::chrono::milliseconds(ms);
+    if (seconds != secondsDefault)
+      return std::chrono::milliseconds(
+          static_cast<std::int64_t>(seconds * 1000.0));
+    return fallback;
+  };
+  const xanadu::vagent::RuntimeBounds runtimeDefaults{};
+  settings.maintainBackoff = spacing(
+      limits.runtime.maintainBackoffMs, runtimeDefaults.maintainBackoffMs,
+      limits.runtime.maintainBackoffSeconds,
+      runtimeDefaults.maintainBackoffSeconds,
+      std::chrono::milliseconds(runtimeDefaults.maintainBackoffMs));
+  settings.sendRetryInterval = spacing(
+      limits.runtime.sendRetryIntervalMs, runtimeDefaults.sendRetryIntervalMs,
+      limits.runtime.sendRetryIntervalSeconds,
+      runtimeDefaults.sendRetryIntervalSeconds,
+      std::chrono::milliseconds(runtimeDefaults.sendRetryIntervalMs));
+  settings.renewFraction = limits.runtime.renewFraction;
 
-  const auto retries =
-      model.getInt64(xanadu::settings::kVagentSendRetries,
-                     static_cast<std::int64_t>(settings.sendRetries));
-  if (retries >= 0) {
-    settings.sendRetries = static_cast<std::size_t>(retries);
-  }
-
-  const auto sendMsEntry =
-      model.find(xanadu::settings::kVagentSendRetryIntervalMs);
-  const auto sendSecEntry =
-      model.find(xanadu::settings::kVagentSendRetryInterval);
-  if (sendMsEntry.has_value() &&
-      model.getInt64(xanadu::settings::kVagentSendRetryIntervalMs, 1000) !=
-          1000) {
-    const auto ms =
-        model.getInt64(xanadu::settings::kVagentSendRetryIntervalMs, 1000);
-    if (ms >= 0) {
-      settings.sendRetryInterval = std::chrono::milliseconds(ms);
-    }
-  } else if (sendSecEntry.has_value() &&
-             model.getDouble(xanadu::settings::kVagentSendRetryInterval, 1.0) !=
-                 1.0) {
-    const auto sec =
-        model.getDouble(xanadu::settings::kVagentSendRetryInterval, 1.0);
-    if (sec >= 0.0) {
-      settings.sendRetryInterval =
-          std::chrono::milliseconds(static_cast<std::int64_t>(sec * 1000.0));
-    }
-  } else if (sendMsEntry.has_value()) {
-    const auto ms =
-        model.getInt64(xanadu::settings::kVagentSendRetryIntervalMs, 1000);
-    if (ms >= 0) {
-      settings.sendRetryInterval = std::chrono::milliseconds(ms);
-    }
-  } else if (sendSecEntry.has_value()) {
-    const auto sec =
-        model.getDouble(xanadu::settings::kVagentSendRetryInterval, 1.0);
-    if (sec >= 0.0) {
-      settings.sendRetryInterval =
-          std::chrono::milliseconds(static_cast<std::int64_t>(sec * 1000.0));
-    }
-  }
-
-  const auto fraction = model.getDouble(xanadu::settings::kVagentRenewFraction,
-                                        settings.renewFraction);
-  if (fraction > 0.0 && fraction < 1.0) {
-    settings.renewFraction = fraction;
-  }
-
-  const auto rpm =
-      model.getInt64(xanadu::settings::kVagentReadyPerMessage,
-                     static_cast<std::int64_t>(settings.readyPerMessage));
-  if (rpm > 0) {
-    settings.readyPerMessage = static_cast<std::size_t>(rpm);
-  }
-
-  const auto compact =
-      model.getInt64(xanadu::settings::kVagentCompactEvery,
-                     static_cast<std::int64_t>(settings.compactEvery));
-  if (compact >= 0) {
-    settings.compactEvery = static_cast<std::size_t>(compact);
-  }
+  settings.sendRetries = static_cast<std::size_t>(limits.executor.sendRetries);
+  settings.readyPerMessage =
+      static_cast<std::size_t>(limits.executor.readyPerMessage);
+  settings.compactEvery =
+      static_cast<std::size_t>(limits.executor.compactEvery);
 
   const auto stamp =
       model.getString(xanadu::settings::kVagentSpawnStamp, settings.spawnStamp);
@@ -7086,25 +7020,9 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
     settings.spawnStamp = stamp;
   }
 
-  // The six real-valued thresholds are not integers, so they stay documented
-  // settings read here.
+  // The real-valued thresholds are rows too, so `limits.epistemic` holds
+  // them; only the relations between rows are left for `validate()`.
   auto ep = limits.epistemic;
-  // A non-finite value is kept as read so validate() refuses it by name.
-  ep.suspectFraction = model.getDouble(
-      xanadu::settings::kVagentEpistemicSuspectFraction, ep.suspectFraction);
-  ep.timeSuspectFraction =
-      model.getDouble(xanadu::settings::kVagentEpistemicTimeSuspectFraction,
-                      ep.timeSuspectFraction);
-  ep.freezeMajority = model.getDouble(
-      xanadu::settings::kVagentEpistemicFreezeMajority, ep.freezeMajority);
-  ep.gateSuspectFraction =
-      model.getDouble(xanadu::settings::kVagentEpistemicGateSuspectFraction,
-                      ep.gateSuspectFraction);
-  ep.gateFaultFraction =
-      model.getDouble(xanadu::settings::kVagentEpistemicGateFaultFraction,
-                      ep.gateFaultFraction);
-  ep.gateSlowFraction = model.getDouble(
-      xanadu::settings::kVagentEpistemicGateSlowFraction, ep.gateSlowFraction);
 
   if (const auto checked = ep.validate(); checked.has_value()) {
     settings.epistemic = ep;

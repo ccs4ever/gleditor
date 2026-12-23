@@ -120,7 +120,7 @@ ordinary entry. At the default (2^30 slots, reserve 16,777,216) a settle turn ma
 2^24 and has 1,056,964,608 slots of room below 2^31, so the defaults are safe (computed by
 `python3 -c "print(2**31-(2**30+2**24))"`).
 
-Consequence. An operator who raises `vagent.epistemic_arena_slots` toward the ref space (the
+Consequence. An operator who raises `vagent.epistemic.arena_slots` toward the ref space (the
 setting's own note says nothing about a limit) gets a reserve that lets settle turns mint past
 `ephemeralBit`. The failure is memory corruption of the arena's identity space, in the one place the
 design said it had made impossible.

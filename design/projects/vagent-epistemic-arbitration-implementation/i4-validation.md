@@ -587,7 +587,7 @@ relative to `apps/common/xanadu/` unless they start with `tests/`, `tools/`, or 
   (`vagent/runtime/epistemic_preflight.cpp`, `epistemic_translate.{hpp,cpp}`,
   `epistemic_translate_registry.{hpp,cpp}`, `tools/check-translator-coverage.py`).**
   - `countOwnedCells` traverses `predicate + d.epistemic` `groups` so `DependenceGroup` records and
-    member cells count toward `vagent.epistemic_cells`.
+    member cells count toward `vagent.epistemic.cells`.
   - `planTranslation` validates carried `DependenceGroup` fields (`group_id` uniqueness,
     `domain == master.domain`, `epoch == master.group_epoch`, finite `rho in [0, 1]`, audit fields,
     and non-empty disjoint `d.clone` member occurrences), refusing corrupted state via

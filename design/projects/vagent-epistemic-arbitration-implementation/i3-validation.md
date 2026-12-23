@@ -264,8 +264,8 @@ one full review follows the whole implementation.
   handler cannot undo an isolate or a reset. It also rechecks a queued ingestion against the
   committed reset mark before its turn and finishes it `SupersededByReset`, which 2c1 had only in
   `drainPosted`. `wouldChangeHealth` now knows reasons, the liveness stamps and the epoch.
-- **Limits.** `vagent.epistemic_health_reasons` (default 3, range 2 to 16) and
-  `vagent.epistemic_health_actions` (default 4, range 2 to 64) in `epistemic_limits.hpp`,
+- **Limits.** `vagent.epistemic.health_reasons` (default 3, range 2 to 16) and
+  `vagent.epistemic.health_actions` (default 4, range 2 to 64) in `epistemic_limits.hpp`,
   `validate()`, `defaultSettingSpecs()` and `AgentSettings::fromModel`.
 - **Tests.** `vagent_epistemic_health_test.cpp` gains `VagentEpistemicHealthActions` (14 cases):
   isolate before the first reading (sticks, refuses `SourceFaulted` after a resume, writes no

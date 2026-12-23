@@ -83,7 +83,7 @@ struct ClockReading {
   double steady{};
   /// Absent while the host's wall clock is unsynchronised: never 0.
   std::optional<double> wall;
-  /// The wall clock's uncertainty, `vagent.epistemic_wall_sync_uncertainty_ms`.
+  /// The wall clock's uncertainty, `vagent.epistemic.wall_sync_uncertainty_ms`.
   double sigma{};
 };
 

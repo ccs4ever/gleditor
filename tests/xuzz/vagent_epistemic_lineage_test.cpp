@@ -1017,11 +1017,11 @@ TEST(VagentEpistemicLineageSettings, TheTwoSettingsShipWithTheirDefaults) {
 
   auto ver =
       xanadu::setSetting(store, store.primaryCurrentVersion(),
-                         "vagent.epistemic_clock_lineage", std::int64_t{3});
+                         "vagent.epistemic.clock_lineage", std::int64_t{3});
   store.repointCurrentVersion(ver);
   ver =
       xanadu::setSetting(store, store.primaryCurrentVersion(),
-                         "vagent.epistemic_steady_drift_ppm", std::int64_t{0});
+                         "vagent.epistemic.steady_drift_ppm", std::int64_t{0});
   store.repointCurrentVersion(ver);
   const auto changed =
       AgentSettings::fromModel(xanadu::SystemStoreModel::fromStore(store));
@@ -1030,7 +1030,7 @@ TEST(VagentEpistemicLineageSettings, TheTwoSettingsShipWithTheirDefaults) {
 
   // One value outside its row's range is refused by the editor.
   EXPECT_ANY_THROW((void)xanadu::setSetting(
-      store, store.primaryCurrentVersion(), "vagent.epistemic_clock_lineage",
+      store, store.primaryCurrentVersion(), "vagent.epistemic.clock_lineage",
       std::int64_t{1}));
 }
 

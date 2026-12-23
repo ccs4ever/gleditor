@@ -65,14 +65,14 @@ Base: apps/common/xanadu/vagent/runtime and apps/common/xanadu/vortex. Read only
    (`arena.cellCount()`), including excision, or it will drift and either refuse early or overshoot.
    (b) The checkpoint count is all reachable cells from the root, and the core hangs its standard
    library off the agent cell (restoreState comment, agent_executor.cpp 3388-3393). Measure that
-   baseline in 1b and set `vagent.epistemic_cells` as a stated fraction of
+   baseline in 1b and set `vagent.epistemic.cells` as a stated fraction of
    `valueOperations - baseline`, not a bare 32768. (c) `$epistemic_cells` itself must be copied by
    `restoreState`'s field loop (scalar field, `copyCellData`) and checked against a recount after
    restore.
 
 1. MINOR: dedup, stream and key lists need an explicit eviction in Vortex; excising a dedup pair
    adjusts the counter. History of pinned records is unbounded once I3-4 pins; state that pinned
-   records count against `vagent.epistemic_cells` and refuse new records rather than evicting.
+   records count against `vagent.epistemic.cells` and refuse new records rather than evicting.
 
 1. MINOR: static refusal and guard. "No tell/untell test emitted" is feasible (`emitTellTests`,
    compiler.cpp 5265), but the compiler assertion that `beliefChange` never reaches `rtBSet` for an

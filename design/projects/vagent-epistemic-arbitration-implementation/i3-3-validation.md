@@ -903,8 +903,8 @@ Source baseline: `b85396bc`. Authority: I3-3D revision 2.1, sections 5.5, 5.6, 7
     `rearmFromArena` re-arms `Unfreeze` timers on the resumed host. A failed rebase clears both
     `frozen` and `frozen_until` alongside the unusable stamps.
 - **Settings** (`system_docs.{hpp,cpp}`, `epistemic_limits.hpp`, `agent_executor.cpp`).
-  - `vagent.epistemic_freeze_min_readings` (default `8`, range `2` to `4096`) and
-    `vagent.epistemic_freeze_majority` (default `0.5`, range `0.1` to `1.0`), validated in
+  - `vagent.epistemic.freeze_min_readings` (default `8`, range `2` to `4096`) and
+    `vagent.epistemic.freeze_majority` (default `0.5`, range `0.1` to `1.0`), validated in
     `EpistemicLimits::validate()`.
 - **C++ vs. Vortex split (design 11).** Host C++ holds only excitation declarations, the deadline
   heap, `FreezeCheck` / `Unfreeze` scheduling, `$turn.ingest.bound` attachment, and post-commit host
@@ -1032,7 +1032,7 @@ with `tests/`, `tools/`, `apps/` or `design/`.
     `submitDeviceReport`, and notes the header in step 4's `reportFloor` only after commit (so
     retryable `ReportRateLimited` resends pass step 4 unchanged).
   - `submitDeviceReport` validates the principal, incarnation, binding, vocabulary code, and
-    `vagent.epistemic_report_interval_ms` rate limit (S-11, re-checked at `deliverDeviceReport` for
+    `vagent.epistemic.report_interval_ms` rate limit (S-11, re-checked at `deliverDeviceReport` for
     burst-queued items). Refusals (`InvalidHealthCode`, `ReportRateLimited` as `Retryable`) are
     logged in the outcome log and never charged or counted.
   - Committed reports invoke `healthAuditSink_` with `deviceKind` (`device_raise`, `device_clear`,
@@ -1075,9 +1075,9 @@ with `tests/`, `tools/`, `apps/` or `design/`.
   - `profile.report_floor` is registered Carried/Carried at shape version 1 with
     `populateReportFloor`. `checkProfileValues` enforces the three per-origin bounds (`R - 1`, `Rd`,
     `Re`), accepts `origin: "evidence"`, and validates `health_cells` against `healthCellsOf`.
-  - `defaultSettingSpecs()` gains `vagent.epistemic_health_device_reasons` (default `1`, range
-    `1..8`), `vagent.epistemic_health_evidence_reasons` (default `1`, range `1..8`, provisional per
-    Q8), and `vagent.epistemic_report_interval_ms` (default `1000`, range `0..3600000`), validated
+  - `defaultSettingSpecs()` gains `vagent.epistemic.health_device_reasons` (default `1`, range
+    `1..8`), `vagent.epistemic.health_evidence_reasons` (default `1`, range `1..8`, provisional per
+    Q8), and `vagent.epistemic.report_interval_ms` (default `1000`, range `0..3600000`), validated
     in `EpistemicLimits::validate()`.
 - **C++ vs. Vortex split (design 11).** Host C++ holds only the signature/timeliness ingress
   boundary, vocabulary lookup, `report_interval_ms` rate limiter, `highestVerified` snapshot,
@@ -1141,7 +1141,7 @@ with `tests/`, `tools/`, `apps/` or `design/`.
 ### Deviations and readings
 
 1. **R3-2 health-bound capacity warning scoped to arbitrating agents.** Raising `healthBound` from
-   142 to 158 (A21, `Re = 1`) pushed `128 × (158 + 48) = 26,368` above `vagent.epistemic_cells`
+   142 to 158 (A21, `Re = 1`) pushed `128 × (158 + 48) = 26,368` above `vagent.epistemic.cells`
    (24,576) at the default settings. Emitting the R3-2 `GLEDITOR_LOG_WARN` unconditionally in
    `AgentExecutor`'s constructor broke `VagentCli` runs on non-arbitrating programs that assert
    clean CLI output. Moving that warning to `AgentExecutor::prepare()` (fired at most once per

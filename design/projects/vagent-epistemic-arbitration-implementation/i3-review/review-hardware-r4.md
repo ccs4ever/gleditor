@@ -49,7 +49,7 @@ None.
      states the physical rate.
    - At about 100 cells per record and a modest 10 Hz source, steady state mints about 1,000
      physical cells per second. Any finite arena is exhausted in minutes to hours, whatever
-     `vagent.epistemic_cells` says.
+     `vagent.epistemic.cells` says.
    - The resulting refusal is classed Retryable and would never clear.
    - Fix:
      - State the arena capacity and a computed time-to-exhaustion at the stated ingest rates, per

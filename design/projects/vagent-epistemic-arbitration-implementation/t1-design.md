@@ -466,7 +466,7 @@ untouched: the stored bits move as they are, so `-0.0` stays `-0.0`.
 
 ### 4.5 Price and the refusals that bound it
 
-- **Cells.** The owned graph is bounded by `vagent.epistemic_cells = 24,576`
+- **Cells.** The owned graph is bounded by `vagent.epistemic.cells = 24,576`
   (`epistemic_limits.hpp:42`) plus the exempt headroom `cells / 16 = 1,536` of R3-1: 26,112 cells.
   `/tmp/p19-t1d/price.py` computes the rest.
 - **Checkpoint limit.** A checkpoint encodes about two operations a cell. 26,112 cells are 52,224
