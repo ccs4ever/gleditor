@@ -13,6 +13,7 @@
 
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/limits.hpp"
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_limits.hpp"
 
@@ -138,8 +139,37 @@ TEST(MeshLimitsTest, TheSourceByteLimitBitesAtTheEditedValueAndNamesItsRow) {
       xanadu::frontend_runner::evaluate(Frontend::Vpl, "1 + 2", budget);
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().limit, limit::syntaxMaxBytes);
-  EXPECT_NE(refused.error().find("mesh.syntax.max_bytes"), std::string::npos)
-      << "the message tells the operator which row to raise";
+  // The one printing path every limit stop shares names the row and its value.
+  xanadu::EngineLimits inForce;
+  inForce.mesh       = *meshLimits();
+  const auto printed = xanadu::namingTheRow(
+      refused.error(), std::optional<std::string_view>{refused.error().limit},
+      inForce);
+  EXPECT_NE(printed.find("(mesh.syntax.max_bytes = 3; raise it with --limit"),
+            std::string::npos)
+      << printed;
+}
+
+TEST(MeshLimitsTest, AGrantsBudgetIsNotASettingAndIsNeverNamedAsOne) {
+  // The cycle budget here comes from the signed grant, not from a row: the
+  // stop must carry no key, and printing it must not tell the user to raise
+  // `vortex.run.max_cycles` or any other setting.
+  constexpr EvaluationBudget grant{50'000, 100'000, 100, 1'000'000};
+  const auto stopped = xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "loop x = loop x ; loop 0", grant);
+  ASSERT_FALSE(stopped);
+  EXPECT_TRUE(stopped.error().limit.empty()) << stopped.error().limit;
+  const xanadu::EngineLimits inForce;
+  const auto printed = xanadu::namingTheRow(
+      stopped.error(),
+      stopped.error().limit.empty()
+          ? std::nullopt
+          : std::optional<std::string_view>{stopped.error().limit},
+      inForce);
+  EXPECT_EQ(printed, std::string{stopped.error()});
+  EXPECT_EQ(printed.find("raise it with"), std::string::npos) << printed;
+  EXPECT_EQ(printed.find("vortex.run.max_cycles"), std::string::npos)
+      << printed;
 }
 
 TEST(MeshLimitsTest, TheTokenLimitNamesItsRow) {

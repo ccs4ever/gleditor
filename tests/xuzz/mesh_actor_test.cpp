@@ -193,6 +193,26 @@ TEST(MeshActorTest, TheActorCeilingBitesAtTheEditedValueAndNamesItsRow) {
   EXPECT_EQ(refused.error().limit, limit::actorMaxActors);
 }
 
+TEST(MeshActorTest, ARenewalAboveTheGrantOutputCeilingNamesItsRow) {
+  MeshActorRuntime runtime("worker", 1);
+  Fingerprint identity;
+  authorize(runtime, identity);
+  const auto pid = runtime.spawn(identity, spawnRequest(), wall);
+  ASSERT_TRUE(pid);
+  runtime.setAuthorizer(
+      [](const Fingerprint &,
+         const ActorMessage &request) -> std::expected<ActorGrant, ActorError> {
+        auto grant           = grantFor(request);
+        grant.maxOutputBytes = 32769;
+        return grant;
+      });
+  const auto refused =
+      runtime.renew(*pid, identity, spawnRequest("renew-1"), wall);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), ActorError::NotAuthorized);
+  EXPECT_EQ(refused.error().limit, limit::actorMaxGrantOutput);
+}
+
 TEST(MeshActorTest, MailboxBackpressureDeduplicationAndCachedResultRedelivery) {
   auto limits                     = meshDefaults();
   limits.actor.maxMailboxMessages = 1;

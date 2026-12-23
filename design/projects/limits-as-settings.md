@@ -915,8 +915,12 @@ Findings:
 1. **VAgent keeps its own value-operations setting.** `vagent.value_operations` (AgentSettings) used to
    overwrite `ActorOptions::valueLimits.operations`; it now maps to `ActorOptions::valueOperations`,
    which replaces `mesh.value.max_operations` for that runtime. Folding the two is a later vagent card.
-1. **Sites that return `NotAuthorized` from one combined grant check** (renew, upgrade) use the
-   grant-output row's value but cannot name it; spawn and resume do.
+1. **The grant-output ceiling** is checked on its own after the other grant checks in spawn, resume,
+   renew and both upgrades; each returns `NotAuthorized` as before, now with `mesh.actor.max_grant_output_bytes`
+   as data. The caller has already passed the authorizer (or is local), so this reveals nothing new.
+1. **A grant's budget is not a setting.** Mesh evaluation's cycles, cells and output bytes come from the
+   signed grant; their stops carry no key (`MeshLimitsTest.AGrantsBudgetIsNotASettingAndIsNeverNamedAsOne`),
+   so `namingTheRow` never tells a user to raise `vortex.run.max_cycles` for them.
 1. **A pre-existing dead function** (`isVmFuelFailure` in `vagent/runtime/reconciler.cpp`) failed
    clang's `-Werror=unused-function` on the merge base; it is removed.
 

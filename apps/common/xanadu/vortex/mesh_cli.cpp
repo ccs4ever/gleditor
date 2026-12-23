@@ -7,6 +7,8 @@
 #include <thread>
 
 #include "common/xanadu/bencode.hpp"
+#include "common/xanadu/limits.hpp"
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vortex/mesh_epoch.hpp"
 #include "common/xanadu/vortex/mesh_host.hpp"
 
@@ -260,7 +262,7 @@ std::optional<int> runMeshCommand(Frontend frontend,
         launch.host.worker.node.authorKey);
     auto reserved = reserveNodeId(launch.deployment, fingerprint,
                                   launch.host.worker.keys.publicKey);
-    if (!reserved) throw std::runtime_error(reserved.error());
+    if (!reserved) throw LimitStopError(reserved.error());
     launch.host.worker.node    = *reserved;
     launch.host.worker.sources = sources;
     launch.host.identity       = launch.controller;
@@ -275,7 +277,7 @@ std::optional<int> runMeshCommand(Frontend frontend,
           read(argv[4], ByteBudget{meshLimits()->job.maxProgramBytes,
                                    limit::jobMaxProgram}),
           seedRoot);
-      if (!sealed) throw std::runtime_error(sealed.error());
+      if (!sealed) throw LimitStopError(sealed.error());
       program.emplace(std::move(*sealed));
       transport->source().addTorrent(program->torrent.file,
                                      program->path.string(), true);
@@ -314,7 +316,7 @@ std::optional<int> runMeshCommand(Frontend frontend,
                            xanadu::identity::kDefaultHashcashDifficulty};
     grant.signature = xanadu::signMutableItem(grantSigningBuffer(grant), keys);
     const auto dispatched = host.dispatch(job, grant, true);
-    if (!dispatched) throw std::runtime_error(dispatched.error());
+    if (!dispatched) throw LimitStopError(dispatched.error());
     const auto deadline = std::chrono::steady_clock::now() + launch.timeout;
     while (std::chrono::steady_clock::now() < deadline) {
       const auto state = host.poll(*dispatched);
@@ -330,7 +332,18 @@ std::optional<int> runMeshCommand(Frontend frontend,
     }
     throw std::runtime_error("mesh command: result deadline expired");
   } catch (const std::exception &error) {
-    std::cerr << error.what() << '\n';
+    const auto refusal = meshErrorOf(error);
+    // The mesh rows' values are the ones in force; the rest of the registry
+    // is not consulted for a mesh stop.
+    xanadu::EngineLimits limits;
+    limits.mesh = *meshLimits();
+    std::cerr << xanadu::namingTheRow(
+                     refusal,
+                     refusal.limit.empty()
+                         ? std::nullopt
+                         : std::optional<std::string_view>{refusal.limit},
+                     limits)
+              << '\n';
     return 1;
   }
 }

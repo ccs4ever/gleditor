@@ -365,7 +365,7 @@ public:
 
   /// Replaces the grant of a live (or lease-expired) actor under a fresh
   /// capability for the same program; pid, arena and mailbox are kept.
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   renew(const ActorPid &pid, const xanadu::identity::Fingerprint &identity,
         const ActorMessage &request,
         std::chrono::system_clock::time_point wallNow);
@@ -373,11 +373,11 @@ public:
   /// Live upgrade: atomically validates newGrant and transitions an actor
   /// in-place at a quiescent turn boundary to the new program manifold,
   /// executing reconciler to migrate state into newContext.
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   upgrade(const ActorPid &pid, const ActorGrant &newGrant,
           std::chrono::system_clock::time_point wallNow,
           const StateReconciler &reconciler);
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   upgrade(const ActorPid &pid, const ActorGrant &newGrant,
           std::chrono::system_clock::time_point wallNow,
           const PreparedStateReconciler &reconciler);

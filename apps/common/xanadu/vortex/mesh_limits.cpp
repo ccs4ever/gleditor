@@ -23,12 +23,12 @@ std::atomic<std::shared_ptr<const MeshLimits>> &inForce() {
 
 } // namespace
 
-MeshRefusal limitStop(const std::string_view key, const std::int64_t value,
+MeshRefusal limitStop(const std::string_view key, const std::int64_t,
                       const std::string_view what) {
-  return {std::format("{} ({} = {}; raise it with --limit or in "
-                      "system://settings)",
-                      what, key, value),
-          key};
+  // The message is the plain stop; the key is data. A program names the row
+  // and its value where it prints, through `xanadu::namingTheRow`, the one
+  // path every limit stop shares.
+  return {std::string{what}, key};
 }
 
 MeshRefusal overBudget(const ByteBudget budget, const std::string_view what) {

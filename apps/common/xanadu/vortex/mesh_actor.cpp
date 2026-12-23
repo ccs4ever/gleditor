@@ -924,7 +924,7 @@ MeshActorRuntime::wake(const ActorPid &pid,
   return {};
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::renew(const ActorPid &pid,
                         const xanadu::identity::Fingerprint &identity,
                         const ActorMessage &request,
@@ -945,11 +945,15 @@ MeshActorRuntime::renew(const ActorPid &pid,
   if (!grant) return std::unexpected(grant.error());
   if (grant->programRef != actor->grant.programRef || grant->baseRef.empty() ||
       grant->maxInstructions == 0 || grant->maxCells == 0 ||
-      grant->maxOutputBytes == 0 ||
-      grant->maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes ||
-      grant->maxSolutions == 0 || grant->maxMailboxBytes == 0 ||
-      wallNow >= grant->expiresAt) {
+      grant->maxOutputBytes == 0 || grant->maxSolutions == 0 ||
+      grant->maxMailboxBytes == 0 || wallNow >= grant->expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
+  }
+  // Separate from the checks above so the refusal can name its row; the
+  // outcome is the same, and the caller has already passed the authorizer.
+  if (grant->maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes) {
+    return std::unexpected(
+        ActorFault{ActorError::NotAuthorized, limit::actorMaxGrantOutput});
   }
   auto &arena               = actor->context->arena;
   const auto initial        = arena.cellCount();
@@ -968,7 +972,7 @@ MeshActorRuntime::renew(const ActorPid &pid,
   return {};
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
                           std::chrono::system_clock::time_point wallNow,
                           const StateReconciler &reconciler) {
@@ -981,11 +985,13 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
   }
   if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
       newGrant.maxInstructions == 0 || newGrant.maxCells == 0 ||
-      newGrant.maxOutputBytes == 0 ||
-      newGrant.maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes ||
-      newGrant.maxSolutions == 0 || newGrant.maxMailboxBytes == 0 ||
-      wallNow >= newGrant.expiresAt) {
+      newGrant.maxOutputBytes == 0 || newGrant.maxSolutions == 0 ||
+      newGrant.maxMailboxBytes == 0 || wallNow >= newGrant.expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
+  }
+  if (newGrant.maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes) {
+    return std::unexpected(
+        ActorFault{ActorError::NotAuthorized, limit::actorMaxGrantOutput});
   }
   if (isProgramPending(newGrant.programRef)) {
     return std::unexpected(ActorError::ProgramPending);
@@ -1029,7 +1035,7 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
   return {};
 }
 
-std::expected<void, ActorError>
+std::expected<void, ActorFault>
 MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
                           std::chrono::system_clock::time_point wallNow,
                           const PreparedStateReconciler &reconciler) {
@@ -1042,11 +1048,12 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
     return std::unexpected(ActorError::NotQuiescent);
   if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
       newGrant.maxInstructions == 0 || newGrant.maxCells == 0 ||
-      newGrant.maxOutputBytes == 0 ||
-      newGrant.maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes ||
-      newGrant.maxSolutions == 0 || newGrant.maxMailboxBytes == 0 ||
-      wallNow >= newGrant.expiresAt)
+      newGrant.maxOutputBytes == 0 || newGrant.maxSolutions == 0 ||
+      newGrant.maxMailboxBytes == 0 || wallNow >= newGrant.expiresAt)
     return std::unexpected(ActorError::NotAuthorized);
+  if (newGrant.maxOutputBytes > meshLimits()->actor.maxGrantOutputBytes)
+    return std::unexpected(
+        ActorFault{ActorError::NotAuthorized, limit::actorMaxGrantOutput});
   if (actor->mailboxBytes > newGrant.maxMailboxBytes)
     return std::unexpected(ActorError::ResourceLimit);
   if (isProgramPending(newGrant.programRef))

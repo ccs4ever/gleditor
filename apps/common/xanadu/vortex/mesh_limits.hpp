@@ -170,8 +170,9 @@ struct ByteBudget {
 /// it: names the row when the budget came from one, else just @p what.
 [[nodiscard]] MeshRefusal overBudget(ByteBudget budget, std::string_view what);
 
-/// A refusal by the row @p key whose value was @p value: @p what, then the row
-/// and how to raise it (the form `namingTheRow` gives a VM stop).
+/// A refusal by the row @p key (@p value is the row in force): @p what plain,
+/// with the key as data. Where a program prints it, `xanadu::namingTheRow`
+/// adds the row, its value and how to raise it, as for a VM stop.
 [[nodiscard]] MeshRefusal limitStop(std::string_view key, std::int64_t value,
                                     std::string_view what);
 

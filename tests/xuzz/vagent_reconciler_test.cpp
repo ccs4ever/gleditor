@@ -489,7 +489,7 @@ agent Upgradable {
 
   auto status = runtime.upgrade(pid, grantFor("prog-v2"),
                                 std::chrono::system_clock::now(), reconciler);
-  ASSERT_TRUE(status.has_value()) << static_cast<int>(status.error());
+  ASSERT_TRUE(status.has_value()) << static_cast<int>(status.error().code);
   EXPECT_GE(runtimeOutcome.preservedFields, 1U);
 }
 
