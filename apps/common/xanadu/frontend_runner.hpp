@@ -24,8 +24,8 @@ namespace xanadu::frontend_runner {
                             zigzag::vortex::mesh::MeshRefusal>
 evaluate(zigzag::vortex::mesh::Frontend frontend, std::string_view source,
          zigzag::vortex::mesh::EvaluationBudget budget,
-         const zigzag::Manifold *snapshot          = nullptr,
-         const xanadu::SpanReader *reader          = nullptr,
+         const zigzag::Manifold *snapshot = nullptr,
+         const xanadu::SpanReader *reader = nullptr,
          zigzag::vortex::mesh::SyntaxLimits syntax =
              zigzag::vortex::mesh::meshLimits()->syntax);
 

@@ -68,8 +68,9 @@ publishValue(xanadu::Store &store, const xanadu::MicroversionId &parent,
              const ArenaManifold &arena, CellRef root,
              const xanadu::MutableKeys &keys, NodeId origin,
              const xanadu::SignedProvenance &provenance,
-             const std::filesystem::path &seedRoot, ValueLimits limits = meshLimits()->value,
-             std::string job = {}, std::string continuation = {});
+             const std::filesystem::path &seedRoot,
+             ValueLimits limits = meshLimits()->value, std::string job = {},
+             std::string continuation = {});
 
 using ValueProvenanceSigner =
     std::function<std::expected<xanadu::SignedProvenance, MeshRefusal>(
@@ -87,8 +88,9 @@ publishValue(xanadu::Store &store, const xanadu::MicroversionId &parent,
              const ArenaManifold &arena, CellRef root,
              const xanadu::MutableKeys &keys, NodeId origin,
              const ValueProvenanceSigner &signer,
-             const std::filesystem::path &seedRoot, ValueLimits limits = meshLimits()->value,
-             std::string job = {}, std::string continuation = {},
+             const std::filesystem::path &seedRoot,
+             ValueLimits limits = meshLimits()->value, std::string job = {},
+             std::string continuation                     = {},
              ValuePrimediaProvenanceSigner primediaSigner = {});
 
 class VerifiedSliceContentSource;
@@ -176,13 +178,15 @@ packTorrentSlice(std::string_view torrentFile,
 verifyTorrentSlice(const VerifiedTorrentSlice &slice, ByteBudget maxBytes);
 
 [[nodiscard]] std::expected<SpoolSliceBundle, MeshRefusal>
-packSpoolSliceBundle(const ValueSeed &seed, ValueLimits limits = meshLimits()->value);
+packSpoolSliceBundle(const ValueSeed &seed,
+                     ValueLimits limits = meshLimits()->value);
 
 [[nodiscard]] std::string
 encodeSpoolSliceBundle(const SpoolSliceBundle &bundle);
 
 [[nodiscard]] std::expected<SpoolSliceBundle, MeshRefusal>
-decodeSpoolSliceBundle(std::string_view bytes, ValueLimits limits = meshLimits()->value);
+decodeSpoolSliceBundle(std::string_view bytes,
+                       ValueLimits limits = meshLimits()->value);
 
 /// Thread-safe in-memory ContentSource overlay verified at 1 KiB Merkle leaf
 /// and BitTorrent piece boundaries, falling back to an underlying ContentSource
@@ -204,7 +208,8 @@ public:
   ingestSlice(const VerifiedTorrentSlice &slice, ByteBudget maxBytes);
 
   [[nodiscard]] std::expected<void, MeshRefusal>
-  ingestBundle(const SpoolSliceBundle &bundle, ValueLimits limits = meshLimits()->value);
+  ingestBundle(const SpoolSliceBundle &bundle,
+               ValueLimits limits = meshLimits()->value);
 
   [[nodiscard]] std::expected<void, MeshRefusal>
   ingestSeed(const ValueSeed &seed, ValueLimits limits = meshLimits()->value);
@@ -233,9 +238,11 @@ private:
   std::map<xanadu::InfoHash, Entry> entries_;
 };
 
-[[nodiscard]] std::expected<ReceivedValue, MeshRefusal> receiveSpoolSliceBundle(
-    std::string_view bundleBytes, const xanadu::ContentSource *fallbackSource,
-    std::shared_ptr<xanadu::UserPermascroll> reader, ValueLimits limits = meshLimits()->value);
+[[nodiscard]] std::expected<ReceivedValue, MeshRefusal>
+receiveSpoolSliceBundle(std::string_view bundleBytes,
+                        const xanadu::ContentSource *fallbackSource,
+                        std::shared_ptr<xanadu::UserPermascroll> reader,
+                        ValueLimits limits = meshLimits()->value);
 
 } // namespace zigzag::vortex::mesh
 #endif

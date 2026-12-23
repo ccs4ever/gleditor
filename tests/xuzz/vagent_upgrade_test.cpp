@@ -143,7 +143,8 @@ TEST(VagentUpgradeTest,
       });
 
   const auto spawned = runtime.spawn(identity, spawnRequest("prog-v1"), wall);
-  ASSERT_TRUE(spawned) << "spawn error: " << static_cast<int>(spawned.error().code);
+  ASSERT_TRUE(spawned) << "spawn error: "
+                       << static_cast<int>(spawned.error().code);
   const auto pid = *spawned;
 
   // Upgrade grant to prog-v2

@@ -33,8 +33,7 @@ public:
       return std::unexpected("mesh result: missing metadata cell");
     std::size_t length = 0;
     for (const auto &span : graph_.contentOf(ref)) {
-      if (!charge())
-        return std::unexpected(workBudget());
+      if (!charge()) return std::unexpected(workBudget());
       const auto remaining = limits_.maxMetadataTextBytes - textBytes_;
       if (span.length > remaining || length > remaining - span.length)
         return std::unexpected(
@@ -42,8 +41,7 @@ public:
                       "mesh result: metadata text budget exceeded"));
       length += static_cast<std::size_t>(span.length);
     }
-    if (!chargeWork(length))
-      return std::unexpected(workBudget());
+    if (!chargeWork(length)) return std::unexpected(workBudget());
     textBytes_ += length;
     if constexpr (std::same_as<Graph, ArenaManifold>)
       return graph_.textOf(ref, spanReader_);
@@ -55,8 +53,7 @@ public:
   optionalDimension(CellRef owner, std::string_view name) {
     std::optional<DimRef> match;
     for (const auto &edge : graph_.dimensionsOf(owner)) {
-      if (!charge())
-        return std::unexpected(workBudget());
+      if (!charge()) return std::unexpected(workBudget());
       auto label = text(edge.dim);
       if (!label) return std::unexpected(label.error());
       if (*label != name) continue;
@@ -78,8 +75,7 @@ public:
     if (!relocation) return std::unexpected(relocation.error());
     if (!*relocation)
       return std::unexpected("mesh result: occurrence marker is missing");
-    if (!charge())
-      return std::unexpected(workBudget());
+    if (!charge()) return std::unexpected(workBudget());
     const auto marker = graph_.linked(wrapper, **relocation, DimVector::POS);
     if (!marker || graph_.linked(wrapper, **relocation, DimVector::NEG) ||
         graph_.linked(*marker, **relocation, DimVector::POS) ||
@@ -144,9 +140,9 @@ readCells(const Graph &graph, CellRef root,
   if (!countValue || *countValue < 0)
     return std::unexpected("mesh result: item count limit or type failure");
   if (static_cast<std::uint64_t>(*countValue) > limits.maxItems)
-    return std::unexpected(limitStop(
-        limit::resultMaxItems, limits.maxItems,
-        "mesh result: item count limit or type failure"));
+    return std::unexpected(
+        limitStop(limit::resultMaxItems, limits.maxItems,
+                  "mesh result: item count limit or type failure"));
   const auto expectedItems = static_cast<std::size_t>(*countValue);
   if (expectedItems > limits.maxMetadataRelations ||
       !reader.chargeWork(expectedItems))
@@ -159,8 +155,7 @@ readCells(const Graph &graph, CellRef root,
   if (expectedItems != 0 && !*items)
     return std::unexpected("mesh result: item dimension is missing");
 
-  if (!reader.charge())
-    return std::unexpected(reader.workBudget());
+  if (!reader.charge()) return std::unexpected(reader.workBudget());
   CellRef previous = root;
   auto row         = *items ? graph.linked(root, **items, DimVector::POS)
                             : std::optional<CellRef>{};
@@ -174,8 +169,7 @@ readCells(const Graph &graph, CellRef root,
   std::unordered_set<CellRef> rows;
   std::unordered_set<CellRef> wrappers;
   for (std::size_t index = 0; index < expectedItems; ++index) {
-    if (!reader.charge())
-      return std::unexpected(reader.workBudget());
+    if (!reader.charge()) return std::unexpected(reader.workBudget());
     if (!row || !graph.contains(*row))
       return std::unexpected("mesh result: item rank is shorter than declared");
     if (!rows.insert(*row).second)

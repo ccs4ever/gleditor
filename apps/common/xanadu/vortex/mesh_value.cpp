@@ -67,9 +67,9 @@ std::expected<void, MeshRefusal> check(const PublishedValue &value,
   for (const auto &segment : value.publication.opsSegments) {
     if (segment.length > limits.operations - std::min<std::uint64_t>(
                                                  operations, limits.operations))
-      return std::unexpected(limitStop(limit::valueMaxOperations,
-                                       limits.operations,
-                                       "mesh value: operation budget exceeded"));
+      return std::unexpected(
+          limitStop(limit::valueMaxOperations, limits.operations,
+                    "mesh value: operation budget exceeded"));
     operations += segment.length;
   }
   if (operations == 0)
@@ -84,9 +84,9 @@ std::expected<void, MeshRefusal> check(const PublishedValue &value,
         continue;
       if (segment.length >
           limits.payloadBytes - std::min(payload, limits.payloadBytes))
-        return std::unexpected(limitStop(limit::valueMaxPayload,
-                                         limits.payloadBytes,
-                                         "mesh value: payload budget exceeded"));
+        return std::unexpected(
+            limitStop(limit::valueMaxPayload, limits.payloadBytes,
+                      "mesh value: payload budget exceeded"));
       payload += segment.length;
     }
   }
@@ -502,9 +502,9 @@ fetchValue(const xanadu::InfoHash &hash, const xanadu::ContentSource &source,
     return std::unexpected(
         "mesh value: missing or over-budget manifest metadata");
   if (meta->totalLength() > limits.manifestBytes)
-    return std::unexpected(limitStop(
-        limit::valueMaxManifest, limits.manifestBytes,
-        "mesh value: missing or over-budget manifest metadata"));
+    return std::unexpected(
+        limitStop(limit::valueMaxManifest, limits.manifestBytes,
+                  "mesh value: missing or over-budget manifest metadata"));
   const auto &file = meta->files().front();
   xanadu::Resolver resolver(&source);
   const auto resolved =
@@ -781,7 +781,7 @@ packTorrentSlice(const std::string_view torrentFile,
     auto meta = xanadu::Metainfo::parse(torrentFile);
     if (meta.totalLength() > maxBytes.bytes)
       return std::unexpected(overBudget(maxBytes, "spool slice: torrent stream "
-                                            "exceeds byte budget"));
+                                                  "exceeds byte budget"));
     xanadu::DirectoryContentSource dirSource;
     const auto hash   = dirSource.add(torrentFile, seedDir.string());
     const auto stream = dirSource.readStream(hash, 0, meta.totalLength());
@@ -851,9 +851,9 @@ packSpoolSliceBundle(const ValueSeed &seed, ValueLimits limits) {
 
   const auto historyRoot =
       seed.carrierPath.parent_path() / seed.history.hash.hex();
-  auto history = packTorrentSlice(
-      seed.history.torrentFile, historyRoot,
-      ByteBudget{limits.payloadBytes, limit::valueMaxPayload});
+  auto history =
+      packTorrentSlice(seed.history.torrentFile, historyRoot,
+                       ByteBudget{limits.payloadBytes, limit::valueMaxPayload});
   if (!history) return std::unexpected(history.error());
 
   std::uint64_t usedBytes = history->streamBytes.size();
@@ -864,10 +864,10 @@ packSpoolSliceBundle(const ValueSeed &seed, ValueLimits limits) {
       return std::unexpected(
           limitStop(limit::valueMaxPayload, limits.payloadBytes,
                     "spool slice: aggregate payload budget exceeded"));
-    auto packed = packTorrentSlice(
-        payload.torrent.file, payload.path,
-        ByteBudget{limits.payloadBytes - usedBytes, limit::valueMaxPayload,
-                     limits.payloadBytes});
+    auto packed = packTorrentSlice(payload.torrent.file, payload.path,
+                                   ByteBudget{limits.payloadBytes - usedBytes,
+                                              limit::valueMaxPayload,
+                                              limits.payloadBytes});
     if (!packed) return std::unexpected(packed.error());
     usedBytes += packed->streamBytes.size();
     payloads.push_back(std::move(*packed));
@@ -942,12 +942,13 @@ std::string encodeSpoolSliceBundle(const SpoolSliceBundle &bundle) {
 
 std::expected<SpoolSliceBundle, MeshRefusal>
 decodeSpoolSliceBundle(const std::string_view bytes, const ValueLimits limits) {
-  if (bytes.empty()) return std::unexpected("spool slice: bundle exceeds byte "
-                                            "budget");
+  if (bytes.empty())
+    return std::unexpected("spool slice: bundle exceeds byte "
+                           "budget");
   if (bytes.size() > limits.manifestBytes + limits.payloadBytes * 2)
-    return std::unexpected(limitStop(limit::valueMaxPayload,
-                                     limits.payloadBytes,
-                                     "spool slice: bundle exceeds byte budget"));
+    return std::unexpected(
+        limitStop(limit::valueMaxPayload, limits.payloadBytes,
+                  "spool slice: bundle exceeds byte budget"));
   try {
     const auto decoded = xanadu::bencode::decode(bytes);
     if (!decoded.isDict() || decoded.asDict().size() != 5 ||
@@ -983,9 +984,8 @@ decodeSpoolSliceBundle(const std::string_view bytes, const ValueLimits limits) {
             limitStop(limit::valueMaxPayload, limits.payloadBytes,
                       "spool slice: aggregate payload budget exceeded"));
       auto slice = decodeSliceValue(
-          item,
-          ByteBudget{limits.payloadBytes - usedBytes, limit::valueMaxPayload,
-                     limits.payloadBytes});
+          item, ByteBudget{limits.payloadBytes - usedBytes,
+                           limit::valueMaxPayload, limits.payloadBytes});
       if (!slice) return std::unexpected(slice.error());
       usedBytes += slice->streamBytes.size();
       parsedPayloads.push_back(std::move(*slice));

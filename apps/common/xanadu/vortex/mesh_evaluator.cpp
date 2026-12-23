@@ -56,9 +56,9 @@ void artifactPreflight(std::string_view bytes, SyntaxLimits limits) {
   std::size_t tokens = 0, depth = 0;
   for (std::size_t at = 0; at < bytes.size();) {
     if (++tokens > tokenLimit)
-      throw LimitStopError(limitStop(
-          zigzag::vortex::kMeshMaxArtifactNodesKey, limits.artifactNodes,
-          "Vortex artifact token budget exhausted"));
+      throw LimitStopError(limitStop(zigzag::vortex::kMeshMaxArtifactNodesKey,
+                                     limits.artifactNodes,
+                                     "Vortex artifact token budget exhausted"));
     const char c = bytes[at++];
     if (c == 'l' || c == 'd') {
       if (++depth > limits.artifactNesting)

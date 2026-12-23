@@ -248,8 +248,8 @@ struct MeshSwarmTransport::DirectChannelState {
     peer.dealer = zmq_socket(zmqCtx, ZMQ_DEALER);
     if (peer.dealer) {
       const int linger = 0;
-      const int hwm = static_cast<int>(
-          meshLimits()->transport.socketHighWaterMark);
+      const int hwm =
+          static_cast<int>(meshLimits()->transport.socketHighWaterMark);
       zmq_setsockopt(peer.dealer, ZMQ_LINGER, &linger, sizeof(linger));
       zmq_setsockopt(peer.dealer, ZMQ_SNDHWM, &hwm, sizeof(hwm));
       if (zmq_connect(peer.dealer, ep.c_str()) == 0) {
@@ -293,7 +293,8 @@ MeshSwarmTransport::MeshSwarmTransport(
     MeshTransportOptions options)
     : identity_(std::move(identity)), options_(std::move(options)),
       swarm_(withIdentity(options_.swarm, identity_)), sliceSource_(&swarm_),
-      inbox_(std::make_shared<Inbox>()), stops_(std::make_shared<LimitStopLog>()),
+      inbox_(std::make_shared<Inbox>()),
+      stops_(std::make_shared<LimitStopLog>()),
       direct_(std::make_shared<DirectChannelState>()) {
   if (!identity_ || options_.downloads.empty() ||
       options_.peers.size() > meshLimits()->transport.maxPeerHints)
@@ -309,8 +310,8 @@ MeshSwarmTransport::MeshSwarmTransport(
       direct_->router = zmq_socket(direct_->zmqCtx, ZMQ_ROUTER);
       if (direct_->router) {
         const int linger = 0;
-        const int hwm = static_cast<int>(
-            meshLimits()->transport.socketHighWaterMark);
+        const int hwm =
+            static_cast<int>(meshLimits()->transport.socketHighWaterMark);
         zmq_setsockopt(direct_->router, ZMQ_LINGER, &linger, sizeof(linger));
         zmq_setsockopt(direct_->router, ZMQ_RCVHWM, &hwm, sizeof(hwm));
         zmq_setsockopt(direct_->router, ZMQ_SNDHWM, &hwm, sizeof(hwm));
@@ -347,24 +348,23 @@ MeshSwarmTransport::MeshSwarmTransport(
   });
 
   std::weak_ptr<Inbox> weak = inbox_;
-  identity_->setActorHandler(
-      [weak, weakDirect, stops = stops_](const auto &peer,
-                                         const auto &message) {
-        const auto inbox = weak.lock();
-        if (!inbox) return false;
-        const auto encoded = xanadu::identity::encodeActorMessage(message);
-        if (!encoded) return false;
-        if (const auto direct = weakDirect.lock()) {
-          std::scoped_lock dlock(direct->mutex);
-          std::string dedupeKey = peer.toString() + "|" + *encoded;
-          if (!direct->rememberDedupeKey(std::move(dedupeKey))) return true;
-        }
-        const std::scoped_lock lock(inbox->mutex);
-        if (!admits(*inbox, encoded->size(), *stops)) return false;
-        inbox->events.push_back({{peer, message}, encoded->size()});
-        inbox->bytes += encoded->size();
-        return true;
-      });
+  identity_->setActorHandler([weak, weakDirect, stops = stops_](
+                                 const auto &peer, const auto &message) {
+    const auto inbox = weak.lock();
+    if (!inbox) return false;
+    const auto encoded = xanadu::identity::encodeActorMessage(message);
+    if (!encoded) return false;
+    if (const auto direct = weakDirect.lock()) {
+      std::scoped_lock dlock(direct->mutex);
+      std::string dedupeKey = peer.toString() + "|" + *encoded;
+      if (!direct->rememberDedupeKey(std::move(dedupeKey))) return true;
+    }
+    const std::scoped_lock lock(inbox->mutex);
+    if (!admits(*inbox, encoded->size(), *stops)) return false;
+    inbox->events.push_back({{peer, message}, encoded->size()});
+    inbox->bytes += encoded->size();
+    return true;
+  });
 }
 
 MeshSwarmTransport::~MeshSwarmTransport() {
@@ -378,10 +378,10 @@ MeshSwarmTransport::addPeerHint(std::string address, std::uint16_t port) {
   if (owner_)
     return std::unexpected("mesh transport: peer configuration already closed");
   if (options_.peers.size() >= meshLimits()->transport.maxPeerHints)
-    return std::unexpected(
-        limitStop(limit::transportMaxPeers,
-                  static_cast<std::int64_t>(meshLimits()->transport.maxPeerHints),
-                  "mesh transport: invalid or excessive peer hints"));
+    return std::unexpected(limitStop(
+        limit::transportMaxPeers,
+        static_cast<std::int64_t>(meshLimits()->transport.maxPeerHints),
+        "mesh transport: invalid or excessive peer hints"));
   if (address.empty() || port == 0)
     return std::unexpected("mesh transport: invalid or excessive peer hints");
   options_.peers.emplace_back(std::move(address), port);

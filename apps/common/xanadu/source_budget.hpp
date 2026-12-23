@@ -74,9 +74,9 @@ checkTokenBudget(std::string_view source, SourceBudget limits) {
     if (*delimiter == '(' || *delimiter == '[' || *delimiter == '{') {
       brackets.push_back(*delimiter);
       if (brackets.size() > limits.nesting)
-        return std::unexpected(SourceBudgetStop{
-            "Source nesting budget exhausted",
-            SourceBudgetStop::Bound::Nesting});
+        return std::unexpected(
+            SourceBudgetStop{"Source nesting budget exhausted",
+                             SourceBudgetStop::Bound::Nesting});
     } else {
       const char opening = *delimiter == ')'   ? '('
                            : *delimiter == ']' ? '['

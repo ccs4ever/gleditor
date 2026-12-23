@@ -251,8 +251,7 @@ FutureScheduler::submit(const ImmutableJob &job, const CapabilityGrant &grant,
         "mesh job: worker publication/seed configuration refused");
   const auto limits = meshLimits();
   if (queue_.size() >= limits->job.maxQueued)
-    return std::unexpected(limitStop(limit::jobMaxQueued,
-                                     limits->job.maxQueued,
+    return std::unexpected(limitStop(limit::jobMaxQueued, limits->job.maxQueued,
                                      "mesh job: queue or retained budget "
                                      "exceeded"));
   if (retained_.size() >= limits->job.maxRetained)
@@ -390,7 +389,8 @@ void FutureScheduler::work(std::stop_token stop) {
       entry.seed            = std::make_shared<ValueSeed>(std::move(*result));
       entry.snapshot.result = entry.seed->carrier.hash;
       entry.snapshot.value  = entry.seed->value;
-      if (auto bundle = packSpoolSliceBundle(*entry.seed, meshLimits()->value)) {
+      if (auto bundle =
+              packSpoolSliceBundle(*entry.seed, meshLimits()->value)) {
         entry.snapshot.spoolBundle = encodeSpoolSliceBundle(*bundle);
       }
       entry.snapshot.state = FutureState::Succeeded;

@@ -8,8 +8,9 @@ namespace zigzag::vortex::mesh {
 
 [[nodiscard]] std::expected<std::string, MeshRefusal>
 encodeContinuation(const ActorContinuation &continuation);
-[[nodiscard]] std::expected<ActorContinuation, MeshRefusal>
-decodeContinuation(std::string_view bytes, std::size_t maximumRecords = meshLimits()->checkpoint.maxRecords);
+[[nodiscard]] std::expected<ActorContinuation, MeshRefusal> decodeContinuation(
+    std::string_view bytes,
+    std::size_t maximumRecords = meshLimits()->checkpoint.maxRecords);
 
 struct CheckpointBackend {
   std::function<std::expected<void, MeshRefusal>(
@@ -59,7 +60,8 @@ struct ResumedCheckpoint {
 resolveCheckpoint(const xanadu::MutableLink &name,
                   MeshSwarmTransport &transport,
                   std::shared_ptr<xanadu::UserPermascroll> reader,
-                  std::chrono::milliseconds timeout, ValueLimits limits = meshLimits()->value);
+                  std::chrono::milliseconds timeout,
+                  ValueLimits limits = meshLimits()->value);
 
 } // namespace zigzag::vortex::mesh
 #endif

@@ -71,13 +71,15 @@ void add(std::vector<LimitEntry> &into, Outer EngineLimits::*const outer,
         .max      = row.max,
         .fallback = row.fallback,
         .notes    = notesOf(row),
-        .get      = [outer, group, get = row.get](const EngineLimits &limits) {
-          return get(limits.*outer.*group);
-        },
-        .set = [outer, group, set = row.set](EngineLimits &limits,
-                                             const std::int64_t value) {
-          set(limits.*outer.*group, value);
-        },
+        .get =
+            [outer, group, get = row.get](const EngineLimits &limits) {
+              return get(limits.*outer.*group);
+            },
+        .set =
+            [outer, group, set = row.set](EngineLimits &limits,
+                                          const std::int64_t value) {
+              set(limits.*outer.*group, value);
+            },
     });
   }
 }

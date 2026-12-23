@@ -159,8 +159,10 @@ TEST(MeshActorTest, AnEditedLimitReachesARuntimeThatAlreadyExists) {
   authorize(runtime, identity);
   const auto pid = runtime.spawn(identity, spawnRequest(), wall);
   ASSERT_TRUE(pid);
-  ASSERT_TRUE(runtime.receive(identity, sendTo(*pid, "one"), ActorTime{}, wall));
-  ASSERT_TRUE(runtime.receive(identity, sendTo(*pid, "two"), ActorTime{}, wall));
+  ASSERT_TRUE(
+      runtime.receive(identity, sendTo(*pid, "one"), ActorTime{}, wall));
+  ASSERT_TRUE(
+      runtime.receive(identity, sendTo(*pid, "two"), ActorTime{}, wall));
 
   xanadu::EngineLimits edited;
   ASSERT_TRUE(edited.set(limit::actorMaxMailbox, 2));
@@ -178,22 +180,21 @@ TEST(MeshActorTest, AnEditedLimitReachesARuntimeThatAlreadyExists) {
 }
 
 TEST(MeshActorTest, TheActorCeilingBitesAtTheEditedValueAndNamesItsRow) {
-  auto limits          = meshDefaults();
+  auto limits            = meshDefaults();
   limits.actor.maxActors = 1;
   const ScopedMeshLimits scope{limits};
   MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   authorize(runtime, identity);
   ASSERT_TRUE(runtime.spawn(identity, spawnRequest(), wall));
-  const auto refused =
-      runtime.spawn(identity, spawnRequest("spawn-2"), wall);
+  const auto refused = runtime.spawn(identity, spawnRequest("spawn-2"), wall);
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error(), ActorError::ResourceLimit);
   EXPECT_EQ(refused.error().limit, limit::actorMaxActors);
 }
 
 TEST(MeshActorTest, MailboxBackpressureDeduplicationAndCachedResultRedelivery) {
-  auto limits                       = meshDefaults();
+  auto limits                     = meshDefaults();
   limits.actor.maxMailboxMessages = 1;
   const ScopedMeshLimits scope{limits};
   MeshActorRuntime runtime("worker", 1);
@@ -275,8 +276,8 @@ TEST(MeshActorTest, DeliveryRetryRequiresMatchingAuthenticatedAck) {
 
 TEST(MeshActorTest, GoneRequiresPhiLeaseAndFreshNoSeederAndLedgerEvidence) {
   ActorOptions options;
-  options.suspectPhi = 1;
-  auto limits        = meshDefaults();
+  options.suspectPhi   = 1;
+  auto limits          = meshDefaults();
   limits.actor.leaseMs = 10'000;
   const ScopedMeshLimits scope{limits};
   MeshActorRuntime runtime("worker", 1, options);

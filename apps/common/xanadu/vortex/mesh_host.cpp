@@ -367,7 +367,8 @@ std::expected<void, MeshRefusal> MeshHost::seed(const ValueSeed &value) {
     };
     {
       std::lock_guard lock(mutex_);
-      if (stopping_) return std::unexpected("mesh host: seed owner queue refused");
+      if (stopping_)
+        return std::unexpected("mesh host: seed owner queue refused");
       if (ownerRequests_.size() >= meshLimits()->host.maxCommands)
         return std::unexpected(
             limitStop(limit::hostMaxCommands, meshLimits()->host.maxCommands,
@@ -417,8 +418,8 @@ void MeshHost::accept(const AuthenticatedActorEvent &event, std::uint64_t now) {
   GLEDITOR_LOG_DEBUG("xanadu.mesh.host", "Preparing immutable inputs for {}",
                      m.requestId);
   const auto limits = meshLimits();
-  auto prepared     = options_.transport->prepare(
-      *job, limits->value, limits->job.maxProgramBytes);
+  auto prepared     = options_.transport->prepare(*job, limits->value,
+                                                  limits->job.maxProgramBytes);
   GLEDITOR_LOG_DEBUG("xanadu.mesh.host",
                      "Immutable inputs prepared for {} accepted {}",
                      m.requestId, prepared.has_value());
@@ -434,7 +435,7 @@ void MeshHost::accept(const AuthenticatedActorEvent &event, std::uint64_t now) {
 }
 void MeshHost::result(const AuthenticatedActorEvent &event) {
   const auto limits = meshLimits();
-  const auto found = clients_.find(event.message.requestId);
+  const auto found  = clients_.find(event.message.requestId);
   if (found == clients_.end()) return;
   auto &client = *found->second;
   if (client.snapshot.state == FutureState::Succeeded ||
@@ -456,15 +457,13 @@ void MeshHost::result(const AuthenticatedActorEvent &event) {
       fail(client, "mesh host: worker substituted a second result");
     return;
   }
-  auto prepared =
-      options_.transport->prepareValue(*hash, meshLimits()->value);
+  auto prepared = options_.transport->prepareValue(*hash, meshLimits()->value);
   if (!prepared) {
     fail(client, prepared.error());
     return;
   }
-  auto received =
-      fetchValue(*hash, options_.transport->source(),
-                 options_.worker.permascroll, meshLimits()->value);
+  auto received = fetchValue(*hash, options_.transport->source(),
+                             options_.worker.permascroll, meshLimits()->value);
   if (!received) {
     fail(client, received.error());
     return;
@@ -494,8 +493,8 @@ void MeshHost::commit(Client &client) {
   std::unique_ptr<xanadu::Store> empty;
   xanadu::Store *store{};
   if (client.job.base) {
-    auto prepared = options_.transport->prepareValue(*client.job.base,
-                                                     meshLimits()->value);
+    auto prepared =
+        options_.transport->prepareValue(*client.job.base, meshLimits()->value);
     if (!prepared) {
       fail(client, prepared.error());
       return;
@@ -597,9 +596,10 @@ void MeshHost::receive(const AuthenticatedActorEvent &event,
     if (m.type == MessageType::ActorLeaseHeartbeat &&
         m.source == pid(grant.worker, m.requestId) &&
         m.target == pid(client.job.requester, m.requestId)) {
-      auto &lease          = client.leases[workerStr];
-      lease.heartbeats     = std::max(lease.heartbeats + 1, m.sequence);
-      lease.leaseExpiresAt = monotonic + std::chrono::milliseconds{limits->host.leaseTimeoutMs};
+      auto &lease      = client.leases[workerStr];
+      lease.heartbeats = std::max(lease.heartbeats + 1, m.sequence);
+      lease.leaseExpiresAt =
+          monotonic + std::chrono::milliseconds{limits->host.leaseTimeoutMs};
       setSnapshot(client);
       return;
     }
@@ -704,7 +704,9 @@ void MeshHost::run(std::stop_token stop) {
             hb.target    = incoming->request.source;
             hb.sequence  = ++incoming->heartbeatSeq;
             static_cast<void>(options_.transport->send(incoming->peer, hb));
-            incoming->nextHeartbeatAt = monotonic + std::chrono::milliseconds{limits->host.heartbeatIntervalMs};
+            incoming->nextHeartbeatAt =
+                monotonic +
+                std::chrono::milliseconds{limits->host.heartbeatIntervalMs};
           }
           continue;
         }
@@ -790,9 +792,11 @@ void MeshHost::run(std::stop_token stop) {
             --credits;
             ++lease.attempts;
             lease.state          = FrontierTaskState::InFlight;
-            lease.leaseExpiresAt = monotonic + std::chrono::milliseconds{limits->host.leaseTimeoutMs};
-            lease.nextSendAt     = monotonic + std::chrono::milliseconds{limits->host.retryMs};
-            stateChanged         = true;
+            lease.leaseExpiresAt = monotonic + std::chrono::milliseconds{
+                                                   limits->host.leaseTimeoutMs};
+            lease.nextSendAt =
+                monotonic + std::chrono::milliseconds{limits->host.retryMs};
+            stateChanged = true;
             if (const auto peer =
                     Fingerprint::fromString(grant.worker.authorKey)) {
               const bool queued =
@@ -804,7 +808,8 @@ void MeshHost::run(std::stop_token stop) {
             }
           } else if (lease.state == FrontierTaskState::InFlight &&
                      monotonic >= lease.nextSendAt) {
-            lease.nextSendAt = monotonic + std::chrono::milliseconds{limits->host.retryMs};
+            lease.nextSendAt =
+                monotonic + std::chrono::milliseconds{limits->host.retryMs};
             if (const auto peer =
                     Fingerprint::fromString(grant.worker.authorKey)) {
               static_cast<void>(
@@ -821,13 +826,13 @@ void MeshHost::run(std::stop_token stop) {
         static_cast<void>(hash);
         if (client->snapshot.state == FutureState::Running)
           fail(*client, MeshRefusal{std::string("mesh host: owner failure: ") +
-                                  e.what()});
+                                    e.what()});
       }
     }
     std::unique_lock lock(mutex_);
-    changed_.wait_for(lock, stop, std::chrono::milliseconds{limits->host.tickMs}, [this] {
-      return !ownerRequests_.empty() || !dispatches_.empty();
-    });
+    changed_.wait_for(
+        lock, stop, std::chrono::milliseconds{limits->host.tickMs},
+        [this] { return !ownerRequests_.empty() || !dispatches_.empty(); });
   }
   {
     std::lock_guard lock(mutex_);

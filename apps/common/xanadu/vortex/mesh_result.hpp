@@ -38,9 +38,11 @@ readResultCells(const ArenaManifold &arena, CellRef root,
                 ResultReadLimits limits = meshLimits()->result);
 [[nodiscard]] std::expected<std::vector<CellRef>, MeshRefusal>
 readResultCells(const Manifold &manifold, CellRef root,
-                const xanadu::SpanReader &reader, ResultReadLimits limits = meshLimits()->result);
+                const xanadu::SpanReader &reader,
+                ResultReadLimits limits = meshLimits()->result);
 [[nodiscard]] std::expected<std::vector<CellRef>, MeshRefusal>
-readResultCells(const EvaluatedValue &value, ResultReadLimits limits = meshLimits()->result);
+readResultCells(const EvaluatedValue &value,
+                ResultReadLimits limits = meshLimits()->result);
 
 } // namespace zigzag::vortex::mesh
 

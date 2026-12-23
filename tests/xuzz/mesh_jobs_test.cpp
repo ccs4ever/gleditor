@@ -302,8 +302,8 @@ TEST_F(
     UnknownProgramsFailRatherThanPublishingEmptyAnswersAndDedupRemainsBounded) {
   auto j = job();
   j.program.bytes[0] ^= 1;
-  auto g                = grant(j);
-  auto edited           = meshDefaults();
+  auto g                 = grant(j);
+  auto edited            = meshDefaults();
   edited.job.maxRetained = 1;
   const ScopedMeshLimits scope{edited};
   FutureScheduler scheduler(options());
@@ -369,11 +369,11 @@ TEST_F(MeshJobsTest,
   auto gate     = std::make_shared<GateSource>();
   gate->backing = source;
   std::promise<void> release;
-  gate->release = release.get_future().share();
-  auto entered  = gate->entered.get_future();
-  auto o        = options();
-  o.source      = gate;
-  auto edited   = meshDefaults();
+  gate->release        = release.get_future().share();
+  auto entered         = gate->entered.get_future();
+  auto o               = options();
+  o.source             = gate;
+  auto edited          = meshDefaults();
   edited.job.maxQueued = 1;
   const ScopedMeshLimits scope{edited};
   FutureScheduler scheduler(o);

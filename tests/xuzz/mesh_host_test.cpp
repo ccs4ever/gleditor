@@ -181,9 +181,9 @@ protected:
   /// A fast tick and retry for the test's hosts: the `mesh.host.*` rows, which
   /// a running host reads at each pass.
   ScopedMeshLimits limits_{[] {
-    auto limits           = meshDefaults();
-    limits.host.tickMs    = 2;
-    limits.host.retryMs   = 20;
+    auto limits         = meshDefaults();
+    limits.host.tickMs  = 2;
+    limits.host.retryMs = 20;
     return limits;
   }()};
   xanadu::MutableKeys requesterKeys = xanadu::createMutableKeys(),
@@ -373,10 +373,10 @@ TEST_F(MeshHostTest, RefusingComputePolicyNeverPreparesUntrustedContent) {
 
 TEST_F(MeshHostTest,
        ClosedWorkerSetAndRetentionBoundsAreEnforcedBeforeNetworkDispatch) {
-  auto edited                = meshDefaults();
-  edited.host.tickMs         = 2;
-  edited.host.retryMs        = 20;
-  edited.host.maxRequests    = 1;
+  auto edited             = meshDefaults();
+  edited.host.tickMs      = 2;
+  edited.host.retryMs     = 20;
+  edited.host.maxRequests = 1;
   const ScopedMeshLimits one{edited};
   auto o = options(requester, requesterKeys, requesterLink);
   MeshHost host(o);
@@ -441,10 +441,10 @@ TEST_F(MeshHostTest, FailureFromAnotherWorkerEpochCannotFailTheExpectedFuture) {
 
 TEST(MeshHostSocketTest,
      AuthenticatedTwoHostFutureFetchesProgramsAndResultsOverRealPeerSockets) {
-  namespace identity = xanadu::identity;
-  auto socketLimits                      = meshDefaults();
-  socketLimits.host.tickMs               = 5;
-  socketLimits.host.retryMs              = 100;
+  namespace identity                       = xanadu::identity;
+  auto socketLimits                        = meshDefaults();
+  socketLimits.host.tickMs                 = 5;
+  socketLimits.host.retryMs                = 100;
   socketLimits.transport.metadataTimeoutMs = 10'000;
   const ScopedMeshLimits scope{socketLimits};
   xanadu::MutableKeys keys;

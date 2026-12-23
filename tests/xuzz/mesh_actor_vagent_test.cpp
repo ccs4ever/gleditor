@@ -108,7 +108,7 @@ protected:
 };
 
 TEST_F(MeshActorVagent, CompletedDeliveriesAreReapedSoTheCeilingIsNotLifetime) {
-  auto edited = meshDefaults();
+  auto edited                           = meshDefaults();
   edited.actor.maxOutstandingDeliveries = 4;
   const ScopedMeshLimits scope{edited};
   ActorOptions options;
@@ -127,7 +127,7 @@ TEST_F(MeshActorVagent, CompletedDeliveriesAreReapedSoTheCeilingIsNotLifetime) {
 }
 
 TEST_F(MeshActorVagent, IncompleteDeliveriesStillCountAgainstTheCeiling) {
-  auto edited = meshDefaults();
+  auto edited                           = meshDefaults();
   edited.actor.maxOutstandingDeliveries = 2;
   const ScopedMeshLimits scope{edited};
   ActorOptions options;
@@ -199,7 +199,7 @@ ActorOptions floorOptions() {
 }
 
 TEST_F(MeshActorVagent, MoreMessagesThanTheRememberedCeilingSucceedWithFloors) {
-  auto edited = meshDefaults();
+  auto edited                        = meshDefaults();
   edited.actor.maxRememberedMessages = 8;
   const ScopedMeshLimits scope{edited};
   MeshActorRuntime runtime("worker", 1, floorOptions());
@@ -217,7 +217,7 @@ TEST_F(MeshActorVagent, MoreMessagesThanTheRememberedCeilingSucceedWithFloors) {
 }
 
 TEST_F(MeshActorVagent, WithoutFloorsTheRememberedCeilingIsLifetime) {
-  auto edited = meshDefaults();
+  auto edited                        = meshDefaults();
   edited.actor.maxRememberedMessages = 8;
   const ScopedMeshLimits scope{edited};
   ActorOptions options;
@@ -235,7 +235,7 @@ TEST_F(MeshActorVagent, WithoutFloorsTheRememberedCeilingIsLifetime) {
 }
 
 TEST_F(MeshActorVagent, AnIdBelowTheFloorIsRefusedAsStaleNotRerun) {
-  auto edited = meshDefaults();
+  auto edited                        = meshDefaults();
   edited.actor.maxRememberedMessages = 8;
   const ScopedMeshLimits scope{edited};
   MeshActorRuntime runtime("worker", 1, floorOptions());
@@ -370,7 +370,7 @@ TEST_F(MeshActorVagent, RenewRevivesAnActorWhoseLeaseRanOut) {
 }
 
 TEST_F(MeshActorVagent, StopFreesTheSlotSoMoreThanMaxActorsSpawnOverTime) {
-  auto edited = meshDefaults();
+  auto edited            = meshDefaults();
   edited.actor.maxActors = 2;
   const ScopedMeshLimits scope{edited};
   ActorOptions options;

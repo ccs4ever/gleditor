@@ -74,9 +74,9 @@ struct Launch {
 };
 Launch load(const std::filesystem::path &configuration) {
   const auto limits = meshLimits();
-  const auto bytes  = read(
-      configuration, ByteBudget{limits->cli.maxConfigBytes, limit::cliMaxConfig});
-  const auto value = xanadu::bencode::decode(bytes);
+  const auto bytes  = read(configuration, ByteBudget{limits->cli.maxConfigBytes,
+                                                    limit::cliMaxConfig});
+  const auto value  = xanadu::bencode::decode(bytes);
   if (field(value, "version").asInteger() != 1)
     throw std::runtime_error("mesh command: unsupported deployment version");
   const ByteBudget credentialBudget{limits->cli.maxCredentialBytes,
@@ -227,9 +227,9 @@ Launch load(const std::filesystem::path &configuration) {
   }
   const auto seconds = field(value, "timeout").asInteger();
   if (seconds > limits->cli.maxRunSeconds)
-    throw LimitStopError(limitStop(
-        limit::cliMaxRun, limits->cli.maxRunSeconds,
-        "mesh command: timeout outside 1..max_run_seconds seconds"));
+    throw LimitStopError(
+        limitStop(limit::cliMaxRun, limits->cli.maxRunSeconds,
+                  "mesh command: timeout outside 1..max_run_seconds seconds"));
   if (seconds <= 0)
     throw std::runtime_error("mesh command: timeout outside 1..86400 seconds");
   result.timeout = std::chrono::seconds(seconds);
@@ -286,9 +286,9 @@ std::optional<int> runMeshCommand(Frontend frontend,
     if (worker) {
       const auto duration = positive(argv[3]);
       if (duration > meshLimits()->cli.maxRunSeconds)
-        throw LimitStopError(limitStop(
-            limit::cliMaxRun, meshLimits()->cli.maxRunSeconds,
-            "mesh command: worker duration exceeds the longest run"));
+        throw LimitStopError(
+            limitStop(limit::cliMaxRun, meshLimits()->cli.maxRunSeconds,
+                      "mesh command: worker duration exceeds the longest run"));
       std::this_thread::sleep_for(std::chrono::seconds(duration));
       return 0;
     }

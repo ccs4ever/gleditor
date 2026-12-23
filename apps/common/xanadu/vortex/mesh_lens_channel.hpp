@@ -101,7 +101,9 @@ public:
    * Disconnected.
    * @return Number of timed out proxies.
    */
-  std::size_t checkTimeouts(std::uint64_t nowMs, std::uint64_t timeoutMs = meshLimits()->lens.requestTimeoutMs);
+  std::size_t
+  checkTimeouts(std::uint64_t nowMs,
+                std::uint64_t timeoutMs = meshLimits()->lens.requestTimeoutMs);
 
   /**
    * @brief Simulates serving requests from a peer: inspects channel for

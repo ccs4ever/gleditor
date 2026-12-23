@@ -30,16 +30,16 @@ using mesh::SyntaxLimits;
 
 /// A source refusal as the mesh layer's own error: the ceiling that stopped
 /// the source names its row (`mesh.syntax.max_tokens`, `max_nesting`) as data.
-mesh::MeshRefusal
-meshRefusal(const SourceBudgetStop &stop, const SyntaxLimits &limits) {
+mesh::MeshRefusal meshRefusal(const SourceBudgetStop &stop,
+                              const SyntaxLimits &limits) {
   using Bound = SourceBudgetStop::Bound;
   switch (stop.bound) {
   case Bound::Tokens:
     return mesh::limitStop(mesh::limit::syntaxMaxTokens, limits.tokens, stop);
   case Bound::Nesting:
-    return mesh::limitStop(mesh::limit::syntaxMaxNesting, limits.nesting,
-                           stop);
-  case Bound::None: break;
+    return mesh::limitStop(mesh::limit::syntaxMaxNesting, limits.nesting, stop);
+  case Bound::None:
+    break;
   }
   return mesh::MeshRefusal{std::string{stop}};
 }

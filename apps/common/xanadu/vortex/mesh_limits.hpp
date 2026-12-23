@@ -27,8 +27,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -70,7 +70,7 @@ inline constexpr std::string_view hostMaxWorkers =
 inline constexpr std::string_view hostMaxInbound = "mesh.host.max_inbound_jobs";
 inline constexpr std::string_view hostTick       = "mesh.host.tick_ms";
 inline constexpr std::string_view hostRetry      = "mesh.host.retry_ms";
-inline constexpr std::string_view hostLease = "mesh.host.lease_timeout_ms";
+inline constexpr std::string_view hostLease      = "mesh.host.lease_timeout_ms";
 inline constexpr std::string_view hostHeartbeat =
     "mesh.host.heartbeat_interval_ms";
 inline constexpr std::string_view hostMaxAttempts = "mesh.host.max_attempts";
@@ -78,7 +78,7 @@ inline constexpr std::string_view hostCredits     = "mesh.host.worker_credits";
 
 inline constexpr std::string_view jobMaxQueued   = "mesh.job.max_queued";
 inline constexpr std::string_view jobMaxRetained = "mesh.job.max_retained";
-inline constexpr std::string_view jobMaxProgram = "mesh.job.max_program_bytes";
+inline constexpr std::string_view jobMaxProgram  = "mesh.job.max_program_bytes";
 inline constexpr std::string_view jobMaxEnvelope =
     "mesh.job.max_envelope_bytes";
 
@@ -173,7 +173,7 @@ struct ByteBudget {
 /// A refusal by the row @p key whose value was @p value: @p what, then the row
 /// and how to raise it (the form `namingTheRow` gives a VM stop).
 [[nodiscard]] MeshRefusal limitStop(std::string_view key, std::int64_t value,
-                                  std::string_view what);
+                                    std::string_view what);
 
 /// A limit stop thrown from inside a decoder or validator that reports by
 /// exception, carrying the row's key so the catch that turns it into a
@@ -262,8 +262,8 @@ inline constexpr std::array kActorLimitRows{
         "", {.max = kByteCeiling}),
     xanadu::limitRow<&ActorLimits::heartbeatIntervalMs>(
         limit::actorHeartbeat, "milliseconds",
-        "the heartbeat interval a monitor assumes before it has seen two",
-        "", {.max = kMillisecondCeiling}),
+        "the heartbeat interval a monitor assumes before it has seen two", "",
+        {.max = kMillisecondCeiling}),
     xanadu::limitRow<&ActorLimits::leaseMs>(
         limit::actorLease, "milliseconds",
         "how long after its last heartbeat a monitored actor is presumed "
@@ -394,8 +394,8 @@ inline constexpr std::array kTransportLimitRows{
         "received actor messages the inbox holds before it drops one"),
     xanadu::limitRow<&TransportLimits::maxActorBytes>(
         limit::transportMaxBytes, "bytes",
-        "received actor message bytes the inbox holds before it drops one",
-        "", {.max = kByteCeiling}),
+        "received actor message bytes the inbox holds before it drops one", "",
+        {.max = kByteCeiling}),
     xanadu::limitRow<&TransportLimits::maxPeerHints>(
         limit::transportMaxPeers, "peers",
         "peer address hints a transport accepts"),
@@ -429,7 +429,8 @@ struct SyntaxLimits {
   std::size_t bytes{1024 * 1024};
   std::size_t tokens{512};
   std::size_t nesting{64};
-  std::size_t artifactNodes{zigzag::vortex::RuntimeLimits{}.meshMaxArtifactNodes};
+  std::size_t artifactNodes{
+      zigzag::vortex::RuntimeLimits{}.meshMaxArtifactNodes};
   std::size_t artifactNesting{16};
   std::size_t dimensionNameBytes{256};
   bool operator==(const SyntaxLimits &) const = default;
@@ -471,8 +472,7 @@ struct ValueLimits {
 inline constexpr std::array kValueLimitRows{
     xanadu::limitRow<&ValueLimits::manifestBytes>(
         limit::valueMaxManifest, "bytes",
-        "the size of a published value's manifest", "",
-        {.max = kByteCeiling}),
+        "the size of a published value's manifest", "", {.max = kByteCeiling}),
     xanadu::limitRow<&ValueLimits::payloadBytes>(
         limit::valueMaxPayload, "bytes",
         "the size of a published value's history and payloads together", "",

@@ -363,12 +363,12 @@ TEST(TransportAndOrParallelTest,
   opts.worker.authorize = [&](const ImmutableJob &, const CapabilityGrant &g) {
     return g.issuer == requesterKeys.publicKey;
   };
-  auto leaseLimits                 = meshDefaults();
-  leaseLimits.host.tickMs          = 2;
-  leaseLimits.host.retryMs         = 15;
-  leaseLimits.host.leaseTimeoutMs  = 25;
+  auto leaseLimits                     = meshDefaults();
+  leaseLimits.host.tickMs              = 2;
+  leaseLimits.host.retryMs             = 15;
+  leaseLimits.host.leaseTimeoutMs      = 25;
   leaseLimits.host.heartbeatIntervalMs = 10;
-  leaseLimits.host.maxAttempts     = 2;
+  leaseLimits.host.maxAttempts         = 2;
   const ScopedMeshLimits leaseScope{leaseLimits};
 
   MeshHost host(opts);

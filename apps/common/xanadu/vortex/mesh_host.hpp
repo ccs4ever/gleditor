@@ -25,7 +25,8 @@ public:
     return false;
   }
   [[nodiscard]] virtual std::expected<void, MeshRefusal>
-  ingestBundle(std::string_view bundleBytes, ValueLimits limits = meshLimits()->value) {
+  ingestBundle(std::string_view bundleBytes,
+               ValueLimits limits = meshLimits()->value) {
     (void)bundleBytes;
     (void)limits;
     return {};

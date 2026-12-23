@@ -10,7 +10,7 @@
 
 namespace zigzag::vortex::mesh {
 namespace {
-using V                                        = xanadu::bencode::Value;
+using V = xanadu::bencode::Value;
 
 const V &field(const V &value, std::string_view name) {
   if (!value.isDict())

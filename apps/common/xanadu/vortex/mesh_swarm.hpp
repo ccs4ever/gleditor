@@ -90,9 +90,11 @@ public:
   prepare(const ImmutableJob &job, ValueLimits values,
           std::size_t maximumProgramBytes);
   [[nodiscard]] std::expected<void, MeshRefusal>
-  prepareValue(const xanadu::InfoHash &hash, ValueLimits limits = meshLimits()->value);
+  prepareValue(const xanadu::InfoHash &hash,
+               ValueLimits limits = meshLimits()->value);
   [[nodiscard]] std::expected<void, MeshRefusal>
-  ingestBundle(std::string_view bundleBytes, ValueLimits limits = meshLimits()->value);
+  ingestBundle(std::string_view bundleBytes,
+               ValueLimits limits = meshLimits()->value);
   [[nodiscard]] std::expected<void, MeshRefusal> seed(const ValueSeed &value);
   void poll();
 

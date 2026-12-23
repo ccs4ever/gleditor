@@ -71,7 +71,8 @@ struct VortexProgram {
 /// limits' artifact cap, bytes and nesting bound decoding before any graph or
 /// recursive bencode allocation.
 [[nodiscard]] std::expected<std::string, MeshRefusal>
-sealVortexProgram(const VortexProgram &program, SyntaxLimits limits = meshLimits()->syntax);
+sealVortexProgram(const VortexProgram &program,
+                  SyntaxLimits limits = meshLimits()->syntax);
 
 struct EvaluatedValue {
   std::unique_ptr<WorkerContext> context;
@@ -159,14 +160,15 @@ private:
 [[nodiscard]] std::expected<EvaluatedValue, MeshRefusal>
 evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
          EvaluationBudget budget, const Manifold *snapshot = nullptr,
-         const xanadu::SpanReader *reader = nullptr, SyntaxLimits syntax = meshLimits()->syntax);
+         const xanadu::SpanReader *reader = nullptr,
+         SyntaxLimits syntax              = meshLimits()->syntax);
 
 /// evaluate() of a sealed artifact, which needs no source route.
 [[nodiscard]] std::expected<EvaluatedValue, MeshRefusal>
 evaluateArtifact(std::string_view bytes, EvaluationBudget budget,
                  const Manifold *snapshot         = nullptr,
                  const xanadu::SpanReader *reader = nullptr,
-                 SyntaxLimits syntax = meshLimits()->syntax);
+                 SyntaxLimits syntax              = meshLimits()->syntax);
 
 } // namespace zigzag::vortex::mesh
 #endif

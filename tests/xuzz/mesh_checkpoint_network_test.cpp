@@ -68,7 +68,7 @@ protected:
   std::optional<ScopedMeshLimits> limits;
 
   void SetUp() override {
-    auto edited                       = meshDefaults();
+    auto edited                        = meshDefaults();
     edited.transport.metadataTimeoutMs = 30'000;
     limits.emplace(edited);
     const auto host  = std::getenv("XUDU_PEER_HOST");
