@@ -210,13 +210,13 @@ struct EpistemicPoolEnv {
 
 TEST(VortexStdLibEpistemicPoolTest, BootstrapRegistersPoolSymbols) {
   EpistemicPoolEnv env;
-  EXPECT_FALSE(env.stdlib.has("std:epistemic/pool"));
+  EXPECT_FALSE(env.stdlib.hasEpistemic("std:epistemic/pool"));
   env.stdlib.bootstrapEpistemic();
 
   for (const std::string_view sym :
        {"std:epistemic/sum", "std:epistemic/n_eff", "std:epistemic/pool",
         "std:epistemic/at_least", "std:epistemic/pool_guard"}) {
-    EXPECT_TRUE(env.stdlib.has(sym)) << "Missing symbol: " << sym;
+    EXPECT_TRUE(env.stdlib.hasEpistemic(sym)) << "Missing symbol: " << sym;
   }
 }
 

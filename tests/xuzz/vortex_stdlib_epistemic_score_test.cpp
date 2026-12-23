@@ -25,6 +25,7 @@
 #endif
 #include <sys/utsname.h>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -183,8 +184,10 @@ struct EpistemicHarnessEnv {
 TEST(VortexStdLibEpistemicScoreTest, BootstrapIsOnDemandAndIdempotent) {
   EpistemicHarnessEnv env;
 
-  EXPECT_FALSE(env.stdlib.resolve("std:epistemic").has_value());
-  EXPECT_FALSE(env.stdlib.has("std:epistemic/beta_mean"));
+  // The constructor's bootstrap() installs no std:epistemic module.
+  EXPECT_FALSE(std::ranges::contains(env.stdlib.modules(),
+                                     std::string{"std:epistemic"}));
+  EXPECT_FALSE(env.stdlib.hasEpistemic("std:epistemic/beta_mean"));
 
   const auto slotsBefore = env.arena.cellCount();
   env.stdlib.bootstrapEpistemic();
@@ -196,7 +199,7 @@ TEST(VortexStdLibEpistemicScoreTest, BootstrapIsOnDemandAndIdempotent) {
         "std:epistemic/beta_mean", "std:epistemic/beta_var",
         "std:epistemic/shrink", "std:epistemic/decay",
         "std:epistemic/clamp_logit", "std:epistemic/sigmoid"}) {
-    EXPECT_TRUE(env.stdlib.has(sym)) << "Missing symbol: " << sym;
+    EXPECT_TRUE(env.stdlib.hasEpistemic(sym)) << "Missing symbol: " << sym;
   }
 
   // Idempotent second call allocates zero extra cells.
@@ -276,10 +279,11 @@ TEST(VortexStdLibEpistemicScoreTest, I4D1CommittedTsvVectors) {
   for (const auto &vc : cases) {
     if (vc.routine == "libm_exp" || vc.routine == "libm_ln") {
       ++counts[vc.routine];
-      const double x = parseDoubleExact(vc.in.at("x"));
-      const auto sym =
-          vc.routine == "libm_exp" ? "std:math/exp" : "std:math/ln";
-      const auto res = env.stdlib.call(sym, {x});
+      const double x   = parseDoubleExact(vc.in.at("x"));
+      const auto entry = test_support::exportedEntry(
+          env.core, "std:math", vc.routine == "libm_exp" ? "exp" : "ln");
+      ASSERT_TRUE(entry.has_value()) << vc.id;
+      const auto res = env.stdlib.serviceHostOp(*entry, {x});
       ASSERT_EQ(res.size(), 1u) << vc.id;
       ASSERT_TRUE(std::holds_alternative<double>(res[0])) << vc.id;
       checkOutputs(vc, {{"y", std::get<double>(res[0])}});

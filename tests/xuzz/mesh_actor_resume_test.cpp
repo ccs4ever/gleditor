@@ -60,12 +60,12 @@ protected:
             .baseRef         = std::move(base),
             .maxInstructions = 100000,
             .maxCells        = 10000,
+            .maxLiveCells    = 0,
             .maxOutputBytes  = 32768,
             .maxSolutions    = 100,
             .maxMailboxBytes = 65536,
             .expiresAt       = wall + 100s,
-            .immutable       = true,
-            .maxLiveCells    = 0};
+            .immutable       = true};
   }
 
   void configure(MeshActorRuntime &runtime, bool resuming = false) {

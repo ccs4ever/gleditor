@@ -500,9 +500,9 @@ TEST(VortexFrameTest, InPlaceIdentityPreservesScalarPayload) {
   h.core.bindInput(ret, *descriptor);
   constexpr auto payload = static_cast<std::int64_t>(opcodeCount);
   const auto scalar      = h.arena.makeScalarCell(payload);
-  const auto call      = h.invoke(*descriptor, scalar, scalar);
-  const auto cursor    = h.entry(call);
-  const auto execution = h.vm.run(cursor, 20);
+  const auto call        = h.invoke(*descriptor, scalar, scalar);
+  const auto cursor      = h.entry(call);
+  const auto execution   = h.vm.run(cursor, 20);
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   EXPECT_EQ(h.vm.resultCell(cursor, scalar), scalar);
   EXPECT_EQ(h.arena.asInt64(scalar), std::optional{payload});

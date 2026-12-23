@@ -157,12 +157,12 @@ protected:
                                 fresh ? checkpointHash : "initial-counter-base",
                             .maxInstructions = 100000,
                             .maxCells        = 10000,
+                            .maxLiveCells    = 0,
                             .maxOutputBytes  = 32768,
                             .maxSolutions    = 100,
                             .maxMailboxBytes = 65536,
                             .expiresAt = std::chrono::system_clock::now() + 60s,
-                            .immutable = true,
-                            .maxLiveCells = 0};
+                            .immutable = true};
         });
     runtime.setSender([this](std::string_view, const auto &message) {
       replies.push_back(message);

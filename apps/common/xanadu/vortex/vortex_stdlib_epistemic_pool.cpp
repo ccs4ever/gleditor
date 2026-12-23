@@ -388,12 +388,11 @@ EpistemicSubgraph emitPoolGuard(EpistemicOpEmitter &e, CellRef wReg,
 
 // -- std:epistemic/* Pooling Module Registration ------------------------------
 
-void VortexStdLib::buildEpistemicPoolModule(CellRef mod) {
+void VortexStdLib::buildEpistemicPoolModule() {
   registerEpistemicRoutine(
-      mod, "sum",
-      [](EpistemicOpEmitter &e, CellRef /*refuseInvalidOp*/,
-         CellRef refuseNumericOp,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "sum", [](EpistemicOpEmitter &e, CellRef /*refuseInvalidOp*/,
+                CellRef refuseNumericOp,
+                std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef x     = e.addArg("x", "PinnedRef", std::int64_t{0}, "x");
         const CellRef sum   = e.addResult("sum", "Float");
         const CellRef cZero = e.constFloat("c_zero", 0.0);
@@ -402,10 +401,9 @@ void VortexStdLib::buildEpistemicPoolModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "n_eff",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "n_eff", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                  CellRef /*refuseNumericOp*/,
+                  std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef g     = e.addArg("g", "Float", 1.0);
         const CellRef rho   = e.addArg("rho", "Float", 0.0);
         const CellRef nEff  = e.addResult("n_eff", "Float");
@@ -415,10 +413,9 @@ void VortexStdLib::buildEpistemicPoolModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "pool",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef refuseNumericOp,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "pool", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                 CellRef refuseNumericOp,
+                 std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef groups =
             e.addArg("groups", "PinnedRef", std::int64_t{0}, "groups");
         const CellRef eps   = e.addArg("eps", "Float", 1.0e-6);
@@ -438,10 +435,9 @@ void VortexStdLib::buildEpistemicPoolModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "at_least",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "at_least", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                     CellRef /*refuseNumericOp*/,
+                     std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef w      = e.addArg("w", "Float", 0.5);
         const CellRef wc     = e.addArg("one_minus_w", "Float", 0.5);
         const CellRef theta  = e.addArg("theta", "Float", 0.5);
@@ -452,10 +448,9 @@ void VortexStdLib::buildEpistemicPoolModule(CellRef mod) {
       });
 
   registerEpistemicRoutine(
-      mod, "pool_guard",
-      [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
-         CellRef /*refuseNumericOp*/,
-         std::vector<std::pair<CellRef, CellRef>> &defaults) {
+      "pool_guard", [](EpistemicOpEmitter &e, CellRef refuseInvalidOp,
+                       CellRef /*refuseNumericOp*/,
+                       std::vector<std::pair<CellRef, CellRef>> &defaults) {
         const CellRef w        = e.addArg("w", "Float", 0.5);
         const CellRef wc       = e.addArg("one_minus_w", "Float", 0.5);
         const CellRef theta    = e.addArg("theta", "Float", 0.5);

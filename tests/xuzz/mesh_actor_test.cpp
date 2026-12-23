@@ -32,12 +32,12 @@ ActorGrant grantFor(const ActorMessage &request) {
           .baseRef         = "sha256:immutable-base",
           .maxInstructions = 100000,
           .maxCells        = 10000,
+          .maxLiveCells    = 0,
           .maxOutputBytes  = 32768,
           .maxSolutions    = 100,
           .maxMailboxBytes = 65536,
           .expiresAt       = wall + 100s,
-          .immutable       = true,
-          .maxLiveCells    = 0};
+          .immutable       = true};
 }
 
 void authorize(MeshActorRuntime &runtime, const Fingerprint &identity) {
