@@ -86,7 +86,7 @@ constexpr Seeded kMigrated[]{
     {"vagent.executor.max_clauses_per_goal", 64},
     {"vagent.executor.reclaim_deadline", 64},
     {"vagent.executor.max_live_cells", 0},
-    {"vagent.executor.compact_every", 64},
+    {"vagent.executor.compact_every", 0},
     {"vagent.executor.intention_backoff_turns", 2},
     {"vagent.executor.max_intention_faults", 3},
     {"vagent.executor.send_retries", 5},

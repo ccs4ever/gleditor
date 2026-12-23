@@ -1397,6 +1397,9 @@ CellRef mintKindRegisteredHead(DurableProgram &f, Author &a,
   a.link(mFrom, dimAt(f, "d.step"), anchor, f.at);
   a.link(anchor, dimAt(f, "d.step"), mDir, f.at);
   a.link(mDir, dimAt(f, "d.step"), mTo, f.at);
+  // A patch's head chain references a registered head by cell, so a patch
+  // that names this head finds it by label as it does the d.code heads.
+  f.regHead[std::string{label}] = head;
   return head;
 }
 

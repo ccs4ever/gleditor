@@ -388,6 +388,11 @@ TEST(EpistemicShapeTest, ANonArbitratingAgentUpgradesUnchangedAfterT1) {
 TEST(EpistemicShapeTest, TheSavedHeaderIsComparedAndNotCopied) {
   Live fresh(kSource);
   const auto programsOwn = *fresh.header();
+  // Where the program's instantiation puts the header, counted from the agent
+  // cell. A resume hydrates the checkpoint before it instantiates, so its
+  // agent cell sits later than a fresh launch's; the header keeps its place
+  // after the agent, where a clone of the saved one could not land.
+  const auto headerAfterAgent = programsOwn - fresh.agent();
 
   Live a(kSource, "ref-1", true);
   const auto saved = a.checkpoint();
@@ -406,9 +411,9 @@ TEST(EpistemicShapeTest, TheSavedHeaderIsComparedAndNotCopied) {
     // carried audience, lazy turn counter (minted at bindSource), and clock
     // lineage (minted at the first observation).
     ASSERT_EQ(rank.size(), 5U);
-    // The program's own instantiation made it: the same cell a fresh launch
-    // gets, not a clone of the saved one.
-    EXPECT_EQ(rank.front(), programsOwn);
+    // The program's own instantiation made it: the cell a fresh launch gets,
+    // counted from the agent, not a clone of the saved one.
+    EXPECT_EQ(rank.front() - agent, headerAfterAgent);
     EXPECT_EQ(ctx.arena.textOf(rank[0]), kShapeHeaderName);
     EXPECT_EQ(ctx.arena.textOf(rank[1]), kStateVersionHeaderName);
     EXPECT_EQ(ctx.arena.textOf(rank[2]), kAudienceRecordName);

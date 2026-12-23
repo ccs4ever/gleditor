@@ -1231,13 +1231,15 @@ the code before L8.
   were missed by §1. `kLocalMaxOutputBytes` is `mesh.actor.max_grant_output_bytes`, not a row.
 
 **Shared rows.** Both front ends read `vagent.executor.ready_per_message`, `compact_every` and
-`send_retries`. `compact_every` had two defaults (registry 0, `AgentSettings` 64); it is one row at
-64, which is what the two baseline settings tests wanted. Before, the original executor read
-`vagent.compact_every` with a fallback of 0, so it never compacted unless a store held the key; the
-seeded setting, the user guide, `design/vagent-agent-language.md` and
-`SystemDocsTest.VagentSettingsSeedWithDesignDefaults` all say 64. It now compacts every 64 turns by
-default. `send_retry_interval` and `maintain_backoff` mean seconds in the runtime and turns in the
-original executor, so they stay two rows (`*_turns`).
+`send_retries`. `compact_every` had two defaults (registry 0, `AgentSettings` 64); it is one
+registry row at 0 (off), which is what the original executor effectively did: it read
+`vagent.compact_every` with a fallback of 0, so it never compacted unless a store held the key.
+BASEFIX reversed an earlier ruling of 64 here, because moving a limit into the registry must not
+change effective behaviour. The seeded setting, the user guide, `design/vagent-agent-language.md`
+and `SystemDocsTest.VagentSettingsSeedWithDesignDefaults` all say 0 (off).
+`AgentSettings::compactEvery` keeps 64 only as the in-code fallback of an `AgentSettings` built from
+a store without the key. `send_retry_interval` and `maintain_backoff` mean seconds in the runtime
+and turns in the original executor, so they stay two rows (`*_turns`).
 
 **Overlap.** `vagent.value_operations`, `AgentSettings::valueOperations` and
 `ActorOptions::valueOperations` all meant `mesh.value.max_operations` (65536); the copies are
