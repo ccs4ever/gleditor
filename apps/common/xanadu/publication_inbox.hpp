@@ -115,8 +115,8 @@ publicationDownloadSwarmTransport(
     SwarmContentSource::Options options,
     std::vector<std::pair<std::string, std::uint16_t>> nodes,
     std::vector<std::pair<std::string, std::uint16_t>> peers = {},
-    std::chrono::milliseconds timeout =
-        std::chrono::milliseconds{publicationLimits().inbox.timeoutMs});
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{
+        publicationLimits().inbox.timeoutMs});
 
 } // namespace xanadu
 #endif

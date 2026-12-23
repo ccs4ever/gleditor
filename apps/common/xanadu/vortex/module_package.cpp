@@ -220,10 +220,10 @@ Result<xanadu::SessionPackage> buildModulePackage(const xanadu::Store &store,
                       spanText(span));
   if (const auto signedOk = pkg.signWithDeviceKey(signer.devicePrivateKey);
       !signedOk)
-    return std::unexpected(fault(
-        FaultKind::Internal,
-        std::string{"cannot sign the module package: "} +
-            xanadu::validationErrorText(signedOk.error())));
+    return std::unexpected(
+        fault(FaultKind::Internal,
+              std::string{"cannot sign the module package: "} +
+                  xanadu::validationErrorText(signedOk.error())));
   return pkg;
 }
 
@@ -255,8 +255,8 @@ loadModulePackage(const std::span<const std::uint8_t> bytes,
   auto imported = xanadu::importPackage(bytes, fingerprint, true, masterKey,
                                         trust.passphrase);
   if (!imported)
-    return std::unexpected(packageFault(
-        1, xanadu::validationErrorText(imported.error())));
+    return std::unexpected(
+        packageFault(1, xanadu::validationErrorText(imported.error())));
   const xanadu::SessionPackage &pkg = *imported;
   if (pkg.rawManifest.size() > limits.moduleMaxManifestBytes)
     return std::unexpected(packageFault(
@@ -264,8 +264,8 @@ loadModulePackage(const std::span<const std::uint8_t> bytes,
                " bytes, over vortex.module.max_manifest_bytes"));
   auto manifest = xanadu::SessionManifest::parse(pkg.rawManifest);
   if (!manifest)
-    return std::unexpected(packageFault(
-        1, xanadu::validationErrorText(manifest.error())));
+    return std::unexpected(
+        packageFault(1, xanadu::validationErrorText(manifest.error())));
 
   // Check 2: the module section. Every module_* key is known, once.
   std::map<std::string, std::string, std::less<>> keys;

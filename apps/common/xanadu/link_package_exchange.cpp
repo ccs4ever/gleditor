@@ -493,9 +493,9 @@ std::string LinkPackageExchange::submit(const LinkPackage &pkg, bool announce) {
     return job.status.id;
   }
   if (impl_->jobs.size() >= impl_->options.maximumRequests)
-    throw LimitStop(
-        "Package request limit reached", publication_key::exchangeRequests,
-        static_cast<std::int64_t>(impl_->options.maximumRequests));
+    throw LimitStop("Package request limit reached",
+                    publication_key::exchangeRequests,
+                    static_cast<std::int64_t>(impl_->options.maximumRequests));
   const auto root = impl_->options.directory / job.status.id;
   retainRequest(root, record);
   for (auto &[id, prior] : impl_->jobs) {
@@ -528,9 +528,9 @@ std::string LinkPackageExchange::fetch(const SignedAuthorCatalog &catalog,
   const std::scoped_lock lock(impl_->guard);
   if (impl_->jobs.contains(job.status.id)) return job.status.id;
   if (impl_->jobs.size() >= impl_->options.maximumRequests)
-    throw LimitStop(
-        "Package request limit reached", publication_key::exchangeRequests,
-        static_cast<std::int64_t>(impl_->options.maximumRequests));
+    throw LimitStop("Package request limit reached",
+                    publication_key::exchangeRequests,
+                    static_cast<std::int64_t>(impl_->options.maximumRequests));
   const auto root = impl_->options.directory / job.status.id;
   retainRequest(root, record);
   impl_->jobs.emplace(job.status.id, job);

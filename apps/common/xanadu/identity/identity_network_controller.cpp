@@ -916,7 +916,7 @@ bool IdentityNetworkController::dispatchActorMessage(
 
 bool IdentityNetworkController::sendActorMessage(const Fingerprint &identity,
                                                  const ActorMessage &message) {
-  const auto &queue = identityLimits().actorQueue;
+  const auto &queue                = identityLimits().actorQueue;
   const auto maximumQueuedMessages = queue.maxMessages;
   const auto maximumQueuedPerPeer  = queue.maxPerPeer;
   if (!identity.isValid() || !encodeActorMessage(message)) return false;

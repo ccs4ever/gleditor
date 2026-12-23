@@ -23,8 +23,8 @@
 namespace xanadu {
 namespace {
 
-constexpr float kCollaboratorFadeStartSeconds   = 10.0F;
-constexpr float kCollaboratorFadeDurationSecs   = 5.0F;
+constexpr float kCollaboratorFadeStartSeconds = 10.0F;
+constexpr float kCollaboratorFadeDurationSecs = 5.0F;
 
 /// How long a collaborator stays after its last sighting: the row
 /// `ui.collaborator.lifetime_ms`, read at each use.

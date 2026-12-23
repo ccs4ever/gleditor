@@ -4,8 +4,8 @@
  *        parsing, and cryptographic verification.
  */
 #include "session_container.hpp"
-#include "limit_stop.hpp"
 #include "identity/standard_crypto_engine.hpp"
+#include "limit_stop.hpp"
 #include "link_package.hpp"
 #include "store.hpp"
 #include "store_limits.hpp"
@@ -55,9 +55,10 @@ std::string validationErrorText(const SessionValidationError err) {
   const auto key = limitKeyOf(err);
   if (!key) return text;
   const auto &limits = storeLimits().sessionContainer;
-  const auto value   = err == SessionValidationError::DecompressedTooLarge
-                           ? static_cast<std::int64_t>(limits.maxDecompressedBytes)
-                           : static_cast<std::int64_t>(limits.maxPackageBytes);
+  const auto value =
+      err == SessionValidationError::DecompressedTooLarge
+          ? static_cast<std::int64_t>(limits.maxDecompressedBytes)
+          : static_cast<std::int64_t>(limits.maxPackageBytes);
   return limitStopText(text, *key, value);
 }
 

@@ -2496,9 +2496,9 @@ void ZigzagVisualizer::refreshSettingsOutline() {
     settingsOutline_ = SettingsOutlineCache{document, head, nullptr, {}};
     return;
   }
-  auto groups      = xanadu::settingsOutline(*model);
-  settingsOutline_ = SettingsOutlineCache{document, head, std::move(model),
-                                          std::move(groups)};
+  auto groups = xanadu::settingsOutline(*model);
+  settingsOutline_ =
+      SettingsOutlineCache{document, head, std::move(model), std::move(groups)};
 }
 
 void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
@@ -2534,8 +2534,9 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       text += "]";
       return text;
     };
-    const auto collect = [&](this const auto &self,
-                             const xanadu::SettingsOutlineGroup &group) -> void {
+    const auto collect =
+        [&](this const auto &self,
+            const xanadu::SettingsOutlineGroup &group) -> void {
       for (const auto *entry : group.settings) {
         settingNotes[entry->cloneCell] = note(*entry);
         settingNotes.try_emplace(entry->nameCell, note(*entry));
@@ -2666,9 +2667,9 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
     // Each group is a node holding its settings' cells and its subgroups, and
     // a cell it holds leaves the root: a node has one parent.
     std::unordered_set<std::uint64_t> claimed;
-    const auto groupNode = [&](this const auto &self,
-                               const xanadu::SettingsOutlineGroup &group)
-        -> std::uint64_t {
+    const auto groupNode =
+        [&](this const auto &self,
+            const xanadu::SettingsOutlineGroup &group) -> std::uint64_t {
       auto [slot, made] =
           accessibilityGroupIds_.try_emplace(group.path, nextAccessibilityId_);
       if (made) ++nextAccessibilityId_;
@@ -2690,7 +2691,8 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       return slot->second;
     };
     std::vector<std::uint64_t> groups;
-    for (const auto &group : *outline) groups.push_back(into.id(groupNode(group)));
+    for (const auto &group : *outline)
+      groups.push_back(into.id(groupNode(group)));
     std::erase_if(rootChildren, [&](const std::uint64_t child) {
       return claimed.contains(child);
     });

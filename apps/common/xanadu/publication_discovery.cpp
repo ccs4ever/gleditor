@@ -90,7 +90,8 @@ public:
             std::ranges::any_of(scrollKeys, [&](const auto &key) {
               return hash.bytes == linkPackageRendezvousTarget(key).bytes;
             });
-        if (!wanted || result.size() >= publicationLimits().discovery.maxCatalogs)
+        if (!wanted ||
+            result.size() >= publicationLimits().discovery.maxCatalogs)
           continue;
         try {
           const auto catalog = decodeAuthorCatalog(bytes);

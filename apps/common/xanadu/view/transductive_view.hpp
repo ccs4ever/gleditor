@@ -88,7 +88,7 @@ public:
   /// cycle-safely.
   [[nodiscard]] std::optional<ViewCellRef> materializeUnion(
       std::span<const std::pair<zigzag::CellRef, zigzag::DimRef>> ranks,
-      std::string_view dimName    = "d.union",
+      std::string_view dimName                   = "d.union",
       std::optional<std::size_t> maxStepsPerRank = std::nullopt);
 
 private:

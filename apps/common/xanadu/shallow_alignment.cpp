@@ -45,8 +45,7 @@ preferShallowAlignment(const std::span<const SlopeFragment> fragments,
       !finite(params.minimumImprovement) || params.minimumImprovement < 0 ||
       !finite(params.gatheringShare) || params.gatheringShare <= 0 ||
       params.gatheringShare >= .5 || params.candidates < 3 ||
-      params.candidates >
-          interactionLimits().link.maxAlignmentCandidates ||
+      params.candidates > interactionLimits().link.maxAlignmentCandidates ||
       params.maximumFragments == 0) {
     return std::unexpected(ShallowAlignmentError::InvalidParameters);
   }

@@ -607,8 +607,8 @@ TEST_F(PublicationInboxTest,
 }
 
 TEST_F(PublicationInboxTest, AnEditedRowBoundsTheDownloadAndTheStatusNamesIt) {
-  auto limits                    = xanadu::PublicationLimits{};
-  limits.inbox.maxManifestBytes  = 1;
+  auto limits                   = xanadu::PublicationLimits{};
+  limits.inbox.maxManifestBytes = 1;
   const xanadu::ScopedPublicationLimits scope(limits);
   xanadu::PublicationInbox inbox(incomingOptions());
   const auto id = inbox.submit(link);
@@ -729,8 +729,8 @@ TEST_F(PublicationSubscriptionsTest,
   }
   const auto snapshot = [&] {
     std::map<std::string, std::string> files;
-    for (const auto &entry : fs::recursive_directory_iterator(
-             root / "subscriptions")) {
+    for (const auto &entry :
+         fs::recursive_directory_iterator(root / "subscriptions")) {
       if (!entry.is_regular_file()) continue;
       std::ifstream in(entry.path(), std::ios::binary);
       files[entry.path().string()] = std::string{
@@ -742,14 +742,13 @@ TEST_F(PublicationSubscriptionsTest,
   ASSERT_FALSE(before.empty());
   {
     xanadu::PublicationInbox inbox(incomingOptions());
-    auto options = subscriptionOptions(inbox);
+    auto options           = subscriptionOptions(inbox);
     options.maximumNotices = 1;
     try {
       const xanadu::PublicationSubscriptions refused(options);
       FAIL() << "a store holding more than the row allows opened";
     } catch (const xanadu::PublicationSubscriptionsUnreadable &error) {
-      EXPECT_EQ(error.limitKey(),
-                xanadu::publication_key::subscriptionNotices);
+      EXPECT_EQ(error.limitKey(), xanadu::publication_key::subscriptionNotices);
     }
   }
   EXPECT_EQ(snapshot(), before);

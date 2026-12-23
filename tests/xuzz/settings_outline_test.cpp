@@ -59,10 +59,11 @@ TEST(SettingsOutlineTest, AHeadingNamesItsGroupAndCountsWhatItHolds) {
   const auto store   = seededSettings();
   const auto model   = xanadu::SystemStoreModel::fromStore(*store);
   const auto outline = xanadu::settingsOutline(model);
-  const auto swarm   = std::ranges::find(outline, "swarm",
-                                         &xanadu::SettingsOutlineGroup::path);
+  const auto swarm =
+      std::ranges::find(outline, "swarm", &xanadu::SettingsOutlineGroup::path);
   ASSERT_NE(swarm, outline.end());
-  EXPECT_THAT(swarm->heading, StartsWith("Group swarm: 15 settings, 5 subgroups"));
+  EXPECT_THAT(swarm->heading,
+              StartsWith("Group swarm: 15 settings, 5 subgroups"));
   EXPECT_THAT(swarm->heading, HasSubstr("BitTorrent"));
   for (const auto &child : swarm->children) {
     EXPECT_THAT(child.heading, StartsWith("Group " + child.path + ": "));

@@ -41,7 +41,7 @@ namespace xanadu {
 class LimitKeyHolder {
 public:
   explicit LimitKeyHolder(const std::string_view key) noexcept : key_(key) {}
-  virtual ~LimitKeyHolder() = default;
+  virtual ~LimitKeyHolder()                         = default;
   LimitKeyHolder(const LimitKeyHolder &)            = default;
   LimitKeyHolder &operator=(const LimitKeyHolder &) = default;
 

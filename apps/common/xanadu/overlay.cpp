@@ -491,8 +491,8 @@ OverlayComposition &OverlayComposition::compose() & {
            overlays_[b.overlayIndex].publicationKey;
   });
 
-  const auto publicBound = maxPublicOverlays_.value_or(
-      interactionLimits().link.maxPublicOverlays);
+  const auto publicBound =
+      maxPublicOverlays_.value_or(interactionLimits().link.maxPublicOverlays);
   if (publicList.size() > publicBound) {
     publicList.resize(publicBound);
   }

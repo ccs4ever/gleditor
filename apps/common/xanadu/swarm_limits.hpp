@@ -128,7 +128,7 @@ inline constexpr LimitBounds kSwarmDurationMs{.max = kDurationCeilingMs};
 inline constexpr LimitBounds kSwarmDurationSeconds{.max = kSwarmSecondsCeiling};
 /// Recursion costs stack, not memory: four times the default, as for the
 /// other native-recursion rows.
-inline constexpr std::int64_t kRecursionFactor = 4;
+inline constexpr std::int64_t kRecursionFactor     = 4;
 inline constexpr std::int64_t kBencodeDepthDefault = 128;
 inline constexpr std::string_view kSessionRule =
     "read when a session starts; an edit reaches a session started after it";

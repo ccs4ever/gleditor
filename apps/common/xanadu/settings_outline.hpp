@@ -101,7 +101,7 @@ inline SettingsOutlineGroup outlineOf(const SystemStoreModel &model,
     outline.children.push_back(outlineOf(model, child, parts));
   const auto total = settingsUnder(outline);
   outline.heading  = std::format("Group {}: {} setting{}", outline.path, total,
-                                 total == 1 ? "" : "s");
+                                total == 1 ? "" : "s");
   if (!outline.children.empty())
     outline.heading += std::format(", {} subgroup{}", outline.children.size(),
                                    outline.children.size() == 1 ? "" : "s");

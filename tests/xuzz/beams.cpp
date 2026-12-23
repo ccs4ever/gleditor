@@ -42,7 +42,8 @@ using xanadu::Link;
 using xanadu::LinkedPair;
 using xanadu::LinkType;
 using xanadu::marginLane;
-constexpr int marginLaneLimit = 4; // the row link.margin.max_lanes, as it was a constant
+constexpr int marginLaneLimit =
+    4; // the row link.margin.max_lanes, as it was a constant
 using xanadu::MicroversionId;
 using xanadu::pageStackExtent;
 using xanadu::PageStackExtent;

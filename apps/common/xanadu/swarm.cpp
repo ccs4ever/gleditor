@@ -466,10 +466,10 @@ struct SwarmContentSource::Impl {
         if (current == swarms.end()) current = swarms.begin();
         auto &[hash, swarm] = *current++;
         const auto &timing  = swarmLimits().rendezvous;
-        const auto interval = now - swarm.created <
-                                      millisecondsOf(timing.earlyWindowMs)
-                                  ? millisecondsOf(timing.earlyIntervalMs)
-                                  : millisecondsOf(timing.steadyIntervalMs);
+        const auto interval =
+            now - swarm.created < millisecondsOf(timing.earlyWindowMs)
+                ? millisecondsOf(timing.earlyIntervalMs)
+                : millisecondsOf(timing.steadyIntervalMs);
         if (now - swarm.lastDhtQuery < interval) continue;
         session.dht_announce(toLt(hash), session.listen_port());
         session.dht_get_peers(toLt(hash));
@@ -1058,10 +1058,10 @@ void SwarmContentSource::joinCatalogRendezvous(const InfoHash &hash,
     throw std::invalid_argument("Publication catalog exceeds wire byte limit");
   if (!impl->publicationTopics.contains(hash) &&
       impl->publicationTopics.size() >= impl->options.maximumPublicationTopics)
-    throw LimitStop("Publication topic connection limit reached",
-                    swarm_key::maxPublicationTopics,
-                    static_cast<std::int64_t>(
-                        impl->options.maximumPublicationTopics));
+    throw LimitStop(
+        "Publication topic connection limit reached",
+        swarm_key::maxPublicationTopics,
+        static_cast<std::int64_t>(impl->options.maximumPublicationTopics));
   {
     const std::scoped_lock lock(impl->catalogMutex);
     auto &payload = impl->topicCatalogs[hash];

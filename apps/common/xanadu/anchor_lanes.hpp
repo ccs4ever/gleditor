@@ -65,10 +65,9 @@ struct AnchorLane {
  *         connected group of overlapping anchors is the same, so their slices
  *         line up.
  */
-[[nodiscard]] std::vector<AnchorLane>
-assignAnchorLanes(const std::vector<AnchorExtent> &extents,
-                  int laneLimit = static_cast<int>(
-                      interactionLimits().link.maxMarginLanes));
+[[nodiscard]] std::vector<AnchorLane> assignAnchorLanes(
+    const std::vector<AnchorExtent> &extents,
+    int laneLimit = static_cast<int>(interactionLimits().link.maxMarginLanes));
 
 /// Where one lane sits across a margin, as distances measured inwards from the
 /// page edge. @c fromPageEdge is the nearer of the two.

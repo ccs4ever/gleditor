@@ -46,7 +46,7 @@ inline constexpr std::string_view publicOverlays =
     "link.overlay.max_public_overlays";
 inline constexpr std::string_view publicPackages =
     "link.discovery.max_public_packages";
-inline constexpr std::string_view dismissed = "link.navigation.max_dismissed";
+inline constexpr std::string_view dismissed   = "link.navigation.max_dismissed";
 inline constexpr std::string_view marginLanes = "link.margin.max_lanes";
 inline constexpr std::string_view alignmentCandidates =
     "link.alignment.max_candidates";

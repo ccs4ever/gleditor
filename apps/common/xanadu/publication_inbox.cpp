@@ -61,7 +61,8 @@ public:
     } while (true);
     const auto meta    = source_.metainfo(hash);
     const auto encoded = source_.torrentMetadata(hash);
-    if (!meta || !encoded) throw std::runtime_error("Publication download has no metadata");
+    if (!meta || !encoded)
+      throw std::runtime_error("Publication download has no metadata");
     if (meta->totalLength() > maximumBytes) throw ByteBudgetExceeded();
     // Publication carriers use small Merkle pieces. Refuse a hostile piece
     // layout before any read can allocate the entire admitted byte budget.
@@ -185,10 +186,11 @@ struct PublicationInbox::Impl {
             "Publication inbox: invalid retained snapshot directory");
       if (std::filesystem::file_size(manifestPath) >
           options.maximumManifestBytes)
-        throw LimitStop("Publication inbox: a retained manifest exceeds the "
-                        "byte limit; it is kept as it is",
-                        publication_key::inboxManifestBytes,
-                        static_cast<std::int64_t>(options.maximumManifestBytes));
+        throw LimitStop(
+            "Publication inbox: a retained manifest exceeds the "
+            "byte limit; it is kept as it is",
+            publication_key::inboxManifestBytes,
+            static_cast<std::int64_t>(options.maximumManifestBytes));
       std::ifstream manifest(manifestPath, std::ios::binary);
       const std::string encoded{std::istreambuf_iterator<char>(manifest),
                                 std::istreambuf_iterator<char>()};
@@ -248,11 +250,12 @@ struct PublicationInbox::Impl {
                            pointer.hash != job.minimum->hash)))
         throw std::runtime_error("Publication pointer rolls back or conflicts "
                                  "with the subscription's observed sequence");
-      const auto cache = root / "cache";
+      const auto cache        = root / "cache";
       const auto manifestStop = [&] {
-        return LimitStop("Publication manifest exceeds the byte limit",
-                         publication_key::inboxManifestBytes,
-                         static_cast<std::int64_t>(options.maximumManifestBytes));
+        return LimitStop(
+            "Publication manifest exceeds the byte limit",
+            publication_key::inboxManifestBytes,
+            static_cast<std::int64_t>(options.maximumManifestBytes));
       };
       try {
         transport->fetch(pointer.hash, cache / pointer.hash.hex(),
@@ -292,12 +295,12 @@ struct PublicationInbox::Impl {
         status.phase           = PublicationDownloadPhase::Downloading;
         status.dependencyCount = dependencies.size();
       });
-      auto remaining = options.maximumDependencyBytes;
+      auto remaining            = options.maximumDependencyBytes;
       const auto dependencyStop = [&] {
-        return LimitStop("Publication dependencies exceed the byte limit",
-                         publication_key::inboxDependencyBytes,
-                         static_cast<std::int64_t>(
-                             options.maximumDependencyBytes));
+        return LimitStop(
+            "Publication dependencies exceed the byte limit",
+            publication_key::inboxDependencyBytes,
+            static_cast<std::int64_t>(options.maximumDependencyBytes));
       };
       for (const auto &hash : dependencies) {
         checkCancelled(stop);

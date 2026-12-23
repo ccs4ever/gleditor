@@ -62,7 +62,7 @@ publicationDiscoverySwarmTransport(
     SwarmContentSource::Options options,
     std::vector<std::pair<std::string, std::uint16_t>> nodes,
     std::filesystem::path scratchDirectory,
-    std::chrono::milliseconds timeout =
-        std::chrono::milliseconds{publicationLimits().discovery.timeoutMs});
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{
+        publicationLimits().discovery.timeoutMs});
 } // namespace xanadu
 #endif

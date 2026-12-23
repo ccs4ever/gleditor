@@ -40,8 +40,8 @@ TEST(L7LimitsTest, ABencodeDepthRowBitesAndTheStopNamesIt) {
     (void)xanadu::bencode::decode("llllleeeee");
     FAIL() << "a list nested past the row decoded";
   } catch (const std::exception &error) {
-    EXPECT_EQ(xanadu::limitKeyOf(error), std::optional<std::string_view>{
-                                             xanadu::swarm_key::bencodeDepth});
+    EXPECT_EQ(xanadu::limitKeyOf(error),
+              std::optional<std::string_view>{xanadu::swarm_key::bencodeDepth});
     EXPECT_THAT(error.what(), HasSubstr("swarm.bencode.max_depth"));
     EXPECT_THAT(error.what(), Not(HasSubstr("llll")));
   }
@@ -57,9 +57,9 @@ TEST(L7LimitsTest, ASessionPackageRowRefusesAnOversizeArchiveByKey) {
   const auto imported = xanadu::importPackage(file, std::nullopt, false);
   ASSERT_FALSE(imported.has_value());
   EXPECT_EQ(imported.error(), xanadu::SessionValidationError::PackageTooLarge);
-  EXPECT_EQ(xanadu::limitKeyOf(imported.error()),
-            std::optional<std::string_view>{
-                xanadu::store_key::sessionPackageBytes});
+  EXPECT_EQ(
+      xanadu::limitKeyOf(imported.error()),
+      std::optional<std::string_view>{xanadu::store_key::sessionPackageBytes});
   EXPECT_THAT(xanadu::validationErrorText(imported.error()),
               HasSubstr("store.session_container.max_package_bytes"));
 }
@@ -82,8 +82,8 @@ TEST(L7LimitsTest, TheHashcashMintRowBoundsTheSearch) {
   limits.hashcash.maxMintIterations = 1;
   const xanadu::identity::ScopedIdentityLimits scope(limits);
   // 32 leading zero bits cannot be found in one try.
-  EXPECT_FALSE(xanadu::identity::HashcashEngine::mint("resource", 0, 32)
-                   .has_value());
+  EXPECT_FALSE(
+      xanadu::identity::HashcashEngine::mint("resource", 0, 32).has_value());
 }
 
 TEST(L7LimitsTest, TheMarginLaneRowIsTheDefaultOfTheLaneAssigner) {
@@ -99,7 +99,8 @@ TEST(L7LimitsTest, TheMarginLaneRowIsTheDefaultOfTheLaneAssigner) {
 TEST(L7LimitsTest, EveryNewRowHasAFiniteMaximumAndTheDefaultInsideIt) {
   for (const auto &entry : xanadu::limitRegistry()) {
     const std::string_view key = entry.key;
-    const bool l7 = key.starts_with("store.") || key.starts_with("publication.") ||
+    const bool l7              = key.starts_with("store.") ||
+                    key.starts_with("publication.") ||
                     key.starts_with("swarm.") || key.starts_with("identity.") ||
                     key.starts_with("view.") || key.starts_with("link.") ||
                     key.starts_with("ui.");
