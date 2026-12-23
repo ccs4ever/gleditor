@@ -742,6 +742,86 @@ TEST(PolyglotModuleTest, OtherFrontendsCallVlaceFunctions) {
   EXPECT_EQ(f.vlace("import \"vlace:pairs\" (pair);\npair 3"), "[3, 4]");
 }
 
+TEST(PolyglotModuleTest, AVlaceAnswerComesBackFullyEvaluated) {
+  // A tuple's fields are lazy inside VLACE. Handed to another language, each
+  // field is evaluated and its slot holds the value itself, not a thunk.
+  zigzag::vortex::RuntimeLimits limits;
+  limits.callMaxCycles = 100'000'000;
+  Polyglot f{limits};
+  const auto fun =
+      f.sourceFun("both x = (x + 1, x * 2);\n"
+                  "nats n = n : nats (n + 1);\n"
+                  "upto n = if n == 0 then [] else n : upto (n - 1);\n",
+                  "vlace:deep");
+  const auto at     = f.instantiate(fun);
+  const auto answer = [&](const std::string &name, const std::int64_t arg) {
+    auto symbol =
+        f.context->resolve(fun.set, "vlace:deep", abi::ExportKey{name});
+    EXPECT_TRUE(symbol) << symbol.error().message;
+    auto callee = f.context->bind(*symbol, at);
+    std::ignore = f.context->release(*symbol);
+    EXPECT_TRUE(callee) << callee.error().message;
+    const std::array<abi::Value, 1> args{abi::Value{arg}};
+    auto scope = f.context->beginScope({});
+    auto done  = f.context->invoke(*scope, {.callee       = *callee,
+                                            .positional   = args,
+                                            .named        = {},
+                                            .budget       = {},
+                                            .cancellation = {}});
+    return std::pair{std::move(scope), std::move(done)};
+  };
+
+  auto [scope, done]  = answer("both", 20);
+  const auto *yielded = std::get_if<abi::Yielded>(&done.outcome);
+  ASSERT_NE(yielded, nullptr);
+  const auto pulled = f.context->pull(yielded->stream, {});
+  const auto *item  = std::get_if<abi::Item>(&pulled.outcome);
+  ASSERT_NE(item, nullptr);
+  const auto *ref = std::get_if<abi::Reference>(&item->values.at(0).view());
+  ASSERT_NE(ref, nullptr);
+  const auto root = abi::cellOf(*f.context, ref->target);
+  ASSERT_TRUE(root);
+  auto &core          = f.core;
+  const auto thunkDim = core.findOrMintDimension("d.thunk");
+  const auto header = f.arena.linked(*root, core.dims().grab, zigzag::Posward);
+  ASSERT_TRUE(header);
+  const auto first = f.arena.linked(*header, core.dims().step, zigzag::Posward);
+  ASSERT_TRUE(first);
+  const auto second = f.arena.linked(*first, core.dims().step, zigzag::Posward);
+  ASSERT_TRUE(second);
+  const std::array<std::pair<CellRef, std::int64_t>, 2> fields{
+      {{*first, 21}, {*second, 40}}};
+  for (const auto &[slot, want] : fields) {
+    EXPECT_FALSE(f.arena.linked(slot, thunkDim, zigzag::Posward));
+    const auto value = f.arena.asInt64(slot);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(*value, want);
+  }
+  EXPECT_TRUE(f.context->close(yielded->stream, abi::CloseMode::Abandon));
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+
+  // A long finite list comes back whole.
+  {
+    auto [scope1, done1] = answer("upto", 2000);
+    const auto *list     = std::get_if<abi::Yielded>(&done1.outcome);
+    if (const auto *bad = std::get_if<abi::Failed>(&done1.outcome))
+      ADD_FAILURE() << bad->fault.message;
+    ASSERT_NE(list, nullptr);
+    EXPECT_TRUE(f.context->close(list->stream, abi::CloseMode::Abandon));
+    EXPECT_TRUE(scope1->end(abi::ScopeEnd::Rollback));
+  }
+
+  // An infinite list stops at the part limit, with a message that says so,
+  // well before the raised cycle budget.
+  auto [scope2, done2] = answer("nats", 0);
+  const auto *failed   = std::get_if<abi::Failed>(&done2.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_NE(failed->fault.message.find("more than 10000 parts"),
+            std::string::npos)
+      << failed->fault.message;
+  EXPECT_TRUE(scope2->end(abi::ScopeEnd::Rollback));
+}
+
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   // Each module's procedure calls the one below it, twelve deep; the calls
   // run on the calling cursor, bounded by the frame depth budget.

@@ -327,6 +327,7 @@ struct TopLevel {
 
 struct KernelState {
   std::optional<CellRef> forceFrame;
+  std::optional<CellRef> deepFrame;
   std::optional<CellRef> boxClosure;
   std::optional<CellRef> epochCell;
   std::unordered_map<std::string, TopLevel> top;
@@ -494,6 +495,145 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
       !done)
     return std::unexpected(done.error());
   k.forceFrame = *reserved;
+  return *reserved;
+}
+
+/// How many parts (constructor values, list cells and scalars) a value
+/// handed to another frontend may have when it is evaluated fully. A list
+/// element costs about 130 cells and an ABI call's arena holds about a
+/// million, so at this cap an infinite or runaway answer stops with a message
+/// that says so, before the arena runs out or the run's cycle cap is reached.
+constexpr std::int64_t deepPartLimit = 10'000;
+
+/// The claim text of a closure value root (closure_witness.hpp): a function
+/// value is in normal form, and is not walked.
+constexpr std::string_view closureValueText = "VORTEX_CLOSURE_VALUE/1";
+
+/// The shared `deep` frame. Arguments: any cell, and how many parts may still
+/// be evaluated. Result: the parts still allowed after this one.
+///   forces the cell to WHNF; a thunk whose value is a scalar becomes that
+///   scalar (its content is the value, its d.thunk link is broken), so a field
+///   slot reads as its value to a frontend that knows nothing of thunks;
+///   a term's fields are walked in turn, the last one by iteration so a list
+///   takes no frame per cell; a closure is left as it is.
+/// Running out of parts is a run-time failure that says so.
+Lowered<CellRef> deepFrameDescriptor(LowerContext &ctx) {
+  auto &k = kernel(ctx);
+  if (k.deepFrame) return *k.deepFrame;
+  const auto force = forceFrameDescriptor(ctx);
+  if (!force) return std::unexpected(force.error());
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message);
+  const auto thunkDim = ctx.state().kernelDims(ctx.core()).thunk;
+  const auto grab     = ctx.core().dims().grab;
+  const auto step     = ctx.core().dims().step;
+
+  BlockSwap swap(ctx);
+  const auto subject = ctx.newRegister();
+  const auto allowed = ctx.newRegister();
+  const auto current = ctx.newRegister();
+  const auto budget  = ctx.newRegister();
+  const auto result  = ctx.newRegister();
+  const auto one     = intConstant(ctx, 1);
+  const auto zero    = intConstant(ctx, 0);
+  const auto top     = ctx.mintLabel("#vlace_deep_top");
+  const auto within  = ctx.mintLabel("#vlace_deep_within");
+  const auto walk    = ctx.mintLabel("#vlace_deep_walk");
+  const auto scalar  = ctx.mintLabel("#vlace_deep_scalar");
+  const auto fields  = ctx.mintLabel("#vlace_deep_fields");
+  const auto notLast = ctx.mintLabel("#vlace_deep_not_last");
+  const auto ret     = ctx.mintLabel("#vlace_deep_return");
+  const auto copyInt = [&](CellRef from, CellRef to) {
+    emit(ctx, OpcodeKind::Add, "#vlace_deep_copy", {from}, {to});
+  };
+
+  emitCopyReference(ctx, subject, current);
+  copyInt(allowed.cell, budget.cell);
+
+  ctx.placeLabel(top);
+  const auto less = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_deep_count", {budget.cell, one},
+       {less.cell});
+  copyInt(less.cell, budget.cell);
+  const auto spent = ctx.newRegister();
+  emit(ctx, OpcodeKind::Lt, "#vlace_deep_spent", {budget.cell, zero},
+       {spent.cell});
+  ctx.branchIfFalse(spent, within);
+  ctx.emitRuntimeFailure(
+      CompileError::BudgetExhausted, {},
+      "evaluation budget exhausted: a value handed to another language has "
+      "more than " +
+          std::to_string(deepPartLimit) +
+          " parts to evaluate (it may be infinite); take a prefix of it "
+          "before returning it");
+
+  ctx.placeLabel(within);
+  const auto code  = emitLinkRead(ctx, current.cell, thunkDim);
+  const auto value = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_deep_force",
+       {*force, current.cell}, {value.cell});
+  const auto isClosure = ctx.newRegister();
+  emit(ctx, OpcodeKind::Eq, "#vlace_deep_is_closure",
+       {value.cell,
+        ctx.emitConstant(CellValue{std::string{closureValueText}}).cell},
+       {isClosure.cell});
+  ctx.branchIfFalse(isClosure, walk);
+  ctx.jumpTo(ret);
+
+  ctx.placeLabel(walk);
+  const auto header = emitLinkRead(ctx, value.cell, grab);
+  ctx.branchIfFalse(header, scalar);
+  const auto arity = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_deep_arity", {header.cell, one},
+       {arity.cell});
+  const auto slot = ctx.newRegister();
+  emitCopyReference(ctx, emitLinkRead(ctx, header.cell, step), slot);
+
+  ctx.placeLabel(fields);
+  const auto more = ctx.newRegister();
+  emit(ctx, OpcodeKind::Gt, "#vlace_deep_more", {arity.cell, zero},
+       {more.cell});
+  ctx.branchIfFalse(more, ret);
+  const auto last = ctx.newRegister();
+  emit(ctx, OpcodeKind::Eq, "#vlace_deep_last", {arity.cell, one}, {last.cell});
+  ctx.branchIfFalse(last, notLast);
+  // The last field is walked in place, so a list's spine is a loop.
+  emitCopyReference(ctx, slot, current);
+  ctx.jumpTo(top);
+
+  ctx.placeLabel(notLast);
+  const auto left = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_deep_field",
+       {*reserved, slot.cell, budget.cell}, {left.cell});
+  copyInt(left.cell, budget.cell);
+  emitCopyReference(ctx, emitLinkRead(ctx, slot.cell, step), slot);
+  const auto fewer = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_deep_next", {arity.cell, one},
+       {fewer.cell});
+  copyInt(fewer.cell, arity.cell);
+  ctx.jumpTo(fields);
+
+  // A forced thunk whose value is a scalar becomes the scalar.
+  ctx.placeLabel(scalar);
+  ctx.branchIfFalse(code, ret);
+  emit(ctx, OpcodeKind::Value, "#vlace_deep_settle",
+       {current.cell, zero, zero, value.cell});
+  emit(ctx, OpcodeKind::Break, "#vlace_deep_unlink",
+       {current.cell, thunkDim, intConstant(ctx, linkPosward)});
+
+  ctx.placeLabel(ret);
+  copyInt(budget.cell, result.cell);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+
+  const Block body = swap.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body,
+                                {FramePort{subject.cell, FramePortKind::Cell},
+                                 FramePort{allowed.cell, FramePortKind::Cell}},
+                                FramePort{result.cell, FramePortKind::Cell});
+      !done)
+    return std::unexpected(done.error());
+  k.deepFrame = *reserved;
   return *reserved;
 }
 
@@ -1115,8 +1255,21 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   auto result = toWhnf(ctx, callee, loc);
   if (!result) return std::unexpected(result.error());
 
-  // The answer: a list's elements, each evaluated, in order; any other
-  // value as the one item.
+  // The answer: a list's elements, each evaluated fully, in order; any other
+  // value, evaluated fully, as the one item. Every part counts against
+  // deepPartLimit, the list's cells too, so an infinite answer stops early.
+  const auto deep = deepFrameDescriptor(ctx);
+  if (!deep) return std::unexpected(deep.error());
+  const auto budget = ctx.newRegister();
+  emit(ctx, OpcodeKind::Add, "#vlace_callable_budget",
+       {intConstant(ctx, deepPartLimit)}, {budget.cell});
+  const auto deepen = [&](const CellRef cell) {
+    const auto left = ctx.newRegister();
+    emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_deep",
+         {*deep, cell, budget.cell}, {left.cell});
+    emit(ctx, OpcodeKind::Add, "#vlace_callable_budget_left", {left.cell},
+         {budget.cell});
+  };
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::StreamClear, "#vlace_callable_answer", {}, {out.cell});
   const auto current = ctx.newRegister();
@@ -1141,6 +1294,28 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   const auto tailSlot = emitLinkRead(ctx, headSlot.cell, step);
   auto head = toWhnf(ctx, Operand(headSlot.cell, Evaluation::Unknown), loc);
   if (!head) return std::unexpected(head.error());
+  deepen(head->cell);
+  {
+    // Each list cell is a part too, so a long list of small elements runs
+    // out as well.
+    const auto less = ctx.newRegister();
+    emit(ctx, OpcodeKind::Sub, "#vlace_callable_spine",
+         {budget.cell, intConstant(ctx, 1)}, {less.cell});
+    emit(ctx, OpcodeKind::Add, "#vlace_callable_spine_left", {less.cell},
+         {budget.cell});
+    const auto spent = ctx.newRegister();
+    emit(ctx, OpcodeKind::Lt, "#vlace_callable_spent",
+         {budget.cell, intConstant(ctx, 0)}, {spent.cell});
+    const CellRef within = ctx.mintLabel("#vlace_callable_within");
+    ctx.branchIfFalse(spent, within);
+    ctx.emitRuntimeFailure(
+        CompileError::BudgetExhausted, loc,
+        "evaluation budget exhausted: the answer of '" + std::string(name) +
+            "' has more than " + std::to_string(deepPartLimit) +
+            " parts to evaluate (it may be infinite); take a prefix of it "
+            "before returning it");
+    ctx.placeLabel(within);
+  }
   emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {head->cell},
        {out.cell});
   auto tail = toWhnf(ctx, Operand(tailSlot.cell, Evaluation::Unknown), loc);
@@ -1153,6 +1328,7 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   ctx.branchIfFalse(equals(nilHeader.cell, CellValue{std::int64_t{1}}), one);
   ctx.jumpTo(end);
   ctx.placeLabel(one);
+  deepen(current.cell);
   emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {current.cell},
        {out.cell});
   ctx.placeLabel(end);
