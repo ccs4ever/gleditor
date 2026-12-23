@@ -2,8 +2,10 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace xanadu::vql {
 
@@ -27,6 +29,9 @@ struct QueryError {
 
   Category category{Category::Runtime};
   std::string message;
+  /// The `system://settings` row a limit stop names; data carried from the
+  /// VM stop, never read back out of the message.
+  std::optional<std::string_view> limitKey;
 };
 
 /// A refusal that is not a malformed request: Unsupported, Unknown, Runtime

@@ -42,14 +42,6 @@ namespace xanadu::vlace::lower {
 /// Every lowering function reports a compile-time refusal as an EvalError.
 template <class T> using Lowered = std::expected<T, EvalError>;
 
-/// How deeply frames may nest during evaluation before the run is refused as
-/// over budget. The VM's default FrameLimits.maxDepth is 128, which a plain
-/// non-tail recursion such as `loop x = loop x` reaches quickly; the evaluator
-/// this lowering replaced allowed 512 and programs rely on that headroom.
-/// Card L1 must call `vm.setFrameLimits` with this value when it builds the
-/// run loop (the VM does not read this constant itself).
-inline constexpr std::size_t evaluationNestingBudget = 512;
-
 /// The most cells (opcodes, constants, registers, labels) one LowerContext may
 /// mint. VQL bounds its lowering the same way (maxGeneratedOpcodes); without a
 /// bound a pathological or recursive lowering allocates until the host runs out
@@ -391,7 +383,9 @@ fail(CompileError code, std::string detail, SourceLocation loc = {});
 }
 
 /// An EvalError of code BudgetExhausted naming what ran out.
-[[nodiscard]] EvalError budgetError(std::string_view what);
+[[nodiscard]] EvalError
+budgetError(std::string_view what,
+            std::optional<zigzag::vortex::LimitKey> key = std::nullopt);
 
 /// budgetError for a thrown BudgetExhausted, nullopt for any other exception.
 [[nodiscard]] std::optional<EvalError>

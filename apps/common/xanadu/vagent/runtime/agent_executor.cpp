@@ -132,12 +132,15 @@ constexpr std::string_view kFailFuel       = "fuel";
 constexpr std::string_view kFailStatement  = "fail";
 constexpr std::string_view kFailUnfinished = "unfinished";
 
-constexpr std::string_view kVmMaxCycles = "Exceeded max cycles";
-
-bool isVmFuelFailure(std::string_view message) noexcept {
-  return message == "Vortex evaluation work budget exhausted" ||
-         message == "Vortex evaluation byte budget exhausted" ||
-         message.starts_with("ArenaManifold exhausted:");
+/// A stop is a cycle stop or a fuel stop by the counter it ran out of, which
+/// the result carries as data, never by what its message says. Fuel is the
+/// arena's own allowance: its work fuel, scratch bytes or cell ceiling.
+bool isVmFuelFailure(
+    const std::optional<zigzag::BudgetDimension> dimension) noexcept {
+  using zigzag::BudgetDimension;
+  return dimension == BudgetDimension::Fuel ||
+         dimension == BudgetDimension::ScratchBytes ||
+         dimension == BudgetDimension::Cells;
 }
 
 /// Intentions are cells; the adapter reads and marks them between turns.
@@ -2411,9 +2414,9 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
           // base choice point guarantees there is somewhere to land.
           if (vm.backtrack(cursor)) continue;
         }
-        if (result.errorMessage == kVmMaxCycles) {
+        if (result.budgetDimension() == zigzag::BudgetDimension::Cycles) {
           failure = std::string(kFailCycles);
-        } else if (isVmFuelFailure(result.errorMessage)) {
+        } else if (isVmFuelFailure(result.budgetDimension())) {
           failure = std::string(kFailFuel);
         } else {
           failure = std::string(kFailStatement);

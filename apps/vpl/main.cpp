@@ -498,12 +498,13 @@ int main(int argc, char *argv[]) {
 
     if (dumpAsm || engineMode == "vortex") {
       const auto execution =
-          executor.execute(*ast, kDefaultCycleBudget, optimize);
+          executor.execute(*ast, limits.get().vpl.maxCycles, optimize);
       if (!execution) {
         std::cerr << (execution.error().stage == ExecutionError::Stage::Compile
                           ? "Compilation failed: "
                           : "Execution error: ")
                   << xanadu::namingTheRow(execution.error().message,
+                                          execution.error().limitKey,
                                           limits.get())
                   << "\n";
         return 1;
@@ -800,12 +801,13 @@ int main(int argc, char *argv[]) {
       hasView = false;
       if (limits.refresh()) limits.get().apply(vm);
       const auto execution =
-          executor.execute(*pAst, kDefaultCycleBudget, optimize);
+          executor.execute(*pAst, limits.get().vpl.maxCycles, optimize);
       if (!execution) {
         std::cerr << (execution.error().stage == ExecutionError::Stage::Compile
                           ? "Compilation error: "
                           : "Execution error: ")
                   << xanadu::namingTheRow(execution.error().message,
+                                          execution.error().limitKey,
                                           limits.get())
                   << "\n";
         continue;

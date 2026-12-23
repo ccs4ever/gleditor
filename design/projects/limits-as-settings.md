@@ -1,7 +1,7 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b and L1
-are built (§7) and the later cards are not started. The inventory below is design-time: nothing in
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b, L1 and
+L2 are built (§7) and the later cards are not started. The inventory below is design-time: nothing in
 §1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
 `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
 and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
@@ -85,9 +85,10 @@ Merkle piece and `zz9p` frame (`zigzag/zz9p.hpp:40`, `identity/identity_layout.h
 `MaxValence` 4 and `MaxLiftingPower` 18 (`enfilade/arrayfilade.hpp:55`, `chronofilade.hpp:86`);
 `maxCellContentSpanCount` and `maxCellLinkRunCount` (`zigzag/manifold.hpp:361-364`); identity field
 widths that are RFC or wire sizes (`identity_layout.hpp:26-29`: 254, 128, 16 KiB, 64);
-`kMaxRelationArity` 8 and `kMaxProviderArity` 5 (`vortex/logic_compile_core.cpp:54`,
-`logic_relations.cpp:37`), **provisionally**, because they size a table; the owner ruled (R8) that
-both get rows, so card L2 moves them into §1.3. Parser precedence 1200 (`vprolog/parser.hpp:40`) is
+`kMaxRelationArity` 8 and `kMaxProviderArity` 5 (were `vortex/logic_compile_core.cpp:54`,
+`logic_relations.cpp:37`), **provisionally**, because they were thought to size a table; the owner
+ruled (R8) that both get rows, and card L2 (§7.5) made them rows: neither sizes a table (each only
+bounds a lookup loop), so the rows' max is 255, the opcode operand ceiling. Parser precedence 1200 (`vprolog/parser.hpp:40`) is
 a grammar constant. Also not here: presentation clamps (`maxLines`, `*MaxWidthShare`, zoom), which
 are already UI settings and bound nothing that can be exhausted, and `libgleditor` and
 `apps/gleditor` (own YAML config).
@@ -97,16 +98,16 @@ are already UI settings and bound nothing that can be exhausted, and `libgledito
 | name                    | where                                               | value                                                                                                                                                                                | bounds                                      | enforced by               | setting?                                                                                             |
 | ----------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `FrameLimits.maxDepth`  | `:144-149`                                          | 128                                                                                                                                                                                  | nested activation frames                    | `vortex_frames.cpp`       | **yes** (`vortex.frame.max_depth`)                                                                   |
-| `FrameLimits` other 4   | `:146-149`                                          | locals/frame 4096, descriptor records 8192, backing cells 1'048'576 (lifetime total), retained group refs 1'048'576                                                                  | frame size and lifetime cell count          | `vortex_frames.cpp:81`    | no (N=4)                                                                                             |
-| `LogicalClosureLimits`  | `:219-230`                                          | descriptor 8192, capture/applied streams 64/64, captured refs 1M, value/env records 1M/1M, values created 65'536, env cells created 1M, invocation refs 1M, metadata 1024 B / 64 rel | closure capture, apply, lifetime creation   | `vortex_closures.cpp`     | no (N=11)                                                                                            |
-| `GuardLimits`           | `:236-244`                                          | guards 128, captured cells 1'048'576, diagnostic 1024 B, scopes 128, group depth 64, participants 1024, group cycles 1'000'000                                                       | guards and mutation groups                  | `vortex_vm.cpp:2572-2919` | no (N=7)                                                                                             |
-| `ScopedChoiceLimits`    | `:320-322`                                          | depth 128, snapshot entries 1'048'576                                                                                                                                                | scoped choice points (logic search)         | `vortex_vm.cpp`           | no (N=2)                                                                                             |
-| `LogicalBindingsLimits` | `:435-444`                                          | slots 65'536, refs 1M, descriptor records 1'000'001, metadata 1024 B / 64 rel, inspection work 1M, restores 65'536, restored slots/refs 1M/1M                                        | logic bindings snapshots and restore        | `vortex_vm.cpp`           | no (N=9)                                                                                             |
-| `ProjectionLimits`      | `:102-107`                                          | rules 4096, links per owner 65'536, snapshot candidates 65'536, snapshot work 4'000'000                                                                                              | view projection over links                  | `vortex_vm.cpp:1627-1636` | no (N=4)                                                                                             |
-| closure capacities      | `:52-53`                                            | streams 64, metadata relations 64                                                                                                                                                    | per-closure arrays                          | `vortex_closures.cpp`     | no (N=2)                                                                                             |
-| parameter pipeline      | `vortex_vm.cpp:35`                                  | 1000 instructions                                                                                                                                                                    | one parameter pipeline                      | `vortex_vm.cpp`           | no (N=1)                                                                                             |
-| name bytes              | `vortex_vm.cpp:1874`                                | 64 KiB                                                                                                                                                                               | one name read                               | `vortex_vm.cpp`           | no (N=1)                                                                                             |
-| `VM::run` cycles        | `:821`                                              | 100'000                                                                                                                                                                              | steps of one run when the caller names none | `vortex_vm.cpp:5569`      | no (N=1)                                                                                             |
+| `FrameLimits` other 4   | `:146-149`                                          | locals/frame 4096, descriptor records 8192, backing cells 1'048'576 (lifetime total), retained group refs 1'048'576                                                                  | frame size and lifetime cell count          | `vortex_frames.cpp:81`    | **yes (L2, §7.5)** |
+| `LogicalClosureLimits`  | `:219-230`                                          | descriptor 8192, capture/applied streams 64/64, captured refs 1M, value/env records 1M/1M, values created 65'536, env cells created 1M, invocation refs 1M, metadata 1024 B / 64 rel | closure capture, apply, lifetime creation   | `vortex_closures.cpp`     | **yes (L2, §7.5)** |
+| `GuardLimits`           | `:236-244`                                          | guards 128, captured cells 1'048'576, diagnostic 1024 B, scopes 128, group depth 64, participants 1024, group cycles 1'000'000                                                       | guards and mutation groups                  | `vortex_vm.cpp:2572-2919` | **yes (L2, §7.5)** |
+| `ScopedChoiceLimits`    | `:320-322`                                          | depth 128, snapshot entries 1'048'576                                                                                                                                                | scoped choice points (logic search)         | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
+| `LogicalBindingsLimits` | `:435-444`                                          | slots 65'536, refs 1M, descriptor records 1'000'001, metadata 1024 B / 64 rel, inspection work 1M, restores 65'536, restored slots/refs 1M/1M                                        | logic bindings snapshots and restore        | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
+| `ProjectionLimits`      | `:102-107`                                          | rules 4096, links per owner 65'536, snapshot candidates 65'536, snapshot work 4'000'000                                                                                              | view projection over links                  | `vortex_vm.cpp:1627-1636` | **yes (L2, §7.5)** |
+| closure capacities      | `:52-53`                                            | streams 64, metadata relations 64                                                                                                                                                    | per-closure arrays                          | `vortex_closures.cpp`     | **yes (L2, §7.5)** |
+| parameter pipeline      | `vortex_vm.cpp:35`                                  | 1000 instructions                                                                                                                                                                    | one parameter pipeline                      | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
+| name bytes              | `vortex_vm.cpp:1874`                                | 64 KiB                                                                                                                                                                               | one name read                               | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
+| `VM::run` cycles        | `:821`                                              | 100'000                                                                                                                                                                              | steps of one run when the caller names none | `vortex_vm.cpp:5569`      | **yes (L2, §7.5)** |
 | scheduler budget, GC    | `ui/vortex_host.hpp:76-77`, `vortex_host.cpp:63-75` | 1000 cycles, 300 frames                                                                                                                                                              | UI scheduler tick, GC cadence               | `VortexHost`              | **literal** (`vortex.cycle_budget`, `vortex.gc_interval_frames`; no key constant, no positive check) |
 
 ### 1.2 Module ABI (`vortex/runtime_limits.hpp`, §7.8 of `design/vortex-module-abi.md`)
@@ -124,11 +125,11 @@ Fourteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_lim
 | name                   | where                                                                          | value      | bounds                             | setting?                            |
 | ---------------------- | ------------------------------------------------------------------------------ | ---------- | ---------------------------------- | ----------------------------------- |
 | logic cycles           | `vortex_stdlib.hpp:58`, `:760`                                                 | 10'000'000 | VM steps of one logic solve        | **yes** (`vortex.logic_max_cycles`) |
-| solve frame depth      | `logic_compile.hpp:78`                                                         | 1'000'000  | simultaneously active solve frames | no (N=1)                            |
-| solve locals per frame | `logic_compile.hpp:86`                                                         | 65'536     | one clause frame (descriptor = 2x) | no (N=1)                            |
-| solutions              | `vortex_stdlib.hpp:519-541`, `vprolog/compiler.hpp:72`, `vprolog/main.cpp:526` | 100        | solutions one solve returns        | CLI flag only for vprolog (N=1)     |
-| OR-parallel cycles     | `or_parallel.hpp:131`                                                          | 100'000    | steps per spark                    | no (N=1)                            |
-| OR-parallel path steps | `or_parallel.cpp:20`                                                           | 65'535     | one spark path                     | no (N=1)                            |
+| solve frame depth      | `logic_compile.hpp:78`                                                         | 1'000'000  | simultaneously active solve frames | **yes (L2, §7.5)** |
+| solve locals per frame | `logic_compile.hpp:86`                                                         | 65'536     | one clause frame (descriptor = 2x) | **yes (L2, §7.5)** |
+| solutions              | `vortex_stdlib.hpp:519-541`, `vprolog/compiler.hpp:72`, `vprolog/main.cpp:526` | 100        | solutions one solve returns        | **yes (L2, §7.5)** |
+| OR-parallel cycles     | `or_parallel.hpp:131`                                                          | 100'000    | steps per spark                    | **yes (L2, §7.5)** |
+| OR-parallel path steps | `or_parallel.cpp:20`                                                           | 65'535     | one spark path                     | **yes (L2, §7.5)** |
 
 ### 1.4 VQL (`apps/common/xanadu/vql/`, `vortex/shape_limits.hpp`)
 
@@ -155,14 +156,27 @@ row. The evidence composer, which does supply values, is in §1.10.
 
 | name                     | where                                                                                                                       | value                                              | bounds                                                                            | setting?                        |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------- |
-| VPL run cycles           | `vpl/execution.hpp:51`, `vpl_engine.hpp:122`; `vpl/main.cpp:492`, `:786`                                                    | 100'000                                            | steps of one VPL run                                                              | no (N=1)                        |
-| vlace run cycles         | `vlace/run_vm.hpp:24`, `run_vm.cpp:34-35`                                                                                   | **100'000'000**                                    | steps of one `runBlock`; `min(limit, default)` so a caller can lower, never raise | no (N=1)                        |
-| vlace evaluation nesting | `vlace/lower_context.hpp:51`, `run_vm.cpp:92`                                                                               | 512                                                | frame depth a vlace run raises the VM to (overrides 128)                          | no (N=1)                        |
+| VPL run cycles           | `vpl/execution.hpp:51`, `vpl_engine.hpp:122`; `vpl/main.cpp:492`, `:786`                                                    | 100'000                                            | steps of one VPL run                                                              | **yes (L2, §7.5)** |
+| vlace run cycles         | `vlace/run_vm.hpp:24`, `run_vm.cpp:34-35`                                                                                   | **100'000'000**                                    | steps of one `runBlock`; `min(limit, default)` so a caller can lower, never raise | **yes (L2, §7.5)** |
+| vlace evaluation nesting | `vlace/lower_context.hpp:51`, `run_vm.cpp:92`                                                                               | 512                                                | frame depth a vlace run raises the VM to (overrides 128)                          | **yes (L2, §7.5)** |
 | vlace expression nesting | `vlace/ast.hpp:140` (parse nesting `:145` = 2x; lowering `lower_data.cpp:98` 1000; AST depth `lower_kernel.cpp:66` = alias) | 1000                                               | source nesting before refusal                                                     | no (N=2; parse nesting derived) |
 | vlace closure ceilings   | `run_vm.cpp:65-66`                                                                                                          | 2^24 values, 2^28 env cells                        | closure creation during one run                                                   | no (N=2)                        |
 | vlace backing cells      | `run_vm.cpp:81-84`                                                                                                          | `defaultMaxCycles x maxLocalsPerFrame`, saturating | raised `maxBackingCells`; derived from the cycle row                              | derived, no row                 |
 | vprolog                  | see §1.3 (`--max-solutions`)                                                                                                | 100                                                |                                                                                   |                                 |
 | vicon                    | none found                                                                                                                  |                                                    | runs under `VM::run` default (§1.1)                                               |                                 |
+
+### 1.5a Bounds the inventory missed (found by card L2, all now rows)
+
+| name | where | value | bounds | setting? |
+| --- | --- | --- | --- | --- |
+| `kMaxInputBytes`, twice | `vortex_stdlib.cpp` (`ioReadFile`, `ioReadStdin`) | 64 MiB | bytes one `#ZZ_IO` read returns | **yes (L2)** `vortex.io.max_input_bytes`, one source |
+| `zzPromote` `maxOps` | `vortex_stdlib.hpp` (`PromotionBudget{}.maxOps`) | 65'536 | cells one promotion may mint when the caller names none | **yes (L2)** `vortex.promote.max_cells` |
+| epistemic scoring literals | `vortex_stdlib_epistemic_score.cpp` (min traversal work 65'536, work per cycle 64, min bytes 1 MiB, scope depth 32, fields 4096, nested scopes 32) | as listed | the grant a scoring run is given | **yes (L2)** `vortex.epistemic.{min_traversal_work,work_per_cycle,min_bytes,max_scope_depth,max_fields,max_nested_scopes}` |
+| `maxSparkPathSteps` | `or_parallel.cpp:20` | 65'535 | already listed in §1.3 | **yes (L2)** |
+| `ScopedEvaluationLimits` | `vortex_vm.hpp` | grant-supplied | what one scoped evaluation may spend | no row: the grant names it, as `EvaluationBudget` does; the refusal is an enum (`ScopedRefusal::ResourceLimit`), not a keyed stop |
+| `scopedEvaluationGrant` | `vagent/runtime/agent_executor.cpp` | grant-supplied | vagent's grant (L3's) | left to L3 |
+| `kRecomputeCycleThreshold` | model-switch threshold | 10'000 | not a refusal bound; found and not a limit | none |
+| `kChunkSize` | `vortex_stdlib.cpp` (`ioReadFile`) | 65'536 | a read buffer's size, not a bound | none |
 
 ### 1.6 vagent (`apps/common/xanadu/vagent/`)
 
@@ -494,7 +508,7 @@ L1 on, per card, §4.2).
 | L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
 | L0b  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
 | L1 (**built**, §7.4) | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
-| L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
+| L2 (**built**, §7.5) | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
 | L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
 | L5   | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
@@ -757,3 +771,97 @@ Findings:
    `settingReader` until L3. A behavioural stop is tested for `vquery` (frame depth), `vlace`
    (frame depth) and `vprolog` (logic cycles); the other programs' pickup is tested by
    `--show-limits`, because their registered rows have no stop reachable from a short program.
+
+### 7.5 Card L2 (built 2026-12-23, branch `l2`)
+
+What exists. Fifty-nine rows join the registry (95 in all), each seeded with the value it had as a
+constant and each with a `Role: ... (unit: ...)` note. Groups, by the struct that owns them (all
+default to the old constant; a row's range is `1` to its member's type, except where noted):
+
+- **VM frame and step** (`vortex_vm.hpp`): `vortex.frame.max_{locals_per_frame 4096,
+  descriptor_records 8192, backing_cells 1'048'576, retained_groups_references 1'048'576}` beside the
+  existing `max_depth`; `vortex.step.max_{parameter_pipeline 1000, name_bytes 65'536}`;
+  `vortex.run.max_cycles 100'000` (what `VortexVM::run` takes when its caller names none).
+- **Closure, guard, choice, bindings, projection**: `vortex.closure.*` (11), `vortex.guard.*` (7),
+  `vortex.choice.*` (2), `vortex.bindings.*` (9), `vortex.projection.*` (4), at the values in §1.1.
+  The three closure rows over the fixed arrays (`max_capture_streams`, `max_applied_streams`,
+  `max_metadata_relations`) have max 64, the size of `closureStreamCapacity` and
+  `closureMetadataRelationCapacity`.
+- **Logic and solver** (`logic_limits.hpp`): `vortex.logic.max_frame_depth 1'000'000`,
+  `vortex.logic.max_locals_per_frame 65'536`, `vprolog.solve.max_solutions 100` (`-m` is its short
+  spelling for one run), beside `vortex.logic.max_cycles 10'000'000`. A logic solve used to raise
+  the VM's frame limits with `max(...)`; it now sets them, so a lower row also lowers the solve.
+- **Arity**: `vortex.logic.max_relation_arity 8` and `vortex.logic.max_provider_arity 5`. Neither
+  sizes a table (each bounds a lookup loop in `logic_compile_core.cpp` and `logic_relations.cpp`),
+  so the rows' max is 255, the opcode operand ceiling, not the 8 and 5 §1.0 feared.
+- **OR-parallel**: `vortex.or_parallel.max_cycles 100'000`, `vortex.or_parallel.max_path_steps
+  65'535` (max 65'535: a path is encoded as 16-bit steps).
+- **Run cycles, one per language** (R5): `vql.run.max_cycles 100'000`, `vpl.run.max_cycles 100'000`,
+  `vlace.run.max_cycles 100'000'000`, and vprolog's is the existing `vortex.logic.max_cycles`. A
+  caller that names its own cycles (a Compiler-level `setCycleLimit`) still wins, never above the
+  row.
+- **vlace depth** (`vlace.eval.max_depth 512`): vlace's own row. `RunLimits` sets the VM's depth to
+  it for the run, with no `max(setting, 512)`, so it can go below 512 as well as above, and the stop
+  names `vlace.eval.max_depth`, not `vortex.frame.max_depth`. `evaluationNestingBudget`,
+  `defaultMaxCycles`, `Driver::limitsInForce` and `kStopRows` are deleted.
+- **Misses** (§1.5a): `vortex.io.max_input_bytes 64 MiB` (one source for the two copies; an oversize read still returns `nullopt`, as before, so it carries no key),
+  `vortex.promote.max_cells 65'536` (`zzPromote`'s default), `vortex.epistemic.*` (6).
+
+How a stop carries its key. `zigzag::BudgetExhausted` gained a constructor taking the row's key
+and a sibling `zigzag::LimitExceeded` (a `length_error`) carries one for size stops; both are read
+through `zigzag::limitKeyOf(exception)`, which dispatches on the type. `ExecutionResult::limitKey`
+(and `Refusal`, and the descriptor errors) carries it as data, set at the throw or return site from
+the same constant (`vortex/limit_keys.hpp`) the row is declared with, so a row and the stop that
+names it cannot drift apart. `VortexVM::run` takes the caller's cycle key and attaches it to a
+cycles stop. The front ends copy it into their own error (`QueryExecutionError`, vpl
+`ExecutionError`, vlace `EvalError`/`DriverError`), and `namingTheRow(message, key, limits)` reads
+only the key; `kStopRows` and the text match are gone. A stop that raised a limit for its own run
+(a logic solve, a vlace run) names the row in force (`FrameLimits::maxDepthRow`). Sample:
+
+```text
+Query failed: Exceeded max cycles (vql.run.max_cycles = 3; raise it with --limit or in system://settings)
+```
+
+Reworded text: `ACycleStopAndAFuelStopAreToldApartByDataNotWords` and
+`NamingTheRowReadsTheKeyAndNeverTheMessage` rewrite the message and show the key unchanged. Two
+consumers that decided by text now read data: `isVmFuelFailure` in `agent_executor.cpp` and the
+`kVmMaxCycles` compare there and in `reconciler.cpp` (a narrow exception to leaving `vagent/` to L3)
+use `ExecutionResult::budgetDimension()` (cycles; fuel, scratch bytes or cells). A logic solve that
+ran out of something other than cycles used to be reported as the cycle budget whatever it ran out
+of; it now says what it ran out of.
+
+Not keyed, and why. Module ABI `Fault` structs and `ArenaManifold` fuel/cell throws have no row (the
+arena is L6); scoped-evaluation refusals are enum-typed; a failed `zzPromote` returns `nullopt`; the
+effective-link snapshot cannot say which of its three caps tripped and is attributed to
+`vortex.projection.max_snapshot_work`; vicon's stops are compile errors, not VM limit stops.
+
+Measurement (the cycle ceiling, R3). A divergent tail loop `letrec loop = fn n => loop (n + 1) in
+loop 0` under `build/vlace --no-settings --limit vlace.run.max_cycles=N`, `-O3`, load average 3 to 7
+(the machine was otherwise idle):
+
+| cycles      | wall   | peak RSS |
+| ----------- | ------ | -------- |
+| 1'000'000   | 5.2 s  | 100 MB   |
+| 10'000'000  | 51.8 s | 687 MB   |
+| 100'000'000 | 528.9 s | 9.7 GB  |
+
+About 5 microseconds and 97 bytes a cycle, linear. The seed (100'000'000) is therefore nine minutes
+and 9.7 GB to refuse a runaway. What comes near it: nothing in the tree. The deepest recursion a
+test runs (`count 1500`) takes about 127'000 cycles, 0.1 percent of the ceiling; no vlace test or
+sample needs a thousandth of it. **Recommendation, not applied:** 10'000'000 (52 s, under 1 GB)
+still has 80 times the headroom of any program in the tree; the owner decides.
+
+VM benchmark (`VortexBenchmarkTest.VMInstructionExecutionRate`, three alternating runs each on
+the merge base 1df35cfc and this branch, load average 2, one other test process running):
+746'640, 748'661, 721'327 instructions/s before (mean 738'900); 742'390, 737'263, 732'484 after
+(mean 737'400). No slowdown beyond noise (-0.2 percent): the key is an optional `string_view`
+beside the fault, written only on a stop. The memoization and operand-fetch benchmarks agree.
+
+Findings.
+
+1. Both arity limits only bound loops; no table is sized by them (§1.0's caution did not hold).
+1. The vlace 512 floor hid a logic floor of the same kind: `FrameLimitScope` raised the VM's
+   limits with `max`, so a setting could never lower a logic solve's depth. Both now set.
+1. `isVmFuelFailure` and `kVmMaxCycles` matched message text; they read the counter now.
+1. Other text-matching of a VM stop in the tree: none found (`zzcore.cpp:20` searches a log). The
+   `vql` and `vlace` compile ceilings, `vagent/` and the arena remain L3 and L6.

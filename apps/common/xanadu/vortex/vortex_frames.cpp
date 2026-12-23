@@ -56,8 +56,16 @@ std::optional<FramePortKind> portKindOf(const std::string_view word) {
 /// The retired text tag, kept only so an old descriptor is refused by name.
 constexpr std::string_view retiredTagPrefix = "VORTEX_FRAME/";
 
-FrameDescriptorError descriptorError(std::string message) {
-  return {.message = std::move(message)};
+FrameDescriptorError
+descriptorError(std::string message,
+                const std::optional<LimitKey> limitKey = std::nullopt) {
+  return {.message = std::move(message), .limitKey = limitKey};
+}
+
+/// A descriptor refused at one of the frame limit rows.
+std::unexpected<FrameDescriptorError> descriptorLimit(std::string message,
+                                                      const LimitKey key) {
+  return std::unexpected(descriptorError(std::move(message), key));
 }
 
 bool validPortKind(const FramePortKind kind) {
@@ -77,7 +85,9 @@ validateFrameSpec(const VortexVM &vm, const FrameDescriptorSpec &spec) {
     return fail("frame descriptor entry is not a valid opcode");
   const auto limits = vm.frameLimits();
   if (spec.locals.size() > limits.maxLocalsPerFrame)
-    return fail("frame descriptor exceeds the local-slot limit");
+    return descriptorLimit(
+        "frame descriptor exceeds the local-slot limit",
+        limits.maxLocalsRow.value_or(limit_key::kFrameMaxLocals));
   if (limits.maxDescriptorRecords == 0 ||
       spec.locals.size() > limits.maxDescriptorRecords - 1 ||
       spec.argumentPorts.size() >
@@ -85,7 +95,10 @@ validateFrameSpec(const VortexVM &vm, const FrameDescriptorSpec &spec) {
       spec.resultPorts.size() > limits.maxDescriptorRecords - 1 -
                                     spec.locals.size() -
                                     spec.argumentPorts.size())
-    return fail("frame descriptor exceeds the descriptor-record limit");
+    return descriptorLimit(
+        "frame descriptor exceeds the descriptor-record limit",
+        limits.maxDescriptorRecordsRow.value_or(
+            limit_key::kFrameMaxDescriptorRecords));
 
   std::unordered_set<CellRef> locals;
   locals.reserve(spec.locals.size());
@@ -310,7 +323,10 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
   while (record) {
     arena.consumeWork();
     if (records.size() >= frameLimits_.maxDescriptorRecords)
-      return fail("frame descriptor exceeds the descriptor-record limit");
+      return descriptorLimit(
+          "frame descriptor exceeds the descriptor-record limit",
+          frameLimits_.maxDescriptorRecordsRow.value_or(
+              limit_key::kFrameMaxDescriptorRecords));
     if (!records.insert(*record).second)
       return fail("frame descriptor contains a record cycle");
     if (!arena.contains(*record))
@@ -360,7 +376,9 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
   }
   if (!foundEntry) return fail("frame descriptor has no entry record");
   if (result.locals.size() > frameLimits_.maxLocalsPerFrame)
-    return fail("frame descriptor exceeds the local-slot limit");
+    return descriptorLimit(
+        "frame descriptor exceeds the local-slot limit",
+        frameLimits_.maxLocalsRow.value_or(limit_key::kFrameMaxLocals));
   const auto portLocals = [&locals](const std::vector<FramePort> &ports) {
     return std::ranges::all_of(ports, [&locals](const FramePort &port) {
       return locals.contains(port.slot);
@@ -487,11 +505,14 @@ ExecutionResult VortexVM::invokeFramePrepared(
       framesIt == activationFrames_.end() ? 0 : framesIt->second.size();
   if (depth >= frameLimits_.maxDepth)
     return fail("activation frame depth limit exceeded")
-        .spentBudget(BudgetDimension::Depth);
+        .spentBudget(BudgetDimension::Depth)
+        .limitedBy(
+            frameLimits_.maxDepthRow.value_or(limit_key::kFrameMaxDepth));
   if (frameBackingCellsAllocated_ > frameLimits_.maxBackingCells ||
       descriptor.locals.size() >
           frameLimits_.maxBackingCells - frameBackingCellsAllocated_)
-    return fail("activation frame backing-cell limit exceeded");
+    return fail("activation frame backing-cell limit exceeded")
+        .limitedBy(limit_key::kFrameMaxBackingCells);
   if (arguments.size() != descriptor.argumentPorts.size() ||
       resultSlots.size() != descriptor.resultPorts.size())
     return fail("InvokeFrame port arity does not match its descriptor");
@@ -537,7 +558,9 @@ ExecutionResult VortexVM::invokeFramePrepared(
   const auto retainedMaximum =
       retainedGroupsAccounting_->maximum.load(std::memory_order_relaxed);
   if (retained > retainedMaximum || retainedUnits > retainedMaximum - retained)
-    return fail("retained Groups reference budget exceeded").spentBudget();
+    return fail("retained Groups reference budget exceeded")
+        .spentBudget()
+        .limitedBy(limit_key::kFrameMaxRetainedGroups);
   const auto guards = guardStacks_.find(cursor);
   const std::size_t guardBaseline =
       guards == guardStacks_.end() || !guards->second ? 0

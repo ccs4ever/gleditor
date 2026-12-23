@@ -249,17 +249,19 @@ std::unexpected<EvalError> notLowered(std::string_view what,
               loc);
 }
 
-EvalError budgetError(std::string_view what) {
+EvalError budgetError(std::string_view what,
+                      const std::optional<zigzag::vortex::LimitKey> key) {
   return EvalError{
-      .code   = CompileError::BudgetExhausted,
-      .detail = std::format("Vlace evaluation budget exhausted: {}", what),
-      .loc    = {}};
+      .code     = CompileError::BudgetExhausted,
+      .detail   = std::format("Vlace evaluation budget exhausted: {}", what),
+      .loc      = {},
+      .limitKey = key};
 }
 
 std::optional<EvalError> budgetErrorOf(const std::exception &error) {
   if (dynamic_cast<const zigzag::BudgetExhausted *>(&error) == nullptr)
     return std::nullopt;
-  return budgetError(error.what());
+  return budgetError(error.what(), zigzag::limitKeyOf(error));
 }
 
 std::optional<EvalError>
@@ -293,7 +295,7 @@ readRuntimeFailure(const zigzag::vortex::ExecutionResult &r,
 EvalError failureToEval(const zigzag::vortex::ExecutionResult &r,
                         zigzag::vortex::VortexCore &core, LowerState &state) {
   if (auto typed = readRuntimeFailure(r, core, state)) return *typed;
-  if (r.budgetExhausted()) return budgetError(r.errorMessage);
+  if (r.budgetExhausted()) return budgetError(r.errorMessage, r.limitKey);
   return EvalError{.code = CompileError::UnexpectedToken,
                    .detail =
                        std::format("vlace: VM failure: {}", r.errorMessage),

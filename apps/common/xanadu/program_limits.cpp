@@ -29,16 +29,6 @@ constexpr std::size_t kColumnGap = 2;
 constexpr std::array<std::string_view, 2> kStoreFiles{"ops.nodes",
                                                       "store.tables"};
 
-/// An engine stop that is a limit row: the words the stop says, and the row.
-struct StopRow {
-  std::string_view says;
-  std::string_view key;
-};
-constexpr StopRow kStopRows[]{
-    {"activation frame depth limit exceeded", "vortex.frame.max_depth"},
-    {"Prolog resolution exceeded its cycle budget", "vortex.logic.max_cycles"},
-};
-
 using Override = std::pair<std::string, std::int64_t>;
 
 /// `key=value` as a key and an integer, or why it is neither.
@@ -342,15 +332,15 @@ bool isLimitsCommand(const std::string_view trimmedLine) noexcept {
   return trimmedLine == kLimitsCommand;
 }
 
-std::string namingTheRow(std::string message, const EngineLimits &limits) {
-  const auto stop = std::ranges::find_if(kStopRows, [&](const StopRow &row) {
-    return message.find(row.says) != std::string::npos;
-  });
-  if (stop == std::end(kStopRows)) return message;
-  const auto value = limits.value(stop->key).value_or(0);
+std::string namingTheRow(std::string message,
+                         const std::optional<std::string_view> key,
+                         const EngineLimits &limits) {
+  const auto value = key.and_then(
+      [&](const std::string_view row) { return limits.value(row); });
+  if (!value) return message;
   return std::format("{} ({} = {}; raise it with --limit or in "
                      "system://settings)",
-                     message, stop->key, value);
+                     message, *key, *value);
 }
 
 } // namespace xanadu

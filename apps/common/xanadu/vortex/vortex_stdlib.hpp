@@ -35,8 +35,10 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/logic_limits.hpp"
 #include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
+#include "common/xanadu/vortex/stdlib_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
@@ -49,13 +51,6 @@ class Store;
 }
 
 namespace zigzag::vortex {
-
-/// VM cycles one logic solve may spend when no session supplies the
-/// `vortex.logic.max_cycles` setting. The setting's row (limits.hpp,
-/// `LogicLimits`) reads this as its default, so the seed and this fallback are
-/// one number; the 100000 the VM runs with by default is too small for a
-/// recursive search over a few thousand facts.
-inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;
 
 /// std:goal's string-scanning cursor rank off home: a cursor's content is
 /// &pos and its +d.grab &subject. The stdlib mints it, not core genesis,
@@ -498,14 +493,31 @@ public:
   /// them (equal, =, member, append, length, then the extensional builtins).
   /// Cells that bootstrap() has not made are omitted.
   [[nodiscard]] std::vector<CellRef> stdlibPredicates() const;
+  /// The bounds of one logic solve (`vortex.logic.*`, `vprolog.solve.*`).
+  VortexStdLib *setLogicLimits(const LogicLimits &limits) noexcept {
+    logicLimits_ = limits;
+    return this;
+  }
+  [[nodiscard]] const LogicLimits &logicLimits() const noexcept {
+    return logicLimits_;
+  }
+  /// The stdlib's own bounds (`vortex.io.*`, `vortex.promote.*`,
+  /// `vortex.epistemic.*`).
+  VortexStdLib *setStdLibLimits(const StdLibLimits &limits) noexcept {
+    stdLimits_ = limits;
+    return this;
+  }
+  [[nodiscard]] const StdLibLimits &stdLibLimits() const noexcept {
+    return stdLimits_;
+  }
   /// VM cycles one solve may spend; the real budget the logic driver passes to
   /// VortexVM::run, not its 100000 default.
   VortexStdLib *setLogicCycleBudget(std::size_t maxCycles) noexcept {
-    logicMaxCycles_ = maxCycles;
+    logicLimits_.maxCycles = maxCycles;
     return this;
   }
   [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
-    return logicMaxCycles_;
+    return logicLimits_.maxCycles;
   }
   /// Condition re-entries one std:goal `while` or `until` loop may make
   /// (`vortex.goal.max_iterations`).
@@ -574,14 +586,14 @@ public:
   /// relation not yet lowered refuses by name (std::logic_error).
   std::vector<LogicSolution>
   solveQuery(CellRef goal, std::span<const CellRef> customPredicates = {},
-             std::size_t maxSolutions = 100);
+             std::optional<std::size_t> maxSolutions = std::nullopt);
   /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
   /// budget or any VM failure throws std::runtime_error, and a builtin or
   /// relation not yet lowered refuses by name (std::logic_error).
   std::vector<LogicSolution>
   solveQuery(std::span<const CellRef> goals,
              std::span<const CellRef> customPredicates = {},
-             std::size_t maxSolutions                  = 100);
+             std::optional<std::size_t> maxSolutions   = std::nullopt);
 
   /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
   /// budget or any VM failure throws std::runtime_error, and a builtin or
@@ -589,14 +601,14 @@ public:
   bool solve(CellRef goal,
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
-             std::size_t maxSolutions                  = 100);
+             std::optional<std::size_t> maxSolutions   = std::nullopt);
   /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
   /// budget or any VM failure throws std::runtime_error, and a builtin or
   /// relation not yet lowered refuses by name (std::logic_error).
   bool solve(std::span<const CellRef> goals,
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
-             std::size_t maxSolutions                  = 100);
+             std::optional<std::size_t> maxSolutions   = std::nullopt);
 
   // -- Module 9: sys:array ----------------------------------------------------
   /// Nullopt is the valid empty array for n == 0. A supplied origin must exist.
@@ -977,9 +989,10 @@ private:
                          DimRef parentDim);
   xanadu::Store *boundStore_{nullptr};
   std::vector<std::string> cliArgs_;
-  /// Matches VortexVM::run's default so behaviour is unchanged until a caller
-  /// (the mesh evaluator's budget.maxCycles) sets it.
-  std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
+  /// Until a caller (the mesh evaluator's budget.maxCycles) sets the cycle
+  /// count, a solve runs under the row's own default.
+  LogicLimits logicLimits_;
+  StdLibLimits stdLimits_;
   std::uint64_t goalMaxIterations_{RuntimeLimits{}.goalMaxIterations};
   std::uint32_t moduleMaxClosureCells_{RuntimeLimits{}.moduleMaxClosureCells};
 

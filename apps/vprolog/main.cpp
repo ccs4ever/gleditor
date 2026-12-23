@@ -398,7 +398,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
       try {
         if (limits.refresh()) applyLimits(compiler, limits.get());
         CompiledQuery q = compiler.compileQuery(input);
-        auto sols       = compiler.solve(q, 100);
+        auto sols       = compiler.solve(q);
         lastResults.clear();
         hasQuery = true;
         for (const auto &sol : sols) {
@@ -454,7 +454,9 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
           }
         }
       } catch (const std::exception &ex) {
-        std::cerr << "Error: " << xanadu::namingTheRow(ex.what(), limits.get())
+        std::cerr << "Error: "
+                  << xanadu::namingTheRow(ex.what(), zigzag::limitKeyOf(ex),
+                                          limits.get())
                   << "\n";
       }
     }
@@ -537,9 +539,9 @@ int main(int argc, char *argv[]) {
       .default_value(std::string(""));
 
   program.add_argument("-m", "--max-solutions")
-      .help("Maximum number of solutions to compute")
-      .scan<'i', int>()
-      .default_value(100);
+      .help("Maximum number of solutions to compute (the short spelling of "
+            "--limit vprolog.solve.max_solutions, which sets the default)")
+      .scan<'i', int>();
 
   program.add_argument("-o", "--output-store")
       .help("Save query solutions as a result store; '-' writes native store "
@@ -660,8 +662,11 @@ int main(int argc, char *argv[]) {
   if (!evalQuery.empty()) {
     try {
       CompiledQuery query = compiler.compileQuery(evalQuery);
-      const int maxSols   = program.get<int>("-m");
-      auto solutions = compiler.solve(query, static_cast<std::size_t>(maxSols));
+      const auto maxSols  = program.present<int>("-m");
+      auto solutions =
+          compiler.solve(query, maxSols.transform([](const int count) {
+            return static_cast<std::size_t>(count);
+          }));
       std::unique_ptr<xanadu::TemporaryStreamStore> streamStore;
       std::filesystem::path destination;
       if (!outputStore.empty()) {
@@ -735,7 +740,9 @@ int main(int argc, char *argv[]) {
       }
       if (solutions.empty() && !enterRepl) return 1;
     } catch (const std::exception &ex) {
-      std::cerr << "Error: " << xanadu::namingTheRow(ex.what(), limits.get())
+      std::cerr << "Error: "
+                << xanadu::namingTheRow(ex.what(), zigzag::limitKeyOf(ex),
+                                        limits.get())
                 << "\n";
       return 1;
     }

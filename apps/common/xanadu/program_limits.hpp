@@ -157,10 +157,13 @@ inline constexpr int kLimitsRefusedExit = 2;
 /// True for the REPL line that asks for the table.
 [[nodiscard]] bool isLimitsCommand(std::string_view trimmedLine) noexcept;
 
-/// @p message with the row that caused it named, when it is one of the engine
-/// stops that is a limit row (`... (vortex.frame.max_depth = 128; raise it
-/// with --limit or in system://settings)`), else @p message unchanged.
+/// @p message with the row that caused it named, when the stop carried one
+/// (`... (vortex.frame.max_depth = 128; raise it with --limit or in
+/// system://settings)`), else @p message unchanged. @p key is the data a limit
+/// stop carries (`ExecutionResult::limitKey` and the front ends' error types);
+/// the message is never read, so rewording it cannot change the row named.
 [[nodiscard]] std::string namingTheRow(std::string message,
+                                       std::optional<std::string_view> key,
                                        const EngineLimits &limits);
 
 } // namespace xanadu

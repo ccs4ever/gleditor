@@ -175,13 +175,13 @@ Executor::run(CompilationResult compiled, std::size_t maxCycles) {
   try {
     vm_.setCursorOpcode(cursor, compiled.entryOpcode);
     CursorReset reset(vm_, cursor);
-    const auto execution = vm_.run(cursor, maxCycles);
+    const auto execution = vm_.run(cursor, maxCycles, {}, kVplRunMaxCyclesKey);
     if (!execution.success) {
       const auto stage = execution.budgetExhausted()
                              ? ExecutionError::Stage::Budget
                              : ExecutionError::Stage::Runtime;
-      return std::unexpected(
-          ExecutionError{stage, std::move(execution.errorMessage)});
+      return std::unexpected(ExecutionError{
+          stage, std::move(execution.errorMessage), execution.limitKey});
     }
 
     auto &arena = core_.arena();

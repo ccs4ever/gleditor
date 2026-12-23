@@ -34,34 +34,29 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/policy_limits.hpp"
+#include "common/xanadu/vlace/run_limits.hpp"
+#include "common/xanadu/vortex/logic_limits.hpp"
+#include "common/xanadu/vortex/or_parallel.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/vortex/stdlib_limits.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vpl/run_limits.hpp"
+#include "common/xanadu/vql/run_limits.hpp"
 
 namespace zigzag::vortex {
 struct WorkerContext;
 }
 namespace xanadu::vql {
 class VQLEngine;
+struct QueryExecutionOptions;
+} // namespace xanadu::vql
+namespace xanadu::vpl {
+class VPLEngine;
 }
 
 namespace xanadu {
-
-/// VM cycles one logic solve may spend. The default is the stdlib's own
-/// (`kDefaultLogicCycleBudget`), so the engine fallback and the seed are one
-/// number.
-struct LogicLimits {
-  std::size_t maxCycles{zigzag::vortex::kDefaultLogicCycleBudget};
-  bool operator==(const LogicLimits &) const = default;
-};
-
-inline constexpr std::array kLogicLimitRows{
-    limitRow<&LogicLimits::maxCycles>(
-        "vortex.logic.max_cycles", "VM steps",
-        "VM cycles one vprolog or Vlog solve may spend before it stops with "
-        "a budget error rather than returning a partial answer set"),
-};
 
 /// The UI scheduler's tick and the garbage-collection cadence.
 struct SchedulerLimits {
@@ -85,10 +80,23 @@ inline constexpr std::array kSchedulerLimitRows{
 struct EngineLimits {
   zigzag::vortex::RuntimeLimits abi{};
   zigzag::vortex::FrameLimits frame{};
-  LogicLimits logic{};
+  zigzag::vortex::LogicLimits logic{};
   zigzag::vortex::ShapeLimits shape{};
   SchedulerLimits scheduler{};
   vagent::PolicyLimits vagent{};
+  // L2: the VM structs, the logic and stdlib bounds, and the run cycles of the
+  // four languages.
+  zigzag::vortex::StepLimits step{};
+  zigzag::vortex::LogicalClosureLimits closure{};
+  zigzag::vortex::GuardLimits guard{};
+  zigzag::vortex::ScopedChoiceLimits choice{};
+  zigzag::vortex::LogicalBindingsLimits bindings{};
+  zigzag::vortex::ProjectionLimits projection{};
+  zigzag::vortex::OrParallelLimits orParallel{};
+  zigzag::vortex::StdLibLimits stdlib{};
+  vql::VqlRunLimits vql{};
+  vpl::VplRunLimits vpl{};
+  vlace::VlaceLimits vlace{};
 
   bool operator==(const EngineLimits &) const = default;
 
@@ -129,6 +137,12 @@ struct EngineLimits {
   void apply(zigzag::vortex::VortexStdLib &stdlib) const;
   /// The shape and path ceilings and the reclaim trigger of a VQL engine.
   void apply(vql::VQLEngine &engine) const;
+  /// The VQL run ceiling of one executor's options.
+  void apply(vql::QueryExecutionOptions &options) const;
+  /// The VPL cycle budget of one engine.
+  void apply(vpl::VPLEngine &engine) const;
+  /// The OR-parallel spark bounds of one coordinator.
+  void apply(zigzag::vortex::OrParallelCoordinator &coordinator) const;
 };
 
 /// The limits a store yields, with every value it refused.

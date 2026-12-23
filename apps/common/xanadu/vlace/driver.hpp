@@ -7,6 +7,7 @@
 
 #include <expected>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,8 @@ struct DriverError {
   std::string detail;
   SourceLocation loc{};
   std::string phase; ///< "parse" | "type" | "eval"
+  /// The row a limit stop names (see `EvalError::limitKey`).
+  std::optional<zigzag::vortex::LimitKey> limitKey;
 };
 
 struct DriverResult {
@@ -43,11 +46,6 @@ public:
     limits_ = limits;
     return this;
   }
-
-  /// The limits a run is actually under: the configured ones, with the frame
-  /// depth raised to the least a lazy recursion needs (a run has at least
-  /// `evaluationNestingBudget` frames). For naming the row in a refusal.
-  [[nodiscard]] EngineLimits limitsInForce() const;
 
   /// Parse and type-check without evaluating: the program's type, or the error.
   /// Empty when type checking is off. The runner asks this first so an IO

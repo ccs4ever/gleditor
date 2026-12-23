@@ -46,10 +46,11 @@ std::string readFile(const std::string &path) {
 // REPL of a typed IO language does, except `()` (Unit), which every
 // putStrLn-style program ends in and which carries nothing. Any other program
 // is evaluated and its value rendered. Returns the process exit code.
-int runOnce(Driver &driver, const std::string &source) {
-  const auto report = [&driver](const xanadu::vlace::DriverError &error) {
+int runOnce(Driver &driver, const xanadu::EngineLimits &limits,
+            const std::string &source) {
+  const auto report = [&limits](const xanadu::vlace::DriverError &error) {
     std::cerr << xanadu::namingTheRow(Driver::formatError(error),
-                                      driver.limitsInForce())
+                                      error.limitKey, limits)
               << "\n";
   };
   const auto type = driver.typeOf(source);
@@ -131,7 +132,7 @@ void runREPL(Driver &driver, xanadu::ProgramLimits &limits) {
     auto result = driver.run(trimmed);
     if (!result) {
       std::cout << xanadu::namingTheRow(Driver::formatError(result.error()),
-                                        driver.limitsInForce())
+                                        result.error().limitKey, limits.get())
                 << "\n";
       continue;
     }
@@ -204,12 +205,12 @@ int main(int argc, char *argv[]) {
   const auto file     = program.get<std::string>("file");
 
   if (!evalExpr.empty()) {
-    return runOnce(driver, evalExpr);
+    return runOnce(driver, limits.get(), evalExpr);
   }
 
   if (!file.empty()) {
     try {
-      return runOnce(driver, readFile(file));
+      return runOnce(driver, limits.get(), readFile(file));
     } catch (const std::exception &err) {
       std::cerr << "Error: " << err.what() << "\n";
       return 1;

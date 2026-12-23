@@ -2040,7 +2040,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       // an explicit activation depth (§7.8).
       std::optional<logic::FrameLimitScope> raised;
       if (query) {
-        raised.emplace(vm());
+        raised.emplace(vm(), stdlib().logicLimits());
         if (options.budget.activationDepth) {
           FrameLimits frames = vm().frameLimits();
           frames.maxDepth    = *options.budget.activationDepth;
@@ -3777,7 +3777,8 @@ Result<StreamHandle> Context::query(CallScope &scope,
               impl.core(), impl.vm(), impl.stdlib(), predicates,
               impl.stdlib().logicCycleBudget()));
       {
-        const logic::FrameLimitScope raised(impl.vm());
+        const logic::FrameLimitScope raised(impl.vm(),
+                                            impl.stdlib().logicLimits());
         const std::array<CellRef, 1> goals{goal};
         lowered = logic::lowerQuery(*logicContext, goals);
       }

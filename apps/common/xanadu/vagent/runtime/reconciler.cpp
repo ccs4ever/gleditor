@@ -38,7 +38,6 @@ constexpr std::string_view kFailCycles     = "cycles";
 constexpr std::string_view kFailFuel       = "fuel";
 constexpr std::string_view kFailStatement  = "fail";
 constexpr std::string_view kFailUnfinished = "unfinished";
-constexpr std::string_view kVmMaxCycles    = "Exceeded max cycles";
 
 template <class Pred>
 bool removeFromRank(zigzag::ArenaManifold &arena, CellRef anchor,
@@ -999,8 +998,9 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
         }
         // Any exhausted budget (cycles, scratch bytes, cells) is fuel: the
         // handler ran out of an allowance, it did not fail a statement.
-        failure = result.errorMessage == kVmMaxCycles ? std::string(kFailCycles)
-                  : result.budgetExhausted()          ? std::string(kFailFuel)
+        failure = result.budgetDimension() == zigzag::BudgetDimension::Cycles
+                      ? std::string(kFailCycles)
+                  : result.budgetExhausted() ? std::string(kFailFuel)
                                              : std::string(kFailStatement);
         break;
       }
