@@ -536,9 +536,12 @@ ends first, the agent stops.
 **Migration** to another node is checkpoint, publish and `resume` there, and it changes the pid.
 Because peers hold names (V16), the migrated agent sends `Moved{name}` to its parent, its children
 and the hosts of spaces it belongs to; every later envelope carries the new pid, and receivers
-update `$peers`. A message sent to the old pid in between fails delivery and is resent after the
-update. Intentions waiting on an effect cannot follow the device: `resume` fails them with cause
-`migrated`.
+update `$peers`. The name alone proves nothing, so the notice also carries the link's continuity
+secret: the parent mints one per child at spawn, both ends keep it outside the arena, and a
+checkpoint carries it to the next incarnation. A receiver refuses and drops a `Moved` without the
+secret it holds for that peer (`moved_refused`), leaving `$peers` and its parent as they were. A
+message sent to the old pid in between fails delivery and is resent after the update. Intentions
+waiting on an effect cannot follow the device: `resume` fails them with cause `migrated`.
 
 An orderly stop (`stop`, `terminate`, or lease end without renewal) runs `on Destroy`, stages
 `ChildStopping{child, cause}` to the parent, with `cause` one of `"stop"`, `"terminate"`, `"lease"`

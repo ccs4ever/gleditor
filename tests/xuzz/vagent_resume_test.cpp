@@ -322,6 +322,93 @@ TEST_F(VagentResume, ParentAndChildKeepTalkingAfterTheChildMigrates) {
   EXPECT_EQ(intField(*a, *parent, "echoes"), 2);
 }
 
+TEST_F(VagentResume, ChildrenFollowTheirParentWhenItMigrates) {
+  const auto parent = a->launch("Parent", "p");
+  ASSERT_TRUE(parent);
+  pumpBoth();
+  const auto peers = field(*a, *parent, kFieldPeers);
+  ASSERT_TRUE(peers);
+  const auto &record = std::get<WireRecord>(peers->data);
+  ASSERT_EQ(record.names.size(), 1U);
+  const auto child =
+      pidFromText(std::get<std::string>(record.values.front().data));
+  ASSERT_TRUE(child);
+
+  const auto saved = a->executor().checkpoint(*parent);
+  ASSERT_TRUE(saved) << toString(saved.error());
+  const auto moved = b->executor().resume(*saved);
+  ASSERT_TRUE(moved);
+  pumpBoth();
+
+  // The child accepted its parent's notice and addresses the new pid.
+  EXPECT_EQ(a->executor().stat(*child, kStatMovedRefused), 0U);
+  const auto after = field(*a, *child, kFieldPeers);
+  ASSERT_TRUE(after);
+  const auto *entry = std::get<WireRecord>(after->data).find("p");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(pidFromText(std::get<std::string>(entry->data)), *moved);
+
+  ASSERT_TRUE(a->executor().retire(*parent));
+  pumpBoth();
+  ASSERT_TRUE(b->send(*moved, event("Poke")));
+  pumpBoth();
+  EXPECT_EQ(intField(*a, *child, "got"), 1);
+  EXPECT_EQ(intField(*b, *moved, "echoes"), 1);
+}
+
+TEST_F(VagentResume, AMovedWithoutTheLinkSecretRebindsNoPeer) {
+  const auto parent = a->launch("Parent", "p");
+  ASSERT_TRUE(parent);
+  pumpBoth();
+  const auto peers = field(*a, *parent, kFieldPeers);
+  ASSERT_TRUE(peers);
+  const auto &record = std::get<WireRecord>(peers->data);
+  ASSERT_EQ(record.names.size(), 1U);
+  const auto childName = record.names.front();
+  const auto child =
+      pidFromText(std::get<std::string>(record.values.front().data));
+  ASSERT_TRUE(child);
+
+  // `from` and `name` are the sender's word: a host delivery claims to be the
+  // peer, with no secret and with a guessed one.
+  const auto forged = [](const std::string &claimed,
+                         std::optional<std::string> secret) {
+    WireRecord fields;
+    fields.set("name", WireValue::text(claimed));
+    if (secret) fields.set("$link", WireValue::text(std::move(*secret)));
+    auto e = event("Moved", std::move(fields));
+    e.from = claimed;
+    return e;
+  };
+  const auto peerOf = [&](const xanadu::identity::ActorPid &holder,
+                          const std::string &name) {
+    const auto held = field(*a, holder, kFieldPeers);
+    const auto *found =
+        held ? std::get<WireRecord>(held->data).find(name) : nullptr;
+    return found ? pidFromText(std::get<std::string>(found->data))
+                 : std::nullopt;
+  };
+
+  ASSERT_TRUE(a->send(*parent, forged(childName, std::nullopt)));
+  ASSERT_TRUE(a->send(*parent, forged(childName, std::string(64, '0'))));
+  pumpBoth();
+  EXPECT_EQ(a->executor().stat(*parent, kStatMovedRefused), 2U);
+  EXPECT_EQ(peerOf(*parent, childName), child);
+
+  // Nor can a stranger take the parent's place in the child.
+  ASSERT_TRUE(a->send(*child, forged("p", std::nullopt)));
+  ASSERT_TRUE(a->send(*child, forged("p", std::string(64, 'f'))));
+  pumpBoth();
+  EXPECT_EQ(a->executor().stat(*child, kStatMovedRefused), 2U);
+  EXPECT_EQ(peerOf(*child, "p"), *parent);
+
+  // Both links still lead where they did.
+  ASSERT_TRUE(a->send(*parent, event("Poke")));
+  pumpBoth();
+  EXPECT_EQ(intField(*a, *child, "got"), 1);
+  EXPECT_EQ(intField(*a, *parent, "echoes"), 1);
+}
+
 // -- Refusals ----------------------------------------------------------------
 
 TEST_F(VagentResume, CheckpointOfAnUnknownAgentIsRefused) {

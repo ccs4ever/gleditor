@@ -200,6 +200,10 @@ struct AgentExecutor::State {
   zigzag::CellRef cursor{};
   std::chrono::system_clock::time_point leaseSeen;
   bool adopted{false};
+  /// The continuity secret of each parent and child link, by peer name: the
+  /// parent mints it at spawn, both ends keep it, and a `Moved` between them
+  /// must carry it (§4.5). Travels with a checkpoint in `AgentCheckpoint`.
+  std::map<std::string, std::string> links;
   std::int64_t turnMillis{0};
   bool resumed{false};
   std::map<std::int64_t, AgentExecutor::Flight> flights;
