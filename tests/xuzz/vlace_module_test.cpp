@@ -7,6 +7,8 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <string>
 #include <string_view>
 
@@ -187,8 +189,16 @@ TEST(VlaceModuleTest, ThePreludeModuleFinishesIntoAContext) {
   const auto info = context.context->inspect(*made);
   ASSERT_TRUE(info);
   EXPECT_FALSE(info->exports.empty());
-  for (const auto &exported : info->exports)
-    EXPECT_EQ(exported.kind, abi::SymbolKind::Data);
+  // A function is its callable form, a Generator carrying its lazy value
+  // for a VLACE importer; a constructor is Data.
+  for (const auto &exported : info->exports) {
+    const bool value = std::ranges::any_of(
+        exported.payloads, [](const abi::PayloadInfo &payload) {
+          return payload.namespaceId == "vlace.value";
+        });
+    EXPECT_EQ(exported.kind,
+              value ? abi::SymbolKind::Generator : abi::SymbolKind::Data);
+  }
 }
 
 } // namespace

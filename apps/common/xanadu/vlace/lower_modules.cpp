@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -47,6 +48,21 @@ namespace {
 /// it comes from. Not required: a runtime that ignores it still runs the code.
 constexpr std::string_view typesPayload     = "vlace.types";
 constexpr std::uint32_t typesPayloadVersion = 1;
+
+/// The payload that carries a function's lazy value (§11.6, amended
+/// 2026-12-23): its export is a Generator another frontend calls, and a
+/// VLACE importer binds the value this names instead, as it binds Data.
+constexpr std::string_view valuePayload     = "vlace.value";
+constexpr std::uint32_t valuePayloadVersion = 1;
+
+/// Whether @p exported is a VLACE function's: a callable whose value a VLACE
+/// importer binds lazily.
+bool carriesValue(const abi::ExportInfo &exported) {
+  return std::ranges::any_of(exported.payloads,
+                             [](const abi::PayloadInfo &payload) {
+                               return payload.namespaceId == valuePayload;
+                             });
+}
 
 /// Another frontend's Routine or Generator that an `import` named, called as
 /// a curried function of its arity (OAF-23 step 2), and the call sites a
@@ -195,7 +211,8 @@ std::optional<std::string> importedValue(zigzag::vortex::VortexCore &core,
     if (!import.names.empty() &&
         std::ranges::find(import.names, *name) == import.names.end())
       continue;
-    if (exported.kind == abi::SymbolKind::Data) return *name;
+    if (exported.kind == abi::SymbolKind::Data || carriesValue(exported))
+      return *name;
   }
   return std::nullopt;
 }
@@ -353,9 +370,10 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
     // its arity whose saturated application is a linked call (OAF-23). A
     // View, Fragment or predicate set is neither, and is refused by name.
     const std::string bound = d.alias ? *d.alias + "." + *name : *name;
-    if (exported.kind == abi::SymbolKind::Routine ||
-        exported.kind == abi::SymbolKind::Generator ||
-        exported.kind == abi::SymbolKind::Fragment) {
+    const bool value        = carriesValue(exported);
+    if (!value && (exported.kind == abi::SymbolKind::Routine ||
+                   exported.kind == abi::SymbolKind::Generator ||
+                   exported.kind == abi::SymbolKind::Fragment)) {
       auto target = abi::findImportTarget(ctx.vm(), d.modulePath, exported.key,
                                           "this program");
       if (!target) return std::unexpected(moduleError(target.error(), loc));
@@ -380,7 +398,7 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
       boundNames.insert(*name);
       continue;
     }
-    if (exported.kind != abi::SymbolKind::Data)
+    if (exported.kind != abi::SymbolKind::Data && !value)
       return fail(CompileError::NotExportable,
                   "export " + *name + " of \"" + d.modulePath + "\" is a " +
                       std::string{abi::symbolKindName(exported.kind)} +
@@ -388,7 +406,10 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
                   loc);
     const auto symbol = abi::resolveExport(core, *dims, *module, exported.key);
     if (!symbol) return std::unexpected(moduleError(symbol.error(), loc));
-    const auto entry = abi::exportEntry(core, *symbol);
+    // A function's export is its callable form; its value rides on it.
+    const auto entry =
+        value ? abi::payloadRoot(core, *dims, *symbol, valuePayload)
+              : abi::exportEntry(core, *symbol);
     if (!entry)
       return fail(CompileError::UnknownModule,
                   "export " + *name + " of \"" + d.modulePath +
@@ -476,10 +497,14 @@ Compiler::lowerModule(const Program &prog, std::string path,
         return std::unexpected(lowered.error());
     std::vector<std::string> functions;
     std::unordered_set<std::string> seen;
+    std::unordered_map<std::string, std::size_t> arities;
     std::vector<lower::CtorInfo> constructors;
     for (const auto &decl : prog.decls) {
       if (const auto *value = std::get_if<ValueDecl>(&decl)) {
-        if (seen.insert(value->name).second) functions.push_back(value->name);
+        if (seen.insert(value->name).second) {
+          functions.push_back(value->name);
+          arities.emplace(value->name, value->params.size());
+        }
       } else if (const auto *data = std::get_if<DataDecl>(&decl)) {
         for (const auto &ctor : data->ctors)
           if (const auto info = lowerState().ctors().find(ctor.name))
@@ -487,10 +512,18 @@ Compiler::lowerModule(const Program &prog, std::string path,
       }
     }
     std::vector<std::pair<std::string, CellRef>> values;
+    std::unordered_map<std::string, CellRef> callables;
     for (const auto &name : functions) {
       auto cell = lower::exportTopLevel(ctx, name, {});
       if (!cell) return std::unexpected(cell.error());
       values.emplace_back(name, *cell);
+      // Another frontend calls a function through its callable form.
+      if (const auto arity = arities.find(name);
+          arity != arities.end() && arity->second > 0) {
+        auto callable = lower::exportCallable(ctx, name, arity->second, {});
+        if (!callable) return std::unexpected(callable.error());
+        callables.emplace(name, *callable);
+      }
     }
 
     auto made = abi::ModuleBuilder::create(core_, std::move(path),
@@ -512,6 +545,25 @@ Compiler::lowerModule(const Program &prog, std::string path,
       if (!def) return std::unexpected(moduleError(def.error()));
       abi::Export exported{
           .key = name, .kind = abi::SymbolKind::Data, .definition = *def};
+      // A function is exported as its callable form, a Generator over a
+      // frame (form A); its lazy value rides on the export for a VLACE
+      // importer.
+      if (const auto callable = callables.find(name);
+          callable != callables.end()) {
+        auto entry = made->addDefinition(callable->second);
+        if (!entry) return std::unexpected(moduleError(entry.error()));
+        exported = abi::Export{.key            = name,
+                               .kind           = abi::SymbolKind::Generator,
+                               .definition     = *entry,
+                               .routine        = {},
+                               .frameSignature = true};
+        exported.payloads.push_back(
+            abi::PayloadBlock{.namespaceId = std::string{valuePayload},
+                              .version     = valuePayloadVersion,
+                              .required    = false,
+                              .root        = cell,
+                              .opaque      = std::nullopt});
+      }
       withTypes(exported, name);
       if (auto added = made->addExport(exported); !added)
         return std::unexpected(moduleError(added.error()));
@@ -601,9 +653,10 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
         continue;
       const std::string bound =
           import->alias ? *import->alias + "." + *name : *name;
-      if (exported.kind == abi::SymbolKind::Routine ||
-          exported.kind == abi::SymbolKind::Generator ||
-          exported.kind == abi::SymbolKind::Fragment) {
+      const bool value = carriesValue(exported);
+      if (!value && (exported.kind == abi::SymbolKind::Routine ||
+                     exported.kind == abi::SymbolKind::Generator ||
+                     exported.kind == abi::SymbolKind::Fragment)) {
         const auto target = abi::findImportTarget(vm_, import->modulePath,
                                                   exported.key, "this program");
         if (!target) continue;
@@ -611,7 +664,7 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
                                answersWithStream(vm_, target->link));
         continue;
       }
-      if (exported.kind != abi::SymbolKind::Data) continue;
+      if (exported.kind != abi::SymbolKind::Data && !value) continue;
       const auto symbol =
           abi::resolveExport(core_, *dims, *module, exported.key);
       if (!symbol) continue;

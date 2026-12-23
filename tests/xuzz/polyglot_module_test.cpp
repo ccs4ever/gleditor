@@ -661,6 +661,31 @@ TEST(PolyglotModuleTest, AnArgumentOfSeveralValuesCallsTheCalleeForEach) {
             std::vector<std::int64_t>{});
 }
 
+TEST(PolyglotModuleTest, OtherFrontendsCallVlaceFunctions) {
+  // A VLACE function is exported as a callable Generator: its arguments come
+  // in evaluated, and its answer goes back evaluated, a list as a stream of
+  // its elements. A VLACE importer still binds the lazy function itself.
+  Polyglot f;
+  const auto fun =
+      f.fun("pair x = [x, x + 1];\nscale k x = k * x;\n", "vlace:pairs");
+  std::ignore    = fun;
+  const auto lib = publishVql(
+      f,
+      "import \"vlace:pairs\" (pair, scale); "
+      "def both($a) := pair($a); def times($a, $b) := scale($a, $b); ##",
+      "lib:usesvlace", {"both", "times"});
+  const auto at = f.instantiate(lib);
+  EXPECT_EQ(
+      f.call(lib, at, "lib:usesvlace", "both", {abi::Value{std::int64_t{20}}}),
+      (std::vector<std::int64_t>{20, 21}));
+  EXPECT_EQ(f.call(lib, at, "lib:usesvlace", "times",
+                   {abi::Value{std::int64_t{6}}, abi::Value{std::int64_t{7}}}),
+            std::vector<std::int64_t>{42});
+  EXPECT_EQ(f.vpl("import 'vlace:pairs' (scale)\n6 scale 7"),
+            std::vector<std::int64_t>{42});
+  EXPECT_EQ(f.vlace("import \"vlace:pairs\" (pair);\npair 3"), "[3, 4]");
+}
+
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   // Each module's procedure calls the one below it, twelve deep; the calls
   // run on the calling cursor, bounded by the frame depth budget.

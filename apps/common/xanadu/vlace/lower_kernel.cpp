@@ -1081,6 +1081,103 @@ Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
   return top.at(std::string(name)).cell;
 }
 
+Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
+                                const std::size_t arity,
+                                const SourceLocation loc) {
+  const DepthGuard depth;
+  if (arity == 0)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) + "' takes no argument to call", loc);
+  auto function = topLevelOperand(ctx, name);
+  if (!function)
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  if (!*function) return std::unexpected(function->error());
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message, loc);
+
+  FrameScope frame(ctx);
+  std::vector<FramePort> ports;
+  std::vector<ClosureFrameInput> inputs;
+  Operand callee = **function;
+  for (std::size_t index = 0; index < arity; ++index) {
+    const auto port = ctx.newRegister();
+    const auto item = ctx.newRegister();
+    emitUnpackFirst(ctx, port.cell, item.cell);
+    ports.emplace_back(port.cell, FramePortKind::Stream);
+    inputs.push_back({.source = ClosureInputSource::Applied, .index = index});
+    auto applied =
+        applyOperand(ctx, callee, Operand(item.cell, Evaluation::Whnf), loc);
+    if (!applied) return std::unexpected(applied.error());
+    callee = *applied;
+  }
+  auto result = toWhnf(ctx, callee, loc);
+  if (!result) return std::unexpected(result.error());
+
+  // The answer: a list's elements, each evaluated, in order; any other
+  // value as the one item.
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_callable_answer", {}, {out.cell});
+  const auto current = ctx.newRegister();
+  emitCopyReference(ctx, *result, current);
+  const auto equals = [&](const CellRef cell, const CellValue &value) {
+    const auto test = ctx.newRegister();
+    emit(ctx, OpcodeKind::Eq, "#vlace_callable_test",
+         {cell, ctx.emitConstant(value).cell}, {test.cell});
+    return test;
+  };
+  const auto grab   = ctx.core().dims().grab;
+  const auto step   = ctx.core().dims().step;
+  const CellRef top = ctx.mintLabel("#vlace_callable_list");
+  const CellRef nil = ctx.mintLabel("#vlace_callable_nil");
+  const CellRef one = ctx.mintLabel("#vlace_callable_one");
+  const CellRef end = ctx.mintLabel("#vlace_callable_end");
+  ctx.placeLabel(top);
+  ctx.branchIfFalse(equals(current.cell, CellValue{std::string{"Cons"}}), nil);
+  const auto consHeader = emitLinkRead(ctx, current.cell, grab);
+  ctx.branchIfFalse(equals(consHeader.cell, CellValue{std::int64_t{3}}), nil);
+  const auto headSlot = emitLinkRead(ctx, consHeader.cell, step);
+  const auto tailSlot = emitLinkRead(ctx, headSlot.cell, step);
+  auto head = toWhnf(ctx, Operand(headSlot.cell, Evaluation::Unknown), loc);
+  if (!head) return std::unexpected(head.error());
+  emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {head->cell},
+       {out.cell});
+  auto tail = toWhnf(ctx, Operand(tailSlot.cell, Evaluation::Unknown), loc);
+  if (!tail) return std::unexpected(tail.error());
+  emitCopyReference(ctx, *tail, current);
+  ctx.jumpTo(top);
+  ctx.placeLabel(nil);
+  ctx.branchIfFalse(equals(current.cell, CellValue{std::string{"Nil"}}), one);
+  const auto nilHeader = emitLinkRead(ctx, current.cell, grab);
+  ctx.branchIfFalse(equals(nilHeader.cell, CellValue{std::int64_t{1}}), one);
+  ctx.jumpTo(end);
+  ctx.placeLabel(one);
+  emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {current.cell},
+       {out.cell});
+  ctx.placeLabel(end);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_callable_return", {*reserved});
+
+  if (!frame.captures().empty())
+    return internalError("the callable form of '" + std::string(name) +
+                             "' would capture a variable",
+                         loc);
+  const Block body = frame.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body, std::move(ports),
+                                FramePort{out.cell, FramePortKind::Stream});
+      !done)
+    return std::unexpected(done.error());
+  const auto made = ctx.vm().makeClosureDescriptor(
+      ClosureDescriptorSpec{.frameDescriptor    = *reserved,
+                            .captureStreamCount = 0,
+                            .minFormalCount     = arity,
+                            .maxFormalCount     = arity,
+                            .frameInputs        = std::move(inputs)});
+  if (!made)
+    return internalError("closure descriptor: " + made.error().message, loc);
+  return *made;
+}
+
 void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
   kernel(ctx).top.insert_or_assign(std::move(name),
                                    TopLevel{.cell     = thunk,

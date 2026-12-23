@@ -3368,9 +3368,15 @@ As landed (OAF-17), the code differs from that plan in these places:
   each top-level function as a `Data` export of its global, the forced thunk over the function's
   closure, and each data constructor as a `Data` export of a constructor record (name, arity on
   `+d.values`, field names on `+d.grab` then `+d.step`) carrying a `vlace.constructor` payload, so
-  an importer tells the two apart by structure. A function is not yet callable through
-  `Context::invoke`: mapping VLACE's thunk-passing call onto the frame and closure ABI is deferred.
-  There is no `vlace.types` payload: the type checker does not read imports yet.
+  an importer tells the two apart by structure. There is no `vlace.types` payload: the type
+  checker does not read imports yet. Amended 2026-12-23 (owner's choice): a function of one or more
+  parameters is exported as its callable form, a `Generator` over a closure descriptor of a frame
+  of its own (form A) that takes each argument as a stream of one evaluated value, applies the
+  function to them, and answers a stream of the result evaluated to weak head normal form, a list
+  as its elements each so evaluated in order and any other value as one item, so other frontends
+  and `Context::invoke` call it. The function's lazy value rides on the export as a `vlace.value`
+  payload, which a VLACE importer binds as it binds `Data`, so a call between VLACE modules stays
+  lazy.
 - **A lazy value is not exported.** A zero-parameter declaration is a thunk its first force writes,
   a live thunk, and is refused as `NotExportable` (a `CompileError` appended for it).
 - **Imports resolve on the compiling core.** An `import` finds the module by exact path
@@ -4577,7 +4583,8 @@ The code corrects this document in these places:
   `join/2` and `join/3`; the fix is OAF-32.
 - **`main` has a shell** (§11.4), and **VLACE exports are `Data`** with a `vlace.constructor`
   payload for constructors, not closure-ABI callables, and an importing VLACE module is not built
-  (§11.6).
+  (§11.6). Since 2026-12-23 a function is exported as its callable form, a `Generator` with its
+  lazy value on a `vlace.value` payload (§11.6).
 - **The Stream-port limit does not reach Vicon.** A Vicon generator uses choice points and no stream
   opcode, so a second instance's generator runs in a scope above an open stream; the stream's own
   instance refuses as `ActivationOpen`. OAF-17 hit the limit nowhere.

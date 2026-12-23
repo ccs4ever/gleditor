@@ -149,6 +149,16 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 /// NotExportable: its thunk is a live one its first force writes.
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// The closure descriptor of a callable form of the top-level function
+/// @p name of @p arity, for another frontend's call (§11.6, amended
+/// 2026-12-23): it takes each argument as a stream of one evaluated value,
+/// applies the function to them, and answers a stream of the result
+/// evaluated to its weak head normal form, a list's elements each so
+/// evaluated in order, and any other value as one item.
+[[nodiscard]] Lowered<zigzag::CellRef> exportCallable(LowerContext &ctx,
+                                                      std::string_view name,
+                                                      std::size_t arity,
+                                                      SourceLocation loc);
 /// Binds @p name to @p thunk, an exported global of another module, as a
 /// built top-level: a use forces it like any global.
 void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
