@@ -48,8 +48,7 @@ const ShapeLiteral *shapeBody(const DefDeclaration &definition) {
 bool VQLCompiler::returnsShapeGiven(const DefDeclaration &definition,
                                     const std::vector<bool> &argumentIsShape,
                                     const std::size_t depth) const {
-  constexpr std::size_t maxFollowDepth = 64;
-  if (depth > maxFollowDepth) return false;
+  if (depth > vqlCompileLimits()->shapeMaxFollowDepth) return false;
   const auto *body = std::get_if<std::shared_ptr<ValueExpr>>(&definition.body);
   if (!body || !*body) return false;
   const ValueExpr &expression = **body;

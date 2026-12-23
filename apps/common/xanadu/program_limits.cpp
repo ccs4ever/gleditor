@@ -261,6 +261,7 @@ void ProgramLimits::layerOverrides() {
   // Every program that reads limits has the mesh rows in force from here on:
   // mesh objects read them where they check, not from a copy.
   limits_.applyMesh();
+  limits_.applyLanguages();
 }
 
 bool ProgramLimits::refresh() {

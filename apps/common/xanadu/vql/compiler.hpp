@@ -39,6 +39,7 @@
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ast.hpp"
+#include "common/xanadu/vql/compile_limits.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/query_error.hpp"
 #include "common/xanadu/vql/static_functor_program.hpp"
@@ -133,13 +134,20 @@ struct CompilationOptions {
     // opcodes, frame descriptor records and closed-functor template work. The
     // work ceiling counts template bindings, steps, dimension-name bytes and
     // typed literal-predicate keys; it does not cap all CPU or arena work.
-    std::size_t maxNamedFrameVariants{1024};
-    std::size_t maxGeneratedOpcodes{100'000};
-    std::size_t maxFrameDescriptorRecords{100'000};
-    std::size_t maxClosedFunctorTemplateWork{1'000'000};
+    // The defaults are the `vql.compile.*` settings in force when the
+    // options are made (compile_limits.hpp), so a request that names none gets
+    // the setting and a request that names one still wins.
+    std::size_t maxNamedFrameVariants{
+        vqlCompileLimits()->maxNamedFrameVariants};
+    std::size_t maxGeneratedOpcodes{vqlCompileLimits()->maxGeneratedOpcodes};
+    std::size_t maxFrameDescriptorRecords{
+        vqlCompileLimits()->maxFrameDescriptorRecords};
+    std::size_t maxClosedFunctorTemplateWork{
+        vqlCompileLimits()->maxClosedFunctorTemplateWork};
     // Post-scope-analysis dependency expansion: callsites and callee/capture
     // name bytes. Initial AST/scope walks have their own traversal limits.
-    std::size_t maxClosureCaptureWork{1'000'000};
+    std::size_t maxClosureCaptureWork{
+        vqlCompileLimits()->maxClosureCaptureWork};
     /// Rule-count and nesting-depth ceilings of a shape; system://settings
     /// holds the values a host passes (see shape_limits.hpp).
     ShapeLimits shape{};
@@ -182,7 +190,7 @@ struct CompilationOptions {
   /// The session's mounts, by dimension name; the compiler consults them for
   /// every dimension step and adds the query's own declarations in order.
   std::unordered_map<std::string, Mount> mounts;
-  std::size_t maxContractEmissions{65536};
+  std::size_t maxContractEmissions{vqlCompileLimits()->maxContractEmissions};
   Limits limits{};
 };
 
@@ -222,6 +230,9 @@ struct CompilationResult {
   CompiledHandleTable shapes;
   /// Set exactly when success is false.
   std::optional<QueryErrorCategory> category;
+  /// The `system://settings` row a limit stop names; data carried from the
+  /// stop's site, never read back out of `errorMessage`.
+  std::optional<std::string_view> limitKey;
   /// The module CompilationOptions::module asked for, recorded and not yet
   /// built.
   std::optional<zigzag::vortex::abi::ModuleBuilder> module;

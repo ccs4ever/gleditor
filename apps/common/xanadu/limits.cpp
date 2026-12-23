@@ -122,6 +122,8 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::vql, vql::kVqlRunLimitRows);
   add(entries, &EngineLimits::vpl, vpl::kVplRunLimitRows);
   add(entries, &EngineLimits::vlace, vlace::kVlaceLimitRows);
+  // L3 rows, grouped.
+  add(entries, &EngineLimits::vqlCompile, vql::kVqlCompileLimitRows);
   return entries;
 }
 
@@ -251,6 +253,11 @@ void EngineLimits::applyMesh() const {
   auto limits                 = mesh;
   limits.syntax.artifactNodes = abi.meshMaxArtifactNodes;
   zigzag::vortex::mesh::setMeshLimits(std::move(limits));
+}
+
+void EngineLimits::applyLanguages() const {
+  vql::vqlCompileSnapshot().set(vqlCompile);
+  vlace::vlaceSnapshot().set(vlace);
 }
 
 void EngineLimits::apply(vql::QueryExecutionOptions &options) const {

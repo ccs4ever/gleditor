@@ -25,6 +25,8 @@ struct ParseError {
   CompileError code{CompileError::UnexpectedToken};
   std::string detail;
   SourceLocation loc{};
+  /// The row a limit stop names, as data.
+  std::optional<std::string_view> limitKey;
 };
 
 struct OpInfo {

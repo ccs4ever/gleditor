@@ -717,10 +717,12 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
   // The parser bounds nesting, but a checker can be handed a tree directly.
   const InferDepth depth(inferDepth_);
   if (depth.exceeded()) {
-    return terr(CompileError::BudgetExhausted,
-                "expression nesting exceeds " + std::to_string(maxExprNesting) +
-                    " levels",
-                e.loc);
+    auto stop             = terr(CompileError::BudgetExhausted,
+                                 "expression nesting exceeds " +
+                                     std::to_string(maxExprNesting()) + " levels",
+                                 e.loc);
+    stop.error().limitKey = kVlaceExprMaxNestingKey;
+    return stop;
   }
   auto lookup = [&](const std::string &name) -> const Scheme * {
     for (const TypeEnv *x = env.get(); x != nullptr; x = x->parent.get()) {

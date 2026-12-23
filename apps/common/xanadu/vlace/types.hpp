@@ -49,6 +49,8 @@ struct TypeError {
   CompileError code{CompileError::TypeMismatch};
   std::string detail;
   SourceLocation loc{};
+  /// The row a limit stop names, as data.
+  std::optional<std::string_view> limitKey;
 };
 
 class TypeChecker {
@@ -137,7 +139,7 @@ private:
     InferDepth &operator=(const InferDepth &) = delete;
     ~InferDepth() { --depth_; }
     [[nodiscard]] bool exceeded() const noexcept {
-      return depth_ > maxExprNesting;
+      return depth_ > maxExprNesting();
     }
 
   private:

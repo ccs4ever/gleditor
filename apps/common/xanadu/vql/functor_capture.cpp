@@ -6,12 +6,16 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "common/xanadu/vql/compile_limits.hpp"
+#include "common/xanadu/vql/query_error.hpp"
+
 namespace xanadu::vql {
 namespace {
 
 struct CaptureScanBudget {
-  static constexpr std::size_t maxNodes = 100'000;
-  static constexpr std::size_t maxDepth = 256;
+  // The `vql.functor_capture.*` settings in force when the scan starts.
+  std::size_t maxNodes{vqlCompileLimits()->captureMaxNodes};
+  std::size_t maxDepth{vqlCompileLimits()->captureMaxDepth};
 
   std::size_t nodes{0};
   std::unordered_set<const void *> active;
@@ -152,11 +156,13 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
 void refuseProjectionCapture(const std::span<const PathStep> steps,
                              CaptureScanBudget &budget,
                              const std::size_t depth = 0) {
-  if (depth > CaptureScanBudget::maxDepth)
-    throw std::invalid_argument("functor capture AST depth budget exhausted");
+  if (depth > budget.maxDepth)
+    throw LimitedInvalidArgument("functor capture AST depth budget exhausted",
+                                 limit::captureMaxDepth);
   for (const PathStep &step : steps) {
-    if (budget.nodes >= CaptureScanBudget::maxNodes)
-      throw std::invalid_argument("functor capture AST node budget exhausted");
+    if (budget.nodes >= budget.maxNodes)
+      throw LimitedInvalidArgument("functor capture AST node budget exhausted",
+                                   limit::captureMaxNodes);
     ++budget.nodes;
     if (step.projectionAfter)
       throw std::invalid_argument(
@@ -185,11 +191,13 @@ void validateAndChargeCaptureSteps(std::span<const PathStep> steps,
                                    FunctorCopyCharge charge,
                                    CaptureScanBudget &budget,
                                    const std::size_t depth = 0) {
-  if (depth > CaptureScanBudget::maxDepth)
-    throw std::invalid_argument("functor capture AST depth budget exhausted");
+  if (depth > budget.maxDepth)
+    throw LimitedInvalidArgument("functor capture AST depth budget exhausted",
+                                 limit::captureMaxDepth);
   for (const PathStep &step : steps) {
-    if (budget.nodes >= CaptureScanBudget::maxNodes)
-      throw std::invalid_argument("functor capture AST node budget exhausted");
+    if (budget.nodes >= budget.maxNodes)
+      throw LimitedInvalidArgument("functor capture AST node budget exhausted",
+                                   limit::captureMaxNodes);
     ++budget.nodes;
     chargeStepCopyWork(step, charge);
     if (step.projectionAfter)
@@ -333,12 +341,14 @@ namespace {
 void chargeStepsCopyWork(std::span<const PathStep> steps,
                          FunctorCopyCharge charge, CaptureScanBudget &budget,
                          const std::size_t depth) {
-  if (depth > CaptureScanBudget::maxDepth)
-    throw std::invalid_argument("functor capture AST depth budget exhausted");
+  if (depth > budget.maxDepth)
+    throw LimitedInvalidArgument("functor capture AST depth budget exhausted",
+                                 limit::captureMaxDepth);
   charge(multiplyWork(steps.size(), sizeof(PathStep)));
   for (const auto &step : steps) {
-    if (budget.nodes >= CaptureScanBudget::maxNodes)
-      throw std::invalid_argument("functor capture AST node budget exhausted");
+    if (budget.nodes >= budget.maxNodes)
+      throw LimitedInvalidArgument("functor capture AST node budget exhausted",
+                                   limit::captureMaxNodes);
     ++budget.nodes;
     chargeStepCopyWork(step, charge);
     if (const auto *group =

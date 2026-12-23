@@ -55,8 +55,12 @@ template <class Action> struct RestoreScope {
 /// Refuses with the category the scan's own flag names, never one read back
 /// out of its message.
 [[noreturn]] void throwEligibilityError(const FrameEligibilityError &error) {
-  if (error.budgetExhausted)
+  if (error.budgetExhausted) {
+    if (error.limitKey)
+      throw QueryRefusal(QueryErrorCategory::Budget, error.message,
+                         *error.limitKey);
     throw QueryRefusal(QueryErrorCategory::Budget, error.message);
+  }
   throw std::invalid_argument(error.message);
 }
 
@@ -479,15 +483,23 @@ std::vector<CellRef> VQLCompiler::compileCall(
           auto program = normalizeStaticFunctorProgram(
               *steps, functorIndex,
               StaticFunctorProgramLimits{
-                  .maxWork = remainingClosedFunctorTemplateWork_});
-          if (!program) throw std::invalid_argument(program.error().message);
+                  .maxWork = remainingClosedFunctorTemplateWork_,
+                  .workKey = limit::compileMaxTemplateWork});
+          if (!program) {
+            if (program.error().limitKey)
+              throw QueryRefusal(QueryErrorCategory::Budget,
+                                 program.error().message,
+                                 *program.error().limitKey);
+            throw std::invalid_argument(program.error().message);
+          }
           if (!*program) {
             unsupportedFunctorArgument = true;
           } else {
             auto programScope = analyzeFrameStaticFunctorScope(
                 *(*program)->steps,
                 FrameEligibilityLimits{
-                    .maxWork = remainingClosedFunctorTemplateWork_});
+                    .maxWork = remainingClosedFunctorTemplateWork_,
+                    .workKey = limit::compileMaxTemplateWork});
             if (!programScope) throwEligibilityError(programScope.error());
             if (programScope->refusalReason) {
               unsupportedFunctorArgument = true;
@@ -1053,7 +1065,8 @@ void VQLCompiler::finalizeNativeFrame(
         count > remainingFrameDescriptorRecords_ - recordCount)
       throw QueryRefusal(
           QueryErrorCategory::Budget,
-          "compiled VQL frame descriptor record budget exhausted");
+          "compiled VQL frame descriptor record budget exhausted",
+          limit::compileMaxDescriptorRecords);
     recordCount += count;
   };
   addRecords(spec.locals.size());
@@ -1375,7 +1388,8 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
       if (frameDefinitions_.size() >= maxNamedFrameVariants_)
         throw QueryRefusal(QueryErrorCategory::Budget,
                            "named frame variant budget exhausted for " +
-                               definition.name);
+                               definition.name,
+                           limit::compileMaxFrameVariants);
       const auto templateCopyWork =
           closedFunctorTemplateWork(key.functorTemplates);
       chargeClosedFunctorTemplateWork(templateCopyWork);
@@ -2228,7 +2242,8 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   const auto chargeCaptureWork = [this](const std::size_t amount) {
     if (amount > remainingClosureCaptureWork_)
       throw QueryRefusal(QueryErrorCategory::Budget,
-                         "VQL lambda capture metadata work budget exhausted");
+                         "VQL lambda capture metadata work budget exhausted",
+                         limit::compileMaxCaptureWork);
     remainingClosureCaptureWork_ -= amount;
   };
   std::unordered_set<std::string> captureNames;

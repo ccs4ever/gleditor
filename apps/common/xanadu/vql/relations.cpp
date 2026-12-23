@@ -11,12 +11,14 @@ using IndexList = std::vector<std::size_t>;
 using KeyIndex  = std::unordered_map<std::string, IndexList>;
 
 RelationJoinError error(const RelationJoinErrorCode code, std::string message,
-                        const std::optional<std::size_t> left  = {},
-                        const std::optional<std::size_t> right = {}) {
+                        const std::optional<std::size_t> left     = {},
+                        const std::optional<std::size_t> right    = {},
+                        const std::optional<std::string_view> key = {}) {
   return {.code            = code,
           .message         = std::move(message),
           .leftOccurrence  = left,
-          .rightOccurrence = right};
+          .rightOccurrence = right,
+          .limitKey        = key};
 }
 
 bool incompleteCoverage(const RelationInputCoverage coverage) {
@@ -78,7 +80,8 @@ joinOccurrences(const RelationJoinRequest &request, const std::size_t leftSize,
                                  "relation key policy must be named"));
   if (request.keyPolicy.size() > limits.maxPolicyBytes)
     return std::unexpected(error(RelationJoinErrorCode::PolicyByteLimitExceeded,
-                                 "relation key policy byte limit exceeded"));
+                                 "relation key policy byte limit exceeded", {},
+                                 {}, limit::joinMaxPolicyBytes));
   if ((request.kind != RelationJoinKind::Inner &&
        request.kind != RelationJoinKind::Left) ||
       (request.cardinality != RelationCardinality::Many &&

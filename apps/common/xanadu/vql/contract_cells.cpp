@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 
 namespace xanadu::vql {
 
@@ -271,7 +272,8 @@ public:
 
   TypeExpr type(const CellRef root, const std::size_t depth) {
     if (depth > limits_.maxNesting)
-      throw ContractDescriptorError("VQL contract exceeds the nesting limit");
+      throw zigzag::BudgetExhausted("VQL contract exceeds the nesting limit",
+                                    limit::contractMaxNesting);
     visit(root);
     if (arena_.linked(root, dims_.marker, DimVector::POS) != root) {
       // Named so an old program's operand is told apart from garbage: the
@@ -303,7 +305,8 @@ private:
     arena_.consumeWork();
     if (!arena_.contains(cell)) malformed("a link reaches a missing cell");
     if (++nodes_ > limits_.maxNodes)
-      throw ContractDescriptorError("VQL contract exceeds the node limit");
+      throw zigzag::BudgetExhausted("VQL contract exceeds the node limit",
+                                    limit::contractMaxNodes);
   }
 
   std::string text(const CellRef cell) {
