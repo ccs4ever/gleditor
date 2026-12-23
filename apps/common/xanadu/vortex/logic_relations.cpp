@@ -31,11 +31,6 @@ namespace zigzag::vortex::logic {
 
 namespace {
 
-// The widest relation is vortex_param/5; a provider of any greater arity
-// would otherwise be skipped here and surface only as a missing provider at run
-// time.
-inline constexpr std::size_t kMaxProviderArity = 5;
-
 inline constexpr std::string_view kAllRelationNames[] = {
     "vortex_module",      "stdlib_module",
     "vortex_function",    "stdlib_function",
@@ -1097,7 +1092,8 @@ void installRelationProvider(CompileContext &ctx) {
   for (const auto nameView : kAllRelationNames) {
     const std::string name(nameView);
     bool hasAny = false;
-    for (std::size_t arity = 1; arity <= kMaxProviderArity; ++arity) {
+    for (std::size_t arity = 1; arity <= ctx.stdlib.logicLimits().maxProviderArity;
+         ++arity) {
       if (auto *provider = ctx.relations.find(PredicateKey{name, arity})) {
         hasAny = true;
         if (auto *bound = dynamic_cast<CoreBoundProvider *>(provider)) {

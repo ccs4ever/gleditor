@@ -119,7 +119,7 @@ private:
   zigzag::vortex::VortexCore *core_{nullptr};
   zigzag::vortex::VortexVM *vm_{nullptr};
   zigzag::vortex::VortexStdLib *stdlib_{nullptr};
-  std::size_t cycleBudget_{kDefaultCycleBudget};
+  std::size_t cycleBudget_{VplRunLimits{}.maxCycles};
 
   std::optional<zigzag::DimRef> defaultDim_;
 };

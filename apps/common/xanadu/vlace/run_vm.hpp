@@ -14,19 +14,19 @@
 #include <optional>
 
 #include "common/xanadu/vlace/lower_cards.hpp"
+#include "common/xanadu/vlace/run_limits.hpp"
 
 namespace xanadu::vlace::lower {
-
-/// Cycles one runBlock may spend when neither a Compiler-level limit nor an
-/// arena work budget bounds the run. The VM's own default (100'000) is far
-/// below what a lazy recursion needs; this keeps an unlimited REPL run from
-/// spinning forever without capping programs that finish.
-inline constexpr std::size_t defaultMaxCycles = 100'000'000;
 
 /// Limit the VM cycles every later runBlock of @p compiler may spend; nullopt
 /// restores the default. Past the limit the run fails as BudgetExhausted.
 /// Chainable.
 Compiler *setCycleLimit(Compiler &compiler, std::optional<std::size_t> cycles);
+
+/// The rows every later runBlock of @p compiler runs under: the cycles it may
+/// spend and the frames it may nest. Without a call a run uses the defaults of
+/// `VlaceLimits`. Chainable.
+Compiler *setRunLimits(Compiler &compiler, const VlaceLimits &limits);
 
 } // namespace xanadu::vlace::lower
 

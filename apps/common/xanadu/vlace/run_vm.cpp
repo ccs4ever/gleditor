@@ -20,6 +20,9 @@ namespace {
 
 /// The Compiler-level run limit, kept in the Scalars card slot.
 struct RunState {
+  /// The rows in force for this Compiler's runs (`vlace.run.max_cycles`,
+  /// `vlace.eval.max_depth`); the member defaults until a host sets them.
+  VlaceLimits limits;
   std::optional<std::size_t> maxCycles;
   /// The cursor every run of this Compiler uses. spawnCursor appends to the
   /// tail of home's cursor rank, a walk over every cursor ever spawned, and
@@ -31,8 +34,9 @@ struct RunState {
 /// Every run is capped, even when the arena has its own work fuel: the arena
 /// is a second governor, not a replacement for the cycle cap.
 std::size_t cycleBudget(LowerContext &ctx) {
-  const auto limit = ctx.state().cardState<RunState>(Card::Scalars).maxCycles;
-  return std::min(limit.value_or(defaultMaxCycles), defaultMaxCycles);
+  const auto &state = ctx.state().cardState<RunState>(Card::Scalars);
+  return std::min(state.maxCycles.value_or(state.limits.maxCycles),
+                  state.limits.maxCycles);
 }
 
 /// Releases a run's cursor on every exit, failure included, as the VQL request
@@ -70,31 +74,33 @@ inline constexpr std::size_t closureEnvironmentCeiling = 1U << 28;
 /// default): a lazy list or an IO loop of a few thousand steps spends about 250
 /// per step and was refused with "activation frame backing-cell limit
 /// exceeded" long before the cycle budget. The ceiling a VLace run raises it to
-/// is the most one run can allocate: a run executes at most defaultMaxCycles
+/// is the most one run can allocate: a run executes at most `vlace.run.max_cycles`
 /// opcodes, an InvokeFrame is one opcode, and it allocates at most
 /// maxLocalsPerFrame cells. The cycle cap and the arena's own work fuel are
 /// what bound a run; this ceiling only keeps the VM's lifetime counter from
 /// firing first. Saturates on a platform whose size_t cannot hold the product.
 [[nodiscard]] constexpr std::size_t
-backingCellCeiling(const std::size_t maxLocalsPerFrame) noexcept {
+backingCellCeiling(const std::size_t maxCycles,
+                   const std::size_t maxLocalsPerFrame) noexcept {
   if (maxLocalsPerFrame != 0 &&
-      defaultMaxCycles >
-          std::numeric_limits<std::size_t>::max() / maxLocalsPerFrame)
+      maxCycles > std::numeric_limits<std::size_t>::max() / maxLocalsPerFrame)
     return std::numeric_limits<std::size_t>::max();
-  return defaultMaxCycles * maxLocalsPerFrame;
+  return maxCycles * maxLocalsPerFrame;
 }
 
 class RunLimits {
 public:
-  explicit RunLimits(zigzag::vortex::VortexVM &vm)
+  RunLimits(zigzag::vortex::VortexVM &vm, const VlaceLimits &limits)
       : vm_(vm), frame_(vm.frameLimits()), closure_(vm.closureLimits()) {
     auto frame = frame_;
-    // A lazy recursion needs more than the VM's default depth, so a run has at
-    // least `evaluationNestingBudget`; a setting that raises the depth beyond
-    // it is honoured.
-    frame.maxDepth        = std::max(frame.maxDepth, evaluationNestingBudget);
+    // A lazy recursion needs more than the VM's default depth, so vlace has
+    // its own row, which replaces `vortex.frame.max_depth` for the run in
+    // either direction: lower or higher, with no floor beneath it.
+    frame.maxDepth        = limits.maxDepth;
+    frame.maxDepthRow     = kVlaceEvalMaxDepthKey;
     frame.maxBackingCells = std::max(
-        frame.maxBackingCells, backingCellCeiling(frame.maxLocalsPerFrame));
+        frame.maxBackingCells,
+        backingCellCeiling(limits.maxCycles, frame.maxLocalsPerFrame));
     vm_.setFrameLimits(frame);
     auto closure = closure_;
     closure.maxValuesCreated =
@@ -175,12 +181,17 @@ Compiler *setCycleLimit(Compiler &compiler, std::optional<std::size_t> cycles) {
   return &compiler;
 }
 
+Compiler *setRunLimits(Compiler &compiler, const VlaceLimits &limits) {
+  compiler.lowerState().cardState<RunState>(Card::Scalars).limits = limits;
+  return &compiler;
+}
+
 Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   if (!block.entry) return result; // nothing to execute: constants only
   auto &vm = ctx.vm();
-  const RunLimits limits(vm);
-  beginEvaluation(ctx);
   auto &state = ctx.state().cardState<RunState>(Card::Scalars);
+  const RunLimits limits(vm, state.limits);
+  beginEvaluation(ctx);
   if (!state.cursor || !ctx.arena().contains(*state.cursor)) {
     state.cursor = vm.spawnCursor(*block.entry, "vlace_eval");
   } else {
@@ -190,7 +201,7 @@ Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   const CursorRelease release(vm, cursor);
   zigzag::vortex::ExecutionResult run;
   try {
-    run = vm.run(cursor, cycleBudget(ctx));
+    run = vm.run(cursor, cycleBudget(ctx), {}, kVlaceRunMaxCyclesKey);
   } catch (const std::exception &error) {
     return std::unexpected(exceptionToEval(error));
   }
@@ -227,11 +238,13 @@ driverEvaluate(const Program &prog, DriverResult partial,
   zigzag::vortex::VortexVM vm(core);
   limits.apply(vm);
   Compiler compiler(core, vm);
+  setRunLimits(compiler, limits.vlace);
   const auto driverFailure = [](const EvalError &e, std::string_view phase) {
     return std::unexpected(DriverError{.code   = e.code,
                                        .detail = e.detail,
                                        .loc    = e.loc,
-                                       .phase  = std::string(phase)});
+                                       .phase  = std::string(phase),
+                                       .limitKey = e.limitKey});
   };
   auto value = evaluateStaged(
       compiler, [&prog](LowerContext &ctx) { return lowerProgram(ctx, prog); });

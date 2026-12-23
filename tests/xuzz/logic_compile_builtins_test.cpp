@@ -371,7 +371,7 @@ TEST(LogicCompileBuiltinsTest, DeepRuntimeExpressionRespectsTheCycleBudget) {
               std::string::npos)
         << err.what();
   }
-  p.compiler.stdlib().setLogicCycleBudget(kDefaultLogicCycleBudget);
+  p.compiler.stdlib().setLogicCycleBudget(zigzag::vortex::LogicLimits{}.maxCycles);
   EXPECT_EQ(p.all("X is 2 + 2.", "X"), (Strings{"4"}));
 }
 

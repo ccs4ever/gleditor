@@ -247,11 +247,18 @@ struct FaultCause {
   }
 };
 
+/// The `system://settings` key of a limit row, a string literal with static
+/// storage (vortex/limit_keys.hpp and the row tables beside each limits
+/// struct), so a stop holds it by view.
+using LimitKey = std::string_view;
+
 /// A refusal on its way to becoming an ExecutionResult: the words for display
-/// and, separately, the kind a consumer may dispatch on.
+/// and, separately, the kind a consumer may dispatch on and, for a stop at a
+/// limit row, that row's key.
 struct Refusal {
   std::string message;
   std::optional<FaultCause> fault;
+  std::optional<LimitKey> limitKey;
 };
 
 /// VortexStdLib::runHostRoutine (and every module ABI entry) refused because
@@ -311,6 +318,12 @@ struct ExecutionResult {
   std::optional<CellRef> unregisteredOpcode;
   /// Set when a scoped evaluation (OpcodeKind::ScopedEvaluate) refused.
   std::optional<ScopedRefusal> scopedRefusal;
+  /// Set by the site that stopped at a limit that is a `system://settings`
+  /// row: that row's key, as data, so a front end names the setting without
+  /// reading `errorMessage` (design/projects/limits-as-settings.md §3.4).
+  /// Independent of `fault`: a refusal that is not a spent budget (a
+  /// descriptor that is too large) carries its key too.
+  std::optional<LimitKey> limitKey;
 
   /// The kind of refusal, whether it was stored in @c fault or implied by a
   /// contract violation.
@@ -349,7 +362,8 @@ struct ExecutionResult {
     return {.success       = false,
             .failingClause = clause,
             .errorMessage  = std::move(refusal.message),
-            .fault         = refusal.fault};
+            .fault         = refusal.fault,
+            .limitKey      = refusal.limitKey};
   }
 
   /// Marks this failure as a spent budget. Chains, so a failing site reads
@@ -360,10 +374,29 @@ struct ExecutionResult {
     return std::move(*this);
   }
 
+  /// Names the limit row this failure stopped at.
+  ExecutionResult &&limitedBy(const LimitKey key) && noexcept {
+    limitKey = key;
+    return std::move(*this);
+  }
+
+  /// A failed result that ran out of the row @p key: a spent budget, whose
+  /// counter is @p dimension where the site names one.
+  [[nodiscard]] static ExecutionResult
+  limitStop(std::string message, const LimitKey key,
+            const std::optional<BudgetDimension> dimension = std::nullopt,
+            std::optional<CellRef> clause                  = std::nullopt) {
+    auto stop     = budgetFailure(std::move(message), dimension, clause);
+    stop.limitKey = key;
+    return stop;
+  }
+
   /// Types a failure built from a caught exception: a BudgetExhausted becomes
-  /// a Budget fault; anything else stays untyped.
+  /// a Budget fault; anything else stays untyped. A stop that names its row
+  /// (BudgetExhausted, LimitExceeded) carries the key on.
   ExecutionResult &&causedBy(const std::exception &cause) && noexcept {
     if (const auto kind = faultOf(cause)) fault = *kind;
+    if (const auto key = zigzag::limitKeyOf(cause)) limitKey = *key;
     return std::move(*this);
   }
 };

@@ -91,7 +91,7 @@ int main(int argc, char *argv[]) {
     const auto &f = compiled.error();
     std::cerr << "viconc: " << f.loc.line << ":" << f.loc.column << ": "
               << static_cast<int>(f.code) << ": "
-              << xanadu::namingTheRow(f.detail, limits.get()) << "\n";
+              << xanadu::namingTheRow(f.detail, std::nullopt, limits.get()) << "\n";
     return 1;
   }
   if (program.get<bool>("--emit")) {

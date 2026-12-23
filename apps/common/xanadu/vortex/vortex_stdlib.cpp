@@ -4895,9 +4895,8 @@ VortexStdLib::zzPromote(CellRef root, std::optional<std::size_t> maxOps) {
   extraRoots.insert(extraRoots.end(), shadows.begin(), shadows.end());
 
   zigzag::PromotionBudget budget{};
-  if (maxOps) {
-    budget.maxOps = *maxOps;
-  }
+  budget.maxOps = static_cast<std::uint32_t>(
+      maxOps.value_or(stdLimits_.promoteMaxCells));
 
   auto promoted =
       zigzag::promote(*boundStore_, boundStore_->primaryCurrentVersion(),
@@ -4938,14 +4937,17 @@ std::optional<std::string> VortexStdLib::envGetVar(std::string_view key) {
 
 // -- Module 12: std:io --------------------------------------------------------
 std::optional<std::string> VortexStdLib::ioReadFile(std::string_view path) {
-  constexpr std::size_t kMaxInputBytes = 67108864; // 64 MiB
   std::ifstream file(std::string(path), std::ios::binary | std::ios::ate);
   if (!file.is_open()) {
     return std::nullopt;
   }
   const auto size = file.tellg();
-  if (size < 0 || static_cast<std::size_t>(size) > kMaxInputBytes) {
+  if (size < 0) {
     return std::nullopt;
+  }
+  if (static_cast<std::size_t>(size) > stdLimits_.maxInputBytes) {
+    throw zigzag::LimitExceeded("std:io input exceeds its byte limit",
+                                limit_key::kIoMaxInputBytes);
   }
   chargeWork(core_.arena(), static_cast<std::size_t>(size));
   file.seekg(0, std::ios::beg);
@@ -4957,7 +4959,6 @@ std::optional<std::string> VortexStdLib::ioReadFile(std::string_view path) {
 }
 
 std::optional<std::string> VortexStdLib::ioReadStdin() {
-  constexpr std::size_t kMaxInputBytes = 67108864; // 64 MiB
   std::string result;
   constexpr std::size_t kChunkSize = 65536;
   std::vector<char> buffer(kChunkSize);
@@ -4965,8 +4966,10 @@ std::optional<std::string> VortexStdLib::ioReadStdin() {
     std::cin.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const auto count = std::cin.gcount();
     if (count <= 0) break;
-    if (result.size() + static_cast<std::size_t>(count) > kMaxInputBytes) {
-      return std::nullopt;
+    if (result.size() + static_cast<std::size_t>(count) >
+        stdLimits_.maxInputBytes) {
+      throw zigzag::LimitExceeded("std:io input exceeds its byte limit",
+                                  limit_key::kIoMaxInputBytes);
     }
     chargeWork(core_.arena(), static_cast<std::size_t>(count));
     result.append(buffer.data(), static_cast<std::size_t>(count));

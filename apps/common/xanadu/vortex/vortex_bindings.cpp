@@ -17,8 +17,10 @@ namespace {
 
 constexpr std::string_view descriptorTag = zigzag::vortexBindingsDescriptorTag;
 
-BindingsDescriptorError error(std::string message) {
-  return {.message = std::move(message)};
+BindingsDescriptorError
+error(std::string message,
+      const std::optional<LimitKey> limitKey = std::nullopt) {
+  return {.message = std::move(message), .limitKey = limitKey};
 }
 
 bool exhausted(const SequenceIteratorState &state, ArenaManifold &arena,
@@ -54,19 +56,23 @@ void validateSnapshot(const ArenaManifold &arena,
   const auto slots = snapshot.cellReferences.size() + snapshot.streams.size() +
                      snapshot.iterators.size();
   if (slots > limits.maxSlots)
-    throw std::length_error("binding snapshot exceeds the slot limit");
+    throw zigzag::LimitExceeded("binding snapshot exceeds the slot limit",
+                                limit_key::kBindingsMaxSlots);
   if (slots > limits.maxReferences)
-    throw std::length_error("binding snapshot exceeds the reference limit");
+    throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                limit_key::kBindingsMaxReferences);
   std::size_t references = slots;
   std::size_t work       = 0;
   const auto inspect     = [&] {
     if (remaining) {
       if (*remaining == 0)
-        throw std::length_error("binding descriptor inspection limit exceeded");
+        throw zigzag::LimitExceeded("binding descriptor inspection limit exceeded",
+                                limit_key::kBindingsMaxInspectionWork);
       --*remaining;
     } else {
       if (work >= limits.maxInspectionWork)
-        throw std::length_error("binding validation inspection limit exceeded");
+        throw zigzag::LimitExceeded("binding validation inspection limit exceeded",
+                                limit_key::kBindingsMaxInspectionWork);
       ++work;
     }
     arena.consumeWork();
@@ -75,7 +81,8 @@ void validateSnapshot(const ArenaManifold &arena,
   typedSlots.reserve(slots);
   const auto addReference = [&] {
     if (references >= limits.maxReferences)
-      throw std::length_error("binding snapshot exceeds the reference limit");
+      throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                limit_key::kBindingsMaxReferences);
     ++references;
   };
   for (const auto &[slot, target] : snapshot.cellReferences) {
@@ -91,7 +98,8 @@ void validateSnapshot(const ArenaManifold &arena,
       throw std::invalid_argument("invalid or overlapping stream binding");
     if (members.size() >
         limits.maxReferences - std::min(references, limits.maxReferences))
-      throw std::length_error("binding snapshot exceeds the reference limit");
+      throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                limit_key::kBindingsMaxReferences);
     for (const auto member : members) {
       inspect();
       if (!arena.contains(member))
@@ -113,7 +121,8 @@ void inspect(const ArenaManifold &arena, std::size_t *remaining,
              const std::size_t count = 1) {
   if (remaining) {
     if (count > *remaining)
-      throw std::length_error("binding descriptor inspection limit exceeded");
+      throw zigzag::LimitExceeded("binding descriptor inspection limit exceeded",
+                                limit_key::kBindingsMaxInspectionWork);
     *remaining -= count;
   }
   for (std::size_t i = 0; i < count; ++i) arena.consumeWork();
@@ -167,10 +176,12 @@ VortexVM *VortexVM::setBindingsLimits(const LogicalBindingsLimits limits) {
 
 ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
                                                  const CellRef cursor) {
-  const auto fail = [opcode](std::string message) {
+  const auto fail = [opcode](std::string message,
+                             const std::optional<LimitKey> key = std::nullopt) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
-                           .errorMessage  = std::move(message)};
+                           .errorMessage  = std::move(message),
+                           .limitKey      = key};
   };
   if (!activeCursor_ || *activeCursor_ != cursor)
     return fail("RestoreBindings requires a cursor without live control state");
@@ -218,7 +229,8 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
     return fail("RestoreBindings requires exactly one descriptor operand");
   const auto root       = *named;
   const auto descriptor = bindingsDescriptor(root);
-  if (!descriptor) return fail(descriptor.error().message);
+  if (!descriptor)
+    return fail(descriptor.error().message, descriptor.error().limitKey);
   // A descriptor is code metadata. Its literal identity must never be resolved
   // through the register maps that it is about to replace.
   for (const auto &relation : arena.dimensionsOf(root)) {
@@ -325,7 +337,8 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
           limits.maxSlots -
               std::min(cellReferences_.size() + streamSlots_.size(),
                        limits.maxSlots))
-    fail("binding snapshot exceeds the slot limit");
+    throw zigzag::LimitExceeded("binding snapshot exceeds the slot limit",
+                                limit_key::kBindingsMaxSlots);
   std::size_t plannedReferences =
       cellReferences_.size() + streamSlots_.size() + iteratorSlots_.size();
   for (const auto &[slot, target] : cellReferences_) {
@@ -338,23 +351,28 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
       if (found->second->size() >
           limits.maxReferences -
               std::min(plannedReferences, limits.maxReferences))
-        fail("binding snapshot exceeds the reference limit");
+        throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                    limit_key::kBindingsMaxReferences);
       plannedReferences += found->second->size();
     }
   }
   if (plannedReferences > limits.maxReferences)
-    fail("binding snapshot exceeds the reference limit");
+    throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                limit_key::kBindingsMaxReferences);
   std::size_t references = 0;
   std::size_t work       = 0;
   const auto addWork     = [&] {
     if (work >= limits.maxInspectionWork)
-      fail("binding snapshot exceeds the inspection-work limit");
+      throw zigzag::LimitExceeded(
+          "binding snapshot exceeds the inspection-work limit",
+          limit_key::kBindingsMaxInspectionWork);
     ++work;
     core_.arena().consumeWork();
   };
   const auto addRef = [&] {
     if (references >= limits.maxReferences)
-      fail("binding snapshot exceeds the reference limit");
+      throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                  limit_key::kBindingsMaxReferences);
     ++references;
     addWork();
   };
@@ -383,7 +401,8 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
             : std::span<const CellRef>{*found->second};
     if (items.size() >
         limits.maxReferences - std::min(references + 1, limits.maxReferences))
-      fail("binding snapshot exceeds the reference limit");
+      throw zigzag::LimitExceeded("binding snapshot exceeds the reference limit",
+                                  limit_key::kBindingsMaxReferences);
     addRef();
     for (const auto member : items) {
       addWork();
@@ -433,15 +452,17 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
 
 std::expected<CellRef, BindingsDescriptorError>
 VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
-  const auto fail = [](std::string message)
+  const auto fail = [](std::string message,
+                         const std::optional<LimitKey> key = std::nullopt)
       -> std::expected<CellRef, BindingsDescriptorError> {
-    return std::unexpected(error(std::move(message)));
+    return std::unexpected(error(std::move(message), key));
   };
   const auto limits    = bindingsLimits_;
   const auto slotCount = snapshot.cellReferences.size() +
                          snapshot.streams.size() + snapshot.iterators.size();
   if (slotCount > limits.maxSlots)
-    return fail("binding descriptor exceeds the slot limit");
+    return fail("binding descriptor exceeds the slot limit",
+                limit_key::kBindingsMaxSlots);
   if (!core_.dims().runtimeObjectClaim)
     return fail("Vortex runtime-object dimension is unavailable");
   try {
@@ -467,9 +488,11 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
     const auto addRecord = [&](std::string_view role,
                                std::optional<CellRef> named) {
       if (records >= limits.maxDescriptorRecords)
-        throw std::length_error("binding descriptor record limit exceeded");
+        throw zigzag::LimitExceeded("binding descriptor record limit exceeded",
+                                limit_key::kBindingsMaxDescriptorRecords);
       if (role.size() > limits.maxMetadataBytes)
-        throw std::length_error("binding descriptor metadata limit exceeded");
+        throw zigzag::LimitExceeded("binding descriptor metadata limit exceeded",
+                                limit_key::kBindingsMaxMetadataBytes);
       const CellRef record = arena.makeCell(role);
       // A record names a cell by being a reference to it; a binding with no
       // target is a record that names nothing.
@@ -512,15 +535,16 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
     savepoint.commit();
     return root;
   } catch (const std::exception &exception) {
-    return fail(exception.what());
+    return fail(exception.what(), zigzag::limitKeyOf(exception));
   }
 }
 
 std::expected<ParsedBindingsDescriptor, BindingsDescriptorError>
 VortexVM::bindingsDescriptor(const CellRef root) const try {
-  const auto fail = [](std::string message)
+  const auto fail = [](std::string message,
+                         const std::optional<LimitKey> key = std::nullopt)
       -> std::expected<ParsedBindingsDescriptor, BindingsDescriptorError> {
-    return std::unexpected(error(std::move(message)));
+    return std::unexpected(error(std::move(message), key));
   };
   const auto &arena = core_.arena();
   const auto limits = bindingsLimits_;
@@ -638,11 +662,11 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
   try {
     validateSnapshot(arena, parsed.snapshot, limits, &remaining);
   } catch (const std::exception &exception) {
-    return fail(exception.what());
+    return fail(exception.what(), zigzag::limitKeyOf(exception));
   }
   return parsed;
 } catch (const std::exception &exception) {
-  return std::unexpected(error(exception.what()));
+  return std::unexpected(error(exception.what(), zigzag::limitKeyOf(exception)));
 }
 
 void VortexVM::restoreBindings(const RuntimeBindingSnapshot &snapshot) {
@@ -670,13 +694,15 @@ void VortexVM::restoreBindings(const RuntimeBindingSnapshot &snapshot) {
   const auto limits = bindingsLimits_;
   validateSnapshot(core_.arena(), snapshot, limits);
   if (bindingRestores_ >= limits.maxRestores)
-    throw std::length_error("binding restore count limit exceeded");
+    throw zigzag::LimitExceeded("binding restore count limit exceeded",
+                                limit_key::kBindingsMaxRestores);
   const std::size_t slots = snapshot.cellReferences.size() +
                             snapshot.streams.size() + snapshot.iterators.size();
   if (slots > limits.maxSlots ||
       slots > limits.maxRestoredSlots -
                   std::min(bindingSlotsRestored_, limits.maxRestoredSlots))
-    throw std::length_error("binding restore slot limit exceeded");
+    throw zigzag::LimitExceeded("binding restore slot limit exceeded",
+                                limit_key::kBindingsMaxRestoredSlots);
   std::size_t refs = slots;
   for (const auto &[slot, target] : snapshot.cellReferences) {
     (void)slot;
@@ -686,14 +712,18 @@ void VortexVM::restoreBindings(const RuntimeBindingSnapshot &snapshot) {
     (void)slot;
     if (members.size() >
         limits.maxReferences - std::min(refs, limits.maxReferences))
-      throw std::length_error("binding restore reference limit exceeded");
+      throw zigzag::LimitExceeded("binding restore reference limit exceeded",
+                                  limit_key::kBindingsMaxReferences);
     refs += members.size();
   }
   if (refs > limits.maxReferences ||
       refs >
           limits.maxRestoredReferences - std::min(bindingReferencesRestored_,
                                                   limits.maxRestoredReferences))
-    throw std::length_error("binding restore reference limit exceeded");
+    throw zigzag::LimitExceeded("binding restore reference limit exceeded",
+                                refs > limits.maxReferences
+                                    ? limit_key::kBindingsMaxReferences
+                                    : limit_key::kBindingsMaxRestoredReferences);
 
   CellReferenceMap cellReferences;
   StreamMap streams;

@@ -219,7 +219,7 @@ TEST(VortexCallLimitsTest, EachDefaultIsTheLimitItInherits) {
   EXPECT_EQ(limits.callMaxCells, FrameLimits{}.maxBackingCells);
   EXPECT_EQ(limits.callMaxDepth, FrameLimits{}.maxDepth);
   EXPECT_EQ(limits.callMaxFuel,
-            10 * static_cast<std::uint64_t>(xanadu::LogicLimits{}.maxCycles));
+            10 * static_cast<std::uint64_t>(zigzag::vortex::LogicLimits{}.maxCycles));
   EXPECT_EQ(limits.meshMaxArtifactNodes, mesh::SyntaxLimits{}.artifactNodes);
 }
 

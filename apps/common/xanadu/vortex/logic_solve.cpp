@@ -32,7 +32,7 @@ std::vector<CellRef> VortexStdLib::stdlibPredicates() const {
 logic::CompileContext
 VortexStdLib::makeLogicContext(std::span<const CellRef> customPredicates) {
   return logic::makeCompileContext(core_, vm_, *this, customPredicates,
-                                   logicMaxCycles_);
+                                   logicLimits_.maxCycles);
 }
 
 bool VortexStdLib::solveOnce(CellRef goal,
@@ -56,7 +56,7 @@ bool VortexStdLib::solveOnce(std::span<const CellRef> goals,
 std::vector<LogicSolution>
 VortexStdLib::solveQuery(CellRef goal,
                          std::span<const CellRef> customPredicates,
-                         std::size_t maxSolutions) {
+                         std::optional<std::size_t> maxSolutions) {
   return solveQuery(std::span<const CellRef>{&goal, 1}, customPredicates,
                     maxSolutions);
 }
@@ -64,7 +64,7 @@ VortexStdLib::solveQuery(CellRef goal,
 std::vector<LogicSolution>
 VortexStdLib::solveQuery(std::span<const CellRef> goals,
                          std::span<const CellRef> customPredicates,
-                         std::size_t maxSolutions) {
+                         std::optional<std::size_t> maxSolutions) {
   std::vector<LogicSolution> solutions;
   solve(
       goals,
@@ -79,7 +79,7 @@ VortexStdLib::solveQuery(std::span<const CellRef> goals,
 bool VortexStdLib::solve(CellRef goal,
                          std::function<bool(const LogicSolution &)> onSolution,
                          std::span<const CellRef> customPredicates,
-                         std::size_t maxSolutions) {
+                         std::optional<std::size_t> maxSolutions) {
   return solve(std::span<const CellRef>{&goal, 1}, std::move(onSolution),
                customPredicates, maxSolutions);
 }
@@ -87,9 +87,11 @@ bool VortexStdLib::solve(CellRef goal,
 bool VortexStdLib::solve(std::span<const CellRef> goals,
                          std::function<bool(const LogicSolution &)> onSolution,
                          std::span<const CellRef> customPredicates,
-                         std::size_t maxSolutions) {
+                         std::optional<std::size_t> maxSolutions) {
   auto context = makeLogicContext(customPredicates);
-  return logic::compileAndRunQuery(context, goals, onSolution, maxSolutions);
+  return logic::compileAndRunQuery(
+      context, goals, onSolution,
+      maxSolutions.value_or(logicLimits_.maxSolutions));
 }
 
 } // namespace zigzag::vortex

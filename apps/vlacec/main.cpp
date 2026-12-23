@@ -101,7 +101,7 @@ int main(int argc, char *argv[]) {
   auto result = driver.run(source);
   if (!result) {
     std::cerr << xanadu::namingTheRow(Driver::formatError(result.error()),
-                                      driver.limitsInForce())
+                                      result.error().limitKey, limits.get())
               << "\n";
     return 1;
   }

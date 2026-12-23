@@ -20,6 +20,8 @@
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/vortex/worker_context.hpp"
+#include "common/xanadu/vpl/vpl_engine.hpp"
+#include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
 namespace xanadu {
@@ -62,10 +64,24 @@ std::vector<LimitEntry> buildRegistry() {
   std::vector<LimitEntry> entries;
   add(entries, &EngineLimits::abi, zigzag::vortex::kRuntimeLimitRows);
   add(entries, &EngineLimits::frame, zigzag::vortex::kFrameLimitRows);
-  add(entries, &EngineLimits::logic, kLogicLimitRows);
+  add(entries, &EngineLimits::logic, zigzag::vortex::kLogicLimitRows);
   add(entries, &EngineLimits::shape, zigzag::vortex::kShapeLimitRows);
   add(entries, &EngineLimits::scheduler, kSchedulerLimitRows);
   add(entries, &EngineLimits::vagent, vagent::kPolicyLimitRows);
+  // L2 rows, grouped.
+  add(entries, &EngineLimits::step, zigzag::vortex::kStepLimitRows);
+  add(entries, &EngineLimits::closure, zigzag::vortex::kClosureLimitRows);
+  add(entries, &EngineLimits::guard, zigzag::vortex::kGuardLimitRows);
+  add(entries, &EngineLimits::choice, zigzag::vortex::kChoiceLimitRows);
+  add(entries, &EngineLimits::bindings, zigzag::vortex::kBindingsLimitRows);
+  add(entries, &EngineLimits::projection,
+      zigzag::vortex::kProjectionLimitRows);
+  add(entries, &EngineLimits::orParallel,
+      zigzag::vortex::kOrParallelLimitRows);
+  add(entries, &EngineLimits::stdlib, zigzag::vortex::kStdLibLimitRows);
+  add(entries, &EngineLimits::vql, vql::kVqlRunLimitRows);
+  add(entries, &EngineLimits::vpl, vpl::kVplRunLimitRows);
+  add(entries, &EngineLimits::vlace, vlace::kVlaceLimitRows);
   return entries;
 }
 
@@ -171,17 +187,37 @@ void EngineLimits::apply(zigzag::vortex::WorkerContext &context) const {
 }
 
 void EngineLimits::apply(zigzag::vortex::VortexVM &vm) const {
-  vm.setFrameLimits(frame);
+  vm.setFrameLimits(frame)
+      ->setClosureLimits(closure)
+      ->setGuardLimits(guard)
+      ->setScopedChoiceLimits(choice)
+      ->setBindingsLimits(bindings)
+      ->setProjectionLimits(projection)
+      ->setStepLimits(step);
 }
 
 void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
   stdlib.setGoalIterationBound(abi.goalMaxIterations)
       ->setModuleClosureBound(abi.moduleMaxClosureCells)
-      ->setLogicCycleBudget(logic.maxCycles);
+      ->setLogicLimits(logic)
+      ->setStdLibLimits(stdlib);
 }
 
 void EngineLimits::apply(vql::VQLEngine &engine) const {
   engine.setShapeLimits(shape);
+}
+
+void EngineLimits::apply(vql::QueryExecutionOptions &options) const {
+  options.maxCycles = vql.maxCycles;
+}
+
+void EngineLimits::apply(vpl::VPLEngine &engine) const {
+  engine.setCycleBudget(vpl.maxCycles);
+}
+
+void EngineLimits::apply(
+    zigzag::vortex::OrParallelCoordinator &coordinator) const {
+  coordinator.setLimits(orParallel);
 }
 
 std::vector<SettingSpec> seedLimitSpecs() {

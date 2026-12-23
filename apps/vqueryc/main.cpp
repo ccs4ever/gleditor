@@ -175,7 +175,7 @@ int main(int argc, char *argv[]) {
   auto result = compiler.compile(ast, options);
   if (!result.success) {
     std::cerr << "Compilation failed: "
-              << xanadu::namingTheRow(result.errorMessage, limits.get())
+              << xanadu::namingTheRow(result.errorMessage, std::nullopt, limits.get())
               << "\n";
     return 1;
   }

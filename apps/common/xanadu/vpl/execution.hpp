@@ -9,7 +9,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
+#include "common/xanadu/vpl/run_limits.hpp"
 
 namespace xanadu::vpl {
 
@@ -21,6 +23,9 @@ struct ExecutionError {
     Budget
   } stage{Stage::Compile};
   std::string message;
+  /// The `system://settings` row a limit stop names; data, never read from
+  /// the message.
+  std::optional<zigzag::vortex::LimitKey> limitKey;
 };
 
 struct ExecutionResult {
@@ -45,21 +50,16 @@ inline constexpr std::string_view enclosureDimensionName = "d.enclosure";
 unplacedBranchTarget(const zigzag::vortex::VortexVM &vm,
                      std::span<const zigzag::CellRef> chain);
 
-/// The cycle budget an evaluation gets unless the caller sets one. It mirrors
-/// the default of VortexVM::run (vortex_vm.hpp), which this layer does not own;
-/// keep the two equal.
-inline constexpr std::size_t kDefaultCycleBudget = 100000;
-
 class Executor {
 public:
   Executor(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm)
       : core_(core), vm_(vm) {}
 
   [[nodiscard]] std::expected<ExecutionResult, ExecutionError>
-  execute(std::string_view source, std::size_t maxCycles = kDefaultCycleBudget,
+  execute(std::string_view source, std::size_t maxCycles = VplRunLimits{}.maxCycles,
           bool optimize = false);
   [[nodiscard]] std::expected<ExecutionResult, ExecutionError>
-  execute(const AstNode &ast, std::size_t maxCycles = kDefaultCycleBudget,
+  execute(const AstNode &ast, std::size_t maxCycles = VplRunLimits{}.maxCycles,
           bool optimize = false);
 
   Executor *setVariable(std::string_view name, VplView value);
@@ -81,7 +81,7 @@ public:
   /// is compile plus this; it is public so a graph assembled by hand can be
   /// run and its result read back through exactly the same code.
   [[nodiscard]] std::expected<ExecutionResult, ExecutionError>
-  run(CompilationResult compiled, std::size_t maxCycles = kDefaultCycleBudget);
+  run(CompilationResult compiled, std::size_t maxCycles = VplRunLimits{}.maxCycles);
 
 private:
   zigzag::vortex::VortexCore &core_;

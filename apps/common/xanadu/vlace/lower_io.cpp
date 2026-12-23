@@ -329,11 +329,13 @@ driverEvaluateIO(const Program &prog, DriverResult partial, std::istream &in,
   zigzag::vortex::VortexVM vm(core);
   limits.apply(vm);
   Compiler compiler(core, vm);
+  setRunLimits(compiler, limits.vlace);
   const auto driverFailure = [](const EvalError &e, std::string_view phase) {
     return std::unexpected(DriverError{.code   = e.code,
                                        .detail = e.detail,
                                        .loc    = e.loc,
-                                       .phase  = std::string(phase)});
+                                       .phase  = std::string(phase),
+                                       .limitKey = e.limitKey});
   };
 
   LowerContext ctx(compiler);

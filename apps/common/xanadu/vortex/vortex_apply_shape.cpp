@@ -150,7 +150,9 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     for (const auto &rule : plan->mask)
       maskTable.emplace(rule.dimension, rule.keep);
     if (maskTable.size() > projectionLimits_.maxRules)
-      return fail("ApplyShape rule limit exceeded").spentBudget();
+      return fail("ApplyShape rule limit exceeded")
+          .spentBudget()
+          .limitedBy(limit_key::kProjectionMaxRules);
 
     // Everything the step writes, boxes included, is undone on any refusal.
     zigzag::ArenaSavepoint savepoint(arena);

@@ -747,11 +747,18 @@ EpistemicCallResult VortexStdLib::callEpistemicEx(
     }
   }
 
-  const std::size_t traversalWork =
-      std::max<std::size_t>(65536, maxCycles * 64);
-  const std::size_t byteLimit = std::max<std::size_t>(1048576, maxCycles * 64);
+  const auto &grant = stdLimits_;
+  const std::size_t traversalWork = std::max<std::size_t>(
+      grant.epistemicMinTraversalWork, maxCycles * grant.epistemicWorkPerCycle);
+  const std::size_t byteLimit = std::max<std::size_t>(
+      grant.epistemicMinBytes, maxCycles * grant.epistemicWorkPerCycle);
   const ScopedEvaluationLimits callLimits{
-      traversalWork, byteLimit, 32, 4096, maxCycles, 32,
+      traversalWork,
+      byteLimit,
+      grant.epistemicMaxScopeDepth,
+      grant.epistemicMaxFields,
+      maxCycles,
+      grant.epistemicMaxNestedScopes,
   };
   ScopeLimitsGuard limitsGuard{vm_, vm_.scopedEvaluationLimits(), false};
   if (!vm_.setScopedEvaluationLimits(callLimits)) {

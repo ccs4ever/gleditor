@@ -17,8 +17,6 @@ namespace zigzag::vortex {
 
 namespace {
 
-constexpr std::size_t maxSparkPathSteps = 65'535;
-
 void writeU8(std::string &out, const std::uint8_t v) {
   out.push_back(static_cast<char>(v));
 }
@@ -96,9 +94,11 @@ bool readStr(std::string_view &in, std::string &out) {
 
 } // namespace
 
-std::string encodeOrParallelSpark(const OrParallelSpark &spark) {
-  if (spark.deweyPath.size() > maxSparkPathSteps) {
-    throw std::length_error("OR-parallel path exceeds its wire limit");
+std::string encodeOrParallelSpark(const OrParallelSpark &spark,
+                                  const OrParallelLimits &limits) {
+  if (spark.deweyPath.size() > limits.maxPathSteps) {
+    throw zigzag::LimitExceeded("OR-parallel path exceeds its wire limit",
+                                limit_key::kOrParallelMaxPathSteps);
   }
   std::string out;
   out.append("ORSP", 4);
@@ -121,7 +121,8 @@ std::string encodeOrParallelSpark(const OrParallelSpark &spark) {
   return out;
 }
 
-std::optional<OrParallelSpark> decodeOrParallelSpark(std::string_view bytes) {
+std::optional<OrParallelSpark>
+decodeOrParallelSpark(std::string_view bytes, const OrParallelLimits &limits) {
   if (bytes.size() < 4 || bytes.substr(0, 4) != "ORSP") {
     return std::nullopt;
   }
@@ -132,7 +133,7 @@ std::optional<OrParallelSpark> decodeOrParallelSpark(std::string_view bytes) {
   std::uint32_t pathLen = 0;
   if (!readU8(bytes, modelRaw) ||
       modelRaw > static_cast<std::uint8_t>(SparkModelKind::ShadowDeltaPrefix) ||
-      !readU32(bytes, pathLen) || pathLen > maxSparkPathSteps) {
+      !readU32(bytes, pathLen) || pathLen > limits.maxPathSteps) {
     return std::nullopt;
   }
   out.model = (modelRaw == 0) ? SparkModelKind::OracleRecompute
@@ -208,7 +209,7 @@ OrParallelCoordinator::exportSparkFromVictim(VortexVM &victimVm,
   if (choices.empty()) return std::optional<OrParallelSpark>{};
 
   const auto &oldest = choices.front();
-  if (oldest.deweyPath.size() > maxSparkPathSteps) {
+  if (oldest.deweyPath.size() > limits_.maxPathSteps) {
     return std::unexpected{ArenaRefusal::PrefixLimitExceeded};
   }
   const bool shadowDelta = oldest.cyclesSinceRoot >= cycleThreshold_;
@@ -366,7 +367,10 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     const std::function<std::optional<std::string>(VortexCore &, VortexVM &)>
         &extractSolution,
     OrParallelCoordinator &coordinator, std::stop_token stopToken,
-    const std::size_t maxCycles, const abi::VmSetup &setup) {
+    const std::optional<std::size_t> maxCyclesOrDefault,
+    const abi::VmSetup &setup) {
+  const std::size_t maxCycles =
+      maxCyclesOrDefault.value_or(coordinator.limits().maxCycles);
   if (stopToken.stop_requested() || coordinator.isPruned(spark.deweyKey)) {
     return ExecutionResult{.success           = false,
                            .contractViolation = ContractViolationKind::None,
@@ -466,7 +470,8 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
   ExecutionResult lastResult{.success = false};
   bool anySuccess = false;
   while (!stopToken.stop_requested() && !coordinator.isPruned(spark.deweyKey)) {
-    auto res   = workerVm.run(*cursor, maxCycles, stopToken);
+    auto res   = workerVm.run(*cursor, maxCycles, stopToken,
+                              limit_key::kOrParallelMaxCycles);
     lastResult = res;
     if (res.success && !stopToken.stop_requested()) {
       anySuccess = true;

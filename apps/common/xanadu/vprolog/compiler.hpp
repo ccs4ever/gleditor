@@ -67,9 +67,11 @@ public:
   [[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
   moduleOf(std::string path, std::string versionLabel);
 
-  /// Runs @p query on the VM; every solution, up to @p maxSolutions.
+  /// Runs @p query on the VM; every solution, up to @p maxSolutions, or up to
+  /// `vprolog.solve.max_solutions` when none is given.
   std::vector<zigzag::vortex::LogicSolution>
-  solve(const CompiledQuery &query, std::size_t maxSolutions = 100);
+  solve(const CompiledQuery &query,
+        std::optional<std::size_t> maxSolutions = std::nullopt);
 
   /// True when @p query has a solution.
   bool solveOnce(const CompiledQuery &query);
