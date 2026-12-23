@@ -166,7 +166,8 @@ it and expose it as a documented setting or grant limit").
 
 1. Define `vagent.max_source_disagreements` (e.g. default 8): when conflicting assertions for a key
    exceed this cap, older/less trusted sources are evicted to limbo or rejected.
-1. Define `vagent.epistemic.max_sources_per_fact` (e.g. default 32): cap the `+d.source` rank length.
+1. Define `vagent.epistemic.max_sources_per_fact` (e.g. default 32): cap the `+d.source` rank
+   length.
 1. Document the cost and behavior when limits are reached (eviction with `-P` emission vs. refusal).
 
 ### 5. (§4.2, line 681 & §4.5, line 780) NativeSkill::cancel must be non-blocking
