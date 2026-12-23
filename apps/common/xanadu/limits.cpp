@@ -173,30 +173,30 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, evidenceGroup, &evidence::EvidenceLimits::credential,
       evidence::kCredentialLimitRows);
   // L7.
-  add(entries, store, &StoreLimits::sessionContainer,
+  add(entries, &EngineLimits::store, &StoreLimits::sessionContainer,
       kSessionContainerLimitRows);
-  add(entries, store, &StoreLimits::pieceCache, kPieceCacheLimitRows);
-  add(entries, store, &StoreLimits::lmdbCache, kLmdbCacheLimitRows);
-  add(entries, publication, &PublicationLimits::inbox, kInboxLimitRows);
-  add(entries, publication, &PublicationLimits::outbox, kOutboxLimitRows);
-  add(entries, publication, &PublicationLimits::discovery,
+  add(entries, &EngineLimits::store, &StoreLimits::pieceCache, kPieceCacheLimitRows);
+  add(entries, &EngineLimits::store, &StoreLimits::lmdbCache, kLmdbCacheLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::inbox, kInboxLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::outbox, kOutboxLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::discovery,
       kDiscoveryLimitRows);
-  add(entries, publication, &PublicationLimits::subscription,
+  add(entries, &EngineLimits::publication, &PublicationLimits::subscription,
       kSubscriptionLimitRows);
-  add(entries, publication, &PublicationLimits::linkExchange,
+  add(entries, &EngineLimits::publication, &PublicationLimits::linkExchange,
       kLinkExchangeLimitRows);
-  add(entries, swarm, &SwarmLimits::session, kSwarmSessionLimitRows);
-  add(entries, swarm, &SwarmLimits::peer, kSwarmPeerLimitRows);
-  add(entries, swarm, &SwarmLimits::rendezvous, kSwarmRendezvousLimitRows);
-  add(entries, swarm, &SwarmLimits::wait, kSwarmWaitLimitRows);
-  add(entries, swarm, &SwarmLimits::bencode, kBencodeLimitRows);
-  add(entries, peerIdentity, &identity::IdentityLimits::hashcash,
+  add(entries, &EngineLimits::swarm, &SwarmLimits::session, kSwarmSessionLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::peer, kSwarmPeerLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::rendezvous, kSwarmRendezvousLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::wait, kSwarmWaitLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::bencode, kBencodeLimitRows);
+  add(entries, &EngineLimits::peerIdentity, &identity::IdentityLimits::hashcash,
       identity::kHashcashLimitRows);
-  add(entries, peerIdentity, &identity::IdentityLimits::actorQueue,
+  add(entries, &EngineLimits::peerIdentity, &identity::IdentityLimits::actorQueue,
       identity::kActorQueueLimitRows);
-  add(entries, interaction, &InteractionLimits::view, kViewLimitRows);
-  add(entries, interaction, &InteractionLimits::link, kLinkLimitRows);
-  add(entries, interaction, &InteractionLimits::collaborator,
+  add(entries, &EngineLimits::interaction, &InteractionLimits::view, kViewLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::link, kLinkLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::collaborator,
       kCollaboratorLimitRows);
   return entries;
 }
