@@ -49,10 +49,6 @@ constexpr std::string_view kQueryName = "<query>";
 // are tried first), and a name that is in no table keeps the recorded ruling:
 // an unknown predicate fails without an error. Delete a row when a card lowers
 // it; the dispatch then reaches that card's emitter first.
-// The widest relation (vortex_param/5) plus headroom for a
-// provider a later card adds; only bounds the wrong-arity lookup below.
-constexpr std::size_t kMaxRelationArity = 8;
-
 struct OwnedGoal {
   std::string_view name;
   std::size_t arity;
@@ -615,7 +611,8 @@ void emitUnknownPredicate(CompileContext &ctx, FrameScope &scope, Chain &chain,
   // A relation called at an arity it lacks is a mistake about a builtin the
   // system does own, so it is named instead of failing like an unknown user
   // predicate (which keeps the recorded fail-quietly ruling).
-  for (std::size_t arity = 0; arity <= kMaxRelationArity; ++arity) {
+  for (std::size_t arity = 0;
+       arity <= ctx.stdlib.logicLimits().maxRelationArity; ++arity) {
     if (arity != key.arity &&
         ctx.relations.find(PredicateKey{key.name, arity}) != nullptr)
       refuseUnlowered("P1", key.display() + " is not a relation; " + key.name +
@@ -775,7 +772,7 @@ void emitUserCall(CompileContext &ctx, FrameScope &scope, Chain &chain,
 // -- Query lowering -----------------------------------------------------------
 
 LoweredQuery lowerQuery(CompileContext &ctx, std::span<const CellRef> goals) {
-  const FrameLimitScope limits(ctx.vm);
+  const FrameLimitScope limits(ctx.vm, ctx.stdlib.logicLimits());
   const PredicateKey key{std::string(kQueryName), 0};
 
   LoweredQuery lowered;
@@ -835,7 +832,8 @@ LoweredQuery lowerQuery(CompileContext &ctx, std::span<const CellRef> goals) {
 
 struct SolutionDriver::Impl {
   Impl(CompileContext &context, const LoweredQuery &lowered)
-      : ctx(context), query(lowered), limits(context.vm),
+      : ctx(context), query(lowered),
+        limits(context.vm, context.stdlib.logicLimits()),
         mark(context.core.arena().mark()), baseDepth(context.vm.choiceDepth()),
         startCycles(context.vm.totalCycles()),
         sentinel(context.vm.mintOpcode(OpcodeKind::Halt, "#LOGIC_EXHAUSTED")),
@@ -894,7 +892,15 @@ DriveOutcome SolutionDriver::next() {
 
   const auto result = vm.run(impl.cursor, remaining);
   if (!result.success) {
-    if (result.budgetExhausted()) return DriveOutcome::BudgetSpent;
+    if (result.budgetDimension() == zigzag::BudgetDimension::Cycles)
+      return DriveOutcome::BudgetSpent;
+    // Any other spent budget (frame depth, locals, arena fuel) says what it
+    // ran out of, and names its own row when it has one, instead of being
+    // reported as the cycle budget.
+    if (result.limitKey && result.budgetExhausted())
+      throw zigzag::BudgetExhausted(result.errorMessage, *result.limitKey);
+    if (const auto dimension = result.budgetDimension())
+      throw zigzag::BudgetExhausted(result.errorMessage, *dimension);
     throw std::runtime_error("Prolog resolution failed: " +
                              result.errorMessage);
   }
@@ -968,7 +974,7 @@ bool compileAndRunQuery(
   if (goals.empty()) return true;
   if (maxSolutions == 0) return false;
 
-  const FrameLimitScope limits(ctx.vm);
+  const FrameLimitScope limits(ctx.vm, ctx.stdlib.logicLimits());
   const CompileArea area(ctx);
   // A provider is only needed when some relation is registered; with none, no
   // RelationNext can be emitted and the VM hook stays untouched.
@@ -982,10 +988,11 @@ bool compileAndRunQuery(
     case DriveOutcome::Exhausted:
       return true;
     case DriveOutcome::BudgetSpent:
-      throw std::runtime_error(
+      throw zigzag::BudgetExhausted(
           "Prolog resolution exceeded its cycle budget of " +
-          std::to_string(ctx.maxCycles) + " after " + std::to_string(reported) +
-          " solutions");
+              std::to_string(ctx.maxCycles) + " after " +
+              std::to_string(reported) + " solutions",
+          limit_key::kLogicMaxCycles);
     case DriveOutcome::Solution:
       break;
     }

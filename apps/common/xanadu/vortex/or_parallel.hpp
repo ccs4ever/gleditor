@@ -7,6 +7,7 @@
 #ifndef COMMON_XANADU_VORTEX_OR_PARALLEL_HPP
 #define COMMON_XANADU_VORTEX_OR_PARALLEL_HPP
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -29,6 +30,32 @@ namespace zigzag::vortex {
 
 inline constexpr std::uint64_t kRecomputeCycleThreshold = 10000;
 
+/// Bounds of OR-parallel search: the steps one spark's worker may take, and
+/// the longest Dewey path a spark may carry. The path is also what the wire
+/// form encodes (a u32 count of u16 steps), so a hostile spark cannot name a
+/// longer one than this.
+struct OrParallelLimits {
+  std::size_t maxCycles{100'000};
+  std::size_t maxPathSteps{65'535};
+  bool operator==(const OrParallelLimits &) const = default;
+};
+
+/// The `OrParallelLimits` settings, in the order they are seeded. A step is a
+/// u16, so a path longer than 65'535 is not a wire form this build writes.
+inline constexpr std::array kOrParallelLimitRows{
+    xanadu::limitRow<&OrParallelLimits::maxCycles>(
+        limit_key::kOrParallelMaxCycles, "VM steps",
+        "VM steps one OR-parallel spark's worker may take before it stops "
+        "with a budget fault"),
+    xanadu::limitRow<&OrParallelLimits::maxPathSteps>(
+        limit_key::kOrParallelMaxPathSteps, "steps",
+        "the longest Dewey path one OR-parallel spark may carry, in "
+        "choice-point steps",
+        "its wire form encodes a path as a count of 16-bit steps, so it "
+        "cannot exceed 65535",
+        xanadu::LimitBounds{.min = 1, .max = 65'535}),
+};
+
 enum class SparkModelKind : std::uint8_t {
   OracleRecompute   = 0,
   ShadowDeltaPrefix = 1,
@@ -45,10 +72,13 @@ struct OrParallelSpark {
   std::optional<ArenaManifold::PrefixSnapshot> prefixSnapshot{};
 };
 
-[[nodiscard]] std::string encodeOrParallelSpark(const OrParallelSpark &spark);
+[[nodiscard]] std::string
+encodeOrParallelSpark(const OrParallelSpark &spark,
+                      const OrParallelLimits &limits = {});
 
 [[nodiscard]] std::optional<OrParallelSpark>
-decodeOrParallelSpark(std::string_view bytes);
+decodeOrParallelSpark(std::string_view bytes,
+                      const OrParallelLimits &limits = {});
 
 [[nodiscard]] bool isDeweySubtreeOf(std::string_view candidateDeweyKey,
                                     std::string_view prunedPrefix) noexcept;
@@ -80,6 +110,14 @@ public:
   setCycleThreshold(std::uint64_t cycleThreshold) noexcept {
     cycleThreshold_ = cycleThreshold;
     return this;
+  }
+
+  OrParallelCoordinator *setLimits(const OrParallelLimits &limits) noexcept {
+    limits_ = limits;
+    return this;
+  }
+  [[nodiscard]] const OrParallelLimits &limits() const noexcept {
+    return limits_;
   }
 
   OrParallelCoordinator *
@@ -128,7 +166,8 @@ public:
       const std::function<std::optional<std::string>(VortexCore &, VortexVM &)>
           &extractSolution,
       OrParallelCoordinator &coordinator, std::stop_token stopToken = {},
-      std::size_t maxCycles = 100000, const abi::VmSetup &setup = {});
+      std::optional<std::size_t> maxCycles = std::nullopt,
+      const abi::VmSetup &setup            = {});
 
   [[nodiscard]] std::vector<OrParallelSolution> orderedSolutions() const;
   [[nodiscard]] std::vector<CellRef> submissionRankCells() const;
@@ -139,6 +178,7 @@ private:
   void rebuildSubmissionRankLocked();
 
   std::uint64_t cycleThreshold_{kRecomputeCycleThreshold};
+  OrParallelLimits limits_;
   ArenaManifold arena_;
   VortexCore core_;
   DimRef dimOr_{noCell};

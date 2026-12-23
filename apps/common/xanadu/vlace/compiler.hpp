@@ -67,6 +67,9 @@ struct EvalError {
   CompileError code{CompileError::UnboundIdentifier};
   std::string detail;
   SourceLocation loc{};
+  /// The `system://settings` row a limit stop names; data from the VM stop,
+  /// never read from `detail`.
+  std::optional<zigzag::vortex::LimitKey> limitKey;
 };
 
 class Compiler {

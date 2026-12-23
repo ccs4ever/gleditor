@@ -43,8 +43,6 @@ ExecutionResult cursorlessScopeRefusal(CellRef opcode) {
                          .scopedRefusal = ScopedRefusal::InvalidOperands};
 }
 
-constexpr std::size_t maxParameterPipelineInstructions = 1000;
-
 bool sourceMutatingPrimitive(const OpcodeKind kind, const std::size_t arity) {
   const auto from = opcodeInfo(kind).sourceMutatingFrom;
   return from && arity >= *from;
@@ -83,7 +81,8 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
   const auto add    = [&](const std::size_t amount) {
     if (count > limit || amount > limit - count) {
       throw zigzag::BudgetExhausted(
-          "scoped choice snapshot entry limit exceeded");
+          "scoped choice snapshot entry limit exceeded",
+          limit_key::kChoiceMaxSnapshotEntries);
     }
     for (std::size_t index = 0; index < amount; ++index) {
       arena.consumeWork();
@@ -270,7 +269,8 @@ std::size_t guardCapturedCells(const RuntimeGuardStack &guards,
         arena.consumeWork();
       }
       if (argument.size() > std::numeric_limits<std::size_t>::max() - total)
-        throw zigzag::BudgetExhausted("guard captured-cell budget exceeded");
+        throw zigzag::BudgetExhausted("guard captured-cell budget exceeded",
+                                      limit_key::kGuardMaxCapturedCells);
       total += argument.size();
     }
   }
@@ -328,6 +328,11 @@ VortexVM *VortexVM::setGuardLimits(const GuardLimits limits) {
 
 VortexVM *VortexVM::setProjectionLimits(const ProjectionLimits limits) {
   projectionLimits_ = limits;
+  return this;
+}
+
+VortexVM *VortexVM::setStepLimits(const StepLimits limits) {
+  stepLimits_ = limits;
   return this;
 }
 
@@ -1616,14 +1621,15 @@ VortexVM::planMaskRemovals(const OpcodeKind kind,
                            const std::vector<CellRef> &inputs,
                            const bool alwaysSkipStoreRefIndex) {
   const std::string_view name = opcodeInfo(kind).identifier;
-  const auto fail             = [name](const std::string_view message) {
-    return std::unexpected(
-        Refusal{std::string{name} + " " + std::string{message}, std::nullopt});
+  const auto fail             = [name](const std::string_view message,
+                           const std::optional<LimitKey> key = std::nullopt) {
+    return std::unexpected(Refusal{
+        std::string{name} + " " + std::string{message}, std::nullopt, key});
   };
   try {
     auto &arena = core_.arena();
     if ((inputs.size() - 2) / 2 > projectionLimits_.maxRules)
-      return fail("rule limit exceeded");
+      return fail("rule limit exceeded", limit_key::kProjectionMaxRules);
     for (const auto slot : inputs)
       if (!arena.contains(slot)) return fail("input slot is missing");
 
@@ -1657,7 +1663,8 @@ VortexVM::planMaskRemovals(const OpcodeKind kind,
     return planMaskRemovalsFor(name, *owner, *defaultKeep, rules,
                                alwaysSkipStoreRefIndex);
   } catch (const std::exception &error) {
-    return std::unexpected(Refusal{error.what(), faultOf(error)});
+    return std::unexpected(
+        Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)});
   }
 }
 
@@ -1670,10 +1677,13 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
     return std::unexpected(
         Refusal{std::string{name} + " " + std::string{message}, std::nullopt});
   };
-  // A spent limit is a budget refusal whichever opcode asked.
-  const auto exceeded = [name](const std::string_view message) {
-    return std::unexpected(Refusal{
-        std::string{name} + " " + std::string{message}, FaultKind::Budget});
+  // A spent limit is a budget refusal whichever opcode asked, and names the
+  // row it ran out of.
+  const auto exceeded = [name](const std::string_view message,
+                               const LimitKey key) {
+    return std::unexpected(
+        Refusal{std::string{name} + " " + std::string{message},
+                FaultKind::Budget, key});
   };
   try {
     auto &arena            = core_.arena();
@@ -1742,20 +1752,24 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
         case zigzag::EffectiveLinkRefusal::NameResolutionRequired:
           return fail("requires explicit foreign dimension mappings");
         case zigzag::EffectiveLinkRefusal::LimitExceeded:
-          return exceeded("effective-link snapshot limit exceeded");
+          // The arena names no cap; the work cap bounds the scan as a whole.
+          return exceeded("effective-link snapshot limit exceeded",
+                          limit_key::kProjectionMaxSnapshotWork);
         case zigzag::EffectiveLinkRefusal::InvalidDimensionDirectory:
           return fail("Vortex dimension directory is invalid");
         }
       }
       if (projected->size() > projectionLimits_.maxLinksPerOwner)
-        return exceeded("owner link limit exceeded");
+        return exceeded("owner link limit exceeded",
+                        limit_key::kProjectionMaxLinksPerOwner);
       for (const auto &row : *projected) {
         planRow(row.dim, row.pos, row.neg);
       }
     } else {
       const auto links = arena.dimensionsOf(*owner);
       if (links.size() > projectionLimits_.maxLinksPerOwner)
-        return exceeded("owner link limit exceeded");
+        return exceeded("owner link limit exceeded",
+                        limit_key::kProjectionMaxLinksPerOwner);
       const std::vector<DimLink> snapshot(links.begin(), links.end());
       for (const auto &link : snapshot) {
         const auto asNeighbor = [](const std::optional<CellRef> neighbor)
@@ -1774,7 +1788,8 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
                                         : std::nullopt,
                     .removals     = std::move(removals)};
   } catch (const std::exception &error) {
-    return std::unexpected(Refusal{error.what(), faultOf(error)});
+    return std::unexpected(
+        Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)});
   }
 }
 
@@ -1818,9 +1833,10 @@ ExecutionResult VortexVM::executeMaskLinks(const CellRef opcode,
 std::optional<Refusal> VortexVM::removeMaskedLinks(const std::string_view name,
                                                    const MaskPlan &plan) {
   const auto fail = [name](const std::string_view message,
-                           const std::optional<FaultKind> kind = std::nullopt) {
+                           const std::optional<FaultKind> kind = std::nullopt,
+                           const std::optional<LimitKey> key   = std::nullopt) {
     return std::optional<Refusal>{
-        Refusal{std::string{name} + " " + std::string{message}, kind}};
+        Refusal{std::string{name} + " " + std::string{message}, kind, key}};
   };
   try {
     auto &arena             = core_.arena();
@@ -1834,7 +1850,7 @@ std::optional<Refusal> VortexVM::removeMaskedLinks(const std::string_view name,
       std::size_t preflightWork = 0;
       if (preflightWork >= projectionLimits_.maxSnapshotWork) {
         return fail("store-ref index preflight limit exceeded",
-                    FaultKind::Budget);
+                    FaultKind::Budget, limit_key::kProjectionMaxSnapshotWork);
       }
       preflightWork++;
       arena.consumeWork();
@@ -1845,7 +1861,7 @@ std::optional<Refusal> VortexVM::removeMaskedLinks(const std::string_view name,
       for (const auto &removal : removals) {
         if (preflightWork >= projectionLimits_.maxSnapshotWork) {
           return fail("store-ref index preflight limit exceeded",
-                      FaultKind::Budget);
+                      FaultKind::Budget, limit_key::kProjectionMaxSnapshotWork);
         }
         preflightWork++;
         arena.consumeWork();
@@ -1864,7 +1880,7 @@ std::optional<Refusal> VortexVM::removeMaskedLinks(const std::string_view name,
     savepoint.commit();
     return std::nullopt;
   } catch (const std::exception &error) {
-    return Refusal{error.what(), faultOf(error)};
+    return Refusal{error.what(), faultOf(error), zigzag::limitKeyOf(error)};
   }
 }
 
@@ -1965,15 +1981,17 @@ VortexVM::executeProbeNamedLink(const CellRef opcode,
       return fail("ProbeNamedLink direction must be exactly +1 or -1");
 
     // A dimension name is bounded like any other contract text.
-    constexpr std::size_t maxNameBytes = 64 * 1024;
-    const auto fragments               = core_.arena().contentOf(inputs[1]);
+    const std::size_t maxNameBytes = stepLimits_.maxNameBytes;
+    const auto fragments           = core_.arena().contentOf(inputs[1]);
     if (fragments.size() > maxNameBytes)
-      return fail("ProbeNamedLink dimension name has too many text fragments");
+      return fail("ProbeNamedLink dimension name has too many text fragments")
+          .limitedBy(limit_key::kStepMaxNameBytes);
     std::size_t nameBytes = 0;
     for (const auto &fragment : fragments) {
       core_.arena().consumeWork();
       if (fragment.length > maxNameBytes - nameBytes)
-        return fail("ProbeNamedLink dimension name exceeds the text limit");
+        return fail("ProbeNamedLink dimension name exceeds the text limit")
+            .limitedBy(limit_key::kStepMaxNameBytes);
       nameBytes += static_cast<std::size_t>(fragment.length);
     }
     for (std::size_t byte = 0; byte < nameBytes; ++byte)
@@ -2064,7 +2082,8 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
       choiceStack_, [](const ChoicePoint &choice) { return choice.scoped; }));
   if ((addScoped || scopes != 0) &&
       choiceStack_.size() >= scopedChoiceLimits_.maxDepth) {
-    throw zigzag::BudgetExhausted("scoped choice total depth limit exceeded");
+    throw zigzag::BudgetExhausted("scoped choice total depth limit exceeded",
+                                  limit_key::kChoiceMaxDepth);
   }
 #define VORTEX_VIEW_INIT(member, field, type, cls, restore, group, backing)    \
   VORTEX_CELL_TABLE_##restore(member, )
@@ -2077,7 +2096,8 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
   if (!addScoped && (!oraclePath_.empty() || cutCallback_)) {
     if (total == scopedChoiceLimits_.maxSnapshotEntries)
       throw zigzag::BudgetExhausted(
-          "scoped choice snapshot entry limit exceeded");
+          "scoped choice snapshot entry limit exceeded",
+          limit_key::kChoiceMaxSnapshotEntries);
     core_.arena().consumeWork();
     ++total;
   }
@@ -2087,13 +2107,14 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
     if (entries > scopedChoiceLimits_.maxSnapshotEntries -
                       std::min(total, scopedChoiceLimits_.maxSnapshotEntries)) {
       throw zigzag::BudgetExhausted(
-          "scoped choice snapshot entry limit exceeded");
+          "scoped choice snapshot entry limit exceeded",
+          limit_key::kChoiceMaxSnapshotEntries);
     }
     total += entries;
   }
   if (total > scopedChoiceLimits_.maxSnapshotEntries) {
-    throw zigzag::BudgetExhausted(
-        "scoped choice snapshot entry limit exceeded");
+    throw zigzag::BudgetExhausted("scoped choice snapshot entry limit exceeded",
+                                  limit_key::kChoiceMaxSnapshotEntries);
   }
 }
 
@@ -2397,7 +2418,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
   };
   auto pipeOp = core_.getPipelineHead(paramCell);
   std::unordered_set<CellRef> preflightSeen;
-  std::size_t preflightLimit = maxParameterPipelineInstructions;
+  std::size_t preflightLimit = stepLimits_.maxParameterPipeline;
   auto preflightOp           = pipeOp;
   while (preflightOp && preflightLimit-- > 0) {
     core_.arena().consumeWork();
@@ -2434,8 +2455,9 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
         core_.arena().linked(*preflightOp, core_.dims().spin, DimVector::POS);
   }
   if (preflightOp)
-    throw std::length_error("parameter pipeline length limit exceeded");
-  std::size_t limit = maxParameterPipelineInstructions;
+    throw zigzag::LimitExceeded("parameter pipeline length limit exceeded",
+                                limit_key::kStepMaxParameterPipeline);
+  std::size_t limit = stepLimits_.maxParameterPipeline;
   while (pipeOp && limit-- > 0) {
     auto kindOpt    = getOpcodeKind(*pipeOp);
     OpcodeKind kind = kindOpt ? *kindOpt : OpcodeKind::Nop;
@@ -2541,7 +2563,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
             if (!guard || !known.insert(guard->token).second) continue;
             if (group.participants.size() >= guardLimits_.maxGroupParticipants)
               throw zigzag::BudgetExhausted(
-                  "mutation-group participant limit exceeded");
+                  "mutation-group participant limit exceeded",
+                  limit_key::kGuardMaxGroupParticipants);
             group.participants.push_back(guard);
           }
         }
@@ -2727,7 +2750,9 @@ ExecutionResult VortexVM::executeGuardOpcode(const OpcodeKind kind,
             ? std::make_shared<const std::vector<RuntimeGuardRef>>()
             : current->second;
     if (!currentStack || currentStack->size() >= guardLimits_.maxGuards)
-      return fail("guard count budget limit exceeded").spentBudget();
+      return fail("guard count budget limit exceeded")
+          .spentBudget()
+          .limitedBy(limit_key::kGuardMaxGuards);
     const CellRef output = runtimeSlot(outputs.front());
     if (!arena.contains(output) || getOpcodeKind(output) ||
         streamSlots_.contains(output) || iteratorSlots_.contains(output) ||
@@ -2745,9 +2770,14 @@ ExecutionResult VortexVM::executeGuardOpcode(const OpcodeKind kind,
       return fail("PushGuard diagnostic must be a direct text cell");
     const auto diagnostic =
         boundedText(arena, diagnosticCell, guardLimits_.maxDiagnosticBytes);
-    if (!diagnostic || diagnostic->empty())
-      return fail("PushGuard diagnostic exceeds its text budget or is empty")
-          .spentBudget();
+    if (!diagnostic || diagnostic->empty()) {
+      auto refused = fail("PushGuard diagnostic exceeds its text budget or "
+                          "is empty")
+                         .spentBudget();
+      // A diagnostic that is too long is a limit stop; an empty one is not.
+      if (!diagnostic) refused.limitKey = limit_key::kGuardMaxDiagnosticBytes;
+      return refused;
+    }
 
     auto guards = std::make_shared<std::vector<RuntimeGuardRef>>(*currentStack);
     std::size_t captured = guardCapturedCells(currentStack, arena);
@@ -2758,11 +2788,15 @@ ExecutionResult VortexVM::executeGuardOpcode(const OpcodeKind kind,
           guardCapturedCells(pending->second->guards, arena);
       if (pendingCells > guardLimits_.maxCapturedCells -
                              std::min(captured, guardLimits_.maxCapturedCells))
-        return fail("guard captured-cell budget limit exceeded").spentBudget();
+        return fail("guard captured-cell budget limit exceeded")
+            .spentBudget()
+            .limitedBy(limit_key::kGuardMaxCapturedCells);
       captured += pendingCells;
     }
     if (captured > guardLimits_.maxCapturedCells)
-      return fail("guard captured-cell budget limit exceeded").spentBudget();
+      return fail("guard captured-cell budget limit exceeded")
+          .spentBudget()
+          .limitedBy(limit_key::kGuardMaxCapturedCells);
     std::vector<std::vector<CellRef>> arguments;
     arguments.reserve(descriptor->argumentPorts.size());
     for (std::size_t index = 0; index < descriptor->argumentPorts.size();
@@ -2776,7 +2810,8 @@ ExecutionResult VortexVM::executeGuardOpcode(const OpcodeKind kind,
         const auto remaining = guardLimits_.maxCapturedCells - captured;
         if (cells.size() >= remaining)
           throw zigzag::BudgetExhausted(
-              "guard captured-cell budget limit exceeded");
+              "guard captured-cell budget limit exceeded",
+              limit_key::kGuardMaxCapturedCells);
         if (descriptor->argumentPorts[index].kind == FramePortKind::Cell &&
             !cells.empty())
           throw std::runtime_error(
@@ -2788,7 +2823,9 @@ ExecutionResult VortexVM::executeGuardOpcode(const OpcodeKind kind,
         return fail("PushGuard Cell capture resolved to multiple cells");
       if (cells.size() > guardLimits_.maxCapturedCells -
                              std::min(captured, guardLimits_.maxCapturedCells))
-        return fail("guard captured-cell budget limit exceeded").spentBudget();
+        return fail("guard captured-cell budget limit exceeded")
+            .spentBudget()
+            .limitedBy(limit_key::kGuardMaxCapturedCells);
       captured += cells.size();
       arguments.push_back(std::move(cells));
     }
@@ -2945,7 +2982,9 @@ ExecutionResult VortexVM::executeMutationScopeOpcode(const OpcodeKind kind,
     if (guardLimits_.maxGuardScopes == 0 ||
         (scopes != guardScopes_.end() && scopes->second &&
          scopes->second->size() >= guardLimits_.maxGuardScopes))
-      return fail("guard-scope depth limit exceeded").spentBudget();
+      return fail("guard-scope depth limit exceeded")
+          .spentBudget()
+          .limitedBy(limit_key::kGuardMaxScopes);
     const auto guards          = guardStacks_.find(cursor);
     const std::size_t baseline = guards == guardStacks_.end() || !guards->second
                                      ? 0
@@ -3073,7 +3112,9 @@ ExecutionResult VortexVM::executeMutationScopeOpcode(const OpcodeKind kind,
                             ? 0
                             : groups->second->size();
     if (depth >= guardLimits_.maxMutationGroupDepth)
-      return fail("mutation-group depth limit exceeded").spentBudget();
+      return fail("mutation-group depth limit exceeded")
+          .spentBudget()
+          .limitedBy(limit_key::kGuardMaxGroupDepth);
     const CellRef output = runtimeSlot(outputs.front());
     if (!validOutput(output))
       return fail(
@@ -3176,7 +3217,9 @@ ExecutionResult VortexVM::executeMutationScopeOpcode(const OpcodeKind kind,
       arena.consumeWork();
       if (!participant || !known.insert(participant->token).second) continue;
       if (parent.participants.size() >= guardLimits_.maxGroupParticipants)
-        return fail("mutation-group participant limit exceeded").spentBudget();
+        return fail("mutation-group participant limit exceeded")
+            .spentBudget()
+            .limitedBy(limit_key::kGuardMaxGroupParticipants);
       parent.participants.push_back(participant);
     }
   }
@@ -3256,14 +3299,16 @@ GuardDriveResult VortexVM::driveGuardValidation(const CellRef cursor,
   if (!arena.linked(resumeOpcode, core_.dims().spin, false))
     return fail("guard validation requires a continuation");
   if (guards->size() > guardLimits_.maxGuards) {
-    auto spent            = fail("guard count budget limit exceeded");
-    spent.execution.fault = FaultKind::Budget;
+    auto spent               = fail("guard count budget limit exceeded");
+    spent.execution.fault    = FaultKind::Budget;
+    spent.execution.limitKey = limit_key::kGuardMaxGuards;
     return spent;
   }
   const auto captured = guardCapturedCells(guards, arena);
   if (captured > guardLimits_.maxCapturedCells) {
     auto spent            = fail("guard captured-cell budget limit exceeded");
     spent.execution.fault = FaultKind::Budget;
+    spent.execution.limitKey = limit_key::kGuardMaxCapturedCells;
     return spent;
   }
   zigzag::ArenaSavepoint scratchSavepoint(arena);
@@ -5339,7 +5384,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       return {.success       = false,
               .failingClause = opcode,
               .errorMessage  = error.what(),
-              .fault         = faultOf(error)};
+              .fault         = faultOf(error),
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
     break;
   }
@@ -5462,8 +5508,8 @@ ExecutionResult VortexVM::step(CellRef cursor) {
       groups != mutationGroups_.end() && groups->second &&
       !groups->second->empty() && guardLimits_.maxMutationGroupCycles == 0) {
     abortOwnedMutationGroups(cursor, std::nullopt);
-    return ExecutionResult::budgetFailure("mutation-group cycle limit exceeded",
-                                          std::nullopt);
+    return ExecutionResult::limitStop("mutation-group cycle limit exceeded",
+                                      limit_key::kGuardMaxGroupCycles);
   }
   if (const auto groups = mutationGroups_.find(cursor);
       groups != mutationGroups_.end() && groups->second &&
@@ -5473,8 +5519,8 @@ ExecutionResult VortexVM::step(CellRef cursor) {
                    guardLimits_.maxMutationGroupCycles;
       })) {
     abortOwnedMutationGroups(cursor, std::nullopt);
-    return ExecutionResult::budgetFailure("mutation-group cycle limit exceeded",
-                                          std::nullopt);
+    return ExecutionResult::limitStop("mutation-group cycle limit exceeded",
+                                      limit_key::kGuardMaxGroupCycles);
   }
   if (!scopedFrames_.empty()) {
     if (scopedFrames_.back().cursor != cursor) {
@@ -5503,7 +5549,8 @@ ExecutionResult VortexVM::step(CellRef cursor) {
   } catch (const std::exception &error) {
     result = {.success      = false,
               .errorMessage = error.what(),
-              .fault        = faultOf(error)};
+              .fault        = faultOf(error),
+              .limitKey     = zigzag::limitKeyOf(error)};
   }
   if (!result.success) abortOwnedMutationGroups(cursor, std::nullopt);
   return result;
@@ -5642,7 +5689,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     } catch (const std::exception &error) {
       return {.success      = false,
               .errorMessage = error.what(),
-              .fault        = faultOf(error)};
+              .fault        = faultOf(error),
+              .limitKey     = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -5668,7 +5716,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success       = false,
               .failingClause = *op,
               .errorMessage  = error.what(),
-              .fault         = faultOf(error)};
+              .fault         = faultOf(error),
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
   if (kind == OpcodeKind::RestoreBindings) {
@@ -5680,7 +5729,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success       = false,
               .failingClause = *op,
               .errorMessage  = error.what(),
-              .fault         = faultOf(error)};
+              .fault         = faultOf(error),
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -5707,7 +5757,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success       = false,
               .failingClause = *op,
               .errorMessage  = error.what(),
-              .fault         = faultOf(error)};
+              .fault         = faultOf(error),
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -5839,8 +5890,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         for (const auto &guard : *guards) {
           if (!guard || !known.insert(guard->token).second) continue;
           if (group.participants.size() >= guardLimits_.maxGroupParticipants)
-            return ExecutionResult::budgetFailure(
-                "mutation-group participant limit exceeded", std::nullopt, *op);
+            return ExecutionResult::limitStop(
+                "mutation-group participant limit exceeded",
+                limit_key::kGuardMaxGroupParticipants, std::nullopt, *op);
           group.participants.push_back(guard);
         }
       }
@@ -6149,7 +6201,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     } catch (const std::exception &error) {
       return {.success      = false,
               .errorMessage = error.what(),
-              .fault        = faultOf(error)};
+              .fault        = faultOf(error),
+              .limitKey     = zigzag::limitKeyOf(error)};
     }
   }
 
@@ -6185,7 +6238,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       } catch (const std::exception &error) {
         return {.success      = false,
                 .errorMessage = error.what(),
-                .fault        = faultOf(error)};
+                .fault        = faultOf(error),
+                .limitKey     = zigzag::limitKeyOf(error)};
       }
     }
   }
@@ -6207,7 +6261,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   } catch (const std::exception &error) {
     return {.success      = false,
             .errorMessage = error.what(),
-            .fault        = faultOf(error)};
+            .fault        = faultOf(error),
+            .limitKey     = zigzag::limitKeyOf(error)};
   }
 
   // 4. Memoization Check (d.cache)
@@ -6277,7 +6332,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return {.success       = false,
               .failingClause = *op,
               .errorMessage  = error.what(),
-              .fault         = faultOf(error)};
+              .fault         = faultOf(error),
+              .limitKey      = zigzag::limitKeyOf(error)};
     }
   }
   const auto rollbackAtomicPublication = [&] {
@@ -6305,7 +6361,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       rollbackAtomicPublication();
       return {.success      = false,
               .errorMessage = error.what(),
-              .fault        = faultOf(error)};
+              .fault        = faultOf(error),
+              .limitKey     = zigzag::limitKeyOf(error)};
     }
     if (!execRes.success) {
       rollbackAtomicPublication();
@@ -6335,7 +6392,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           return {.success       = false,
                   .failingClause = *op,
                   .errorMessage  = error.what(),
-                  .fault         = faultOf(error)};
+                  .fault         = faultOf(error),
+                  .limitKey      = zigzag::limitKeyOf(error)};
         }
       } else {
         writeCellReferences(outCells, newOutputs,
@@ -6365,7 +6423,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           } catch (const std::exception &error) {
             return {.success      = false,
                     .errorMessage = error.what(),
-                    .fault        = faultOf(error)};
+                    .fault        = faultOf(error),
+                    .limitKey     = zigzag::limitKeyOf(error)};
           }
         }
       }
@@ -6473,7 +6532,8 @@ ExecutionResult VortexVM::prepareTypeContract(OpcodeKind kind, CellRef opcode) {
     }
     return {.success      = false,
             .errorMessage = error.what(),
-            .fault        = faultOf(error)};
+            .fault        = faultOf(error),
+            .limitKey     = zigzag::limitKeyOf(error)};
   }
   return {.success = true};
 }
@@ -6494,8 +6554,15 @@ VortexVM::haltOperandRefusal(const CellRef halt) const {
           row.identifier, inputs.size(), outputs.size())};
 }
 
-ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
-                              std::stop_token stopToken) {
+ExecutionResult VortexVM::run(
+    CellRef cursor, const std::optional<std::size_t> maxCyclesOrDefault,
+    std::stop_token stopToken, const std::optional<LimitKey> cycleLimitKey) {
+  const std::size_t maxCycles =
+      maxCyclesOrDefault.value_or(stepLimits_.defaultRunCycles);
+  // A caller that names a ceiling names its row; the default's row is ours.
+  const std::optional<LimitKey> cycleKey =
+      maxCyclesOrDefault ? cycleLimitKey
+                         : std::optional<LimitKey>{limit_key::kRunMaxCycles};
   if (!scopedFrames_.empty() && scopedFrames_.back().cursor != cursor)
     return step(cursor);
   if (hasScopedChoices() && !scopedChoicesOwnedBy(cursor)) {
@@ -6516,10 +6583,17 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
   } const restoreRoom{*this, cycleRoom_, cycleSurcharge_};
   // Every return says how many steps it charged, so a caller can report the
   // cycles a call used without differencing totalCycles_.
-  std::size_t i      = 0;
-  const auto counted = [&i](ExecutionResult result) {
-    result.steps = i;
+  std::size_t i = 0;
+  // A spent step ceiling names the row it came from, whichever opcode body
+  // noticed it, so the stop carries its setting as data.
+  const auto keyed = [&cycleKey](ExecutionResult result) {
+    if (!result.limitKey && result.budgetDimension() == BudgetDimension::Cycles)
+      result.limitKey = cycleKey;
     return result;
+  };
+  const auto counted = [&i, &keyed](ExecutionResult result) {
+    result.steps = i;
+    return keyed(std::move(result));
   };
   for (; i < maxCycles; ++i) {
     if (stopToken.stop_requested()) {
@@ -6614,7 +6688,7 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
     auto res        = step(cursor);
     if (!res.success) {
       res.steps = i + 1 + static_cast<std::size_t>(cycleSurcharge_);
-      return res;
+      return keyed(std::move(res));
     }
     i += static_cast<std::size_t>(cycleSurcharge_);
   }

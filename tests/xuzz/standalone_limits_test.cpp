@@ -447,18 +447,17 @@ TEST_F(StandaloneLimitsTest,
 }
 
 TEST_F(StandaloneLimitsTest, VlaceMeetsTheStopWhereTheStoreSaysAndNamesTheRow) {
-  // A non-tail recursion 600 deep: past the 512 frames a vlace run has at
-  // least, inside the 700 the store raises it to (vlace ignores a depth below
-  // its own floor, so the store can only raise it).
+  // A non-tail recursion 600 deep: past the 512 frames of vlace's own row
+  // (`vlace.eval.max_depth`), inside the 700 the store raises it to.
   const std::string program =
       "-e 'letrec sum = fn n => if n == 0 then 0 else n + sum (n - 1) in sum "
       "600'";
   auto ran = run("vlace", program);
   EXPECT_NE(ran.exitCode, 0) << ran.output;
   EXPECT_THAT(ran.output, HasSubstr("activation frame depth limit exceeded"));
-  EXPECT_THAT(ran.output, HasSubstr("(vortex.frame.max_depth = 512; raise it"));
+  EXPECT_THAT(ran.output, HasSubstr("(vlace.eval.max_depth = 512; raise it"));
 
-  writeStore(settingsDir(), {{std::string{kDepthRow}, 700}});
+  writeStore(settingsDir(), {{"vlace.eval.max_depth", 700}});
   ran = run("vlace", program);
   EXPECT_EQ(ran.exitCode, 0) << ran.output;
   EXPECT_THAT(ran.output, HasSubstr("180300"));
@@ -466,7 +465,7 @@ TEST_F(StandaloneLimitsTest, VlaceMeetsTheStopWhereTheStoreSaysAndNamesTheRow) {
   ran = run("vlace", "--no-settings " + program);
   EXPECT_NE(ran.exitCode, 0) << "--no-settings is the default again";
 
-  ran = run("vlace", "--limit vortex.frame.max_depth=2000 " + program);
+  ran = run("vlace", "--limit vlace.eval.max_depth=2000 " + program);
   EXPECT_EQ(ran.exitCode, 0) << ran.output;
 }
 
@@ -517,6 +516,61 @@ TEST_F(StandaloneLimitsTest,
     EXPECT_EQ(row[1], "600") << name;
     EXPECT_EQ(row[3], "store") << name;
   }
+}
+
+// Card L2: `--limit` reaches the run-cycle row of each language, and the
+// refusal names that row from the stop's data.
+TEST_F(StandaloneLimitsTest, ALimitFlagBitesTheRunCycleRowOfEachLanguage) {
+  const std::string loop = (root_ / "loop.pl").string();
+  std::ofstream(loop) << "loop :- loop.\n";
+  const std::string count =
+      "'letrec count = fn n => if n == 0 then 0 else 1 + count (n - 1) in "
+      "count 100'";
+  struct Case {
+    std::string_view program;
+    std::string args;
+    std::string_view row;
+  };
+  const Case cases[]{
+      {"vquery",
+       "--no-settings --headless --limit vql.run.max_cycles=3 -e "
+       "'let $f := \\($n) { if $n > 0 return ($n + $self($n + -1)) else "
+       "return (0) }; return $f(20)'",
+       "vql.run.max_cycles"},
+      {"vpl",
+       "--no-settings --headless --limit vpl.run.max_cycles=1 -e '1 + 2 + 3'",
+       "vpl.run.max_cycles"},
+      {"vlace",
+       "--no-settings --headless --no-typecheck --limit "
+       "vlace.run.max_cycles=20 -e " +
+           count,
+       "vlace.run.max_cycles"},
+      {"vprolog",
+       "--no-settings --headless --limit vortex.logic.max_cycles=1000 " + loop +
+           " -e 'loop.'",
+       "vortex.logic.max_cycles"},
+  };
+  for (const auto &c : cases) {
+    const auto ran = run(c.program, c.args);
+    EXPECT_THAT(ran.output, HasSubstr(std::string{c.row} + " = "))
+        << c.program << ": " << ran.output;
+    EXPECT_THAT(ran.output, HasSubstr("raise it with --limit")) << c.program;
+  }
+}
+
+TEST_F(StandaloneLimitsTest, VlaceDepthIsItsOwnRowAndCanBeLoweredBelow512) {
+  const auto ran = run(
+      "vlace",
+      "--no-settings --headless --no-typecheck --limit vlace.eval.max_depth=20 "
+      "-e 'letrec count = fn n => if n == 0 then 0 else 1 + count (n - 1) in "
+      "count 100'");
+  EXPECT_THAT(ran.output, HasSubstr("vlace.eval.max_depth = 20")) << ran.output;
+  const auto fine = run(
+      "vlace",
+      "--no-settings --headless --no-typecheck -e 'letrec count = fn n => if n "
+      "== 0 then 0 else 1 + count (n - 1) in count 100'");
+  EXPECT_EQ(fine.exitCode, 0) << fine.output;
+  EXPECT_THAT(fine.output, HasSubstr("100"));
 }
 
 } // namespace

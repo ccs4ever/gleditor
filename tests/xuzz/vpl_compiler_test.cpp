@@ -340,7 +340,7 @@ TEST_F(VPLCompilerTest, DirectEvaluationEntryPointsRunOnTheVmOnly) {
       EXPECT_EQ(error.stage(), ExecutionError::Stage::Budget) << error.what();
     }
   }
-  engine.setCycleBudget(kDefaultCycleBudget);
+  engine.setCycleBudget(VplRunLimits{}.maxCycles);
 
   try {
     static_cast<void>(engine.evaluate("1 2 ⍤ 1 3"));

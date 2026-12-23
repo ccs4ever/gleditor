@@ -390,7 +390,7 @@ TEST(VPLEngineTest, SourceEvaluationRunsOnTheVmAndNothingElse) {
   } catch (const VPLExecutionError &error) {
     EXPECT_EQ(error.stage(), ExecutionError::Stage::Budget) << error.what();
   }
-  engine.setCycleBudget(kDefaultCycleBudget);
+  engine.setCycleBudget(VplRunLimits{}.maxCycles);
 
   // Forms the compiler does not lower are refused at compile time, by name,
   // and never interpreted: a rank conjunction (⍤) has no lowering, and an
@@ -433,7 +433,7 @@ TEST(VPLEngineTest, AstEvaluationRunsOnTheVmAndNothingElse) {
   } catch (const VPLExecutionError &error) {
     EXPECT_EQ(error.stage(), ExecutionError::Stage::Budget) << error.what();
   }
-  engine.setCycleBudget(kDefaultCycleBudget);
+  engine.setCycleBudget(VplRunLimits{}.maxCycles);
 
   Parser scrubParser("1 2 ⍤ 1 3");
   const auto scrub = scrubParser.parseProgram();

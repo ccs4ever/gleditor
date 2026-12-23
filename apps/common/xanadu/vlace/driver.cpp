@@ -4,7 +4,6 @@
  */
 #include "common/xanadu/vlace/driver.hpp"
 
-#include <algorithm>
 #include <format>
 #include <istream>
 #include <ostream>
@@ -19,13 +18,6 @@ namespace xanadu::vlace {
 std::string Driver::formatError(const DriverError &e) {
   return std::format("vlace: {}:{}: {}: {}", e.loc.line, e.loc.column,
                      compileErrorName(e.code), e.detail);
-}
-
-EngineLimits Driver::limitsInForce() const {
-  auto limits           = limits_;
-  limits.frame.maxDepth = std::max<decltype(limits.frame.maxDepth)>(
-      limits.frame.maxDepth, lower::evaluationNestingBudget);
-  return limits;
 }
 
 std::expected<std::string, DriverError>

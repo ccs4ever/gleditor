@@ -37,6 +37,7 @@
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 
+#include "common/xanadu/vortex/limit_keys.hpp"
 #include "common/xanadu/vortex/scoped_evaluation.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
@@ -109,10 +110,33 @@ struct ProjectionLimits {
   std::size_t maxSnapshotCandidates{65536};
   // Caps effective-link scans and index-axis preflight comparisons.
   std::size_t maxSnapshotWork{4'000'000};
+  bool operator==(const ProjectionLimits &) const = default;
+};
+
+/// The `ProjectionLimits` settings, in the order they are seeded.
+inline constexpr std::array kProjectionLimitRows{
+    xanadu::limitRow<&ProjectionLimits::maxRules>(
+        limit_key::kProjectionMaxRules, "rules",
+        "the most rules one mask or shape-apply opcode may carry",
+        "a larger rule table is refused before any link is read"),
+    xanadu::limitRow<&ProjectionLimits::maxLinksPerOwner>(
+        limit_key::kProjectionMaxLinksPerOwner, "links",
+        "the most links one owner cell may have for a projection to plan "
+        "over",
+        "the effective-link scan reserves twice this"),
+    xanadu::limitRow<&ProjectionLimits::maxSnapshotCandidates>(
+        limit_key::kProjectionMaxSnapshotCandidates, "links",
+        "the most candidate links one effective-link snapshot may examine"),
+    xanadu::limitRow<&ProjectionLimits::maxSnapshotWork>(
+        limit_key::kProjectionMaxSnapshotWork, "work units",
+        "the work one effective-link scan or store-ref index preflight may "
+        "spend before it stops with a budget fault"),
 };
 
 struct FrameDescriptorError {
   std::string message;
+  /// The frame limit row the descriptor was refused at, when it was one.
+  std::optional<LimitKey> limitKey;
 };
 
 enum class FramePortKind : std::uint8_t { Cell, Stream, Groups };
@@ -151,17 +175,43 @@ struct FrameLimits {
   std::size_t maxDescriptorRecords{8192};
   std::size_t maxBackingCells{1'048'576};
   std::size_t maxRetainedGroupsReferences{1'048'576};
+  /// The row a scope took a limit above from, when a scope (a logic solve, a
+  /// vlace run) replaced it with its own: the stop at that limit names this
+  /// row, because it is the one in force. Absent means the `vortex.frame.*`
+  /// row of the member itself.
+  std::optional<LimitKey> maxDepthRow;
+  std::optional<LimitKey> maxLocalsRow;
+  std::optional<LimitKey> maxDescriptorRecordsRow;
   bool operator==(const FrameLimits &) const = default;
 };
 
-/// The `FrameLimits` settings that have a row so far (the rest are card L2's).
+/// The `FrameLimits` settings, in the order they are seeded.
 inline constexpr std::array kFrameLimitRows{
     xanadu::limitRow<&FrameLimits::maxDepth>(
-        "vortex.frame.max_depth", "frames",
+        limit_key::kFrameMaxDepth, "frames",
         "activation frames a VM may nest before a call stops with a depth "
         "budget stop",
         "a recursion that is not a tail call needs one per level. A module "
         "ABI call stops at the smaller of this and vortex.call.max_depth"),
+    xanadu::limitRow<&FrameLimits::maxLocalsPerFrame>(
+        limit_key::kFrameMaxLocals, "locals",
+        "the most local slots one activation frame descriptor may hold",
+        "each activation of the frame allocates that many cells"),
+    xanadu::limitRow<&FrameLimits::maxDescriptorRecords>(
+        limit_key::kFrameMaxDescriptorRecords, "records",
+        "the most records (locals, ports and the entry) one frame "
+        "descriptor may carry",
+        "a descriptor is walked when it is made and each time it is read"),
+    xanadu::limitRow<&FrameLimits::maxBackingCells>(
+        limit_key::kFrameMaxBackingCells, "cells",
+        "the most backing cells all the frames a VM allocates may use over "
+        "its lifetime",
+        "never decremented, so a long-lived VM spends it across runs; a "
+        "frame costs one cell per local"),
+    xanadu::limitRow<&FrameLimits::maxRetainedGroupsReferences>(
+        limit_key::kFrameMaxRetainedGroups, "references",
+        "the most Groups references the frames of a VM may retain at once",
+        "a rest argument keeps one reference per value it holds"),
 };
 
 /// How ApplyClosure obtains positional actuals independently of context.
@@ -204,6 +254,8 @@ struct ClosureDescriptorError {
   /// Set where the refusal is a budget stop (the two lifetime creation caps,
   /// or a fuel or cell stop while minting); CreateClosure forwards it.
   std::optional<FaultCause> fault;
+  /// The closure limit row the refusal stopped at, when it was one.
+  std::optional<LimitKey> limitKey;
 };
 
 struct ParsedClosureDescriptor {
@@ -243,6 +295,63 @@ struct LogicalClosureLimits {
   std::size_t maxInvocationRefs{1'000'000};
   std::size_t maxMetadataBytes{1024};
   std::size_t maxMetadataRelations{64};
+  bool operator==(const LogicalClosureLimits &) const = default;
+};
+
+/// The `LogicalClosureLimits` settings, in the order they are seeded. The
+/// three that size a fixed per-closure array carry that array's size as their
+/// `max` (closureStreamCapacity, closureMetadataRelationCapacity).
+inline constexpr std::array kClosureLimitRows{
+    xanadu::limitRow<&LogicalClosureLimits::maxDescriptorRecords>(
+        limit_key::kClosureMaxDescriptorRecords, "records",
+        "the most records one closure descriptor may carry",
+        "a closure with many formals or frame inputs needs one per entry"),
+    xanadu::limitRow<&LogicalClosureLimits::maxCaptureStreams>(
+        limit_key::kClosureMaxCaptureStreams, "streams",
+        "the most capture streams one closure may close over",
+        "sizes a per-closure array, so it cannot exceed that array's 64",
+        xanadu::LimitBounds{
+            .min = 1, .max = static_cast<std::int64_t>(closureStreamCapacity)}),
+    xanadu::limitRow<&LogicalClosureLimits::maxAppliedStreams>(
+        limit_key::kClosureMaxAppliedStreams, "streams",
+        "the most arguments one closure call may apply",
+        "sizes a per-call array, so it cannot exceed that array's 64",
+        xanadu::LimitBounds{
+            .min = 1, .max = static_cast<std::int64_t>(closureStreamCapacity)}),
+    xanadu::limitRow<&LogicalClosureLimits::maxCapturedRefs>(
+        limit_key::kClosureMaxCapturedRefs, "references",
+        "the most cell references one closure value may capture",
+        "each reference is one record of the closure's environment"),
+    xanadu::limitRow<&LogicalClosureLimits::maxValueRecords>(
+        limit_key::kClosureMaxValueRecords, "records",
+        "the most records one closure value may carry"),
+    xanadu::limitRow<&LogicalClosureLimits::maxEnvironmentRecords>(
+        limit_key::kClosureMaxEnvironmentRecords, "records",
+        "the most records one closure environment may carry"),
+    xanadu::limitRow<&LogicalClosureLimits::maxValuesCreated>(
+        limit_key::kClosureMaxValuesCreated, "closures",
+        "the most closure values a VM may create over its lifetime, before "
+        "a call stops with a budget fault",
+        "a lazy program makes two per thunk, so a long lazy run raises it"),
+    xanadu::limitRow<&LogicalClosureLimits::maxEnvironmentCellsCreated>(
+        limit_key::kClosureMaxEnvironmentCells, "cells",
+        "the most closure-environment cells a VM may create over its "
+        "lifetime, before a call stops with a budget fault"),
+    xanadu::limitRow<&LogicalClosureLimits::maxInvocationRefs>(
+        limit_key::kClosureMaxInvocationRefs, "references",
+        "the most cell references one closure call may gather from its "
+        "arguments, context and captures",
+        "bounds the references one call copies into its frame"),
+    xanadu::limitRow<&LogicalClosureLimits::maxMetadataBytes>(
+        limit_key::kClosureMaxMetadataBytes, "bytes",
+        "the longest role, tag or name one closure record may carry"),
+    xanadu::limitRow<&LogicalClosureLimits::maxMetadataRelations>(
+        limit_key::kClosureMaxMetadataRelations, "relations",
+        "the most dimension relations one closure metadata cell may have",
+        "sizes a per-closure array, so it cannot exceed that array's 64",
+        xanadu::LimitBounds{
+            .min = 1,
+            .max = static_cast<std::int64_t>(closureMetadataRelationCapacity)}),
 };
 
 // Per cursor. Capture accounting includes active and pending references,
@@ -257,6 +366,34 @@ struct GuardLimits {
   std::size_t maxGroupParticipants{1024};
   // Logical VM cycles; ArenaManifold fuel still bounds lower-level work.
   std::uint64_t maxMutationGroupCycles{1'000'000};
+  bool operator==(const GuardLimits &) const = default;
+};
+
+/// The `GuardLimits` settings, in the order they are seeded.
+inline constexpr std::array kGuardLimitRows{
+    xanadu::limitRow<&GuardLimits::maxGuards>(
+        limit_key::kGuardMaxGuards, "guards",
+        "the most guards one cursor may hold at once"),
+    xanadu::limitRow<&GuardLimits::maxCapturedCells>(
+        limit_key::kGuardMaxCapturedCells, "cells",
+        "the most cells the guards of one cursor may capture, counting "
+        "duplicates"),
+    xanadu::limitRow<&GuardLimits::maxDiagnosticBytes>(
+        limit_key::kGuardMaxDiagnosticBytes, "bytes",
+        "the longest diagnostic text one guard may carry"),
+    xanadu::limitRow<&GuardLimits::maxGuardScopes>(
+        limit_key::kGuardMaxScopes, "scopes",
+        "the most guard scopes one cursor may nest"),
+    xanadu::limitRow<&GuardLimits::maxMutationGroupDepth>(
+        limit_key::kGuardMaxGroupDepth, "groups",
+        "the most mutation groups one cursor may nest"),
+    xanadu::limitRow<&GuardLimits::maxGroupParticipants>(
+        limit_key::kGuardMaxGroupParticipants, "guards",
+        "the most guards one mutation group may enrol"),
+    xanadu::limitRow<&GuardLimits::maxMutationGroupCycles>(
+        limit_key::kGuardMaxGroupCycles, "VM steps",
+        "the VM steps one mutation group may spend before it is aborted "
+        "with a budget fault"),
 };
 
 struct RuntimeGuard {
@@ -335,6 +472,21 @@ using PendingGuardMap =
 struct ScopedChoiceLimits {
   std::size_t maxDepth{128};
   std::size_t maxSnapshotEntries{1'048'576};
+  bool operator==(const ScopedChoiceLimits &) const = default;
+};
+
+/// The `ScopedChoiceLimits` settings, in the order they are seeded.
+inline constexpr std::array kChoiceLimitRows{
+    xanadu::limitRow<&ScopedChoiceLimits::maxDepth>(
+        limit_key::kChoiceMaxDepth, "choice points",
+        "the most choice points a VM may hold while a scope is open, "
+        "counting the caller's",
+        "a logic search keeps one per open alternative"),
+    xanadu::limitRow<&ScopedChoiceLimits::maxSnapshotEntries>(
+        limit_key::kChoiceMaxSnapshotEntries, "entries",
+        "the most table entries all choice-point snapshots may hold, "
+        "counting shared payloads",
+        "a snapshot is copied each time a choice point is pushed"),
 };
 
 enum class VqlComparisonKind : std::int64_t {
@@ -384,7 +536,8 @@ struct RetainedGroupsLease {
           amount > std::numeric_limits<std::size_t>::max() - current ||
           amount > limit - current)
         throw zigzag::BudgetExhausted(
-            "retained Groups reference budget exceeded");
+            "retained Groups reference budget exceeded",
+            limit_key::kFrameMaxRetainedGroups);
       if (owner->retained.compare_exchange_weak(current, current + amount,
                                                 std::memory_order_acq_rel,
                                                 std::memory_order_relaxed))
@@ -445,6 +598,8 @@ struct ParsedBindingsDescriptor {
 
 struct BindingsDescriptorError {
   std::string message;
+  /// The bindings limit row the refusal stopped at, when it was one.
+  std::optional<LimitKey> limitKey;
 };
 
 struct LogicalBindingsLimits {
@@ -457,6 +612,71 @@ struct LogicalBindingsLimits {
   std::size_t maxRestores{65'536};
   std::size_t maxRestoredSlots{1'000'000};
   std::size_t maxRestoredReferences{1'000'000};
+  bool operator==(const LogicalBindingsLimits &) const = default;
+};
+
+/// The `LogicalBindingsLimits` settings, in the order they are seeded. The
+/// descriptor-record row should stay above `max_references` by one (a root
+/// and a record each), or a full snapshot stops at it first.
+inline constexpr std::array kBindingsLimitRows{
+    xanadu::limitRow<&LogicalBindingsLimits::maxSlots>(
+        limit_key::kBindingsMaxSlots, "slots",
+        "the most runtime slots one bindings snapshot may hold"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxReferences>(
+        limit_key::kBindingsMaxReferences, "references",
+        "the most references one bindings snapshot may hold"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxDescriptorRecords>(
+        limit_key::kBindingsMaxDescriptorRecords, "records",
+        "the most records one bindings descriptor may carry",
+        "keep it above vortex.bindings.max_references by one"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxMetadataBytes>(
+        limit_key::kBindingsMaxMetadataBytes, "bytes",
+        "the longest role or tag one bindings record may carry"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxMetadataRelations>(
+        limit_key::kBindingsMaxMetadataRelations, "relations",
+        "the most dimension relations one bindings metadata cell may have"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxInspectionWork>(
+        limit_key::kBindingsMaxInspectionWork, "work units",
+        "the work one bindings snapshot or descriptor read may spend "
+        "inspecting cells"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxRestores>(
+        limit_key::kBindingsMaxRestores, "restores",
+        "the most bindings restores a VM may perform over its lifetime"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxRestoredSlots>(
+        limit_key::kBindingsMaxRestoredSlots, "slots",
+        "the most slots all bindings restores of a VM may restore in total"),
+    xanadu::limitRow<&LogicalBindingsLimits::maxRestoredReferences>(
+        limit_key::kBindingsMaxRestoredReferences, "references",
+        "the most references all bindings restores of a VM may restore in "
+        "total"),
+};
+
+/// Bounds of one VM step, and the cycles a run takes when its caller names
+/// none.
+struct StepLimits {
+  /// Instructions one parameter pipeline may hold.
+  std::size_t maxParameterPipeline{1000};
+  /// Bytes of one dimension name read by a named-link probe.
+  std::size_t maxNameBytes{64 * 1024};
+  /// VM steps `run` takes when its caller passes no ceiling.
+  std::size_t defaultRunCycles{100'000};
+  bool operator==(const StepLimits &) const = default;
+};
+
+/// The `StepLimits` settings, in the order they are seeded.
+inline constexpr std::array kStepLimitRows{
+    xanadu::limitRow<&StepLimits::maxParameterPipeline>(
+        limit_key::kStepMaxParameterPipeline, "instructions",
+        "the most instructions one parameter pipeline may hold",
+        "the pipeline is walked once to check it and once to run it"),
+    xanadu::limitRow<&StepLimits::maxNameBytes>(
+        limit_key::kStepMaxNameBytes, "bytes",
+        "the longest dimension name one named-link probe may read"),
+    xanadu::limitRow<&StepLimits::defaultRunCycles>(
+        limit_key::kRunMaxCycles, "VM steps",
+        "VM steps one run takes when its caller names no ceiling of its "
+        "own; the VQL, VPL, vlace and vprolog runs name theirs",
+        "a run that spends it stops with a budget fault"),
 };
 
 struct ActivationFrame {
@@ -899,8 +1119,16 @@ public:
     return executing_;
   }
   [[nodiscard]] bool executing() const noexcept { return executing_ != 0; }
-  ExecutionResult run(CellRef cursor, std::size_t maxCycles = 100000,
-                      std::stop_token stopToken = {});
+  /// Runs @p cursor for at most @p maxCycles steps, or `stepLimits().
+  /// defaultRunCycles` (`vortex.run.max_cycles`) when the caller passes none.
+  /// A run that spends its steps fails with a Cycles budget stop carrying
+  /// @p cycleLimitKey, the `system://settings` row the caller took the
+  /// ceiling from (the default's own row when @p maxCycles is absent), so the
+  /// stop names its setting as data.
+  ExecutionResult run(CellRef cursor,
+                      std::optional<std::size_t> maxCycles  = std::nullopt,
+                      std::stop_token stopToken             = {},
+                      std::optional<LimitKey> cycleLimitKey = std::nullopt);
   std::size_t stepScheduler(std::stop_token stopToken = {});
 
   // -- Cursor PC Tracking ----------------------------------------------------
@@ -990,6 +1218,8 @@ public:
   [[nodiscard]] ProjectionLimits projectionLimits() const noexcept {
     return projectionLimits_;
   }
+  VortexVM *setStepLimits(StepLimits limits);
+  [[nodiscard]] StepLimits stepLimits() const noexcept { return stepLimits_; }
   /// Includes runtime state retained by choice snapshots.
   [[nodiscard]] bool hasActiveGuards() const noexcept;
   [[nodiscard]] std::vector<RuntimeGuardRef>
@@ -1456,6 +1686,7 @@ private:
   void writeCursorCell(CellRef cursor, std::optional<CellRef> pc);
   GuardLimits guardLimits_;
   ProjectionLimits projectionLimits_;
+  StepLimits stepLimits_;
   std::uint64_t nextActivationId_{1};
   std::uint64_t nextMutationGroupId_{1};
   std::uint64_t nextChoiceId_{1};

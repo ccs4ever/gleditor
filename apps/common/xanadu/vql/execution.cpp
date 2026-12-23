@@ -434,7 +434,8 @@ QueryExecutor::executeVortex(const QueryExpression &query,
         vm_.abortScopedChoices(id);
         vm_.setCursorOpcode(id, std::nullopt);
       }};
-      const auto execution = vm_.run(cursor, options_.maxCycles);
+      const auto execution =
+          vm_.run(cursor, options_.maxCycles, {}, kVqlRunMaxCyclesKey);
       if (!execution.success) {
         const auto category =
             execution.contractViolation ==
@@ -446,6 +447,7 @@ QueryExecutor::executeVortex(const QueryExpression &query,
         return std::unexpected(QueryExecutionError{
             .category = category,
             .message  = execution.errorMessage,
+            .limitKey = execution.limitKey,
         });
       }
 

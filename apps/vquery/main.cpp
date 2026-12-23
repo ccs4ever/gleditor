@@ -445,6 +445,7 @@ int main(int argc, char *argv[]) {
     zigzag::vortex::VortexVM vm(coordinator.core());
     limits.get().apply(vm);
     xanadu::vql::QueryExecutionOptions executionOptions;
+    limits.get().apply(executionOptions);
     executionOptions.mode = xanadu::vql::QueryExecutionMode::Vortex;
     xanadu::vql::QueryExecutor executor(engine, vm, executionOptions);
     const auto execution = executor.execute(ast);
@@ -453,7 +454,9 @@ int main(int argc, char *argv[]) {
       std::cout << executor.disassembly() << "\n";
     if (!execution) {
       std::cerr << "Query failed: "
-                << xanadu::namingTheRow(execution.error().message, limits.get())
+                << xanadu::namingTheRow(execution.error().message,
+                                          execution.error().limitKey,
+                                          limits.get())
                 << "\n";
       return false;
     }
