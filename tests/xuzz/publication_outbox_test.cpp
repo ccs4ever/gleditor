@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -16,6 +17,7 @@
 #include "common/xanadu/link_package_exchange.hpp"
 #include "common/xanadu/publication_discovery.hpp"
 #include "common/xanadu/publication_inbox.hpp"
+#include "common/xanadu/publication_limits.hpp"
 #include "common/xanadu/publication_outbox.hpp"
 #include "common/xanadu/publication_subscriptions.hpp"
 #include "common/xanadu/reader_link_packages.hpp"
@@ -604,6 +606,19 @@ TEST_F(PublicationInboxTest,
                std::runtime_error);
 }
 
+TEST_F(PublicationInboxTest, AnEditedRowBoundsTheDownloadAndTheStatusNamesIt) {
+  auto limits                    = xanadu::PublicationLimits{};
+  limits.inbox.maxManifestBytes  = 1;
+  const xanadu::ScopedPublicationLimits scope(limits);
+  xanadu::PublicationInbox inbox(incomingOptions());
+  const auto id = inbox.submit(link);
+  ASSERT_TRUE(inbox.waitFor(id, xanadu::PublicationDownloadPhase::Failed, 3s));
+  EXPECT_EQ(inbox.status(id).limit,
+            std::string{xanadu::publication_key::inboxManifestBytes});
+  EXPECT_THAT(inbox.status(id).error,
+              testing::HasSubstr("publication.inbox.max_manifest_bytes"));
+}
+
 TEST_F(PublicationInboxTest, ShutdownCancelsWorkerAndQueuedRequests) {
   downloads->hold  = true;
   const auto start = std::chrono::steady_clock::now();
@@ -696,6 +711,51 @@ TEST_F(PublicationSubscriptionsTest,
   const std::scoped_lock lock(downloads->guard);
   for (const auto thread : downloads->threads)
     EXPECT_NE(thread, std::this_thread::get_id());
+}
+
+TEST_F(PublicationSubscriptionsTest,
+       ALoweredRowRefusesToOpenAndLeavesTheStoreIntactOnDisk) {
+  std::string id;
+  {
+    xanadu::PublicationInbox inbox(incomingOptions());
+    xanadu::PublicationSubscriptions updates(subscriptionOptions(inbox));
+    id = updates.subscribe(baseline(inbox));
+    for (const std::int64_t sequence : {2, 3}) {
+      revision(sequence);
+      updates.checkNow(id);
+      ASSERT_TRUE(updates.waitForSequence(id, sequence, 3s))
+          << updates.status(id).error;
+    }
+  }
+  const auto snapshot = [&] {
+    std::map<std::string, std::string> files;
+    for (const auto &entry : fs::recursive_directory_iterator(
+             root / "subscriptions")) {
+      if (!entry.is_regular_file()) continue;
+      std::ifstream in(entry.path(), std::ios::binary);
+      files[entry.path().string()] = std::string{
+          std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    }
+    return files;
+  };
+  const auto before = snapshot();
+  ASSERT_FALSE(before.empty());
+  {
+    xanadu::PublicationInbox inbox(incomingOptions());
+    auto options = subscriptionOptions(inbox);
+    options.maximumNotices = 1;
+    try {
+      const xanadu::PublicationSubscriptions refused(options);
+      FAIL() << "a store holding more than the row allows opened";
+    } catch (const xanadu::PublicationSubscriptionsUnreadable &error) {
+      EXPECT_EQ(error.limitKey(),
+                xanadu::publication_key::subscriptionNotices);
+    }
+  }
+  EXPECT_EQ(snapshot(), before);
+  xanadu::PublicationInbox inbox(incomingOptions());
+  xanadu::PublicationSubscriptions updates(subscriptionOptions(inbox));
+  EXPECT_EQ(updates.status(id).id, id);
 }
 
 TEST_F(PublicationSubscriptionsTest,
