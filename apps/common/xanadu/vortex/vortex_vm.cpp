@@ -482,8 +482,18 @@ CellRef VortexVM::mintOpcode(OpcodeKind op, std::string_view label) {
   CellRef opCell = core_.arena().makeScalarCell(static_cast<std::int64_t>(op));
   opcodeMap_[opCell] = op;
   if (!label.empty()) {
-    auto span = core_.arena().intern(label);
-    zigzag::expectWritten(core_.arena().setContent(
+    auto &arena = core_.arena();
+    xanadu::PrimediaSpan span;
+    if (const auto it = opcodeLabels_.find(label);
+        it != opcodeLabels_.end() && arena.scratchTextOf(it->second) == label) {
+      // The same fuel as an intern, so sharing changes no run's accounting.
+      arena.consumeWork();
+      span = it->second;
+    } else {
+      span = arena.intern(label);
+      opcodeLabels_.insert_or_assign(std::string(label), span);
+    }
+    zigzag::expectWritten(arena.setContent(
         opCell, std::span<const xanadu::PrimediaSpan>{&span, 1}));
   }
   return opCell;
@@ -5000,8 +5010,12 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(
-            std::min(requireReal(inputs[0]), requireReal(inputs[1])));
+        // NaN in either operand is the result, never swallowed (I4-D1).
+        const double a = requireReal(inputs[0]);
+        const double b = requireReal(inputs[1]);
+        outputs.emplace_back((std::isnan(a) || std::isnan(b))
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::min(a, b));
       } else {
         outputs.emplace_back(
             std::min(requireInteger(inputs[0]), requireInteger(inputs[1])));
@@ -5013,8 +5027,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(
-            std::max(requireReal(inputs[0]), requireReal(inputs[1])));
+        const double a = requireReal(inputs[0]);
+        const double b = requireReal(inputs[1]);
+        outputs.emplace_back((std::isnan(a) || std::isnan(b))
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::max(a, b));
       } else {
         outputs.emplace_back(
             std::max(requireInteger(inputs[0]), requireInteger(inputs[1])));
@@ -5027,10 +5044,12 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1]) ||
           std::holds_alternative<double>(inputs[2])) {
-        double v  = requireReal(inputs[0]);
-        double lo = requireReal(inputs[1]);
-        double hi = requireReal(inputs[2]);
-        outputs.emplace_back(std::clamp(v, lo, hi));
+        const double v  = requireReal(inputs[0]);
+        const double lo = requireReal(inputs[1]);
+        const double hi = requireReal(inputs[2]);
+        outputs.emplace_back((std::isnan(v) || std::isnan(lo) || std::isnan(hi))
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::clamp(v, lo, hi));
       } else {
         std::int64_t v  = requireInteger(inputs[0]);
         std::int64_t lo = requireInteger(inputs[1]);

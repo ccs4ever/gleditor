@@ -100,16 +100,20 @@ TEST(VagentSettingsTest, DefaultFallbacksFromManifold) {
 
 TEST(VagentSettingsTest, DefaultFallbacksFromEmptyManifold) {
   zigzag::Manifold emptyManifold;
-  const auto settings = AgentSettings::fromManifold(emptyManifold);
-  EXPECT_EQ(settings, AgentSettings{});
+  // An empty manifold still reads the registry's seeded default, which turns
+  // compaction off, as an initialized store does.
+  AgentSettings expected;
+  expected.compactEvery = 0;
+  const auto settings   = AgentSettings::fromManifold(emptyManifold);
+  EXPECT_EQ(settings, expected);
 
   const auto hostOptions = LocalHost::Options::fromManifold(emptyManifold);
-  EXPECT_EQ(hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(hostOptions.settings, expected);
   EXPECT_EQ(hostOptions.maxInstructions, 10'000'000U);
 
   const auto clusterOptions =
       cluster::ClusterNode::Options::fromManifold(emptyManifold);
-  EXPECT_EQ(clusterOptions.hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(clusterOptions.hostOptions.settings, expected);
   EXPECT_EQ(clusterOptions.hostOptions.maxInstructions, 10'000'000U);
 }
 

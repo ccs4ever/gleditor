@@ -51,6 +51,7 @@ struct Seeded {
 
 constexpr Seeded kMigrated[]{
     {"vortex.module.max_closure_cells", 200'000},
+    {"vortex.module.max_compiler_closure_cells", 2'000'000},
     {"vortex.module.max_manifest_bytes", 4'194'304},
     {"vortex.module.max_descriptor_records", 65'536},
     {"vortex.module.max_dependencies", 1024},

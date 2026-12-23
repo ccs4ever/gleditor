@@ -903,12 +903,14 @@ TEST(ClosureSelfLifecycleTest, ExportRefusesAStaleSelfClosureByName) {
   EXPECT_EQ(store.latest(), before);
 }
 
-// T12: no opcode was added; the table still ends at TailApplyClosure.
+// T12: no opcode was added for self; TailApplyClosure keeps ordinal 112.
 TEST(ClosureSelfLifecycleTest, NoOpcodeWasAddedForSelf) {
-  // 113 rows: ordinals 0 .. 112, TailApplyClosure the last (design note 3.1).
-  EXPECT_EQ(opcodeCount, 113U);
-  EXPECT_EQ(lastOpcode, OpcodeKind::TailApplyClosure);
+  // 113 rows for the closure work: ordinals 0 .. 112, TailApplyClosure the
+  // last of them (design note 3.1). The epistemic opcodes follow it, through
+  // ScopedEvaluate at 133.
   EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::TailApplyClosure), 112U);
+  EXPECT_EQ(opcodeCount, 134U);
+  EXPECT_EQ(lastOpcode, OpcodeKind::ScopedEvaluate);
 }
 
 // T13: sealing is as before.

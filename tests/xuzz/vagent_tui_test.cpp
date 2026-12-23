@@ -465,8 +465,9 @@ TEST(AgentTuiTest, QuotedCommandFieldValuesStayText) {
   EXPECT_EQ(fieldOf("real"), WireValue::text("1.5"));
   EXPECT_EQ(fieldOf("whole"), WireValue::text("key=7"));
   EXPECT_EQ(fieldOf("greeting"), WireValue::text("hello world"));
-  // An empty Str reads back from its cell as `()` (see `readValue`).
-  EXPECT_EQ(fieldOf("empty"), WireValue::unit());
+  // An empty quoted value is empty text: unit has its own `()` content (see
+  // `readValue`), so an empty Str no longer reads back as unit.
+  EXPECT_EQ(fieldOf("empty"), WireValue::text(""));
 
   // Unquoted values keep their inferred types.
   EXPECT_EQ(fieldOf("bareNum"), WireValue::integer(123));
@@ -985,14 +986,15 @@ TEST(AgentTuiSettings, ZeroHistorySizeKeepsNoSubmissionHistory) {
   ASSERT_EQ(tui.inputMode(), InputMode::Edit);
   feed("alpha\nbeta\n");
   EXPECT_TRUE(tui.commandHistory().empty());
-  EXPECT_NE(std::ranges::find(tui.actionLog(), "> beta"),
+  EXPECT_NE(std::ranges::find(tui.actionLog(), std::string{"> beta"}),
             tui.actionLog().end());
 
   feed("x");
   tui.handleInput(KeyEvent{KeyCode::Up, '\0'});
   tui.handleInput(KeyEvent{KeyCode::Down, '\0'});
   feed("\n");
-  EXPECT_NE(std::ranges::find(tui.actionLog(), "> x"), tui.actionLog().end());
+  EXPECT_NE(std::ranges::find(tui.actionLog(), std::string{"> x"}),
+            tui.actionLog().end());
   EXPECT_TRUE(tui.commandHistory().empty());
 
   // Query history.
