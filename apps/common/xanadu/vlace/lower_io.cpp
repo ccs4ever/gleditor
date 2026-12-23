@@ -18,6 +18,7 @@
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
 #include "common/xanadu/vlace/render_error.hpp"
+#include "common/xanadu/vlace/run_vm.hpp"
 
 namespace xanadu::vlace::lower {
 

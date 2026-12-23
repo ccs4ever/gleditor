@@ -200,7 +200,7 @@ void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
   stdlib.setGoalIterationBound(abi.goalMaxIterations)
       ->setModuleClosureBound(abi.moduleMaxClosureCells)
       ->setLogicLimits(logic)
-      ->setStdLibLimits(stdlib);
+      ->setStdLibLimits(this->stdlib);
 }
 
 void EngineLimits::apply(vql::VQLEngine &engine) const {
