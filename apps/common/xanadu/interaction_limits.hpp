@@ -161,7 +161,7 @@ struct ReaderLimits {
 /// Bounds of what the interactive host runs for the person at the keyboard.
 struct HostLimits {
   std::size_t maxSolutions{50};
-  std::size_t maxPromoteOps{1000};
+  std::uint32_t maxPromoteOps{1000};
   bool operator==(const HostLimits &) const = default;
 };
 
