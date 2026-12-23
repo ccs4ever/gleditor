@@ -230,7 +230,7 @@ TEST(VagentSettingsTest, InvalidValuesFallBackToDefaults) {
   EXPECT_ANY_THROW(setSetting(store, v, "vagent.runtime.max_instructions",
                               std::int64_t{-500}));
   // Out-of-bounds fraction
-  v = setSetting(store, v, "vagent.renew_fraction", 1.5);
+  EXPECT_ANY_THROW(setSetting(store, v, "vagent.renew_fraction", 1.5));
   // Inconsistent epistemic bounds: per-source queue larger than total queue
   v = setSetting(store, v, "vagent.epistemic.ingress_queue", std::int64_t{10});
   v = setSetting(store, v, "vagent.epistemic.ingress_queue_per_source",
@@ -314,14 +314,13 @@ TEST(VagentSettingsTest,
   const auto check = [&](const AgentSettings &s, const char *what) {
     EXPECT_EQ(s.epistemic, EpistemicLimits{}) << what;
   };
-  check(bad([](Store &store, auto v) {
-          return setSetting(store, v, "vagent.epistemic.suspect_fraction", 1.5);
-        }),
-        "fraction above 1");
-  check(bad([](Store &store, auto v) {
-          return setSetting(store, v, "vagent.epistemic.suspect_fraction", 0.0);
-        }),
-        "fraction of 0");
+  // A fraction outside its own range is refused by the editor.
+  EXPECT_ANY_THROW(bad([](Store &store, auto v) {
+    return setSetting(store, v, "vagent.epistemic.suspect_fraction", 1.5);
+  }));
+  EXPECT_ANY_THROW(bad([](Store &store, auto v) {
+    return setSetting(store, v, "vagent.epistemic.suspect_fraction", 0.0);
+  }));
   check(bad([](Store &store, auto v) {
           v = setSetting(store, v, "vagent.epistemic.health_half_life",
                          std::int64_t{4});
