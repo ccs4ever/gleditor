@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "identity_layout.hpp"
+#include "identity_limits.hpp"
 #include "identity_serialization.hpp"
 
 namespace xanadu::identity {
@@ -232,7 +233,8 @@ public:
   [[nodiscard]] static std::optional<std::uint64_t>
   mint(std::string_view resource, std::uint64_t timestamp,
        std::uint8_t targetDifficultyBits,
-       std::uint64_t maxIterations = 10'000'000ULL);
+       std::uint64_t maxIterations =
+           identityLimits().hashcash.maxMintIterations);
 
   /// Clears expired spent nonces older than the active window.
   void pruneSpentCache(std::uint64_t currentSystemTime);

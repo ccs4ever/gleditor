@@ -11,6 +11,7 @@
 #include <gleditor/logging.hpp>
 #include <gleditor/ranges.hpp>
 
+#include "common/xanadu/interaction_limits.hpp"
 #include "common/xanadu/system_docs.hpp"
 
 namespace xanadu {
@@ -584,7 +585,7 @@ NavigationResult LinkNavigator::follow() {
 NavigationResult LinkNavigator::dismiss() {
   const bool had = selected.has_value();
   if (had) {
-    if (lastDismissed_.size() >= kMaxDismissedRingSize) {
+    if (lastDismissed_.size() >= interactionLimits().link.maxDismissed) {
       lastDismissed_.pop_front();
     }
     lastDismissed_.push_back(LinkVisitContext{

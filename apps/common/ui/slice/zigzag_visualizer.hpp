@@ -9,6 +9,7 @@
 #include "common/ui/vortex_host.hpp"
 #include "common/xanadu/link_layout.hpp"
 #include "common/xanadu/quoted_structure.hpp"
+#include "common/xanadu/settings_outline.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -741,6 +742,20 @@ private:
   bool worldMoving_{};
   std::uint32_t worldPickScope_{};
   std::uint64_t nextAccessibilityId_{10};
+  /// The settings outline of the store, kept while the store is at the same
+  /// version: a settings store is announced as nested groups with headings,
+  /// not as one flat list of cells. The model owns what the outline points at.
+  struct SettingsOutlineCache {
+    std::string document;
+    xanadu::MicroversionId version;
+    std::shared_ptr<const xanadu::SystemStoreModel> model;
+    std::vector<xanadu::SettingsOutlineGroup> groups;
+  };
+  std::optional<SettingsOutlineCache> settingsOutline_;
+  /// Accessibility ids of the outline's groups, by dotted path, so a group
+  /// keeps its id between frames.
+  std::unordered_map<std::string, std::uint64_t> accessibilityGroupIds_;
+  void refreshSettingsOutline();
   std::optional<gleditor::InputArea> hudInputArea_;
   gleditor::ui::UiMetrics hudMetrics_;
   std::string hudEditText_, hudCommandText_, hudFeedback_, hudPaletteFilter_;

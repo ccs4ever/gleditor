@@ -403,7 +403,6 @@ private:
   std::optional<VisitId> current;
   std::vector<LinkKey> candidates;
   std::uint64_t generations{};
-  static constexpr std::size_t kMaxDismissedRingSize = 5;
   std::deque<LinkVisitContext> lastDismissed_;
 };
 

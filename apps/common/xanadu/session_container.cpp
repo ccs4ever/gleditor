@@ -5,8 +5,10 @@
  */
 #include "session_container.hpp"
 #include "identity/standard_crypto_engine.hpp"
+#include "limit_stop.hpp"
 #include "link_package.hpp"
 #include "store.hpp"
+#include "store_limits.hpp"
 #include "store_tables.hpp"
 #include "user_permascroll.hpp"
 
@@ -35,6 +37,30 @@
 #include <gleditor/logging.hpp>
 
 namespace xanadu {
+
+std::optional<std::string_view>
+limitKeyOf(const SessionValidationError err) noexcept {
+  switch (err) {
+  case SessionValidationError::DecompressedTooLarge:
+    return store_key::sessionDecompressedBytes;
+  case SessionValidationError::PackageTooLarge:
+    return store_key::sessionPackageBytes;
+  default:
+    return std::nullopt;
+  }
+}
+
+std::string validationErrorText(const SessionValidationError err) {
+  const std::string text{validationErrorToString(err)};
+  const auto key = limitKeyOf(err);
+  if (!key) return text;
+  const auto &limits = storeLimits().sessionContainer;
+  const auto value =
+      err == SessionValidationError::DecompressedTooLarge
+          ? static_cast<std::int64_t>(limits.maxDecompressedBytes)
+          : static_cast<std::int64_t>(limits.maxPackageBytes);
+  return limitStopText(text, *key, value);
+}
 
 SessionPackage::SessionPackage() = default;
 
@@ -612,8 +638,8 @@ decompressIfZstd(std::span<const std::uint8_t> data) {
     return std::vector<std::uint8_t>(data.begin(), data.end());
   }
 
-  static constexpr std::size_t kMaxDecompressedSize =
-      256ULL * 1024 * 1024; // 256 MiB limit
+  const std::size_t kMaxDecompressedSize =
+      storeLimits().sessionContainer.maxDecompressedBytes;
 
   const unsigned long long contentSize =
       ZSTD_getFrameContentSize(data.data(), data.size());
@@ -623,7 +649,7 @@ decompressIfZstd(std::span<const std::uint8_t> data) {
 
   if (contentSize != ZSTD_CONTENTSIZE_UNKNOWN &&
       contentSize > kMaxDecompressedSize) {
-    return std::unexpected(SessionValidationError::CorruptArchive);
+    return std::unexpected(SessionValidationError::DecompressedTooLarge);
   }
 
   std::vector<std::uint8_t> out;
@@ -654,7 +680,7 @@ decompressIfZstd(std::span<const std::uint8_t> data) {
       }
       if (outBuf.pos == outBuf.size) {
         if (out.size() >= kMaxDecompressedSize) {
-          return std::unexpected(SessionValidationError::CorruptArchive);
+          return std::unexpected(SessionValidationError::DecompressedTooLarge);
         }
         const std::size_t nextSize =
             std::min(out.size() * 2, kMaxDecompressedSize);
@@ -1743,9 +1769,8 @@ importPackage(const std::filesystem::path &filePath,
   if (ec) {
     return std::unexpected(SessionValidationError::IoError);
   }
-  static constexpr std::uintmax_t kMaxPackageFileSize = 256ULL * 1024 * 1024;
-  if (fileSize > kMaxPackageFileSize) {
-    return std::unexpected(SessionValidationError::CorruptArchive);
+  if (fileSize > storeLimits().sessionContainer.maxPackageBytes) {
+    return std::unexpected(SessionValidationError::PackageTooLarge);
   }
   std::ifstream ifs(filePath, std::ios::binary);
   if (!ifs) {

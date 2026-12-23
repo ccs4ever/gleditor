@@ -195,6 +195,46 @@ std::vector<LimitEntry> buildRegistry() {
       evidence::kCaseLimitRows);
   add(entries, evidenceGroup, &evidence::EvidenceLimits::credential,
       evidence::kCredentialLimitRows);
+  // L7.
+  add(entries, &EngineLimits::store, &StoreLimits::sessionContainer,
+      kSessionContainerLimitRows);
+  add(entries, &EngineLimits::store, &StoreLimits::pieceCache,
+      kPieceCacheLimitRows);
+  add(entries, &EngineLimits::store, &StoreLimits::lmdbCache,
+      kLmdbCacheLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::inbox,
+      kInboxLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::outbox,
+      kOutboxLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::discovery,
+      kDiscoveryLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::subscription,
+      kSubscriptionLimitRows);
+  add(entries, &EngineLimits::publication, &PublicationLimits::linkExchange,
+      kLinkExchangeLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::session,
+      kSwarmSessionLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::peer, kSwarmPeerLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::rendezvous,
+      kSwarmRendezvousLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::wait, kSwarmWaitLimitRows);
+  add(entries, &EngineLimits::swarm, &SwarmLimits::bencode, kBencodeLimitRows);
+  add(entries, &EngineLimits::peerIdentity, &identity::IdentityLimits::hashcash,
+      identity::kHashcashLimitRows);
+  add(entries, &EngineLimits::peerIdentity,
+      &identity::IdentityLimits::actorQueue, identity::kActorQueueLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::view,
+      kViewLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::link,
+      kLinkLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::collaborator,
+      kCollaboratorLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::reader,
+      kReaderLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::host,
+      kHostLimitRows);
+  add(entries, &EngineLimits::interaction, &InteractionLimits::agent,
+      kAgentRunLimitRows);
   return entries;
 }
 
@@ -342,6 +382,14 @@ void EngineLimits::applyQuotation() const { setQuotationLimits(quotation); }
 
 void EngineLimits::applyEvidence() const {
   evidence::setEvidenceLimits(evidence);
+}
+
+void EngineLimits::applyStoreAndNetwork() const {
+  setStoreLimits(store);
+  setPublicationLimits(publication);
+  setSwarmLimits(swarm);
+  identity::setIdentityLimits(peerIdentity);
+  setInteractionLimits(interaction);
 }
 
 void EngineLimits::apply(vql::QueryExecutionOptions &options) const {

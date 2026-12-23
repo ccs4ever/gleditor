@@ -405,6 +405,11 @@ public:
   [[nodiscard]] bool sendActorMessage(const Fingerprint &identity,
                                       const ActorMessage &message);
   void pumpActorMessages(IdentityPeerPlugin &peer);
+  /// How many messages `sendActorMessage` has refused for want of room, per
+  /// row (`identity.actor_queue.max_messages` or `max_per_peer`): a refusal
+  /// that returns `false` has no error to carry its key, so the tally does.
+  [[nodiscard]] std::vector<std::pair<std::string_view, std::uint64_t>>
+  actorQueueRefusals() const;
 
   /// Direct side-channel endpoint advertisement and discovery via BEP 10.
   using DirectPeerHandler = std::function<void(
@@ -453,6 +458,7 @@ private:
   ActorHandler actorHandler_;
   std::map<Fingerprint, std::deque<ActorMessage>> actorOutgoing_;
   std::size_t actorOutgoingCount_{};
+  std::map<std::string_view, std::uint64_t> actorQueueRefusals_;
   std::uint16_t directPort_{0};
   DirectPeerHandler directPeerHandler_;
 };

@@ -42,6 +42,7 @@
 #include "lmdb_cache.hpp"
 #include "scroll.hpp"
 #include "spool.hpp"
+#include "store_limits.hpp"
 #include "torrent.hpp"
 #include "transcopyright_crypto.hpp"
 
@@ -178,12 +179,6 @@ private:
  */
 class VerifiedPieceCache {
 public:
-  /// Bytes to hold before evicting, not pieces: piece length varies per
-  /// torrent, and it is the memory that needs bounding. Four MiB is 64 pieces
-  /// at this tree's 64 KiB Merkle piece size, against the ~60 cells a frame
-  /// visits -- enough that a frame reads no piece twice.
-  static constexpr std::size_t defaultBudgetBytes = 4ULL * 1024ULL * 1024ULL;
-
   struct Stats {
     std::uint64_t hits{0};
     std::uint64_t misses{0};
@@ -207,6 +202,8 @@ public:
   /// underneath it does; nothing here can detect that by itself.
   void clear();
 
+  /// Names a budget, which then replaces the row `store.piece_cache.max_bytes`
+  /// for this cache.
   void setBudgetBytes(std::size_t bytes);
 
   [[nodiscard]] Stats stats() const;
@@ -224,12 +221,21 @@ private:
   /// the front without invalidating the map's iterators into it.
   using Entries = std::list<std::pair<Key, std::string>>;
 
+  /// The budget in force, with the lock held: what a caller named with
+  /// `setBudgetBytes`, else the row, read where it is used so an edit applies
+  /// at the next insertion. Bytes to hold before evicting, not pieces: piece
+  /// length varies per torrent, and it is the memory that needs bounding. The
+  /// default, four MiB, is 64 pieces at this tree's 64 KiB Merkle piece size,
+  /// against the ~60 cells a frame visits -- enough that a frame reads no piece
+  /// twice.
+  [[nodiscard]] std::size_t budgetBytes() const;
   void evictDownToBudget();
 
   mutable std::mutex guard;
   mutable Entries entries;
   mutable std::unordered_map<Key, Entries::iterator, KeyHash> index;
-  std::size_t budgetBytes{defaultBudgetBytes};
+  /// A budget a caller set; empty means the row is in force.
+  std::optional<std::size_t> budgetOverride;
   mutable std::size_t bytesHeld{0};
   mutable Stats counters;
 };

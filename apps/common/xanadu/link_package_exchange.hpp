@@ -2,6 +2,7 @@
 #define XUDU_LINK_PACKAGE_EXCHANGE_HPP
 
 #include "author_catalog.hpp"
+#include "limit_stop.hpp"
 #include "publication_inbox.hpp"
 
 namespace xanadu {
@@ -27,9 +28,18 @@ struct LinkPackageStatus {
   bool announce{};
   std::string error;
 };
-class LinkPackageExchangeUnreadable : public std::runtime_error {
+class LinkPackageExchangeUnreadable : public std::runtime_error,
+                                      public LimitKeyHolder {
 public:
-  using std::runtime_error::runtime_error;
+  explicit LinkPackageExchangeUnreadable(const std::string &what)
+      : std::runtime_error(what), LimitKeyHolder({}) {}
+  explicit LinkPackageExchangeUnreadable(const char *what)
+      : std::runtime_error(what), LimitKeyHolder({}) {}
+  /// A store refused because a count in it is over the row @p key; the text
+  /// names the row, and nothing in the store is changed.
+  LinkPackageExchangeUnreadable(const std::string &what,
+                                const std::string_view key)
+      : std::runtime_error(what), LimitKeyHolder(key) {}
 };
 /// Retains independent signed packages without adopting links into a store.
 /// Network sessions and immutable seed creation belong to one worker.
@@ -41,8 +51,11 @@ public:
     std::function<std::unique_ptr<PublicationTransport>()> makePublisher;
     std::function<std::unique_ptr<PublicationDownloadTransport>()>
         makeDownloader;
-    std::chrono::milliseconds retryInterval{std::chrono::seconds{2}};
-    std::size_t maximumRequests{128};
+    /// The defaults are the rows `publication.link_exchange.*`, read when the
+    /// options are made.
+    std::chrono::milliseconds retryInterval{
+        publicationLimits().linkExchange.retryIntervalMs};
+    std::size_t maximumRequests{publicationLimits().linkExchange.maxRequests};
   };
   explicit LinkPackageExchange(Options options);
   ~LinkPackageExchange();

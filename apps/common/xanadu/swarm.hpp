@@ -33,6 +33,7 @@
 #include "mutable_link.hpp"
 #include "ops.hpp"
 #include "resolver.hpp"
+#include "swarm_limits.hpp"
 #include "torrent.hpp"
 
 namespace xanadu::identity {
@@ -143,12 +144,21 @@ public:
      */
     bool allowManyConnectionsPerAddress{false};
     /// Per-IP DHT allowance; closed test swarms share a few namespace IPs.
-    int dhtPacketsPerSecond{5};
-    /// How long a read waits before giving up on the pieces it needs.
-    std::chrono::milliseconds readTimeout{std::chrono::seconds{30}};
-    /// How long to wait for a magnet's metadata.
-    std::chrono::milliseconds metadataTimeout{std::chrono::seconds{60}};
-    std::size_t maximumPublicationTopics{128};
+    /// The default is the row `swarm.session.dht_packets_per_second`, read
+    /// when the options are made.
+    int dhtPacketsPerSecond{
+        static_cast<int>(swarmLimits().session.dhtPacketsPerSecond)};
+    /// How long a read waits before giving up on the pieces it needs
+    /// (default: the row `swarm.wait.read_timeout_ms`).
+    std::chrono::milliseconds readTimeout{swarmLimits().wait.readTimeoutMs};
+    /// How long to wait for a magnet's metadata (default: the row
+    /// `swarm.wait.metadata_timeout_ms`).
+    std::chrono::milliseconds metadataTimeout{
+        swarmLimits().wait.metadataTimeoutMs};
+    /// Publication topics tracked for rendezvous (default: the row
+    /// `swarm.session.max_publication_topics`).
+    std::size_t maximumPublicationTopics{
+        swarmLimits().session.maxPublicationTopics};
     /// Opt-in authenticated extensions on the same session/socket as content.
     /// The shared owner outlives every per-torrent and per-peer plugin.
     std::shared_ptr<identity::IdentityNetworkController> identityController;

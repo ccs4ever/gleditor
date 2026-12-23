@@ -35,7 +35,7 @@ public:
   CycleBoundedRankIterator(const ViewManifold &viewManifold,
                            std::optional<zigzag::CellRef> start,
                            std::optional<zigzag::DimRef> dim,
-                           std::size_t maxSteps = 100000);
+                           std::optional<std::size_t> maxSteps = std::nullopt);
 
   [[nodiscard]] bool hasNext() const noexcept {
     return current_.has_value() && !cycleDetected_;
@@ -48,7 +48,7 @@ private:
   const ViewManifold &viewManifold_;
   std::optional<zigzag::CellRef> current_{std::nullopt};
   std::optional<zigzag::DimRef> dim_{std::nullopt};
-  std::size_t maxSteps_{100000};
+  std::size_t maxSteps_;
   std::size_t stepsTaken_{0};
   bool cycleDetected_{false};
   std::unordered_set<zigzag::CellRef> visited_;
@@ -88,8 +88,8 @@ public:
   /// cycle-safely.
   [[nodiscard]] std::optional<ViewCellRef> materializeUnion(
       std::span<const std::pair<zigzag::CellRef, zigzag::DimRef>> ranks,
-      std::string_view dimName    = "d.union",
-      std::size_t maxStepsPerRank = 100000);
+      std::string_view dimName                   = "d.union",
+      std::optional<std::size_t> maxStepsPerRank = std::nullopt);
 
 private:
   ViewManifold &viewManifold_;

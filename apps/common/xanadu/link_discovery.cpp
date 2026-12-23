@@ -87,8 +87,9 @@ std::vector<RankedLinkPackage> LinkDiscoveryEngine::rankPackages(
   std::ranges::sort(curatedPackages, comparator);
   std::ranges::sort(publicPackages, comparator);
 
-  if (publicPackages.size() > maxPublicPackages) {
-    publicPackages.resize(maxPublicPackages);
+  if (const auto bound = getMaxPublicPackages();
+      publicPackages.size() > bound) {
+    publicPackages.resize(bound);
   }
 
   std::vector<RankedLinkPackage> combined;
