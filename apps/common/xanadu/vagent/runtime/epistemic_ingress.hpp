@@ -194,7 +194,7 @@ enum class EpistemicRefusal : std::uint8_t {
   // Signed ingress (P19 I3-3a1), steps 2, 3 and 5 of the verification order.
   // None is logged, charged or counted: until step 5 passes the bytes are
   // nobody's, so an unauthenticated flood cannot grow the outcome log.
-  /// Larger than `vagent.epistemic_signed_message_bytes`.
+  /// Larger than `vagent.epistemic.signed_message_bytes`.
   OversizeMessage,
   /// Not the envelope, header or payload shape: a missing, unknown, mistyped
   /// or out-of-bounds field, or a field the kind's table refuses.
@@ -234,7 +234,7 @@ enum class EpistemicRefusal : std::uint8_t {
   /// The payload's policy hash is not the bound predicate's.
   PolicyMismatch,
   /// A `signed` binding's incarnation advance larger than
-  /// `vagent.epistemic_incarnation_step`.
+  /// `vagent.epistemic.incarnation_step`.
   IncarnationStep,
   /// A source binding the adapter cannot hold: a bad principal or master, no
   /// predicate, a repeated predicate or a non-positive lifetime.

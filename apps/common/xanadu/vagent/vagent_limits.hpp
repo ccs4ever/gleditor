@@ -13,7 +13,9 @@
 #define COMMON_XANADU_VAGENT_VAGENT_LIMITS_HPP
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string_view>
 
@@ -291,6 +293,16 @@ inline constexpr std::array kImageLimitRows{
         "the cache counts entries, not bytes)"),
 };
 
+/// The smallest real above zero, and the largest below one: the inclusive ends
+/// of a range that is open at 0 or at 1 (`validate()` states the open end).
+inline constexpr double kAboveZero = std::numeric_limits<double>::denorm_min();
+inline constexpr double kBelowOne =
+    1.0 - std::numeric_limits<double>::epsilon() / 2.0;
+/// The most a backoff or retry spacing may be set to, in milliseconds: the
+/// 32-bit ceiling every millisecond row of the registry shares
+/// (`mesh_limits.hpp`), about 49 days, so no spacing a user needs is refused.
+inline constexpr std::int64_t kBackoffCeilingMs = 0xFFFF'FFFF;
+
 /// The runtime front end's bounds (`vagent/runtime/`), the ones that were
 /// constants in `agent_executor*.cpp`, `health_grants.hpp`, `parser.cpp` and
 /// `program.cpp`. The local host's output-byte grant is not here: it is
@@ -323,6 +335,17 @@ struct RuntimeBounds {
   /// How long `pauseAdmission` closes a door when given no ttl (was
   /// `vagent.admission_pause_ms`).
   std::int64_t admissionPauseMs{runtime::kDefaultAdmissionPauseMs};
+  /// Milliseconds before a maintain intention is re-adopted after its
+  /// restorer failed or was dropped. `maintainBackoffSeconds` says the same in
+  /// seconds; the milliseconds win when they differ from the default.
+  std::int64_t maintainBackoffMs{30'000};
+  double maintainBackoffSeconds{30.0};
+  /// Milliseconds between redeliveries of an unanswered send, and the same in
+  /// seconds.
+  std::int64_t sendRetryIntervalMs{1'000};
+  double sendRetryIntervalSeconds{1.0};
+  /// Fraction of a lease that elapses before renewal starts.
+  double renewFraction{0.8};
   bool operator==(const RuntimeBounds &) const = default;
 };
 
@@ -396,6 +419,29 @@ inline constexpr std::array kRuntimeLimitRows{
         "",
         LimitBounds{.min = runtime::kMinAdmissionPauseMs,
                     .max = runtime::kMaxAdmissionPauseMs}),
+    limitRow<&RuntimeBounds::maintainBackoffMs>(
+        "vagent.maintain_backoff_ms", "milliseconds",
+        "time before a maintain intention is re-adopted after its restorer "
+        "failed or was dropped",
+        "", LimitBounds{.min = 0, .max = kBackoffCeilingMs}),
+    realRow<&RuntimeBounds::maintainBackoffSeconds>(
+        "vagent.maintain_backoff", "seconds",
+        "the same bound in seconds; the milliseconds row wins when it is not "
+        "at its default",
+        "", RealLimitBounds{.min = 0.0, .max = kBackoffCeilingMs / 1000.0}),
+    limitRow<&RuntimeBounds::sendRetryIntervalMs>(
+        "vagent.send_retry_interval_ms", "milliseconds",
+        "time between redeliveries of an unanswered send", "",
+        LimitBounds{.min = 0, .max = kBackoffCeilingMs}),
+    realRow<&RuntimeBounds::sendRetryIntervalSeconds>(
+        "vagent.send_retry_interval", "seconds",
+        "the same bound in seconds; the milliseconds row wins when it is not "
+        "at its default",
+        "", RealLimitBounds{.min = 0.0, .max = kBackoffCeilingMs / 1000.0}),
+    realRow<&RuntimeBounds::renewFraction>(
+        "vagent.renew_fraction", "fraction",
+        "share of a lease that elapses before renewal starts", "",
+        RealLimitBounds{.min = kAboveZero, .max = kBelowOne}),
 };
 
 /// The cluster node's bounds (`vagent/cluster/`).
@@ -450,121 +496,121 @@ inline constexpr std::array kEpistemicLimitRows{
         "vagent.max_candidates", "candidates",
         "candidate values one epistemic key holds"),
     limitRow<&runtime::EpistemicLimits::maxScopeDepth>(
-        "vagent.epistemic_scope_depth", "levels",
+        "vagent.epistemic.scope_depth", "levels",
         "schema and value nesting a scoped query may admit"),
     limitRow<&runtime::EpistemicLimits::maxNestedScopes>(
-        "vagent.epistemic_nested_scopes", "scopes",
+        "vagent.epistemic.nested_scopes", "scopes",
         "scoped evaluations one actor may have open at once, nesting included"),
     limitRow<&runtime::EpistemicLimits::history>(
-        "vagent.epistemic_history", "records",
+        "vagent.epistemic.history", "records",
         "records retained per (principal, key) support"),
     limitRow<&runtime::EpistemicLimits::dedup>(
-        "vagent.epistemic_dedup", "entries",
+        "vagent.epistemic.dedup", "entries",
         "(incarnation, event ID, digest) entries per source profile: the "
         "replay horizon for exact retries"),
     limitRow<&runtime::EpistemicLimits::keysPerSource>(
-        "vagent.epistemic_keys_per_source", "keys",
+        "vagent.epistemic.keys_per_source", "keys",
         "keys one source principal may support on one predicate"),
     limitRow<&runtime::EpistemicLimits::ingressQueue>(
-        "vagent.epistemic_ingress_queue", "observations",
+        "vagent.epistemic.ingress_queue", "observations",
         "checked observations queued for one actor"),
     limitRow<&runtime::EpistemicLimits::ingressQueuePerSource>(
-        "vagent.epistemic_ingress_queue_per_source", "observations",
+        "vagent.epistemic.ingress_queue_per_source", "observations",
         "queued observations one source principal may hold (at most the "
         "queue)"),
     limitRow<&runtime::EpistemicLimits::outcomeLog>(
-        "vagent.epistemic_outcome_log", "outcomes",
+        "vagent.epistemic.outcome_log", "outcomes",
         "ingestion outcomes the host log keeps per source of an actor"),
     limitRow<&runtime::EpistemicLimits::cells>(
-        "vagent.epistemic_cells", "cells",
+        "vagent.epistemic.cells", "cells",
         "maintained epistemic cell ceiling, kept below "
         "mesh.value.max_operations so a full budget still checkpoints"),
     limitRow<&runtime::EpistemicLimits::ingestPerWake>(
-        "vagent.epistemic_ingest_per_wake", "turns",
+        "vagent.epistemic.ingest_per_wake", "turns",
         "ingestion turns one wake runs before the pump moves on to other "
         "actors"),
     limitRow<&runtime::EpistemicLimits::arenaSlots>(
-        "vagent.epistemic_arena_slots", "slots",
+        "vagent.epistemic.arena_slots", "slots",
         "the actor's arena slot allowance"),
     limitRow<&runtime::EpistemicLimits::healthHalfLife>(
-        "vagent.epistemic_health_half_life", "events",
+        "vagent.epistemic.health_half_life", "events",
         "counted events over which a source's refusal fraction halves its "
         "memory",
         {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthHalfLife)}),
     limitRow<&runtime::EpistemicLimits::suspectMinEvents>(
-        "vagent.epistemic_suspect_min_events", "events",
+        "vagent.epistemic.suspect_min_events", "events",
         "estimator weight below which the suspect fraction does not decide"),
     limitRow<&runtime::EpistemicLimits::healthReplayRing>(
-        "vagent.epistemic_health_replay_ring", "sequences",
+        "vagent.epistemic.health_replay_ring", "sequences",
         "counted refusal sequences kept per stream above its high-water mark "
         "(also the signed-ingress replay ring)",
         {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthReplayRing)}),
     limitRow<&runtime::EpistemicLimits::healthSequenceGap>(
-        "vagent.epistemic_health_sequence_gap", "sequences",
+        "vagent.epistemic.health_sequence_gap", "sequences",
         "how far above its mark a dropped reading's sequence may sit and still "
         "be credited",
         {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthSequenceGap)}),
     limitRow<&runtime::EpistemicLimits::healthPending>(
-        "vagent.epistemic_health_pending", "actions",
+        "vagent.epistemic.health_pending", "actions",
         "health actions queued per actor", {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthPending)}),
     limitRow<&runtime::EpistemicLimits::healthPendingPerGrant>(
-        "vagent.epistemic_health_pending_per_grant", "actions",
+        "vagent.epistemic.health_pending_per_grant", "actions",
         "health actions queued per grant on one actor (at most the actor cap)"),
     limitRow<&runtime::EpistemicLimits::controlPerWake>(
-        "vagent.epistemic_control_per_wake", "turns",
+        "vagent.epistemic.control_per_wake", "turns",
         "control turns one wake may run before yielding to other actors", {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicControlPerWake)}),
     limitRow<&runtime::EpistemicLimits::healthReasons>(
-        "vagent.epistemic_health_reasons", "reasons",
+        "vagent.epistemic.health_reasons", "reasons",
         "live reasons a profile keeps", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicHealthReasons),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthReasons)}),
     limitRow<&runtime::EpistemicLimits::healthActions>(
-        "vagent.epistemic_health_actions", "entries",
+        "vagent.epistemic.health_actions", "entries",
         "audit entries a profile keeps", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicHealthActions),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthActions)}),
     limitRow<&runtime::EpistemicLimits::timeClassHalfLife>(
-        "vagent.epistemic_time_class_half_life", "readings",
+        "vagent.epistemic.time_class_half_life", "readings",
         "readings over which a source's time-class fraction halves its memory",
         {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinTimeClassHalfLife),
             .max = static_cast<std::int64_t>(runtime::kMaxTimeClassHalfLife)}),
     limitRow<&runtime::EpistemicLimits::commonCauseSources>(
-        "vagent.epistemic_common_cause_sources", "sources",
+        "vagent.epistemic.common_cause_sources", "sources",
         "sources whose agreement means a shared cause", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinCommonCauseSources),
             .max = static_cast<std::int64_t>(runtime::kMaxCommonCauseSources)}),
     limitRow<&runtime::EpistemicLimits::commonCauseWindowMs>(
-        "vagent.epistemic_common_cause_window_ms", "milliseconds",
+        "vagent.epistemic.common_cause_window_ms", "milliseconds",
         "the window the common-cause sources must fall in", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinCommonCauseWindowMs),
             .max =
                 static_cast<std::int64_t>(runtime::kMaxCommonCauseWindowMs)}),
     limitRow<&runtime::EpistemicLimits::clockLineage>(
-        "vagent.epistemic_clock_lineage", "segments",
+        "vagent.epistemic.clock_lineage", "segments",
         "segments the clock lineage keeps", {},
         LimitBounds{.min = static_cast<std::int64_t>(runtime::kMinClockLineage),
                     .max =
                         static_cast<std::int64_t>(runtime::kMaxClockLineage)}),
     limitRow<&runtime::EpistemicLimits::steadyDriftPpm>(
-        "vagent.epistemic_steady_drift_ppm", "ppm",
+        "vagent.epistemic.steady_drift_ppm", "ppm",
         "the steady clock's drift bound, the allowance of the segment rule and "
         "of jump detection",
         {},
@@ -572,7 +618,7 @@ inline constexpr std::array kEpistemicLimitRows{
             .min = static_cast<std::int64_t>(runtime::kMinSteadyDriftPpm),
             .max = static_cast<std::int64_t>(runtime::kMaxSteadyDriftPpm)}),
     limitRow<&runtime::EpistemicLimits::wallSyncUncertaintyMs>(
-        "vagent.epistemic_wall_sync_uncertainty_ms", "milliseconds",
+        "vagent.epistemic.wall_sync_uncertainty_ms", "milliseconds",
         "sigma of a wall anchor (the executor and the adapter read this one "
         "row)",
         {},
@@ -581,7 +627,7 @@ inline constexpr std::array kEpistemicLimitRows{
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxWallSyncUncertaintyMs)}),
     limitRow<&runtime::EpistemicLimits::heartbeatFloorMs>(
-        "vagent.epistemic_heartbeat_floor_ms", "milliseconds",
+        "vagent.epistemic.heartbeat_floor_ms", "milliseconds",
         "the shortest heartbeat or lifetime a grant may state (the executor "
         "and the adapter read this one row)",
         {},
@@ -589,27 +635,27 @@ inline constexpr std::array kEpistemicLimitRows{
             .min = static_cast<std::int64_t>(runtime::kMinHeartbeatFloorMs),
             .max = static_cast<std::int64_t>(runtime::kMaxHeartbeatFloorMs)}),
     limitRow<&runtime::EpistemicLimits::freezeMinReadings>(
-        "vagent.epistemic_freeze_min_readings", "readings",
+        "vagent.epistemic.freeze_min_readings", "readings",
         "what a freeze check needs of a stream to evaluate it", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinFreezeMinReadings),
             .max = static_cast<std::int64_t>(runtime::kMaxFreezeMinReadings)}),
     limitRow<&runtime::EpistemicLimits::healthDeviceReasons>(
-        "vagent.epistemic_health_device_reasons", "reasons",
+        "vagent.epistemic.health_device_reasons", "reasons",
         "per-origin reason cap for device reports", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicHealthDeviceReasons),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthDeviceReasons)}),
     limitRow<&runtime::EpistemicLimits::healthEvidenceReasons>(
-        "vagent.epistemic_health_evidence_reasons", "reasons",
+        "vagent.epistemic.health_evidence_reasons", "reasons",
         "per-origin reason cap for evidence reports", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicHealthEvidenceReasons),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicHealthEvidenceReasons)}),
     limitRow<&runtime::EpistemicLimits::reportIntervalMs>(
-        "vagent.epistemic_report_interval_ms", "milliseconds",
+        "vagent.epistemic.report_interval_ms", "milliseconds",
         "minimum interval between committed sensor health reports per source "
         "(0 disables)",
         {},
@@ -618,50 +664,50 @@ inline constexpr std::array kEpistemicLimitRows{
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicReportIntervalMs)}),
     limitRow<&runtime::EpistemicLimits::gateHalfLife>(
-        "vagent.epistemic_gate_half_life", "events",
+        "vagent.epistemic.gate_half_life", "events",
         "residual-gate fast estimator half-life", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicGateHalfLife),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicGateHalfLife)}),
     limitRow<&runtime::EpistemicLimits::gateSuspectMinEvents>(
-        "vagent.epistemic_gate_suspect_min_events", "events",
+        "vagent.epistemic.gate_suspect_min_events", "events",
         "estimator weight below which the gate suspect fraction does not "
         "decide"),
     limitRow<&runtime::EpistemicLimits::gateFaultMinEvents>(
-        "vagent.epistemic_gate_fault_min_events", "events",
+        "vagent.epistemic.gate_fault_min_events", "events",
         "estimator weight below which the gate fault fraction does not decide "
         "(at least the suspect weight)"),
     limitRow<&runtime::EpistemicLimits::gateSlowHalfLife>(
-        "vagent.epistemic_gate_slow_half_life", "events",
+        "vagent.epistemic.gate_slow_half_life", "events",
         "residual-gate slow estimator half-life (at least 8 times the fast "
         "one)",
         {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicGateSlowHalfLife)}),
     limitRow<&runtime::EpistemicLimits::gateSlowMinEvents>(
-        "vagent.epistemic_gate_slow_min_events", "events",
+        "vagent.epistemic.gate_slow_min_events", "events",
         "estimator weight below which the gate slow fraction does not decide"),
     limitRow<&runtime::EpistemicLimits::ledgerCap>(
-        "vagent.epistemic_ledger_cap", "entries",
+        "vagent.epistemic.ledger_cap", "entries",
         "calibration ledger entries per source", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinEpistemicLedgerCap),
             .max = static_cast<std::int64_t>(runtime::kMaxEpistemicLedgerCap)}),
     limitRow<&runtime::EpistemicLimits::ledgerGlobalCap>(
-        "vagent.epistemic_ledger_global_cap", "entries",
+        "vagent.epistemic.ledger_global_cap", "entries",
         "calibration ledger entries per actor (at least the per-source cap)",
         {},
         LimitBounds{.max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicLedgerGlobalCap)}),
     limitRow<&runtime::EpistemicLimits::tokenCap>(
-        "vagent.epistemic_token_cap", "tokens",
+        "vagent.epistemic.token_cap", "tokens",
         "verification tokens held per actor", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinEpistemicTokenCap),
             .max = static_cast<std::int64_t>(runtime::kMaxEpistemicTokenCap)}),
     limitRow<&runtime::EpistemicLimits::tokenRetentionTurns>(
-        "vagent.epistemic_token_retention_turns", "turns",
+        "vagent.epistemic.token_retention_turns", "turns",
         "turns a verification token is kept (at least the pending life plus "
         "the retransmit bound)",
         {},
@@ -670,19 +716,49 @@ inline constexpr std::array kEpistemicLimitRows{
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicTokenRetentionTurns)}),
     limitRow<&runtime::EpistemicLimits::verifyPendingLifeTurns>(
-        "vagent.epistemic_verify_pending_life_turns", "turns",
+        "vagent.epistemic.verify_pending_life_turns", "turns",
         "turns a pending verification lives", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicVerifyPendingLifeTurns),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicVerifyPendingLifeTurns)}),
     limitRow<&runtime::EpistemicLimits::verifyRetransmitBoundTurns>(
-        "vagent.epistemic_verify_retransmit_bound_turns", "turns",
+        "vagent.epistemic.verify_retransmit_bound_turns", "turns",
         "turns a verification request may be retransmitted over", {},
         LimitBounds{.min = static_cast<std::int64_t>(
                         runtime::kMinEpistemicVerifyRetransmitBoundTurns),
                     .max = static_cast<std::int64_t>(
                         runtime::kMaxEpistemicVerifyRetransmitBoundTurns)}),
+    realRow<&runtime::EpistemicLimits::suspectFraction>(
+        "vagent.epistemic.suspect_fraction", "fraction",
+        "share of recent events that must fail before a source is suspect", "",
+        RealLimitBounds{.min = kAboveZero, .max = 1.0}),
+    realRow<&runtime::EpistemicLimits::timeSuspectFraction>(
+        "vagent.epistemic.time_suspect_fraction", "fraction",
+        "share of recent clock readings that must fail before a time class is "
+        "suspect",
+        "",
+        RealLimitBounds{.min = runtime::kMinTimeSuspectFraction,
+                        .max = runtime::kMaxTimeSuspectFraction}),
+    realRow<&runtime::EpistemicLimits::freezeMajority>(
+        "vagent.epistemic.freeze_majority", "fraction",
+        "share of sources that must agree before a freeze is declared", "",
+        RealLimitBounds{.min = runtime::kMinFreezeMajority,
+                        .max = runtime::kMaxFreezeMajority}),
+    realRow<&runtime::EpistemicLimits::gateSuspectFraction>(
+        "vagent.epistemic.gate_suspect_fraction", "fraction",
+        "residual-gate failure share that makes a source suspect", "",
+        RealLimitBounds{.min = kAboveZero, .max = 1.0}),
+    realRow<&runtime::EpistemicLimits::gateFaultFraction>(
+        "vagent.epistemic.gate_fault_fraction", "fraction",
+        "residual-gate failure share that latches a source faulted; above the "
+        "suspect fraction",
+        "", RealLimitBounds{.min = kAboveZero, .max = 1.0}),
+    realRow<&runtime::EpistemicLimits::gateSlowFraction>(
+        "vagent.epistemic.gate_slow_fraction", "fraction",
+        "slow residual-gate failure share that latches a source faulted; above "
+        "the suspect fraction",
+        "", RealLimitBounds{.min = kAboveZero, .max = 1.0}),
 };
 
 /// The signed-ingress and clock-mapping bounds the adapter reads
@@ -700,71 +776,77 @@ struct AdapterBounds {
   std::int64_t clockPairTimeoutMs{runtime::kDefaultClockPairTimeoutMs};
   std::int64_t maxPathLatenessMs{runtime::kDefaultMaxPathLatenessMs};
   std::int64_t sequenceGapNote{runtime::kDefaultSequenceGapNote};
+  double clockRepairFraction{runtime::kDefaultClockRepairFraction};
   bool operator==(const AdapterBounds &) const = default;
 };
 
 inline constexpr std::array kAdapterLimitRows{
     limitRow<&AdapterBounds::signedMessageBytes>(
-        "vagent.epistemic_signed_message_bytes", "bytes",
+        "vagent.epistemic.signed_message_bytes", "bytes",
         "signed observation bytes the verifier accepts", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinSignedMessageBytes),
             .max = static_cast<std::int64_t>(runtime::kMaxSignedMessageBytes)}),
     limitRow<&AdapterBounds::delegationCache>(
-        "vagent.epistemic_delegation_cache", "chains",
+        "vagent.epistemic.delegation_cache", "chains",
         "validated delegation chains kept", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinDelegationCache),
             .max = static_cast<std::int64_t>(runtime::kMaxDelegationCache)}),
     limitRow<&AdapterBounds::verifyPerPeer>(
-        "vagent.epistemic_verify_per_peer", "verifications",
+        "vagent.epistemic.verify_per_peer", "verifications",
         "verifications one peer may spend per window", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinVerifyPerPeer),
             .max = static_cast<std::int64_t>(runtime::kMaxVerifyPerPeer)}),
     limitRow<&AdapterBounds::wallRollbackMs>(
-        "vagent.epistemic_wall_rollback_ms", "milliseconds",
+        "vagent.epistemic.wall_rollback_ms", "milliseconds",
         "wall-clock rollback tolerated before a mapping is refused", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinWallRollbackMs),
             .max = static_cast<std::int64_t>(runtime::kMaxWallRollbackMs)}),
     limitRow<&AdapterBounds::incarnationStep>(
-        "vagent.epistemic_incarnation_step", "incarnations",
+        "vagent.epistemic.incarnation_step", "incarnations",
         "the step by which an unbound incarnation may advance", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinIncarnationStep),
             .max = static_cast<std::int64_t>(runtime::kMaxIncarnationStep)}),
     limitRow<&AdapterBounds::clockDriftPpm>(
-        "vagent.epistemic_clock_drift_ppm", "ppm",
+        "vagent.epistemic.clock_drift_ppm", "ppm",
         "drift bound of a source clock mapping", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinClockDriftPpm),
             .max = static_cast<std::int64_t>(runtime::kMaxClockDriftPpm)}),
     limitRow<&AdapterBounds::clockPairIntervalMs>(
-        "vagent.epistemic_clock_pair_interval_ms", "milliseconds",
+        "vagent.epistemic.clock_pair_interval_ms", "milliseconds",
         "interval between clock-pairing challenges", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinClockPairIntervalMs),
             .max =
                 static_cast<std::int64_t>(runtime::kMaxClockPairIntervalMs)}),
     limitRow<&AdapterBounds::clockPairTimeoutMs>(
-        "vagent.epistemic_clock_pair_timeout_ms", "milliseconds",
+        "vagent.epistemic.clock_pair_timeout_ms", "milliseconds",
         "how long a clock-pairing challenge waits for its answer", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinClockPairTimeoutMs),
             .max = static_cast<std::int64_t>(runtime::kMaxClockPairTimeoutMs)}),
     limitRow<&AdapterBounds::maxPathLatenessMs>(
-        "vagent.epistemic_max_path_lateness_ms", "milliseconds",
+        "vagent.epistemic.max_path_lateness_ms", "milliseconds",
         "the latest an observation may arrive after its stamped time", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinMaxPathLatenessMs),
             .max = static_cast<std::int64_t>(runtime::kMaxMaxPathLatenessMs)}),
     limitRow<&AdapterBounds::sequenceGapNote>(
-        "vagent.epistemic_sequence_gap_note", "sequences",
+        "vagent.epistemic.sequence_gap_note", "sequences",
         "sequence gap above which the adapter notes a skip", {},
         LimitBounds{
             .min = static_cast<std::int64_t>(runtime::kMinSequenceGapNote),
             .max = static_cast<std::int64_t>(runtime::kMaxSequenceGapNote)}),
+    realRow<&AdapterBounds::clockRepairFraction>(
+        "vagent.epistemic.clock_repair_fraction", "fraction",
+        "share of a clock's drift a repair step corrects", "",
+        RealLimitBounds{.min = runtime::kMinClockRepairFraction,
+                        .max = runtime::kMaxClockRepairFraction}),
 };
 
 /// Every vagent bound, grouped by subsystem. A later subsystem adds a member

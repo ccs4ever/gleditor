@@ -118,7 +118,7 @@ None.
 1. **Stats pollution.** A `Duplicate` turn is undone as a refusal, so it bumps `refused_Duplicate`;
    a bookkeeping turn with no profile bumps `refused_NoProfile` although the adapter ignores it.
    Neither is wrong, but `stat()` readers will see refusals that are routine. The dedup trim removes
-   one entry per push, so lowering `vagent.epistemic_dedup` on a live store would not shrink the
+   one entry per push, so lowering `vagent.epistemic.dedup` on a live store would not shrink the
    window until it is rewritten (settings are fixed per executor today).
 1. **Why-not-Vortex comment.** `epistemicCellsWithin` (agent_executor.cpp ~2931) walks the arena in
    C++ for admission. It is host admission against a host setting and the walk is bounded by

@@ -119,12 +119,10 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
   v      = setSetting(store, v, "vagent.runtime.belief_event_depth",
                       std::int64_t{32});
   v = setSetting(store, v, "vagent.runtime.condition_fuel", std::int64_t{5000});
-  v = setSetting(store, v, settings::kVagentMaintainBackoffMs,
-                 std::int64_t{12000});
+  v = setSetting(store, v, "vagent.maintain_backoff_ms", std::int64_t{12000});
   v = setSetting(store, v, settings::kVagentSendRetries, std::int64_t{9});
-  v = setSetting(store, v, settings::kVagentSendRetryIntervalMs,
-                 std::int64_t{3500});
-  v = setSetting(store, v, settings::kVagentRenewFraction, 0.65);
+  v = setSetting(store, v, "vagent.send_retry_interval_ms", std::int64_t{3500});
+  v = setSetting(store, v, "vagent.renew_fraction", 0.65);
   v = setSetting(store, v, settings::kVagentReadyPerMessage, std::int64_t{7});
   v = setSetting(store, v, settings::kVagentCompactEvery, std::int64_t{128});
   v = setSetting(store, v, settings::kVagentSpawnStamp,
@@ -133,19 +131,19 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
                  std::int64_t{25'000'000});
   v = setSetting(store, v, "vagent.max_sources", std::int64_t{256});
   v = setSetting(store, v, "vagent.max_candidates", std::int64_t{2048});
-  v = setSetting(store, v, "vagent.epistemic_scope_depth", std::int64_t{64});
-  v = setSetting(store, v, "vagent.epistemic_nested_scopes", std::int64_t{16});
-  v = setSetting(store, v, "vagent.epistemic_history", std::int64_t{8});
-  v = setSetting(store, v, "vagent.epistemic_dedup", std::int64_t{32});
-  v = setSetting(store, v, "vagent.epistemic_keys_per_source",
+  v = setSetting(store, v, "vagent.epistemic.scope_depth", std::int64_t{64});
+  v = setSetting(store, v, "vagent.epistemic.nested_scopes", std::int64_t{16});
+  v = setSetting(store, v, "vagent.epistemic.history", std::int64_t{8});
+  v = setSetting(store, v, "vagent.epistemic.dedup", std::int64_t{32});
+  v = setSetting(store, v, "vagent.epistemic.keys_per_source",
                  std::int64_t{10});
-  v = setSetting(store, v, "vagent.epistemic_ingress_queue", std::int64_t{128});
-  v = setSetting(store, v, "vagent.epistemic_ingress_queue_per_source",
+  v = setSetting(store, v, "vagent.epistemic.ingress_queue", std::int64_t{128});
+  v = setSetting(store, v, "vagent.epistemic.ingress_queue_per_source",
                  std::int64_t{16});
-  v = setSetting(store, v, "vagent.epistemic_outcome_log", std::int64_t{128});
-  v = setSetting(store, v, "vagent.epistemic_cells", std::int64_t{30000});
-  v = setSetting(store, v, "vagent.epistemic_ingest_per_wake", std::int64_t{8});
-  v = setSetting(store, v, "vagent.epistemic_arena_slots",
+  v = setSetting(store, v, "vagent.epistemic.outcome_log", std::int64_t{128});
+  v = setSetting(store, v, "vagent.epistemic.cells", std::int64_t{30000});
+  v = setSetting(store, v, "vagent.epistemic.ingest_per_wake", std::int64_t{8});
+  v = setSetting(store, v, "vagent.epistemic.arena_slots",
                  std::int64_t{1'000'000});
 
   store.repointCurrentVersion(v);
@@ -208,8 +206,8 @@ TEST(VagentSettingsTest, BackwardsCompatibleSecondsConversion) {
   initializeSystemStore(store, SystemDocKind::Settings);
 
   auto v = store.primaryCurrentVersion();
-  v      = setSetting(store, v, settings::kVagentMaintainBackoff, 45.0);
-  v      = setSetting(store, v, settings::kVagentSendRetryInterval, 2.5);
+  v      = setSetting(store, v, "vagent.maintain_backoff", 45.0);
+  v      = setSetting(store, v, "vagent.send_retry_interval", 2.5);
   store.repointCurrentVersion(v);
 
   const auto settings = AgentSettings::fromStore(store);
@@ -232,10 +230,10 @@ TEST(VagentSettingsTest, InvalidValuesFallBackToDefaults) {
   EXPECT_ANY_THROW(setSetting(store, v, "vagent.runtime.max_instructions",
                               std::int64_t{-500}));
   // Out-of-bounds fraction
-  v = setSetting(store, v, settings::kVagentRenewFraction, 1.5);
+  v = setSetting(store, v, "vagent.renew_fraction", 1.5);
   // Inconsistent epistemic bounds: per-source queue larger than total queue
-  v = setSetting(store, v, "vagent.epistemic_ingress_queue", std::int64_t{10});
-  v = setSetting(store, v, "vagent.epistemic_ingress_queue_per_source",
+  v = setSetting(store, v, "vagent.epistemic.ingress_queue", std::int64_t{10});
+  v = setSetting(store, v, "vagent.epistemic.ingress_queue_per_source",
                  std::int64_t{50});
   store.repointCurrentVersion(v);
 
@@ -281,14 +279,14 @@ TEST(VagentSettingsTest, TheAdmissionPauseLoadsWithinItsRange) {
 
 TEST(VagentSettingsTest, HealthSettingsLoadEachField) {
   const auto s = healthSettings([](Store &store, auto v) {
-    v = setSetting(store, v, "vagent.epistemic_health_half_life",
+    v = setSetting(store, v, "vagent.epistemic.health_half_life",
                    std::int64_t{64});
-    v = setSetting(store, v, settings::kVagentEpistemicSuspectFraction, 0.4);
-    v = setSetting(store, v, "vagent.epistemic_suspect_min_events",
+    v = setSetting(store, v, "vagent.epistemic.suspect_fraction", 0.4);
+    v = setSetting(store, v, "vagent.epistemic.suspect_min_events",
                    std::int64_t{20});
-    v = setSetting(store, v, "vagent.epistemic_health_replay_ring",
+    v = setSetting(store, v, "vagent.epistemic.health_replay_ring",
                    std::int64_t{16});
-    v = setSetting(store, v, "vagent.epistemic_health_sequence_gap",
+    v = setSetting(store, v, "vagent.epistemic.health_sequence_gap",
                    std::int64_t{4096});
     return v;
   });
@@ -317,29 +315,27 @@ TEST(VagentSettingsTest,
     EXPECT_EQ(s.epistemic, EpistemicLimits{}) << what;
   };
   check(bad([](Store &store, auto v) {
-          return setSetting(store, v, settings::kVagentEpistemicSuspectFraction,
-                            1.5);
+          return setSetting(store, v, "vagent.epistemic.suspect_fraction", 1.5);
         }),
         "fraction above 1");
   check(bad([](Store &store, auto v) {
-          return setSetting(store, v, settings::kVagentEpistemicSuspectFraction,
-                            0.0);
+          return setSetting(store, v, "vagent.epistemic.suspect_fraction", 0.0);
         }),
         "fraction of 0");
   check(bad([](Store &store, auto v) {
-          v = setSetting(store, v, "vagent.epistemic_health_half_life",
+          v = setSetting(store, v, "vagent.epistemic.health_half_life",
                          std::int64_t{4});
-          return setSetting(store, v, "vagent.epistemic_suspect_min_events",
+          return setSetting(store, v, "vagent.epistemic.suspect_min_events",
                             std::int64_t{8});
         }),
         "min_events above the weight bound");
   // Outside the row's own range: the editor refuses it.
   for (const auto &[key, value] :
        std::vector<std::pair<std::string, std::int64_t>>{
-           {"vagent.epistemic_health_half_life", 2'000'000},
-           {"vagent.epistemic_health_replay_ring", 5000},
-           {"vagent.epistemic_health_sequence_gap", std::int64_t{1} << 40},
-           {"vagent.epistemic_health_half_life", -5}}) {
+           {"vagent.epistemic.health_half_life", 2'000'000},
+           {"vagent.epistemic.health_replay_ring", 5000},
+           {"vagent.epistemic.health_sequence_gap", std::int64_t{1} << 40},
+           {"vagent.epistemic.health_half_life", -5}}) {
     EXPECT_ANY_THROW(healthSettings([&](Store &store, auto v) {
       return setSetting(store, v, key, value);
     })) << key;
@@ -350,11 +346,11 @@ TEST(VagentSettingsTest, AHalfLifeBelowTheQueueShareIsValidAndWarns) {
   // The relation H >= ingress_queue_per_source is a construction-time WARN,
   // not a refusal (R3-2): the setting loads.
   const auto s = healthSettings([](Store &store, auto v) {
-    v = setSetting(store, v, "vagent.epistemic_ingress_queue",
+    v = setSetting(store, v, "vagent.epistemic.ingress_queue",
                    std::int64_t{64});
-    v = setSetting(store, v, "vagent.epistemic_ingress_queue_per_source",
+    v = setSetting(store, v, "vagent.epistemic.ingress_queue_per_source",
                    std::int64_t{16});
-    return setSetting(store, v, "vagent.epistemic_health_half_life",
+    return setSetting(store, v, "vagent.epistemic.health_half_life",
                       std::int64_t{8});
   });
   EXPECT_EQ(s.epistemic.healthHalfLife, 8);

@@ -10,7 +10,7 @@ Source baseline: `daec42df` (I2U).
 - `scopedEvaluationGrant(ActorGrant, EpistemicLimits)` derives the VM grant from the actor's own
   grant: traversal work and instructions are its fuel, bytes its output bytes, value nodes its
   cells. Nesting depth and open-scope count come from two new validated settings,
-  `vagent.epistemic_scope_depth` (default 32) and `vagent.epistemic_nested_scopes` (default 8), with
+  `vagent.epistemic.scope_depth` (default 32) and `vagent.epistemic.nested_scopes` (default 8), with
   schema notes in `system://settings`. A grant with any zero budget yields no scope grant, so
   `ScopedEvaluate` refuses.
 - The executor installs the derived grant at each turn's start, after the arena limits, and revokes

@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_limits.hpp"
+#include "common/xanadu/limit_number.hpp"
 #include "common/xanadu/limit_row.hpp"
 #include "common/xanadu/quotation_limits.hpp"
 #include "common/xanadu/store.hpp"
@@ -78,6 +79,9 @@ inline constexpr std::array kSchedulerLimitRows{
         "vortex.scheduler.gc_interval_frames", "frames",
         "UI frames between background reachability sweeps"),
 };
+
+/// A limit's value: an integer row's `int64_t` or a real row's `double`.
+using LimitValue = std::variant<std::int64_t, double>;
 
 /// Every limit in force for one host or program. Each member is the struct the
 /// owning subsystem already reads; a card that adds a subsystem's rows adds a
@@ -134,10 +138,15 @@ struct EngineLimits {
   /// Sets the row named @p key to @p value, checked against the row's range:
   /// the per-row override a command-line flag uses (R4). Names the row when it
   /// refuses.
+  /// An integer row refuses a real, whole or not; a real row accepts an
+  /// integer that a double says exactly. Nothing is converted silently.
   [[nodiscard]] std::expected<void, Refusal> set(std::string_view key,
-                                                 std::int64_t value);
-  /// The value of the row named @p key.
+                                                 LimitValue value);
+  /// The value of the integer row named @p key; nothing for a real row or an
+  /// unknown key (`number` reads either kind).
   [[nodiscard]] std::optional<std::int64_t> value(std::string_view key) const;
+  /// The value of the row named @p key, whichever type the row has.
+  [[nodiscard]] std::optional<LimitValue> number(std::string_view key) const;
 
   /// Copies the limits a context's VM and stdlib hold onto @p context. Called
   /// for the primary context and every worker context, by `makeWorkerContext`
@@ -191,17 +200,25 @@ struct EngineLimits::Loaded {
   std::vector<Refusal> refused;
 };
 
-/// One row of the registry, over `EngineLimits` as a whole.
+/// One row of the registry, over `EngineLimits` as a whole. A row has one type:
+/// an integer row fills `min`, `max`, `fallback`, `get` and `set`; a real row
+/// (`real`) fills the `real*` members and `getReal`/`setReal` instead.
 struct LimitEntry {
   std::string_view key;
   std::string_view unit;
-  std::int64_t min;
-  std::int64_t max;
-  std::int64_t fallback;
+  std::int64_t min{0};
+  std::int64_t max{0};
+  std::int64_t fallback{0};
+  bool real{false};
+  double realMin{0.0};
+  double realMax{0.0};
+  double realFallback{0.0};
   /// `Role: <role> (unit: <unit>)[; <cost>]`, the form of the module ABI rows.
   std::string notes;
   std::function<std::int64_t(const EngineLimits &)> get;
   std::function<void(EngineLimits &, std::int64_t)> set;
+  std::function<double(const EngineLimits &)> getReal;
+  std::function<void(EngineLimits &, double)> setReal;
 };
 
 /// Every row, in seed order. Built once.
@@ -209,6 +226,17 @@ struct LimitEntry {
 /// The row named @p key.
 [[nodiscard]] std::optional<std::reference_wrapper<const LimitEntry>>
 findLimit(std::string_view key);
+
+/// The `vagent.*` keys @p model holds that no registry row and no catalogue
+/// setting names, sorted: a value saved under a key that was renamed or
+/// deleted, which nothing reads any more. Names only; a value is never
+/// returned, and the store is not touched.
+[[nodiscard]] std::vector<std::string>
+unknownVagentKeys(const SystemStoreModel &model);
+
+/// Logs one warning to `xuzz.limits` for every key `unknownVagentKeys` names,
+/// without its value and without guessing a new name.
+void warnUnknownVagentKeys(const SystemStoreModel &model);
 
 /// The `SettingSpec` of every registry row, for `defaultSettingSpecs` to
 /// append: integer-typed, default read from the struct, `Role:` notes.

@@ -201,46 +201,46 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {kVagentCompactEvery, std::int64_t{64}},
       {"vagent.max_sources", std::int64_t{128}},
       {"vagent.max_candidates", std::int64_t{1024}},
-      {"vagent.epistemic_scope_depth", std::int64_t{32}},
-      {"vagent.epistemic_nested_scopes", std::int64_t{8}},
-      {"vagent.epistemic_history", std::int64_t{4}},
-      {"vagent.epistemic_dedup", std::int64_t{16}},
-      {"vagent.epistemic_keys_per_source", std::int64_t{4}},
-      {"vagent.epistemic_ingress_queue", std::int64_t{64}},
-      {"vagent.epistemic_ingress_queue_per_source", std::int64_t{8}},
-      {"vagent.epistemic_outcome_log", std::int64_t{64}},
-      {"vagent.epistemic_cells", std::int64_t{24576}},
-      {"vagent.epistemic_ingest_per_wake", std::int64_t{4}},
-      {"vagent.epistemic_arena_slots", std::int64_t{1} << 30},
-      {"vagent.epistemic_health_half_life", std::int64_t{32}},
-      {"vagent.epistemic_suspect_fraction", 0.25},
-      {"vagent.epistemic_suspect_min_events", std::int64_t{8}},
-      {"vagent.epistemic_health_replay_ring", std::int64_t{8}},
-      {"vagent.epistemic_health_sequence_gap", std::int64_t{1024}},
-      {"vagent.epistemic_health_pending", std::int64_t{16}},
-      {"vagent.epistemic_health_pending_per_grant", std::int64_t{2}},
-      {"vagent.epistemic_control_per_wake", std::int64_t{32}},
-      {"vagent.epistemic_health_reasons", std::int64_t{3}},
-      {"vagent.epistemic_health_device_reasons", std::int64_t{1}},
-      {"vagent.epistemic_health_evidence_reasons", std::int64_t{3}},
-      {"vagent.epistemic_health_actions", std::int64_t{4}},
-      {"vagent.epistemic_report_interval_ms", std::int64_t{1000}},
-      {"vagent.epistemic_freeze_min_readings", std::int64_t{4}},
-      {"vagent.epistemic_freeze_majority", 0.5},
-      {"vagent.epistemic_gate_half_life", std::int64_t{64}},
-      {"vagent.epistemic_gate_suspect_fraction", 0.30},
-      {"vagent.epistemic_gate_suspect_min_events", std::int64_t{16}},
-      {"vagent.epistemic_gate_fault_fraction", 0.70},
-      {"vagent.epistemic_gate_fault_min_events", std::int64_t{48}},
-      {"vagent.epistemic_gate_slow_half_life", std::int64_t{4096}},
-      {"vagent.epistemic_gate_slow_fraction", 0.70},
-      {"vagent.epistemic_gate_slow_min_events", std::int64_t{2048}},
-      {"vagent.epistemic_ledger_cap", std::int64_t{64}},
-      {"vagent.epistemic_ledger_global_cap", std::int64_t{256}},
-      {"vagent.epistemic_token_cap", std::int64_t{32}},
-      {"vagent.epistemic_token_retention_turns", std::int64_t{256}},
-      {"vagent.epistemic_verify_pending_life_turns", std::int64_t{128}},
-      {"vagent.epistemic_verify_retransmit_bound_turns", std::int64_t{64}},
+      {"vagent.epistemic.scope_depth", std::int64_t{32}},
+      {"vagent.epistemic.nested_scopes", std::int64_t{8}},
+      {"vagent.epistemic.history", std::int64_t{4}},
+      {"vagent.epistemic.dedup", std::int64_t{16}},
+      {"vagent.epistemic.keys_per_source", std::int64_t{4}},
+      {"vagent.epistemic.ingress_queue", std::int64_t{64}},
+      {"vagent.epistemic.ingress_queue_per_source", std::int64_t{8}},
+      {"vagent.epistemic.outcome_log", std::int64_t{64}},
+      {"vagent.epistemic.cells", std::int64_t{24576}},
+      {"vagent.epistemic.ingest_per_wake", std::int64_t{4}},
+      {"vagent.epistemic.arena_slots", std::int64_t{1} << 30},
+      {"vagent.epistemic.health_half_life", std::int64_t{32}},
+      {"vagent.epistemic.suspect_fraction", 0.25},
+      {"vagent.epistemic.suspect_min_events", std::int64_t{8}},
+      {"vagent.epistemic.health_replay_ring", std::int64_t{8}},
+      {"vagent.epistemic.health_sequence_gap", std::int64_t{1024}},
+      {"vagent.epistemic.health_pending", std::int64_t{16}},
+      {"vagent.epistemic.health_pending_per_grant", std::int64_t{2}},
+      {"vagent.epistemic.control_per_wake", std::int64_t{32}},
+      {"vagent.epistemic.health_reasons", std::int64_t{3}},
+      {"vagent.epistemic.health_device_reasons", std::int64_t{1}},
+      {"vagent.epistemic.health_evidence_reasons", std::int64_t{3}},
+      {"vagent.epistemic.health_actions", std::int64_t{4}},
+      {"vagent.epistemic.report_interval_ms", std::int64_t{1000}},
+      {"vagent.epistemic.freeze_min_readings", std::int64_t{4}},
+      {"vagent.epistemic.freeze_majority", 0.5},
+      {"vagent.epistemic.gate_half_life", std::int64_t{64}},
+      {"vagent.epistemic.gate_suspect_fraction", 0.30},
+      {"vagent.epistemic.gate_suspect_min_events", std::int64_t{16}},
+      {"vagent.epistemic.gate_fault_fraction", 0.70},
+      {"vagent.epistemic.gate_fault_min_events", std::int64_t{48}},
+      {"vagent.epistemic.gate_slow_half_life", std::int64_t{4096}},
+      {"vagent.epistemic.gate_slow_fraction", 0.70},
+      {"vagent.epistemic.gate_slow_min_events", std::int64_t{2048}},
+      {"vagent.epistemic.ledger_cap", std::int64_t{64}},
+      {"vagent.epistemic.ledger_global_cap", std::int64_t{256}},
+      {"vagent.epistemic.token_cap", std::int64_t{32}},
+      {"vagent.epistemic.token_retention_turns", std::int64_t{256}},
+      {"vagent.epistemic.verify_pending_life_turns", std::int64_t{128}},
+      {"vagent.epistemic.verify_retransmit_bound_turns", std::int64_t{64}},
       {"vagent.runtime.admission_pause_ms", std::int64_t{30000}},
   };
   for (const auto &[name, value] : expected) {
@@ -251,7 +251,7 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
     EXPECT_EQ(it->schemas.front().defaultValues.front(), value) << name;
   }
   EXPECT_NE(xanadu::defaultSystemDocSchema(SystemDocKind::Settings)
-                .find("vagent.renew_fraction"),
+                .find("vagent.spawn_stamp"),
             std::string::npos);
 }
 
@@ -376,41 +376,40 @@ TEST(SystemDocsTest, EpistemicI4GateLedgerTokenLimitsValidateBoundaries) {
     EXPECT_EQ(AgentSettings::fromModel(model).epistemic, EpistemicLimits{});
 
     auto head = store.primaryCurrentVersion();
-    head = xanadu::setSetting(store, head, "vagent.epistemic_gate_half_life",
+    head = xanadu::setSetting(store, head, "vagent.epistemic.gate_half_life",
                               std::int64_t{128});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSuspectFraction,
-        0.25);
     head = xanadu::setSetting(store, head,
-                              "vagent.epistemic_gate_suspect_min_events",
+                              "vagent.epistemic.gate_suspect_fraction", 0.25);
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic.gate_suspect_min_events",
                               std::int64_t{20});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateFaultFraction, 0.80);
     head = xanadu::setSetting(store, head,
-                              "vagent.epistemic_gate_fault_min_events",
+                              "vagent.epistemic.gate_fault_fraction", 0.80);
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic.gate_fault_min_events",
                               std::int64_t{60});
     head =
-        xanadu::setSetting(store, head, "vagent.epistemic_gate_slow_half_life",
+        xanadu::setSetting(store, head, "vagent.epistemic.gate_slow_half_life",
                            std::int64_t{2048});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSlowFraction, 0.75);
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic.gate_slow_fraction", 0.75);
     head =
-        xanadu::setSetting(store, head, "vagent.epistemic_gate_slow_min_events",
+        xanadu::setSetting(store, head, "vagent.epistemic.gate_slow_min_events",
                            std::int64_t{1024});
-    head = xanadu::setSetting(store, head, "vagent.epistemic_ledger_cap",
+    head = xanadu::setSetting(store, head, "vagent.epistemic.ledger_cap",
                               std::int64_t{32});
-    head = xanadu::setSetting(store, head, "vagent.epistemic_ledger_global_cap",
+    head = xanadu::setSetting(store, head, "vagent.epistemic.ledger_global_cap",
                               std::int64_t{512});
-    head = xanadu::setSetting(store, head, "vagent.epistemic_token_cap",
+    head = xanadu::setSetting(store, head, "vagent.epistemic.token_cap",
                               std::int64_t{16});
     head = xanadu::setSetting(store, head,
-                              "vagent.epistemic_token_retention_turns",
+                              "vagent.epistemic.token_retention_turns",
                               std::int64_t{300});
     head = xanadu::setSetting(store, head,
-                              "vagent.epistemic_verify_pending_life_turns",
+                              "vagent.epistemic.verify_pending_life_turns",
                               std::int64_t{150});
     head = xanadu::setSetting(store, head,
-                              "vagent.epistemic_verify_retransmit_bound_turns",
+                              "vagent.epistemic.verify_retransmit_bound_turns",
                               std::int64_t{100});
     store.repointCurrentVersion(head);
     const auto customModel = xanadu::SystemStoreModel::fromStore(store);

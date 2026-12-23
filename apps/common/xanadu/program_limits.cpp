@@ -29,9 +29,25 @@ constexpr std::size_t kColumnGap = 2;
 constexpr std::array<std::string_view, 2> kStoreFiles{"ops.nodes",
                                                       "store.tables"};
 
-using Override = std::pair<std::string, std::int64_t>;
+/// The text a limit prints as: an integer's digits, or the shortest text a real
+/// reads back from exactly.
+std::string numberText(const LimitValue &value) {
+  return std::holds_alternative<double>(value)
+             ? formatLimitReal(std::get<double>(value))
+             : std::format("{}", std::get<std::int64_t>(value));
+}
 
-/// `key=value` as a key and an integer, or why it is neither.
+/// A row's compiled-in default, of the row's own type.
+LimitValue fallbackOf(const LimitEntry &entry) {
+  return entry.real ? LimitValue{entry.realFallback}
+                    : LimitValue{entry.fallback};
+}
+
+using Override = std::pair<std::string, LimitValue>;
+
+/// `key=value` as a key and a number of the row's own type, or why it is
+/// neither. An integer row reads an integer and nothing else (`1.5` and `12abc`
+/// are refused); a real row reads any finite number, an integer included.
 std::expected<Override, std::string> parseOverride(const std::string_view arg) {
   const auto eq = arg.find('=');
   if (eq == std::string_view::npos || eq == 0) {
@@ -40,15 +56,20 @@ std::expected<Override, std::string> parseOverride(const std::string_view arg) {
   }
   const auto key  = arg.substr(0, eq);
   const auto text = arg.substr(eq + 1);
-  std::int64_t value{};
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  if (text.empty() || error != std::errc{} ||
-      end != text.data() + text.size()) {
-    return std::unexpected(std::format(
-        "--limit {} refused: {} must be an integer, not '{}'", arg, key, text));
+  const auto row  = findLimit(key);
+  if (row && row->get().real) {
+    if (const auto value = parseLimitReal(text))
+      return Override{std::string{key}, *value};
+    return std::unexpected(
+        std::format("--limit {} refused: {} must be a finite number, not '{}'",
+                    arg, key, text));
   }
-  return Override{std::string{key}, value};
+  if (const auto value = parseLimitInteger(text))
+    return Override{std::string{key}, *value};
+  // An unknown key reaches `set`, which names it; a known integer row says so.
+  if (!row) return Override{std::string{key}, std::int64_t{0}};
+  return std::unexpected(std::format(
+      "--limit {} refused: {} must be an integer, not '{}'", arg, key, text));
 }
 
 /// Every override, each checked against its row's range, or the first refusal.
@@ -163,7 +184,7 @@ namespace {
 /// warning and the defaults stand, as for every other row.
 std::optional<std::string> epistemicRelationRefusal(
     const EngineLimits &limits,
-    const std::vector<std::pair<std::string, std::int64_t>> &overrides) {
+    const std::vector<std::pair<std::string, LimitValue>> &overrides) {
   const bool touched = std::ranges::any_of(overrides, [](const auto &entry) {
     return entry.first.starts_with("vagent.");
   });
@@ -213,6 +234,14 @@ ProgramLimits::open(const LimitOptions &options, std::ostream &diagnostics,
   if (store) {
     program.origin_ = std::format("{}", directory.string());
     program.read(**store);
+    // Once, at the start: a value saved under a key that is gone stays in the
+    // store, read by nothing.
+    for (const auto &key :
+         unknownVagentKeys(SystemStoreModel::fromStore(**store))) {
+      diagnostics << "warning: the settings store holds " << key
+                  << ", which no limit or setting reads; it is ignored and "
+                     "left as it is\n";
+    }
   } else if (std::holds_alternative<SettingsStoreAbsent>(store.error())) {
     if (named) {
       return std::unexpected(std::format("{} {}: there is no settings store "
@@ -274,8 +303,8 @@ void ProgramLimits::read(const Store &store) {
         });
     // A seeded store holds every row at its default, so a row is the store's
     // only when the store's value is not the compiled default.
-    sources_.push_back(!refused && limits_.value(entry.key).value_or(
-                                       entry.fallback) != entry.fallback
+    sources_.push_back(!refused && limits_.number(entry.key) !=
+                                       std::optional{fallbackOf(entry)}
                            ? LimitSource::Store
                            : LimitSource::Default);
   }
@@ -330,8 +359,8 @@ std::string ProgramLimits::table() const {
   for (std::size_t i = 0; i < registry.size(); ++i) {
     const auto &entry = registry[i];
     rows.push_back({std::string{entry.key},
-                    std::format("{}", limits_.value(entry.key).value_or(0)),
-                    std::format("{}", entry.fallback),
+                    numberText(limits_.number(entry.key).value_or(0.0)),
+                    numberText(fallbackOf(entry)),
                     std::string{limitSourceName(sources_[i])}});
   }
   std::array<std::size_t, 4> widths{};
@@ -375,11 +404,11 @@ std::string namingTheRow(std::string message,
                          const std::optional<std::string_view> key,
                          const EngineLimits &limits) {
   const auto value = key.and_then(
-      [&](const std::string_view row) { return limits.value(row); });
+      [&](const std::string_view row) { return limits.number(row); });
   if (!value) return message;
   return std::format("{} ({} = {}; raise it with --limit or in "
                      "system://settings)",
-                     message, *key, *value);
+                     message, *key, numberText(*value));
 }
 
 } // namespace xanadu

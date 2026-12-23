@@ -3,6 +3,7 @@
  * @brief Sovereign system xanadocs managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/limit_number.hpp"
 #include "common/xanadu/limits.hpp"
 
 #include <algorithm>
@@ -106,17 +107,6 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "committed. Default is 5.\n"
            "theme: Color scheme palette identifier (system, light, dark). "
            "Default is system.\n"
-           "vagent.maintain_backoff: Seconds before a maintain intention is "
-           "re-adopted after its restorer failed or was dropped. Default is "
-           "30.\n"
-           "vagent.maintain_backoff_ms: Milliseconds before a maintain "
-           "intention is re-adopted. Default is 30000.\n"
-           "vagent.send_retry_interval: Seconds between redeliveries. Default "
-           "is 1.\n"
-           "vagent.send_retry_interval_ms: Milliseconds between redeliveries. "
-           "Default is 1000.\n"
-           "vagent.renew_fraction: Fraction of a lease elapsed before renewal "
-           "starts, in (0, 1). Default is 0.8.\n"
            "vagent.spawn_stamp: Fixed hashcash stamp for host-issued spawns. "
            "Default is vagent-local-spawn.\n";
   case SystemDocKind::Layout:
@@ -482,11 +472,34 @@ std::optional<std::int64_t> integerOf(const CellValue &val) {
     return static_cast<std::int64_t>(*d);
   }
   if (const auto *const text = std::get_if<std::string>(&val)) {
-    try {
-      return std::stoll(*text);
-    } catch (...) {
-      return std::nullopt;
-    }
+    return parseLimitInteger(*text);
+  }
+  return std::nullopt;
+}
+
+/// The real @p val reads as under the "float" type: a stored real, an integer,
+/// or text that is exactly one number. Nothing for NaN, infinity or any other
+/// value.
+std::optional<double> realOf(const CellValue &val) {
+  if (const auto *const d = std::get_if<double>(&val))
+    return std::isfinite(*d) ? std::optional{*d} : std::nullopt;
+  if (const auto *const n = std::get_if<std::int64_t>(&val))
+    return static_cast<double>(*n);
+  if (const auto *const text = std::get_if<std::string>(&val))
+    return parseLimitReal(*text);
+  return std::nullopt;
+}
+
+/// Why @p value is outside @p bounds, or nothing when it is inside.
+std::optional<std::string> rangeRefusal(const RealBounds &bounds,
+                                        const double value) {
+  if (bounds.min && value < *bounds.min) {
+    return std::format("(value {}) is below the minimum {}",
+                       formatLimitReal(value), formatLimitReal(*bounds.min));
+  }
+  if (bounds.max && value > *bounds.max) {
+    return std::format("(value {}) is above the maximum {}",
+                       formatLimitReal(value), formatLimitReal(*bounds.max));
   }
   return std::nullopt;
 }
@@ -520,61 +533,38 @@ bool matchShape(const SettingSchemaShape &shape,
     const auto &expected = shape.expectedTypes[i];
     const auto &val      = values[i];
     if (expected == "float" || expected == "double") {
-      if (!std::holds_alternative<double>(val) &&
-          !std::holds_alternative<std::int64_t>(val)) {
-        if (std::holds_alternative<std::string>(val)) {
-          try {
-            std::stod(std::get<std::string>(val));
-          } catch (...) {
-            if (errOut != nullptr) {
-              *errOut = "Element " + std::to_string(i) + " is not a float";
-            }
-            return false;
-          }
-        } else {
+      const auto real = realOf(val);
+      if (!real) {
+        if (errOut != nullptr) {
+          *errOut = "Element " + std::to_string(i) + " is not a float";
+        }
+        return false;
+      }
+      if (enforceRange && i < shape.realBounds.size()) {
+        if (const auto why = rangeRefusal(shape.realBounds[i], *real)) {
           if (errOut != nullptr) {
-            *errOut = "Element " + std::to_string(i) + " is not a float";
+            *errOut = "Element " + std::to_string(i) + " " + *why;
           }
           return false;
         }
       }
     } else if (expected == "integer" || expected == "int" ||
                expected == "int64") {
-      if (!std::holds_alternative<std::int64_t>(val)) {
-        if (std::holds_alternative<double>(val)) {
-          const double d = std::get<double>(val);
-          if (std::floor(d) != d) {
-            if (errOut != nullptr) {
-              *errOut = "Element " + std::to_string(i) + " is not an integer";
-            }
-            return false;
-          }
-        } else if (std::holds_alternative<std::string>(val)) {
-          try {
-            std::stoll(std::get<std::string>(val));
-          } catch (...) {
-            if (errOut != nullptr) {
-              *errOut = "Element " + std::to_string(i) + " is not an integer";
-            }
-            return false;
-          }
-        } else {
-          if (errOut != nullptr) {
-            *errOut = "Element " + std::to_string(i) + " is not an integer";
-          }
-          return false;
+      // Nothing is converted silently: a real that is not a whole number, a
+      // non-finite one, and text with anything after the digits are refused.
+      const auto value = integerOf(val);
+      if (!value) {
+        if (errOut != nullptr) {
+          *errOut = "Element " + std::to_string(i) + " is not an integer";
         }
+        return false;
       }
       if (enforceRange && i < shape.bounds.size()) {
-        // A value that is not an integer, or one a double cannot say exactly,
-        // was refused above or is outside every int64 range.
-        if (const auto value = integerOf(val)) {
-          if (const auto why = rangeRefusal(shape.bounds[i], *value)) {
-            if (errOut != nullptr) {
-              *errOut = "Element " + std::to_string(i) + " " + *why;
-            }
-            return false;
+        if (const auto why = rangeRefusal(shape.bounds[i], *value)) {
+          if (errOut != nullptr) {
+            *errOut = "Element " + std::to_string(i) + " " + *why;
           }
+          return false;
         }
       }
     } else if (expected == "bool" || expected == "boolean") {
@@ -1072,91 +1062,10 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
                           zigzag::vortex::defaultReclaimTriggerCells)}}}},
-        {.name    = std::string(settings::kVagentMaintainBackoff),
-         .notes   = "vagent: seconds before a maintain intention is re-adopted "
-                    "after its restorer failed or was dropped",
-         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {30.0}}}},
-        {.name = std::string(settings::kVagentMaintainBackoffMs),
-         .notes =
-             "vagent: milliseconds before a maintain intention is re-adopted "
-             "after its restorer failed or was dropped",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{30000}}}}},
-        {.name  = std::string(settings::kVagentSendRetryInterval),
-         .notes = "vagent: seconds between redeliveries of an unanswered send",
-         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {1.0}}}},
-        {.name = std::string(settings::kVagentSendRetryIntervalMs),
-         .notes =
-             "vagent: milliseconds between redeliveries of an unanswered send",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{1000}}}}},
-        {.name    = std::string(settings::kVagentRenewFraction),
-         .notes   = "vagent: fraction of a lease that elapses before renewal "
-                    "starts; range 0 to 1 exclusive",
-         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.8}}}},
         {.name    = std::string(settings::kVagentSpawnStamp),
          .notes   = "vagent: fixed hashcash stamp for host-issued spawns",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"vagent-local-spawn"}}}}},
-        {.name  = std::string(settings::kVagentEpistemicSuspectFraction),
-         .notes = "vagent: fraction in (0, 1] of a source's counted outcomes "
-                  "that were unusable at or above which it reads SUSPECT. "
-                  "Counted outcomes are refusals decided on the device's own "
-                  "signed fields (including its signed times and epoch); "
-                  "refusals decided on the host's clock mapping or on the "
-                  "path (stale delivery, mapping mismatch, mapping "
-                  "regression) are not counted. Between 15% and 25% the "
-                  "state is noisy by nature",
-         .schemas =
-             {{.expectedTypes = {"float"},
-               .defaultValues =
-                   {vagent::runtime::kDefaultEpistemicSuspectFraction}}}},
-        {.name = std::string(settings::kVagentEpistemicClockRepairFraction),
-         .notes =
-             "vagent: fraction in [0.05, 0.95] of the tightest bound a "
-             "source's predicates set on uncertainty at which the host asks "
-             "the device to pair its clock again",
-         .schemas = {{.expectedTypes = {"float"},
-                      .defaultValues =
-                          {vagent::runtime::kDefaultClockRepairFraction}}}},
-        {.name  = std::string(settings::kVagentEpistemicTimeSuspectFraction),
-         .notes = "vagent: time-class fraction in [0.01, 1] at or above which "
-                  "the host logs that one source's clock looks wrong while "
-                  "fewer than the common-cause number of its peers do",
-         .schemas = {{.expectedTypes = {"float"},
-                      .defaultValues =
-                          {vagent::runtime::kDefaultTimeSuspectFraction}}}},
-        {.name  = std::string(settings::kVagentEpistemicFreezeMajority),
-         .notes = "vagent: share in [0.1, 1] of the judged streams of a "
-                  "declared excitation that, all unmoved, leaves the "
-                  "declaration unconfirmed and flags none: the likelier "
-                  "cause is an actuator that did not act",
-         .schemas =
-             {{.expectedTypes = {"float"},
-               .defaultValues = {vagent::runtime::kDefaultFreezeMajority}}}},
-        {.name  = std::string(settings::kVagentEpistemicGateSuspectFraction),
-         .notes = "vagent: fast gate rejection fraction in (0, 1] at or above "
-                  "which a record reads SUSPECT",
-         .schemas =
-             {{.expectedTypes = {"float"},
-               .defaultValues =
-                   {vagent::runtime::kDefaultEpistemicGateSuspectFraction}}}},
-        {.name  = std::string(settings::kVagentEpistemicGateFaultFraction),
-         .notes = "vagent: fast gate rejection fraction in "
-                  "(gate_suspect_fraction, 1] required with the slow pair to "
-                  "latch FAULTED",
-         .schemas =
-             {{.expectedTypes = {"float"},
-               .defaultValues =
-                   {vagent::runtime::kDefaultEpistemicGateFaultFraction}}}},
-        {.name  = std::string(settings::kVagentEpistemicGateSlowFraction),
-         .notes = "vagent: slow gate rejection fraction in "
-                  "(gate_suspect_fraction, 1] required with the fast pair to "
-                  "latch FAULTED",
-         .schemas =
-             {{.expectedTypes = {"float"},
-               .defaultValues =
-                   {vagent::runtime::kDefaultEpistemicGateSlowFraction}}}},
         {.name    = std::string(settings::kVagentTuiBorders),
          .notes   = "vagent tui: border glyphs; rounded, single or ascii. "
                     "Unset picks unicode where the locale is UTF-8",
@@ -2486,35 +2395,50 @@ struct BoundDims {
 MicroversionId refreshBounds(Store &store, MicroversionId cur,
                              const zigzag::CellRef master,
                              const SettingSpec &spec, const BoundDims dims) {
-  if (spec.schemas.empty() || spec.schemas.front().bounds.empty()) return cur;
-  const auto &want   = spec.schemas.front().bounds;
-  const auto &reader = static_cast<const SpanReader &>(store);
-  const auto fold    = [&] { return store.rebuildManifold(cur); };
-  auto folded        = fold();
+  if (spec.schemas.empty() || (spec.schemas.front().bounds.empty() &&
+                               spec.schemas.front().realBounds.empty()))
+    return cur;
+  const auto &want     = spec.schemas.front().bounds;
+  const auto &wantReal = spec.schemas.front().realBounds;
+  const auto &reader   = static_cast<const SpanReader &>(store);
+  const auto fold      = [&] { return store.rebuildManifold(cur); };
+  auto folded          = fold();
 
   const auto blank = zigzag::step(folded, master, dims.schemas);
   if (!blank) return cur;
   const auto types = zigzag::rankAfter(folded, *blank, dims.schemas) |
                      std::ranges::to<std::vector>();
-  for (std::size_t i = 0; i < types.size() && i < want.size(); ++i) {
-    const auto put = [&](const std::optional<std::int64_t> bound,
-                         const zigzag::DimRef dim) {
-      if (!bound) return;
+  for (std::size_t i = 0; i < types.size(); ++i) {
+    // One bound of either type: the same cell is rewritten in place when its
+    // number differs, made when it is missing.
+    const auto put = [&](const CellValue &bound, const zigzag::DimRef dim) {
       folded = fold();
       if (const auto cell = zigzag::step(folded, types[i], dim)) {
-        const auto have     = cellValueOf(folded, *cell, reader);
-        const auto *const n = std::get_if<std::int64_t>(&have);
-        if (n != nullptr && *n == *bound) return;
-        cur = store.setScalar(cur, *cell, *bound);
+        const auto have = cellValueOf(folded, *cell, reader);
+        if (have == bound) return;
+        cur = std::visit(
+            [&](const auto number) {
+              return store.setScalar(cur, *cell, number);
+            },
+            std::get_if<double>(&bound) != nullptr
+                ? std::variant<double, std::int64_t>{std::get<double>(bound)}
+                : std::variant<double, std::int64_t>{
+                      std::get<std::int64_t>(bound)});
         return;
       }
       zigzag::CellRef ref{zigzag::noCell};
-      cur    = makeValueCell(store, cur, CellValue{*bound}, ref);
+      cur    = makeValueCell(store, cur, bound, ref);
       folded = fold();
       cur    = store.setLink(cur, types[i], dim, zigzag::DimVector::POS, ref);
     };
-    put(want[i].min, dims.min);
-    put(want[i].max, dims.max);
+    if (i < want.size()) {
+      if (want[i].min) put(CellValue{*want[i].min}, dims.min);
+      if (want[i].max) put(CellValue{*want[i].max}, dims.max);
+    }
+    if (i < wantReal.size()) {
+      if (wantReal[i].min) put(CellValue{*wantReal[i].min}, dims.min);
+      if (wantReal[i].max) put(CellValue{*wantReal[i].max}, dims.max);
+    }
   }
 
   folded = fold();
@@ -2532,6 +2456,7 @@ MicroversionId refreshBounds(Store &store, MicroversionId cur,
   if (const auto valueCell = zigzag::step(folded, master, dims.values)) {
     const auto stored   = cellValueOf(folded, *valueCell, reader);
     const auto *const n = std::get_if<std::int64_t>(&stored);
+    const auto *const r = std::get_if<double>(&stored);
     if (n != nullptr && !want.empty() &&
         ((want.front().min && *n < *want.front().min) ||
          (want.front().max && *n > *want.front().max))) {
@@ -2539,6 +2464,14 @@ MicroversionId refreshBounds(Store &store, MicroversionId cur,
                         "{} is {}, outside its range; the value is kept and "
                         "the default applies until it is edited",
                         spec.name, *n);
+    }
+    if (r != nullptr && !wantReal.empty() &&
+        ((wantReal.front().min && *r < *wantReal.front().min) ||
+         (wantReal.front().max && *r > *wantReal.front().max))) {
+      GLEDITOR_LOG_WARN("xuzz.settings",
+                        "{} is {}, outside its range; the value is kept and "
+                        "the default applies until it is edited",
+                        spec.name, formatLimitReal(*r));
     }
   }
   return cur;
@@ -2795,22 +2728,30 @@ MicroversionId ensureSetting(Store &store,
         m      = &folded.value();
       }
 
-      // Integer bounds, each a scalar cell on its own dimension.
+      // Bounds, each a scalar cell on its own dimension: an integer cell for
+      // an integer type, a real cell for a float type.
+      const auto putBound = [&](const CellValue &bound,
+                                const zigzag::DimRef dim) {
+        zigzag::CellRef boundRef{zigzag::noCell};
+        cur    = makeValueCell(store, cur, bound, boundRef);
+        folded = store.rebuildManifold(cur);
+        m      = &folded.value();
+        cur =
+            store.setLink(cur, typeRef, dim, zigzag::DimVector::POS, boundRef);
+        folded = store.rebuildManifold(cur);
+        m      = &folded.value();
+      };
       if (i < shape.bounds.size()) {
-        const auto putBound = [&](const std::optional<std::int64_t> bound,
-                                  const zigzag::DimRef dim) {
-          if (!bound) return;
-          zigzag::CellRef boundRef{zigzag::noCell};
-          cur    = makeValueCell(store, cur, CellValue{*bound}, boundRef);
-          folded = store.rebuildManifold(cur);
-          m      = &folded.value();
-          cur    = store.setLink(cur, typeRef, dim, zigzag::DimVector::POS,
-                                 boundRef);
-          folded = store.rebuildManifold(cur);
-          m      = &folded.value();
-        };
-        putBound(shape.bounds[i].min, minDim);
-        putBound(shape.bounds[i].max, maxDim);
+        if (shape.bounds[i].min)
+          putBound(CellValue{*shape.bounds[i].min}, minDim);
+        if (shape.bounds[i].max)
+          putBound(CellValue{*shape.bounds[i].max}, maxDim);
+      }
+      if (i < shape.realBounds.size()) {
+        if (shape.realBounds[i].min)
+          putBound(CellValue{*shape.realBounds[i].min}, minDim);
+        if (shape.realBounds[i].max)
+          putBound(CellValue{*shape.realBounds[i].max}, maxDim);
       }
     }
   }
@@ -3092,6 +3033,17 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
             });
       };
       shape.bounds.push_back({.min = boundOf(minDim), .max = boundOf(maxDim)});
+      const auto realBoundOf =
+          [&](const std::optional<zigzag::DimRef> dimension) {
+            return zigzag::step(manifold, typeClone, dimension)
+                .transform(valueOf)
+                .and_then([](const CellValue &value) {
+                  const auto *const n = std::get_if<double>(&value);
+                  return n != nullptr ? std::optional{*n} : std::nullopt;
+                });
+          };
+      shape.realBounds.push_back(
+          {.min = realBoundOf(minDim), .max = realBoundOf(maxDim)});
     }
     return shape;
   };

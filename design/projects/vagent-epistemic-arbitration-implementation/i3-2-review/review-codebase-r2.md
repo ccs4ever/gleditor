@@ -441,7 +441,7 @@ readable. Name the requirement in 7.3.
   longer parses; the P19 test programs pass (111 of 111).
 - **`epistemic_limits.hpp`**: `operator==` only. **`system_docs.{hpp,cpp}`**: new millisecond
   variants, `max_instructions`, `spawn_stamp`, TUI settings, plus formatting changes. The Schema
-  page still lists no `vagent.epistemic_*` setting. **`lexer.cpp`, `parser.cpp`** otherwise
+  page still lists no `vagent.epistemic.*` setting. **`lexer.cpp`, `parser.cpp`** otherwise
   formatting and the `from` forms.
 
 ## Summary of counts

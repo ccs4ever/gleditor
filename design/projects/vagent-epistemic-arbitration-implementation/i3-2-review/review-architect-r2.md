@@ -118,7 +118,7 @@ Problem. Section 7.4 exempts isolate, clear and reset "from the cell ceiling and
    `cellCount() >= arenaSlots` for every entry routine before it runs the turn and finishes the
    change as `ArenaExhausted` (`agent_executor.cpp:1873-1879`). `healthEntry` would be refused at
    exactly the moment the design says it must not be. The design never mentions changing this gate.
-1. Exempting the provenance records from `vagent.epistemic_cells` defeats the reason that ceiling
+1. Exempting the provenance records from `vagent.epistemic.cells` defeats the reason that ceiling
    has its value. `epistemic_limits.hpp:38-41` sets 24,576 so "a full budget still checkpoints",
    with about two operations per cell against `vagent.value_operations` 65,536 (headroom 8,192 cells
    to the 32,768-cell point where checkpoints failed). With the design's own sizes (fault 14 cells,

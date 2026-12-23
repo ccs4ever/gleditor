@@ -51,7 +51,7 @@ ______________________________________________________________________
     and A22 (incarnation removed from calibration key).
   - Single writer `rtBumpStateVersion` on `EpistemicStateVersion` (`I4-D2 §4.1–4.2`), extended by
     writer #13 (`featureCompletionEntry` commit).
-  - `vagent.epistemic_cells = 24,576`, `vagent.value_operations = 65,536`, and `<= 32 KiB`
+  - `vagent.epistemic.cells = 24,576`, `vagent.value_operations = 65,536`, and `<= 32 KiB`
     `MeshActorRuntime::upgrade` scratch cap.
 - **`I5-D` (Rev 2, [i5-design.md](i5-design.md), slices `I5-2`..`I5-5`):**
   - `I5-2` owns bounded `DefeaterRecord` (`19` cells, no `d.clone` `evidence_link`),
@@ -347,7 +347,7 @@ ______________________________________________________________________
    - `RingProducer` and `RingConsumer` validate `tail_a <= head_a`, `head_b >= tail_b_private`,
      monotonic index advance, and `head - tail <= capacity` on every operation. Any protocol
      violation triggers immediate `NativeWorkerCrashed` -> `terminate()` and clean respawn.
-   - Each pump wake polls at most `vagent.epistemic_native_frames_per_wake` (`32`) frames from
+   - Each pump wake polls at most `vagent.epistemic.native_frames_per_wake` (`32`) frames from
      `RingB`, bounding CPU work against guest frame floods.
 1. **Non-blocking `CancelEffect` & timeout retention (`I6-1`, `DS-3`):**
    - `apps/vagent-native-host/main.cpp` dispatches `StartEffect` on a dedicated guest worker thread
@@ -362,10 +362,10 @@ ______________________________________________________________________
      `Pending -> Expired`.
 1. **Memory & payload bounds:**
    - `ShmARegionHeader` / `ShmBRegionHeader`: `ring_bytes = 1 MiB`, `max_frame_bytes = 64 KiB`.
-   - Request payload ceiling: `vagent.epistemic_native_max_input_bytes` (default `16 KiB`, max
+   - Request payload ceiling: `vagent.epistemic.native_max_input_bytes` (default `16 KiB`, max
      `48 KiB`, strictly `< 64 KiB - sizeof(FrameHeader)`). Oversize requests refuse
      `NativePayloadTooLarge` before IPC enqueue.
-   - Response payload ceiling: `vagent.epistemic_native_max_output_bytes` (default `4 KiB`, max
+   - Response payload ceiling: `vagent.epistemic.native_max_output_bytes` (default `4 KiB`, max
      `16 KiB`). Oversize responses from the guest refuse `NativePayloadTooLarge`, discard the frame,
      and post zero-cell `Pending -> Failed`.
 
@@ -373,15 +373,15 @@ ______________________________________________________________________
 
 | Bound                                          | Default  | Enforcement point                                                                                     |
 | ---------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| `vagent.epistemic_native_inflight_cap`         | `32`     | Global `AgentExecutor` in-flight native request table; refuses `NativeCapacityExceeded` at stage      |
-| `vagent.epistemic_native_actor_inflight_cap`   | `8`      | Per-pid `state.nativeInFlight` size; refuses `NativeCapacityExceeded` without blocking turn           |
-| `vagent.epistemic_native_source_inflight_cap`  | `4`      | Per-`(pid, principal)` count inside `state.nativeInFlight`; prevents one noisy source starving others |
-| `vagent.epistemic_native_timeout_ms`           | `500 ms` | Runtime default steady-clock `DeadlineKind::NativeEffect` when policy omits `native_timeout`          |
-| `vagent.epistemic_native_min_timeout_ms`       | `10 ms`  | Runtime lower clamp for `effective_timeout_ms` (`[1, native_timeout_ms]`)                             |
-| `vagent.epistemic_native_max_timeout_ms`       | `30 s`   | Runtime upper clamp for `effective_timeout_ms` (`[native_timeout_ms, 30000]`)                         |
-| `vagent.epistemic_native_kill_grace_ms`        | `100 ms` | Steady-clock grace after `CancelEffect` before `NativeHostSupervisor::terminate()` + clean respawn    |
-| `vagent.epistemic_native_frames_per_wake`      | `32`     | Max `RingB` frames polled per pump wake (bounds ring reads against hostile guest flood)               |
-| `vagent.epistemic_native_completions_per_wake` | `4`      | Max `featureCompletionEntry` turns drained per pump wake (prevents completion flood starvation)       |
+| `vagent.epistemic.native_inflight_cap`         | `32`     | Global `AgentExecutor` in-flight native request table; refuses `NativeCapacityExceeded` at stage      |
+| `vagent.epistemic.native_actor_inflight_cap`   | `8`      | Per-pid `state.nativeInFlight` size; refuses `NativeCapacityExceeded` without blocking turn           |
+| `vagent.epistemic.native_source_inflight_cap`  | `4`      | Per-`(pid, principal)` count inside `state.nativeInFlight`; prevents one noisy source starving others |
+| `vagent.epistemic.native_timeout_ms`           | `500 ms` | Runtime default steady-clock `DeadlineKind::NativeEffect` when policy omits `native_timeout`          |
+| `vagent.epistemic.native_min_timeout_ms`       | `10 ms`  | Runtime lower clamp for `effective_timeout_ms` (`[1, native_timeout_ms]`)                             |
+| `vagent.epistemic.native_max_timeout_ms`       | `30 s`   | Runtime upper clamp for `effective_timeout_ms` (`[native_timeout_ms, 30000]`)                         |
+| `vagent.epistemic.native_kill_grace_ms`        | `100 ms` | Steady-clock grace after `CancelEffect` before `NativeHostSupervisor::terminate()` + clean respawn    |
+| `vagent.epistemic.native_frames_per_wake`      | `32`     | Max `RingB` frames polled per pump wake (bounds ring reads against hostile guest flood)               |
+| `vagent.epistemic.native_completions_per_wake` | `4`      | Max `featureCompletionEntry` turns drained per pump wake (prevents completion flood starvation)       |
 
 ### 3.3 Fault isolation and source health separation
 
@@ -720,7 +720,7 @@ ______________________________________________________________________
 
 ### 6.2 Settings (`epistemic_limits.hpp`, `system_docs.*`)
 
-| Setting (`vagent.epistemic_…`) | Default     | Domain / Cross-field constraint                                        | Slice  |
+| Setting (`vagent.epistemic.…`) | Default     | Domain / Cross-field constraint                                        | Slice  |
 | ------------------------------ | ----------- | ---------------------------------------------------------------------- | ------ |
 | `native_inflight_cap`          | `32`        | Int in `[1, 512]` global in-flight native model calls                  | `I6-1` |
 | `native_actor_inflight_cap`    | `8`         | Int in `[1, native_inflight_cap]` (max `128`) per actor                | `I6-1` |
@@ -735,7 +735,7 @@ ______________________________________________________________________
 | `native_frames_per_wake`       | `32`        | Int in `[1, 128]` max `RingB` frames polled per pump wake              | `I6-1` |
 | `native_completions_per_wake`  | `4`         | Int in `[1, 64]` completion VM turns drained per wake                  | `I6-1` |
 
-### 6.3 Reconciled cell budget census (`vagent.epistemic_cells = 24,576`)
+### 6.3 Reconciled cell budget census (`vagent.epistemic.cells = 24,576`)
 
 Anchored directly on `I5-D` Rev 2 `§6.3`'s reconciled `15,378`-cell saturated reserve (`ML-5`,
 `DS-6`, `NEW-1`: `1,145` fixed headers/lineage/policy/tokens + `5,502` `V-D` verification + `91`

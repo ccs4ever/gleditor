@@ -117,65 +117,65 @@ inline constexpr std::size_t kMaxObservationSignedBytes = 64 * 1024;
 
 // Signed ingress (P19 I3-3a, `i3-3-design.md` 9.1). Here rather than beside
 // the adapter so `defaultSettingSpecs()` can name them without the adapter.
-/// `vagent.epistemic_signed_message_bytes`: an observation is under 1 KiB, and
+/// `vagent.epistemic.signed_message_bytes`: an observation is under 1 KiB, and
 /// the ceiling is the bound `observe` already holds signed bytes to.
 inline constexpr std::size_t kDefaultSignedMessageBytes = 4096;
 inline constexpr std::size_t kMinSignedMessageBytes     = 1024;
 inline constexpr std::size_t kMaxSignedMessageBytes =
     kMaxObservationSignedBytes;
-/// `vagent.epistemic_delegation_cache`: validated chains kept; two sources
+/// `vagent.epistemic.delegation_cache`: validated chains kept; two sources
 /// per slot of the default `max_sources`.
 inline constexpr std::size_t kDefaultDelegationCache = 256;
 inline constexpr std::size_t kMinDelegationCache     = 16;
 inline constexpr std::size_t kMaxDelegationCache     = 4096;
-/// `vagent.epistemic_verify_per_peer`: verifications a second one transport
+/// `vagent.epistemic.verify_per_peer`: verifications a second one transport
 /// peer may cost. Measured at 133 us a verify (I3-3a1), 500 a second is
 /// about 7% of one core; the design's 2,000 was priced on a 60 us estimate
 /// and would let one peer take about 27%.
 inline constexpr std::int64_t kDefaultVerifyPerPeer = 500;
 inline constexpr std::int64_t kMinVerifyPerPeer     = 10;
 inline constexpr std::int64_t kMaxVerifyPerPeer     = 100'000;
-/// `vagent.epistemic_wall_rollback_ms`: larger than an NTP slew step, smaller
+/// `vagent.epistemic.wall_rollback_ms`: larger than an NTP slew step, smaller
 /// than any certificate window.
 inline constexpr std::int64_t kDefaultWallRollbackMs = 1000;
 inline constexpr std::int64_t kMinWallRollbackMs     = 10;
 inline constexpr std::int64_t kMaxWallRollbackMs     = 3'600'000;
-/// `vagent.epistemic_incarnation_step`: the largest incarnation advance a
+/// `vagent.epistemic.incarnation_step`: the largest incarnation advance a
 /// `signed` binding takes from a message, a thousand unobserved reboots.
 inline constexpr std::int64_t kDefaultIncarnationStep = 1024;
 inline constexpr std::int64_t kMinIncarnationStep     = 1;
 inline constexpr std::int64_t kMaxIncarnationStep     = std::int64_t{1} << 31;
 
 // Clock mapping and pairing (P19 I3-3b1 part B, `i3-3-design.md` 4.2 and 9.1).
-/// `vagent.epistemic_clock_drift_ppm`: the drift a device clock is assumed to
+/// `vagent.epistemic.clock_drift_ppm`: the drift a device clock is assumed to
 /// have when its binding names none; twice a common crystal's +-50 ppm.
 inline constexpr std::int64_t kDefaultClockDriftPpm = 100;
 inline constexpr std::int64_t kMinClockDriftPpm     = 0;
 inline constexpr std::int64_t kMaxClockDriftPpm     = 10'000;
-/// `vagent.epistemic_clock_repair_fraction`: a mapping is renewed once its
+/// `vagent.epistemic.clock_repair_fraction`: a mapping is renewed once its
 /// uncertainty reaches this fraction of the tightest bound it must meet, which
 /// leaves the other half of the budget for the pairing's own round trip.
 inline constexpr double kDefaultClockRepairFraction = 0.5;
 inline constexpr double kMinClockRepairFraction     = 0.05;
 inline constexpr double kMaxClockRepairFraction     = 0.95;
-/// `vagent.epistemic_clock_pair_interval_ms`: at most one new challenge a
+/// `vagent.epistemic.clock_pair_interval_ms`: at most one new challenge a
 /// second per issuer, so a relay replaying readings cannot make the host
 /// mint nonces at line rate.
 inline constexpr std::int64_t kDefaultClockPairIntervalMs = 1000;
 inline constexpr std::int64_t kMinClockPairIntervalMs     = 100;
 inline constexpr std::int64_t kMaxClockPairIntervalMs     = 3'600'000;
-/// `vagent.epistemic_clock_pair_timeout_ms`: a later reply would give an
+/// `vagent.epistemic.clock_pair_timeout_ms`: a later reply would give an
 /// initial uncertainty above one second, wider than any useful bound.
 inline constexpr std::int64_t kDefaultClockPairTimeoutMs = 2000;
 inline constexpr std::int64_t kMinClockPairTimeoutMs     = 10;
 inline constexpr std::int64_t kMaxClockPairTimeoutMs     = 60'000;
-/// `vagent.epistemic_wall_sync_uncertainty_ms`: how far the host's own wall
+/// `vagent.epistemic.wall_sync_uncertainty_ms`: how far the host's own wall
 /// clock may be from true time, as NTP over the internet leaves it. Every
 /// wall-basis mapping carries at least this much.
 inline constexpr std::int64_t kDefaultWallSyncUncertaintyMs = 100;
 inline constexpr std::int64_t kMinWallSyncUncertaintyMs     = 0;
 inline constexpr std::int64_t kMaxWallSyncUncertaintyMs     = 60'000;
-/// `vagent.epistemic_max_path_lateness_ms`: a congested gateway's delay; it
+/// `vagent.epistemic.max_path_lateness_ms`: a congested gateway's delay; it
 /// is also the residual a replayed or withheld heartbeat can exploit.
 inline constexpr std::int64_t kDefaultMaxPathLatenessMs = 5000;
 inline constexpr std::int64_t kMinMaxPathLatenessMs     = 10;
@@ -188,14 +188,14 @@ inline constexpr std::size_t kMaxMappingEpochsPerIssuer = 64;
 
 // The clock lineage and jump detection (P19 I3-3b2, `i3-3-design.md` 4.4, 4.5
 // and 9.1).
-/// `vagent.epistemic_clock_lineage`: segments an agent keeps, counting restarts
+/// `vagent.epistemic.clock_lineage`: segments an agent keeps, counting restarts
 /// and suspends together; the oldest is evicted past it, and a record whose
 /// segment was evicted no longer rebases. A segment costs 11 cells, so the
 /// default is 91 and the largest setting 707.
 inline constexpr std::int64_t kDefaultClockLineage = 8;
 inline constexpr std::int64_t kMinClockLineage     = 2;
 inline constexpr std::int64_t kMaxClockLineage     = 64;
-/// `vagent.epistemic_steady_drift_ppm`: how far the host's steady clock may
+/// `vagent.epistemic.steady_drift_ppm`: how far the host's steady clock may
 /// run from real time between two readings that agree. A host's monotonic
 /// clock is worse than a device crystal, so the default is twice
 /// `clock_drift_ppm`.
@@ -210,14 +210,14 @@ inline constexpr std::size_t kLineageSegmentCells = 11;
 
 // Liveness: heartbeats, silence and the timer wake (P19 I3-3c1,
 // `i3-3-design.md` 5.1 to 5.3 and 9.1).
-/// `vagent.epistemic_heartbeat_floor_ms`: the least any binding duration may
+/// `vagent.epistemic.heartbeat_floor_ms`: the least any binding duration may
 /// be (S-13b). A device chooses its own expectations, so without a floor a
 /// 1 ms `data` would make the host wake a thousand times a second for it; 100
 /// ms is below any real heartbeat and above a scheduler quantum.
 inline constexpr std::int64_t kDefaultHeartbeatFloorMs = 100;
 inline constexpr std::int64_t kMinHeartbeatFloorMs     = 10;
 inline constexpr std::int64_t kMaxHeartbeatFloorMs     = 60'000;
-/// `vagent.epistemic_sequence_gap_note`: a gap between an issuer's consecutive
+/// `vagent.epistemic.sequence_gap_note`: a gap between an issuer's consecutive
 /// verified sequences above this is counted as a host diagnostic. The sequence
 /// space is the issuer's across every kind (m4), so a device with a reading
 /// every few hours and heartbeats every few seconds has a legitimate stride in
@@ -242,7 +242,7 @@ inline constexpr std::size_t kLivenessEntryBytes      = 336;
 inline constexpr std::size_t kLivenessCreateBytes     = 3072;
 
 // Freeze by declaration (I3-3c2, `i3-3-design.md` 5.5).
-/// `vagent.epistemic_freeze_min_readings`: the readings a stream must hold in
+/// `vagent.epistemic.freeze_min_readings`: the readings a stream must hold in
 /// its window to be evaluated, so a window with one reading decides nothing.
 /// Four matches `kDefaultEpistemicHistory` out of the box (single-key streams
 /// need `freeze_min_readings <= history`) while keeping enough readings that
@@ -250,7 +250,7 @@ inline constexpr std::size_t kLivenessCreateBytes     = 3072;
 inline constexpr std::int64_t kDefaultFreezeMinReadings = 4;
 inline constexpr std::int64_t kMinFreezeMinReadings     = 2;
 inline constexpr std::int64_t kMaxFreezeMinReadings     = 4096;
-/// `vagent.epistemic_freeze_majority`: the share of the evaluated streams
+/// `vagent.epistemic.freeze_majority`: the share of the evaluated streams
 /// that, all unmoved, says the actuator did not act rather than that the
 /// sensors are stuck (the common-cause guard of I4-D1 7.5).
 inline constexpr double kDefaultFreezeMajority = 0.5;
@@ -267,22 +267,22 @@ inline constexpr std::size_t kFreezeGroupBytes = 512;
 
 // The time-class diagnostic and the shared-time-source watch (I3-3b1, design
 // 4.3 and 9.1). Host memory only: none of these reaches a decision.
-/// `vagent.epistemic_time_class_half_life`: readings over which a source's
+/// `vagent.epistemic.time_class_half_life`: readings over which a source's
 /// time-class fraction halves its memory; the health half-life, so the two
 /// read alike.
 inline constexpr std::int64_t kDefaultTimeClassHalfLife = 32;
 inline constexpr std::int64_t kMinTimeClassHalfLife     = 8;
 inline constexpr std::int64_t kMaxTimeClassHalfLife     = 4096;
-/// `vagent.epistemic_time_suspect_fraction`: the I3-2 suspect fraction.
+/// `vagent.epistemic.time_suspect_fraction`: the I3-2 suspect fraction.
 inline constexpr double kDefaultTimeSuspectFraction = 0.25;
 inline constexpr double kMinTimeSuspectFraction     = 0.01;
 inline constexpr double kMaxTimeSuspectFraction     = 1.0;
-/// `vagent.epistemic_common_cause_sources`: three agreeing sources point to a
+/// `vagent.epistemic.common_cause_sources`: three agreeing sources point to a
 /// cause the sources share rather than to one device.
 inline constexpr std::int64_t kDefaultCommonCauseSources = 3;
 inline constexpr std::int64_t kMinCommonCauseSources     = 1;
 inline constexpr std::int64_t kMaxCommonCauseSources     = 128;
-/// `vagent.epistemic_common_cause_window_ms`: several heartbeats at typical
+/// `vagent.epistemic.common_cause_window_ms`: several heartbeats at typical
 /// rates.
 inline constexpr std::int64_t kDefaultCommonCauseWindowMs = 10'000;
 inline constexpr std::int64_t kMinCommonCauseWindowMs     = 100;
@@ -376,85 +376,85 @@ epistemicLimitErrorKey(EpistemicLimitError error) noexcept {
   case EpistemicLimitError::InvalidCandidates:
     return "vagent.max_candidates";
   case EpistemicLimitError::InvalidScopeDepth:
-    return "vagent.epistemic_scope_depth";
+    return "vagent.epistemic.scope_depth";
   case EpistemicLimitError::InvalidNestedScopes:
-    return "vagent.epistemic_nested_scopes";
+    return "vagent.epistemic.nested_scopes";
   case EpistemicLimitError::InvalidIngestionBound:
-    return "vagent.epistemic_ingress_queue_per_source";
+    return "vagent.epistemic.ingress_queue_per_source";
   case EpistemicLimitError::InvalidHealthHalfLife:
-    return "vagent.epistemic_health_half_life";
+    return "vagent.epistemic.health_half_life";
   case EpistemicLimitError::InvalidSuspectFraction:
-    return "vagent.epistemic_suspect_fraction";
+    return "vagent.epistemic.suspect_fraction";
   case EpistemicLimitError::InvalidSuspectMinEvents:
-    return "vagent.epistemic_suspect_min_events";
+    return "vagent.epistemic.suspect_min_events";
   case EpistemicLimitError::InvalidHealthReplayRing:
-    return "vagent.epistemic_health_replay_ring";
+    return "vagent.epistemic.health_replay_ring";
   case EpistemicLimitError::InvalidHealthSequenceGap:
-    return "vagent.epistemic_health_sequence_gap";
+    return "vagent.epistemic.health_sequence_gap";
   case EpistemicLimitError::InvalidHealthPending:
-    return "vagent.epistemic_health_pending";
+    return "vagent.epistemic.health_pending";
   case EpistemicLimitError::InvalidHealthPendingPerGrant:
-    return "vagent.epistemic_health_pending_per_grant";
+    return "vagent.epistemic.health_pending_per_grant";
   case EpistemicLimitError::InvalidControlPerWake:
-    return "vagent.epistemic_control_per_wake";
+    return "vagent.epistemic.control_per_wake";
   case EpistemicLimitError::InvalidHealthReasons:
-    return "vagent.epistemic_health_reasons";
+    return "vagent.epistemic.health_reasons";
   case EpistemicLimitError::InvalidHealthDeviceReasons:
-    return "vagent.epistemic_health_device_reasons";
+    return "vagent.epistemic.health_device_reasons";
   case EpistemicLimitError::InvalidHealthEvidenceReasons:
-    return "vagent.epistemic_health_evidence_reasons";
+    return "vagent.epistemic.health_evidence_reasons";
   case EpistemicLimitError::InvalidHealthActions:
-    return "vagent.epistemic_health_actions";
+    return "vagent.epistemic.health_actions";
   case EpistemicLimitError::InvalidReportInterval:
-    return "vagent.epistemic_report_interval_ms";
+    return "vagent.epistemic.report_interval_ms";
   case EpistemicLimitError::InvalidTimeClassHalfLife:
-    return "vagent.epistemic_time_class_half_life";
+    return "vagent.epistemic.time_class_half_life";
   case EpistemicLimitError::InvalidTimeSuspectFraction:
-    return "vagent.epistemic_time_suspect_fraction";
+    return "vagent.epistemic.time_suspect_fraction";
   case EpistemicLimitError::InvalidCommonCauseSources:
-    return "vagent.epistemic_common_cause_sources";
+    return "vagent.epistemic.common_cause_sources";
   case EpistemicLimitError::InvalidCommonCauseWindow:
-    return "vagent.epistemic_common_cause_window_ms";
+    return "vagent.epistemic.common_cause_window_ms";
   case EpistemicLimitError::InvalidClockLineage:
-    return "vagent.epistemic_clock_lineage";
+    return "vagent.epistemic.clock_lineage";
   case EpistemicLimitError::InvalidSteadyDrift:
-    return "vagent.epistemic_steady_drift_ppm";
+    return "vagent.epistemic.steady_drift_ppm";
   case EpistemicLimitError::InvalidWallSyncUncertainty:
-    return "vagent.epistemic_wall_sync_uncertainty_ms";
+    return "vagent.epistemic.wall_sync_uncertainty_ms";
   case EpistemicLimitError::InvalidHeartbeatFloor:
-    return "vagent.epistemic_heartbeat_floor_ms";
+    return "vagent.epistemic.heartbeat_floor_ms";
   case EpistemicLimitError::InvalidFreezeMinReadings:
-    return "vagent.epistemic_freeze_min_readings";
+    return "vagent.epistemic.freeze_min_readings";
   case EpistemicLimitError::InvalidFreezeMajority:
-    return "vagent.epistemic_freeze_majority";
+    return "vagent.epistemic.freeze_majority";
   case EpistemicLimitError::InvalidGateHalfLife:
-    return "vagent.epistemic_gate_half_life";
+    return "vagent.epistemic.gate_half_life";
   case EpistemicLimitError::InvalidGateSuspectFraction:
-    return "vagent.epistemic_gate_suspect_fraction";
+    return "vagent.epistemic.gate_suspect_fraction";
   case EpistemicLimitError::InvalidGateSuspectMinEvents:
-    return "vagent.epistemic_gate_suspect_min_events";
+    return "vagent.epistemic.gate_suspect_min_events";
   case EpistemicLimitError::InvalidGateFaultFraction:
-    return "vagent.epistemic_gate_fault_fraction";
+    return "vagent.epistemic.gate_fault_fraction";
   case EpistemicLimitError::InvalidGateFaultMinEvents:
-    return "vagent.epistemic_gate_fault_min_events";
+    return "vagent.epistemic.gate_fault_min_events";
   case EpistemicLimitError::InvalidGateSlowHalfLife:
-    return "vagent.epistemic_gate_slow_half_life";
+    return "vagent.epistemic.gate_slow_half_life";
   case EpistemicLimitError::InvalidGateSlowFraction:
-    return "vagent.epistemic_gate_slow_fraction";
+    return "vagent.epistemic.gate_slow_fraction";
   case EpistemicLimitError::InvalidGateSlowMinEvents:
-    return "vagent.epistemic_gate_slow_min_events";
+    return "vagent.epistemic.gate_slow_min_events";
   case EpistemicLimitError::InvalidLedgerCap:
-    return "vagent.epistemic_ledger_cap";
+    return "vagent.epistemic.ledger_cap";
   case EpistemicLimitError::InvalidLedgerGlobalCap:
-    return "vagent.epistemic_ledger_global_cap";
+    return "vagent.epistemic.ledger_global_cap";
   case EpistemicLimitError::InvalidTokenCap:
-    return "vagent.epistemic_token_cap";
+    return "vagent.epistemic.token_cap";
   case EpistemicLimitError::InvalidTokenRetentionTurns:
-    return "vagent.epistemic_token_retention_turns";
+    return "vagent.epistemic.token_retention_turns";
   case EpistemicLimitError::InvalidVerifyPendingLifeTurns:
-    return "vagent.epistemic_verify_pending_life_turns";
+    return "vagent.epistemic.verify_pending_life_turns";
   case EpistemicLimitError::InvalidVerifyRetransmitBoundTurns:
-    return "vagent.epistemic_verify_retransmit_bound_turns";
+    return "vagent.epistemic.verify_retransmit_bound_turns";
   }
   return {};
 }
@@ -634,97 +634,97 @@ struct EpistemicLimits {
   /// Scoped evaluations one actor may have open at once, nesting included.
   std::size_t maxNestedScopes{
       static_cast<std::size_t>(kDefaultEpistemicNestedScopes)};
-  /// `vagent.epistemic_history`: records retained per (principal, key) support;
+  /// `vagent.epistemic.history`: records retained per (principal, key) support;
   /// current and pinned records are never excised.
   std::size_t history{static_cast<std::size_t>(kDefaultEpistemicHistory)};
-  /// `vagent.epistemic_dedup`: (incarnation, event ID, digest) entries per
+  /// `vagent.epistemic.dedup`: (incarnation, event ID, digest) entries per
   /// source profile; the replay horizon for exact retries.
   std::size_t dedup{static_cast<std::size_t>(kDefaultEpistemicDedup)};
-  /// `vagent.epistemic_keys_per_source`: keys one source principal may support
+  /// `vagent.epistemic.keys_per_source`: keys one source principal may support
   /// on one predicate.
   std::size_t keysPerSource{
       static_cast<std::size_t>(kDefaultEpistemicKeysPerSource)};
-  /// `vagent.epistemic_ingress_queue`: checked observations queued for one
+  /// `vagent.epistemic.ingress_queue`: checked observations queued for one
   /// actor.
   std::size_t ingressQueue{
       static_cast<std::size_t>(kDefaultEpistemicIngressQueue)};
-  /// `vagent.epistemic_ingress_queue_per_source`: queued observations one
+  /// `vagent.epistemic.ingress_queue_per_source`: queued observations one
   /// source principal may hold.
   std::size_t ingressQueuePerSource{
       static_cast<std::size_t>(kDefaultEpistemicIngressQueuePerSource)};
-  /// `vagent.epistemic_outcome_log`: ingestion outcomes the host log keeps per
+  /// `vagent.epistemic.outcome_log`: ingestion outcomes the host log keeps per
   /// source of an actor, so no source's flood evicts another's.
   std::size_t outcomeLog{static_cast<std::size_t>(kDefaultEpistemicOutcomeLog)};
-  /// `vagent.epistemic_cells`: maintained epistemic cell ceiling, kept below
+  /// `vagent.epistemic.cells`: maintained epistemic cell ceiling, kept below
   /// mesh.value.max_operations so a full budget still checkpoints.
   std::size_t cells{static_cast<std::size_t>(kDefaultEpistemicCells)};
-  /// `vagent.epistemic_ingest_per_wake`: ingestion turns one wake runs before
+  /// `vagent.epistemic.ingest_per_wake`: ingestion turns one wake runs before
   /// the pump moves on to other actors.
   std::size_t ingestPerWake{
       static_cast<std::size_t>(kDefaultEpistemicIngestPerWake)};
-  /// `vagent.epistemic_arena_slots`: the actor's arena slot allowance.
+  /// `vagent.epistemic.arena_slots`: the actor's arena slot allowance.
   std::size_t arenaSlots{static_cast<std::size_t>(kDefaultEpistemicArenaSlots)};
-  /// `vagent.epistemic_health_half_life`: counted events over which a source's
+  /// `vagent.epistemic.health_half_life`: counted events over which a source's
   /// refusal fraction halves its memory. Appended after `arenaSlots`:
   /// `checkedEpistemicLimits` initialises the leading fields positionally.
   std::int64_t healthHalfLife{kDefaultEpistemicHealthHalfLife};
-  /// `vagent.epistemic_suspect_fraction`: the fraction of counted outcomes
+  /// `vagent.epistemic.suspect_fraction`: the fraction of counted outcomes
   /// that were unusable at or above which a source reads SUSPECT.
   double suspectFraction{kDefaultEpistemicSuspectFraction};
-  /// `vagent.epistemic_suspect_min_events`: the estimator weight below which
+  /// `vagent.epistemic.suspect_min_events`: the estimator weight below which
   /// the fraction does not decide.
   std::int64_t suspectMinEvents{kDefaultEpistemicSuspectMinEvents};
-  /// `vagent.epistemic_health_replay_ring`: counted refusal sequences kept per
+  /// `vagent.epistemic.health_replay_ring`: counted refusal sequences kept per
   /// stream above its high-water mark, so a replayed refusal counts once.
   std::int64_t healthReplayRing{kDefaultEpistemicHealthReplayRing};
-  /// `vagent.epistemic_health_sequence_gap`: how far above its mark a dropped
+  /// `vagent.epistemic.health_sequence_gap`: how far above its mark a dropped
   /// reading's sequence may sit and still be credited.
   std::int64_t healthSequenceGap{kDefaultEpistemicHealthSequenceGap};
-  /// `vagent.epistemic_health_pending`: health actions queued per actor.
+  /// `vagent.epistemic.health_pending`: health actions queued per actor.
   std::int64_t healthPending{kDefaultEpistemicHealthPending};
-  /// `vagent.epistemic_health_pending_per_grant`: health actions queued per
+  /// `vagent.epistemic.health_pending_per_grant`: health actions queued per
   /// grant on one actor.
   std::int64_t healthPendingPerGrant{kDefaultEpistemicHealthPendingPerGrant};
-  /// `vagent.epistemic_control_per_wake`: control turns one wake may run before
+  /// `vagent.epistemic.control_per_wake`: control turns one wake may run before
   /// yielding to other actors.
   std::int64_t controlPerWake{kDefaultEpistemicControlPerWake};
-  /// `vagent.epistemic_health_reasons`: live reasons a profile keeps.
+  /// `vagent.epistemic.health_reasons`: live reasons a profile keeps.
   std::int64_t healthReasons{kDefaultEpistemicHealthReasons};
-  /// `vagent.epistemic_health_actions`: audit entries a profile keeps.
+  /// `vagent.epistemic.health_actions`: audit entries a profile keeps.
   std::int64_t healthActions{kDefaultEpistemicHealthActions};
-  /// `vagent.epistemic_time_class_half_life`: readings over which a source's
+  /// `vagent.epistemic.time_class_half_life`: readings over which a source's
   /// time-class fraction halves its memory.
   std::int64_t timeClassHalfLife{kDefaultTimeClassHalfLife};
-  /// `vagent.epistemic_time_suspect_fraction`: the time-class fraction at or
+  /// `vagent.epistemic.time_suspect_fraction`: the time-class fraction at or
   /// above which the host logs its warning.
   double timeSuspectFraction{kDefaultTimeSuspectFraction};
-  /// `vagent.epistemic_common_cause_sources`: sources that agreeing means a
+  /// `vagent.epistemic.common_cause_sources`: sources that agreeing means a
   /// shared cause.
   std::int64_t commonCauseSources{kDefaultCommonCauseSources};
-  /// `vagent.epistemic_common_cause_window_ms`: the window those sources
+  /// `vagent.epistemic.common_cause_window_ms`: the window those sources
   /// must fall in.
   std::int64_t commonCauseWindowMs{kDefaultCommonCauseWindowMs};
-  /// `vagent.epistemic_clock_lineage`: segments the lineage keeps.
+  /// `vagent.epistemic.clock_lineage`: segments the lineage keeps.
   std::int64_t clockLineage{kDefaultClockLineage};
-  /// `vagent.epistemic_steady_drift_ppm`: the steady clock's drift bound, the
+  /// `vagent.epistemic.steady_drift_ppm`: the steady clock's drift bound, the
   /// allowance of the segment rule and of jump detection.
   std::int64_t steadyDriftPpm{kDefaultSteadyDriftPpm};
-  /// `vagent.epistemic_wall_sync_uncertainty_ms`: the same setting the adapter
+  /// `vagent.epistemic.wall_sync_uncertainty_ms`: the same setting the adapter
   /// reads for its mappings; here it is the sigma of a wall anchor.
   std::int64_t wallSyncUncertaintyMs{kDefaultWallSyncUncertaintyMs};
-  /// `vagent.epistemic_heartbeat_floor_ms`: the same setting the adapter reads;
+  /// `vagent.epistemic.heartbeat_floor_ms`: the same setting the adapter reads;
   /// the executor refuses a grant whose durations are below it, so a direct
   /// `bindSource` cannot bypass the adapter's check.
   std::int64_t heartbeatFloorMs{kDefaultHeartbeatFloorMs};
-  /// `vagent.epistemic_freeze_min_readings` and
-  /// `vagent.epistemic_freeze_majority` (design 5.5): what a `freeze_check`
+  /// `vagent.epistemic.freeze_min_readings` and
+  /// `vagent.epistemic.freeze_majority` (design 5.5): what a `freeze_check`
   /// needs of a stream to evaluate it, and the share of unmoved streams that
   /// leaves the declaration unconfirmed instead of flagging them.
   std::int64_t freezeMinReadings{kDefaultFreezeMinReadings};
   double freezeMajority{kDefaultFreezeMajority};
-  /// `vagent.epistemic_health_device_reasons` and `_evidence_reasons` (A21):
+  /// `vagent.epistemic.health_device_reasons` and `_evidence_reasons` (A21):
   /// per-origin reason caps separate from the operator cap (`healthReasons -
-  /// 1`). `vagent.epistemic_report_interval_ms` (S-11): minimum interval
+  /// 1`). `vagent.epistemic.report_interval_ms` (S-11): minimum interval
   /// between committed sensor health reports per source (0 disables).
   std::int64_t healthDeviceReasons{kDefaultEpistemicHealthDeviceReasons};
   std::int64_t healthEvidenceReasons{kDefaultEpistemicHealthEvidenceReasons};

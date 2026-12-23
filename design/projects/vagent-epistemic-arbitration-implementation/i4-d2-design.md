@@ -190,7 +190,7 @@ numbers without changing the key set.
 Every new runtime tunable is added once to `epistemic_limits.hpp`, `system_docs.{hpp,cpp}`,
 `AgentSettings::fromModel`, and `system_docs_test.cpp`:
 
-| Setting (`vagent.epistemic_…`)  | Default | Domain / Cross-field constraint                                                  | Owner slice |
+| Setting (`vagent.epistemic.…`)  | Default | Domain / Cross-field constraint                                                  | Owner slice |
 | ------------------------------- | ------- | -------------------------------------------------------------------------------- | ----------- |
 | `gate_half_life`                | `64`    | Int in `[1, 1'000'000]` events (`I4-D1` §7.2)                                    | `I4-1a`     |
 | `gate_suspect_fraction`         | `0.30`  | Finite Float in `(0, 1]`                                                         | `I4-1a`     |
@@ -248,7 +248,7 @@ depends on host memory. Admission validates a **disjoint, non-empty partition** 
 least one bound member; no principal appears in two groups; every `rho` is finite in `[0, 1]`),
 bumping `group_epoch` and calling `rtBumpStateVersion()`. Invalid partitions refuse
 `InvalidDependencePartition` with nothing written. `countOwnedCells` is updated to count every
-`DependenceGroup` cell so group admission is charged against `vagent.epistemic_cells` (`ARCH-6`).
+`DependenceGroup` cell so group admission is charged against `vagent.epistemic.cells` (`ARCH-6`).
 
 **Unassigned-source collapse rule (`ML-2`).** At query time, if **any** eligible supporting source
 of a candidate is not assigned to an admitted group in the active `group_epoch`, the **entire
@@ -385,7 +385,7 @@ counters:
 1. Commit-point verification tokens (§7.3) record `state_version` as audit metadata only and expire
    strictly by committed turn count (`expires_turn`), **never** by `state_version` bumps. Thus a
    report on source A never invalidates a pending verification token for source B or predicate P2.
-1. Between turns, `vagent.epistemic_report_interval_ms` (default `1,000 ms`) bounds device-driven
+1. Between turns, `vagent.epistemic.report_interval_ms` (default `1,000 ms`) bounds device-driven
    report commits. A single global `Int64` costs `3` cells total and requires zero per-predicate
    lookup.
 
@@ -506,11 +506,11 @@ cycles, < 1% of the turn grant).
 
 | Parameter                                               | Default  | Cell cost (at `29` cells/entry)   |
 | ------------------------------------------------------- | -------- | --------------------------------- |
-| `vagent.epistemic_ledger_cap` (per source/domain/epoch) | `64`     | `1,856` cells (`1,472` Beta-only) |
-| `vagent.epistemic_ledger_global_cap` (actor-wide)       | `256`    | `7,424` cells (`5,888` Beta-only) |
-| `vagent.epistemic_cells` (actor ceiling)                | `24,576` | `100%` of epistemic ceiling       |
+| `vagent.epistemic.ledger_cap` (per source/domain/epoch) | `64`     | `1,856` cells (`1,472` Beta-only) |
+| `vagent.epistemic.ledger_global_cap` (actor-wide)       | `256`    | `7,424` cells (`5,888` Beta-only) |
+| `vagent.epistemic.cells` (actor ceiling)                | `24,576` | `100%` of epistemic ceiling       |
 
-**Minimum labels guaranteed per source** under `vagent.epistemic_cells = 24,576` (after `1,145`
+**Minimum labels guaranteed per source** under `vagent.epistemic.cells = 24,576` (after `1,145`
 cells of fixed agent overhead + `32` tokens, leaving `23,431` cells; §9.2):
 
 - At `4` active sources (`4` records each = `2,676` cells): all `4` sources reach their full `64`
@@ -739,7 +739,7 @@ reading value) before pinning so corrupted records fail deterministically with
   (`EpistemicTurnCounter.turns`, `Fate::Carried`), never wall time and never raw `state_version`
   (which resets on resume). Thus replay is 100% deterministic and tokens survive resume and upgrade.
   Eviction **never** precedes expiry (`turns > expires_turn`). At mint time, expired tokens are
-  lazily pruned first; if the live count still equals `vagent.epistemic_token_cap` (default `32`),
+  lazily pruned first; if the live count still equals `vagent.epistemic.token_cap` (default `32`),
   minting refuses `VerificationTokenCapReached` and evicts nothing.
 - **Cross-check contract with `V-D`:** `EpistemicLimits::validate()` requires
   `token_retention_turns >= verify_pending_life_turns + verify_retransmit_bound_turns` (§2.3).
@@ -784,7 +784,7 @@ An observation record is **query-eligible** iff all six conditions hold at query
   in `[from, until]`.
 - `ledgerApply` refuses `FrozenObservation` whenever `obs.frozen == true` (§5.2).
 
-### 8.2 `Q8` `Re` default (`vagent.epistemic_health_evidence_reasons`) and test update (`ARCH-7`)
+### 8.2 `Q8` `Re` default (`vagent.epistemic.health_evidence_reasons`) and test update (`ARCH-7`)
 
 `I4` writes three distinct evidence-origin reasons that can legitimately coexist on one source:
 
@@ -852,7 +852,7 @@ New `I4-D1` and `I4-D2` refusals:
 | `InvalidEpistemicState`           | Scope `refuse_*` / pre-pass       | `I4-2`  | Non-finite or out-of-domain state read from a record (`I4-D1` §3.10).                   |
 | `EpistemicNumericFault`           | Scope `refuse_*`                  | `I4-2`  | Overflowing/non-finite intermediate or VM `Precondition` (`I4-D1` §3.10).               |
 | `InvalidVariance`                 | Ingestion / scope `refuse_*`      | `I4-2`  | Non-finite or non-positive variance (`I4-D1` §3.10).                                    |
-| `MaxCandidatesExceeded`           | Query pre-pass / `refuse_*`       | `I4-6`  | Eligible candidates exceed `vagent.epistemic_max_candidates`.                           |
+| `MaxCandidatesExceeded`           | Query pre-pass / `refuse_*`       | `I4-6`  | Eligible candidates exceed `vagent.epistemic.max_candidates`.                           |
 | `DependentMeasurements`           | Scope `refuse_*`                  | `I4-4`  | Unaudited dependence where policy requires independent groups (`ML-2`).                 |
 | `CutBelowFloor`                   | `ScopedEvaluate` (`Refused`)      | `I4-6`  | `Cut` attempted below scope choice-point floor.                                         |
 | `EpistemicTypeMismatch`           | `ScopedEvaluate` (`Refused`)      | `I4-6`  | Mapped from `ScopedRefusal::TypeMismatch` (non-`Deref` schema fault).                   |
@@ -863,13 +863,13 @@ New `I4-D1` and `I4-D2` refusals:
 | `ExpiredLabel`                    | `ledgerApply`                     | `I5-1a` | Stale calibration/model/feature epoch, failed `m8` rebase, or past `feedback_horizon`.  |
 | `FrozenObservation`               | `ledgerApply`                     | `I5-1a` | Target observation carries `frozen == true` (§8.1, `ML-5`).                             |
 | `EpistemicBudget`                 | Host `admitCells` / `ledgerApply` | `I5-1a` | Per-epoch cap, global ledger cap, or `epistemic_cells` + reserve ceiling hit.           |
-| `VerificationTokenCapReached`     | Commit-point mint                 | `I4-7b` | Live unexpired tokens at `vagent.epistemic_token_cap`; evicts nothing.                  |
+| `VerificationTokenCapReached`     | Commit-point mint                 | `I4-7b` | Live unexpired tokens at `vagent.epistemic.token_cap`; evicts nothing.                  |
 | `InvalidDependencePartition`      | Group admission                   | `I4-4`  | Empty group, overlapping member, or `rho` outside `[0, 1]`.                             |
 | `UnauthorizedDependenceAdmission` | Group admission                   | `I4-4`  | Missing, revoked, or self-certified admission grant.                                    |
 
 ### 9.2 Updated cell budget census (`O7`)
 
-All figures are under the default `vagent.epistemic_cells = 24,576` and
+All figures are under the default `vagent.epistemic.cells = 24,576` and
 `vagent.value_operations = 65,536`:
 
 | Component                                                                               | Cells                   | Basis                                                               |

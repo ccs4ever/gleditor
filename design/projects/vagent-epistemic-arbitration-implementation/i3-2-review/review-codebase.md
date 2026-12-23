@@ -158,14 +158,14 @@ field.
   grant map with `ingress_->mutex` and document the calling thread as for `bindSource` (reads the
   program).
 - **m6. Settings plumbing (8).** No code outside `system_docs.cpp` and tests reads the
-  `vagent.epistemic_*` settings; the host copies them into `AgentSettings::epistemic`
+  `vagent.epistemic.*` settings; the host copies them into `AgentSettings::epistemic`
   (`EpistemicLimits`). So the work is: three fields in `EpistemicLimits` with defaults in
   `epistemic_limits.hpp`, `validate()` cases and new `EpistemicLimitError` enumerators (half-life is
   a double: reject NaN, inf, \<= 0 and > 31 years; threshold the same up to 1e6),
   `settings::kVagentEpistemic...` names in `system_docs.hpp:287-311`, three `defaultSettingSpecs`
   entries (`float` for the first two, `integer` for the reasons bound), the expected list in
   `system_docs_test.cpp:172-184`, and the Schema page text (`system_docs.cpp:97-123`, which today
-  lists none of the `vagent.epistemic_*` settings; the declared sample-rate interpretation of 3.3
+  lists none of the `vagent.epistemic.*` settings; the declared sample-rate interpretation of 3.3
   belongs there). The turn records that carry them (`limits` for ingestion, `refusal` note, health
   record) use `readInOrder` in ingestion, so extend `kIngestOrder` in lockstep with the writer
   (`compiler.cpp:5004`, `agent_executor.cpp:3844`).

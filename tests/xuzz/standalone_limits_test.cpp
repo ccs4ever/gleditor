@@ -378,6 +378,83 @@ TEST_F(StandaloneLimitsTest, AnOutOfRangeValueIsRefusedByName) {
   }
 }
 
+TEST_F(StandaloneLimitsTest, ARealRowTakesARealOverrideAndShowsItExactly) {
+  for (const auto &[name] : kPrograms) {
+    const auto ran = run(
+        name, "--limit vagent.epistemic.suspect_fraction=0.4 --show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    const auto row = rowOf(ran.output, "vagent.epistemic.suspect_fraction");
+    ASSERT_EQ(row.size(), 4U) << name << ": " << ran.output;
+    EXPECT_EQ(row[1], "0.4") << name;
+    EXPECT_EQ(row[2], "0.25") << name;
+    EXPECT_EQ(row[3], "command line") << name;
+  }
+  // A real row accepts a whole number.
+  const auto whole =
+      run("vlace", "--limit vagent.epistemic.suspect_fraction=1 --show-limits");
+  ASSERT_EQ(whole.exitCode, 0) << whole.output;
+  EXPECT_EQ(rowOf(whole.output, "vagent.epistemic.suspect_fraction")[1], "1");
+}
+
+TEST_F(StandaloneLimitsTest, TheTypeRulesHoldOnTheCommandLine) {
+  for (const std::string bad :
+       {"vortex.frame.max_depth=1.5", "vortex.frame.max_depth=12abc",
+        "vagent.epistemic.suspect_fraction=nan",
+        "vagent.epistemic.suspect_fraction=inf",
+        "vagent.epistemic.suspect_fraction=0.5x",
+        "vagent.epistemic.suspect_fraction=0,5",
+        "vagent.epistemic.suspect_fraction=1.5",
+        "vagent.epistemic.suspect_fraction=0"}) {
+    const auto ran = run("vlace", "--limit '" + bad + "' --show-limits");
+    EXPECT_EQ(ran.exitCode, xanadu::kLimitsRefusedExit) << bad;
+    EXPECT_THAT(ran.output, HasSubstr("--limit " + bad + " refused:")) << bad;
+  }
+  // The relation between rows still refuses, naming the row to move.
+  const auto relation =
+      run("vlace", "--limit vagent.epistemic.gate_suspect_fraction=0.9 "
+                   "--show-limits");
+  EXPECT_EQ(relation.exitCode, xanadu::kLimitsRefusedExit) << relation.output;
+  EXPECT_THAT(relation.output,
+              HasSubstr("vagent.epistemic.gate_fault_fraction"));
+}
+
+TEST_F(StandaloneLimitsTest,
+       ASavedKeyNothingReadsIsWarnedAboutOnceWithoutItsValue) {
+  xanadu::UserPermascroll::Config config;
+  config.storageDir = permascrollDir();
+  {
+    auto permascroll = std::make_shared<xanadu::UserPermascroll>(config);
+    xanadu::Store store(permascroll);
+    store.setSystem(true);
+    xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Settings);
+    auto head = store.primaryCurrentVersion();
+    head      = xanadu::ensureSetting(
+        store, head,
+        xanadu::SettingSpec{
+                 .name    = "vagent.epistemic_history",
+                 .notes   = "left over from before the rename",
+                 .schemas = {{.expectedTypes = {"integer"},
+                              .defaultValues = {std::int64_t{31337}}}}});
+    store.repointCurrentVersion(head);
+    fs::create_directories(settingsDir());
+    store.save(settingsDir().string());
+  }
+  const auto size = fs::file_size(settingsDir() / "ops.nodes");
+  for (const auto &[name] : kPrograms) {
+    const auto ran = run(name, "--show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    const auto first = ran.output.find("vagent.epistemic_history");
+    ASSERT_NE(first, std::string::npos) << name << ": " << ran.output;
+    EXPECT_EQ(ran.output.find("vagent.epistemic_history", first + 1),
+              std::string::npos)
+        << name << " named it twice";
+    EXPECT_THAT(ran.output, HasSubstr("which no limit or setting reads"));
+    EXPECT_THAT(ran.output, Not(HasSubstr("31337")));
+    EXPECT_THAT(ran.output, Not(HasSubstr("vagent.epistemic.history is")));
+  }
+  EXPECT_EQ(fs::file_size(settingsDir() / "ops.nodes"), size);
+}
+
 TEST_F(StandaloneLimitsTest, AMalformedLimitIsRefused) {
   for (const std::string bad :
        {"vortex.frame.max_depth", "=5", "vortex.frame.max_depth=deep",

@@ -176,9 +176,7 @@ AdapterLimits AdapterLimits::fromModel(const SystemStoreModel &model) {
   out.maxPathLatenessMs     = a.maxPathLatenessMs;
   out.heartbeatFloorMs      = e.heartbeatFloorMs;
   out.sequenceGapNote       = a.sequenceGapNote;
-  // The one real-valued setting of the adapter.
-  out.clockRepairFraction = model.getDouble(
-      settings::kVagentEpistemicClockRepairFraction, out.clockRepairFraction);
+  out.clockRepairFraction   = a.clockRepairFraction;
   if (const auto checked = out.validate(); !checked) {
     if (const auto ingress = out.verify.validate(); !ingress)
       GLEDITOR_LOG_WARN(kLog,
