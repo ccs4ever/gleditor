@@ -427,6 +427,15 @@ enum class OpcodeKind : std::uint8_t {
   // holding it requires ext.linked-calls. Appended to preserve persisted
   // opcode-kind integers.
   LinkedCall,
+  // ext.linked-calls, the hand-back form (114): LinkedCall's operands and
+  // result slot, but the call succeeds once per answer. A generator in an
+  // instance's image runs on the calling cursor, and each value it yields
+  // reaches the caller as a one-item stream while the generator's choice
+  // points stay; the caller's backtracking resumes it for the next answer,
+  // and its exhaustion fails the call. Its writes stand until the caller
+  // backtracks past the call. Any other callee answers once, as LinkedCall
+  // does. Appended to preserve persisted opcode-kind integers.
+  LinkedCallEach,
 };
 
 } // namespace zigzag::vortex

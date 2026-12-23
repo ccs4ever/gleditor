@@ -507,28 +507,27 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     ~RootScope() { impl.activeRoots.pop_back(); }
   };
 
-  /// Image calls nest at most this deep. Each takes a pooled cursor from the
-  /// top of the pool, which entries fill from the bottom.
-  static constexpr std::size_t kImageLinkDepth = 8;
-  std::size_t linkDepth{0};
+  /// What an image call reaches, once the checks every image call makes
+  /// pass: the link, the calling instance's image of the module, the export
+  /// there and whom a fault blames.
+  struct ImageTarget {
+    std::shared_ptr<InstanceBody> member;
+    ImageExport image;
+    SymbolRef blame;
+    std::string what;
+  };
 
-  /// The most answers one image call collects before it refuses.
-  static constexpr std::size_t kMaxImageAnswers = 10'000;
-
-  /// Runs the image-class export @p binding links to (a wing routine or
-  /// generator, or a fragment) in the calling instance's image of its module,
-  /// to the end, inside a nested run on its own cursor above its own
-  /// sentinel (§7.5): every value it produces, in order, with its writes
-  /// undone by the time it answers.
-  std::expected<VortexVM::ImageLinkAnswer, VortexVM::ImageLinkFailure>
-  callImageLink(const CellRef binding, const std::vector<CellValue> &args,
-                const std::uint64_t maxCycles) {
+  /// The checks every call into image code makes, the collecting form and
+  /// the hand-back form alike: the link resolves to image code, the argument
+  /// count is the callee's, the calling instance holds an image of the
+  /// module with the export, and its sandbox allows the call.
+  std::expected<ImageTarget, VortexVM::ImageLinkFailure>
+  imageTarget(const CellRef binding, const std::size_t argumentCount) {
     using Failure      = VortexVM::ImageLinkFailure;
     const auto refusal = [](std::string message,
-                            const FaultKind kind      = FaultKind::Unsupported,
-                            const std::uint64_t steps = 0) {
+                            const FaultKind kind = FaultKind::Unsupported) {
       return std::unexpected(
-          Failure{.message = std::move(message), .kind = kind, .steps = steps});
+          Failure{.message = std::move(message), .kind = kind, .steps = 0});
     };
     if (!resolveLinkedCall(binding))
       return refusal("LinkedCall: the link does not resolve",
@@ -537,11 +536,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (cached == linkCache.end() || !cached->second.link.image)
       return refusal("LinkedCall: the callee is not image code");
     const ResolvedLink &link = cached->second.link;
-    const std::string what   = "a linked call into " +
-                             std::string(arena().textOf(link.module)) + " " +
-                             std::string(arena().textOf(link.symbol));
-    if (args.size() != link.minFormals)
-      return refusal(what + " passes " + std::to_string(args.size()) +
+    std::string what         = "a linked call into " +
+                       std::string(arena().textOf(link.module)) + " " +
+                       std::string(arena().textOf(link.symbol));
+    if (argumentCount != link.minFormals)
+      return refusal(what + " passes " + std::to_string(argumentCount) +
                          " arguments; it takes " +
                          std::to_string(link.minFormals),
                      FaultKind::Malformed);
@@ -557,150 +556,82 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     const auto exported = member->exports.find(link.symbol);
     if (exported == member->exports.end())
       return refusal(what + ": the calling instance's image lacks it");
-    const SymbolRef blame{
-        .module = member->id,
-        .key    = ExportKey{std::string{arena().textOf(link.symbol)}}};
+    SymbolRef blame{.module = member->id,
+                    .key = ExportKey{std::string{arena().textOf(link.symbol)}}};
     if (auto refused = sandboxRefusal(member->sandbox.get(), blame))
       return refusal(refused->message, refused->kind);
-    // The entries' cursors and a call's trampoline cursor sit at the bottom
-    // of the pool, up to the stack's depth and one above it.
-    if (linkDepth >= kImageLinkDepth ||
-        pool.size() < stack.size() + 2 + linkDepth + 1)
-      return refusal(what + ": image calls nest too deep", FaultKind::Budget);
+    return ImageTarget{.member = member,
+                       .image  = exported->second,
+                       .blame  = std::move(blame),
+                       .what   = std::move(what)};
+  }
 
-    const CellRef cursor    = pool[pool.size() - 1 - linkDepth];
-    const auto outerFloor   = vm().cutFloor();
-    const std::size_t base  = vm().choiceDepth();
-    const ImageExport image = exported->second;
-    std::vector<CellValue> answers;
-    std::uint64_t steps = 0;
-    std::optional<Failure> failed;
-    ++linkDepth;
-    try {
-      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp());
-      vm().setCutFloor(vm().choiceDepth());
-      vm().setStreamOwner(cursor);
-      const auto runOnce = [&](const CellRef from) {
-        vm().setCursorOpcode(cursor, from);
-        const auto room = maxCycles > steps ? maxCycles - steps : 0;
-        auto run        = vm().run(cursor, static_cast<std::size_t>(room));
-        steps += run.steps;
-        return run;
-      };
-      const auto stop = [&](const ExecutionResult &run) {
-        const Fault fault = runFault(run);
-        failed            = Failure{.message = what + ": " + fault.message,
-                                    .kind    = fault.kind,
-                                    .steps   = 0};
-      };
-      if (image.kind == SymbolKind::Fragment) {
-        auto routine        = deriveFragment(core(), image.entry);
-        const auto entryDim = core().findDimension("d.entry");
-        if (!routine || !entryDim) {
-          failed = Failure{.message = what + ": its fragment head is malformed",
-                           .kind    = FaultKind::Malformed,
-                           .steps   = 0};
-        } else {
-          CallableRecord callee{.instance   = 0,
-                                .module     = member->module,
-                                .entry      = image.entry,
-                                .convention = Convention::Fragment,
-                                .inputs     = {},
-                                .outputs    = {},
-                                .blame      = blame,
-                                .yield      = {},
-                                .body       = member};
-          callee.entryDimension = *entryDim;
-          Actuals actuals;
-          for (const auto &arg : args) {
-            actuals.perFormal.push_back({arg});
-            actuals.supplied.push_back(true);
-          }
-          const Trampoline t = fragmentTrampoline(callee, actuals);
-          const auto run     = runOnce(t.entry);
-          const auto pc      = vm().getCursorOpcode(cursor);
-          if (!run.success || run.stopped)
-            stop(run);
-          else if (t.halt && pc == t.halt)
-            answers.push_back(
-                core()
-                    .render(t.results.front())
-                    .value_or(CellValue{zigzag::vortex::Absent{}}));
-        }
-      } else {
-        const auto inputs = core().inputsOf(image.entry);
-        if (inputs.size() < args.size()) {
-          failed =
-              Failure{.message = what + " takes " +
-                                 std::to_string(inputs.size()) + " arguments",
-                      .kind  = FaultKind::Malformed,
-                      .steps = 0};
-        } else {
-          for (std::size_t i = 0; i < args.size(); ++i)
-            core().writeValue(inputs[i], 0, std::nullopt, args[i]);
-          CellRef from = image.entry;
-          while (!failed) {
-            const auto run = runOnce(from);
-            const auto pc  = vm().getCursorOpcode(cursor);
-            if (!run.success || run.stopped) {
-              stop(run);
-            } else if (image.yield && pc == image.yield->halt) {
-              // One item: a resume fails back into the generator.
-              answers.push_back(
-                  image.yield->out
-                      ? core()
-                            .render(*image.yield->out)
-                            .value_or(CellValue{zigzag::vortex::Absent{}})
-                      : CellValue{true});
-              if (answers.size() > kMaxImageAnswers)
-                failed = Failure{.message = what + " answers more than " +
-                                            std::to_string(kMaxImageAnswers) +
-                                            " values",
-                                 .kind  = FaultKind::Budget,
-                                 .steps = 0};
-              from = stdlib().goalFailOp();
-            } else if (pc && *pc == stdlib().goalSentinelOp()) {
-              break; // exhausted: the sentinel was popped
-            } else {
-              // A routine with no yield point returns once, on its outputs.
-              if (!image.yield)
-                for (const CellRef out : core().outputsOf(image.entry))
-                  answers.push_back(core().render(out).value_or(
-                      CellValue{zigzag::vortex::Absent{}}));
-              break;
-            }
-          }
-        }
+  /// The image-class export @p binding links to (a wing routine or
+  /// generator, or a fragment), made ready to run in the calling instance's
+  /// image on the calling cursor. Its arguments are written to its inputs (a
+  /// fragment's go through a trampoline), and the plan says where its turn
+  /// ends. A LinkedCallEach hands each answer back with the callee's writes
+  /// standing until the caller backtracks past the call; a LinkedCall
+  /// collects every answer, and its sentinel undoes the callee's writes.
+  std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
+  planImageLink(const CellRef binding, const std::vector<CellValue> &args) {
+    using Failure = VortexVM::ImageLinkFailure;
+    auto target   = imageTarget(binding, args.size());
+    if (!target) return std::unexpected(std::move(target.error()));
+    const ImageExport &image = target->image;
+    VortexVM::ImageCallPlan plan;
+    plan.endOp = stdlib().goalSentinelOp();
+    plan.image = target->member->image.value_or(target->member->module);
+    plan.what  = target->what;
+    if (image.kind == SymbolKind::Fragment) {
+      auto routine        = deriveFragment(core(), image.entry);
+      const auto entryDim = core().findDimension("d.entry");
+      if (!routine || !entryDim)
+        return std::unexpected(Failure{
+            .message = target->what + ": its fragment head is malformed",
+            .kind    = FaultKind::Malformed,
+            .steps   = 0});
+      CallableRecord callee{.instance   = 0,
+                            .module     = target->member->module,
+                            .entry      = image.entry,
+                            .convention = Convention::Fragment,
+                            .inputs     = {},
+                            .outputs    = {},
+                            .blame      = target->blame,
+                            .yield      = {},
+                            .body       = target->member};
+      callee.entryDimension = *entryDim;
+      Actuals actuals;
+      for (const auto &arg : args) {
+        actuals.perFormal.push_back({arg});
+        actuals.supplied.push_back(true);
       }
-    } catch (const std::exception &error) {
-      failed = Failure{.message = what + ": " + error.what(),
-                       .kind    = FaultKind::Internal,
-                       .steps   = 0};
+      const Trampoline t = fragmentTrampoline(callee, actuals);
+      plan.entry         = t.entry;
+      plan.stop          = ImageCallStop::Halt;
+      plan.stopOp        = t.halt.value_or(noCell);
+      if (!t.results.empty()) plan.item = t.results.front();
+      return plan;
     }
-    // Back to the call's base: the callee's writes and every mark above its
-    // sentinel go, and the calling cursor keeps what it had.
-    try {
-      unwindTo(base);
-      idleCursor(cursor);
-      vm().setStreamOwner(std::nullopt);
-      vm().setCutFloor(outerFloor);
-    } catch (const std::exception &) {
-      poison();
+    const auto inputs = core().inputsOf(image.entry);
+    if (inputs.size() < args.size())
+      return std::unexpected(Failure{.message = target->what + " takes " +
+                                                std::to_string(inputs.size()) +
+                                                " arguments",
+                                     .kind  = FaultKind::Malformed,
+                                     .steps = 0});
+    for (std::size_t i = 0; i < args.size(); ++i)
+      core().writeValue(inputs[i], 0, std::nullopt, args[i]);
+    plan.entry = image.entry;
+    if (image.yield) {
+      plan.stop   = ImageCallStop::Yield;
+      plan.stopOp = image.yield->halt;
+      plan.item   = image.yield->out;
+    } else {
+      plan.stop    = ImageCallStop::Return;
+      plan.outputs = core().outputsOf(image.entry);
     }
-    --linkDepth;
-    if (failed) {
-      failed->steps = steps;
-      return std::unexpected(std::move(*failed));
-    }
-    // A value naming a cell the callee made is gone with its writes.
-    for (const auto &answer : answers)
-      if (const auto *ref = std::get_if<CellReference>(&answer);
-          ref && !arena().contains(ref->cell))
-        return refusal(what + " answers a cell it made, which is gone after "
-                              "the call",
-                       FaultKind::Unsupported, steps);
-    return VortexVM::ImageLinkAnswer{.values = std::move(answers),
-                                     .steps  = steps};
+    return plan;
   }
 
   /// Adds to @p context the foreign predicates of every member of
@@ -4937,17 +4868,16 @@ Runtime::createContext(const ContextOptions &options) noexcept {
       if (!owner) return std::nullopt;
       return owner->resolveLinkedCall(binding);
     });
-    w.vm.setImageLinkCaller([weak = std::weak_ptr<Context::Impl>(impl)](
-                                const CellRef binding,
-                                const std::vector<CellValue> &arguments,
-                                const std::uint64_t maxCycles)
-                                -> std::expected<VortexVM::ImageLinkAnswer,
-                                                 VortexVM::ImageLinkFailure> {
+    w.vm.setImageLinkPlanner([weak = std::weak_ptr<Context::Impl>(impl)](
+                                 const CellRef binding,
+                                 const std::vector<CellValue> &arguments)
+                                 -> std::expected<VortexVM::ImageCallPlan,
+                                                  VortexVM::ImageLinkFailure> {
       const auto owner = weak.lock();
       if (!owner)
         return std::unexpected(VortexVM::ImageLinkFailure{
             .message = "the context is gone", .kind = {}, .steps = 0});
-      return owner->callImageLink(binding, arguments, maxCycles);
+      return owner->planImageLink(binding, arguments);
     });
     // One idle cursor per depth, spawned before any mark exists so the pool
     // lies inside the base region and no collection ever moves it.

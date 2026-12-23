@@ -750,15 +750,82 @@ VortexVM *VortexVM::setLinkResolver(const LinkResolver &resolver) {
   return this;
 }
 
-VortexVM *VortexVM::setImageLinkCaller(const ImageLinkCaller &caller) {
-  imageLinkCaller_ = caller;
+VortexVM *VortexVM::setImageLinkPlanner(const ImageLinkPlanner &planner) {
+  imageLinkPlanner_ = planner;
   return this;
 }
 
-ExecutionResult VortexVM::executeImageLinkCall(
+const ImageCallStack *VortexVM::liveImageCalls(const CellRef cursor) const {
+  const auto found = imageCalls_.find(cursor);
+  if (found == imageCalls_.end() || !found->second || found->second->empty())
+    return nullptr;
+  return found->second.get();
+}
+
+std::size_t VortexVM::imageCallDepth(const CellRef cursor) const noexcept {
+  const auto found = imageCalls_.find(cursor);
+  return found == imageCalls_.end() || !found->second ? 0
+                                                      : found->second->size();
+}
+
+std::size_t VortexVM::imageCallFloor() const noexcept {
+  if (!activeCursor_) return 0;
+  const auto found = imageCalls_.find(*activeCursor_);
+  if (found == imageCalls_.end() || !found->second || found->second->empty())
+    return 0;
+  return found->second->back().base;
+}
+
+namespace {
+
+/// The one-value arguments of a call into image code, read from the actuals
+/// after mode, hidden context and count; or why they cannot be read.
+template <class Unsupported, class Each>
+std::expected<std::vector<CellValue>, std::string>
+imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
+               Unsupported &&unsupported, Each &&forEachCell) {
+  auto &arena = core.arena();
+  if (inputs.size() < 4)
+    return std::unexpected(std::string{
+        "LinkedCall to image code requires mode, hidden context and count"});
+  const auto rawMode = arena.asInt64(inputs[1]);
+  if (!rawMode ||
+      *rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit))
+    return std::unexpected(
+        std::string{"LinkedCall to image code takes its arguments explicitly"});
+  const auto rawCount = arena.asInt64(inputs[3]);
+  if (!rawCount || *rawCount < 0 ||
+      inputs.size() != 4 + 2 * static_cast<std::size_t>(*rawCount))
+    return std::unexpected(std::string{
+        "LinkedCall operand count does not match its actual count"});
+  std::vector<CellValue> arguments;
+  for (std::size_t index = 0; index < static_cast<std::size_t>(*rawCount);
+       ++index) {
+    const CellRef slot = inputs[5 + index * 2];
+    if (unsupported(slot))
+      return std::unexpected(
+          std::string{"LinkedCall iterator arguments are unsupported"});
+    std::vector<CellRef> cells;
+    forEachCell(slot, [&](const CellRef cell) {
+      arena.consumeWork();
+      cells.push_back(cell);
+    });
+    if (cells.size() != 1)
+      return std::unexpected(
+          "an argument of a linked call into image code is one value; "
+          "argument " +
+          std::to_string(index + 1) + " has " + std::to_string(cells.size()));
+    arguments.push_back(core.render(cells.front()).value_or(Absent{}));
+  }
+  return arguments;
+}
+
+} // namespace
+
+ExecutionResult VortexVM::enterImageLinkCall(
     const CellRef opcode, const CellRef cursor, const CellRef binding,
     const std::vector<CellRef> &inputs, const std::vector<CellRef> &outputs,
-    const std::optional<CellRef> continuation) {
+    const std::optional<CellRef> continuation, const bool collect) {
   const auto fail = [opcode](std::string message,
                              const std::optional<FaultCause> cause = {}) {
     return ExecutionResult{.success       = false,
@@ -766,74 +833,227 @@ ExecutionResult VortexVM::executeImageLinkCall(
                            .errorMessage  = std::move(message),
                            .fault         = cause};
   };
-  auto &arena = core_.arena();
-  // A caller passes an image callee's actuals as it would a closure's: the
-  // call mode, the hidden context, the count, then name and value pairs.
-  if (inputs.size() < 4)
-    return fail("LinkedCall to image code requires mode, hidden context and "
-                "count");
-  const auto rawMode = arena.asInt64(inputs[1]);
-  if (!rawMode ||
-      *rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit))
-    return fail("LinkedCall to image code takes its arguments explicitly");
-  const auto rawCount = arena.asInt64(inputs[3]);
-  if (!rawCount || *rawCount < 0 ||
-      inputs.size() != 4 + 2 * static_cast<std::size_t>(*rawCount))
-    return fail("LinkedCall operand count does not match its actual count");
+  if (!imageLinkPlanner_)
+    return fail("LinkedCall: the callee is neither a frame nor a closure "
+                "descriptor, and nothing here runs image code");
   if (outputs.size() > 1)
     return fail("LinkedCall to image code answers on one output");
-  std::vector<CellValue> arguments;
-  for (std::size_t index = 0; index < static_cast<std::size_t>(*rawCount);
-       ++index) {
-    const CellRef slot = inputs[5 + index * 2];
-    if (iteratorSlots_.contains(slot) || isGroupsPort(slot))
-      return fail("LinkedCall iterator arguments are unsupported");
-    std::vector<CellRef> cells;
-    forEachResultCell(slot, [&](const CellRef cell) {
-      arena.consumeWork();
-      cells.push_back(cell);
-    });
-    if (cells.size() != 1)
-      return fail("an argument of a linked call into image code is one value; "
-                  "argument " +
-                  std::to_string(index + 1) + " has " +
-                  std::to_string(cells.size()));
-    arguments.push_back(core_.render(cells.front()).value_or(Absent{}));
-  }
-  // The nested run meters its own steps within what is left of this step's
-  // room, and the steps it took are charged to this step after.
-  const std::uint64_t room =
-      cycleRoom_
-          ? (*cycleRoom_ > cycleSurcharge_ ? *cycleRoom_ - cycleSurcharge_ : 0)
-          : std::uint64_t{1'000'000};
-  if (room == 0)
-    return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
-                                          BudgetDimension::Cycles);
-  // The calling cursor owns the stream tables while it runs this step; the
-  // callee's cursor takes them for its run and hands them back.
-  const auto owner          = streamCursor_;
-  streamCursor_             = std::nullopt;
-  auto answer               = imageLinkCaller_(binding, arguments, room);
-  streamCursor_             = owner;
-  const std::uint64_t steps = answer ? answer->steps : answer.error().steps;
-  cycleSurcharge_ += steps;
-  if (!answer) {
-    if (cycleRoom_ && cycleSurcharge_ >= *cycleRoom_)
-      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
-                                            BudgetDimension::Cycles);
+  auto arguments = imageArguments(
+      core_, inputs,
+      [this](const CellRef slot) {
+        return iteratorSlots_.contains(slot) || isGroupsPort(slot);
+      },
+      [this](const CellRef slot, auto &&visit) {
+        forEachResultCell(slot, visit);
+      });
+  if (!arguments) return fail(std::move(arguments.error()));
+  // A call running on this cursor holds the depth an activation frame
+  // would, so the frame budget bounds how deep they nest.
+  if (imageCallDepth(cursor) + activationDepth(cursor) >= frameLimits_.maxDepth)
+    return ExecutionResult::budgetFailure(
+        "calls into image code nest deeper than vortex.frame.max_depth",
+        BudgetDimension::Depth);
+  auto plan = imageLinkPlanner_(binding, *arguments);
+  if (!plan) {
     std::optional<FaultCause> cause;
-    if (answer.error().kind) cause = *answer.error().kind;
-    return fail(answer.error().message, cause);
+    if (plan.error().kind) cause = *plan.error().kind;
+    return fail(plan.error().message, cause);
   }
-  // The answer is a stream, as a closure call's is: a referenced cell as
-  // itself, every other value in a fresh cell.
+  if (!core_.arena().contains(plan->entry) || !getOpcodeKind(plan->entry))
+    return fail(plan->what + ": its entry is not an op");
+  // An image keeps its state in its own cells, so code from it that is still
+  // running cannot be entered again until it hands back.
+  const auto *live = liveImageCalls(cursor);
+  if (live && std::ranges::any_of(*live, [&](const ImageCall &call) {
+        return call.image == plan->image;
+      }))
+    return fail(plan->what + " re-enters an image whose code is running",
+                FaultKind::Unsupported);
+  const std::optional<CellRef> slot =
+      outputs.empty() ? std::nullopt : std::optional<CellRef>{outputs.front()};
+  if (collect) {
+    if (!core_.arena().contains(plan->endOp) || !getOpcodeKind(plan->endOp))
+      return fail(plan->what + ": its plan has no end op");
+    // The sentinel the callee's exhaustion lands on; its snapshot holds the
+    // live calls without this one.
+    const std::size_t base = choiceStack_.size();
+    auto &collections      = imageCollections_[cursor];
+    // A collection whose sentinel is gone (a run that stopped inside its
+    // callee) can never finish.
+    std::erase_if(collections, [base](const ImageCollection &stale) {
+      return stale.base >= base;
+    });
+    pushChoicePoint(cursor, plan->endOp);
+    collections.push_back(ImageCollection{
+        .base         = base,
+        .endOp        = plan->endOp,
+        .sentinel     = choiceStack_.back().choiceId,
+        .slot         = slot,
+        .continuation = continuation,
+        .values       = {},
+        .epochs       = {},
+        .op           = opcode,
+        .what         = plan->what,
+    });
+  }
+  auto next = live ? std::make_shared<ImageCallStack>(*live)
+                   : std::make_shared<ImageCallStack>();
+  next->push_back(ImageCall{
+      .stop         = plan->stop,
+      .collect      = collect,
+      .stopOp       = plan->stopOp,
+      .item         = plan->item,
+      .outputs      = std::move(plan->outputs),
+      .slot         = slot,
+      .continuation = continuation,
+      .base         = choiceStack_.size(),
+      .callerStack =
+          core_.arena().contains(cursor)
+              ? core_.arena().linked(cursor, core_.dims().stack, false)
+              : std::nullopt,
+      .frameDepth = activationDepth(cursor),
+      .image      = plan->image,
+      .op         = opcode,
+      .what       = std::move(plan->what),
+  });
+  imageCalls_[cursor] = std::move(next);
+  setCursorOpcode(cursor, plan->entry);
+  return ExecutionResult{.success = true};
+}
+
+std::optional<ExecutionResult>
+VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
+  auto &arena       = core_.arena();
+  const auto answer = [&](const std::optional<CellRef> slot,
+                          std::vector<CellRef> cells,
+                          const std::optional<CellRef> continuation) {
+    if (slot) {
+      streamSlots_.insert(*slot);
+      iteratorSlots_.erase(*slot);
+      cellReferences_.erase(*slot);
+      iterators_.erase(*slot);
+      streams_[*slot] =
+          std::make_shared<std::vector<CellRef>>(std::move(cells));
+    }
+    setCursorOpcode(cursor, continuation);
+    return ExecutionResult{.success = true};
+  };
+
+  // A collecting call whose callee is exhausted: backtracking reached its
+  // sentinel, which undid the callee's writes, and its answers go to the
+  // caller as a stream.
+  if (const auto found = imageCollections_.find(cursor);
+      found != imageCollections_.end() && !found->second.empty()) {
+    auto &collections = found->second;
+    // One whose sentinel is gone (a run that stopped inside its callee) can
+    // never finish.
+    while (!collections.empty() &&
+           collections.back().base > choiceStack_.size())
+      collections.pop_back();
+    if (!collections.empty() &&
+        collections.back().base == choiceStack_.size() &&
+        collections.back().sentinel == lastBacktrackedChoice_ && op &&
+        *op == collections.back().endOp) {
+      ImageCollection done = std::move(collections.back());
+      collections.pop_back();
+      if (collections.empty()) imageCollections_.erase(found);
+      std::vector<CellRef> cells;
+      cells.reserve(done.values.size());
+      for (std::size_t index = 0; index < done.values.size(); ++index) {
+        arena.consumeWork();
+        const auto &value = done.values[index];
+        if (const auto *reference = std::get_if<CellReference>(&value)) {
+          if (!arena.contains(reference->cell) ||
+              arena.epochOfCell(reference->cell) != done.epochs[index])
+            return ExecutionResult{
+                .success       = false,
+                .failingClause = done.op,
+                .errorMessage  = done.what +
+                                " answers a cell it made, which is gone after "
+                                "the call",
+                .fault = FaultCause{FaultKind::Unsupported}};
+          cells.push_back(reference->cell);
+          continue;
+        }
+        const CellRef cell = arena.makeCell();
+        core_.writeValue(cell, 0, std::nullopt, value);
+        cells.push_back(cell);
+      }
+      return answer(done.slot, std::move(cells), done.continuation);
+    }
+  }
+
+  const auto *live = liveImageCalls(cursor);
+  if (!live) return std::nullopt;
+  const ImageCall &call = live->back();
+  switch (call.stop) {
+  case ImageCallStop::Yield:
+  case ImageCallStop::Halt:
+    if (!op || *op != call.stopOp) return std::nullopt;
+    break;
+  case ImageCallStop::Return:
+    if (op && getOpcodeKind(*op) != OpcodeKind::Halt) return std::nullopt;
+    break;
+  }
+  const auto fail = [&call](std::string message,
+                            const std::optional<FaultCause> cause = {}) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = call.op,
+                           .errorMessage  = call.what + ": " + message,
+                           .fault         = cause};
+  };
+  if (activationDepth(cursor) != call.frameDepth)
+    return fail("its answer came from inside a frame it entered",
+                FaultKind::Unsupported);
+  std::vector<CellValue> values;
+  if (call.stop == ImageCallStop::Return) {
+    for (const CellRef out : call.outputs)
+      values.push_back(core_.render(out).value_or(CellValue{Absent{}}));
+  } else if (call.item) {
+    values.push_back(core_.render(*call.item).value_or(CellValue{Absent{}}));
+  } else {
+    values.push_back(CellValue{true});
+  }
+  const ImageCall done = call;
+  // The call is no longer running: it leaves the live stack before any cut,
+  // so its own floor does not hold the cut back.
+  auto rest = std::make_shared<ImageCallStack>(live->begin(), live->end() - 1);
+  if (rest->empty())
+    imageCalls_.erase(cursor);
+  else
+    imageCalls_[cursor] = std::move(rest);
+  // Only a generator answers again: anything else commits its choice points.
+  if (done.stop != ImageCallStop::Yield && choiceStack_.size() > done.base)
+    cut(done.base);
+
+  if (done.collect) {
+    auto found = imageCollections_.find(cursor);
+    if (found == imageCollections_.end() || found->second.empty() ||
+        found->second.back().base + 1 != done.base)
+      return fail("its collection is lost", FaultKind::Internal);
+    auto &collection = found->second.back();
+    for (const auto &value : values) {
+      arena.consumeWork();
+      std::optional<std::uint64_t> epoch;
+      if (const auto *reference = std::get_if<CellReference>(&value))
+        epoch = arena.epochOfCell(reference->cell);
+      collection.values.push_back(value);
+      collection.epochs.push_back(epoch);
+    }
+    // Resume the callee for its next answer; its exhaustion lands on the
+    // sentinel, below every choice point of its own.
+    if (!backtrack(cursor))
+      return fail("its sentinel is lost", FaultKind::Internal);
+    return ExecutionResult{.success = true};
+  }
+
   std::vector<CellRef> cells;
-  cells.reserve(answer->values.size());
-  for (const auto &value : answer->values) {
+  cells.reserve(values.size());
+  for (const auto &value : values) {
     arena.consumeWork();
     if (const auto *reference = std::get_if<CellReference>(&value)) {
       if (!arena.contains(reference->cell))
-        return fail("a linked call's answer names a cell that is gone");
+        return fail("its answer names a cell that is gone");
       cells.push_back(reference->cell);
       continue;
     }
@@ -841,20 +1061,21 @@ ExecutionResult VortexVM::executeImageLinkCall(
     core_.writeValue(cell, 0, std::nullopt, value);
     cells.push_back(cell);
   }
-  if (!outputs.empty()) {
-    const CellRef slot = outputs.front();
-    streamSlots_.insert(slot);
-    iteratorSlots_.erase(slot);
-    cellReferences_.erase(slot);
-    iterators_.erase(slot);
-    streams_[slot] = std::make_shared<std::vector<CellRef>>(std::move(cells));
+  if (arena.contains(cursor) &&
+      arena.linked(cursor, core_.dims().stack, false) != done.callerStack) {
+    if (done.callerStack)
+      zigzag::expectWritten(
+          arena.link(cursor, core_.dims().stack, false, *done.callerStack));
+    else
+      zigzag::expectWritten(
+          arena.unlink(cursor, core_.dims().stack, DimVector::POS));
   }
-  setCursorOpcode(cursor, continuation);
-  return ExecutionResult{.success = true};
+  return answer(done.slot, std::move(cells), done.continuation);
 }
 
 ExecutionResult VortexVM::executeLinkedCall(const CellRef opcode,
-                                            const CellRef cursor) {
+                                            const CellRef cursor,
+                                            const bool each) {
   const auto fail = [opcode](std::string message,
                              const std::optional<FaultCause> cause = {}) {
     return ExecutionResult{.success       = false,
@@ -904,11 +1125,8 @@ ExecutionResult VortexVM::executeLinkedCall(const CellRef opcode,
   if (!parsed) {
     // Neither form: code that runs from an instance's image, which the
     // context runs for the call.
-    if (imageLinkCaller_)
-      return executeImageLinkCall(opcode, cursor, *binding, inputs, outputs,
-                                  continuation);
-    return fail("LinkedCall: the callee is neither a frame nor a closure "
-                "descriptor");
+    return enterImageLinkCall(opcode, cursor, *binding, inputs, outputs,
+                              continuation, !each);
   }
   if (parsed->captureStreamCount != 0)
     return fail("LinkedCall: the callee's closure descriptor takes captures");
@@ -985,7 +1203,9 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
     return std::nullopt;
   };
   if (const auto error = rejectEffects()) return fail(*error);
-  if (kind == OpcodeKind::LinkedCall) return executeLinkedCall(opcode, cursor);
+  if (kind == OpcodeKind::LinkedCall || kind == OpcodeKind::LinkedCallEach)
+    return executeLinkedCall(opcode, cursor,
+                             kind == OpcodeKind::LinkedCallEach);
   auto &arena = core_.arena();
   if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::TailInvokeFrame) {
     // A tail call (ext.tail-call) reads its actuals as a call does and then

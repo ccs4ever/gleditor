@@ -965,7 +965,9 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
 
   // The ops run in order once every argument has produced: each argument
   // a stream of its one value (or the value, where a frame port takes a
-  // cell), then the call, then the walk of its answer.
+  // cell), then the call, then the walk of its answer. A linked call is a
+  // LinkedCallEach: a generator's answers come one at a time, the next on
+  // backtracking into the call.
   std::vector<CellRef> chain;
   const auto emit = [&](const OpcodeKind kind, const std::string_view name,
                         std::initializer_list<CellRef> in,
@@ -998,7 +1000,7 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
       streamPort ? streamOf(std::nullopt) : CellRef{core_.arena().makeCell()};
   if (frame) {
     const CellRef call = mintOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+        linked ? OpcodeKind::LinkedCallEach : OpcodeKind::InvokeFrame, label);
     core_.bindInput(call, linked ? holder : link.descriptor);
     for (const CellRef actual : actuals) core_.bindInput(call, actual);
     core_.bindOutput(call, answer);
@@ -1012,7 +1014,7 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
            {callee});
     }
     const CellRef call = mintOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
+        linked ? OpcodeKind::LinkedCallEach : OpcodeKind::ApplyClosure, label);
     core_.bindInput(call, callee);
     core_.bindInput(call, mintScalar(static_cast<std::int64_t>(
                               zigzag::vortex::ClosureCallMode::Explicit)));

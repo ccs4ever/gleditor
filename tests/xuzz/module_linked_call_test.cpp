@@ -245,6 +245,17 @@ TEST(ModuleLinkedCallTest, TheRowIsAppendedUnderItsExtension) {
             "a linked call needs a module registry");
 }
 
+TEST(ModuleLinkedCallTest, TheHandBackRowIsAppendedUnderItsExtension) {
+  const auto &row = opcodeInfo(OpcodeKind::LinkedCallEach);
+  EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::LinkedCallEach), 114U);
+  EXPECT_EQ(row.extension, kLinkedCallsExtension);
+  EXPECT_EQ(row.family, Family::Frame);
+  EXPECT_FALSE(row.meshRunnable);
+  ASSERT_TRUE(row.meshRefusal);
+  EXPECT_EQ(std::string{*row.meshRefusal},
+            "a linked call needs a module registry");
+}
+
 TEST(ModuleLinkedCallTest, TheMeshRefusesALinkedCallByItsRowsText) {
   const auto &row = opcodeInfo(OpcodeKind::LinkedCall);
   const mesh::VortexProgram program{

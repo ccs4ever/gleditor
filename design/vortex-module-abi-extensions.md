@@ -1415,16 +1415,30 @@ the published cells never execute. `resolveCallTarget` reports them with `image 
 `Closure`, the export's entry as `descriptor`, and one formal per required parameter; a frontend
 lowers the call as it lowers a closure's (explicit actuals, a stream answer). In the VM, a resolved
 descriptor that is neither a frame nor a closure descriptor goes to a second seam beside the
-resolver, `setImageLinkCaller`: the context finds the dependency's image in the closure of the
-instance whose invoke or pull is running, and runs the export there in a nested run on a pooled
-cursor (taken from the top of the pool), above its own sentinel. A wing generator is resumed at
-`goalFailOp` until it ends; a fragment runs through `RunCall` and `RunResume` as the host's
-trampoline does; a wing routine with no yield point answers its outputs once. The context then
-backtracks to its base, so the callee's writes are undone, and the VM answers the call with the
-stream of every value produced (at most 10,000), charging the nested steps to the calling step. Each
-argument must be one value. A value naming a cell the callee made is refused, because that cell is
-gone with its writes. A plain run has no instance, so every frontend refuses an image callee there
-at compile time (`abi::kImagePlainRun`). Image calls nest at most eight deep.
+resolver, `setImageLinkPlanner`: the context finds the dependency's image in the closure of the
+instance whose invoke or pull is running, checks its sandbox, writes the arguments to the export's
+inputs (a fragment's go through the host's `RunCall` and `RunResume` trampoline), and answers a
+plan: the op to start at, and where the callee's turn ends (a wing generator's yield `Halt`, the
+trampoline's `Halt`, or the end of a wing routine with no yield point). The VM runs the callee on
+the calling cursor, as a live image call in the cell table `imageCalls_`, which choice points
+snapshot like the other restored tables, so backtracking into a callee's choice point makes its call
+live again. A callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth`
+allows, counted together with activation frames; code from an image that is still running is not
+entered again. Each argument must be one value.
+
+**Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114,
+the same operands) succeeds once per answer: each value the callee yields reaches the caller as a
+one-item stream while the callee's choice points stay, the caller's backtracking resumes it for the
+next, and its exhaustion fails the call. Its writes stand until the caller backtracks past the call.
+A routine or fragment answers once and its choice points are committed. Vicon and Vprolog lower a
+linked call to it under their existing retry idiom, and VAgent takes the first answer and cuts the
+rest, so a generator runs only as far as its answers are read. `LinkedCall` collects: it pushes a
+sentinel whose alternative is the goal sentinel, keeps each answer aside (outside the choice
+snapshots) and backtracks for the next, and when the callee is exhausted the sentinel has undone the
+callee's writes and the answers go to the caller as one stream, with no cap beyond the run's own
+budgets. A value naming a cell the callee made is refused there, because that cell is gone with its
+writes. VQL, VPL and VLACE take a stream as a value, so they use this form. A plain run has no
+instance, so every frontend refuses an image callee there at compile time (`abi::kImagePlainRun`).
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,
 `PredicateSet`, `Data`, `View`, a routine that takes captures, and an image routine with an

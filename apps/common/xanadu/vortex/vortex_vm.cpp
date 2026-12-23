@@ -2097,6 +2097,7 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
     ChoicePoint cp = choiceStack_.back();
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
+      lastBacktrackedChoice_ = cp.choiceId;
       zigzag::expectMarkOrder(core_.arena().release(cp.mark));
       // Only the tables are swapped out; the Dewey path, alternative and stack
       // frame are read from cp below.
@@ -2120,7 +2121,9 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
 void VortexVM::cut(std::size_t cutBarrier) {
   // Read here, not by the opcode, so no caller of cut can reach below the
   // floor an enclosing call or stream set (module ABI §7.5).
-  cutBarrier = std::max(cutBarrier, cutFloor_);
+  // Nor below the base of the image call whose callee is running (a
+  // LinkedCallEach), whose cuts are its own.
+  cutBarrier = std::max({cutBarrier, cutFloor_, imageCallFloor()});
   if (activeCursor_) {
     const auto active =
         std::ranges::find_if(mutationGroups_, [](const auto &entry) {
@@ -4620,6 +4623,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                 "execution cursor does not match the active scoped choice"};
   }
   const auto op = getCursorOpcode(cursor);
+  // A linked image call's callee hands its answer back where its turn ends,
+  // before the end of a run is judged (ext.linked-calls, LinkedCallEach).
+  if (auto handed = imageCallStep(cursor, op)) return *handed;
   if (!op) {
     if (hasScopedChoices()) {
       return {.success      = false,
@@ -4694,8 +4700,12 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .fault              = FaultCause{FaultKind::Refused},
             .unregisteredOpcode = *op};
 
-  if (activationDepth(cursor) != 0 && kind != OpcodeKind::ReturnFrame &&
-      !isTailCall(kind) && !transferTargetOperand(kind) &&
+  const auto *imageCalls = liveImageCalls(cursor);
+  const bool inImageCall =
+      imageCalls && imageCalls->back().frameDepth == activationDepth(cursor);
+  if (activationDepth(cursor) != 0 && !inImageCall &&
+      kind != OpcodeKind::ReturnFrame && !isTailCall(kind) &&
+      !transferTargetOperand(kind) &&
       !core_.arena().linked(*op, core_.dims().spin, DimVector::POS)) {
     return {.success      = false,
             .errorMessage = "activation-frame body ended without ReturnFrame"};
@@ -5603,6 +5613,18 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
       return cancelled;
     }
     const auto op = getCursorOpcode(cursor);
+    // A call into image code ends its callee's turn at a Halt or at the end
+    // of a routine, which this loop would otherwise stop at.
+    try {
+      if (auto handed = imageCallStep(cursor, op)) {
+        if (!handed->success) return counted(*handed);
+        continue;
+      }
+    } catch (const std::exception &error) {
+      return counted({.success      = false,
+                      .errorMessage = error.what(),
+                      .fault        = faultOf(error)});
+    }
     if (!op) {
       if (mutationGroupActive(cursor)) {
         abortOwnedMutationGroups(cursor, std::nullopt);

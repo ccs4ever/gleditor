@@ -461,6 +461,25 @@ private:
           gleditor::cpp26::function_ref<
               std::vector<zigzag::CellRef>(zigzag::CellRef)>
               body);
+  /// One per-item stage of a fused path: a step's selector, a master
+  /// dereference, or a predicate, compiled for the one item it is handed.
+  using FusedStage =
+      std::function<std::vector<zigzag::CellRef>(zigzag::CellRef)>;
+  /// The stages run as one nest of loops over @p source: each item goes
+  /// through every stage before the next is read, and what comes out of the
+  /// last stage goes to @p sink. No stream between stages is materialized.
+  void emitFused(std::span<const zigzag::CellRef> source,
+                 std::span<const FusedStage> stages,
+                 gleditor::cpp26::function_ref<void(zigzag::CellRef)> sink);
+  /// emitFused whose sink appends to one stream, which it answers.
+  std::vector<zigzag::CellRef>
+  emitFusedStream(std::span<const zigzag::CellRef> source,
+                  std::span<const FusedStage> stages);
+  /// count() at the end of a fused path: the items are counted as they come
+  /// out of the last stage, and none is kept.
+  std::vector<zigzag::CellRef>
+  emitFusedCount(std::span<const zigzag::CellRef> source,
+                 std::span<const FusedStage> stages);
   std::vector<zigzag::CellRef> compileSteps(std::span<const PathStep> steps,
                                             std::vector<zigzag::CellRef> stream,
                                             bool hasContext,

@@ -184,6 +184,81 @@ std::vector<CellRef> VQLCompiler::emitMap(
   return {result};
 }
 
+void VQLCompiler::emitFused(
+    const std::span<const CellRef> source,
+    const std::span<const FusedStage> stages,
+    const gleditor::cpp26::function_ref<void(CellRef)> sink) {
+  // Depth first, so items leave in the order a stage-by-stage walk would put
+  // them in: everything from the first item, then from the second.
+  const auto run = [&](const auto &self, const std::size_t stage,
+                       const CellRef item) -> void {
+    if (stage == stages.size()) {
+      sink(item);
+      return;
+    }
+    std::vector<CellRef> outputs;
+    {
+      struct RestoreContext {
+        std::optional<CellRef> &context;
+        std::optional<CellRef> saved;
+        ~RestoreContext() { context = saved; }
+      };
+      const RestoreContext restore{ambientContext_, ambientContext_};
+      ambientContext_ = item;
+      outputs         = stages[stage](item);
+    }
+    // A stage answers cells, streams or a cell left empty (a predicate that
+    // dropped its item); each is read as a stream of what it holds, as an
+    // append would.
+    const auto begin = emitOp(OpcodeKind::StreamBegin, "#FUSED_BEGIN");
+    for (const auto output : outputs) emitInput(begin, output);
+    const auto iterator = core_.arena().makeCell();
+    emitOutput(begin, iterator);
+    emitIteratorLoop(iterator,
+                     [&](const CellRef next) { self(self, stage + 1, next); });
+  };
+  const auto begin = emitOp(OpcodeKind::StreamBegin, "#FUSED_SOURCE");
+  for (const auto input : source) emitInput(begin, input);
+  const auto iterator = core_.arena().makeCell();
+  emitOutput(begin, iterator);
+  emitIteratorLoop(iterator, [&](const CellRef item) { run(run, 0, item); });
+}
+
+std::vector<CellRef>
+VQLCompiler::emitFusedStream(const std::span<const CellRef> source,
+                             const std::span<const FusedStage> stages) {
+  const auto result = emitStreamClear();
+  emitFused(source, stages, [&](const CellRef item) {
+    const auto append = emitOp(OpcodeKind::StreamAppend, "#FUSED_YIELD");
+    emitInput(append, item);
+    emitOutput(append, result);
+  });
+  return {result};
+}
+
+std::vector<CellRef>
+VQLCompiler::emitFusedCount(const std::span<const CellRef> source,
+                            const std::span<const FusedStage> stages) {
+  // As compilePathFunctionWalk counts: minted by an Add, so an empty walk
+  // leaves a present zero.
+  const auto add = [&](CellRef left, CellRef right, CellRef destination) {
+    const auto opcode = emitOp(OpcodeKind::Add, "#COUNT_WALK_ADD");
+    emitInput(opcode, left);
+    emitInput(opcode, right);
+    emitOutput(opcode, destination);
+  };
+  const auto zero  = emitConstant(std::int64_t{0});
+  const auto one   = emitConstant(std::int64_t{1});
+  const auto count = core_.arena().makeCell();
+  add(zero, zero, count);
+  emitFused(source, stages, [&](CellRef) { add(count, one, count); });
+  const auto box = emitOp(OpcodeKind::BoxScalar, "#COUNT_WALK_BOX");
+  emitInput(box, count);
+  const auto boxed = core_.arena().makeCell();
+  emitOutput(box, boxed);
+  return {boxed};
+}
+
 void VQLCompiler::emitAppendStream(CellRef output,
                                    std::span<const CellRef> inputs) {
   if (std::ranges::none_of(inputs, [&](CellRef input) {

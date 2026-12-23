@@ -210,6 +210,7 @@ constexpr bool expectedFrameCondition(const OpcodeKind kind) {
   case OpcodeKind::GroupBegin:
   case OpcodeKind::GroupNext:
   case OpcodeKind::LinkedCall:
+  case OpcodeKind::LinkedCallEach:
     return true;
   default:
     return false;
@@ -274,7 +275,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
             3U);
   EXPECT_EQ(typedCarriers, 4U);
   EXPECT_EQ(rawSnapshots, 10U);
-  EXPECT_EQ(frameRows, 6U);
+  EXPECT_EQ(frameRows, 7U);
   EXPECT_EQ(probeRows, 2U);
 }
 
@@ -323,7 +324,8 @@ void expectConditionPolicyRefusal(const OpcodeKind kind, const bool post,
 TEST(OpcodeTablesAgreeTest, FrameGroupAndGuardConditionsUseDescriptorPolicies) {
   for (const auto kind : {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
                           OpcodeKind::TailInvokeFrame, OpcodeKind::LinkedCall,
-                          OpcodeKind::GroupBegin, OpcodeKind::GroupNext}) {
+                          OpcodeKind::LinkedCallEach, OpcodeKind::GroupBegin,
+                          OpcodeKind::GroupNext}) {
     for (const bool post : {false, true})
       expectConditionPolicyRefusal(kind, post, "activation-frame opcodes");
   }

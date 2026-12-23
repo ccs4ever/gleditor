@@ -483,8 +483,10 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const CellRef answer =
       foreign.streamAnswer ? streamOf(std::nullopt) : newLocal(ctx, scope);
   const std::array<CellRef, 1> answerOut{answer};
-  // Through a binding the call is a LinkedCall whose first operand refers
-  // to the binding row; otherwise it enters the descriptor directly.
+  // Through a binding the call is a LinkedCallEach whose first operand
+  // refers to the binding row, so a generator's answers come one at a time,
+  // each on a retry of the goal; otherwise it enters the descriptor
+  // directly.
   std::optional<CellRef> holder;
   if (foreign.image && !foreign.binding)
     throw LogicRefusal(foreign.label + " " + std::string{abi::kImagePlainRun});
@@ -498,8 +500,8 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     inputs.push_back(holder.value_or(foreign.descriptor));
     inputs.insert(inputs.end(), actuals.begin(), actuals.end());
     appendOp(ctx, chain,
-             holder ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, inputs,
-             answerOut);
+             holder ? OpcodeKind::LinkedCallEach : OpcodeKind::InvokeFrame,
+             inputs, answerOut);
   } else {
     CellRef closure = holder.value_or(CellRef{});
     if (!holder) {
@@ -519,8 +521,8 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
       inputs.push_back(actual);
     }
     appendOp(ctx, chain,
-             holder ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, inputs,
-             answerOut);
+             holder ? OpcodeKind::LinkedCallEach : OpcodeKind::ApplyClosure,
+             inputs, answerOut);
   }
 
   CellRef item = answer;

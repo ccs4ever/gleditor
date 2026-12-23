@@ -495,6 +495,70 @@ using CursorPCMap        = std::unordered_map<CellRef, std::optional<CellRef>>;
 using ActivationFrameMap = std::unordered_map<CellRef, ActivationStack>;
 using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
 
+/// Where an image callee's run hands its answer back to a LinkedCallEach
+/// (ext.linked-calls): at a generator's yield point, each time it reaches
+/// it; at a fragment trampoline's halt, once; or, for a routine with no
+/// yield point, wherever its run ends, once.
+enum class ImageCallStop : std::uint8_t { Yield, Halt, Return };
+
+/// One call into image code (ext.linked-calls) whose callee's code is
+/// running on the calling cursor: what ends the callee's turn and where its
+/// answer goes. Only a call whose callee is running is live; a handed-back
+/// generator's choice points keep their snapshot of the live calls, so
+/// backtracking into one makes its call live again.
+struct ImageCall {
+  ImageCallStop stop{ImageCallStop::Yield};
+  /// A LinkedCall's: each answer is kept aside and the callee is resumed
+  /// for the next, until it is exhausted. A LinkedCallEach's answer goes
+  /// straight to the caller.
+  bool collect{false};
+  /// The op the callee's turn ends on (Yield, Halt); unused for Return.
+  CellRef stopOp{noCell};
+  /// The cell whose value is the answer (Yield, Halt), when there is one; a
+  /// yield point without an item answers true.
+  std::optional<CellRef> item;
+  /// The cells a Return answers, in order.
+  std::vector<CellRef> outputs;
+  /// The caller's result slot, and the op the caller continues at.
+  std::optional<CellRef> slot;
+  std::optional<CellRef> continuation;
+  /// The choice depth when the call began: the callee's own choice points
+  /// sit above it, and its cuts stop there.
+  std::size_t base{0};
+  /// The calling cursor's +d.stack link and frame depth when the call began,
+  /// which an answer returns to.
+  std::optional<CellRef> callerStack;
+  std::size_t frameDepth{0};
+  /// The image the callee runs from (its instance), which a call that would
+  /// re-enter it while it runs is refused against.
+  CellRef image{noCell};
+  /// The LinkedCallEach op, and the callee's name for messages.
+  CellRef op{noCell};
+  std::string what;
+};
+using ImageCallStack = std::vector<ImageCall>;
+/// A LinkedCall into image code collecting its callee's answers: they
+/// outlive the backtracking that resumes the callee, so they are kept here,
+/// outside the choice snapshots, until the callee is exhausted.
+struct ImageCollection {
+  /// The choice depth below the call's sentinel; back at it, with the cursor
+  /// at @p endOp, the callee is exhausted.
+  std::size_t base{0};
+  CellRef endOp{noCell};
+  /// The sentinel's choice identity: only backtracking into that choice
+  /// point ends this collection, never a stale entry's depth and op.
+  std::uint64_t sentinel{0};
+  std::optional<CellRef> slot;
+  std::optional<CellRef> continuation;
+  /// Each answer, and for a cell it names, the epoch that cell was born in.
+  std::vector<CellValue> values;
+  std::vector<std::optional<std::uint64_t>> epochs;
+  CellRef op{noCell};
+  std::string what;
+};
+using ImageCallMap =
+    std::unordered_map<CellRef, std::shared_ptr<const ImageCallStack>>;
+
 /**
  * @brief The VM's cell-keyed tables, declared once (module ABI §7.14, PR-20).
  *
@@ -512,7 +576,7 @@ using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
  *
  * The resume pair is one row in two entries (resumeTokenIds_, keyed by cell,
  * and resumeValues_, keyed by token id and naming cells in its value), so the
- * macro has 19 entries for 18 rows. Adding a table here adds it to every site
+ * macro has 20 entries for 19 rows. Adding a table here adds it to every site
  * the macro generates: the members, the ChoicePoint fields, the snapshot view,
  * the restore, the stream handover, forEachCellKeyedTable, pruneAssemblyState,
  * forgetCells and rekeyAfterReclaim.
@@ -555,7 +619,9 @@ using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
   X(resumeTokenIds_, resumeTokenIds, ResumeTokenMap, Transient, Unrestored,    \
     NoStreamGroup, NotBackingKeyed)                                            \
   X(resumeValues_, resumeValues, ResumeValueMap, Transient, Unrestored,        \
-    NoStreamGroup, NotBackingKeyed)
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(imageCalls_, imageCalls, ImageCallMap, Transient, Restored, NoStreamGroup, \
+    NotBackingKeyed)
 
 // Selectors the generated sites paste a flag onto: VORTEX_CELL_TABLE_<flag>(x)
 // keeps x for the flag a site wants and drops it otherwise.
@@ -627,7 +693,7 @@ inline constexpr std::size_t restoredCellTables =
 
 // ChoicePoint holds eleven fields of its own plus one per Restored table, so a
 // table field written into ChoicePoint by hand, outside the macro, fails here.
-static_assert(detail::restoredCellTables == 14);
+static_assert(detail::restoredCellTables == 15);
 static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
               11 + detail::restoredCellTables);
 
@@ -984,30 +1050,39 @@ public:
   [[nodiscard]] bool hasLinkResolver() const noexcept {
     return static_cast<bool>(linkResolver_);
   }
-  /// What an image call answers: every value the callee produced, in order,
-  /// and the steps its nested run took.
-  struct ImageLinkAnswer {
-    std::vector<CellValue> values;
-    std::uint64_t steps{0};
-  };
   /// Why an image call refused, and the steps it took before it did.
   struct ImageLinkFailure {
     std::string message;
     std::optional<FaultKind> kind;
     std::uint64_t steps{0};
   };
-  /// ext.linked-calls, image callees: a LinkedCall whose resolved descriptor
-  /// is neither a frame nor a closure descriptor names code that runs from an
-  /// instance's image (a wing-bound routine or generator, or a fragment). The
-  /// context runs it to the end in a nested run, within @p maxCycles, with
-  /// each argument's value, and the VM answers the call with the stream of
-  /// what it produced. The callee's own writes are undone by the time it
-  /// answers. None installed makes such a call refuse by name.
-  using ImageLinkCaller =
-      std::function<std::expected<ImageLinkAnswer, ImageLinkFailure>(
-          CellRef binding, const std::vector<CellValue> &arguments,
-          std::uint64_t maxCycles)>;
-  VortexVM *setImageLinkCaller(const ImageLinkCaller &caller);
+  /// ext.linked-calls, image callees: a LinkedCall or LinkedCallEach whose
+  /// resolved descriptor is neither a frame nor a closure descriptor names
+  /// code that runs from an instance's image (a wing-bound routine or
+  /// generator, or a fragment). The VM runs it on the calling cursor, from
+  /// the op this plan names, with its arguments already written to its
+  /// inputs; the plan says where its turn ends and what it answers there.
+  /// @p endOp is the alternative of a collecting call's sentinel.
+  struct ImageCallPlan {
+    CellRef entry{noCell};
+    CellRef endOp{noCell};
+    ImageCallStop stop{ImageCallStop::Yield};
+    CellRef stopOp{noCell};
+    std::optional<CellRef> item;
+    std::vector<CellRef> outputs;
+    CellRef image{noCell};
+    std::string what;
+  };
+  /// The context checks a call into image code (the link, the calling
+  /// instance's image, its sandbox), writes @p arguments to the callee's
+  /// inputs, and answers the plan. None installed makes such a call refuse
+  /// by name.
+  using ImageLinkPlanner =
+      std::function<std::expected<ImageCallPlan, ImageLinkFailure>(
+          CellRef binding, const std::vector<CellValue> &arguments)>;
+  VortexVM *setImageLinkPlanner(const ImageLinkPlanner &planner);
+  /// How many LinkedCallEach calls into image code are running on @p cursor.
+  [[nodiscard]] std::size_t imageCallDepth(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
 
@@ -1028,7 +1103,8 @@ private:
   /// through the link resolver, then runs the callee's own path, an
   /// InvokeFrame for a frame descriptor or a capture-free CreateClosure and
   /// an ApplyClosure for a closure descriptor.
-  ExecutionResult executeLinkedCall(CellRef opcode, CellRef cursor);
+  ExecutionResult executeLinkedCall(CellRef opcode, CellRef cursor,
+                                    bool each = false);
   ExecutionResult stepImpl(CellRef cursor);
   ExecutionResult invokeFramePrepared(
       CellRef descriptorCell, std::span<const PreparedFrameArgument> arguments,
@@ -1263,12 +1339,32 @@ private:
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
   const ContractExecutor *contractExecutor_{nullptr};
   LinkResolver linkResolver_;
-  ImageLinkCaller imageLinkCaller_;
-  ExecutionResult executeImageLinkCall(CellRef opcode, CellRef cursor,
-                                       CellRef binding,
-                                       const std::vector<CellRef> &inputs,
-                                       const std::vector<CellRef> &outputs,
-                                       std::optional<CellRef> continuation);
+  ImageLinkPlanner imageLinkPlanner_;
+  /// Collecting calls into image code, per cursor, innermost last.
+  std::unordered_map<CellRef, std::vector<ImageCollection>> imageCollections_;
+  /// The identity of the choice point backtracking last resumed at.
+  std::uint64_t lastBacktrackedChoice_{0};
+  /// A call into image code: checks and plans it, makes it live on
+  /// @p cursor and starts the callee there. A collecting call first pushes
+  /// the sentinel its callee's exhaustion lands on.
+  ExecutionResult enterImageLinkCall(CellRef opcode, CellRef cursor,
+                                     CellRef binding,
+                                     const std::vector<CellRef> &inputs,
+                                     const std::vector<CellRef> &outputs,
+                                     std::optional<CellRef> continuation,
+                                     bool collect);
+  /// What the step on @p cursor at @p op does for a call into image code:
+  /// a collecting call's callee exhausted (its answers go to the caller), or
+  /// the live call's callee at the end of its turn (its answer goes to the
+  /// caller, or aside for a collecting call, which resumes the callee).
+  /// Nothing when neither.
+  std::optional<ExecutionResult> imageCallStep(CellRef cursor,
+                                               std::optional<CellRef> op);
+  /// The live image calls on @p cursor, or nullptr.
+  [[nodiscard]] const ImageCallStack *liveImageCalls(CellRef cursor) const;
+  /// The choice depth below which the code running on the active cursor may
+  /// not cut: the base of the image call live on top of it, if any.
+  [[nodiscard]] std::size_t imageCallFloor() const noexcept;
   friend class ContractContext;
   struct ResumeValue {
     CellRef tokenCell{noCell};

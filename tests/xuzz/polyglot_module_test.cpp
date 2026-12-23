@@ -155,7 +155,8 @@ template <typename F> std::string thrown(F &&f) {
 }
 
 struct Polyglot : AbiFixture {
-  Polyglot() : AbiFixture({}, &kVqlBase) {
+  explicit Polyglot(const zigzag::vortex::RuntimeLimits &limits = {})
+      : AbiFixture(limits, &kVqlBase) {
     enable(*this);
     enable(source);
     geo = publishGeo(*this);
@@ -274,7 +275,8 @@ struct Polyglot : AbiFixture {
                                  const abi::InstanceHandle instance,
                                  const std::string &path,
                                  const std::string &name,
-                                 const std::vector<abi::Value> &args) {
+                                 const std::vector<abi::Value> &args,
+                                 const abi::BudgetLimit &budget = {}) {
     auto symbol = context->resolve(m.set, path, abi::ExportKey{name});
     EXPECT_TRUE(symbol) << symbol.error().message;
     if (!symbol) return {};
@@ -286,7 +288,7 @@ struct Polyglot : AbiFixture {
     const auto done = context->invoke(*scope, {.callee       = *callee,
                                                .positional   = args,
                                                .named        = {},
-                                               .budget       = {},
+                                               .budget       = budget,
                                                .cancellation = {}});
     std::vector<std::int64_t> out;
     if (const auto *returned = std::get_if<abi::Returned>(&done.outcome)) {
@@ -532,6 +534,90 @@ TEST(PolyglotModuleTest, AnImageCalleeAnswersAnArgumentOfOneValue) {
   const auto answers = f.query(logic, logicAt, PredicateKey{"q", 2}, unbound);
   ASSERT_EQ(answers.size(), 1U);
   EXPECT_EQ(answers.front().rfind("FAULT:", 0), 0U) << answers.front();
+}
+
+/// lib:seq, in Vicon: a generator with far more answers than any caller
+/// here reads.
+constexpr std::string_view kSeq = "procedure seqn(n) 1 to n end\nseqn(1)";
+
+TEST(PolyglotModuleTest, ARetryPullsAViconGeneratorOneAnswerAtATime) {
+  // A Vprolog goal over a linked generator takes one answer per retry: the
+  // generator runs only as far as the answers read, so a hundred million
+  // are no more work than twenty.
+  Polyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  publishIcon(f.source, kSeq, "lib:seq");
+  const auto logic   = f.logic(":- import(\"lib:seq\", [seqn]).\n"
+                                 "s(X, Y) :- seqn(X, Y).\n");
+  const auto logicAt = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> huge{
+      abi::Value{std::int64_t{100'000'000}}, abi::Unbound{}};
+  std::vector<std::string> first20;
+  for (int i = 1; i <= 20; ++i) first20.push_back(std::to_string(i));
+  EXPECT_EQ(f.query(logic, logicAt, PredicateKey{"s", 2}, huge), first20);
+}
+
+TEST(PolyglotModuleTest, AVagentCallRunsAGeneratorOnlyToItsFirstAnswer) {
+  Polyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  publishIcon(f.source, kSeq, "lib:seq");
+  const auto agent =
+      f.agent("module lib:agent\nimport lib:seq (seqn)\nevent Boot\n"
+              "agent A {\n  def head(x: Int): Int { seqn(x) }\n"
+              "  on Boot { }\n}\n");
+  const auto agentAt = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, agentAt, "lib:agent", "head",
+                   {abi::Value{std::int64_t{100'000'000}}}),
+            std::vector<std::int64_t>{1});
+}
+
+TEST(PolyglotModuleTest, ACollectingCallKeepsMoreThanTenThousandAnswers) {
+  // A VQL def takes a generator's answers as one stream, with no cap on how
+  // many it keeps beyond the run's own budgets, which are raised here.
+  zigzag::vortex::RuntimeLimits limits;
+  limits.callMaxCycles = 100'000'000;
+  Polyglot f{limits};
+  publishIcon(f, kSeq, "lib:seq");
+  xanadu::vql::CompilationOptions options;
+  options.module = xanadu::vql::CompilationOptions::ModuleBuild{
+      .path = "lib:many", .version = "1", .definitions = {"all"}};
+  xanadu::vql::VQLCompiler vql(f.core, f.vm);
+  auto compiled = vql.compile(
+      "import \"lib:seq\" (seqn); def all($a) := seqn($a); ##", options);
+  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  const auto many   = publish(f, *compiled.module);
+  const auto manyAt = f.instantiate(many);
+  // One more than the 10,000 the nested-run collector refused past.
+  const auto items = f.call(many, manyAt, "lib:many", "all",
+                            {abi::Value{std::int64_t{10'001}}});
+  ASSERT_EQ(items.size(), 50U);
+  EXPECT_EQ(items.front(), 1);
+  EXPECT_EQ(items.back(), 50);
+}
+
+TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
+  // Each module's procedure calls the one below it, twelve deep; the calls
+  // run on the calling cursor, bounded by the frame depth budget.
+  Polyglot f;
+  std::optional<Published> top;
+  constexpr int kDepth = 12;
+  for (int level = 0; level <= kDepth; ++level) {
+    const std::string name = "f" + std::to_string(level);
+    std::string source;
+    if (level == 0) {
+      source = "procedure f0(n) n + 1 end\nf0(1)";
+    } else {
+      const std::string below = "f" + std::to_string(level - 1);
+      source = "import \"lib:n" + std::to_string(level - 1) + "\" (" + below +
+               ")\nprocedure " + name + "(n) " + below + "(n) + 1 end\n" +
+               name + "(1)";
+    }
+    top = publishIcon(f, source, "lib:n" + std::to_string(level));
+  }
+  const auto at = f.instantiate(*top);
+  EXPECT_EQ(f.call(*top, at, "lib:n" + std::to_string(kDepth),
+                   "f" + std::to_string(kDepth), {abi::Value{std::int64_t{0}}}),
+            std::vector<std::int64_t>{kDepth + 1});
 }
 
 } // namespace

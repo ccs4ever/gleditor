@@ -2090,7 +2090,8 @@ private:
   // dependency, so the call reaches the callee's instance and obeys
   // revocation. Each actual is a cell, or a one-item stream where the port
   // takes a stream; a stream answer gives its first item, and an empty one
-  // fails the body.
+  // fails the body. The call is a LinkedCallEach, so a generator runs only
+  // as far as its first answer, and the cut after it drops the rest.
   CellRef emitImportedCall(const Expr &expression, CellRef output,
                            CellRef continuation) {
     namespace abi       = zigzag::vortex::abi;
@@ -2127,18 +2128,20 @@ private:
     fragments_->linkSites->push_back(
         {.holder = holder, .id = target.id, .key = std::string{callee.text}});
 
-    // Backwards from the continuation: the answer, the call, the actuals'
-    // streams, then the arguments left to right.
+    // Backwards from the continuation: the cut back to the depth before the
+    // call, the answer, the call, the depth, the actuals' streams, then the
+    // arguments left to right.
+    const auto depth  = scalar(std::int64_t{0});
+    const auto onward = cut(depth, continuation);
     const auto answer = temporary();
     CellRef after{};
     if (!streamAnswer) {
-      after = copy(output, answer, continuation);
+      after = copy(output, answer, onward);
     } else {
       const auto iterator = temporary();
       const auto item     = temporary();
       const auto present  = temporary();
-      const auto take =
-          gate(present, copy(output, item, continuation), cells_->fail);
+      const auto take = gate(present, copy(output, item, onward), cells_->fail);
       const auto next = mint(OpcodeKind::IteratorNext);
       bindIn(next, iterator);
       bindOut(next, item);
@@ -2155,7 +2158,7 @@ private:
       argTemps.push_back(temporary());
       actuals.push_back(cellPorts[i] ? argTemps.back() : temporary());
     }
-    const auto call = mint(OpcodeKind::LinkedCall);
+    const auto call = mint(OpcodeKind::LinkedCallEach);
     bindIn(call, holder);
     std::optional<CellRef> context;
     if (link.form == abi::CallForm::Frame) {
@@ -2174,8 +2177,12 @@ private:
     bindOut(call, answer);
     spin(call, after);
 
+    const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+    bindOut(readDepth, depth);
+    spin(readDepth, call);
+
     // Each stream operand starts empty, and an actual's holds its value.
-    CellRef tail     = call;
+    CellRef tail     = readDepth;
     const auto clear = [&](const CellRef stream) {
       const auto op = mint(OpcodeKind::StreamClear);
       bindOut(op, stream);

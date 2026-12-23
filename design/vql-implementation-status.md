@@ -143,7 +143,12 @@ All 454 affected tests, the full build, formatting and Luna gates passed for thi
 ## Remaining specification work
 
 - **§4.1–§4.4:** the direct evaluator materializes vectors; universal lazy streaming, full
-  topological return weaving, and complete compiler parity are unfinished.
+  topological return weaving, and complete compiler parity are unfinished. Compiled paths fuse
+  read-only dimension steps, master dereferences and their predicates into one nest of loops, so
+  each item goes through every such step before the next is read and only the end of the walk is
+  materialized; `count()` after them counts without a stream (`VQLFusedStepsTest`). Creation
+  steps, yield modes, clamps, mount fallbacks, view guards and calls still materialize their
+  input.
 - **§4.8:** full shape extraction, all dynamic shape/type interactions, general scalar arithmetic,
   effect inference/enforcement, and complete lambda/function compilation remain incomplete.
 - **§4.9:** sovereign discovery providers, live ZZ9P watch transport, per-operation Chronofilade

@@ -74,6 +74,50 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
                                                std::vector<CellRef> stream,
                                                bool hasContext,
                                                bool allowInitialEmptyCall) {
+  // The filters a step's predicates apply, one candidate at a time.
+  const auto filter = [&](const auto &predicate, const CellRef candidate) {
+    const auto result = core_.arena().makeCell();
+    const auto clear  = emitOp(OpcodeKind::ClearCellRefs, "#FILTER_CLEAR");
+    emitOutput(clear, result);
+    auto condition = compileCandidatePredicate(predicate, candidate);
+    if (!condition) condition = emitConstant(false);
+    const auto end    = mintOpcode(OpcodeKind::Nop, "#FILTER_END");
+    const auto branch = emitOp(OpcodeKind::BranchFalseCell, "#FILTER_BRANCH");
+    emitInput(branch, *condition);
+    emitInput(branch, end);
+    const auto copy = emitOp(OpcodeKind::CopyCellRefs, "#FILTER_RESULT");
+    emitInput(copy, candidate);
+    emitOutput(copy, result);
+    appendOpcode(end);
+    return std::vector<CellRef>{result};
+  };
+  const auto shapeFilter = [&](const auto &shape, const CellRef candidate) {
+    const auto result = core_.arena().makeCell();
+    const auto clear  = emitOp(OpcodeKind::ClearCellRefs, "#SHAPE_CLEAR");
+    emitOutput(clear, result);
+    const auto condition = compileShapePredicate(shape, candidate);
+    const auto end       = mintOpcode(OpcodeKind::Nop, "#SHAPE_FILTER_END");
+    const auto branch    = emitOp(OpcodeKind::BranchFalseCell, "#SHAPE_FILTER");
+    emitInput(branch, condition);
+    emitInput(branch, end);
+    const auto copy = emitOp(OpcodeKind::CopyCellRefs, "#SHAPE_KEEP");
+    emitInput(copy, candidate);
+    emitOutput(copy, result);
+    appendOpcode(end);
+    return std::vector<CellRef>{result};
+  };
+  // Read-only dimension steps and their filters are not run stage by stage:
+  // they gather here and run as one nest of loops, so each item goes through
+  // every step before the next is read and nothing between steps is
+  // materialized. `stream` is then the nest's source. Anything that needs the
+  // whole stream (a clamp, a creation, a mount's fallback, a yield mode, a
+  // view guard) first materializes what has gathered.
+  std::vector<FusedStage> pending;
+  const auto flush = [&] {
+    if (pending.empty()) return;
+    stream = emitFusedStream(stream, pending);
+    pending.clear();
+  };
   for (std::size_t stepIndex = 0; stepIndex < steps.size(); ++stepIndex) {
     const auto &written = steps[stepIndex];
     // A stream that may hold view handles (a variable, a context, or the
@@ -86,15 +130,58 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       // A handle another core made names its boxes and rules on dimensions
       // this core has no number for; walking it as a plain cell would answer
       // nothing and say nothing. Only a cell the compiler holds can be seen.
-      for (const CellRef cell : stream) {
-        if (carriesForeignViewMarker(core_.arena(), viewDims, cell))
-          throw QueryRefusal(
-              QueryErrorCategory::Unsupported,
-              "VQL a dynamic view handle made through another core cannot be "
-              "stepped here: its view and source are named on dimensions this "
-              "core does not hold");
-      }
+      // With steps gathered, `stream` is their source, checked already.
+      if (pending.empty())
+        for (const CellRef cell : stream) {
+          if (carriesForeignViewMarker(core_.arena(), viewDims, cell))
+            throw QueryRefusal(
+                QueryErrorCategory::Unsupported,
+                "VQL a dynamic view handle made through another core cannot "
+                "be stepped here: its view and source are named on dimensions "
+                "this core does not hold");
+        }
     }
+    const auto *fusibleDimension =
+        std::get_if<SignedDimensionStep>(&written.selector);
+    const bool fusible =
+        !viewDims && !written.versionPin && !written.capturedFunctor &&
+        fusibleDimension && !fusibleDimension->dimName.starts_with('$') &&
+        fusibleDimension->creates.empty() &&
+        !mounts_.contains(mountKey(fusibleDimension->dimName)) &&
+        written.yieldMode == YieldMode::Default;
+    const auto *countStep = std::get_if<FunctionInvocation>(&written.selector);
+    const bool fusedCount =
+        !pending.empty() && !viewDims && countStep &&
+        countStep->name == "count" && countStep->args.empty() && hasContext &&
+        !definitions_.contains(countStep->name) && !isImported(countStep->name);
+    if (fusible) {
+      pending.push_back([this, &written, context = hasContext](CellRef item) {
+        return compileSelector(written, item, context);
+      });
+      if (written.derefMaster)
+        pending.push_back([this](CellRef candidate) {
+          return std::vector<CellRef>{emitDereference(candidate)};
+        });
+      for (const auto &predicate : written.predicates)
+        pending.push_back([&filter, &predicate](CellRef candidate) {
+          return filter(predicate, candidate);
+        });
+      for (const auto &shape : written.shapePredicates)
+        pending.push_back([&shapeFilter, &shape](CellRef candidate) {
+          return shapeFilter(shape, candidate);
+        });
+      if (written.rangeClamp) {
+        flush();
+        stream = emitClamp(stream, *written.rangeClamp);
+      }
+      if (written.projectionAfter) {
+        flush();
+        stream = applyShapeProjection(stream, *written.projectionAfter);
+      }
+      hasContext = true;
+      continue;
+    }
+    if (!fusedCount) flush();
     const std::string stepRefusal =
         viewDims ? viewStepRefusal(written).value_or(std::string{}) : "";
     const auto refuseHandles = [&](const std::string &message) {
@@ -276,6 +363,10 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
         throw std::invalid_argument("unbound point-free functor '" +
                                     dimension->dimName + "'");
       }
+    } else if (fusedCount) {
+      // count() at the end of fused steps counts what comes out of them.
+      nextStream = emitFusedCount(stream, pending);
+      pending.clear();
     } else if (function && !userCall && hasContext &&
                isWholeWalkStep(*function)) {
       // Whole-walk builtins consume the incoming stream once, including when
@@ -338,44 +429,15 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
         return std::vector<CellRef>{master};
       });
     }
-    for (const auto &predicate : step.predicates) {
+    for (const auto &predicate : step.predicates)
       nextStream = emitMap(nextStream, [&](CellRef candidate) {
-        const auto result = core_.arena().makeCell();
-        const auto clear  = emitOp(OpcodeKind::ClearCellRefs, "#FILTER_CLEAR");
-        emitOutput(clear, result);
-        auto condition = compileCandidatePredicate(predicate, candidate);
-        if (!condition) condition = emitConstant(false);
-        const auto end = mintOpcode(OpcodeKind::Nop, "#FILTER_END");
-        const auto branch =
-            emitOp(OpcodeKind::BranchFalseCell, "#FILTER_BRANCH");
-        emitInput(branch, *condition);
-        emitInput(branch, end);
-        const auto copy = emitOp(OpcodeKind::CopyCellRefs, "#FILTER_RESULT");
-        emitInput(copy, candidate);
-        emitOutput(copy, result);
-        appendOpcode(end);
-        return std::vector<CellRef>{result};
+        return filter(predicate, candidate);
       });
-    }
 
-    for (const auto &shape : step.shapePredicates) {
+    for (const auto &shape : step.shapePredicates)
       nextStream = emitMap(nextStream, [&](const CellRef candidate) {
-        const auto result = core_.arena().makeCell();
-        const auto clear  = emitOp(OpcodeKind::ClearCellRefs, "#SHAPE_CLEAR");
-        emitOutput(clear, result);
-        const auto condition = compileShapePredicate(shape, candidate);
-        const auto end       = mintOpcode(OpcodeKind::Nop, "#SHAPE_FILTER_END");
-        const auto branch =
-            emitOp(OpcodeKind::BranchFalseCell, "#SHAPE_FILTER");
-        emitInput(branch, condition);
-        emitInput(branch, end);
-        const auto copy = emitOp(OpcodeKind::CopyCellRefs, "#SHAPE_KEEP");
-        emitInput(copy, candidate);
-        emitOutput(copy, result);
-        appendOpcode(end);
-        return std::vector<CellRef>{result};
+        return shapeFilter(shape, candidate);
       });
-    }
 
     if (step.rangeClamp) nextStream = emitClamp(nextStream, *step.rangeClamp);
 
@@ -402,7 +464,7 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       stream = applyShapeProjection(stream, *step.projectionAfter);
     hasContext = true;
   }
-
+  flush();
   return stream;
 }
 } // namespace xanadu::vql

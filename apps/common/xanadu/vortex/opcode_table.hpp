@@ -1523,6 +1523,18 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = "a linked call needs a module registry",
                       .extension      = kLinkedCallsExtension};
+  case OpcodeKind::LinkedCallEach: // 114
+    // LinkedCall's operands; it succeeds once for each answer the callee
+    // hands back, so its row is LinkedCall's.
+    return OpcodeInfo{.kind           = OpcodeKind::LinkedCallEach,
+                      .identifier     = "LinkedCallEach",
+                      .name           = "LINKED_CALL_EACH",
+                      .in             = atLeast(1),
+                      .out            = atLeast(0),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = "a linked call needs a module registry",
+                      .extension      = kLinkedCallsExtension};
   }
   return std::nullopt;
 }

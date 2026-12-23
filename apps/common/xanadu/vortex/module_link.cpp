@@ -278,9 +278,13 @@ std::vector<CellRef> linkSitesOf(const VortexCore &core,
   if (!record) return out;
   auto member = arena.linked(*record, core.dims().values, DimVector::POS);
   while (member) {
-    if (const auto op = arena.handleTarget(*member);
-        op && arena.asInt64(*op) ==
-                  static_cast<std::int64_t>(OpcodeKind::LinkedCall)) {
+    const auto kind = [&](const CellRef op) {
+      const auto raw = arena.asInt64(op);
+      return raw &&
+             (*raw == static_cast<std::int64_t>(OpcodeKind::LinkedCall) ||
+              *raw == static_cast<std::int64_t>(OpcodeKind::LinkedCallEach));
+    };
+    if (const auto op = arena.handleTarget(*member); op && kind(*op)) {
       const auto inputs = core.inputsOf(*op);
       if (!inputs.empty())
         if (const auto binding = core.referenceTarget(inputs.front()))
