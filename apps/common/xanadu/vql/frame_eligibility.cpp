@@ -74,21 +74,31 @@ struct ScanFailure : std::runtime_error {
 FrameEligibilityError eligibilityError(const std::exception &error) {
   return {.message = error.what(),
           .budgetExhausted =
-              dynamic_cast<const zigzag::BudgetExhausted *>(&error) != nullptr};
+              dynamic_cast<const zigzag::BudgetExhausted *>(&error) != nullptr,
+          .limitKey = zigzag::limitKeyOf(error)};
 }
 
 struct TraversalBudget {
   explicit TraversalBudget(const FrameEligibilityLimits configured)
       : limits(configured) {
-    if (limits.maxNodes == 0 || limits.maxDepth == 0 || limits.maxWork == 0)
+    if (limits.maxNodes == 0)
       throw zigzag::BudgetExhausted(
-          "frame eligibility traversal budget is zero");
+          "frame eligibility traversal budget is zero",
+          limit::frameEligibilityMaxNodes);
+    if (limits.maxDepth == 0)
+      throw zigzag::BudgetExhausted(
+          "frame eligibility traversal budget is zero",
+          limit::frameEligibilityMaxDepth);
+    if (limits.maxWork == 0)
+      throw zigzag::BudgetExhausted(
+          "frame eligibility traversal budget is zero", limits.workKey);
   }
 
   void tick(const std::size_t depth) {
     if (depth > limits.maxDepth)
       throw zigzag::BudgetExhausted(
-          "frame eligibility AST depth budget exhausted");
+          "frame eligibility AST depth budget exhausted",
+          limit::frameEligibilityMaxDepth);
     charge();
   }
 
@@ -97,7 +107,8 @@ struct TraversalBudget {
   void charge() {
     if (nodes >= limits.maxNodes)
       throw zigzag::BudgetExhausted(
-          "frame eligibility AST node budget exhausted");
+          "frame eligibility AST node budget exhausted",
+          limit::frameEligibilityMaxNodes);
     ++nodes;
     chargeWork(1);
   }
@@ -107,7 +118,7 @@ struct TraversalBudget {
   void chargeWork(const std::size_t amount) {
     if (amount > limits.maxWork - work)
       throw zigzag::BudgetExhausted(
-          "frame eligibility metadata work budget exhausted");
+          "frame eligibility metadata work budget exhausted", limits.workKey);
     work += amount;
   }
 

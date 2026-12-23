@@ -153,6 +153,32 @@ takeLimitOptions(std::vector<std::string> &arguments) {
   return limitOptionsOf(parser);
 }
 
+namespace {
+
+/// Refuses a `--limit` set that leaves the epistemic rows inconsistent with
+/// each other (a queue per source above the queue, a token retention shorter
+/// than the verify window): each row is in range alone, the relation is what
+/// fails. The refusal names the row to move. Only checked when the command
+/// line touched a vagent row: what the author's own store does wrong is a
+/// warning and the defaults stand, as for every other row.
+std::optional<std::string> epistemicRelationRefusal(
+    const EngineLimits &limits,
+    const std::vector<std::pair<std::string, std::int64_t>> &overrides) {
+  const bool touched = std::ranges::any_of(overrides, [](const auto &entry) {
+    return entry.first.starts_with("vagent.");
+  });
+  if (!touched) return std::nullopt;
+  const auto checked = limits.vagent.epistemic.validate();
+  if (checked) return std::nullopt;
+  const auto key = vagent::runtime::epistemicLimitErrorKey(checked.error());
+  return std::format(
+      "--limit {}: the epistemic limits do not fit together ({}); change "
+      "{} or the rows it must stay within (--show-limits lists them)",
+      key, vagent::runtime::epistemicLimitErrorName(checked.error()), key);
+}
+
+} // namespace
+
 std::expected<ProgramLimits, std::string>
 ProgramLimits::open(const LimitOptions &options, std::ostream &diagnostics,
                     std::shared_ptr<UserPermascroll> permascroll) {
@@ -171,6 +197,9 @@ ProgramLimits::open(const LimitOptions &options, std::ostream &diagnostics,
     program.origin_ = std::format("none ({})", kNoSettingsFlag);
     program.sources_.assign(limitRegistry().size(), LimitSource::Default);
     program.layerOverrides();
+    if (const auto refusal =
+            epistemicRelationRefusal(program.limits_, program.overrides_))
+      return std::unexpected(*refusal);
     return program;
   }
 
@@ -204,6 +233,9 @@ ProgramLimits::open(const LimitOptions &options, std::ostream &diagnostics,
         std::format("unreadable at {}; compiled defaults", directory.string());
   }
   program.layerOverrides();
+  if (const auto refusal =
+          epistemicRelationRefusal(program.limits_, program.overrides_))
+    return std::unexpected(*refusal);
   return program;
 }
 
@@ -261,6 +293,7 @@ void ProgramLimits::layerOverrides() {
   // Every program that reads limits has the mesh rows in force from here on:
   // mesh objects read them where they check, not from a copy.
   limits_.applyMesh();
+  limits_.applyLanguages();
   limits_.applyArena();
   limits_.applyQuotation();
   limits_.applyEvidence();

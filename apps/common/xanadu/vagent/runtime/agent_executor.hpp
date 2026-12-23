@@ -49,6 +49,7 @@
 #include "common/xanadu/vagent/runtime/host_bindings.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/vagent/runtime/wire.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
@@ -69,21 +70,20 @@ namespace xanadu::vagent::runtime {
 /// The §10 settings the adapter reads, with their defaults. Loaded from
 /// `system://settings` via SystemStoreModel or constructed by the host.
 struct AgentSettings {
-  std::size_t beliefEventDepth{16};
-  std::size_t conditionFuel{1000};
+  std::size_t beliefEventDepth{
+      static_cast<std::size_t>(vagentLimits()->runtime.beliefEventDepth)};
+  std::size_t conditionFuel{
+      static_cast<std::size_t>(vagentLimits()->runtime.conditionFuel)};
   std::chrono::milliseconds maintainBackoff{30000};
   std::size_t sendRetries{5};
   std::chrono::milliseconds sendRetryInterval{1000};
-  /// `vagent.admission_pause_ms`: how long `pauseAdmission` closes a door
-  /// when it is not given a ttl, 1,000 to 600,000.
-  std::chrono::milliseconds admissionPause{kDefaultAdmissionPauseMs};
+  /// `vagent.runtime.admission_pause_ms`: how long `pauseAdmission` closes a
+  /// door when it is not given a ttl, 1,000 to 600,000.
+  std::chrono::milliseconds admissionPause{
+      vagentLimits()->runtime.admissionPauseMs};
   double renewFraction{0.8};
   std::size_t readyPerMessage{4};
   std::size_t compactEvery{64};
-  /// `vagent.value_operations`: operations one checkpoint may mint, and the
-  /// most `resume` will rebuild (P5). An agent that grows past it cannot be
-  /// moved or have its dead cells reclaimed.
-  std::uint32_t valueOperations{65536};
   /// The validator wants a hashcash stamp on a spawn and the runtime does not
   /// check one, so a spawn the host itself issues carries this fixed text.
   std::string spawnStamp{"vagent-local-spawn"};
@@ -803,8 +803,10 @@ public:
   bool setDeliveryDeadline(std::string_view requestId,
                            std::chrono::system_clock::time_point deadline);
 
-  /// Runtime options with `floorOf` set and the checkpoint bound taken from
-  /// @p settings (`vagent.value_operations`, P5).
+  /// Runtime options with `floorOf` set. The checkpoint bound is the mesh row
+  /// `mesh.value.max_operations` (P5), read live where a checkpoint is made
+  /// and where `resume` rebuilds one: an agent that grows past it cannot be
+  /// moved or have its dead cells reclaimed.
   [[nodiscard]] static zigzag::vortex::mesh::ActorOptions
   runtimeOptions(const AgentSettings &settings);
 

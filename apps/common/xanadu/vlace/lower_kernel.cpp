@@ -63,7 +63,6 @@ constexpr std::int64_t linkPosward = 1;
 /// but lowering recurses on the host stack and a Compiler can be fed a tree
 /// directly, so it keeps its own guard. Reported as BudgetExhausted like the
 /// other evaluation budgets.
-constexpr std::size_t maxAstDepth = maxExprNesting;
 
 /// Host recursion depth of the functions that walk an expression tree.
 thread_local std::size_t astDepth = 0;
@@ -71,12 +70,13 @@ thread_local std::size_t astDepth = 0;
 class DepthGuard {
 public:
   DepthGuard() {
-    if (++astDepth > maxAstDepth) {
+    if (++astDepth > maxExprNesting()) {
       --astDepth;
       throw LoweringBudgetExceeded(EvalError{
-          .code   = CompileError::BudgetExhausted,
-          .detail = "Vlace evaluation budget exhausted: expression nesting",
-          .loc    = {}});
+          .code     = CompileError::BudgetExhausted,
+          .detail   = "Vlace evaluation budget exhausted: expression nesting",
+          .loc      = {},
+          .limitKey = kVlaceExprMaxNestingKey});
     }
   }
   DepthGuard(const DepthGuard &)            = delete;

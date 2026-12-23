@@ -93,7 +93,6 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::logic, zigzag::vortex::kLogicLimitRows);
   add(entries, &EngineLimits::shape, zigzag::vortex::kShapeLimitRows);
   add(entries, &EngineLimits::scheduler, kSchedulerLimitRows);
-  add(entries, &EngineLimits::vagent, vagent::kPolicyLimitRows);
   using zigzag::vortex::mesh::MeshLimits;
   const auto mesh = &EngineLimits::mesh;
   add(entries, mesh, &MeshLimits::actor, zigzag::vortex::mesh::kActorLimitRows);
@@ -122,6 +121,30 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::vql, vql::kVqlRunLimitRows);
   add(entries, &EngineLimits::vpl, vpl::kVplRunLimitRows);
   add(entries, &EngineLimits::vlace, vlace::kVlaceLimitRows);
+  // L3 rows, grouped.
+  add(entries, &EngineLimits::vqlCompile, vql::kVqlCompileLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::executor,
+      vagent::kExecutorLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::parse,
+      vagent::kParseLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::check,
+      vagent::kCheckLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::compile,
+      vagent::kCompileLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::meta,
+      vagent::kMetaLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::inlang,
+      vagent::kInlangLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::image,
+      vagent::kImageLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::runtime,
+      vagent::kRuntimeLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::cluster,
+      vagent::kClusterLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::epistemic,
+      vagent::kEpistemicLimitRows);
+  add(entries, &EngineLimits::vagent, &vagent::VagentLimits::adapter,
+      vagent::kAdapterLimitRows);
   // L6 rows, grouped.
   using zigzag::ZigzagLimits;
   const auto arena = &EngineLimits::arena;
@@ -301,6 +324,12 @@ void EngineLimits::applyMesh() const {
   auto limits                 = mesh;
   limits.syntax.artifactNodes = abi.meshMaxArtifactNodes;
   zigzag::vortex::mesh::setMeshLimits(std::move(limits));
+}
+
+void EngineLimits::applyLanguages() const {
+  vql::vqlCompileSnapshot().set(vqlCompile);
+  vlace::vlaceSnapshot().set(vlace);
+  vagent::vagentSnapshot().set(vagent);
 }
 
 void EngineLimits::applyArena() const {

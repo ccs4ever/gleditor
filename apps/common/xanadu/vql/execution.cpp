@@ -411,6 +411,7 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       return std::unexpected(QueryExecutionError{
           .category = result.category.value_or(QueryErrorCategory::Unsupported),
           .message  = result.errorMessage,
+          .limitKey = result.limitKey,
       });
     }
 

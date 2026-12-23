@@ -19,6 +19,7 @@
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
@@ -398,7 +399,8 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
       params.has_value() && *params != noCell && arena.contains(*params);
   const CellRef paramsArg = hasParams ? *params : r1Root;
 
-  constexpr std::size_t kCheckCycleBudget = 10'000'000;
+  const auto kCheckCycleBudget =
+      static_cast<std::size_t>(vagentLimits()->inlang.checkCycles);
   // Built as a named vector, not a braced list in the call: GCC 15 at -O3
   // reports the list's string alternatives as maybe used uninitialized.
   std::vector<CellValue> checkArgs;

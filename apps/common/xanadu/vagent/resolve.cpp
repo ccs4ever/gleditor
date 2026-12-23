@@ -106,7 +106,9 @@ void Resolver::work(SourceLocation loc, std::size_t amount) const {
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "symbol resolution exceeds "
                      "ResolveLimits::maxResolutionWork",
-                     loc};
+                     loc,
+                     {},
+                     limit::kCheckMaxResolutionWork};
   resolutionWork_ -= amount;
 }
 
@@ -246,7 +248,9 @@ void Resolver::stampScopeOnly(Expr &expression, std::uint64_t scope,
   if (depth > limits_.maxExpressionDepth)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "AST exceeds ResolveLimits::maxExpressionDepth",
-                     expression.loc};
+                     expression.loc,
+                     {},
+                     limit::kCheckMaxExpressionDepth};
   work(expression.loc);
   expression.stamp = ScopeStamp{scope, std::nullopt};
   for (auto &child : expression.children)
@@ -262,7 +266,9 @@ void Resolver::term(Expr &expression, Scope &env, WalkContext context,
   if (depth > limits_.maxExpressionDepth)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "AST exceeds ResolveLimits::maxExpressionDepth",
-                     expression.loc};
+                     expression.loc,
+                     {},
+                     limit::kCheckMaxExpressionDepth};
   work(expression.loc);
   // The predicate name resolves through declaration tables, not env.
   expression.stamp = ScopeStamp{env.id, std::nullopt};
@@ -296,7 +302,9 @@ void Resolver::place(Expr &expression, Scope &env, WalkContext context,
   if (depth > limits_.maxExpressionDepth)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "AST exceeds ResolveLimits::maxExpressionDepth",
-                     expression.loc};
+                     expression.loc,
+                     {},
+                     limit::kCheckMaxExpressionDepth};
   work(expression.loc);
   expression.stamp = ScopeStamp{env.id, std::nullopt};
   const WalkContext operand{context.owner, false};
@@ -383,7 +391,9 @@ void Resolver::bindPattern(Expr &pattern, Scope &env, std::size_t depth) {
   if (depth > limits_.maxExpressionDepth) {
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "AST exceeds ResolveLimits::maxExpressionDepth",
-                     pattern.loc};
+                     pattern.loc,
+                     {},
+                     limit::kCheckMaxExpressionDepth};
   }
   work(pattern.loc);
   pattern.stamp = ScopeStamp{env.id, std::nullopt};
@@ -415,7 +425,9 @@ void Resolver::walk(Expr &expression, Scope &env, WalkContext context,
   if (depth > limits_.maxExpressionDepth)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "AST exceeds ResolveLimits::maxExpressionDepth",
-                     expression.loc};
+                     expression.loc,
+                     {},
+                     limit::kCheckMaxExpressionDepth};
   work(expression.loc);
   expression.stamp = ScopeStamp{env.id, std::nullopt};
   const WalkContext operand{context.owner, false};
@@ -782,7 +794,9 @@ void Resolver::declaration(Decl &decl, const Decl *owner, std::size_t depth) {
   if (depth > limits_.maxDeclarationDepth)
     throw Diagnostic{DiagnosticCode::InvalidDeclaration,
                      "AST exceeds ResolveLimits::maxDeclarationDepth",
-                     decl.loc};
+                     decl.loc,
+                     {},
+                     limit::kCheckMaxDeclarationDepth};
   work(decl.loc);
   // The four container kinds expose members under a shared owner scope and
   // have no body of their own — the checker's declaration() returns after

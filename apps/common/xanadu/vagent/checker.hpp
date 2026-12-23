@@ -10,30 +10,41 @@
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu::vagent {
 
 struct CheckLimits {
   // Flat inheritance is independent of parser nesting. Count graph visits
   // and copied interface entries so a valid-shaped DAG cannot exhaust work.
-  std::size_t maxInheritanceWork{1'000'000};
+  std::size_t maxInheritanceWork{
+      static_cast<std::size_t>(vagentLimits()->check.maxInheritanceWork)};
   // Purity propagation may revisit an otherwise small AST across passes.
-  std::size_t maxPurityWork{1'000'000};
+  std::size_t maxPurityWork{
+      static_cast<std::size_t>(vagentLimits()->check.maxPurityWork)};
   // Symbol lookups, uncached scans and copied owner-scope entries.
-  std::size_t maxResolutionWork{1'000'000};
+  std::size_t maxResolutionWork{
+      static_cast<std::size_t>(vagentLimits()->check.maxResolutionWork)};
   // Public AST callers do not necessarily pass through the parser's limits.
-  std::size_t maxExpressionDepth{256};
-  std::size_t maxExpressionNodes{1'000'000};
-  std::size_t maxDeclarationDepth{256};
-  std::size_t maxTypeDepth{256};
+  std::size_t maxExpressionDepth{
+      static_cast<std::size_t>(vagentLimits()->check.maxExpressionDepth)};
+  std::size_t maxExpressionNodes{
+      static_cast<std::size_t>(vagentLimits()->check.maxExpressionNodes)};
+  std::size_t maxDeclarationDepth{
+      static_cast<std::size_t>(vagentLimits()->check.maxDeclarationDepth)};
+  std::size_t maxTypeDepth{
+      static_cast<std::size_t>(vagentLimits()->check.maxTypeDepth)};
   // Includes declarations, expressions and type nodes in the preflight.
-  std::size_t maxAstNodes{1'000'000};
+  std::size_t maxAstNodes{
+      static_cast<std::size_t>(vagentLimits()->check.maxAstNodes)};
   // §5.6 per-compile expansion counters (design/vagent-metaprogramming.md):
   // each nested code"…" body spawns a fresh Parser whose own limits would
   // not accumulate, so literal nesting and substitution totals live here
   // and the expand stage threads them through its per-literal work.
-  std::size_t maxExpansionDepth{64};
-  std::size_t maxSplices{10'000};
+  std::size_t maxExpansionDepth{
+      static_cast<std::size_t>(vagentLimits()->check.maxExpansionDepth)};
+  std::size_t maxSplices{
+      static_cast<std::size_t>(vagentLimits()->check.maxSplices)};
 };
 
 // One fragment-table entry: expand's per-literal parseCodeBody output

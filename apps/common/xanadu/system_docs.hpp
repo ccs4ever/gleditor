@@ -322,172 +322,39 @@ inline constexpr std::string_view kVqlReclaimTriggerCells =
     "vql.reclaim.trigger_cells";
 
 // Vagent actor-executor policy (design/vagent-actor-executor.md §4.1/§4.2)
+// The rows both vagent front ends share are registry rows
+// (vagent/vagent_limits.hpp); the runtime reads them by these keys.
 inline constexpr std::string_view kVagentReadyPerMessage =
-    "vagent.ready_per_message";
-inline constexpr std::string_view kVagentJournalSize = "vagent.journal_size";
-inline constexpr std::string_view kVagentConditionTurnFuel =
-    "vagent.condition_turn_fuel";
-inline constexpr std::string_view kVagentMaxIntentions =
-    "vagent.max_intentions";
-inline constexpr std::string_view kVagentMaxTimers  = "vagent.max_timers";
-inline constexpr std::string_view kVagentMaxPending = "vagent.max_pending";
-inline constexpr std::string_view kVagentMaxHostDeliveries =
-    "vagent.max_host_deliveries";
-inline constexpr std::string_view kVagentMaxClausesPerPredicate =
-    "vagent.max_clauses_per_predicate";
-inline constexpr std::string_view kVagentMaxClausesPerGoal =
-    "vagent.max_clauses_per_goal";
-inline constexpr std::string_view kVagentReclaimDeadline =
-    "vagent.reclaim_deadline";
-inline constexpr std::string_view kVagentMaxLiveCells = "vagent.max_live_cells";
-inline constexpr std::string_view kVagentCompactEvery = "vagent.compact_every";
-inline constexpr std::string_view kVagentMaxActors    = "vagent.max_actors";
-inline constexpr std::string_view kVagentMaxMailbox   = "vagent.max_mailbox";
-inline constexpr std::string_view kVagentMaxDeliveries =
-    "vagent.max_deliveries";
-inline constexpr std::string_view kVagentValueOperations =
-    "vagent.value_operations";
-inline constexpr std::string_view kVagentBeliefEventDepth =
-    "vagent.belief_event_depth";
-inline constexpr std::string_view kVagentConditionFuel =
-    "vagent.condition_fuel";
+    "vagent.executor.ready_per_message";
+inline constexpr std::string_view kVagentCompactEvery =
+    "vagent.executor.compact_every";
 inline constexpr std::string_view kVagentMaintainBackoff =
     "vagent.maintain_backoff";
 inline constexpr std::string_view kVagentMaintainBackoffMs =
     "vagent.maintain_backoff_ms";
-inline constexpr std::string_view kVagentSendRetries = "vagent.send_retries";
+inline constexpr std::string_view kVagentSendRetries =
+    "vagent.executor.send_retries";
 inline constexpr std::string_view kVagentSendRetryInterval =
     "vagent.send_retry_interval";
 inline constexpr std::string_view kVagentSendRetryIntervalMs =
     "vagent.send_retry_interval_ms";
 inline constexpr std::string_view kVagentRenewFraction =
     "vagent.renew_fraction";
-inline constexpr std::string_view kVagentMaxInstructions =
-    "vagent.max_instructions";
 inline constexpr std::string_view kVagentSpawnStamp = "vagent.spawn_stamp";
-inline constexpr std::string_view kVagentMaxSources = "vagent.max_sources";
-inline constexpr std::string_view kVagentMaxCandidates =
-    "vagent.max_candidates";
-inline constexpr std::string_view kVagentScopeDepth =
-    "vagent.epistemic_scope_depth";
-inline constexpr std::string_view kVagentNestedScopes =
-    "vagent.epistemic_nested_scopes";
-inline constexpr std::string_view kVagentEpistemicHistory =
-    "vagent.epistemic_history";
-inline constexpr std::string_view kVagentEpistemicDedup =
-    "vagent.epistemic_dedup";
-inline constexpr std::string_view kVagentEpistemicKeysPerSource =
-    "vagent.epistemic_keys_per_source";
-inline constexpr std::string_view kVagentEpistemicIngressQueue =
-    "vagent.epistemic_ingress_queue";
-inline constexpr std::string_view kVagentEpistemicIngressQueuePerSource =
-    "vagent.epistemic_ingress_queue_per_source";
-inline constexpr std::string_view kVagentEpistemicOutcomeLog =
-    "vagent.epistemic_outcome_log";
-inline constexpr std::string_view kVagentEpistemicCells =
-    "vagent.epistemic_cells";
-inline constexpr std::string_view kVagentEpistemicIngestPerWake =
-    "vagent.epistemic_ingest_per_wake";
-inline constexpr std::string_view kVagentEpistemicArenaSlots =
-    "vagent.epistemic_arena_slots";
-inline constexpr std::string_view kVagentAdmissionPauseMs =
-    "vagent.admission_pause_ms";
-inline constexpr std::string_view kVagentEpistemicHealthHalfLife =
-    "vagent.epistemic_health_half_life";
 inline constexpr std::string_view kVagentEpistemicSuspectFraction =
     "vagent.epistemic_suspect_fraction";
-inline constexpr std::string_view kVagentEpistemicSuspectMinEvents =
-    "vagent.epistemic_suspect_min_events";
-inline constexpr std::string_view kVagentEpistemicHealthReplayRing =
-    "vagent.epistemic_health_replay_ring";
-inline constexpr std::string_view kVagentEpistemicHealthSequenceGap =
-    "vagent.epistemic_health_sequence_gap";
-inline constexpr std::string_view kVagentEpistemicHealthPending =
-    "vagent.epistemic_health_pending";
-inline constexpr std::string_view kVagentEpistemicHealthPendingPerGrant =
-    "vagent.epistemic_health_pending_per_grant";
-inline constexpr std::string_view kVagentEpistemicControlPerWake =
-    "vagent.epistemic_control_per_wake";
-inline constexpr std::string_view kVagentEpistemicHealthReasons =
-    "vagent.epistemic_health_reasons";
-inline constexpr std::string_view kVagentEpistemicHealthDeviceReasons =
-    "vagent.epistemic_health_device_reasons";
-inline constexpr std::string_view kVagentEpistemicHealthEvidenceReasons =
-    "vagent.epistemic_health_evidence_reasons";
-inline constexpr std::string_view kVagentEpistemicHealthActions =
-    "vagent.epistemic_health_actions";
-inline constexpr std::string_view kVagentEpistemicReportIntervalMs =
-    "vagent.epistemic_report_interval_ms";
-inline constexpr std::string_view kVagentEpistemicSignedMessageBytes =
-    "vagent.epistemic_signed_message_bytes";
-inline constexpr std::string_view kVagentEpistemicDelegationCache =
-    "vagent.epistemic_delegation_cache";
-inline constexpr std::string_view kVagentEpistemicVerifyPerPeer =
-    "vagent.epistemic_verify_per_peer";
-inline constexpr std::string_view kVagentEpistemicWallRollbackMs =
-    "vagent.epistemic_wall_rollback_ms";
-inline constexpr std::string_view kVagentEpistemicIncarnationStep =
-    "vagent.epistemic_incarnation_step";
-inline constexpr std::string_view kVagentEpistemicClockDriftPpm =
-    "vagent.epistemic_clock_drift_ppm";
 inline constexpr std::string_view kVagentEpistemicClockRepairFraction =
     "vagent.epistemic_clock_repair_fraction";
-inline constexpr std::string_view kVagentEpistemicClockPairIntervalMs =
-    "vagent.epistemic_clock_pair_interval_ms";
-inline constexpr std::string_view kVagentEpistemicClockPairTimeoutMs =
-    "vagent.epistemic_clock_pair_timeout_ms";
-inline constexpr std::string_view kVagentEpistemicWallSyncUncertaintyMs =
-    "vagent.epistemic_wall_sync_uncertainty_ms";
-inline constexpr std::string_view kVagentEpistemicMaxPathLatenessMs =
-    "vagent.epistemic_max_path_lateness_ms";
-inline constexpr std::string_view kVagentEpistemicTimeClassHalfLife =
-    "vagent.epistemic_time_class_half_life";
 inline constexpr std::string_view kVagentEpistemicTimeSuspectFraction =
     "vagent.epistemic_time_suspect_fraction";
-inline constexpr std::string_view kVagentEpistemicCommonCauseSources =
-    "vagent.epistemic_common_cause_sources";
-inline constexpr std::string_view kVagentEpistemicCommonCauseWindowMs =
-    "vagent.epistemic_common_cause_window_ms";
-inline constexpr std::string_view kVagentEpistemicClockLineage =
-    "vagent.epistemic_clock_lineage";
-inline constexpr std::string_view kVagentEpistemicSteadyDriftPpm =
-    "vagent.epistemic_steady_drift_ppm";
-inline constexpr std::string_view kVagentEpistemicHeartbeatFloorMs =
-    "vagent.epistemic_heartbeat_floor_ms";
-inline constexpr std::string_view kVagentEpistemicFreezeMinReadings =
-    "vagent.epistemic_freeze_min_readings";
 inline constexpr std::string_view kVagentEpistemicFreezeMajority =
     "vagent.epistemic_freeze_majority";
-inline constexpr std::string_view kVagentEpistemicSequenceGapNote =
-    "vagent.epistemic_sequence_gap_note";
-inline constexpr std::string_view kVagentEpistemicGateHalfLife =
-    "vagent.epistemic_gate_half_life";
 inline constexpr std::string_view kVagentEpistemicGateSuspectFraction =
     "vagent.epistemic_gate_suspect_fraction";
-inline constexpr std::string_view kVagentEpistemicGateSuspectMinEvents =
-    "vagent.epistemic_gate_suspect_min_events";
 inline constexpr std::string_view kVagentEpistemicGateFaultFraction =
     "vagent.epistemic_gate_fault_fraction";
-inline constexpr std::string_view kVagentEpistemicGateFaultMinEvents =
-    "vagent.epistemic_gate_fault_min_events";
-inline constexpr std::string_view kVagentEpistemicGateSlowHalfLife =
-    "vagent.epistemic_gate_slow_half_life";
 inline constexpr std::string_view kVagentEpistemicGateSlowFraction =
     "vagent.epistemic_gate_slow_fraction";
-inline constexpr std::string_view kVagentEpistemicGateSlowMinEvents =
-    "vagent.epistemic_gate_slow_min_events";
-inline constexpr std::string_view kVagentEpistemicLedgerCap =
-    "vagent.epistemic_ledger_cap";
-inline constexpr std::string_view kVagentEpistemicLedgerGlobalCap =
-    "vagent.epistemic_ledger_global_cap";
-inline constexpr std::string_view kVagentEpistemicTokenCap =
-    "vagent.epistemic_token_cap";
-inline constexpr std::string_view kVagentEpistemicTokenRetentionTurns =
-    "vagent.epistemic_token_retention_turns";
-inline constexpr std::string_view kVagentEpistemicVerifyPendingLifeTurns =
-    "vagent.epistemic_verify_pending_life_turns";
-inline constexpr std::string_view kVagentEpistemicVerifyRetransmitBoundTurns =
-    "vagent.epistemic_verify_retransmit_bound_turns";
 inline constexpr std::string_view kVagentTuiBorders = "vagent.tui.borders";
 inline constexpr std::string_view kVagentTuiHistorySize =
     "vagent.tui.history_size";

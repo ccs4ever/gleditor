@@ -385,7 +385,7 @@ public:
   Gen(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
       const Unit &unit, std::string_view agentType,
       std::size_t beliefEventDepth   = 8,
-      std::uint64_t conditionFuel    = kDefaultConditionFuel,
+      std::uint64_t conditionFuel    = vagentLimits()->runtime.conditionFuel,
       std::int64_t maintainBackoffMs = kDefaultMaintainBackoffMs,
       std::map<std::string, std::string, std::less<>> predicateSignatures = {})
       : core_(core), vm_(vm), arena_(core.arena()), unit_(unit),
@@ -523,7 +523,7 @@ private:
   CellRef rtCapFind_{};
 
   // -- goals, plans, conditions, and scanning (§6.2–§6.6, §10) ----------------
-  std::uint64_t conditionFuel_{kDefaultConditionFuel};
+  std::uint64_t conditionFuel_{vagentLimits()->runtime.conditionFuel};
   std::int64_t maintainBackoffMs_{kDefaultMaintainBackoffMs};
   CellRef curIntention_{};
   // Condition and plan state, minted by run() holding 0: no lowering this

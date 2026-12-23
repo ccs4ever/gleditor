@@ -165,9 +165,6 @@ inline constexpr std::string_view kRecordMarker = "";
 inline constexpr std::string_view kBeliefAdded   = "+";
 inline constexpr std::string_view kBeliefRemoved = "-";
 
-/// `vagent.belief_event_depth` (§10): settle rounds per turn.
-inline constexpr std::size_t kDefaultBeliefEventDepth = 16;
-
 // -- Spaces (§5.4, §7.2) ------------------------------------------------------
 
 inline constexpr std::string_view kSpaceInner = "inner";
@@ -802,8 +799,6 @@ inline constexpr std::string_view kCauseNoPlan       = "no_applicable_plan";
 inline constexpr std::string_view kCauseSucceedUnmet = "succeed_when_unmet";
 inline constexpr std::string_view kCauseDropped      = "dropped";
 inline constexpr std::string_view kCauseBadStep      = "bad_step";
-/// `vagent.condition_fuel` default.
-inline constexpr std::size_t kDefaultConditionFuel = 1000;
 /// `vagent.maintain_backoff` default, milliseconds.
 inline constexpr std::int64_t kDefaultMaintainBackoffMs = 30000;
 

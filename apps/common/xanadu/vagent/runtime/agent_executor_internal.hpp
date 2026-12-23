@@ -44,6 +44,7 @@
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/vagent/runtime/settle_discard.hpp"
 #include "common/xanadu/vagent/runtime/wire.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -432,9 +433,13 @@ struct AgentExecutor::Ingress {
   /// (S-11 rate limit), kept on upgrade.
   std::map<SourceKey, zigzag::vortex::mesh::ActorTime> lastReportCommit;
   /// Pending device health reports per actor and per source (SEC-3): at most
-  /// 1 in-flight per (pid, principal) and at most `kMaxPendingDeviceReports`
-  /// per actor, separate from operator `healthPending`.
-  static constexpr std::size_t kMaxPendingDeviceReports = 16;
+  /// 1 in-flight per (pid, principal) and at most
+  /// `vagent.runtime.max_pending_device_reports` per actor, separate from
+  /// operator `healthPending`.
+  [[nodiscard]] static std::size_t maxPendingDeviceReports() {
+    return static_cast<std::size_t>(
+        vagentLimits()->runtime.maxPendingDeviceReports);
+  }
   std::map<std::string, std::size_t> pendingReports;
   std::map<SourceKey, std::size_t> pendingReportsBy;
   std::uint64_t nextLedgerId{1};

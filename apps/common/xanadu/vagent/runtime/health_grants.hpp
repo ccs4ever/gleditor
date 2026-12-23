@@ -23,6 +23,7 @@
 
 #include "common/xanadu/vagent/runtime/epistemic_ingress.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu::vagent::runtime {
 
@@ -63,9 +64,17 @@ private:
   std::string principal_;
 };
 
-inline constexpr std::size_t kMaxHealthGrants         = 16;
-inline constexpr std::uint32_t kMaxHealthGrantActions = 4096;
-inline constexpr auto kMaxHealthGrantLifetime         = std::chrono::hours(24);
+[[nodiscard]] inline std::size_t maxHealthGrants() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxHealthGrants);
+}
+[[nodiscard]] inline std::uint32_t maxHealthGrantActions() {
+  return static_cast<std::uint32_t>(
+      vagentLimits()->runtime.maxHealthGrantActions);
+}
+[[nodiscard]] inline std::chrono::hours maxHealthGrantLifetime() {
+  return std::chrono::hours(static_cast<std::int64_t>(
+      vagentLimits()->runtime.maxHealthGrantLifetimeHours));
+}
 
 struct EpistemicHealthGrant {
   std::string id; // audit label: [A-Za-z0-9_.:-], 1..kMaxObservationNameBytes
@@ -74,9 +83,9 @@ struct EpistemicHealthGrant {
   gleditor::cpp26::inplace_vector<HealthActionKind, 4>
       actions; // 1..4, no repeats
   std::chrono::steady_clock::duration
-      lifetime{}; // (0, kMaxHealthGrantLifetime]
+      lifetime{}; // (0, maxHealthGrantLifetime()]
   std::uint32_t
-      maxActions{}; // turns this grant may cause, [1, kMaxHealthGrantActions]
+      maxActions{}; // turns this grant may cause, [1, maxHealthGrantActions()]
 };
 
 class HealthGrantToken {
@@ -201,8 +210,8 @@ struct EpistemicDependenceGrant {
   HealthIssuer issuer;
   std::vector<std::string> predicates; // 1..N distinct arbitrated predicates
   std::chrono::steady_clock::duration
-      lifetime{};             // (0, kMaxHealthGrantLifetime]
-  std::uint32_t maxActions{}; // [1, kMaxHealthGrantActions]
+      lifetime{};             // (0, maxHealthGrantLifetime()]
+  std::uint32_t maxActions{}; // [1, maxHealthGrantActions()]
 };
 
 struct DependenceGroupSpec {

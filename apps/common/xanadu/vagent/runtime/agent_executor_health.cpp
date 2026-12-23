@@ -57,9 +57,9 @@ AgentExecutor::grantHealth(const identity::ActorPid &target,
       return std::unexpected(EpistemicRefusal::InvalidHealthGrant);
   }
   if (grant.lifetime <= std::chrono::steady_clock::duration::zero() ||
-      grant.lifetime > kMaxHealthGrantLifetime)
+      grant.lifetime > maxHealthGrantLifetime())
     return std::unexpected(EpistemicRefusal::InvalidHealthGrant);
-  if (grant.maxActions == 0 || grant.maxActions > kMaxHealthGrantActions)
+  if (grant.maxActions == 0 || grant.maxActions > maxHealthGrantActions())
     return std::unexpected(EpistemicRefusal::InvalidHealthGrant);
 
   const auto pid = pidKey(target);
@@ -78,7 +78,7 @@ AgentExecutor::grantHealth(const identity::ActorPid &target,
     if (g.id == grant.id)
       return std::unexpected(EpistemicRefusal::InvalidHealthGrant);
   }
-  if (actorGrants.size() >= kMaxHealthGrants)
+  if (actorGrants.size() >= maxHealthGrants())
     return std::unexpected(EpistemicRefusal::InvalidHealthGrant);
 
   // F14: Self-certification checks.

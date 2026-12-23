@@ -21,6 +21,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vlace/run_limits.hpp"
 #include "common/xanadu/vlace/token.hpp"
 
 namespace xanadu::vlace {
@@ -137,12 +138,12 @@ struct ERecordUpdate { ///< r { f = e, ... }
 /// which keeps its own guard of the same size) refuses it as BudgetExhausted:
 /// both recurse on the host stack, one frame set per level. A long flat list
 /// literal is not limited by it; it is a ':' spine walked iteratively.
-inline constexpr std::size_t maxExprNesting = 1000;
+inline std::size_t maxExprNesting() { return exprNestingLimit(); }
 
 /// The parser's own bound, larger because a parse level costs far less stack
 /// than a lowering level, and large enough that lowering's guard stays the one
 /// a deeply nested but parseable program meets.
-inline constexpr std::size_t maxParseNesting = 2 * maxExprNesting;
+inline std::size_t maxParseNesting() { return parseNestingLimit(); }
 
 struct ExprNode {
   std::variant<EVar, ECtor, ELiteral, ELet, EIf, ECase, ELambda, EApp, EBinOp,

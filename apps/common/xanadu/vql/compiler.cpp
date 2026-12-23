@@ -172,7 +172,8 @@ void VQLCompiler::chargeContractEmission() {
   if (!compilingGraphContract_) return;
   if (remainingContractEmissions_ == 0)
     throw QueryRefusal(QueryErrorCategory::Budget,
-                       "compiled contract graph emission budget exhausted");
+                       "compiled contract graph emission budget exhausted",
+                       limit::compileMaxContractEmissions);
   --remainingContractEmissions_;
 }
 
@@ -180,7 +181,8 @@ CellRef VQLCompiler::mintOpcode(OpcodeKind kind, std::string_view label) {
   chargeContractEmission();
   if (remainingGeneratedOpcodes_ == 0)
     throw QueryRefusal(QueryErrorCategory::Budget,
-                       "compiled VQL opcode emission budget exhausted");
+                       "compiled VQL opcode emission budget exhausted",
+                       limit::compileMaxOpcodes);
   --remainingGeneratedOpcodes_;
   return vm_.mintOpcode(kind, label);
 }
@@ -423,6 +425,7 @@ CompilationResult VQLCompiler::failCompilation(const std::exception &refused) {
       .generatedOpcodes = {},
       .disassembly      = "",
       .category         = classifyCompilerFailure(refused),
+      .limitKey         = compileLimitKeyOf(refused),
   };
 }
 
@@ -450,9 +453,13 @@ CompilationResult VQLCompiler::compile(std::string_view queryString,
 
 std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
   const auto frameEligibility = analyzeFrameEligibility(query);
-  if (!frameEligibility)
-    throw QueryRefusal(QueryErrorCategory::Budget,
-                       frameEligibility.error().message);
+  if (!frameEligibility) {
+    const auto &error = frameEligibility.error();
+    if (error.limitKey)
+      throw QueryRefusal(QueryErrorCategory::Budget, error.message,
+                         *error.limitKey);
+    throw QueryRefusal(QueryErrorCategory::Budget, error.message);
+  }
   reusableFrameDefinitions_      = frameEligibility->reusableDefinitions;
   readOnlyDefinitions_           = frameEligibility->readOnlyDefinitions;
   frameFreeCaptureNames_         = frameEligibility->freeCaptureNames;

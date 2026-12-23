@@ -3,6 +3,7 @@
  * @brief Implementation of the vagent parser (design §8.4, §8.9).
  */
 #include "common/xanadu/vagent/runtime/parser.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 #include <format>
 #include <utility>
@@ -12,8 +13,10 @@ namespace xanadu::vagent::runtime {
 namespace {
 
 /// Deeper than any program written by hand; bounds the native stack on
-/// hostile input such as ten thousand `(`.
-constexpr std::size_t maxNesting = 200;
+/// hostile input such as ten thousand `(` (`vagent.runtime.parse_max_nesting`).
+[[nodiscard]] std::size_t maxNesting() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.parseMaxNesting);
+}
 
 template <typename T> ExprPtr mk(T &&node, SourceLocation loc) {
   return std::make_unique<Expr>(std::forward<T>(node), loc);
@@ -131,9 +134,10 @@ private:
 class Parser::Depth {
 public:
   explicit Depth(Parser &p) : p_(p) {
-    if (++p.depth_ > maxNesting) {
+    if (++p.depth_ > maxNesting()) {
       p.failHere(ParseErrorCode::NestingTooDeep,
-                 "nesting is deeper than " + std::to_string(maxNesting));
+                 "nesting is deeper than " + std::to_string(maxNesting()),
+                 limit::kRuntimeParseMaxNesting);
     }
   }
   Depth(const Depth &)            = delete;
@@ -180,14 +184,17 @@ bool Parser::accept(TokenKind k) {
   return true;
 }
 
-void Parser::fail(ParseErrorCode code, std::string message,
-                  SourceLocation loc) const {
-  throw Bail{
-      ParseError{.code = code, .message = std::move(message), .loc = loc}};
+void Parser::fail(ParseErrorCode code, std::string message, SourceLocation loc,
+                  std::string_view limitKey) const {
+  throw Bail{ParseError{.code     = code,
+                        .message  = std::move(message),
+                        .loc      = loc,
+                        .limitKey = limitKey}};
 }
 
-void Parser::failHere(ParseErrorCode code, std::string message) const {
-  fail(code, std::move(message), cur().loc);
+void Parser::failHere(ParseErrorCode code, std::string message,
+                      std::string_view limitKey) const {
+  fail(code, std::move(message), cur().loc, limitKey);
 }
 
 const Token &Parser::expect(TokenKind k, std::string_view what) {

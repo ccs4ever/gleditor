@@ -33,6 +33,7 @@
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -46,12 +47,6 @@ namespace mesh = zigzag::vortex::mesh;
 /// promoted root twin) out of it to bind the image's own records.
 inline constexpr std::string_view kImageProgramRefPrefix = "vagent-image:@";
 
-/// Default bound on cached image folds. A fold is a whole-store
-/// rebuild — large — so the cache counts entries, not bytes; the bound
-/// is configurable through the ctor and documented here rather than
-/// hidden in the eviction loop.
-inline constexpr std::size_t kDefaultImageCacheLimit = 8;
-
 class ImageSpawner {
 public:
   /// @p store is the bound store image versions seal into and resolve
@@ -61,7 +56,8 @@ public:
   /// authorize under — the same value the runtime's trustNode installed.
   ImageSpawner(xanadu::Store &store, mesh::MeshActorRuntime &runtime,
                const xanadu::identity::Fingerprint &identity,
-               std::size_t cacheLimit = kDefaultImageCacheLimit);
+               std::size_t cacheLimit =
+                   static_cast<std::size_t>(vagentLimits()->image.cacheLimit));
 
   /// `spawn image(cell)`: validate @p root as an image, seal it into
   /// the store, fold the resulting version, and spawn the child over

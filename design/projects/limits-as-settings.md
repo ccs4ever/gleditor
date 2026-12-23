@@ -1,13 +1,14 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b, L1, L2, L5, L6 and
-L8 are built (§7) and the later cards are not started. The inventory below is design-time: nothing in
-§1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
-`path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
-and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
-and `apps/common/ui/` for `max*`, `k*Max*`, `*Limit*`, `*Budget*`, `*Ceiling*`, `*Cap*`,
-`*Timeout*`, `*Retry*` and naked literals in bound checks; a bound with none of those words and a
-bare literal in a loop condition can have been missed, so §1.12's count is a floor.
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b, L1, L2,
+L3, L5, L6 and L8 are built (§7) and the later cards are not started. The inventory below is
+design-time: nothing in §1 to §3 was measured, and L0's measurements are recorded in §7. Author's
+method: every claim cites `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was
+taken (no build was run), and every cost below is an estimate that says so. Inventory is by grep
+over `apps/common/xanadu/**` and `apps/common/ui/` for `max*`, `k*Max*`, `*Limit*`, `*Budget*`,
+`*Ceiling*`, `*Cap*`, `*Timeout*`, `*Retry*` and naked literals in bound checks; a bound with none
+of those words and a bare literal in a loop condition can have been missed, so §1.12's count is a
+floor.
 
 ## 0. Rulings this note carries out (2026-12-17)
 
@@ -55,10 +56,10 @@ the cards; the arguments they close are in §6.
   among other criteria, which settings are safe for a user to tweak. It is not part of this run, so
   every row ships and none is deleted for being unused.
 
-- **R11 (L0b, 2026-12-17).** A row's range bounds (`d.min`/`d.max`) and the range text of its
-  notes are **system-owned**: a projection of the registry, not user data. Every start writes them
-  from the registry for every limit row, existing rows as well as new ones, and never touches the
-  user's value. Nothing is moved aside for lacking them. §7.3 says what this bends.
+- **R11 (L0b, 2026-12-17).** A row's range bounds (`d.min`/`d.max`) and the range text of its notes
+  are **system-owned**: a projection of the registry, not user data. Every start writes them from
+  the registry for every limit row, existing rows as well as new ones, and never touches the user's
+  value. Nothing is moved aside for lacking them. §7.3 says what this bends.
 
 Precedent in one paragraph: `vortex.frame.max_depth` is a named default beside the struct
 (`vortex/runtime_limits.hpp:22`), a seeded row whose default is that constant
@@ -88,26 +89,26 @@ widths that are RFC or wire sizes (`identity_layout.hpp:26-29`: 254, 128, 16 KiB
 `kMaxRelationArity` 8 and `kMaxProviderArity` 5 (were `vortex/logic_compile_core.cpp:54`,
 `logic_relations.cpp:37`), **provisionally**, because they were thought to size a table; the owner
 ruled (R8) that both get rows, and card L2 (§7.5) made them rows: neither sizes a table (each only
-bounds a lookup loop), so the rows' max is 255, the opcode operand ceiling. Parser precedence 1200 (`vprolog/parser.hpp:40`) is
-a grammar constant. Also not here: presentation clamps (`maxLines`, `*MaxWidthShare`, zoom), which
-are already UI settings and bound nothing that can be exhausted, and `libgleditor` and
-`apps/gleditor` (own YAML config).
+bounds a lookup loop), so the rows' max is 255, the opcode operand ceiling. Parser precedence 1200
+(`vprolog/parser.hpp:40`) is a grammar constant. Also not here: presentation clamps (`maxLines`,
+`*MaxWidthShare`, zoom), which are already UI settings and bound nothing that can be exhausted, and
+`libgleditor` and `apps/gleditor` (own YAML config).
 
 ### 1.1 Vortex VM (`apps/common/xanadu/vortex/vortex_vm.hpp`)
 
 | name                    | where                                               | value                                                                                                                                                                                | bounds                                      | enforced by               | setting?                                                                                             |
 | ----------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `FrameLimits.maxDepth`  | `:144-149`                                          | 128                                                                                                                                                                                  | nested activation frames                    | `vortex_frames.cpp`       | **yes** (`vortex.frame.max_depth`)                                                                   |
-| `FrameLimits` other 4   | `:146-149`                                          | locals/frame 4096, descriptor records 8192, backing cells 1'048'576 (lifetime total), retained group refs 1'048'576                                                                  | frame size and lifetime cell count          | `vortex_frames.cpp:81`    | **yes (L2, §7.5)** |
-| `LogicalClosureLimits`  | `:219-230`                                          | descriptor 8192, capture/applied streams 64/64, captured refs 1M, value/env records 1M/1M, values created 65'536, env cells created 1M, invocation refs 1M, metadata 1024 B / 64 rel | closure capture, apply, lifetime creation   | `vortex_closures.cpp`     | **yes (L2, §7.5)** |
-| `GuardLimits`           | `:236-244`                                          | guards 128, captured cells 1'048'576, diagnostic 1024 B, scopes 128, group depth 64, participants 1024, group cycles 1'000'000                                                       | guards and mutation groups                  | `vortex_vm.cpp:2572-2919` | **yes (L2, §7.5)** |
-| `ScopedChoiceLimits`    | `:320-322`                                          | depth 128, snapshot entries 1'048'576                                                                                                                                                | scoped choice points (logic search)         | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
-| `LogicalBindingsLimits` | `:435-444`                                          | slots 65'536, refs 1M, descriptor records 1'000'001, metadata 1024 B / 64 rel, inspection work 1M, restores 65'536, restored slots/refs 1M/1M                                        | logic bindings snapshots and restore        | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
-| `ProjectionLimits`      | `:102-107`                                          | rules 4096, links per owner 65'536, snapshot candidates 65'536, snapshot work 4'000'000                                                                                              | view projection over links                  | `vortex_vm.cpp:1627-1636` | **yes (L2, §7.5)** |
-| closure capacities      | `:52-53`                                            | streams 64, metadata relations 64                                                                                                                                                    | per-closure arrays                          | `vortex_closures.cpp`     | **yes (L2, §7.5)** |
-| parameter pipeline      | `vortex_vm.cpp:35`                                  | 1000 instructions                                                                                                                                                                    | one parameter pipeline                      | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
-| name bytes              | `vortex_vm.cpp:1874`                                | 64 KiB                                                                                                                                                                               | one name read                               | `vortex_vm.cpp`           | **yes (L2, §7.5)** |
-| `VM::run` cycles        | `:821`                                              | 100'000                                                                                                                                                                              | steps of one run when the caller names none | `vortex_vm.cpp:5569`      | **yes (L2, §7.5)** |
+| `FrameLimits` other 4   | `:146-149`                                          | locals/frame 4096, descriptor records 8192, backing cells 1'048'576 (lifetime total), retained group refs 1'048'576                                                                  | frame size and lifetime cell count          | `vortex_frames.cpp:81`    | **yes (L2, §7.5)**                                                                                   |
+| `LogicalClosureLimits`  | `:219-230`                                          | descriptor 8192, capture/applied streams 64/64, captured refs 1M, value/env records 1M/1M, values created 65'536, env cells created 1M, invocation refs 1M, metadata 1024 B / 64 rel | closure capture, apply, lifetime creation   | `vortex_closures.cpp`     | **yes (L2, §7.5)**                                                                                   |
+| `GuardLimits`           | `:236-244`                                          | guards 128, captured cells 1'048'576, diagnostic 1024 B, scopes 128, group depth 64, participants 1024, group cycles 1'000'000                                                       | guards and mutation groups                  | `vortex_vm.cpp:2572-2919` | **yes (L2, §7.5)**                                                                                   |
+| `ScopedChoiceLimits`    | `:320-322`                                          | depth 128, snapshot entries 1'048'576                                                                                                                                                | scoped choice points (logic search)         | `vortex_vm.cpp`           | **yes (L2, §7.5)**                                                                                   |
+| `LogicalBindingsLimits` | `:435-444`                                          | slots 65'536, refs 1M, descriptor records 1'000'001, metadata 1024 B / 64 rel, inspection work 1M, restores 65'536, restored slots/refs 1M/1M                                        | logic bindings snapshots and restore        | `vortex_vm.cpp`           | **yes (L2, §7.5)**                                                                                   |
+| `ProjectionLimits`      | `:102-107`                                          | rules 4096, links per owner 65'536, snapshot candidates 65'536, snapshot work 4'000'000                                                                                              | view projection over links                  | `vortex_vm.cpp:1627-1636` | **yes (L2, §7.5)**                                                                                   |
+| closure capacities      | `:52-53`                                            | streams 64, metadata relations 64                                                                                                                                                    | per-closure arrays                          | `vortex_closures.cpp`     | **yes (L2, §7.5)**                                                                                   |
+| parameter pipeline      | `vortex_vm.cpp:35`                                  | 1000 instructions                                                                                                                                                                    | one parameter pipeline                      | `vortex_vm.cpp`           | **yes (L2, §7.5)**                                                                                   |
+| name bytes              | `vortex_vm.cpp:1874`                                | 64 KiB                                                                                                                                                                               | one name read                               | `vortex_vm.cpp`           | **yes (L2, §7.5)**                                                                                   |
+| `VM::run` cycles        | `:821`                                              | 100'000                                                                                                                                                                              | steps of one run when the caller names none | `vortex_vm.cpp:5569`      | **yes (L2, §7.5)**                                                                                   |
 | scheduler budget, GC    | `ui/vortex_host.hpp:76-77`, `vortex_host.cpp:63-75` | 1000 cycles, 300 frames                                                                                                                                                              | UI scheduler tick, GC cadence               | `VortexHost`              | **literal** (`vortex.cycle_budget`, `vortex.gc_interval_frames`; no key constant, no positive check) |
 
 ### 1.2 Module ABI (`vortex/runtime_limits.hpp`, §7.8 of `design/vortex-module-abi.md`)
@@ -125,11 +126,11 @@ Fourteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_lim
 | name                   | where                                                                          | value      | bounds                             | setting?                            |
 | ---------------------- | ------------------------------------------------------------------------------ | ---------- | ---------------------------------- | ----------------------------------- |
 | logic cycles           | `vortex_stdlib.hpp:58`, `:760`                                                 | 10'000'000 | VM steps of one logic solve        | **yes** (`vortex.logic_max_cycles`) |
-| solve frame depth      | `logic_compile.hpp:78`                                                         | 1'000'000  | simultaneously active solve frames | **yes (L2, §7.5)** |
-| solve locals per frame | `logic_compile.hpp:86`                                                         | 65'536     | one clause frame (descriptor = 2x) | **yes (L2, §7.5)** |
-| solutions              | `vortex_stdlib.hpp:519-541`, `vprolog/compiler.hpp:72`, `vprolog/main.cpp:526` | 100        | solutions one solve returns        | **yes (L2, §7.5)** |
-| OR-parallel cycles     | `or_parallel.hpp:131`                                                          | 100'000    | steps per spark                    | **yes (L2, §7.5)** |
-| OR-parallel path steps | `or_parallel.cpp:20`                                                           | 65'535     | one spark path                     | **yes (L2, §7.5)** |
+| solve frame depth      | `logic_compile.hpp:78`                                                         | 1'000'000  | simultaneously active solve frames | **yes (L2, §7.5)**                  |
+| solve locals per frame | `logic_compile.hpp:86`                                                         | 65'536     | one clause frame (descriptor = 2x) | **yes (L2, §7.5)**                  |
+| solutions              | `vortex_stdlib.hpp:519-541`, `vprolog/compiler.hpp:72`, `vprolog/main.cpp:526` | 100        | solutions one solve returns        | **yes (L2, §7.5)**                  |
+| OR-parallel cycles     | `or_parallel.hpp:131`                                                          | 100'000    | steps per spark                    | **yes (L2, §7.5)**                  |
+| OR-parallel path steps | `or_parallel.cpp:20`                                                           | 65'535     | one spark path                     | **yes (L2, §7.5)**                  |
 
 ### 1.4 VQL (`apps/common/xanadu/vql/`, `vortex/shape_limits.hpp`)
 
@@ -156,9 +157,9 @@ row. The evidence composer, which does supply values, is in §1.10.
 
 | name                     | where                                                                                                                       | value                                              | bounds                                                                            | setting?                        |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------- |
-| VPL run cycles           | `vpl/execution.hpp:51`, `vpl_engine.hpp:122`; `vpl/main.cpp:492`, `:786`                                                    | 100'000                                            | steps of one VPL run                                                              | **yes (L2, §7.5)** |
-| vlace run cycles         | `vlace/run_vm.hpp:24`, `run_vm.cpp:34-35`                                                                                   | **100'000'000**                                    | steps of one `runBlock`; `min(limit, default)` so a caller can lower, never raise | **yes (L2, §7.5)** |
-| vlace evaluation nesting | `vlace/lower_context.hpp:51`, `run_vm.cpp:92`                                                                               | 512                                                | frame depth a vlace run raises the VM to (overrides 128)                          | **yes (L2, §7.5)** |
+| VPL run cycles           | `vpl/execution.hpp:51`, `vpl_engine.hpp:122`; `vpl/main.cpp:492`, `:786`                                                    | 100'000                                            | steps of one VPL run                                                              | **yes (L2, §7.5)**              |
+| vlace run cycles         | `vlace/run_vm.hpp:24`, `run_vm.cpp:34-35`                                                                                   | **100'000'000**                                    | steps of one `runBlock`; `min(limit, default)` so a caller can lower, never raise | **yes (L2, §7.5)**              |
+| vlace evaluation nesting | `vlace/lower_context.hpp:51`, `run_vm.cpp:92`                                                                               | 512                                                | frame depth a vlace run raises the VM to (overrides 128)                          | **yes (L2, §7.5)**              |
 | vlace expression nesting | `vlace/ast.hpp:140` (parse nesting `:145` = 2x; lowering `lower_data.cpp:98` 1000; AST depth `lower_kernel.cpp:66` = alias) | 1000                                               | source nesting before refusal                                                     | no (N=2; parse nesting derived) |
 | vlace closure ceilings   | `run_vm.cpp:65-66`                                                                                                          | 2^24 values, 2^28 env cells                        | closure creation during one run                                                   | no (N=2)                        |
 | vlace backing cells      | `run_vm.cpp:81-84`                                                                                                          | `defaultMaxCycles x maxLocalsPerFrame`, saturating | raised `maxBackingCells`; derived from the cycle row                              | derived, no row                 |
@@ -167,16 +168,16 @@ row. The evidence composer, which does supply values, is in §1.10.
 
 ### 1.5a Bounds the inventory missed (found by card L2, all now rows)
 
-| name | where | value | bounds | setting? |
-| --- | --- | --- | --- | --- |
-| `kMaxInputBytes`, twice | `vortex_stdlib.cpp` (`ioReadFile`, `ioReadStdin`) | 64 MiB | bytes one `#ZZ_IO` read returns | **yes (L2)** `vortex.io.max_input_bytes`, one source |
-| `zzPromote` `maxOps` | `vortex_stdlib.hpp` (`PromotionBudget{}.maxOps`) | 65'536 | cells one promotion may mint when the caller names none | **yes (L2)** `vortex.promote.max_cells` |
-| epistemic scoring literals | `vortex_stdlib_epistemic_score.cpp` (min traversal work 65'536, work per cycle 64, min bytes 1 MiB, scope depth 32, fields 4096, nested scopes 32) | as listed | the grant a scoring run is given | **yes (L2)** `vortex.epistemic.{min_traversal_work,work_per_cycle,min_bytes,max_scope_depth,max_fields,max_nested_scopes}` |
-| `maxSparkPathSteps` | `or_parallel.cpp:20` | 65'535 | already listed in §1.3 | **yes (L2)** |
-| `ScopedEvaluationLimits` | `vortex_vm.hpp` | grant-supplied | what one scoped evaluation may spend | no row: the grant names it, as `EvaluationBudget` does; the refusal is an enum (`ScopedRefusal::ResourceLimit`), not a keyed stop |
-| `scopedEvaluationGrant` | `vagent/runtime/agent_executor.cpp` | grant-supplied | vagent's grant (L3's) | left to L3 |
-| `kRecomputeCycleThreshold` | model-switch threshold | 10'000 | not a refusal bound; found and not a limit | none |
-| `kChunkSize` | `vortex_stdlib.cpp` (`ioReadFile`) | 65'536 | a read buffer's size, not a bound | none |
+| name                       | where                                                                                                                                              | value          | bounds                                                  | setting?                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `kMaxInputBytes`, twice    | `vortex_stdlib.cpp` (`ioReadFile`, `ioReadStdin`)                                                                                                  | 64 MiB         | bytes one `#ZZ_IO` read returns                         | **yes (L2)** `vortex.io.max_input_bytes`, one source                                                                              |
+| `zzPromote` `maxOps`       | `vortex_stdlib.hpp` (`PromotionBudget{}.maxOps`)                                                                                                   | 65'536         | cells one promotion may mint when the caller names none | **yes (L2)** `vortex.promote.max_cells`                                                                                           |
+| epistemic scoring literals | `vortex_stdlib_epistemic_score.cpp` (min traversal work 65'536, work per cycle 64, min bytes 1 MiB, scope depth 32, fields 4096, nested scopes 32) | as listed      | the grant a scoring run is given                        | **yes (L2)** `vortex.epistemic.{min_traversal_work,work_per_cycle,min_bytes,max_scope_depth,max_fields,max_nested_scopes}`        |
+| `maxSparkPathSteps`        | `or_parallel.cpp:20`                                                                                                                               | 65'535         | already listed in §1.3                                  | **yes (L2)**                                                                                                                      |
+| `ScopedEvaluationLimits`   | `vortex_vm.hpp`                                                                                                                                    | grant-supplied | what one scoped evaluation may spend                    | no row: the grant names it, as `EvaluationBudget` does; the refusal is an enum (`ScopedRefusal::ResourceLimit`), not a keyed stop |
+| `scopedEvaluationGrant`    | `vagent/runtime/agent_executor.cpp`                                                                                                                | grant-supplied | vagent's grant (L3's)                                   | left to L3                                                                                                                        |
+| `kRecomputeCycleThreshold` | model-switch threshold                                                                                                                             | 10'000         | not a refusal bound; found and not a limit              | none                                                                                                                              |
+| `kChunkSize`               | `vortex_stdlib.cpp` (`ioReadFile`)                                                                                                                 | 65'536         | a read buffer's size, not a bound                       | none                                                                                                                              |
 
 ### 1.6 vagent (`apps/common/xanadu/vagent/`)
 
@@ -208,31 +209,31 @@ row. The evidence composer, which does supply values, is in §1.10.
 
 All **yes (L6, §7.7)** unless a cell says otherwise.
 
-| name                      | where                                         | value                                                      | bounds                                    | setting? |
-| ------------------------- | --------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------- | -------- |
-| `DimensionLookupLimits`   | `arena_limits.hpp` (was `manifold.hpp:63-68`) | directory cells 4096, spans 4096, bytes 1 MiB, work 16'384 | a dimension-directory lookup              | **yes** `arena.dimension_lookup.*` (4) |
-| `PromotionBudget`         | `arena_manifold.hpp:386-387`                  | 65'536 reachable cells                                     | one promotion                             | **yes**: the L2 row `vortex.promote.max_cells`; the struct's default now follows it |
-| `ArenaPrefixCodecLimits`  | `arena_manifold.cpp` (now `ArenaPrefixLimits`) | slots 1M, links 4M, content 4M, shadows 1M, dims 100'000   | encode and decode of an arena prefix (hostile input) | **yes** `arena.prefix.*` (5), each with a ceiling of 16 times its default |
-| `RuntimeObjectReadLimits` | `arena_limits.hpp` (was `query_scalar.hpp:36-38`) | root relations 64, mapping work 4096                | one runtime object read                   | **yes** `arena.runtime_object.*` (2) |
-| `materializeFrontier`     | `arena_manifold.hpp:744`                      | 100 steps                                                  | one frontier pre-mint                     | **yes** `arena.frontier.max_steps` |
+| name                      | where                                             | value                                                      | bounds                                               | setting?                                                                            |
+| ------------------------- | ------------------------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `DimensionLookupLimits`   | `arena_limits.hpp` (was `manifold.hpp:63-68`)     | directory cells 4096, spans 4096, bytes 1 MiB, work 16'384 | a dimension-directory lookup                         | **yes** `arena.dimension_lookup.*` (4)                                              |
+| `PromotionBudget`         | `arena_manifold.hpp:386-387`                      | 65'536 reachable cells                                     | one promotion                                        | **yes**: the L2 row `vortex.promote.max_cells`; the struct's default now follows it |
+| `ArenaPrefixCodecLimits`  | `arena_manifold.cpp` (now `ArenaPrefixLimits`)    | slots 1M, links 4M, content 4M, shadows 1M, dims 100'000   | encode and decode of an arena prefix (hostile input) | **yes** `arena.prefix.*` (5), each with a ceiling of 16 times its default           |
+| `RuntimeObjectReadLimits` | `arena_limits.hpp` (was `query_scalar.hpp:36-38`) | root relations 64, mapping work 4096                       | one runtime object read                              | **yes** `arena.runtime_object.*` (2)                                                |
+| `materializeFrontier`     | `arena_manifold.hpp:744`                          | 100 steps                                                  | one frontier pre-mint                                | **yes** `arena.frontier.max_steps`                                                  |
 
 Bounds the inventory missed, found by L6 in `zigzag/`:
 
-| name | where | value | bounds | setting? |
-| --- | --- | --- | --- | --- |
-| SQLite blob budget | `sqlite_backend.hpp` (`SqliteOpenOptions::blobBytes`) | 64 KiB | bytes of one BLOB value a SQL lens fetches; the rest is cut | **yes** `lens.sqlite.max_blob_bytes`, applies at open |
-| SQLite statement slice | `sqlite_backend.hpp` (`progressSliceMs`) | 5000 ms | wall time of one fetch before the statement is interrupted | **yes** `lens.sqlite.statement_slice_ms`, applies at open |
-| SQLite busy wait | `sqlite_backend.cpp` (`kSqliteBusyWait`) | 250 ms | wait for another writer's lock | **yes** `lens.sqlite.busy_wait_ms`, applies at open |
-| `kPgStatementTimeout` | `pg_backend.cpp:33` | 30 s | declared "bound remote statements"; **nothing reads it** | no: a dead constant (see §7.7) |
-| `flat_u32_map` | `flat_u32_map.hpp` | initial capacity 8, load factor two thirds, `max_size` guards | open-addressing table tuning and overflow guards; the only stop is `bad_alloc` | no: structure, not a bound a user meets |
-| `manifold_lookup` growth | `manifold_lookup.hpp:219` | first allocation 64 | growth step | no: same |
-| `compactionSlack` | `manifold.hpp:189` | 64 | when a slice compacts | no: a heuristic that bounds nothing a user meets |
-| `allocationLimit_` | `arena_manifold.hpp:1520` | `ephemeralBit` (2^31) | cells in one arena | no: the cell reference is 32 bits with the top bit a tag (§1.0) |
-| `NetStreamRing`, `ConnectionSnapshot` | `net_lens.hpp/.cpp` | 65'536 | a modelled TCP ring, shown as cell data; circular by design | no |
-| `KdumpOpsSpool` | `dim_cap.hpp:119` | 16 | circular crash-record buffer, overwrites by design | no |
-| `kDefaultLensPageSize` | `projection_lens.hpp:39` | 64 | a window size every caller passes; refuses nothing | no |
-| `kMaxPayloadBytes`, `msize` | `zz9p.hpp:40`, `:84` | 64 KiB | the 9P frame (§1.0) | no: protocol |
-| `kProgressInstructionInterval`, `kInotifyReadBufferBytes`, git/proc buffers | `sqlite_backend.cpp`, `file_watch.cpp`, `git_lens.cpp` | 8192, 4096, 4096 | a polling granularity or a read buffer's size | no: tuning, not a bound |
+| name                                                                        | where                                                  | value                                                         | bounds                                                                         | setting?                                                        |
+| --------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| SQLite blob budget                                                          | `sqlite_backend.hpp` (`SqliteOpenOptions::blobBytes`)  | 64 KiB                                                        | bytes of one BLOB value a SQL lens fetches; the rest is cut                    | **yes** `lens.sqlite.max_blob_bytes`, applies at open           |
+| SQLite statement slice                                                      | `sqlite_backend.hpp` (`progressSliceMs`)               | 5000 ms                                                       | wall time of one fetch before the statement is interrupted                     | **yes** `lens.sqlite.statement_slice_ms`, applies at open       |
+| SQLite busy wait                                                            | `sqlite_backend.cpp` (`kSqliteBusyWait`)               | 250 ms                                                        | wait for another writer's lock                                                 | **yes** `lens.sqlite.busy_wait_ms`, applies at open             |
+| `kPgStatementTimeout`                                                       | `pg_backend.cpp:33`                                    | 30 s                                                          | declared "bound remote statements"; **nothing reads it**                       | no: a dead constant (see §7.7)                                  |
+| `flat_u32_map`                                                              | `flat_u32_map.hpp`                                     | initial capacity 8, load factor two thirds, `max_size` guards | open-addressing table tuning and overflow guards; the only stop is `bad_alloc` | no: structure, not a bound a user meets                         |
+| `manifold_lookup` growth                                                    | `manifold_lookup.hpp:219`                              | first allocation 64                                           | growth step                                                                    | no: same                                                        |
+| `compactionSlack`                                                           | `manifold.hpp:189`                                     | 64                                                            | when a slice compacts                                                          | no: a heuristic that bounds nothing a user meets                |
+| `allocationLimit_`                                                          | `arena_manifold.hpp:1520`                              | `ephemeralBit` (2^31)                                         | cells in one arena                                                             | no: the cell reference is 32 bits with the top bit a tag (§1.0) |
+| `NetStreamRing`, `ConnectionSnapshot`                                       | `net_lens.hpp/.cpp`                                    | 65'536                                                        | a modelled TCP ring, shown as cell data; circular by design                    | no                                                              |
+| `KdumpOpsSpool`                                                             | `dim_cap.hpp:119`                                      | 16                                                            | circular crash-record buffer, overwrites by design                             | no                                                              |
+| `kDefaultLensPageSize`                                                      | `projection_lens.hpp:39`                               | 64                                                            | a window size every caller passes; refuses nothing                             | no                                                              |
+| `kMaxPayloadBytes`, `msize`                                                 | `zz9p.hpp:40`, `:84`                                   | 64 KiB                                                        | the 9P frame (§1.0)                                                            | no: protocol                                                    |
+| `kProgressInstructionInterval`, `kInotifyReadBufferBytes`, git/proc buffers | `sqlite_backend.cpp`, `file_watch.cpp`, `git_lens.cpp` | 8192, 4096, 4096                                              | a polling granularity or a read buffer's size                                  | no: tuning, not a bound                                         |
 
 `EffectiveLinkLimits` (`arena_manifold.hpp:159`) is caller-supplied: no row. The arena's own
 `setExecutionLimits` (fuel, cells, scratch; `:729`) is **set per call by its owner** (mesh
@@ -240,45 +241,46 @@ evaluator, actor, ABI), covered by the §1.2 and §1.7 rows.
 
 ### 1.9 Quotation, store, publication, swarm, identity, enfilade
 
-| name                                                | where                                                                                                                            | value                                                                                                                    | setting? |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------- |
+| name                                                | where                                                                                                                            | value                                                                                                                    | setting?                                                                                                                                           |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `QuotationBudget`                                   | `quoted_structure.hpp:105-112`                                                                                                   | cells 10'000, depth 100, op bytes 10 MiB, descriptor bytes 1 MiB, session bytes 50 MiB, proxies 10'000, deadline 5000 ms | **yes (L6)** `quotation.resolve.max_{cells,op_bytes}` (2); the other five fields are declared and **read by nothing**, so they are not rows (§7.7) |
-| `QuotationBuilderConfig`                            | `quotation_builder.hpp:136-138` (the default budget of `recomputePreview`)                                                       | cells 500, depth 50, op bytes 10 MiB                                                                                     | **yes (L6)** `quotation.preview.max_{cells,op_bytes}` (2); depth is read by nothing |
-| the overlay's preview budget                        | `ui/quotation_builder_overlay.cpp:264` (missed by the inventory)                                                                 | cells 200, depth 10, op bytes 1 MiB, deadline 500 ms                                                                     | **yes (L6)** `quotation.overlay.max_{cells,op_bytes}` (2) |
-| inferred scalar text                                | `scalar.hpp:91`                                                                                                                  | 128 bytes                                                                                                                | no (N=1) |
-| `VerifiedPieceCache`                                | `resolver.hpp:185`                                                                                                               | 4 MiB                                                                                                                    | no (N=1) |
-| ops reservation                                     | `segmented_ops_spool.hpp:233-243`                                                                                                | 8 GiB (64-bit), floor 512 MiB                                                                                            | no (N=2) |
-| LMDB cache map size                                 | `lmdb_cache.hpp:96`                                                                                                              | 1 GiB                                                                                                                    | no (N=1) |
-| session container                                   | `session_container.cpp:615`, `:1746`                                                                                             | decompressed 256 MiB, package file 256 MiB                                                                               | no (N=2) |
-| publication inbox                                   | `publication_inbox.hpp:61-66`                                                                                                    | manifest 16 MiB, dependency 1 GiB, dependencies 4096                                                                     | no (N=3) |
-| publication outbox/discovery/subscriptions/exchange | `publication_outbox.hpp:100`, `publication_discovery.hpp:35`, `publication_subscriptions.hpp:47`, `link_package_exchange.hpp:38` | retry 2 s; requests 128; poll 30 s, retry 5 s, subscriptions 128, notices 128; retry 2 s, requests 128                   | no (N=8) |
-| swarm                                               | `swarm.cpp:52-54`                                                                                                                | reconnect failures 31, connections 128, remembered peers 128                                                             | no (N=3) |
-| identity                                            | `identity_validation.hpp:27`, `.cpp:29`, `:235`                                                                                  | clock skew 300 s, attestation duration 365 d, hashcash iterations 10'000'000                                             | no (N=3) |
-| link UI-adjacent caps                               | `overlay.hpp:292`, `link_discovery.hpp:90`, `link_navigation.hpp:406`, `anchor_lanes.hpp:51`, `shallow_alignment.cpp:10`         | public overlays 10, public packages 10, dismissed ring 5, margin lanes 4, candidate budget 129                           | no (N=5) |
-| transductive view                                   | `view/transductive_view.hpp:38`, `:92`                                                                                           | 100'000 steps, 100'000 per rank                                                                                          | no (N=2) |
-| collaborators visible                               | `ui/xanadoc/collaborator_overlay.cpp:28`                                                                                         | 16                                                                                                                       | no (N=1) |
+| `QuotationBuilderConfig`                            | `quotation_builder.hpp:136-138` (the default budget of `recomputePreview`)                                                       | cells 500, depth 50, op bytes 10 MiB                                                                                     | **yes (L6)** `quotation.preview.max_{cells,op_bytes}` (2); depth is read by nothing                                                                |
+| the overlay's preview budget                        | `ui/quotation_builder_overlay.cpp:264` (missed by the inventory)                                                                 | cells 200, depth 10, op bytes 1 MiB, deadline 500 ms                                                                     | **yes (L6)** `quotation.overlay.max_{cells,op_bytes}` (2)                                                                                          |
+| inferred scalar text                                | `scalar.hpp:91`                                                                                                                  | 128 bytes                                                                                                                | no (N=1)                                                                                                                                           |
+| `VerifiedPieceCache`                                | `resolver.hpp:185`                                                                                                               | 4 MiB                                                                                                                    | no (N=1)                                                                                                                                           |
+| ops reservation                                     | `segmented_ops_spool.hpp:233-243`                                                                                                | 8 GiB (64-bit), floor 512 MiB                                                                                            | no (N=2)                                                                                                                                           |
+| LMDB cache map size                                 | `lmdb_cache.hpp:96`                                                                                                              | 1 GiB                                                                                                                    | no (N=1)                                                                                                                                           |
+| session container                                   | `session_container.cpp:615`, `:1746`                                                                                             | decompressed 256 MiB, package file 256 MiB                                                                               | no (N=2)                                                                                                                                           |
+| publication inbox                                   | `publication_inbox.hpp:61-66`                                                                                                    | manifest 16 MiB, dependency 1 GiB, dependencies 4096                                                                     | no (N=3)                                                                                                                                           |
+| publication outbox/discovery/subscriptions/exchange | `publication_outbox.hpp:100`, `publication_discovery.hpp:35`, `publication_subscriptions.hpp:47`, `link_package_exchange.hpp:38` | retry 2 s; requests 128; poll 30 s, retry 5 s, subscriptions 128, notices 128; retry 2 s, requests 128                   | no (N=8)                                                                                                                                           |
+| swarm                                               | `swarm.cpp:52-54`                                                                                                                | reconnect failures 31, connections 128, remembered peers 128                                                             | no (N=3)                                                                                                                                           |
+| identity                                            | `identity_validation.hpp:27`, `.cpp:29`, `:235`                                                                                  | clock skew 300 s, attestation duration 365 d, hashcash iterations 10'000'000                                             | no (N=3)                                                                                                                                           |
+| link UI-adjacent caps                               | `overlay.hpp:292`, `link_discovery.hpp:90`, `link_navigation.hpp:406`, `anchor_lanes.hpp:51`, `shallow_alignment.cpp:10`         | public overlays 10, public packages 10, dismissed ring 5, margin lanes 4, candidate budget 129                           | no (N=5)                                                                                                                                           |
+| transductive view                                   | `view/transductive_view.hpp:38`, `:92`                                                                                           | 100'000 steps, 100'000 per rank                                                                                          | no (N=2)                                                                                                                                           |
+| collaborators visible                               | `ui/xanadoc/collaborator_overlay.cpp:28`                                                                                         | 16                                                                                                                       | no (N=1)                                                                                                                                           |
 
 ### 1.10 Evidence adapters (`apps/common/xanadu/evidence/`)
 
-First pass (design time): `CaptureLimits` (rows 1000, columns 64, pages 16, bytes 1 MiB, timeout
-5 s), `EffectLimits` (timeout 5 s, output 1 MiB, input 64 KiB, fields 4096, grace 100 ms),
+First pass (design time): `CaptureLimits` (rows 1000, columns 64, pages 16, bytes 1 MiB, timeout 5
+s), `EffectLimits` (timeout 5 s, output 1 MiB, input 64 KiB, fields 4096, grace 100 ms),
 `SubscriptionLimits` (7), `CommunicationBounds` (5), `MimeParseLimits` (6), `WorkflowLimits` (6),
 `FediverseTransportLimits` (3), `IrcPendingReadBounds` (3), the composer's scan/retain/join values
 (6) and the IMAP timeout (1). All **no**.
 
 **1.10a Bounds the inventory missed (found by card L8, all now rows).** The structs above were only
-the defaults; the adapters also enforced these as file-level constants or literals, which the
-grep for `max*` structs did not meet: the MIME header count (4096) and recipient count (1024);
-IMAP message count (100), per-message bytes (1 MiB), total bytes (8 MiB), the control-line cap
-(1 MiB) and its timeout ceiling (300'000 ms); the connect timeout (15'000 ms, IMAP and SMTP); the
-SMTP timeout (30'000 ms), message bytes (32 MiB), recipient count (1024) and address bytes (4096);
-the mail draft's field bytes (1 MiB), reference count (256) and attachment count (256); the Fediverse connect cap (3000 ms, `min(timeout, 3000L)`); the IRC
-line, tag, batch-depth, event, read-target, pending-read, pending-record and pending-byte budgets,
-its timeout, and the history (100) and live-read (100) message defaults; the effect and window
-composers' per-request ceilings in the controller (window input 10'000, gaps 1000, output 10'000,
-retain 50'000; the join flags had no ceiling at all); the window composer's own twelve values
-(`window.*`, ten rows); the SQL patch busy-retry cap (1000); the case's reference-dimension cap
-(4096); and the credential lease ceiling (15 minutes). Eighty-three rows in all (§7.8).
+the defaults; the adapters also enforced these as file-level constants or literals, which the grep
+for `max*` structs did not meet: the MIME header count (4096) and recipient count (1024); IMAP
+message count (100), per-message bytes (1 MiB), total bytes (8 MiB), the control-line cap (1 MiB)
+and its timeout ceiling (300'000 ms); the connect timeout (15'000 ms, IMAP and SMTP); the SMTP
+timeout (30'000 ms), message bytes (32 MiB), recipient count (1024) and address bytes (4096); the
+mail draft's field bytes (1 MiB), reference count (256) and attachment count (256); the Fediverse
+connect cap (3000 ms, `min(timeout, 3000L)`); the IRC line, tag, batch-depth, event, read-target,
+pending-read, pending-record and pending-byte budgets, its timeout, and the history (100) and
+live-read (100) message defaults; the effect and window composers' per-request ceilings in the
+controller (window input 10'000, gaps 1000, output 10'000, retain 50'000; the join flags had no
+ceiling at all); the window composer's own twelve values (`window.*`, ten rows); the SQL patch
+busy-retry cap (1000); the case's reference-dimension cap (4096); and the credential lease ceiling
+(15 minutes). Eighty-three rows in all (§7.8).
 
 ### 1.11 Who enforces, in one line
 
@@ -534,19 +536,19 @@ over-`max` keep the default and warn; (4) catalogue: every registry row has `Rol
 unit and a default equal to the struct member; (5) standalone program picks up a store value (from
 L1 on, per card, §4.2).
 
-| card | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
-| L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
-| L0b  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
+| card                 | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
+| L0                   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
+| L0b                  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                  | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
 | L1 (**built**, §7.4) | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
 | L2 (**built**, §7.5) | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
-| L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
-| L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
+| L3 (built, §7.9)     | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
+| L4                   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
 | L5 (**built**, §7.6) | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
-| L6 (**built**, §7.7) | ZigZag/arena and quotation (§1.8, the quotation entries of §1.9)                                                                                                                                                                                                                                                                             | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
-| L7   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
+| L6 (**built**, §7.7) | ZigZag/arena and quotation (§1.8, the quotation entries of §1.9)                                                                                                                                                                                                                                                               | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
+| L7                   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
 | L8 (**built**, §7.8) | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
-| L9   | **deferred, manual (R10), not part of this run.** Prune pass: decide, among other criteria, which settings are safe for a user to tweak; merge rows that bound the same resource; delete the dead ones (R1's "prune later")                                                                                                    | S    | after L2..L8 land, by the owner                                                                                                 |
+| L9                   | **deferred, manual (R10), not part of this run.** Prune pass: decide, among other criteria, which settings are safe for a user to tweak; merge rows that bound the same resource; delete the dead ones (R1's "prune later")                                                                                                    | S    | after L2..L8 land, by the owner                                                                                                 |
 
 ### 4.1 Order and parallelism (two at a time)
 
@@ -736,12 +738,12 @@ bound is a scalar cell posward from the schema type clone on two new dimensions,
 `d.max`, beside `d.default`. The range is written once, from the registry's `min`/`max`
 (`seedLimitSpecs`); the notes end `; range: <min> to <max>` from the same fields.
 
-- **No version bump and no refusal (R11).** The first build of L0b bumped the shape and moved an
-  old store aside; the owner ruled against it. The store tables version (4) is untouched and so is
-  the ops segment. `ensureSetting` now refreshes an existing row: it writes the bounds cells
-  (creating the dimensions and cells an old store lacks), replaces only the `; range:` tail of the
-  notes, and leaves the value alone. The session runs `ensureAllSettings` at start for the UI and
-  settings stores. A registry change reaches an already-seeded row by the same path.
+- **No version bump and no refusal (R11).** The first build of L0b bumped the shape and moved an old
+  store aside; the owner ruled against it. The store tables version (4) is untouched and so is the
+  ops segment. `ensureSetting` now refreshes an existing row: it writes the bounds cells (creating
+  the dimensions and cells an old store lacks), replaces only the `; range:` tail of the notes, and
+  leaves the value alone. The session runs `ensureAllSettings` at start for the UI and settings
+  stores. A registry change reaches an already-seeded row by the same path.
 - **This bends "bump and refuse", and is not a compatibility shim.** There is no reader for an old
   format: the bounds are derived data, rewritten the way any registry change is, so a store from
   before ranges and a store from before a registry edit are the same case. User values are never
@@ -749,8 +751,9 @@ bound is a scalar cell posward from the schema type clone on two new dimensions,
 - **A stored value outside a refreshed range** is kept as stored; the L0 reader refuses it and the
   default applies. The refresh logs one `xuzz.settings` warning naming the row, once per start.
 - **Editor.** `validate` (the write path, `updateEntry`/`setSetting`) refuses a value outside the
-  bounds: `Schema violation for setting 'k': No schema alternative matched (Element 0 (value 0) is
-  below the minimum 1)` (or `above the maximum N`). A refused write leaves the store unchanged.
+  bounds:
+  `Schema violation for setting 'k': No schema alternative matched (Element 0 (value 0) is below the minimum 1)`
+  (or `above the maximum N`). A refused write leaves the store unchanged.
 - **Reader.** Model validity at read time checks types only, so one hand-edited out-of-range value
   costs its own row, not the store. Reader and editor take their bounds from the same registry
   fields; a test probes both at each edge. The read-only `readSettingsStore` cannot write and so
@@ -764,44 +767,45 @@ bound is a scalar cell posward from the schema type clone on two new dimensions,
 
 What exists: `apps/common/xanadu/program_limits.{hpp,cpp}` is the one helper the ten mains call
 (`addLimitArguments`, `startLimits`, `ProgramLimits::{open,refresh,table}`, `namingTheRow`,
-`takeLimitOptions` for `vagent`, which does not use argparse). Flags on every program: `--settings
-DIR`, `--no-settings`, `--limit key=value` (repeatable, checked against the row's `min`/`max`, the
-command line wins over the store which wins over the default), `--show-limits`. `:limits` in the
-five REPLs (`vquery`, `vpl`, `vprolog`, `vlace`, `vicon`). A REPL stats the store's two files before
-each evaluation and re-reads only when they changed (the §3.2 promise; the cost is a `stat` pair per
-line). The author's store is only read; absent is silent, unreadable warns once and runs on
-defaults, an explicit `--settings` that holds no readable store, a bad `--limit` key, a non-integer
-and an out-of-range value are each refused (exit 2) with the flag text and the row named.
-`EngineLimits::apply` gained `VortexVM&` and `VortexStdLib&` overloads for programs that build a
-bare VM. Tests: `tests/xuzz/standalone_limits_test.cpp`, every case a real child process.
+`takeLimitOptions` for `vagent`, which does not use argparse). Flags on every program:
+`--settings DIR`, `--no-settings`, `--limit key=value` (repeatable, checked against the row's
+`min`/`max`, the command line wins over the store which wins over the default), `--show-limits`.
+`:limits` in the five REPLs (`vquery`, `vpl`, `vprolog`, `vlace`, `vicon`). A REPL stats the store's
+two files before each evaluation and re-reads only when they changed (the §3.2 promise; the cost is
+a `stat` pair per line). The author's store is only read; absent is silent, unreadable warns once
+and runs on defaults, an explicit `--settings` that holds no readable store, a bad `--limit` key, a
+non-integer and an out-of-range value are each refused (exit 2) with the flag text and the row
+named. `EngineLimits::apply` gained `VortexVM&` and `VortexStdLib&` overloads for programs that
+build a bare VM. Tests: `tests/xuzz/standalone_limits_test.cpp`, every case a real child process.
 
 Findings:
 
-1. **The reservation fallback works.** Under `ulimit -v 3145728` (3 GiB) the settings store opens and
-   its value is read by `vlace` and `vquery`. `strace` of the child shows the 8 GiB mapping refused
-   with `ENOMEM`, then 4 GiB and 2 GiB refused, then 1 GiB granted (`SegmentedOpsSpool` halves down
-   to its 512 MiB floor); the same programs without a store need no reservation. This closes the
-   untested path §7.1 named.
+1. **The reservation fallback works.** Under `ulimit -v 3145728` (3 GiB) the settings store opens
+   and its value is read by `vlace` and `vquery`. `strace` of the child shows the 8 GiB mapping
+   refused with `ENOMEM`, then 4 GiB and 2 GiB refused, then 1 GiB granted (`SegmentedOpsSpool`
+   halves down to its 512 MiB floor); the same programs without a store need no reservation. This
+   closes the untested path §7.1 named.
 1. **`vlace` ignored `vortex.frame.max_depth`.** `RunLimits` (`vlace/run_vm.cpp`) overwrote the VM's
    depth with the constant `evaluationNestingBudget` (512), so the §4.2 test as written (store sets
    600, a recursion needing 300 frames passes, the default refuses) cannot hold: 300 frames pass
    under 512 with no store. Now the run uses `max(setting, 512)`: a setting can raise vlace's depth
-   but not lower it below its own floor, and the refusal text names the depth in force (512).
-   The test uses a 600-deep recursion, refused by default and run under a store value of 700. A
-   setting that can also lower it is an L2 decision (R6's semantics note, approval 6).
+   but not lower it below its own floor, and the refusal text names the depth in force (512). The
+   test uses a 600-deep recursion, refused by default and run under a store value of 700. A setting
+   that can also lower it is an L2 decision (R6's semantics note, approval 6).
 1. **A refusal names its row** by a table in the helper (`kStopRows`) keyed on the stop's text
    (frame depth, logic cycle budget), because the VM and stdlib messages are core and were not
-   changed. Other rows' stops (shape, closure, guard) do not yet name theirs: each card that adds
-   a row owns its stop's text, or moves the text into the core, which is a core approval.
+   changed. Other rows' stops (shape, closure, guard) do not yet name theirs: each card that adds a
+   row owns its stop's text, or moves the text into the core, which is a core approval.
 1. **A seeded store holds every row**, so `store` would mean nothing: `--show-limits` and `:limits`
-   print `store` only for a row whose stored value differs from the compiled default, else `default`.
+   print `store` only for a row whose stored value differs from the compiled default, else
+   `default`.
 1. **Reach per program.** `vquery`/`vqueryc`/`vpl`/`vplc` apply the frame limits to their VM and
    (`vquery`) the shape limits to the engine; `vprolog` and `vicon` also apply the logic and goal
    bounds to their stdlib; `vlace`/`vlacec` hand them to the `Driver` (`withLimits`); `vagent`
-   applies them to its contexts and feeds the `vagent.*` rows through the executor's
-   `settingReader` until L3. A behavioural stop is tested for `vquery` (frame depth), `vlace`
-   (frame depth) and `vprolog` (logic cycles); the other programs' pickup is tested by
-   `--show-limits`, because their registered rows have no stop reachable from a short program.
+   applies them to its contexts and feeds the `vagent.*` rows through the executor's `settingReader`
+   until L3. A behavioural stop is tested for `vquery` (frame depth), `vlace` (frame depth) and
+   `vprolog` (logic cycles); the other programs' pickup is tested by `--show-limits`, because their
+   registered rows have no stop reachable from a short program.
 
 ### 7.5 Card L2 (built 2026-12-23, branch `l2`)
 
@@ -809,9 +813,9 @@ What exists. Fifty-nine rows join the registry (95 in all), each seeded with the
 constant and each with a `Role: ... (unit: ...)` note. Groups, by the struct that owns them (all
 default to the old constant; a row's range is `1` to its member's type, except where noted):
 
-- **VM frame and step** (`vortex_vm.hpp`): `vortex.frame.max_{locals_per_frame 4096,
-  descriptor_records 8192, backing_cells 1'048'576, retained_groups_references 1'048'576}` beside the
-  existing `max_depth`; `vortex.step.max_{parameter_pipeline 1000, name_bytes 65'536}`;
+- **VM frame and step** (`vortex_vm.hpp`):
+  `vortex.frame.max_{locals_per_frame 4096, descriptor_records 8192, backing_cells 1'048'576, retained_groups_references 1'048'576}`
+  beside the existing `max_depth`; `vortex.step.max_{parameter_pipeline 1000, name_bytes 65'536}`;
   `vortex.run.max_cycles 100'000` (what `VortexVM::run` takes when its caller names none).
 - **Closure, guard, choice, bindings, projection**: `vortex.closure.*` (11), `vortex.guard.*` (7),
   `vortex.choice.*` (2), `vortex.bindings.*` (9), `vortex.projection.*` (4), at the values in §1.1.
@@ -825,8 +829,8 @@ default to the old constant; a row's range is `1` to its member's type, except w
 - **Arity**: `vortex.logic.max_relation_arity 8` and `vortex.logic.max_provider_arity 5`. Neither
   sizes a table (each bounds a lookup loop in `logic_compile_core.cpp` and `logic_relations.cpp`),
   so the rows' max is 255, the opcode operand ceiling, not the 8 and 5 §1.0 feared.
-- **OR-parallel**: `vortex.or_parallel.max_cycles 100'000`, `vortex.or_parallel.max_path_steps
-  65'535` (max 65'535: a path is encoded as 16-bit steps).
+- **OR-parallel**: `vortex.or_parallel.max_cycles 100'000`,
+  `vortex.or_parallel.max_path_steps 65'535` (max 65'535: a path is encoded as 16-bit steps).
 - **Run cycles, one per language** (R5): `vql.run.max_cycles 100'000`, `vpl.run.max_cycles 100'000`,
   `vlace.run.max_cycles 100'000'000`, and vprolog's is the existing `vortex.logic.max_cycles`. A
   caller that names its own cycles (a Compiler-level `setCycleLimit`) still wins, never above the
@@ -835,19 +839,20 @@ default to the old constant; a row's range is `1` to its member's type, except w
   it for the run, with no `max(setting, 512)`, so it can go below 512 as well as above, and the stop
   names `vlace.eval.max_depth`, not `vortex.frame.max_depth`. `evaluationNestingBudget`,
   `defaultMaxCycles`, `Driver::limitsInForce` and `kStopRows` are deleted.
-- **Misses** (§1.5a): `vortex.io.max_input_bytes 64 MiB` (one source for the two copies; an oversize read still returns `nullopt`, as before, so it carries no key),
-  `vortex.promote.max_cells 65'536` (`zzPromote`'s default), `vortex.epistemic.*` (6).
+- **Misses** (§1.5a): `vortex.io.max_input_bytes 64 MiB` (one source for the two copies; an oversize
+  read still returns `nullopt`, as before, so it carries no key), `vortex.promote.max_cells 65'536`
+  (`zzPromote`'s default), `vortex.epistemic.*` (6).
 
-How a stop carries its key. `zigzag::BudgetExhausted` gained a constructor taking the row's key
-and a sibling `zigzag::LimitExceeded` (a `length_error`) carries one for size stops; both are read
+How a stop carries its key. `zigzag::BudgetExhausted` gained a constructor taking the row's key and
+a sibling `zigzag::LimitExceeded` (a `length_error`) carries one for size stops; both are read
 through `zigzag::limitKeyOf(exception)`, which dispatches on the type. `ExecutionResult::limitKey`
 (and `Refusal`, and the descriptor errors) carries it as data, set at the throw or return site from
 the same constant (`vortex/limit_keys.hpp`) the row is declared with, so a row and the stop that
 names it cannot drift apart. `VortexVM::run` takes the caller's cycle key and attaches it to a
 cycles stop. The front ends copy it into their own error (`QueryExecutionError`, vpl
 `ExecutionError`, vlace `EvalError`/`DriverError`), and `namingTheRow(message, key, limits)` reads
-only the key; `kStopRows` and the text match are gone. A stop that raised a limit for its own run
-(a logic solve, a vlace run) names the row in force (`FrameLimits::maxDepthRow`). Sample:
+only the key; `kStopRows` and the text match are gone. A stop that raised a limit for its own run (a
+logic solve, a vlace run) names the row in force (`FrameLimits::maxDepthRow`). Sample:
 
 ```text
 Query failed: Exceeded max cycles (vql.run.max_cycles = 3; raise it with --limit or in system://settings)
@@ -866,15 +871,16 @@ arena is L6); scoped-evaluation refusals are enum-typed; a failed `zzPromote` re
 effective-link snapshot cannot say which of its three caps tripped and is attributed to
 `vortex.projection.max_snapshot_work`; vicon's stops are compile errors, not VM limit stops.
 
-Measurement (the cycle ceiling, R3). A divergent tail loop `letrec loop = fn n => loop (n + 1) in
-loop 0` under `build/vlace --no-settings --limit vlace.run.max_cycles=N`, `-O3`, load average 3 to 7
-(the machine was otherwise idle):
+Measurement (the cycle ceiling, R3). A divergent tail loop
+`letrec loop = fn n => loop (n + 1) in loop 0` under
+`build/vlace --no-settings --limit vlace.run.max_cycles=N`, `-O3`, load average 3 to 7 (the machine
+was otherwise idle):
 
-| cycles      | wall   | peak RSS |
-| ----------- | ------ | -------- |
-| 1'000'000   | 5.2 s  | 100 MB   |
-| 10'000'000  | 51.8 s | 687 MB   |
-| 100'000'000 | 528.9 s | 9.7 GB  |
+| cycles      | wall    | peak RSS |
+| ----------- | ------- | -------- |
+| 1'000'000   | 5.2 s   | 100 MB   |
+| 10'000'000  | 51.8 s  | 687 MB   |
+| 100'000'000 | 528.9 s | 9.7 GB   |
 
 About 5 microseconds and 97 bytes a cycle, linear. The seed (100'000'000) is therefore nine minutes
 and 9.7 GB to refuse a runaway. What comes near it: nothing in the tree. The deepest recursion a
@@ -882,21 +888,20 @@ test runs (`count 1500`) takes about 127'000 cycles, 0.1 percent of the ceiling;
 sample needs a thousandth of it. **Recommendation, not applied:** 10'000'000 (52 s, under 1 GB)
 still has 80 times the headroom of any program in the tree; the owner decides.
 
-VM benchmark (`VortexBenchmarkTest.VMInstructionExecutionRate`, three alternating runs each on
-the merge base 1df35cfc and this branch, load average 2, one other test process running):
-746'640, 748'661, 721'327 instructions/s before (mean 738'900); 742'390, 737'263, 732'484 after
-(mean 737'400). No slowdown beyond noise (-0.2 percent): the key is an optional `string_view`
-beside the fault, written only on a stop. The memoization and operand-fetch benchmarks agree.
+VM benchmark (`VortexBenchmarkTest.VMInstructionExecutionRate`, three alternating runs each on the
+merge base 1df35cfc and this branch, load average 2, one other test process running): 746'640,
+748'661, 721'327 instructions/s before (mean 738'900); 742'390, 737'263, 732'484 after (mean
+737'400). No slowdown beyond noise (-0.2 percent): the key is an optional `string_view` beside the
+fault, written only on a stop. The memoization and operand-fetch benchmarks agree.
 
 Findings.
 
 1. Both arity limits only bound loops; no table is sized by them (§1.0's caution did not hold).
-1. The vlace 512 floor hid a logic floor of the same kind: `FrameLimitScope` raised the VM's
-   limits with `max`, so a setting could never lower a logic solve's depth. Both now set.
+1. The vlace 512 floor hid a logic floor of the same kind: `FrameLimitScope` raised the VM's limits
+   with `max`, so a setting could never lower a logic solve's depth. Both now set.
 1. `isVmFuelFailure` and `kVmMaxCycles` matched message text; they read the counter now.
 1. Other text-matching of a VM stop in the tree: none found (`zzcore.cpp:20` searches a log). The
    `vql` and `vlace` compile ceilings, `vagent/` and the arena remain L3 and L6.
-
 
 ### 7.6 Card L5 (built 2026-12-22, branch `l5`)
 
@@ -908,9 +913,9 @@ with no alias (`ActorOptions`, `MeshHostOptions`, `JobWorkerOptions`, `MeshTrans
 only non-limit members, plus `ActorOptions::valueOperations`, the VAgent override below).
 
 **Live application.** `meshLimits()` returns the process-wide snapshot (an atomic
-`shared_ptr<const MeshLimits>`); every check reads it at the check, never at construction, and default
-arguments such as `ValueLimits limits = meshLimits()->value` are evaluated per call. So a runtime,
-scheduler, host loop or transport built before an edit sees it on its next check.
+`shared_ptr<const MeshLimits>`); every check reads it at the check, never at construction, and
+default arguments such as `ValueLimits limits = meshLimits()->value` are evaluated per call. So a
+runtime, scheduler, host loop or transport built before an edit sees it on its next check.
 `EngineLimits::applyMesh()` publishes the snapshot; `VortexHost::applyLimits()` (every
 `loadConfigFromStore`) and `ProgramLimits::layerOverrides()` (every standalone program, open and
 refresh) call it. One caveat: the ZeroMQ router `socket_hwm` is fixed when the transport is built;
@@ -920,9 +925,9 @@ no error value to carry a key.
 **A refusal carries its row as data.** `MeshRefusal` (a `std::string` with a `limit` key),
 `ActorFault` (an `ActorError` plus the key; converts to `ActorError`, so code reading the code is
 unchanged), `LimitStopError` for decoders that throw, `HostFutureSnapshot::limit` and
-`FutureSnapshot::limit` for a failed job. Nothing matches text. The message ends `(<key> = <value>;
-raise it with --limit or in system://settings)`. Token and nesting stops of the four source
-frontends reach `frontend_runner` as a typed `SourceBudgetStop`.
+`FutureSnapshot::limit` for a failed job. Nothing matches text. The message ends
+`(<key> = <value>; raise it with --limit or in system://settings)`. Token and nesting stops of the
+four source frontends reach `frontend_runner` as a typed `SourceBudgetStop`.
 
 Rows not in §1.7: `mesh.actor.max_grant_output_bytes` (the hard-coded 32768, three sites),
 `heartbeat_interval_ms`, `lease_ms`, `max_heartbeat_samples`, `mesh.job.max_envelope_bytes`,
@@ -943,43 +948,47 @@ Findings:
 1. **Grant-supplied budgets are not rows.** Evaluation cycles, cells and output bytes come from the
    signed grant and stop inside the VM with the VM's own error text; the mesh layer cannot attach a
    key to them without a core change (L2's question). The grant-output ceiling is a row.
-1. **VAgent keeps its own value-operations setting.** `vagent.value_operations` (AgentSettings) used to
-   overwrite `ActorOptions::valueLimits.operations`; it now maps to `ActorOptions::valueOperations`,
-   which replaces `mesh.value.max_operations` for that runtime. Folding the two is a later vagent card.
+1. **VAgent keeps its own value-operations setting.** `vagent.value_operations` (AgentSettings) used
+   to overwrite `ActorOptions::valueLimits.operations`; it now maps to
+   `ActorOptions::valueOperations`, which replaces `mesh.value.max_operations` for that runtime.
+   Folding the two is a later vagent card.
 1. **The grant-output ceiling** is checked on its own after the other grant checks in spawn, resume,
-   renew and both upgrades; each returns `NotAuthorized` as before, now with `mesh.actor.max_grant_output_bytes`
-   as data. The caller has already passed the authorizer (or is local), so this reveals nothing new.
-1. **A grant's budget is not a setting.** Mesh evaluation's cycles, cells and output bytes come from the
-   signed grant; their stops carry no key (`MeshLimitsTest.AGrantsBudgetIsNotASettingAndIsNeverNamedAsOne`),
-   so `namingTheRow` never tells a user to raise `vortex.run.max_cycles` for them.
+   renew and both upgrades; each returns `NotAuthorized` as before, now with
+   `mesh.actor.max_grant_output_bytes` as data. The caller has already passed the authorizer (or is
+   local), so this reveals nothing new.
+1. **A grant's budget is not a setting.** Mesh evaluation's cycles, cells and output bytes come from
+   the signed grant; their stops carry no key
+   (`MeshLimitsTest.AGrantsBudgetIsNotASettingAndIsNeverNamedAsOne`), so `namingTheRow` never tells
+   a user to raise `vortex.run.max_cycles` for them.
 1. **A pre-existing dead function** (`isVmFuelFailure` in `vagent/runtime/reconciler.cpp`) failed
    clang's `-Werror=unused-function` on the merge base; it is removed.
 
 Tests: `tests/xuzz/mesh_limits_test.cpp` (all 49 rows seeded, a snapshot replaced by an edit, source
 byte and token stops naming their rows), `mesh_actor_test.cpp` (an edit reaches an existing runtime;
 the actor ceiling bites and names its row), `mesh_jobs_test.cpp` (token, retained and queued stops
-name their rows), `standalone_limits_test.cpp` (`--show-limits` lists the rows, `--limit` overrides).
+name their rows), `standalone_limits_test.cpp` (`--show-limits` lists the rows, `--limit`
+overrides).
 
 ### 7.7 Card L6 (built 2026-12-23, branch `l6`)
 
-What exists. Twenty-one rows join the registry, each seeded with the value it had as a constant
-and each with a `Role: ... (unit: ...)` note: fifteen in `arena.*` and `lens.sqlite.*`
+What exists. Twenty-one rows join the registry, each seeded with the value it had as a constant and
+each with a `Role: ... (unit: ...)` note: fifteen in `arena.*` and `lens.sqlite.*`
 (`zigzag/arena_limits.hpp`, `limit_row.hpp` tables beside their structs), six in `quotation.*`
 (`quotation_limits.hpp`). `EngineLimits` gained two members, `arena` and `quotation`, and two
 publishers, `applyArena()` and `applyQuotation()`, which `VortexHost::applyLimits` (every live
 reload) and `ProgramLimits::layerOverrides` (every standalone program, open and refresh) call beside
 `applyMesh()`.
 
-| group | rows | defaults |
-| ----- | ---- | -------- |
-| `arena.dimension_lookup.*` | 4 | directory cells 4096, content spans 4096, bytes 1 MiB, work 16'384 |
-| `arena.prefix.*` | 5 | slots 1M, links 4M, content runs 4M, shadows 1M, dimensions 100'000; each `max` is 16 times its default (approval 7's "a ceiling a setting cannot exceed") |
-| `arena.runtime_object.*` | 2 | root relations 64 (max 255, the opcode operand ceiling), mapping work 4096 |
-| `arena.frontier.max_steps` | 1 | 100 |
-| `lens.sqlite.*` | 3 | max blob bytes 64 KiB, statement slice 5000 ms, busy wait 250 ms |
-| `quotation.resolve.*` | 2 | cells 10'000, op bytes 10 MiB |
-| `quotation.preview.*` | 2 | cells 500, op bytes 10 MiB |
-| `quotation.overlay.*` | 2 | cells 200, op bytes 1 MiB |
+| group                      | rows | defaults                                                                                                                                                   |
+| -------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `arena.dimension_lookup.*` | 4    | directory cells 4096, content spans 4096, bytes 1 MiB, work 16'384                                                                                         |
+| `arena.prefix.*`           | 5    | slots 1M, links 4M, content runs 4M, shadows 1M, dimensions 100'000; each `max` is 16 times its default (approval 7's "a ceiling a setting cannot exceed") |
+| `arena.runtime_object.*`   | 2    | root relations 64 (max 255, the opcode operand ceiling), mapping work 4096                                                                                 |
+| `arena.frontier.max_steps` | 1    | 100                                                                                                                                                        |
+| `lens.sqlite.*`            | 3    | max blob bytes 64 KiB, statement slice 5000 ms, busy wait 250 ms                                                                                           |
+| `quotation.resolve.*`      | 2    | cells 10'000, op bytes 10 MiB                                                                                                                              |
+| `quotation.preview.*`      | 2    | cells 500, op bytes 10 MiB                                                                                                                                 |
+| `quotation.overlay.*`      | 2    | cells 200, op bytes 1 MiB                                                                                                                                  |
 
 `PromotionBudget` needed no row of its own: `vortex.promote.max_cells` (L2) is that row.
 `PromotionBudget{}.maxOps` now defaults to the promotion bound in force (the snapshot mirrors the
@@ -997,44 +1006,44 @@ published value is never freed (one struct per edit, a few hundred bytes), which
 plain reference safe. An arena whose owner called `setDimensionLookupLimits` for a known larger
 source keeps those bounds. `DimensionLookupBudget{}`, `RuntimeObjectReadLimits` defaults,
 `materializeFrontier`'s default, `resolveQuotations`' default budget and `recomputePreview()`'s
-default budget all read the snapshot when the call is made. No row reserves virtual memory: the
-8 GiB ops reservation stays as ruled, and nothing in L6 touches it.
+default budget all read the snapshot when the call is made. No row reserves virtual memory: the 8
+GiB ops reservation stays as ruled, and nothing in L6 touches it.
 
 **A refusal carries its row as data.** The typed refusals map one to one onto rows, so the key is a
 pure function of the value: `limitKeyOf(DimensionLookupRefusal)` and
 `limitKeyOf(RuntimeObjectClaimResult)` (the old `ProbeLimitExceeded` split into
 `RootRelationsExceeded` and `MappingWorkExceeded` so each says which row). An encoded arena prefix
 that is too big throws `zigzag::LimitExceeded` with the key (it was a bare `length_error`);
-`decodeArenaPrefix` returns `std::expected<..., PrefixDecodeRefusal>` whose `limit` is the row for
-a bytes-too-big refusal and empty for malformed bytes (it was `optional`, which could not say);
+`decodeArenaPrefix` returns `std::expected<..., PrefixDecodeRefusal>` whose `limit` is the row for a
+bytes-too-big refusal and empty for malformed bytes (it was `optional`, which could not say);
 `ArenaManifold::prefixLimitStop(mark)` names the row behind `exportPrefix`'s
 `ArenaRefusal::PrefixLimitExceeded`; the proxy-collision probe's `BudgetExhausted` names
 `arena.dimension_lookup.max_work`. Quotations: `QuotationBudget` carries the keys of the rows its
-numbers came from (`cellsLimit`, `opBytesLimit`; empty for a hand-written budget, so a stop at
-one names no row it did not come from), `evaluateSelector` reports a `QuotationStop` (state plus
-key), `resolveQuotations` returns the `QuotationSkip`s of the quotations a row left unresolved
-(it returned `void`, and skipped silently), and `QuotationPreviewState::limit` carries the key of
-a preview stop.
+numbers came from (`cellsLimit`, `opBytesLimit`; empty for a hand-written budget, so a stop at one
+names no row it did not come from), `evaluateSelector` reports a `QuotationStop` (state plus key),
+`resolveQuotations` returns the `QuotationSkip`s of the quotations a row left unresolved (it
+returned `void`, and skipped silently), and `QuotationPreviewState::limit` carries the key of a
+preview stop.
 
-**Skipped, on purpose** (§1.8 has each with its location): `flat_u32_map` (initial capacity 8,
-load factor two thirds and `max_size` overflow guards are table structure, and the only stop is
+**Skipped, on purpose** (§1.8 has each with its location): `flat_u32_map` (initial capacity 8, load
+factor two thirds and `max_size` overflow guards are table structure, and the only stop is
 `bad_alloc`) and the same growth step in `manifold_lookup.hpp`; `compactionSlack`; the arena's
 `allocationLimit_` (the 32-bit cell reference with a tag bit, §1.0); `NetStreamRing` and
 `ConnectionSnapshot` (a modelled ring, circular by design); `KdumpOpsSpool` (circular);
 `kDefaultLensPageSize` (a window every caller passes, refuses nothing); the `zz9p` frame
 (`kMaxPayloadBytes`, `msize`, a protocol, §1.0); polling intervals and read buffers
 (`kProgressInstructionInterval`, `kInotifyReadBufferBytes`, the git and proc buffers). Outside L6's
-files and left alone: `inferred scalar text` 128 bytes (`scalar.hpp`: it decides which text reads
-as a number, so a live edit would change what stored cells mean, and the owner ruled text
-inference stays), and `VerifiedPieceCache` (`resolver.hpp`, L7's).
+files and left alone: `inferred scalar text` 128 bytes (`scalar.hpp`: it decides which text reads as
+a number, so a live edit would change what stored cells mean, and the owner ruled text inference
+stays), and `VerifiedPieceCache` (`resolver.hpp`, L7's).
 
 Findings.
 
 1. **`QuotationBudget` declares five fields nothing reads.** `maxDepth`, `maxDescriptorBytes`,
-   `maxSessionBytes`, `maxMaterializedProxies` and `deadline` are never read by
-   `evaluateSelector`, `resolveQuotations` or the builder; only `maxCells` and `maxOpBytes` are.
-   A row for them would be a setting that bounds nothing, so they are not rows. Either enforce or
-   delete them: an owner call, not made here.
+   `maxSessionBytes`, `maxMaterializedProxies` and `deadline` are never read by `evaluateSelector`,
+   `resolveQuotations` or the builder; only `maxCells` and `maxOpBytes` are. A row for them would be
+   a setting that bounds nothing, so they are not rows. Either enforce or delete them: an owner
+   call, not made here.
 1. **`kPgStatementTimeout` (`pg_backend.cpp:33`) is a dead constant**, commented "bound remote
    statements", read nowhere. No row, for the same reason.
 1. **`resolveQuotations` has no caller outside tests.** Its rows are real (the function is the
@@ -1053,62 +1062,63 @@ Findings.
 1. **`vortex_closures.cpp` and `program_export.cpp` named the runtime-object bounds by literal**
    (`64`, and `max(4096, ...)` as the floor of a derived work bound); both now read the rows.
 
-Measurement. The arena checks are on paths the VM benchmarks touch (`readQueryScalar`, a
-comparison, takes its default limits from the snapshot). Five alternating runs of
-`VortexBenchmarkTest.*`, `VagentFramesBenchmark.*` and `VortexLogicTest.HighThroughputResolutionBenchmark`
-on this branch's base and on L6, `-O3`: every rate within +-3 percent of the base except link
-allocation (+9 percent), and none lower beyond noise (VM instruction rate 741'700 before, 763'300
-after; operand fetch 82.9 and 127.1 ns before, 84.1 and 130.1 after).
+Measurement. The arena checks are on paths the VM benchmarks touch (`readQueryScalar`, a comparison,
+takes its default limits from the snapshot). Five alternating runs of `VortexBenchmarkTest.*`,
+`VagentFramesBenchmark.*` and `VortexLogicTest.HighThroughputResolutionBenchmark` on this branch's
+base and on L6, `-O3`: every rate within +-3 percent of the base except link allocation (+9
+percent), and none lower beyond noise (VM instruction rate 741'700 before, 763'300 after; operand
+fetch 82.9 and 127.1 ns before, 84.1 and 130.1 after).
 
 Tests: `tests/xuzz/zigzag_limits_test.cpp` (all 21 rows seeded with their old defaults and notes, an
 edit published through `EngineLimits::applyArena`/`applyQuotation`, an existing arena and a fresh
 lookup budget following an edit, a lookup that stops at an edited byte row and names it, an arena
 prefix refused by export, encode and decode at an edited row with the key as data and a malformed
-prefix naming none, a runtime-object read stopping at an edited row, a frontier pre-mint stopping
-at an edited step row, the three quotation budgets reading the rows, and a builder preview that
-stops at an edited op-bytes row and carries its key), `quoted_structure_test.cpp`
-(`theResolveRowsBiteAtAnEditedValueAndTheSkipNamesTheRow`), `limits_registry_test.cpp` (the rows
-are in `kMigrated`), `standalone_limits_test.cpp` (`--show-limits` lists them in every program and
+prefix naming none, a runtime-object read stopping at an edited row, a frontier pre-mint stopping at
+an edited step row, the three quotation budgets reading the rows, and a builder preview that stops
+at an edited op-bytes row and carries its key), `quoted_structure_test.cpp`
+(`theResolveRowsBiteAtAnEditedValueAndTheSkipNamesTheRow`), `limits_registry_test.cpp` (the rows are
+in `kMigrated`), `standalone_limits_test.cpp` (`--show-limits` lists them in every program and
 `--limit arena.prefix.max_slots=5` takes), and `sqlite_backend_test.cpp` (the blob row at open).
 
 ### 7.8 Card L8 (built 2026-12-23, branch `l8`)
 
-What exists. Eighty-three rows join the registry in seventeen groups (`evidence/evidence_limits.hpp`,
-each table beside its struct, the keys named once in `evidence_key`), each seeded with the value its
-constant held and each with a `Role: ... (unit: ...)` note that ends "read when a job is made and
-kept by it; an edit reaches jobs started after it". `EngineLimits` gained one member, `evidence`,
-and one publisher, `applyEvidence()`, called beside `applyQuotation()` by `VortexHost::applyLimits`
-and `ProgramLimits::layerOverrides`.
+What exists. Eighty-three rows join the registry in seventeen groups
+(`evidence/evidence_limits.hpp`, each table beside its struct, the keys named once in
+`evidence_key`), each seeded with the value its constant held and each with a
+`Role: ... (unit: ...)` note that ends "read when a job is made and kept by it; an edit reaches jobs
+started after it". `EngineLimits` gained one member, `evidence`, and one publisher,
+`applyEvidence()`, called beside `applyQuotation()` by `VortexHost::applyLimits` and
+`ProgramLimits::layerOverrides`.
 
-| group | rows | defaults |
-| ----- | ---- | -------- |
-| `evidence.capture.*` | 5 | rows 1000, columns 64, pages 16, bytes 1 MiB, timeout 5000 ms |
-| `evidence.effect.*` | 5 | timeout 5000 ms, output 1 MiB, input 64 KiB (max 512 MiB: a mail submit's input is the whole serialized draft), fields 4096, grace 100 ms |
-| `evidence.communication.*` | 5 | records 4096, bytes 8 MiB, string 1 MiB, parts 256, part depth 24 |
-| `evidence.mime.*` | 6 | message 8 MiB, parts 256, depth 24, decoded 8 MiB, headers 4096, recipients 1024 |
-| `evidence.subscription.*` | 7 | 256, 4096, 256, 64, 4096, 1 MiB, 100'000 |
-| `evidence.workflow.*` | 6 | steps 128, dependencies 512, inputs 1024, transitions 10'000, metadata 64 KiB, evidence records 10'000 |
-| `evidence.fediverse.*` | 4 | pages 16, timeout 5000 ms, header bytes 64 KiB, connect timeout 3000 ms |
-| `evidence.irc.*` | 11 | line 8192, tag 4096, batch depth 16, events 4096, read targets 256, pending reads 64, records 4096, bytes 1 MiB, timeout 10'000 ms, history 1000, live read 100 |
-| `evidence.imap.*` | 5 | messages 100, per message 1 MiB, total 8 MiB, timeout 15'000 ms, control bytes 1 MiB |
-| `evidence.smtp.*` | 4 | timeout 30'000 ms, message 32 MiB, recipients 1024, address 4096 |
-| `evidence.mail_draft.*` | 3 | field bytes 1 MiB, references 256, attachments 256 |
-| `evidence.mail.connect_timeout_ms` | 1 | 15'000 |
-| `evidence.query.*` | 8 | scan 100'000, retain 10'000, metadata 1 MiB, scan bytes 8 MiB, join rows 10'000, key bytes 1 MiB, pairs 1000, work 1M |
-| `evidence.window.*` | 10 | input 10'000, gaps 1000, gap bytes 1 MiB, key bytes 1 MiB, output 1000, work 1M, scan 100'000, scan bytes 8 MiB, retain 10'000, metadata 1 MiB |
-| `evidence.sql_patch.max_busy_retries` | 1 | 1000 |
-| `evidence.case.max_reference_dimensions` | 1 | 4096 |
-| `evidence.credential.max_lease_ms` | 1 | 900'000 (15 minutes) |
+| group                                    | rows | defaults                                                                                                                                                        |
+| ---------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `evidence.capture.*`                     | 5    | rows 1000, columns 64, pages 16, bytes 1 MiB, timeout 5000 ms                                                                                                   |
+| `evidence.effect.*`                      | 5    | timeout 5000 ms, output 1 MiB, input 64 KiB (max 512 MiB: a mail submit's input is the whole serialized draft), fields 4096, grace 100 ms                       |
+| `evidence.communication.*`               | 5    | records 4096, bytes 8 MiB, string 1 MiB, parts 256, part depth 24                                                                                               |
+| `evidence.mime.*`                        | 6    | message 8 MiB, parts 256, depth 24, decoded 8 MiB, headers 4096, recipients 1024                                                                                |
+| `evidence.subscription.*`                | 7    | 256, 4096, 256, 64, 4096, 1 MiB, 100'000                                                                                                                        |
+| `evidence.workflow.*`                    | 6    | steps 128, dependencies 512, inputs 1024, transitions 10'000, metadata 64 KiB, evidence records 10'000                                                          |
+| `evidence.fediverse.*`                   | 4    | pages 16, timeout 5000 ms, header bytes 64 KiB, connect timeout 3000 ms                                                                                         |
+| `evidence.irc.*`                         | 11   | line 8192, tag 4096, batch depth 16, events 4096, read targets 256, pending reads 64, records 4096, bytes 1 MiB, timeout 10'000 ms, history 1000, live read 100 |
+| `evidence.imap.*`                        | 5    | messages 100, per message 1 MiB, total 8 MiB, timeout 15'000 ms, control bytes 1 MiB                                                                            |
+| `evidence.smtp.*`                        | 4    | timeout 30'000 ms, message 32 MiB, recipients 1024, address 4096                                                                                                |
+| `evidence.mail_draft.*`                  | 3    | field bytes 1 MiB, references 256, attachments 256                                                                                                              |
+| `evidence.mail.connect_timeout_ms`       | 1    | 15'000                                                                                                                                                          |
+| `evidence.query.*`                       | 8    | scan 100'000, retain 10'000, metadata 1 MiB, scan bytes 8 MiB, join rows 10'000, key bytes 1 MiB, pairs 1000, work 1M                                           |
+| `evidence.window.*`                      | 10   | input 10'000, gaps 1000, gap bytes 1 MiB, key bytes 1 MiB, output 1000, work 1M, scan 100'000, scan bytes 8 MiB, retain 10'000, metadata 1 MiB                  |
+| `evidence.sql_patch.max_busy_retries`    | 1    | 1000                                                                                                                                                            |
+| `evidence.case.max_reference_dimensions` | 1    | 4096                                                                                                                                                            |
+| `evidence.credential.max_lease_ms`       | 1    | 900'000 (15 minutes)                                                                                                                                            |
 
 **The hostile-input rule.** These adapters read untrusted bytes, so every row has a finite `max`:
-the larger of 16 times its default (`hostileBounds`, now in `limit_row.hpp`, shared with L6) and
-the ceiling the adapter already enforced. The two rows that bound native recursion (MIME part depth
-and the communication part depth) use 4 times the default (96) because a deeper tree is a stack
-risk, not a memory cost (§3.5, L4 will measure). `min` is 1 for every row (48 for the subscription
-string cap and 64 for the IRC line cap, below which no message is representable), so zero or a
-missing row never means unlimited. A validator that took a struct from a caller now also checks the
-upper side against the row's `max`, so a caller cannot exceed the ceiling by constructing the
-struct itself; what zero means in each validator (a finite "none") is unchanged.
+the larger of 16 times its default (`hostileBounds`, now in `limit_row.hpp`, shared with L6) and the
+ceiling the adapter already enforced. The two rows that bound native recursion (MIME part depth and
+the communication part depth) use 4 times the default (96) because a deeper tree is a stack risk,
+not a memory cost (§3.5, L4 will measure). `min` is 1 for every row (48 for the subscription string
+cap and 64 for the IRC line cap, below which no message is representable), so zero or a missing row
+never means unlimited. A validator that took a struct from a caller now also checks the upper side
+against the row's `max`, so a caller cannot exceed the ceiling by constructing the struct itself;
+what zero means in each validator (a finite "none") is unchanged.
 
 **The running-job rule (one rule for every adapter).** A job, session, journal or request takes the
 bounds in force when it is made and keeps them to its end: requests are built from
@@ -1116,10 +1126,10 @@ bounds in force when it is made and keeps them to its end: requests are built fr
 `applyQueryLimitsInForce`, `applyWindowLimitsInForce`), a mailbox read or SMTP submission copies the
 rows once at its start, a case reads the dimension cap when it is constructed, a subscription or
 workflow journal when it is constructed. An edit therefore reaches the next job, never one in
-flight; a capture's bounds are also recorded in the evidence it produced, so what bounded a record is
-never lost with the setting. The limit values that the panel prefills (IRC budgets, SMTP timeout,
-window and join budgets, history and live-read counts) come from the rows in force when the panel
-is made; the user may still type a smaller number per connection (those numbers are recorded in the
+flight; a capture's bounds are also recorded in the evidence it produced, so what bounded a record
+is never lost with the setting. The limit values that the panel prefills (IRC budgets, SMTP timeout,
+window and join budgets, history and live-read counts) come from the rows in force when the panel is
+made; the user may still type a smaller number per connection (those numbers are recorded in the
 case as provenance), and a larger one up to the row's `max`.
 
 **A refusal carries its row, and never the input.** `EvidenceLimitExceeded` (a `length_error`) and
@@ -1132,41 +1142,41 @@ print it through `namingTheRow`. A validator that returns text names the row and
 the bound is, what was asked) and nothing from the input: no address, credential, host, header or
 message text.
 
-**Skipped, on purpose.** Protocol values: the Mastodon page size 40 (the server's cap). Syntax,
-not budgets: the host (253), authority (512), network incarnation (256), IRC target and
-`afterMessageId` (512), URL (4096), password (65'536), username (4096), mailbox (1024), idempotency
-key (256) and name (128) lengths, which validate a field's form. Buffers and polling: process and
-IRC read buffers (8192 and 2048), the hash block (16'384), the mail stream buffer (4096), the SQLite
-progress-handler intervals (500 and 1000) and the 5 ms busy sleep, the IRC poll slice (100 ms).
-Defaults of optional arguments, not bounds: the IRC join lease (300'000 ms) and the panel lease
-defaults. VQL's `RelationJoinLimits::maxPolicyBytes` (4096) is card L3's.
+**Skipped, on purpose.** Protocol values: the Mastodon page size 40 (the server's cap). Syntax, not
+budgets: the host (253), authority (512), network incarnation (256), IRC target and `afterMessageId`
+(512), URL (4096), password (65'536), username (4096), mailbox (1024), idempotency key (256) and
+name (128) lengths, which validate a field's form. Buffers and polling: process and IRC read buffers
+(8192 and 2048), the hash block (16'384), the mail stream buffer (4096), the SQLite progress-handler
+intervals (500 and 1000) and the 5 ms busy sleep, the IRC poll slice (100 ms). Defaults of optional
+arguments, not bounds: the IRC join lease (300'000 ms) and the panel lease defaults. VQL's
+`RelationJoinLimits::maxPolicyBytes` (4096) is card L3's.
 
 Findings.
 
 1. **The controller held its own ceilings.** The window command refused `input` over 10'000,
-   `retain` over 50'000 and so on, and the join command accepted any number: two more tables
-   beside the structs. They are gone; the ceiling is the row's `max`, so a window request that
-   used to be refused for `input=20000` is now accepted up to 160'000, and a join request is now
-   bounded where it had no bound.
+   `retain` over 50'000 and so on, and the join command accepted any number: two more tables beside
+   the structs. They are gone; the ceiling is the row's `max`, so a window request that used to be
+   refused for `input=20000` is now accepted up to 160'000, and a join request is now bounded where
+   it had no bound.
 1. **Mail-gated code is not built here.** gmime and libetpan are absent from the default
    `pkg-config` path, so `mime.cpp`, `mail_draft.cpp` and the real half of `mail_transport.cpp`
    compile as refusing stubs and their tests are filtered out of `xuzz_test`. The three files were
    syntax-checked against the headers under `~/local/usr` with the mail macros defined, and their
    rows are covered by the registry test; no runtime test of the real paths was possible.
 1. **Validators that return text carry the key in the text**, not as a typed field (they return
-   `optional<string>`); changing them to a struct would touch every caller. The data-carrying
-   forms are the exceptions and results above.
-1. **Effective behaviour that changed though a default matches.** Ceilings that were absent or
-   equal to the default are now the row's `max` (16 times the default, 4 times for the two depth
-   rows): capture, effect, workflow, Fediverse, MIME and communication bounds were unbounded
-   (only `max_size()`), and are now finite; the IMAP retention ceilings (8 MiB, 1 MiB, 256) and
-   the subscription ceilings were the defaults or close to them and are now 16 times. The
-   controller's window flag ceilings moved to the row max, while the request default and the
-   panel prefill stay at the row default (input 10'000): input 10'000 to 160'000, output 10'000 to
-   16'000, retain 50'000 to 160'000; join flags had none. Workflow step and dependency counts and
-   the SMTP timeout over the effect limit now throw the keyed `EvidenceLimitExceeded` or
-   `EvidenceLimitRefused` instead of `invalid_argument`. The panel's IRC history prefill stays 100
-   (the live-read row) though `IrcHistoryRequest::limit` defaulted to 1000.
+   `optional<string>`); changing them to a struct would touch every caller. The data-carrying forms
+   are the exceptions and results above.
+1. **Effective behaviour that changed though a default matches.** Ceilings that were absent or equal
+   to the default are now the row's `max` (16 times the default, 4 times for the two depth rows):
+   capture, effect, workflow, Fediverse, MIME and communication bounds were unbounded (only
+   `max_size()`), and are now finite; the IMAP retention ceilings (8 MiB, 1 MiB, 256) and the
+   subscription ceilings were the defaults or close to them and are now 16 times. The controller's
+   window flag ceilings moved to the row max, while the request default and the panel prefill stay
+   at the row default (input 10'000): input 10'000 to 160'000, output 10'000 to 16'000, retain
+   50'000 to 160'000; join flags had none. Workflow step and dependency counts and the SMTP timeout
+   over the effect limit now throw the keyed `EvidenceLimitExceeded` or `EvidenceLimitRefused`
+   instead of `invalid_argument`. The panel's IRC history prefill stays 100 (the live-read row)
+   though `IrcHistoryRequest::limit` defaulted to 1000.
 1. **A SMTP submit's input bound had to be raised.** `evidence.effect.max_input_bytes` bounds the
    serialized draft for a mail submit, which is as large as the SMTP message cap (32 MiB), so its
    `max` is 512 MiB rather than 16 times 64 KiB.
@@ -1180,4 +1190,83 @@ Tests. `tests/xuzz/evidence_limits_test.cpp`: `EveryRowIsFiniteReadsOnJobStartAn
 `AFediverseReadTakesTheRowsInForceAndRefusesOverMax`, `AJournalKeepsTheBoundsItWasMadeWith`,
 `AJournalOverTheRowCeilingIsRefusedByKey`, `QueryAndWindowRequestsTakeTheRowsWhenMade`; and
 `LimitsRegistryTest.TheRegistryHoldsExactlyTheMigratedRows` and
-`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all eighty-three, each value written from the code before L8.
+`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all eighty-three, each value written from
+the code before L8.
+
+### 7.9 Card L3 (built 2026-12-23, branch `l3`)
+
+**What changed.** Four groups of rows, all seeded at today's value and read where they check (the
+`LimitSnapshot<T>` of `limit_snapshot.hpp`, written by `EngineLimits::applyLanguages()` beside
+`applyMesh()`):
+
+- VQL compile and static ceilings (§1.4 rest): 18 `vql.compile.*`, `vql.contract.*`,
+  `vql.static_functor.*`, `vql.frame_eligibility.*`, `vql.functor_capture.*`,
+  `vql.shape.max_follow_depth`, `vql.join.max_policy_bytes`. A stop carries its key
+  (`CompilationResult::limitKey`, `QueryExecutionError::limitKey`, `LimitedInvalidArgument`);
+  `vqueryc` prints it with `namingTheRow`.
+- vlace (§1.5): `vlace.expr.max_nesting` (the parser's bound is twice it),
+  `vlace.run.max_closure_values`, `vlace.run.max_closure_environment_cells`; `ParseError`,
+  `TypeError` and `DriverError` carry the key.
+- vagent original front end (§1.6): the twelve flat rows renamed `vagent.executor.*` with no alias,
+  plus `intention_backoff_turns` (seeded), `max_intention_faults`, `send_retries`,
+  `send_retry_interval_turns`, `maintain_backoff_turns`, the four meta-register bounds,
+  `default_turn_cycles` and `max_turn_cycles`; `vagent.parse.*` (2), `vagent.check.*` (10, the
+  resolver reads the checker's three), `vagent.compile.*` (3), `vagent.meta.max_entry_chain`,
+  `vagent.inlang.*` (2), `vagent.image.cache_limit`. `settingReader` is gone (approval 7): the
+  executor reads the snapshot each turn, a test may pin its own. `Diagnostic::limitKey` is printed
+  by `vagent` with `namingTheRow`.
+- vagent runtime and cluster: 16 `vagent.runtime.*` (parser nesting 200, host event rounds, timer
+  catch-up, tracked floors, message value bytes, cancelled, rebase answers, pending device reports
+  and settles, peer budgets, health grants, local grant ceilings) and 8 `vagent.cluster.*`. These
+  were missed by §1. `kLocalMaxOutputBytes` is `mesh.actor.max_grant_output_bytes`, not a row.
+
+**Shared rows.** Both front ends read `vagent.executor.ready_per_message`, `compact_every` and
+`send_retries`. `compact_every` had two defaults (registry 0, `AgentSettings` 64); it is one row at
+64, which is what the two baseline settings tests wanted. Before, the original executor read
+`vagent.compact_every` with a fallback of 0, so it never compacted unless a store held the key; the
+seeded setting, the user guide, `design/vagent-agent-language.md` and
+`SystemDocsTest.VagentSettingsSeedWithDesignDefaults` all say 64. It now compacts every 64 turns by
+default. `send_retry_interval` and `maintain_backoff` mean seconds in the runtime and turns in the
+original executor, so they stay two rows (`*_turns`).
+
+**Overlap.** `vagent.value_operations`, `AgentSettings::valueOperations` and
+`ActorOptions::valueOperations` all meant `mesh.value.max_operations` (65536); the copies are
+deleted and checkpoint, fetch and resume read the mesh row live.
+
+**Epistemic (owner ruling 2026-12-22).** 44 integer members of `EpistemicLimits` and ten adapter
+bounds (`vagent.max_sources`, `max_candidates`, `epistemic_*`) are registry rows under their
+documented keys; `EpistemicLimits` stays the typed view, `AgentSettings::fromModel` and
+`AdapterLimits::fromModel` read it from `EngineLimits::fromModel`, `validate()` keeps the relations,
+and `ProgramLimits::open` refuses a `--limit` set that breaks one, naming a row. Ranges come from
+the same `kMin*`/`kMax*` constants `validate()` uses, so the settings editor now refuses an
+out-of-range value instead of the loader dropping the whole block. Hand-written specs and key
+constants are deleted. Left, with reason: the wire decode bounds (`kMaxWireDepth`, `kMaxWireNodes`,
+`kMaxEventIdBytes`, `kMaxObservationNameBytes`, `kMaxObservationSignedBytes`) and the estimator
+series constants, because they are persisted-format or digest-affecting.
+
+**Moved after review.** Four of the integer `vagent.*` settings that were not epistemic are rows
+now, under `vagent.runtime.*` with no alias: `belief_event_depth` (16), `condition_fuel` (1000),
+`max_instructions` (10'000'000) and `admission_pause_ms` (30'000, range 1'000 to 600'000 from the
+constants the clamp uses). `AgentSettings::fromModel` and `LocalHost::Options::fromModel` read them
+from `EngineLimits::fromModel`; the struct defaults and the compiler's defaults read the live
+snapshot. Three duplicated an existing row and were deleted, not moved: `vagent.max_actors`,
+`max_mailbox` and `max_deliveries` meant `mesh.actor.max_actors`, `max_mailbox_messages` and
+`max_outstanding_deliveries` (same defaults 128, 128, 4096) and no code read them. Nothing stays out
+for a persisted-format reason. The compiled settle depth and condition fuel are baked into an agent
+when it is instantiated, as they were.
+
+**Real-valued settings left as they are** (owner question pending: real-valued rows). Each is read
+today by `AgentSettings::fromModel` (`agent_executor.cpp`) through `SystemStoreModel::getDouble`,
+except the last, read by `AdapterLimits::fromModel` (`epistemic_adapter.cpp`):
+`vagent.epistemic_suspect_fraction`, `epistemic_time_suspect_fraction`, `epistemic_freeze_majority`,
+`epistemic_gate_suspect_fraction`, `epistemic_gate_fault_fraction`, `epistemic_gate_slow_fraction`,
+`epistemic_clock_repair_fraction`. The non-epistemic real-valued settings `vagent.renew_fraction`,
+`maintain_backoff` and `send_retry_interval` (seconds) are read the same way.
+
+**Dead rows left for card L9's prune pass** (each is a registry row that no code reads):
+`vagent.executor.max_timers`, `max_host_deliveries`, `max_clauses_per_predicate`,
+`max_clauses_per_goal`, `reclaim_deadline` and `max_live_cells`.
+
+**Findings.** The turn's scratch allowance is `initial scratch + mesh.actor.max_grant_output_bytes`;
+the executor's upgrade path now reads that row and the local-grant rows instead of literals (no
+value changed).

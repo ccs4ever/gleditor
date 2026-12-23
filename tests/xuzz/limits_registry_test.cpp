@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -74,18 +75,29 @@ constexpr Seeded kMigrated[]{
     {"vortex.scheduler.cycle_budget", 1000}, // was vortex.cycle_budget
     {"vortex.scheduler.gc_interval_frames",
      300}, // was vortex.gc_interval_frames
-    {"vagent.ready_per_message", 4},
-    {"vagent.journal_size", 64},
-    {"vagent.condition_turn_fuel", 256},
-    {"vagent.max_intentions", 32},
-    {"vagent.max_timers", 16},
-    {"vagent.max_pending", 64},
-    {"vagent.max_host_deliveries", 64},
-    {"vagent.max_clauses_per_predicate", 64},
-    {"vagent.max_clauses_per_goal", 64},
-    {"vagent.reclaim_deadline", 64},
-    {"vagent.max_live_cells", 0},
-    {"vagent.compact_every", 0},
+    {"vagent.executor.ready_per_message", 4},
+    {"vagent.executor.journal_size", 64},
+    {"vagent.executor.condition_turn_fuel", 256},
+    {"vagent.executor.max_intentions", 32},
+    {"vagent.executor.max_timers", 16},
+    {"vagent.executor.max_pending", 64},
+    {"vagent.executor.max_host_deliveries", 64},
+    {"vagent.executor.max_clauses_per_predicate", 64},
+    {"vagent.executor.max_clauses_per_goal", 64},
+    {"vagent.executor.reclaim_deadline", 64},
+    {"vagent.executor.max_live_cells", 0},
+    {"vagent.executor.compact_every", 64},
+    {"vagent.executor.intention_backoff_turns", 2},
+    {"vagent.executor.max_intention_faults", 3},
+    {"vagent.executor.send_retries", 5},
+    {"vagent.executor.send_retry_interval_turns", 1},
+    {"vagent.executor.maintain_backoff_turns", 1},
+    {"vagent.executor.max_register_ops", 512},
+    {"vagent.executor.max_pending_registers", 64},
+    {"vagent.executor.max_registered_heads", 256},
+    {"vagent.executor.max_register_replay_failures", 1},
+    {"vagent.executor.default_turn_cycles", 100'000},
+    {"vagent.executor.max_turn_cycles", 1'000'000},
     // Card L2.
     {"vortex.frame.max_locals_per_frame", 4'096},
     {"vortex.frame.max_descriptor_records", 8'192},
@@ -146,6 +158,128 @@ constexpr Seeded kMigrated[]{
     {"vpl.run.max_cycles", 100'000},
     {"vlace.run.max_cycles", 100'000'000},
     {"vlace.eval.max_depth", 512},
+    {"vql.compile.max_named_frame_variants", 1024},
+    {"vql.compile.max_generated_opcodes", 100'000},
+    {"vql.compile.max_frame_descriptor_records", 100'000},
+    {"vql.compile.max_closed_functor_template_work", 1'000'000},
+    {"vql.compile.max_closure_capture_work", 1'000'000},
+    {"vql.compile.max_contract_emissions", 65'536},
+    {"vql.contract.max_nodes", 65'536},
+    {"vql.contract.max_nesting", 128},
+    {"vql.static_functor.max_nodes", 100'000},
+    {"vql.static_functor.max_depth", 256},
+    {"vql.static_functor.max_work", 1'000'000},
+    {"vql.frame_eligibility.max_nodes", 100'000},
+    {"vql.frame_eligibility.max_depth", 256},
+    {"vql.frame_eligibility.max_work", 1'000'000},
+    {"vql.functor_capture.max_nodes", 100'000},
+    {"vql.functor_capture.max_depth", 256},
+    {"vql.shape.max_follow_depth", 64},
+    {"vql.join.max_policy_bytes", 4096},
+    {"vlace.expr.max_nesting", 1000},
+    {"vlace.run.max_closure_values", 1 << 24},
+    {"vlace.run.max_closure_environment_cells", 1 << 28},
+    {"vagent.parse.max_tokens", 1'000'000},
+    {"vagent.parse.max_depth", 256},
+    {"vagent.check.max_inheritance_work", 1'000'000},
+    {"vagent.check.max_purity_work", 1'000'000},
+    {"vagent.check.max_resolution_work", 1'000'000},
+    {"vagent.check.max_expression_depth", 256},
+    {"vagent.check.max_expression_nodes", 1'000'000},
+    {"vagent.check.max_declaration_depth", 256},
+    {"vagent.check.max_type_depth", 256},
+    {"vagent.check.max_ast_nodes", 1'000'000},
+    {"vagent.check.max_expansion_depth", 64},
+    {"vagent.check.max_splices", 10'000},
+    {"vagent.compile.max_nodes", 65'536},
+    {"vagent.compile.max_depth", 256},
+    {"vagent.compile.static_fuel", 100'000},
+    {"vagent.meta.max_entry_chain", 16},
+    {"vagent.inlang.check_cycles", 10'000'000},
+    {"vagent.inlang.emit_cycles", 10'000'000},
+    {"vagent.image.cache_limit", 8},
+    {"vagent.runtime.parse_max_nesting", 200},
+    {"vagent.runtime.max_host_event_rounds", 8},
+    {"vagent.runtime.max_timer_catch_up", 64},
+    {"vagent.runtime.max_tracked_floors", 4096},
+    {"vagent.runtime.max_message_value_bytes", 32768},
+    {"vagent.runtime.max_cancelled", 1024},
+    {"vagent.runtime.max_rebase_answers", 64},
+    {"vagent.runtime.max_pending_device_reports", 16},
+    {"vagent.runtime.max_pending_settles", 4096},
+    {"vagent.runtime.max_peer_budgets", 4096},
+    {"vagent.runtime.max_health_grants", 16},
+    {"vagent.runtime.max_health_grant_actions", 4096},
+    {"vagent.runtime.max_health_grant_lifetime_hours", 24},
+    {"vagent.runtime.local_max_cells", 1 << 22},
+    {"vagent.runtime.local_max_solutions", 1 << 12},
+    {"vagent.runtime.local_max_mailbox_bytes", 1 << 20},
+    {"vagent.runtime.belief_event_depth", 16},
+    {"vagent.runtime.condition_fuel", 1000},
+    {"vagent.runtime.max_instructions", 10'000'000},
+    {"vagent.runtime.admission_pause_ms", 30'000},
+    {"vagent.cluster.max_message_bytes", 64LL * 1024 * 1024},
+    {"vagent.cluster.egress_buffer_bytes", 16LL * 1024 * 1024},
+    {"vagent.cluster.turns_per_poll", 16},
+    {"vagent.cluster.cas_max_bytes", 10LL * 1024 * 1024 * 1024},
+    {"vagent.cluster.max_package_bytes", 64LL * 1024 * 1024},
+    {"vagent.cluster.max_pending_fetches", 32},
+    {"vagent.cluster.max_pending_fetches_per_peer", 4},
+    {"vagent.cluster.fetch_timeout_ms", 30'000},
+    {"vagent.max_sources", 128},
+    {"vagent.max_candidates", 1024},
+    {"vagent.epistemic_scope_depth", 32},
+    {"vagent.epistemic_nested_scopes", 8},
+    {"vagent.epistemic_history", 4},
+    {"vagent.epistemic_dedup", 16},
+    {"vagent.epistemic_keys_per_source", 4},
+    {"vagent.epistemic_ingress_queue", 64},
+    {"vagent.epistemic_ingress_queue_per_source", 8},
+    {"vagent.epistemic_outcome_log", 64},
+    {"vagent.epistemic_cells", 24576},
+    {"vagent.epistemic_ingest_per_wake", 4},
+    {"vagent.epistemic_arena_slots", std::int64_t{1} << 30},
+    {"vagent.epistemic_health_half_life", 32},
+    {"vagent.epistemic_suspect_min_events", 8},
+    {"vagent.epistemic_health_replay_ring", 8},
+    {"vagent.epistemic_health_sequence_gap", 1024},
+    {"vagent.epistemic_health_pending", 16},
+    {"vagent.epistemic_health_pending_per_grant", 2},
+    {"vagent.epistemic_control_per_wake", 32},
+    {"vagent.epistemic_health_reasons", 3},
+    {"vagent.epistemic_health_actions", 4},
+    {"vagent.epistemic_time_class_half_life", 32},
+    {"vagent.epistemic_common_cause_sources", 3},
+    {"vagent.epistemic_common_cause_window_ms", 10000},
+    {"vagent.epistemic_clock_lineage", 8},
+    {"vagent.epistemic_steady_drift_ppm", 200},
+    {"vagent.epistemic_wall_sync_uncertainty_ms", 100},
+    {"vagent.epistemic_heartbeat_floor_ms", 100},
+    {"vagent.epistemic_freeze_min_readings", 4},
+    {"vagent.epistemic_health_device_reasons", 1},
+    {"vagent.epistemic_health_evidence_reasons", 3},
+    {"vagent.epistemic_report_interval_ms", 1000},
+    {"vagent.epistemic_gate_half_life", 64},
+    {"vagent.epistemic_gate_suspect_min_events", 16},
+    {"vagent.epistemic_gate_fault_min_events", 48},
+    {"vagent.epistemic_gate_slow_half_life", 4096},
+    {"vagent.epistemic_gate_slow_min_events", 2048},
+    {"vagent.epistemic_ledger_cap", 64},
+    {"vagent.epistemic_ledger_global_cap", 256},
+    {"vagent.epistemic_token_cap", 32},
+    {"vagent.epistemic_token_retention_turns", 256},
+    {"vagent.epistemic_verify_pending_life_turns", 128},
+    {"vagent.epistemic_verify_retransmit_bound_turns", 64},
+    {"vagent.epistemic_signed_message_bytes", 4096},
+    {"vagent.epistemic_delegation_cache", 256},
+    {"vagent.epistemic_verify_per_peer", 500},
+    {"vagent.epistemic_wall_rollback_ms", 1000},
+    {"vagent.epistemic_incarnation_step", 1024},
+    {"vagent.epistemic_clock_drift_ppm", 100},
+    {"vagent.epistemic_clock_pair_interval_ms", 1000},
+    {"vagent.epistemic_clock_pair_timeout_ms", 2000},
+    {"vagent.epistemic_max_path_lateness_ms", 5000},
+    {"vagent.epistemic_sequence_gap_note", 64},
     // Card L6.
     {"arena.dimension_lookup.max_directory_cells", 4'096},
     {"arena.dimension_lookup.max_content_spans", 4'096},
@@ -296,8 +430,9 @@ std::unique_ptr<xanadu::Store> handEditedSettingsStore(
     const std::vector<std::pair<std::string, std::int64_t>> &edits) {
   auto owned = settingsStore();
   auto head  = owned->primaryCurrentVersion();
+  // Cell ids survive a scalar edit, so one read of the model finds every row.
+  const auto model = xanadu::SystemStoreModel::fromStore(*owned, head);
   for (const auto &[key, value] : edits) {
-    const auto model = xanadu::SystemStoreModel::fromStore(*owned, head);
     const auto entry = model.find(key);
     EXPECT_TRUE(entry && entry->value.valueCells.size() == 1) << key;
     if (!entry || entry->value.valueCells.size() != 1) continue;
@@ -385,7 +520,7 @@ TEST(LimitsRegistryTest, FromStoreReadsAnEditedValue) {
       {"vql.shape.max_depth", std::int64_t{7}},
       {"vortex.logic.max_cycles", std::int64_t{10}},
       {"vortex.scheduler.cycle_budget", std::int64_t{500}},
-      {"vagent.journal_size", std::int64_t{9}},
+      {"vagent.executor.journal_size", std::int64_t{9}},
       {"vortex.call.max_cycles", std::int64_t{7}},
   });
   const auto limits = xanadu::EngineLimits::fromStore(*store);
@@ -393,7 +528,7 @@ TEST(LimitsRegistryTest, FromStoreReadsAnEditedValue) {
   EXPECT_EQ(limits.shape.maxDepth, 7U);
   EXPECT_EQ(limits.logic.maxCycles, 10U);
   EXPECT_EQ(limits.scheduler.cycleBudget, 500U);
-  EXPECT_EQ(limits.vagent.journalSize, 9U);
+  EXPECT_EQ(limits.vagent.executor.journalSize, 9U);
   EXPECT_EQ(limits.abi.callMaxCycles, 7U);
   // The rest are untouched.
   EXPECT_EQ(limits.shape.maxRules, zigzag::vortex::defaultShapeMaxRules);
@@ -405,7 +540,7 @@ TEST(LimitsRegistryTest,
       {"vortex.frame.max_depth", 0},
       {"vql.path.max_steps", -5},
       {"vortex.abi.max_handles", 5'000'000'000}, // > uint32
-      {"vagent.max_live_cells", 0},              // 0 is this row's "off"
+      {"vagent.executor.max_live_cells", 0},     // 0 is this row's "off"
   });
   const auto loaded =
       xanadu::EngineLimits::load(xanadu::SystemStoreModel::fromStore(*store));
@@ -413,7 +548,7 @@ TEST(LimitsRegistryTest,
   EXPECT_EQ(loaded.limits.frame, defaults.frame);
   EXPECT_EQ(loaded.limits.shape, defaults.shape);
   EXPECT_EQ(loaded.limits.abi, defaults.abi);
-  EXPECT_EQ(loaded.limits.vagent.maxLiveCells, 0U);
+  EXPECT_EQ(loaded.limits.vagent.executor.maxLiveCells, 0U);
   std::vector<std::string> keys;
   for (const auto &refusal : loaded.refused) keys.push_back(refusal.key);
   std::ranges::sort(keys);
@@ -513,29 +648,53 @@ TEST(LimitsRangeTest, EveryRowsNotesShowItsRange) {
 TEST(LimitsRangeTest, TheReaderAndTheEditorAgreeOnEveryBound) {
   auto store = settingsStore();
   auto head  = store->primaryCurrentVersion();
+  // Probe a value either side of each edge and on it.
+  constexpr std::size_t kProbes = 4;
+  const auto probeOf =
+      [](const auto &row,
+         const std::size_t slot) -> std::optional<std::int64_t> {
+    const std::int64_t probes[kProbes]{row.min - 1, row.min, row.max,
+                                       row.max + 1};
+    const bool wraps = (slot == 0 && row.min == INT64_MIN) ||
+                       (slot == 3 && row.max == INT64_MAX);
+    if (wraps) return std::nullopt;
+    return probes[slot];
+  };
+  const auto isInRange = [](const auto &row, const std::int64_t probe) {
+    return probe >= row.min && probe <= row.max;
+  };
   for (const auto &row : xanadu::limitRegistry()) {
-    // Probe a value either side of each edge and on it.
-    const std::int64_t probes[]{row.min - 1, row.min, row.max, row.max + 1};
-    for (const auto probe : probes) {
-      const bool inRange = probe >= row.min && probe <= row.max;
-      const bool wraps   = (probe == row.min - 1 && row.min == INT64_MIN) ||
-                         (probe == row.max + 1 && row.max == INT64_MAX);
-      if (wraps) continue;
+    for (std::size_t slot = 0; slot < kProbes; ++slot) {
+      const auto probe = probeOf(row, slot);
+      if (!probe) continue;
       bool editorAccepts = true;
       try {
         (void)xanadu::setSetting(*store, head, row.key,
-                                 xanadu::CellValue{probe});
+                                 xanadu::CellValue{*probe});
       } catch (const std::invalid_argument &) {
         editorAccepts = false;
       }
-      // The reader, given the same value in a hand-edited store.
-      const auto hand =
-          handEditedSettingsStore({{std::string{row.key}, probe}});
-      const auto loaded = xanadu::EngineLimits::load(
-          xanadu::SystemStoreModel::fromStore(*hand));
-      const bool readerAccepts = loaded.refused.empty();
-      EXPECT_EQ(editorAccepts, inRange) << row.key << " " << probe;
-      EXPECT_EQ(readerAccepts, inRange) << row.key << " " << probe;
+      EXPECT_EQ(editorAccepts, isInRange(row, *probe))
+          << row.key << " " << *probe;
+    }
+  }
+  // The reader, given the same values in a hand-edited store: one store per
+  // probe slot holds every row's probe, and the refusals name the rows.
+  for (std::size_t slot = 0; slot < kProbes; ++slot) {
+    std::vector<std::pair<std::string, std::int64_t>> edits;
+    for (const auto &row : xanadu::limitRegistry())
+      if (const auto probe = probeOf(row, slot))
+        edits.emplace_back(std::string{row.key}, *probe);
+    const auto hand = handEditedSettingsStore(edits);
+    const auto loaded =
+        xanadu::EngineLimits::load(xanadu::SystemStoreModel::fromStore(*hand));
+    std::set<std::string> refused;
+    for (const auto &refusal : loaded.refused) refused.insert(refusal.key);
+    for (const auto &row : xanadu::limitRegistry()) {
+      const auto probe = probeOf(row, slot);
+      if (!probe) continue;
+      EXPECT_EQ(!refused.contains(std::string{row.key}), isInRange(row, *probe))
+          << row.key << " " << *probe;
     }
   }
 }

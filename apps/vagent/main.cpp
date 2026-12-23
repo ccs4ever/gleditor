@@ -109,7 +109,22 @@ bool readSource(std::string_view path, std::string &source) {
   return true;
 }
 
-bool checkFile(std::string_view path) {
+/// One diagnostic as a line, with the `system://settings` row named when it
+/// was a limit stop (the key is the data it carries, never read from the text).
+void reportDiagnostic(std::string_view path,
+                      const xanadu::vagent::Diagnostic &diagnostic,
+                      const xanadu::EngineLimits &limits) {
+  std::cerr << path << ':'
+            << xanadu::namingTheRow(
+                   xanadu::vagent::formatDiagnostic(diagnostic),
+                   diagnostic.limitKey.empty()
+                       ? std::nullopt
+                       : std::optional<std::string_view>{diagnostic.limitKey},
+                   limits)
+            << '\n';
+}
+
+bool checkFile(std::string_view path, const xanadu::EngineLimits &limits) {
   std::string source;
   if (!readSource(path, source)) return false;
 
@@ -119,8 +134,7 @@ bool checkFile(std::string_view path) {
   auto program = xanadu::vagent::compile(source);
   if (!program) {
     for (const auto &diagnostic : program.error()) {
-      std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
-                << '\n';
+      reportDiagnostic(path, diagnostic, limits);
     }
     return false;
   }
@@ -153,8 +167,7 @@ bool runLineageFile(std::string_view path, const std::vector<SendSpec> &sends,
   auto artifacts = xanadu::vagent::compileArtifacts(source);
   if (!artifacts) {
     for (const auto &diagnostic : artifacts.error()) {
-      std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
-                << '\n';
+      reportDiagnostic(path, diagnostic, limits);
     }
     return false;
   }
@@ -178,8 +191,7 @@ bool runLineageFile(std::string_view path, const std::vector<SendSpec> &sends,
       &artifacts->fragmentInfo);
   if (!image) {
     for (const auto &diagnostic : image.error()) {
-      std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
-                << '\n';
+      reportDiagnostic(path, diagnostic, limits);
     }
     return false;
   }
@@ -198,14 +210,13 @@ bool runLineageFile(std::string_view path, const std::vector<SendSpec> &sends,
   const std::string node{"vagent-local"};
   zigzag::vortex::mesh::ActorOptions runtimeOptions;
   runtimeOptions.readyPerMessage =
-      static_cast<std::size_t>(limits.vagent.readyPerMessage);
+      static_cast<std::size_t>(limits.vagent.executor.readyPerMessage);
   runtimeOptions.vmSetup = [&limits](zigzag::vortex::VortexVM &vm) {
     limits.apply(vm);
     return xanadu::vql::installContractExecutor(vm);
   };
   MeshActorRuntime runtime{node, 1, std::move(runtimeOptions)};
-  VagentAdapter adapter{xanadu::vagent::VagentExecutor{
-      [&limits](const std::string_view key) { return limits.value(key); }}};
+  VagentAdapter adapter{xanadu::vagent::VagentExecutor{}};
   const Fingerprint identity{};
   const ActorPid client{node, "runner", 1, 1};
 
@@ -1347,9 +1358,12 @@ int runRun(const argparse::ArgumentParser &command,
   LocalHost::Options hostOptions;
   hostOptions.manualClock = true;
   hostOptions.settings.readyPerMessage =
-      static_cast<std::size_t>(limits.vagent.readyPerMessage);
+      static_cast<std::size_t>(limits.vagent.executor.readyPerMessage);
   hostOptions.settings.compactEvery =
-      static_cast<std::size_t>(limits.vagent.compactEvery);
+      static_cast<std::size_t>(limits.vagent.executor.compactEvery);
+  // The epistemic rows: refused at startup when a `--limit` leaves them
+  // inconsistent, so the runtime never sees an invalid set.
+  hostOptions.settings.epistemic = limits.vagent.epistemic;
 
   if (path.ends_with(".vnprog")) {
     const auto text = readFile(path);
@@ -1936,7 +1950,7 @@ int main(int argc, char **argv) {
     try {
       bool valid = true;
       for (int index = 2; index < argc; ++index) {
-        valid = checkFile(std::string_view(argv[index])) && valid;
+        valid = checkFile(std::string_view(argv[index]), limits) && valid;
       }
       return valid ? exitOk : exitError;
     } catch (const std::exception &error) {

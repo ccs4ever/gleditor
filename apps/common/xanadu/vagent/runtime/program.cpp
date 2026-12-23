@@ -1,8 +1,10 @@
 #include "common/xanadu/vagent/runtime/program.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 #include <format>
 #include <random>
 
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
@@ -225,10 +227,21 @@ constexpr std::size_t kMacHexDigits   = 64;
 constexpr std::size_t kMacKeyBytes    = 32;
 // Arena and message ceilings for a local run; the runtime's own defaults
 // (128 actors, 128 queued messages) stay in force.
-constexpr std::uint32_t kLocalMaxCells      = 1U << 22;
-constexpr std::size_t kLocalMaxOutputBytes  = 32768; // the runtime refuses more
-constexpr std::size_t kLocalMaxSolutions    = 1U << 12;
-constexpr std::size_t kLocalMaxMailboxBytes = 1U << 20;
+[[nodiscard]] std::uint32_t localMaxCells() {
+  return static_cast<std::uint32_t>(vagentLimits()->runtime.localMaxCells);
+}
+// The runtime refuses a grant's output past
+// `mesh.actor.max_grant_output_bytes`, so a local run asks for exactly that
+// row, the one it is bounded by.
+[[nodiscard]] std::size_t localMaxOutputBytes() {
+  return zigzag::vortex::mesh::meshLimits()->actor.maxGrantOutputBytes;
+}
+[[nodiscard]] std::size_t localMaxSolutions() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.localMaxSolutions);
+}
+[[nodiscard]] std::size_t localMaxMailboxBytes() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.localMaxMailboxBytes);
+}
 constexpr std::chrono::hours kLocalGrantLife{24};
 // Any 40-hex fingerprint will do for the owner of a purely local mesh.
 constexpr std::string_view kLocalOwner =
@@ -278,12 +291,8 @@ LocalHost::Options
 LocalHost::Options::fromModel(const xanadu::SystemStoreModel &model) {
   Options options;
   options.settings = AgentSettings::fromModel(model);
-  const auto maxInst =
-      model.getInt64(xanadu::settings::kVagentMaxInstructions,
-                     static_cast<std::int64_t>(options.maxInstructions));
-  if (maxInst > 0) {
-    options.maxInstructions = static_cast<std::uint64_t>(maxInst);
-  }
+  options.maxInstructions =
+      xanadu::EngineLimits::fromModel(model).vagent.runtime.maxInstructions;
   return options;
 }
 
@@ -362,9 +371,9 @@ LocalHost::LocalHost(CompiledProgram program, Options options)
                           limits->instructions,
                           limits->maxCells,
                           0,
-                          kLocalMaxOutputBytes,
-                          kLocalMaxSolutions,
-                          kLocalMaxMailboxBytes,
+                          localMaxOutputBytes(),
+                          localMaxSolutions(),
+                          localMaxMailboxBytes(),
                           life,
                           true};
       });
@@ -406,7 +415,7 @@ std::expected<ResumeLimits, ActorError>
 LocalHost::grantLimits(std::string_view programRef) const {
   if (!programs_.contains(programRef))
     return std::unexpected(ActorError::NotAuthorized);
-  return ResumeLimits{maxInstructions_, kLocalMaxCells};
+  return ResumeLimits{maxInstructions_, localMaxCells()};
 }
 
 std::expected<void, TransferRefusal>
@@ -476,11 +485,11 @@ std::expected<void, TransferRefusal> LocalHost::upgradeWith(
   ActorGrant grant{std::string(program->programRef()),
                    std::string(program->programRef()),
                    instructionLimit.value_or(maxInstructions_),
-                   kLocalMaxCells,
+                   localMaxCells(),
                    0,
-                   kLocalMaxOutputBytes,
-                   kLocalMaxSolutions,
-                   kLocalMaxMailboxBytes,
+                   localMaxOutputBytes(),
+                   localMaxSolutions(),
+                   localMaxMailboxBytes(),
                    clock_.wall() + kLocalGrantLife,
                    true};
   return executor_->upgrade(pid, std::move(program), grant, requirePaused);

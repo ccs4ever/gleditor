@@ -444,10 +444,8 @@ std::expected<ActorPid, ActorFault> MeshActorRuntime::resume(
   }
   // Rehydrate from authenticated history rather than accepting a caller's
   // mutable Manifold or its receiver-local numeric root as authority.
-  auto valueLimits = limits->value;
-  valueLimits.operations =
-      std::min(options_.valueOperations.value_or(valueLimits.operations),
-               grant->maxCells);
+  auto valueLimits       = limits->value;
+  valueLimits.operations = std::min(valueLimits.operations, grant->maxCells);
   auto verified =
       receiveValue(manifest, *sourceLease,
                    checkpoint.store->userPermascrollPtr(), valueLimits);

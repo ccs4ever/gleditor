@@ -26,9 +26,10 @@ namespace xanadu::vagent::runtime::codegen {
 
 /// Detach `d.pending`, keep its head `h` and the remainder `rest`, put `h`
 /// alone on the queue and settle it. `rtSettle_` settles `h` and everything
-/// `h` raises (bounded by `vagent.belief_event_depth` rounds) and leaves the
-/// queue empty; the remainder is then re-attached. A failure anywhere undoes
-/// the turn, which puts `h` back at the head for the executor to discard.
+/// `h` raises (bounded by `vagent.runtime.belief_event_depth` rounds) and
+/// leaves the queue empty; the remainder is then re-attached. A failure
+/// anywhere undoes the turn, which puts `h` back at the head for the executor
+/// to discard.
 void Gen::emitSettleEntry(CellRef entryLabel) {
   tail_  = std::nullopt;
   frame_ = nullptr;

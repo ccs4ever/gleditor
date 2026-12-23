@@ -13,6 +13,7 @@
 
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/wire.hpp"
+#include "common/xanadu/vortex/mesh_limits.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace {
@@ -71,17 +72,15 @@ protected:
 
   std::unique_ptr<LocalHost>
   makeHost(std::uint64_t epoch, std::chrono::seconds offset = 0s,
-           std::uint32_t valueOperations           = 65536,
            std::optional<xanadu::MutableKeys> keys = std::nullopt) {
     auto program = CompiledProgram::fromSource(kProgram);
     EXPECT_TRUE(program) << (program ? "" : program.error());
     LocalHost::Options options;
-    options.manualClock              = true;
-    options.keys                     = std::move(keys);
-    options.epoch                    = epoch;
-    options.settings.valueOperations = valueOperations;
-    const auto start                 = base + offset;
-    options.clock.wall               = [start] { return start; };
+    options.manualClock = true;
+    options.keys        = std::move(keys);
+    options.epoch       = epoch;
+    const auto start    = base + offset;
+    options.clock.wall  = [start] { return start; };
     return std::make_unique<LocalHost>(std::move(*program), options);
   }
 
@@ -242,7 +241,7 @@ TEST_F(VagentResume, ANewerEpochOfTheSameDeviceResumes) {
   const auto pid   = launchCounter(*a, 3);
   const auto saved = a->executor().checkpoint(pid);
   ASSERT_TRUE(saved);
-  auto restarted     = makeHost(2, 0s, 65536, a->deviceKeys());
+  auto restarted     = makeHost(2, 0s, a->deviceKeys());
   const auto resumed = restarted->executor().resume(*saved);
   ASSERT_TRUE(resumed);
   EXPECT_EQ(resumed->epoch, 2U);
@@ -468,17 +467,23 @@ TEST_F(VagentResume, CheckpointIsRefusedInsideAMarkOrChoicePoint) {
 
 // -- P5: the checkpoint bound -------------------------------------------------
 
-TEST_F(VagentResume, ValueOperationsBoundsBothCheckpointAndResume) {
+// The one row is `mesh.value.max_operations` (vagent keeps no copy of it):
+// edited after the hosts and the agents exist, it reaches both the checkpoint
+// and the resume of the live programs.
+TEST_F(VagentResume, ValueOperationsRowBoundsBothCheckpointAndResume) {
   const auto pid      = launchCounter(*a, 1);
-  auto tight          = makeHost(1, 0s, 8);
+  auto tight          = makeHost(1);
   const auto tightPid = launchCounter(*tight, 1);
-  const auto refused  = tight->executor().checkpoint(tightPid);
+  const auto saved    = a->executor().checkpoint(pid);
+  ASSERT_TRUE(saved);
+  auto bounded = makeHost(1);
+
+  auto edited             = *zigzag::vortex::mesh::meshLimits();
+  edited.value.operations = 8;
+  const zigzag::vortex::mesh::ScopedMeshLimits scoped{edited};
+  const auto refused = tight->executor().checkpoint(tightPid);
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error(), CheckpointRefusal::PublishFailed);
-
-  const auto saved = a->executor().checkpoint(pid);
-  ASSERT_TRUE(saved);
-  auto bounded = makeHost(1, 0s, 8);
   EXPECT_FALSE(bounded->executor().resume(*saved));
 }
 

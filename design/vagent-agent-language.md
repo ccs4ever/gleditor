@@ -424,16 +424,16 @@ the local wake of P4. Both kinds run the same steps:
    `pushChoicePoint` extends on every choice point and `cut` never shortens, then push a base choice
    point whose alternative is `std:agent`'s step-failure routine.
 1. **Dispatch.** Run the dispatcher (§6.5) for an event, or continue the ready intention.
-1. **Settle.** Repeat until nothing changes, at most `vagent.belief_event_depth` rounds in total:
-   drain `d.pending`, then reconsider live intentions and maintain goals (§6.4). Each condition runs
-   isolated, so none can fail the turn.
+1. **Settle.** Repeat until nothing changes, at most `vagent.runtime.belief_event_depth` rounds in
+   total: drain `d.pending`, then reconsider live intentions and maintain goals (§6.4). Each
+   condition runs isolated, so none can fail the turn.
 1. **Commit or undo.** On success: `clearChoicePoints()`, then `discard(m0)`; the writes stand. On a
    hard failure: `clearChoicePoints()`, `release(m0)`, reset the cursor's opcode, and run the
    recovery below.
 1. **Scope.** Unlink the cursor's `+d.vars` and `+d.stack` ranks. They hold only this turn's
    activation frames (§5.8); without this the cursor's scope would grow for the agent's life. Every
-   `vagent.compact_every` turns, with no mark outstanding, call `ArenaManifold::compact()` to drop
-   dead link runs.
+   `vagent.executor.compact_every` turns, with no mark outstanding, call `ArenaManifold::compact()`
+   to drop dead link runs.
 1. **Drain** `d.outbox` in this order: local spawns through `spawn()`; messages (remote spawns
    travel as messages); effect cancels; effects declared `preempts`; other effects; timer changes.
    Unlink `$turn`'s event cell and each entry.
@@ -447,7 +447,7 @@ violation becomes an ordinary plan or handler failure with cause `contract`. A r
 has not reached its halt opcode after `maxCycles` steps is cycle exhaustion. `run` also reports
 `Assertion failed` and `no remaining choice points` with no contract violation set; the first is a
 statement failure, and the base choice point makes the second unreachable. The first and last, and
-exceeding `vagent.belief_event_depth`, are hard failures.
+exceeding `vagent.runtime.belief_event_depth`, are hard failures.
 
 **Recovery after a hard failure.** The arena is back where it was, but the message or wake that
 caused the turn is consumed. If the turn was running an intention, the adapter runs a short turn of
@@ -986,11 +986,11 @@ hold. Blind and open-minded modifiers are deferred (U-A5).
 Three rules keep reconsideration safe:
 
 - **Isolation.** Each condition (and each `where`, and each await guard) runs under its own choice
-  point with a fuel slice (`vagent.condition_fuel`). A condition that fails is "does not hold". One
-  that runs out of fuel or violates a contract is "unchanged" (no drop, no success, no restorer) and
-  raises `ConditionFault{intention, cause}` once, recording the condition in `faulted` until it next
-  evaluates cleanly. So one faulty condition cannot fail the turn, and does not raise an event every
-  turn.
+  point with a fuel slice (`vagent.runtime.condition_fuel`). A condition that fails is "does not
+  hold". One that runs out of fuel or violates a contract is "unchanged" (no drop, no success, no
+  restorer) and raises `ConditionFault{intention, cause}` once, recording the condition in `faulted`
+  until it next evaluates cleanly. So one faulty condition cannot fail the turn, and does not raise
+  an event every turn.
 - **Effects in flight.** `succeed when` is not tested while the intention waits on an effect,
   because the plan owns the action; it is tested when the effect ends.
 - **Drop takes effect at a boundary.** A plan that drops itself or an ancestor finishes its current
@@ -1235,8 +1235,8 @@ adapter:
 
 - redelivers a message whose reply has not arrived every `vagent.send_retry_interval`, whether or
   not it was acknowledged; a receiver that already handled it re-emits its stored reply;
-- after `vagent.send_retries` redeliveries, or when the waiting statement's deadline elapses,
-  abandons the delivery through P2 and raises `DeliveryFailed`.
+- after `vagent.executor.send_retries` redeliveries, or when the waiting statement's deadline
+  elapses, abandons the delivery through P2 and raises `DeliveryFailed`.
 
 **Floors.** Every envelope carries the sender's floor: the smallest id it is still redelivering, so
 every id of that sender below the floor is complete or abandoned. A receiver forgets remembered ids
@@ -2251,20 +2251,20 @@ def parse(s: Str): MicroVersion
 
 Settings, read from `system://settings` by the launcher and the adapter once P9 adds them:
 
-| Setting                      | Default                | Bounds what                                    |
-| ---------------------------- | ---------------------- | ---------------------------------------------- |
-| `vagent.max_actors`          | 128 (`ActorOptions`)   | agents per runtime, once P7 reaps              |
-| `vagent.max_mailbox`         | 128 (`ActorOptions`)   | queued messages per agent                      |
-| `vagent.max_deliveries`      | 4096 (`ActorOptions`)  | outstanding sends per runtime                  |
-| `vagent.value_operations`    | 65,536 (`ValueLimits`) | checkpoint size, once P5 lands                 |
-| `vagent.belief_event_depth`  | 16                     | settle rounds per turn                         |
-| `vagent.condition_fuel`      | 1,000 steps            | each condition, `where` and await guard        |
-| `vagent.maintain_backoff`    | 30s                    | re-adoption after a failed or dropped restorer |
-| `vagent.send_retries`        | 5                      | redeliveries before a delivery is abandoned    |
-| `vagent.send_retry_interval` | 1s                     | spacing of redeliveries                        |
-| `vagent.renew_fraction`      | 0.8                    | when lease renewal starts                      |
-| `vagent.ready_per_message`   | 4                      | wake turns run between two message turns       |
-| `vagent.compact_every`       | 64                     | turns between `compact()` calls                |
+| Setting                                 | Default                | Bounds what                                         |
+| --------------------------------------- | ---------------------- | --------------------------------------------------- |
+| `mesh.actor.max_actors`                 | 128                    | agents per runtime, once P7 reaps (shared mesh row) |
+| `mesh.actor.max_mailbox_messages`       | 128                    | queued messages per agent (shared mesh row)         |
+| `mesh.actor.max_outstanding_deliveries` | 4096                   | outstanding sends per runtime (shared mesh row)     |
+| `mesh.value.max_operations`             | 65,536 (`ValueLimits`) | checkpoint size, once P5 lands                      |
+| `vagent.runtime.belief_event_depth`     | 16                     | settle rounds per turn                              |
+| `vagent.runtime.condition_fuel`         | 1,000 steps            | each condition, `where` and await guard             |
+| `vagent.maintain_backoff`               | 30s                    | re-adoption after a failed or dropped restorer      |
+| `vagent.executor.send_retries`          | 5                      | redeliveries before a delivery is abandoned         |
+| `vagent.send_retry_interval`            | 1s                     | spacing of redeliveries                             |
+| `vagent.renew_fraction`                 | 0.8                    | when lease renewal starts                           |
+| `vagent.executor.ready_per_message`     | 4                      | wake turns run between two message turns            |
+| `vagent.executor.compact_every`         | 64                     | turns between `compact()` calls                     |
 
 ______________________________________________________________________
 
@@ -2326,26 +2326,26 @@ front end should be nearer vicon's, and the adapter has no measured comparison.
 The adapter holds a `MeshActorRuntime&`, the capability issuer and the host bindings, which Vortex
 code cannot reach (§1). Its duties: the steps of §4.2, hard-failure classification and recovery; the
 drain; delivery upkeep and floors (§7.3); host deliveries; the derived ready list and timer heap;
-renewal and stopping (§4.5); and scheduling at most `vagent.ready_per_message` wake turns between
-two message turns. It also installs the transport: a loopback `Sender` for same-node peers that
-calls `receive` with the owner's identity, `trustNode` for the local node, and a fixed
+renewal and stopping (§4.5); and scheduling at most `vagent.executor.ready_per_message` wake turns
+between two message turns. It also installs the transport: a loopback `Sender` for same-node peers
+that calls `receive` with the owner's identity, `trustNode` for the local node, and a fixed
 `hashcashStamp` on spawns (the validator requires one and the runtime does not check it). The host
 spawns the launcher with a source pid it mints for itself.
 
 Before the adapter/P4 design is considered complete, it must specify how mailbox work and local
 wakes share a pump, including ordinary host-delivery versus ready-intention order and due-deadline
-service. All host, timer and ready wake turns count against `vagent.ready_per_message` when messages
-are pending; an empty mailbox must not prevent due local work from running. The existing FIFO event
-and oldest-ready policies stay in force. Test arbitration with all four work sources pending; this
-is required baseline work under P4, not a promise that the current mailbox-only `pumpOne` already
-supplies it. The owed policy must be deterministic and versioned with the runtime. In addition to
-the wake ceiling, it must give already-admitted host work, ready intentions and due deadlines
-starvation-free service under continuously nonempty mailboxes. Specify a positive finite service
-bound in actor-service turns using the supported queue/population bounds; running zero wakes forever
-does not satisfy this contract. An upper quota alone proves no progress. The required bound concerns
-scheduling opportunities, not a hard real-time device or wall-clock deadline. Record/reproduce
-selected work and relevant policy decisions for replay (§18.8). U-A11 defers any urgency modifier or
-changed priority policy.
+service. All host, timer and ready wake turns count against `vagent.executor.ready_per_message` when
+messages are pending; an empty mailbox must not prevent due local work from running. The existing
+FIFO event and oldest-ready policies stay in force. Test arbitration with all four work sources
+pending; this is required baseline work under P4, not a promise that the current mailbox-only
+`pumpOne` already supplies it. The owed policy must be deterministic and versioned with the runtime.
+In addition to the wake ceiling, it must give already-admitted host work, ready intentions and due
+deadlines starvation-free service under continuously nonempty mailboxes. Specify a positive finite
+service bound in actor-service turns using the supported queue/population bounds; running zero wakes
+forever does not satisfy this contract. An upper quota alone proves no progress. The required bound
+concerns scheduling opportunities, not a hard real-time device or wall-clock deadline.
+Record/reproduce selected work and relevant policy decisions for replay (§18.8). U-A11 defers any
+urgency modifier or changed priority policy.
 
 ### 11.2 Proposed changes to existing code
 
@@ -3727,8 +3727,8 @@ ______________________________________________________________________
   to where it starts (§4.2).
 - **Agents do not leak slots, and the runtime serves agents fairly,** given P7 and P8.
 - **Reaction latency is not bounded by the language.** A handler runs when its message reaches the
-  head of the mailbox, behind queued messages and up to `vagent.ready_per_message` wake turns
-  between each.
+  head of the mailbox, behind queued messages and up to `vagent.executor.ready_per_message` wake
+  turns between each.
 - **Not claimed: lifetime replay.** The mesh logs neither inbound messages nor host deliveries, and
   agent state is not in a user's spool (V9). U-A8's optional debug extension needs a complete
   per-agent input/decision trace, pinned semantics and suppressed replay effects. Inbound messages

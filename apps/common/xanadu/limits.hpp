@@ -35,7 +35,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vagent/policy_limits.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vlace/run_limits.hpp"
 #include "common/xanadu/vortex/logic_limits.hpp"
 #include "common/xanadu/vortex/mesh_limits.hpp"
@@ -46,6 +46,7 @@
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/run_limits.hpp"
+#include "common/xanadu/vql/compile_limits.hpp"
 #include "common/xanadu/vql/run_limits.hpp"
 #include "common/xanadu/zigzag/arena_limits.hpp"
 
@@ -87,7 +88,7 @@ struct EngineLimits {
   zigzag::vortex::LogicLimits logic{};
   zigzag::vortex::ShapeLimits shape{};
   SchedulerLimits scheduler{};
-  vagent::PolicyLimits vagent{};
+  vagent::VagentLimits vagent{};
   zigzag::vortex::mesh::MeshLimits mesh{};
   // L2: the VM structs, the logic and stdlib bounds, and the run cycles of the
   // four languages.
@@ -102,6 +103,8 @@ struct EngineLimits {
   vql::VqlRunLimits vql{};
   vpl::VplRunLimits vpl{};
   vlace::VlaceLimits vlace{};
+  // L3: the VQL compile and static ceilings.
+  vql::VqlCompileLimits vqlCompile{};
   // L6: the ZigZag arena and its readers, and quotation resolution.
   zigzag::ZigzagLimits arena{};
   QuotationLimits quotation{};
@@ -153,6 +156,13 @@ struct EngineLimits {
   /// module ABI row `vortex.mesh.max_artifact_nodes`. Called by the host's
   /// live reload and by a program's start and refresh.
   void applyMesh() const;
+  /// Puts the limits of the language front ends in force for the process, as
+  /// `applyMesh` does the mesh's: the VQL compile ceilings, the vlace nesting
+  /// bounds and the vagent bounds. Each is read where it checks, so a compile
+  /// or a run begun before an edit sees it at its next check. Called by the
+  /// host's live reload and by a program's start and refresh, beside
+  /// `applyMesh`.
+  void applyLanguages() const;
   /// Puts the arena limits in force for the process (`setZigzagLimits`): an
   /// arena, decoder or reader checks them where it checks, so one made before
   /// this call sees the new values at its next check. `promotionCells`

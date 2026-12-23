@@ -191,17 +191,13 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
         specs, [&](const auto &spec) { return spec.name == name; });
   };
   const std::vector<std::pair<std::string_view, xanadu::CellValue>> expected{
-      {"vagent.max_actors", std::int64_t{128}},
-      {"vagent.max_mailbox", std::int64_t{128}},
-      {"vagent.max_deliveries", std::int64_t{4096}},
-      {"vagent.value_operations", std::int64_t{65536}},
-      {"vagent.belief_event_depth", std::int64_t{16}},
-      {"vagent.condition_fuel", std::int64_t{1000}},
+      {"vagent.runtime.belief_event_depth", std::int64_t{16}},
+      {"vagent.runtime.condition_fuel", std::int64_t{1000}},
       {"vagent.maintain_backoff", 30.0},
-      {"vagent.send_retries", std::int64_t{5}},
+      {"vagent.executor.send_retries", std::int64_t{5}},
       {"vagent.send_retry_interval", 1.0},
       {"vagent.renew_fraction", 0.8},
-      {"vagent.ready_per_message", std::int64_t{4}},
+      {"vagent.executor.ready_per_message", std::int64_t{4}},
       {kVagentCompactEvery, std::int64_t{64}},
       {"vagent.max_sources", std::int64_t{128}},
       {"vagent.max_candidates", std::int64_t{1024}},
@@ -245,7 +241,7 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_token_retention_turns", std::int64_t{256}},
       {"vagent.epistemic_verify_pending_life_turns", std::int64_t{128}},
       {"vagent.epistemic_verify_retransmit_bound_turns", std::int64_t{64}},
-      {"vagent.admission_pause_ms", std::int64_t{30000}},
+      {"vagent.runtime.admission_pause_ms", std::int64_t{30000}},
   };
   for (const auto &[name, value] : expected) {
     const auto it = find(name);
@@ -380,47 +376,42 @@ TEST(SystemDocsTest, EpistemicI4GateLedgerTokenLimitsValidateBoundaries) {
     EXPECT_EQ(AgentSettings::fromModel(model).epistemic, EpistemicLimits{});
 
     auto head = store.primaryCurrentVersion();
-    head      = xanadu::setSetting(store, head,
-                                   xanadu::settings::kVagentEpistemicGateHalfLife,
-                                   std::int64_t{128});
-    head      = xanadu::setSetting(
+    head = xanadu::setSetting(store, head, "vagent.epistemic_gate_half_life",
+                              std::int64_t{128});
+    head = xanadu::setSetting(
         store, head, xanadu::settings::kVagentEpistemicGateSuspectFraction,
         0.25);
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
-        std::int64_t{20});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_gate_suspect_min_events",
+                              std::int64_t{20});
     head = xanadu::setSetting(
         store, head, xanadu::settings::kVagentEpistemicGateFaultFraction, 0.80);
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateFaultMinEvents,
-        std::int64_t{60});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSlowHalfLife,
-        std::int64_t{2048});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_gate_fault_min_events",
+                              std::int64_t{60});
+    head =
+        xanadu::setSetting(store, head, "vagent.epistemic_gate_slow_half_life",
+                           std::int64_t{2048});
     head = xanadu::setSetting(
         store, head, xanadu::settings::kVagentEpistemicGateSlowFraction, 0.75);
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicGateSlowMinEvents,
-        std::int64_t{1024});
-    head = xanadu::setSetting(store, head,
-                              xanadu::settings::kVagentEpistemicLedgerCap,
+    head =
+        xanadu::setSetting(store, head, "vagent.epistemic_gate_slow_min_events",
+                           std::int64_t{1024});
+    head = xanadu::setSetting(store, head, "vagent.epistemic_ledger_cap",
                               std::int64_t{32});
-    head = xanadu::setSetting(store, head,
-                              xanadu::settings::kVagentEpistemicLedgerGlobalCap,
+    head = xanadu::setSetting(store, head, "vagent.epistemic_ledger_global_cap",
                               std::int64_t{512});
-    head = xanadu::setSetting(store, head,
-                              xanadu::settings::kVagentEpistemicTokenCap,
+    head = xanadu::setSetting(store, head, "vagent.epistemic_token_cap",
                               std::int64_t{16});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicTokenRetentionTurns,
-        std::int64_t{300});
-    head = xanadu::setSetting(
-        store, head, xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
-        std::int64_t{150});
-    head = xanadu::setSetting(
-        store, head,
-        xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
-        std::int64_t{100});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_token_retention_turns",
+                              std::int64_t{300});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_verify_pending_life_turns",
+                              std::int64_t{150});
+    head = xanadu::setSetting(store, head,
+                              "vagent.epistemic_verify_retransmit_bound_turns",
+                              std::int64_t{100});
     store.repointCurrentVersion(head);
     const auto customModel = xanadu::SystemStoreModel::fromStore(store);
     ASSERT_TRUE(customModel.isValid()) << customModel.validationError();
@@ -639,11 +630,13 @@ TEST(SystemDocsTest, VagentPolicySettingsFileUnderSettings) {
   const auto names = specs | std::views::transform(&xanadu::SettingSpec::name) |
                      std::ranges::to<std::set>();
   for (const std::string_view key :
-       {"vagent.ready_per_message", "vagent.journal_size",
-        "vagent.condition_turn_fuel", "vagent.max_intentions",
-        "vagent.max_timers", "vagent.max_pending", "vagent.max_host_deliveries",
-        "vagent.max_clauses_per_predicate", "vagent.max_clauses_per_goal",
-        "vagent.reclaim_deadline", "vagent.max_live_cells"}) {
+       {"vagent.executor.ready_per_message", "vagent.executor.journal_size",
+        "vagent.executor.condition_turn_fuel", "vagent.executor.max_intentions",
+        "vagent.executor.max_timers", "vagent.executor.max_pending",
+        "vagent.executor.max_host_deliveries",
+        "vagent.executor.max_clauses_per_predicate",
+        "vagent.executor.max_clauses_per_goal",
+        "vagent.executor.reclaim_deadline", "vagent.executor.max_live_cells"}) {
     const auto it = names.find(std::string(key));
     ASSERT_NE(it, names.end()) << key;
     const auto spec = std::ranges::find(specs, *it, &xanadu::SettingSpec::name);

@@ -1,5 +1,6 @@
 #include "common/xanadu/vql/static_functor_program.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -16,6 +17,9 @@ namespace {
 
 struct ProgramFailure : std::runtime_error {
   using std::runtime_error::runtime_error;
+  ProgramFailure(const std::string &message, const std::string_view row)
+      : std::runtime_error(message), limitKey(row) {}
+  std::optional<std::string_view> limitKey;
 };
 
 struct UnsupportedProgram {};
@@ -24,8 +28,15 @@ class ProgramEncoder {
 public:
   explicit ProgramEncoder(const StaticFunctorProgramLimits limits)
       : limits_(limits) {
-    if (limits_.maxNodes == 0 || limits_.maxDepth == 0 || limits_.maxWork == 0)
-      throw ProgramFailure("static functor program budget is zero");
+    if (limits_.maxNodes == 0)
+      throw ProgramFailure("static functor program budget is zero",
+                           limit::staticFunctorMaxNodes);
+    if (limits_.maxDepth == 0)
+      throw ProgramFailure("static functor program budget is zero",
+                           limit::staticFunctorMaxDepth);
+    if (limits_.maxWork == 0)
+      throw ProgramFailure("static functor program budget is zero",
+                           limits_.workKey);
   }
 
   void encode(std::span<const PathStep> steps) {
@@ -58,15 +69,18 @@ public:
 private:
   void charge(const std::size_t amount = 1) {
     if (amount > limits_.maxWork - work_)
-      throw ProgramFailure("static functor program work budget exhausted");
+      throw ProgramFailure("static functor program work budget exhausted",
+                           limits_.workKey);
     work_ += amount;
   }
 
   void tick(const std::size_t depth) {
     if (depth > limits_.maxDepth)
-      throw ProgramFailure("static functor program AST depth budget exhausted");
+      throw ProgramFailure("static functor program AST depth budget exhausted",
+                           limit::staticFunctorMaxDepth);
     if (nodes_ >= limits_.maxNodes)
-      throw ProgramFailure("static functor program AST node budget exhausted");
+      throw ProgramFailure("static functor program AST node budget exhausted",
+                           limit::staticFunctorMaxNodes);
     ++nodes_;
     charge();
   }
@@ -513,14 +527,16 @@ normalizeStaticFunctorProgram(const std::span<const PathStep> steps,
     const auto scope =
         analyzeFrameStaticFunctorScope(steps, {.maxNodes = limits.maxNodes,
                                                .maxDepth = limits.maxDepth,
-                                               .maxWork  = limits.maxWork});
+                                               .maxWork  = limits.maxWork,
+                                               .workKey  = limits.workKey});
     if (!scope)
-      return std::unexpected(StaticFunctorProgramError{scope.error().message});
+      return std::unexpected(StaticFunctorProgramError{scope.error().message,
+                                                       scope.error().limitKey});
     if (scope->refusalReason) return std::optional<StaticFunctorProgram>{};
 
     if (scope->workUnits >= limits.maxWork)
       return std::unexpected(StaticFunctorProgramError{
-          "static functor program work budget exhausted"});
+          "static functor program work budget exhausted", limits.workKey});
     auto remainingLimits = limits;
     remainingLimits.maxWork -= scope->workUnits;
     ProgramEncoder encoder(remainingLimits);
@@ -540,7 +556,10 @@ normalizeStaticFunctorProgram(const std::span<const PathStep> steps,
   } catch (const UnsupportedProgram &) {
     return std::optional<StaticFunctorProgram>{};
   } catch (const std::exception &error) {
-    return std::unexpected(StaticFunctorProgramError{error.what()});
+    const auto *failure = dynamic_cast<const ProgramFailure *>(&error);
+    return std::unexpected(StaticFunctorProgramError{
+        error.what(),
+        failure != nullptr ? failure->limitKey : zigzag::limitKeyOf(error)});
   }
 }
 

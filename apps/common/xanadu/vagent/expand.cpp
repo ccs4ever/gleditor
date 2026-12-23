@@ -554,7 +554,9 @@ private:
       report(Diagnostic{DiagnosticCode::InvalidDeclaration,
                         "code\"…\" nesting exceeds "
                         "CheckLimits::maxExpansionDepth",
-                        literalExpr.loc},
+                        literalExpr.loc,
+                        {},
+                        limit::kCheckMaxExpansionDepth},
              site.chain);
       return;
     }
@@ -787,7 +789,10 @@ private:
     Expr &node = *slot;
     if (++splices_ > limits_.check.maxSplices) {
       report(Diagnostic{DiagnosticCode::InvalidDeclaration,
-                        "expansion exceeds CheckLimits::maxSplices", node.loc},
+                        "expansion exceeds CheckLimits::maxSplices",
+                        node.loc,
+                        {},
+                        limit::kCheckMaxSplices},
              site.chain);
       spliceReported_.insert(&node);
       return;
@@ -796,7 +801,9 @@ private:
       report(Diagnostic{DiagnosticCode::InvalidDeclaration,
                         "splice expansion exceeds "
                         "CheckLimits::maxExpansionDepth",
-                        node.loc},
+                        node.loc,
+                        {},
+                        limit::kCheckMaxExpansionDepth},
              site.chain);
       spliceReported_.insert(&node);
       return;
@@ -1205,7 +1212,10 @@ private:
     }
     if (++splices_ > limits_.check.maxSplices) {
       report(Diagnostic{DiagnosticCode::InvalidDeclaration,
-                        "expansion exceeds CheckLimits::maxSplices", node.loc},
+                        "expansion exceeds CheckLimits::maxSplices",
+                        node.loc,
+                        {},
+                        limit::kCheckMaxSplices},
              site.chain);
       return;
     }
@@ -1213,7 +1223,9 @@ private:
       report(Diagnostic{DiagnosticCode::InvalidDeclaration,
                         "template expansion exceeds "
                         "CheckLimits::maxExpansionDepth",
-                        node.loc},
+                        node.loc,
+                        {},
+                        limit::kCheckMaxExpansionDepth},
              site.chain);
       return;
     }

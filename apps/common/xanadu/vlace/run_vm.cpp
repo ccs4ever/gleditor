@@ -66,8 +66,6 @@ private:
 /// VLace run leaves no trace in a VM shared with other languages. The cycle
 /// and frame-depth budgets are what bound a VLace run; the closure ceilings
 /// only keep the VM's limits from firing first.
-inline constexpr std::size_t closureValueCeiling       = 1U << 24;
-inline constexpr std::size_t closureEnvironmentCeiling = 1U << 28;
 
 /// The VM counts every backing cell its frames ever allocate, across all runs
 /// of its lifetime, against FrameLimits::maxBackingCells (1,048,576 by
@@ -105,9 +103,9 @@ public:
     vm_.setFrameLimits(frame);
     auto closure = closure_;
     closure.maxValuesCreated =
-        std::max(closure.maxValuesCreated, closureValueCeiling);
-    closure.maxEnvironmentCellsCreated =
-        std::max(closure.maxEnvironmentCellsCreated, closureEnvironmentCeiling);
+        std::max(closure.maxValuesCreated, limits.maxClosureValues);
+    closure.maxEnvironmentCellsCreated = std::max(
+        closure.maxEnvironmentCellsCreated, limits.maxClosureEnvironmentCells);
     vm_.setClosureLimits(closure);
   }
   RunLimits(const RunLimits &)            = delete;

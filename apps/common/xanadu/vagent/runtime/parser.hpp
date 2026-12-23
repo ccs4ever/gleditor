@@ -49,6 +49,8 @@ struct ParseError {
   ParseErrorCode code{ParseErrorCode::UnexpectedToken};
   std::string message;
   SourceLocation loc{};
+  /// The `system://settings` row a limit stop names; empty otherwise.
+  std::string_view limitKey{};
 };
 
 /// "line:col: Code: message"
@@ -88,8 +90,10 @@ private:
   /// Optional trailing `keeping children` of `stop` and `terminate`.
   [[nodiscard]] bool parseKeepingChildren();
   [[noreturn]] void fail(ParseErrorCode code, std::string message,
-                         SourceLocation loc) const;
-  [[noreturn]] void failHere(ParseErrorCode code, std::string message) const;
+                         SourceLocation loc,
+                         std::string_view limitKey = {}) const;
+  [[noreturn]] void failHere(ParseErrorCode code, std::string message,
+                             std::string_view limitKey = {}) const;
 
   /// The newline rule of §8.1 for the token at `index`: inside a block, a
   /// newline before it ends the statement unless it continues it.

@@ -141,12 +141,12 @@ public:
     return agents_;
   }
 
-  /// `vagent.belief_event_depth` for agents instantiated afterwards.
+  /// `vagent.runtime.belief_event_depth` for agents instantiated afterwards.
   CompiledProgram *setBeliefEventDepth(std::size_t rounds) noexcept {
     beliefEventDepth_ = rounds;
     return this;
   }
-  /// `vagent.condition_fuel` for agents instantiated afterwards.
+  /// `vagent.runtime.condition_fuel` for agents instantiated afterwards.
   CompiledProgram *setConditionFuel(std::size_t fuel) noexcept {
     conditionFuel_ = fuel;
     return this;
@@ -191,8 +191,10 @@ private:
   std::shared_ptr<xanadu::Store> programStore_;
   std::shared_ptr<zigzag::Manifold> programManifold_;
   std::map<std::string, CompiledAgent> agents_;
-  std::size_t beliefEventDepth_{kDefaultBeliefEventDepth};
-  std::size_t conditionFuel_{kDefaultConditionFuel};
+  std::size_t beliefEventDepth_{
+      static_cast<std::size_t>(vagentLimits()->runtime.beliefEventDepth)};
+  std::size_t conditionFuel_{
+      static_cast<std::size_t>(vagentLimits()->runtime.conditionFuel)};
   std::int64_t maintainBackoffMs_{kDefaultMaintainBackoffMs};
 };
 
@@ -214,7 +216,7 @@ public:
     ClusterSettings clusterSettings{};
     /// Per-turn instruction budget granted to every agent. Compiled routines
     /// are long straight-line opcode graphs, so the default is generous.
-    std::uint64_t maxInstructions{10'000'000};
+    std::uint64_t maxInstructions{vagentLimits()->runtime.maxInstructions};
     /// Optional test hooks.
     AgentClock clock{AgentClock::system()};
     /// Replace `clock` with one that starts at the system time and moves only

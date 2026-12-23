@@ -333,9 +333,9 @@ public:
 
   bool queueFrame(const std::shared_ptr<PeerConnection> &conn,
                   std::string_view payload) {
-    if (payload.size() > kMaxClusterMessageBytes) return false;
+    if (payload.size() > maxClusterMessageBytes()) return false;
     if (conn->egressQueue.size() + payload.size() + 4 >
-        kMaxPeerEgressBufferBytes) {
+        maxPeerEgressBufferBytes()) {
       return false;
     }
 
@@ -458,7 +458,7 @@ public:
           conn->headerBuf.clear();
 
           if (conn->expectedBodyLen == 0 ||
-              conn->expectedBodyLen > kMaxClusterMessageBytes) {
+              conn->expectedBodyLen > maxClusterMessageBytes()) {
             conn->connected = false;
             conn->fd.reset();
             return;
@@ -623,7 +623,7 @@ public:
 
     // Pumping phase: bounded turns per tick
     std::size_t turns = 0;
-    while (turns < kMaxTurnsPerPoll && owner_.host_->pump(1) > 0) {
+    while (turns < maxTurnsPerPoll() && owner_.host_->pump(1) > 0) {
       ++turns;
     }
 

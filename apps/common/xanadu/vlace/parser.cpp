@@ -598,7 +598,7 @@ public:
   NestingScope &operator=(const NestingScope &) = delete;
   ~NestingScope() { --depth_; }
   [[nodiscard]] bool exceeded() const noexcept {
-    return depth_ > maxParseNesting;
+    return depth_ > maxParseNesting();
   }
 
 private:
@@ -615,10 +615,12 @@ std::expected<Expr, ParseError> Parser::parseExpr() {
   case TokenKind::KwFn: {
     const NestingScope scope(depth_);
     if (scope.exceeded()) {
-      return err(CompileError::BudgetExhausted,
-                 "expression nesting exceeds " +
-                     std::to_string(maxParseNesting) + " levels",
-                 cur_.loc);
+      auto stop             = err(CompileError::BudgetExhausted,
+                                  "expression nesting exceeds " +
+                                      std::to_string(maxParseNesting()) + " levels",
+                                  cur_.loc);
+      stop.error().limitKey = kVlaceExprMaxNestingKey;
+      return stop;
     }
     switch (cur_.kind) {
     case TokenKind::KwLet:
@@ -643,10 +645,12 @@ std::expected<Expr, ParseError> Parser::parseExpr() {
 std::expected<Expr, ParseError> Parser::parseOpExpr(int minLevel) {
   const NestingScope scope(depth_);
   if (scope.exceeded()) {
-    return err(CompileError::BudgetExhausted,
-               "expression nesting exceeds " + std::to_string(maxParseNesting) +
-                   " levels",
-               cur_.loc);
+    auto stop             = err(CompileError::BudgetExhausted,
+                                "expression nesting exceeds " +
+                                    std::to_string(maxParseNesting()) + " levels",
+                                cur_.loc);
+    stop.error().limitKey = kVlaceExprMaxNestingKey;
+    return stop;
   }
   auto left = parseApp();
   if (!left) return std::unexpected(left.error());
