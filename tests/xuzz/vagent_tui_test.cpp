@@ -302,7 +302,6 @@ TEST(AgentTuiTest, QueryErrorReplacesStaleResultsAndMarksDirty) {
   EXPECT_TRUE(tui.queryPagination().solutionBuffer.empty());
 }
 
-
 // -- 4. AgentTui Orchestrating Pane & Commands Tests -------------------------
 
 TEST(AgentTuiTest, OrchestratingPaneCommandsAndLifecycle) {
@@ -921,14 +920,12 @@ TEST(AgentTuiSettings, HistorySizeBoundsSubmissionHistoriesAndRecall) {
   tui.handleInput(KeyEvent{KeyCode::Char, ':'});
   ASSERT_EQ(tui.inputMode(), InputMode::Edit);
   feed("alpha\nbeta\ngamma\n");
-  EXPECT_EQ(tui.commandHistory(),
-            (std::vector<std::string>{"beta", "gamma"}));
+  EXPECT_EQ(tui.commandHistory(), (std::vector<std::string>{"beta", "gamma"}));
 
   // Pressing Up past the oldest retained entry stops on it.
   press(KeyCode::Up, 5);
   feed("\n");
-  EXPECT_EQ(tui.commandHistory(),
-            (std::vector<std::string>{"gamma", "beta"}));
+  EXPECT_EQ(tui.commandHistory(), (std::vector<std::string>{"gamma", "beta"}));
 
   // Down past the newest entry restores the (empty) draft: Enter submits
   // nothing.
@@ -937,8 +934,7 @@ TEST(AgentTuiSettings, HistorySizeBoundsSubmissionHistoriesAndRecall) {
   const auto logSize = tui.actionLog().size();
   feed("\n");
   EXPECT_EQ(tui.actionLog().size(), logSize);
-  EXPECT_EQ(tui.commandHistory(),
-            (std::vector<std::string>{"gamma", "beta"}));
+  EXPECT_EQ(tui.commandHistory(), (std::vector<std::string>{"gamma", "beta"}));
 
   // Query history.
   tui.setPane(Pane::Querying);

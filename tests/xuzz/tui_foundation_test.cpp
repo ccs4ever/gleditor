@@ -51,19 +51,29 @@ TEST(TuiFoundationScreenBuffer, PutStringDecodesUtf8AndLineRoundTrips) {
 TEST(TuiFoundationScreenBuffer, PutStringBadContinuationKeepsAscii) {
   VirtualScreenBuffer buf(20, 2);
   // A 2-byte lead followed by ASCII must not swallow the ASCII byte.
-  buf.putString(0, 0, "\xC3" "A");
+  buf.putString(0, 0,
+                "\xC3"
+                "A");
   EXPECT_EQ(buf.line(0), "?A");
   // A 3-byte sequence cut short by ASCII yields a single replacement.
-  buf.putString(0, 1, "\xE2\x96" "B");
+  buf.putString(0, 1,
+                "\xE2\x96"
+                "B");
   EXPECT_EQ(buf.line(1), "?B");
 }
 
 TEST(TuiFoundationScreenBuffer, PutStringStrayContinuationAndInvalidLeads) {
   VirtualScreenBuffer buf(20, 3);
-  buf.putString(0, 0, "\x80" "z");
+  buf.putString(0, 0,
+                "\x80"
+                "z");
   EXPECT_EQ(buf.line(0), "?z");
   // 0xF5..0xFF can never start a scalar value.
-  buf.putString(0, 1, "\xF5" "x" "\xFF" "y");
+  buf.putString(0, 1,
+                "\xF5"
+                "x"
+                "\xFF"
+                "y");
   EXPECT_EQ(buf.line(1), "?x?y");
   // Truncated at end of input.
   buf.putString(0, 2, "ab\xF0\x9F\x98");
@@ -73,15 +83,23 @@ TEST(TuiFoundationScreenBuffer, PutStringStrayContinuationAndInvalidLeads) {
 TEST(TuiFoundationScreenBuffer, PutStringRejectsNonScalarEncodings) {
   VirtualScreenBuffer buf(20, 4);
   // Overlong encodings of '/' (U+002F).
-  buf.putString(0, 0, "\xC0\xAF" "a");
+  buf.putString(0, 0,
+                "\xC0\xAF"
+                "a");
   EXPECT_EQ(buf.line(0), "??a");
-  buf.putString(0, 1, "\xE0\x80\xAF" "b");
+  buf.putString(0, 1,
+                "\xE0\x80\xAF"
+                "b");
   EXPECT_EQ(buf.line(1), "???b");
   // UTF-16 surrogate U+D800.
-  buf.putString(0, 2, "\xED\xA0\x80" "c");
+  buf.putString(0, 2,
+                "\xED\xA0\x80"
+                "c");
   EXPECT_EQ(buf.line(2), "???c");
   // Above U+10FFFF.
-  buf.putString(0, 3, "\xF4\x90\x80\x80" "d");
+  buf.putString(0, 3,
+                "\xF4\x90\x80\x80"
+                "d");
   EXPECT_EQ(buf.line(3), "????d");
 }
 
@@ -252,8 +270,7 @@ TEST(TuiFoundationScreenBuffer, DrawBoxClipsMultibyteTitleAtCharBoundary) {
   // bytes, and never split a sequence into a '?' replacement.
   buf.drawBox(0, 0, 9, 3, BorderStyle::Ascii, {},
               "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9");
-  EXPECT_EQ(buf.line(0),
-            "+ \xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9 +");
+  EXPECT_EQ(buf.line(0), "+ \xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9 +");
 }
 
 TEST(TuiFoundationScreenBuffer, DrawBoxClipsWideTitleByRenderedWidth) {

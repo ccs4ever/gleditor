@@ -110,7 +110,7 @@ void putCursesCell(int x, int y, const ScreenCell &cell) {
   // setcchar takes the colour pair separately from the video attributes.
   const attr_t attrs = static_cast<attr_t>(toCursesAttrs(cell.style)) &
                        ~static_cast<attr_t>(A_COLOR);
-  const auto pair    = static_cast<short>(cursesPair(cell.style));
+  const auto pair = static_cast<short>(cursesPair(cell.style));
   cchar_t wcval{};
   if (setcchar(&wcval, text, attrs, pair, nullptr) == OK) {
     mvwadd_wch(stdscr, y, x, &wcval);
@@ -122,9 +122,9 @@ void putCursesCell(int x, int y, const ScreenCell &cell) {
 std::optional<CellSpan> clipRowCells(const VirtualScreenBuffer &screen, int y,
                                      int x, int w) noexcept {
   const std::span<const ScreenCell> cells = screen.row(y);
-  const long long start = std::max<long long>(x, 0);
-  const long long end   = std::min<long long>(static_cast<long long>(x) + w,
-                                            static_cast<long long>(cells.size()));
+  const long long start                   = std::max<long long>(x, 0);
+  const long long end                     = std::min<long long>(
+      static_cast<long long>(x) + w, static_cast<long long>(cells.size()));
   if (start >= end) return std::nullopt;
   return CellSpan{static_cast<int>(start),
                   cells.subspan(static_cast<std::size_t>(start),

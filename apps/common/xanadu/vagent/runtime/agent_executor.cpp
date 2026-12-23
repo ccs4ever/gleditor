@@ -3053,8 +3053,7 @@ void AgentExecutor::spawnChild(State &state, WorkerContext &context,
   params.set(std::string(kWireSpawnParent), WireValue::text(state.name));
   params.set(std::string(kWireSpawnArgs), WireValue::record(item.args));
   params.set(std::string(kWireSpawnAgent), WireValue::text(item.agentType));
-  if (secret)
-    params.set(std::string(kWireSpawnLink), WireValue::text(*secret));
+  if (secret) params.set(std::string(kWireSpawnLink), WireValue::text(*secret));
   auto parameters   = encodeValue(WireValue::record(std::move(params)));
   const auto failed = [&] {
     bumpStat(state, kStatSpawnFailed);

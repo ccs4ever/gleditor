@@ -110,8 +110,8 @@ std::size_t appendBoundedHistory(std::vector<std::string> &history,
   }
   if (history.size() >= limit) {
     history.erase(history.begin(),
-                  history.begin() + static_cast<std::ptrdiff_t>(
-                                        history.size() - limit + 1));
+                  history.begin() +
+                      static_cast<std::ptrdiff_t>(history.size() - limit + 1));
   }
   history.push_back(std::move(entry));
   return history.size();

@@ -72,8 +72,8 @@ Utf8Decoded decodeUtf8(std::string_view text, std::size_t i) noexcept {
 
   for (std::size_t j = 1; j < seqLen; ++j) {
     if (i + j >= text.size()) return {U'?', j};
-    const auto b      = static_cast<char32_t>(
-        static_cast<unsigned char>(text[i + j]));
+    const auto b =
+        static_cast<char32_t>(static_cast<unsigned char>(text[i + j]));
     const char32_t lo = j == 1 ? secondLo : char32_t{0x80};
     const char32_t hi = j == 1 ? secondHi : char32_t{0xBF};
     if (b < lo || b > hi) return {U'?', j};
