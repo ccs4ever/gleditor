@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/communications.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 
 namespace xanadu::evidence {
 
@@ -55,22 +56,39 @@ struct IrcConnectionConfig {
                                                  "batch", "echo-message",
                                                  "draft/chathistory"};
   std::optional<IrcCredentialLease> sasl;
-  std::size_t maxLineBytes{8192};
-  std::size_t maxTagBytes{4096};
-  std::size_t maxBatchDepth{16};
-  std::size_t maxEvents{4096};
-  std::size_t maxReadTargets{256};
+  std::size_t maxLineBytes{IrcLimits{}.maxLineBytes};
+  std::size_t maxTagBytes{IrcLimits{}.maxTagBytes};
+  std::size_t maxBatchDepth{IrcLimits{}.maxBatchDepth};
+  std::size_t maxEvents{IrcLimits{}.maxEvents};
+  std::size_t maxReadTargets{IrcLimits{}.maxReadTargets};
   // Aggregate, session-wide cache limits for unacknowledged owner-thread reads.
-  std::size_t maxPendingReads{64};
-  std::size_t maxPendingRecords{4096};
-  std::size_t maxPendingBytes{1024 * 1024};
-  std::chrono::milliseconds timeout{10000};
+  std::size_t maxPendingReads{IrcLimits{}.maxPendingReads};
+  std::size_t maxPendingRecords{IrcLimits{}.maxPendingRecords};
+  std::size_t maxPendingBytes{IrcLimits{}.maxPendingBytes};
+  std::chrono::milliseconds timeout{IrcLimits{}.timeoutMs};
 };
+
+/// @p config with the IRC bounds in force now (`evidence.irc.*`): what a
+/// connection made now is bounded by, unless its owner names its own.
+[[nodiscard]] inline IrcConnectionConfig
+ircConfigInForce(IrcConnectionConfig config = {}) {
+  const auto &irc          = evidenceLimits().irc;
+  config.maxLineBytes      = irc.maxLineBytes;
+  config.maxTagBytes       = irc.maxTagBytes;
+  config.maxBatchDepth     = irc.maxBatchDepth;
+  config.maxEvents         = irc.maxEvents;
+  config.maxReadTargets    = irc.maxReadTargets;
+  config.maxPendingReads   = irc.maxPendingReads;
+  config.maxPendingRecords = irc.maxPendingRecords;
+  config.maxPendingBytes   = irc.maxPendingBytes;
+  config.timeout           = std::chrono::milliseconds{irc.timeoutMs};
+  return config;
+}
 
 struct IrcHistoryRequest {
   std::string target;
   std::string afterMessageId;
-  std::size_t limit{1000};
+  std::size_t limit{IrcLimits{}.maxHistoryMessages};
 };
 
 struct IrcJoinAuthority {

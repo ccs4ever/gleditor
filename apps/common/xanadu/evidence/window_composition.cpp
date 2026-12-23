@@ -15,11 +15,47 @@ namespace {
 using RecordMap  = std::unordered_map<RecordId, Record>;
 using ChildIndex = std::unordered_map<RecordId, std::vector<RecordId>>;
 
-WindowCompositionError
-failure(const WindowCompositionErrorCode code, std::string message,
-        const std::optional<std::size_t> occurrence = {}) {
-  return {
-      .code = code, .message = std::move(message), .occurrence = occurrence};
+WindowCompositionError failure(const WindowCompositionErrorCode code,
+                               std::string message,
+                               const std::optional<std::size_t> occurrence = {},
+                               const std::string_view limit = {}) {
+  return {.code       = code,
+          .message    = std::move(message),
+          .occurrence = occurrence,
+          .limit      = limit.empty() ? limitKeyOf(code) : limit};
+}
+
+/// The row the window kernel's limit error is the bound of.
+std::string_view kernelLimitKey(const vql::WindowErrorCode code) {
+  switch (code) {
+  case vql::WindowErrorCode::SourceGapLimitExceeded:
+    return evidence_key::window_maxSourceGaps;
+  case vql::WindowErrorCode::SourceGapByteLimitExceeded:
+    return evidence_key::window_maxSourceGapBytes;
+  case vql::WindowErrorCode::InputLimitExceeded:
+    return evidence_key::window_maxInputOccurrences;
+  case vql::WindowErrorCode::KeyByteLimitExceeded:
+    return evidence_key::window_maxKeyBytes;
+  default:
+    return {};
+  }
+}
+
+/// The rows a window request carries, so the request is checked against them.
+WindowCompositionLimits
+windowLimitsOf(const SqliteObservationWindowRequest &request) {
+  WindowCompositionLimits limits;
+  limits.maxInputOccurrences  = request.maxInputOccurrences;
+  limits.maxSourceGaps        = request.maxSourceGaps;
+  limits.maxSourceGapBytes    = request.maxSourceGapBytes;
+  limits.maxKeyBytes          = request.maxKeyBytes;
+  limits.maxOutputOccurrences = request.maxOutputOccurrences;
+  limits.maxWork              = request.maxWork;
+  limits.maxScanRecords       = request.maxScanRecords;
+  limits.maxScanBytes         = request.maxScanBytes;
+  limits.maxRetainedRecords   = request.maxRetainedRecords;
+  limits.maxMetadataBytes     = request.maxMetadataBytes;
+  return limits;
 }
 
 bool addWithin(std::size_t &total, const std::size_t amount,
@@ -228,6 +264,41 @@ timestampStateName(const vql::WindowTimestampState state) noexcept {
 
 } // namespace
 
+std::string_view limitKeyOf(const WindowCompositionErrorCode code) noexcept {
+  switch (code) {
+  case WindowCompositionErrorCode::ScanLimitExceeded:
+    return evidence_key::window_maxScanRecords;
+  case WindowCompositionErrorCode::ScanByteLimitExceeded:
+    return evidence_key::window_maxScanBytes;
+  case WindowCompositionErrorCode::SourceGapLimitExceeded:
+    return evidence_key::window_maxSourceGaps;
+  case WindowCompositionErrorCode::SourceGapByteLimitExceeded:
+    return evidence_key::window_maxSourceGapBytes;
+  case WindowCompositionErrorCode::KeyByteLimitExceeded:
+    return evidence_key::window_maxKeyBytes;
+  case WindowCompositionErrorCode::RetainedRecordLimitExceeded:
+    return evidence_key::window_maxRetainedRecords;
+  case WindowCompositionErrorCode::MetadataLimitExceeded:
+    return evidence_key::window_maxMetadataBytes;
+  default:
+    return {};
+  }
+}
+
+void applyWindowLimitsInForce(SqliteObservationWindowRequest &request) {
+  const auto &limits           = evidenceLimits().window;
+  request.maxInputOccurrences  = limits.maxInputOccurrences;
+  request.maxSourceGaps        = limits.maxSourceGaps;
+  request.maxSourceGapBytes    = limits.maxSourceGapBytes;
+  request.maxKeyBytes          = limits.maxKeyBytes;
+  request.maxOutputOccurrences = limits.maxOutputOccurrences;
+  request.maxWork              = limits.maxWork;
+  request.maxScanRecords       = limits.maxScanRecords;
+  request.maxScanBytes         = limits.maxScanBytes;
+  request.maxRetainedRecords   = limits.maxRetainedRecords;
+  request.maxMetadataBytes     = limits.maxMetadataBytes;
+}
+
 std::expected<PreparedObservationWindow, WindowCompositionError>
 prepareSqliteObservationWindow(const EvidenceCase &evidence,
                                const SqliteObservationWindowRequest &request) {
@@ -242,6 +313,11 @@ prepareSqliteObservationWindow(const EvidenceCase &evidence,
     return std::unexpected(failure(
         WindowCompositionErrorCode::InvalidRequest,
         "SQLite observation window request is incomplete or unbounded"));
+  const auto asked = windowLimitsOf(request);
+  if (const auto *over = firstOverMax(kWindowCompositionLimitRows, asked))
+    return std::unexpected(failure(WindowCompositionErrorCode::InvalidRequest,
+                                   overMaxText(*over, over->get(asked)),
+                                   std::nullopt, over->key));
   auto scanned =
       boundedRecords(evidence, request.maxScanRecords, request.maxScanBytes);
   if (!scanned) return std::unexpected(scanned.error());
@@ -504,8 +580,9 @@ evaluateObservationWindow(const ObservationWindowEvaluation &evaluation) {
         result.error().code == vql::WindowErrorCode::LateDataRejected
             ? WindowCompositionErrorCode::LateDataRejected
             : WindowCompositionErrorCode::KernelFailure;
-    return std::unexpected(
-        failure(code, result.error().message, result.error().occurrence));
+    return std::unexpected(failure(code, result.error().message,
+                                   result.error().occurrence,
+                                   kernelLimitKey(result.error().code)));
   }
   return *result;
 }

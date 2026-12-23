@@ -19,10 +19,13 @@
 namespace xanadu::evidence {
 namespace {
 
-constexpr std::size_t maxSerializedBytes      = 32 * 1024 * 1024;
-constexpr std::size_t maxEnvelopeItems        = 1024;
-constexpr std::size_t maxEnvelopeAddressBytes = 4096;
-constexpr auto maxTimeout                     = std::chrono::minutes(5);
+// The first SMTP row (the timeout) a profile asks too much of, or null: the
+// profile's timeout is its own, so it is checked against the row's maximum.
+const LimitRow<SmtpLimits> *timeoutOverMax(const long timeoutMs) noexcept {
+  SmtpLimits asked;
+  asked.timeoutMs = timeoutMs;
+  return firstOverMax(kSmtpLimitRows, asked);
+}
 
 struct CurlDeleter {
   void operator()(CURL *handle) const noexcept {
@@ -61,8 +64,9 @@ struct ProtocolTrace {
   int dataCommandResponseCode{};
 };
 
-bool safeEnvelopeAddress(std::string_view address) noexcept {
-  if (address.empty() || address.size() > maxEnvelopeAddressBytes) return false;
+bool safeEnvelopeAddress(std::string_view address,
+                         const std::size_t maxAddressBytes) noexcept {
+  if (address.empty() || address.size() > maxAddressBytes) return false;
   return std::ranges::none_of(address, [](const unsigned char ch) {
     return ch <= 0x20 || ch >= 0x7f || ch == '<' || ch == '>' || ch == '\0';
   });
@@ -185,19 +189,23 @@ smtpSubmissionProblem(const SmtpSubmissionProfile &profile,
   if (!validMailToken(profile.accountScope))
     return "SMTP account scope is invalid";
   if (profile.timeoutMilliseconds <= 0 ||
-      profile.timeoutMilliseconds > maxTimeout.count() * 60'000)
-    return "SMTP timeout is outside its supported range";
+      timeoutOverMax(profile.timeoutMilliseconds))
+    return "SMTP timeout is outside its supported range "
+           "(evidence.smtp.timeout_ms)";
   if (profile.caBundlePath.find('\0') != std::string::npos)
     return "SMTP CA bundle path contains NUL";
-  if (draft.bytes.empty() || draft.bytes.size() > maxSerializedBytes)
-    return "serialized mail draft exceeds its byte budget";
+  const auto bounds = evidenceLimits().smtp;
+  if (draft.bytes.empty() || draft.bytes.size() > bounds.maxMessageBytes)
+    return "serialized mail draft exceeds evidence.smtp.max_message_bytes";
+  if (draft.envelopeRecipients.size() > bounds.maxRecipients)
+    return "SMTP envelope exceeds evidence.smtp.max_recipients";
   if (draft.envelopeRecipients.empty() ||
-      draft.envelopeRecipients.size() > maxEnvelopeItems ||
-      !safeEnvelopeAddress(draft.envelopeFrom) ||
-      std::ranges::any_of(draft.envelopeRecipients, [](const auto &address) {
-        return !safeEnvelopeAddress(address);
+      !safeEnvelopeAddress(draft.envelopeFrom, bounds.maxAddressBytes) ||
+      std::ranges::any_of(draft.envelopeRecipients, [&](const auto &address) {
+        return !safeEnvelopeAddress(address, bounds.maxAddressBytes);
       }))
-    return "SMTP envelope is invalid or exceeds its recipient budget";
+    return "SMTP envelope is invalid or exceeds "
+           "evidence.smtp.max_address_bytes";
   if (draft.messageId.empty() || draft.correlationId.empty() ||
       draft.messageId.find_first_of("\r\n") != std::string::npos ||
       draft.correlationId.find_first_of("\r\n") != std::string::npos ||
@@ -220,19 +228,24 @@ SmtpSubmissionResult submitSmtp(const SmtpSubmissionProfile &profile,
                                 const MailSubmissionAuthority &authority,
                                 const std::atomic_bool &cancellation) {
   SmtpSubmissionResult result{.correlationId = draft.correlationId};
+  // One submission is one job: the bounds are read once, here.
+  const auto jobLimits = evidenceLimits();
+  const auto &bounds   = jobLimits.smtp;
   const auto endpoint =
       canonicalMailEndpoint(profile.serverUrl, "smtps", "smtp");
   if (!endpoint || endpoint->authority != profile.serverAuthority ||
       endpoint->authority != authority.serverAuthority ||
       !validMailToken(profile.accountScope) ||
       authority.accountScope != profile.accountScope || draft.bytes.empty() ||
-      draft.bytes.size() > maxSerializedBytes ||
+      draft.bytes.size() > bounds.maxMessageBytes ||
       draft.envelopeRecipients.empty() ||
-      draft.envelopeRecipients.size() > maxEnvelopeItems ||
-      !safeEnvelopeAddress(draft.envelopeFrom) ||
-      std::ranges::any_of(
-          draft.envelopeRecipients,
-          [](const auto &address) { return !safeEnvelopeAddress(address); }) ||
+      draft.envelopeRecipients.size() > bounds.maxRecipients ||
+      !safeEnvelopeAddress(draft.envelopeFrom, bounds.maxAddressBytes) ||
+      std::ranges::any_of(draft.envelopeRecipients,
+                          [&](const auto &address) {
+                            return !safeEnvelopeAddress(address,
+                                                        bounds.maxAddressBytes);
+                          }) ||
       !authority.revoked ||
       authority.revoked->load(std::memory_order_relaxed) ||
       std::chrono::steady_clock::now() >= authority.expiresAt ||
@@ -274,11 +287,10 @@ SmtpSubmissionResult submitSmtp(const SmtpSubmissionProfile &profile,
     return result;
   }
   if (profile.timeoutMilliseconds <= 0 ||
-      profile.timeoutMilliseconds >
-          std::chrono::duration_cast<std::chrono::milliseconds>(maxTimeout)
-              .count()) {
+      timeoutOverMax(profile.timeoutMilliseconds)) {
     result.state          = SmtpTransactionState::Failed;
-    result.safeDiagnostic = "SMTP timeout is outside its permitted bound";
+    result.safeDiagnostic = "SMTP timeout is outside its permitted bound "
+                            "(evidence.smtp.timeout_ms)";
     return result;
   }
 #if LIBCURL_VERSION_NUM < 0x080200
@@ -347,8 +359,9 @@ SmtpSubmissionResult submitSmtp(const SmtpSubmissionProfile &profile,
   curl_easy_setopt(handle.get(), CURLOPT_FOLLOWLOCATION, 0L);
   curl_easy_setopt(handle.get(), CURLOPT_PROXY, "");
   curl_easy_setopt(handle.get(), CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(handle.get(), CURLOPT_CONNECTTIMEOUT_MS,
-                   std::min<long>(timeout, 15000));
+  curl_easy_setopt(
+      handle.get(), CURLOPT_CONNECTTIMEOUT_MS,
+      std::min<long>(timeout, jobLimits.mailConnect.connectTimeoutMs));
   curl_easy_setopt(handle.get(), CURLOPT_TIMEOUT_MS, timeout);
   curl_easy_setopt(handle.get(), CURLOPT_SSL_VERIFYPEER, 1L);
   curl_easy_setopt(handle.get(), CURLOPT_SSL_VERIFYHOST, 2L);

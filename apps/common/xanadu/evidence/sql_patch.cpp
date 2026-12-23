@@ -35,6 +35,7 @@ struct ProgressContext {
   const std::atomic_bool *cancel{};
   const EffectAuthority *authority{};
   Clock::time_point deadline;
+  std::size_t maxBusyRetries{};
 };
 
 bool stopped(const ProgressContext &context) {
@@ -49,7 +50,9 @@ int progress(void *opaque) {
 
 int busy(void *opaque, int priorAttempts) {
   const auto &context = *static_cast<const ProgressContext *>(opaque);
-  if (stopped(context) || priorAttempts >= 1000) return 0;
+  if (stopped(context) ||
+      static_cast<std::size_t>(priorAttempts) >= context.maxBusyRetries)
+    return 0;
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   return stopped(context) ? 0 : 1;
 }
@@ -221,6 +224,7 @@ EffectResult executeSqlPatch(const EffectRequest &request,
         request.limits.maxInputBytes -
             std::min(inputBytes,
                      static_cast<std::size_t>(request.limits.maxInputBytes))) {
+      result.limit = std::string(evidence_key::effect_maxInputBytes);
       return reject("SQL patch input exceeds its byte limit");
     }
     inputBytes += valueBytes(value);
@@ -230,6 +234,7 @@ EffectResult executeSqlPatch(const EffectRequest &request,
         request.limits.maxInputBytes -
             std::min(inputBytes,
                      static_cast<std::size_t>(request.limits.maxInputBytes))) {
+      result.limit = std::string(evidence_key::effect_maxInputBytes);
       return reject("SQL guard exceeds its byte limit");
     }
     inputBytes += request.guard->query.size();
@@ -238,12 +243,14 @@ EffectResult executeSqlPatch(const EffectRequest &request,
           request.limits.maxInputBytes -
               std::min(inputBytes, static_cast<std::size_t>(
                                        request.limits.maxInputBytes))) {
+        result.limit = std::string(evidence_key::effect_maxInputBytes);
         return reject("SQL guard parameters exceed the byte limit");
       }
       inputBytes += valueBytes(value);
     }
   }
   if (inputBytes > request.limits.maxInputBytes) {
+    result.limit = std::string(evidence_key::effect_maxInputBytes);
     return reject("SQL patch input exceeds its byte limit");
   }
 
@@ -275,7 +282,8 @@ EffectResult executeSqlPatch(const EffectRequest &request,
 
   const auto deadline =
       Clock::now() + std::chrono::milliseconds(request.limits.timeoutMs);
-  ProgressContext progressContext{&cancel, &authority, deadline};
+  ProgressContext progressContext{&cancel, &authority, deadline,
+                                  evidenceLimits().sqlPatch.maxBusyRetries};
   sqlite3 *rawDb = nullptr;
   const int openRc =
       sqlite3_open_v2(canonical.c_str(), &rawDb,

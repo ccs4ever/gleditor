@@ -186,6 +186,8 @@ std::optional<std::string> effectProblem(const EffectRequest &request) {
   if (request.limits.maxOutputBytes > std::numeric_limits<std::size_t>::max() ||
       request.limits.maxInputBytes > std::numeric_limits<std::size_t>::max())
     return "effect byte budget is outside the supported range";
+  if (const auto *over = firstOverMax(kEffectLimitRows, request.limits))
+    return overMaxText(*over, over->get(request.limits));
   const auto fields = request.argv.size() + request.environment.size() +
                       request.parameters.size() +
                       (request.guard ? request.guard->parameters.size() : 0);

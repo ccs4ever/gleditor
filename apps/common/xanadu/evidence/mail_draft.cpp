@@ -25,12 +25,18 @@
 namespace xanadu::evidence {
 namespace {
 
-// These bounds cap input memory before GMime allocates encoded MIME framing.
-constexpr std::size_t maxDraftFieldBytes = 1024 * 1024;
-constexpr std::size_t maxDraftBytes      = 32 * 1024 * 1024;
-constexpr std::size_t maxRecipients      = 1024;
-constexpr std::size_t maxReferences      = 256;
-constexpr std::size_t maxAttachments     = 256;
+// The bounds cap input memory before GMime allocates encoded MIME framing.
+// One draft takes them once, when it is built, and every check of that draft
+// reads this copy: an edit of `evidence.mail_draft.*` or `evidence.smtp.*`
+// reaches the next draft, never half of this one.
+struct DraftBounds {
+  MailDraftLimits draft;
+  SmtpLimits smtp;
+};
+
+[[nodiscard]] DraftBounds draftBoundsInForce() {
+  return {evidenceLimits().mailDraft, evidenceLimits().smtp};
+}
 
 template <typename T>
 using GRef  = std::unique_ptr<T, decltype(&g_object_unref)>;
@@ -47,15 +53,28 @@ bool hasHeaderControl(std::string_view value) {
   });
 }
 
-void validateField(std::string_view value, std::string_view name) {
-  if (value.size() > maxDraftFieldBytes || hasHeaderControl(value))
+void validateField(std::string_view value, std::string_view name,
+                   const DraftBounds &bounds) {
+  if (value.size() > bounds.draft.maxFieldBytes)
+    throw EvidenceLimitRefused(
+        evidence_key::mailDraft_maxFieldBytes,
+        std::string(name) + " exceeds " +
+            std::string(evidence_key::mailDraft_maxFieldBytes) + " (" +
+            std::to_string(bounds.draft.maxFieldBytes) + " bytes)");
+  if (hasHeaderControl(value))
     throw std::invalid_argument(std::string(name) +
                                 " is oversized or contains header controls");
 }
 
-void validateBody(std::string_view value, std::string_view name) {
-  if (value.size() > maxDraftFieldBytes ||
-      std::ranges::any_of(value,
+void validateBody(std::string_view value, std::string_view name,
+                  const DraftBounds &bounds) {
+  if (value.size() > bounds.draft.maxFieldBytes)
+    throw EvidenceLimitRefused(
+        evidence_key::mailDraft_maxFieldBytes,
+        std::string(name) + " exceeds " +
+            std::string(evidence_key::mailDraft_maxFieldBytes) + " (" +
+            std::to_string(bounds.draft.maxFieldBytes) + " bytes)");
+  if (std::ranges::any_of(value,
                           [](const unsigned char ch) {
                             return ch == '\0' || (ch < 0x20 && ch != '\r' &&
                                                   ch != '\n' && ch != '\t');
@@ -71,8 +90,9 @@ struct ParsedMailbox {
   std::string address;
 };
 
-ParsedMailbox parseMailbox(std::string_view input, std::string_view field) {
-  validateField(input, field);
+ParsedMailbox parseMailbox(std::string_view input, std::string_view field,
+                           const DraftBounds &bounds) {
+  validateField(input, field, bounds);
   if (input.empty())
     throw std::invalid_argument(std::string(field) + " is empty");
   const std::string owned(input);
@@ -131,9 +151,10 @@ GRef<GMimeObject> textBody(const MailDraftInput &draft) {
   return GRef<GMimeObject>(GMIME_OBJECT(alternative.release()), g_object_unref);
 }
 
-GRef<GMimePart> attachment(const MailDraftAttachment &attachment) {
-  validateField(attachment.filename, "attachment filename");
-  validateField(attachment.contentType, "attachment content type");
+GRef<GMimePart> attachment(const MailDraftAttachment &attachment,
+                           const DraftBounds &bounds) {
+  validateField(attachment.filename, "attachment filename", bounds);
+  validateField(attachment.contentType, "attachment content type", bounds);
   if (attachment.filename.empty() || attachment.filename == "." ||
       attachment.filename == ".." ||
       attachment.filename.find_first_of("/\\:") != std::string::npos)
@@ -187,22 +208,45 @@ SerializedMailDraft buildMimeDraft(const MailDraftInput &draft,
   initializeGMime();
   if (!validCorrelation(correlationId))
     throw std::invalid_argument("mail draft correlation ID is invalid");
-  validateField(draft.subject, "subject");
-  validateBody(draft.textBody, "text body");
-  if (draft.htmlBody) validateBody(*draft.htmlBody, "HTML body");
-  if (draft.recipients.empty() || draft.recipients.size() > maxRecipients ||
-      draft.references.size() > maxReferences ||
-      draft.attachments.size() > maxAttachments)
+  const auto bounds = draftBoundsInForce();
+  validateField(draft.subject, "subject", bounds);
+  validateBody(draft.textBody, "text body", bounds);
+  if (draft.htmlBody) validateBody(*draft.htmlBody, "HTML body", bounds);
+  if (draft.recipients.empty())
     throw std::invalid_argument("mail draft occurrence limit exceeded");
+  if (draft.recipients.size() > bounds.smtp.maxRecipients)
+    throw EvidenceLimitRefused(
+        evidence_key::smtp_maxRecipients,
+        "mail draft recipients exceed " +
+            std::string(evidence_key::smtp_maxRecipients) + " (" +
+            std::to_string(bounds.smtp.maxRecipients) + ")");
+  if (draft.references.size() > bounds.draft.maxReferences)
+    throw EvidenceLimitRefused(
+        evidence_key::mailDraft_maxReferences,
+        "mail draft references exceed " +
+            std::string(evidence_key::mailDraft_maxReferences) + " (" +
+            std::to_string(bounds.draft.maxReferences) + ")");
+  if (draft.attachments.size() > bounds.draft.maxAttachments)
+    throw EvidenceLimitRefused(
+        evidence_key::mailDraft_maxAttachments,
+        "mail draft attachments exceed " +
+            std::string(evidence_key::mailDraft_maxAttachments) + " (" +
+            std::to_string(bounds.draft.maxAttachments) + ")");
   if (draft.textBody.empty() && (!draft.htmlBody || draft.htmlBody->empty()))
     throw std::invalid_argument("mail draft requires a nonempty body");
-  if (draft.inReplyTo) validateField(*draft.inReplyTo, "In-Reply-To");
+  if (draft.inReplyTo) validateField(*draft.inReplyTo, "In-Reply-To", bounds);
   for (const auto &reference : draft.references)
-    validateField(reference, "References");
+    validateField(reference, "References", bounds);
   std::size_t sourceBytes{};
-  const auto accountBytes = [&sourceBytes](const std::size_t bytes) {
+  const auto maxDraftBytes = bounds.smtp.maxMessageBytes;
+  const auto accountBytes  = [&sourceBytes,
+                             maxDraftBytes](const std::size_t bytes) {
     if (bytes > maxDraftBytes - std::min(sourceBytes, maxDraftBytes))
-      throw std::invalid_argument("mail draft exceeds its source byte budget");
+      throw EvidenceLimitRefused(
+          evidence_key::smtp_maxMessageBytes,
+          "mail draft exceeds " +
+              std::string(evidence_key::smtp_maxMessageBytes) + " (" +
+              std::to_string(maxDraftBytes) + " bytes)");
     sourceBytes += bytes;
   };
   accountBytes(draft.from.size());
@@ -222,7 +266,7 @@ SerializedMailDraft buildMimeDraft(const MailDraftInput &draft,
     accountBytes(source.bytes.size());
   }
 
-  const auto from = parseMailbox(draft.from, "From");
+  const auto from = parseMailbox(draft.from, "From", bounds);
   SerializedMailDraft serialized;
   serialized.envelopeFrom  = from.address;
   serialized.correlationId = correlationId;
@@ -232,7 +276,7 @@ SerializedMailDraft buildMimeDraft(const MailDraftInput &draft,
   g_mime_message_add_mailbox(message.get(), GMIME_ADDRESS_TYPE_FROM,
                              from.name.c_str(), from.address.c_str());
   for (const auto &recipient : draft.recipients) {
-    auto mailbox = parseMailbox(recipient.address, "recipient");
+    auto mailbox = parseMailbox(recipient.address, "recipient", bounds);
     serialized.envelopeRecipients.push_back(mailbox.address);
     if (recipient.role == "to")
       g_mime_message_add_mailbox(message.get(), GMIME_ADDRESS_TYPE_TO,
@@ -275,7 +319,7 @@ SerializedMailDraft buildMimeDraft(const MailDraftInput &draft,
       throw std::runtime_error("GMime could not allocate attachments");
     g_mime_multipart_add(mixed.get(), body.get());
     for (const auto &source : draft.attachments) {
-      auto part = attachment(source);
+      auto part = attachment(source, bounds);
       g_mime_multipart_add(mixed.get(), GMIME_OBJECT(part.get()));
     }
     g_mime_message_set_mime_part(message.get(), GMIME_OBJECT(mixed.get()));
@@ -294,7 +338,13 @@ SerializedMailDraft buildMimeDraft(const MailDraftInput &draft,
     throw std::runtime_error("GMime failed to serialize the mail draft");
   auto *bytes =
       g_mime_stream_mem_get_byte_array(GMIME_STREAM_MEM(output.get()));
-  if (!bytes || bytes->len == 0 || bytes->len > maxDraftBytes)
+  if (bytes && bytes->len > maxDraftBytes)
+    throw EvidenceLimitRefused(
+        evidence_key::smtp_maxMessageBytes,
+        "serialized mail draft exceeds " +
+            std::string(evidence_key::smtp_maxMessageBytes) + " (" +
+            std::to_string(maxDraftBytes) + " bytes)");
+  if (!bytes || bytes->len == 0)
     throw std::invalid_argument(
         "serialized mail draft exceeds its byte budget");
   serialized.bytes.assign(reinterpret_cast<const char *>(bytes->data),

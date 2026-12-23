@@ -17,10 +17,20 @@ enum class FediverseAction { ReadStatuses, PublishStatus };
 
 struct FediverseTransportLimits {
   CommunicationBounds records;
-  std::size_t maxPages{16};
-  long timeoutMs{5000};
-  std::size_t maxHeaderBytes{64 * 1024};
+  std::size_t maxPages{FediverseWireLimits{}.maxPages};
+  long timeoutMs{FediverseWireLimits{}.timeoutMs};
+  std::size_t maxHeaderBytes{FediverseWireLimits{}.maxHeaderBytes};
 };
+
+/// The Fediverse bounds in force now (`evidence.fediverse.*` and
+/// `evidence.communication.*`): what a request made now is bounded by.
+[[nodiscard]] inline FediverseTransportLimits fediverseLimitsInForce() {
+  const auto &limits = evidenceLimits();
+  return {.records        = limits.communication,
+          .maxPages       = limits.fediverse.maxPages,
+          .timeoutMs      = limits.fediverse.timeoutMs,
+          .maxHeaderBytes = limits.fediverse.maxHeaderBytes};
+}
 
 struct FediverseReadRequest {
   std::string instanceOrigin;

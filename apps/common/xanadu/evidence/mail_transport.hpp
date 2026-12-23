@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/communications.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 
 namespace xanadu::evidence {
 
@@ -84,12 +85,25 @@ struct ImapReadProfile {
 struct ImapReadRequest {
   std::uint32_t afterUid{};
   std::optional<std::uint64_t> afterUidValidity;
-  std::size_t maxMessages{100};
-  std::size_t maxMessageBytes{1024 * 1024};
-  std::size_t maxTotalBytes{8 * 1024 * 1024};
-  long timeoutMilliseconds{15000};
+  std::size_t maxMessages{ImapLimits{}.maxMessages};
+  std::size_t maxMessageBytes{ImapLimits{}.maxMessageBytes};
+  std::size_t maxTotalBytes{ImapLimits{}.maxTotalBytes};
+  long timeoutMilliseconds{ImapLimits{}.timeoutMs};
   CommunicationBounds retentionBounds{};
 };
+
+/// A request bounded by the IMAP and communication bounds in force now
+/// (`evidence.imap.*`, `evidence.communication.*`).
+[[nodiscard]] inline ImapReadRequest imapRequestInForce() {
+  const auto &limits = evidenceLimits();
+  ImapReadRequest request;
+  request.maxMessages         = limits.imap.maxMessages;
+  request.maxMessageBytes     = limits.imap.maxMessageBytes;
+  request.maxTotalBytes       = limits.imap.maxTotalBytes;
+  request.timeoutMilliseconds = limits.imap.timeoutMs;
+  request.retentionBounds     = limits.communication;
+  return request;
+}
 
 [[nodiscard]] MailObservation
 readImapMailbox(const ImapReadProfile &profile, const ImapReadRequest &request,
@@ -137,7 +151,7 @@ struct SmtpSubmissionProfile {
   std::string accountScope;
   std::string caBundlePath;
   bool allowCleartextLoopbackWithoutCredentials{};
-  long timeoutMilliseconds{30000};
+  long timeoutMilliseconds{SmtpLimits{}.timeoutMs};
 };
 
 enum class SmtpRecipientState { Accepted, Rejected, Unknown };

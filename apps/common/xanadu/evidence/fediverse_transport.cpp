@@ -436,6 +436,21 @@ bool validLimits(const FediverseTransportLimits &limits) {
          limits.timeoutMs > 0 && limits.maxHeaderBytes > 0;
 }
 
+/// The refusal of a limits struct that asks for more than a row allows: the
+/// row and the numbers, never the request.
+std::optional<std::string>
+limitsOverMax(const FediverseTransportLimits &limits) {
+  if (const auto *over = firstOverMax(kCommunicationLimitRows, limits.records))
+    return overMaxText(*over, over->get(limits.records));
+  FediverseWireLimits wire;
+  wire.maxPages       = limits.maxPages;
+  wire.timeoutMs      = limits.timeoutMs;
+  wire.maxHeaderBytes = limits.maxHeaderBytes;
+  if (const auto *over = firstOverMax(kFediverseLimitRows, wire))
+    return overMaxText(*over, over->get(wire));
+  return std::nullopt;
+}
+
 bool boundedTarget(std::string_view value,
                    const FediverseTransportLimits &limits) {
   return !value.empty() && value.size() <= limits.records.maxStringBytes &&
@@ -629,6 +644,7 @@ fediverseReadProblem(const FediverseReadRequest &request,
           static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
       !validLimits(request.limits))
     return "invalid Fediverse read target or limits";
+  if (auto problem = limitsOverMax(request.limits)) return problem;
   initializeCurl();
   CURLU *raw = curl_url();
   if (!raw) return "actor URI validation unavailable";

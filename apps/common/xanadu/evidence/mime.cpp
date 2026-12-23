@@ -46,8 +46,10 @@ std::string decode(GMimeDataWrapper *wrapper, std::size_t remaining) {
   const auto written =
       g_mime_data_wrapper_write_to_stream(wrapper, stream.get());
   if (written < 0 || static_cast<std::size_t>(written) > remaining)
-    throw std::length_error(
-        "MIME decoded content exceeds configured byte limit");
+    throw EvidenceLimitExceeded(
+        evidence_key::mime_maxDecodedBytes,
+        std::string("MIME decoded content exceeds ") +
+            std::string(evidence_key::mime_maxDecodedBytes));
   auto *bytes =
       g_mime_stream_mem_get_byte_array(GMIME_STREAM_MEM(stream.get()));
   return {reinterpret_cast<const char *>(bytes->data), bytes->len};
@@ -60,7 +62,11 @@ void appendHeaders(GMimeHeaderList *list,
   const int count = g_mime_header_list_get_count(list);
   if (count < 0 || total > limits.maxHeaders ||
       static_cast<std::size_t>(count) > limits.maxHeaders - total)
-    throw std::length_error("MIME header count exceeds configured limit");
+    throw EvidenceLimitExceeded(evidence_key::mime_maxHeaders,
+                                std::string("MIME header count exceeds ") +
+                                    std::string(evidence_key::mime_maxHeaders) +
+                                    " (" + std::to_string(limits.maxHeaders) +
+                                    ")");
   for (int i = 0; i < count; ++i) {
     auto *header = g_mime_header_list_get_header_at(list, i);
     if (header) {
@@ -87,7 +93,11 @@ void appendRecipients(InternetAddressList *list, const char *role,
           role, recipients, limits);
     }
     if (recipients.size() > limits.maxRecipients)
-      throw std::length_error("MIME recipient count exceeds configured limit");
+      throw EvidenceLimitExceeded(
+          evidence_key::mime_maxRecipients,
+          std::string("MIME recipient count exceeds ") +
+              std::string(evidence_key::mime_maxRecipients) + " (" +
+              std::to_string(limits.maxRecipients) + ")");
   }
 }
 
@@ -102,9 +112,17 @@ struct TreeWalker {
              std::size_t depth) {
     if (!object) return;
     if (depth > limits.maxDepth)
-      throw std::length_error("MIME nesting exceeds configured depth limit");
+      throw EvidenceLimitExceeded(evidence_key::mime_maxDepth,
+                                  std::string("MIME nesting exceeds ") +
+                                      std::string(evidence_key::mime_maxDepth) +
+                                      " (" + std::to_string(limits.maxDepth) +
+                                      ")");
     if (parts.size() >= limits.maxParts)
-      throw std::length_error("MIME part count exceeds configured limit");
+      throw EvidenceLimitExceeded(evidence_key::mime_maxParts,
+                                  std::string("MIME part count exceeds ") +
+                                      std::string(evidence_key::mime_maxParts) +
+                                      " (" + std::to_string(limits.maxParts) +
+                                      ")");
 
     const auto key = std::to_string(parts.size() + 1);
     MailMimePart part;
@@ -134,8 +152,10 @@ struct TreeWalker {
           const auto size = std::strlen(text);
           if (size > limits.maxDecodedBytes - convertedTextBytes) {
             g_free(text);
-            throw std::length_error(
-                "MIME converted text exceeds configured byte limit");
+            throw EvidenceLimitExceeded(
+                evidence_key::mime_maxDecodedBytes,
+                std::string("MIME converted text exceeds ") +
+                    std::string(evidence_key::mime_maxDecodedBytes));
           }
           convertedTextBytes += size;
           part.decodedText             = text;
@@ -177,8 +197,15 @@ MailMessageEvidence parseMimeMessage(std::string_view rawMessage,
                                      std::uint32_t uid,
                                      std::uint32_t sequenceNumber,
                                      const MimeParseLimits &limits) {
+  if (const auto *over = firstOverMax(kMimeLimitRows, limits))
+    throw EvidenceLimitRefused(over->key,
+                               overMaxText(*over, over->get(limits)));
   if (rawMessage.size() > limits.maxMessageBytes)
-    throw std::length_error("MIME message exceeds configured byte limit");
+    throw EvidenceLimitExceeded(
+        evidence_key::mime_maxMessageBytes,
+        std::string("MIME message exceeds ") +
+            std::string(evidence_key::mime_maxMessageBytes) + " (" +
+            std::to_string(limits.maxMessageBytes) + ")");
   static std::once_flag initialized;
   std::call_once(initialized, [] { g_mime_init(); });
 

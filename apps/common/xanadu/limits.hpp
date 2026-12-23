@@ -29,6 +29,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/evidence/evidence_limits.hpp"
 #include "common/xanadu/limit_row.hpp"
 #include "common/xanadu/quotation_limits.hpp"
 #include "common/xanadu/store.hpp"
@@ -104,6 +105,8 @@ struct EngineLimits {
   // L6: the ZigZag arena and its readers, and quotation resolution.
   zigzag::ZigzagLimits arena{};
   QuotationLimits quotation{};
+  // L8: the evidence adapters (capture, effects, mail, IRC, composition, ...).
+  evidence::EvidenceLimits evidence{};
 
   bool operator==(const EngineLimits &) const = default;
 
@@ -160,6 +163,10 @@ struct EngineLimits {
   /// Puts the quotation limits in force for the process
   /// (`setQuotationLimits`), the same way.
   void applyQuotation() const;
+  /// Puts the evidence adapters' limits in force for the process
+  /// (`evidence::setEvidenceLimits`). A job reads them when it is made and
+  /// keeps them to its end, so an edit reaches jobs started after it.
+  void applyEvidence() const;
   /// The VQL run ceiling of one executor's options.
   void apply(vql::QueryExecutionOptions &options) const;
   /// The VPL cycle budget of one engine.

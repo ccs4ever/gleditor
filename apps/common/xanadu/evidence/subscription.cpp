@@ -17,6 +17,15 @@
 namespace xanadu::evidence {
 namespace {
 
+/// A journal bound that stopped an operation: the row and its number.
+EvidenceLimitExceeded exceeded(const std::string_view key,
+                               const std::string_view what,
+                               const std::size_t bound) {
+  return EvidenceLimitExceeded(key, std::string(what) + " (" +
+                                        std::string(key) + " = " +
+                                        std::to_string(bound) + ")");
+}
+
 std::string idText(RecordId id) { return std::to_string(id); }
 
 RecordId parseId(std::string_view text) {
@@ -148,22 +157,18 @@ struct SubscriptionJournal::Impl {
        SubscriptionLimits configured)
       : evidence(&active), document(std::move(bound)),
         limits(std::move(configured)) {
-    if (document.documentId.empty() || !document.generation ||
-        !limits.maxSubscriptions || !limits.maxBatchOccurrences ||
-        !limits.maxBatchGaps || !limits.maxEvidenceReferencesPerOccurrence ||
-        !limits.maxStringBytes || !limits.maxMetadataBytes ||
-        !limits.maxEvidenceRecords)
+    if (document.documentId.empty() || !document.generation)
       throw std::invalid_argument(
           "invalid subscription journal bounds or fence");
+    if (const auto *under = firstBelowMin(kSubscriptionLimitRows, limits))
+      throw EvidenceLimitRefused(under->key,
+                                 underMinText(*under, under->get(limits)));
+    if (const auto *over = firstOverMax(kSubscriptionLimitRows, limits))
+      throw EvidenceLimitRefused(over->key,
+                                 overMaxText(*over, over->get(limits)));
     if (limits.maxSubscriptions > limits.maxEvidenceRecords ||
         limits.maxBatchOccurrences > limits.maxEvidenceRecords ||
-        limits.maxBatchGaps > limits.maxEvidenceRecords ||
-        limits.maxSubscriptions > 1024 || limits.maxBatchOccurrences > 4096 ||
-        limits.maxBatchGaps > 256 ||
-        limits.maxEvidenceReferencesPerOccurrence > 64 ||
-        limits.maxStringBytes < 48 || limits.maxStringBytes > 1024 * 1024 ||
-        limits.maxMetadataBytes > 1024 * 1024 ||
-        limits.maxEvidenceRecords > 100000)
+        limits.maxBatchGaps > limits.maxEvidenceRecords)
       throw std::invalid_argument(
           "subscription journal bounds are inconsistent");
     verifyDocument(document);
@@ -177,7 +182,9 @@ struct SubscriptionJournal::Impl {
           record.attributes.at("case-root-id") == idText(document.caseRoot))
         ++definitions;
     if (definitions > limits.maxSubscriptions)
-      throw std::length_error("subscription definition scan limit exceeded");
+      throw exceeded(evidence_key::subscription_maxSubscriptions,
+                     "subscription definition scan limit exceeded",
+                     limits.maxSubscriptions);
   }
 
   void verifyHandle(const SubscriptionDocumentHandle &active) const {
@@ -195,7 +202,9 @@ struct SubscriptionJournal::Impl {
       throw std::runtime_error("subscription evidence document changed");
     const auto page = evidence->recordIds(limits.maxEvidenceRecords);
     if (!page.complete)
-      throw std::length_error("subscription document root scan limit exceeded");
+      throw exceeded(evidence_key::subscription_maxEvidenceRecords,
+                     "subscription document root scan limit exceeded",
+                     limits.maxEvidenceRecords);
     std::optional<RecordId> root;
     for (const auto id : page.ids) {
       if (evidence->inspect(id).kind != "case") continue;
@@ -210,7 +219,9 @@ struct SubscriptionJournal::Impl {
   std::vector<Record> scan() const {
     const auto page = evidence->recordIds(limits.maxEvidenceRecords);
     if (!page.complete)
-      throw std::length_error("subscription evidence scan limit exceeded");
+      throw exceeded(evidence_key::subscription_maxEvidenceRecords,
+                     "subscription evidence scan limit exceeded",
+                     limits.maxEvidenceRecords);
     std::vector<Record> result;
     result.reserve(page.ids.size());
     for (const auto id : page.ids) result.push_back(evidence->inspect(id));
@@ -409,7 +420,9 @@ struct SubscriptionJournal::Impl {
       throw std::length_error("subscription reference metadata overflow");
     metadataBytes = addBytes(metadataBytes, linkCount * 40);
     if (metadataBytes > limits.maxMetadataBytes)
-      throw std::length_error("subscription batch metadata budget exceeded");
+      throw exceeded(evidence_key::subscription_maxMetadataBytes,
+                     "subscription batch metadata budget exceeded",
+                     limits.maxMetadataBytes);
     return plan;
   }
 
@@ -417,7 +430,9 @@ struct SubscriptionJournal::Impl {
                       std::size_t adding) const {
     if (records.size() > limits.maxEvidenceRecords ||
         adding > limits.maxEvidenceRecords - records.size())
-      throw std::length_error("subscription evidence record budget exceeded");
+      throw exceeded(evidence_key::subscription_maxEvidenceRecords,
+                     "subscription evidence record budget exceeded",
+                     limits.maxEvidenceRecords);
   }
 
   std::vector<RecordId> appendPlan(const std::vector<PlannedRecord> &plan,
@@ -520,7 +535,9 @@ SubscriptionJournal::define(const SubscriptionDocumentHandle &activeDocument,
   }
   metadata = addBytes(metadata, 512);
   if (metadata > impl_->limits.maxMetadataBytes)
-    throw std::length_error("subscription definition metadata limit exceeded");
+    throw exceeded(evidence_key::subscription_maxMetadataBytes,
+                   "subscription definition metadata limit exceeded",
+                   impl_->limits.maxMetadataBytes);
   const auto records = impl_->scan();
   for (const auto &record : records) {
     if (record.kind != "subscription-definition" ||
@@ -553,9 +570,13 @@ SubscriptionJournal::define(const SubscriptionDocumentHandle &activeDocument,
         record.attributes.at("document-id") == impl_->document.documentId)
       ++count;
   if (count >= impl_->limits.maxSubscriptions)
-    throw std::length_error("subscription definition budget exceeded");
+    throw exceeded(evidence_key::subscription_maxSubscriptions,
+                   "subscription definition budget exceeded",
+                   impl_->limits.maxSubscriptions);
   if (records.size() >= impl_->limits.maxEvidenceRecords)
-    throw std::length_error("subscription evidence record budget exceeded");
+    throw exceeded(evidence_key::subscription_maxEvidenceRecords,
+                   "subscription evidence record budget exceeded",
+                   impl_->limits.maxEvidenceRecords);
   std::vector<std::pair<std::string, RecordId>> references;
   if (supersedes) {
     const auto &previous = impl_->requireDefinition(records, *supersedes);
@@ -668,7 +689,9 @@ std::vector<SubscriptionDefinition> SubscriptionJournal::definitions() const {
       supersedes = parseId(record.attributes.at("supersedes-id"));
     result.push_back({record.id, std::move(input), supersedes});
     if (result.size() > impl_->limits.maxSubscriptions)
-      throw std::length_error("subscription definition budget exceeded");
+      throw exceeded(evidence_key::subscription_maxSubscriptions,
+                     "subscription definition budget exceeded",
+                     impl_->limits.maxSubscriptions);
   }
   return result;
 }

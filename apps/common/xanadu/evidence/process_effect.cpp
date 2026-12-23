@@ -302,6 +302,8 @@ EffectResult executeProcess(const EffectRequest &request,
         wasCancelled ? EffectOutcome::Cancelled : EffectOutcome::Partial;
     result.detail =
         wasCancelled ? "Process cancelled." : "Process deadline exceeded.";
+    if (!wasCancelled)
+      result.limit = std::string(evidence_key::effect_timeoutMs);
     signalGroup(child, SIGTERM);
     terminateAt = std::chrono::steady_clock::now() +
                   std::chrono::milliseconds(request.limits.terminateGraceMs);
@@ -429,6 +431,7 @@ EffectResult executeProcess(const EffectRequest &request,
   if (truncated && !interrupted) {
     result.outcome = EffectOutcome::Partial;
     result.detail  = "Process output exceeded the configured byte limit.";
+    result.limit   = std::string(evidence_key::effect_maxOutputBytes);
   }
   return result;
 #endif

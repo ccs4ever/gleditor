@@ -45,7 +45,8 @@ inline constexpr std::int64_t kArenaCellCeiling = 0x7FFF'FFFF;
 /// The most a settings edit may raise a hostile-input guard above its default.
 /// These rows bound what an untrusted peer can make a decoder allocate, so
 /// they have a ceiling a setting cannot exceed (§5, approval 7).
-inline constexpr std::int64_t kHostileCeilingFactor = 16;
+inline constexpr std::int64_t kHostileCeilingFactor =
+    xanadu::kHostileCeilingFactor;
 
 /// What a promotion may mint when its caller names no bound: cells reachable
 /// from the root. The default of `vortex.promote.max_cells`
@@ -138,7 +139,7 @@ namespace detail {
 /// The `max` of a hostile-input row whose default is @p fallback.
 [[nodiscard]] consteval xanadu::LimitBounds
 hostileBounds(const std::int64_t fallback) {
-  return {.max = fallback * kHostileCeilingFactor};
+  return xanadu::hostileBounds(fallback);
 }
 } // namespace detail
 

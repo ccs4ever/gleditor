@@ -22,8 +22,23 @@ std::span<const RecordId> childrenOf(const ChildIndex &children,
 }
 
 QueryCompositionError failure(const QueryCompositionErrorCode code,
-                              std::string message) {
-  return {.code = code, .message = std::move(message)};
+                              std::string message,
+                              const std::string_view limit = {}) {
+  return {.code    = code,
+          .message = std::move(message),
+          .limit   = limit.empty() ? limitKeyOf(code) : limit};
+}
+
+/// The row the join kernel's limit error is the bound of.
+std::string_view kernelLimitKey(const vql::RelationJoinErrorCode code) {
+  switch (code) {
+  case vql::RelationJoinErrorCode::InputLimitExceeded:
+    return evidence_key::query_joinMaxInputRows;
+  case vql::RelationJoinErrorCode::KeyByteLimitExceeded:
+    return evidence_key::query_joinMaxKeyBytes;
+  default:
+    return {};
+  }
 }
 
 bool addWithin(std::size_t &total, const std::size_t amount,
@@ -270,6 +285,21 @@ boundedRecords(const EvidenceCase &evidence, const std::size_t maximum,
   return records;
 }
 
+/// The rows a join request carries, so the request is checked against them.
+QueryCompositionLimits
+queryLimitsOf(const SqliteObservationJoinRequest &request) {
+  QueryCompositionLimits limits;
+  limits.maxScanRecords     = request.maxScanRecords;
+  limits.maxRetainedRecords = request.maxRetainedRecords;
+  limits.maxMetadataBytes   = request.maxMetadataBytes;
+  limits.maxScanBytes       = request.maxScanBytes;
+  limits.joinMaxInputRows   = request.joinLimits.maxInputRows;
+  limits.joinMaxKeyBytes    = request.joinLimits.maxKeyBytes;
+  limits.joinMaxOutputPairs = request.joinLimits.maxOutputPairs;
+  limits.joinMaxWork        = request.joinLimits.maxWork;
+  return limits;
+}
+
 std::expected<void, QueryCompositionError>
 validateRequest(const SqliteObservationJoinRequest &request) {
   if (request.leftKeyColumn.empty() || request.rightKeyColumn.empty() ||
@@ -278,10 +308,44 @@ validateRequest(const SqliteObservationJoinRequest &request) {
     return std::unexpected(
         failure(QueryCompositionErrorCode::InvalidRequest,
                 "SQLite join request limits and columns must be set"));
+  const auto asked = queryLimitsOf(request);
+  if (const auto *over = firstOverMax(kQueryCompositionLimitRows, asked))
+    return std::unexpected(failure(QueryCompositionErrorCode::InvalidRequest,
+                                   overMaxText(*over, over->get(asked)),
+                                   over->key));
   return {};
 }
 
 } // namespace
+
+std::string_view limitKeyOf(const QueryCompositionErrorCode code) noexcept {
+  switch (code) {
+  case QueryCompositionErrorCode::ScanLimitExceeded:
+    return evidence_key::query_maxScanRecords;
+  case QueryCompositionErrorCode::ScanByteLimitExceeded:
+    return evidence_key::query_maxScanBytes;
+  case QueryCompositionErrorCode::KeyByteLimitExceeded:
+    return evidence_key::query_joinMaxKeyBytes;
+  case QueryCompositionErrorCode::RetainedRecordLimitExceeded:
+    return evidence_key::query_maxRetainedRecords;
+  case QueryCompositionErrorCode::MetadataLimitExceeded:
+    return evidence_key::query_maxMetadataBytes;
+  default:
+    return {};
+  }
+}
+
+void applyQueryLimitsInForce(SqliteObservationJoinRequest &request) {
+  const auto &limits                = evidenceLimits().query;
+  request.maxScanRecords            = limits.maxScanRecords;
+  request.maxRetainedRecords        = limits.maxRetainedRecords;
+  request.maxMetadataBytes          = limits.maxMetadataBytes;
+  request.maxScanBytes              = limits.maxScanBytes;
+  request.joinLimits.maxInputRows   = limits.joinMaxInputRows;
+  request.joinLimits.maxKeyBytes    = limits.joinMaxKeyBytes;
+  request.joinLimits.maxOutputPairs = limits.joinMaxOutputPairs;
+  request.joinLimits.maxWork        = limits.joinMaxWork;
+}
 
 std::expected<PreparedSqliteObservationJoin, QueryCompositionError>
 prepareSqliteObservationJoin(const EvidenceCase &evidence,
@@ -338,7 +402,8 @@ prepareSqliteObservationJoin(const EvidenceCase &evidence,
           request.joinLimits.maxInputRows -
               std::min(leftRowCount, request.joinLimits.maxInputRows))
     return std::unexpected(failure(QueryCompositionErrorCode::KernelFailure,
-                                   "SQLite join input row limit exceeded"));
+                                   "SQLite join input row limit exceeded",
+                                   evidence_key::query_joinMaxInputRows));
   std::size_t aggregateKeyBytes{};
   auto left = selectColumn(evidence, records, children, leftObservation->second,
                            request.leftObservation, request.leftKeyColumn,
@@ -368,7 +433,8 @@ prepareSqliteObservationJoin(const EvidenceCase &evidence,
           request.joinLimits.maxInputRows -
               std::min(left->rows.size(), request.joinLimits.maxInputRows))
     return std::unexpected(failure(QueryCompositionErrorCode::KernelFailure,
-                                   "SQLite join input row limit exceeded"));
+                                   "SQLite join input row limit exceeded",
+                                   evidence_key::query_joinMaxInputRows));
 
   PreparedSqliteObservationJoin prepared;
   prepared.evaluation = {.request   = std::move(kernelRequest),
@@ -410,7 +476,8 @@ evaluateSqliteObservationJoin(const SqliteJoinEvaluation &evaluation) {
                            leftAt, evaluation.rightKeys.size(), rightAt);
   if (!joined)
     return std::unexpected(failure(QueryCompositionErrorCode::KernelFailure,
-                                   joined.error().message));
+                                   joined.error().message,
+                                   kernelLimitKey(joined.error().code)));
   return *joined;
 }
 

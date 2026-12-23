@@ -46,6 +46,23 @@ template <class Owner> struct LimitRow {
   void (*set)(Owner &, std::int64_t) noexcept;
 };
 
+/// The most a settings edit may raise a hostile-input guard above its default,
+/// when nothing the code already enforced is larger (approval 7: a ceiling a
+/// setting cannot exceed, so raising the bound never removes the protection).
+inline constexpr std::int64_t kHostileCeilingFactor = 16;
+
+/// The bounds of a row that guards against untrusted input whose default is
+/// @p fallback: `max` is `kHostileCeilingFactor` times the default, or
+/// @p enforcedCeiling when the code already refused nothing above that and it
+/// is larger. Never unbounded, and never below the default.
+[[nodiscard]] consteval LimitBounds
+hostileBounds(const std::int64_t fallback,
+              const std::int64_t enforcedCeiling = 0,
+              const std::int64_t min             = 1) {
+  return {.min = min,
+          .max = std::max(fallback * kHostileCeilingFactor, enforcedCeiling)};
+}
+
 namespace detail {
 
 template <class Member> struct MemberTraits;

@@ -51,18 +51,15 @@ private:
   std::string mailName_, mailUrl_, mailAccount_, mailMailbox_{"INBOX"};
   std::string mailCaBundle_;
   std::string mailUsername_, mailPassword_, mailLeaseMilliseconds_{"300000"};
-  std::string smtpName_, smtpUrl_, smtpAccount_, smtpTimeoutMs_{"5000"},
-      smtpCaBundle_, smtpUsername_, smtpPassword_,
-      smtpLeaseMilliseconds_{"300000"};
+  std::string smtpName_, smtpUrl_, smtpAccount_, smtpTimeoutMs_, smtpCaBundle_,
+      smtpUsername_, smtpPassword_, smtpLeaseMilliseconds_{"300000"};
   std::string ircName_, ircHost_, ircPort_{"6697"}, ircAccount_,
       ircNetworkScope_, ircNick_, ircUsername_, ircRealName_, ircCaBundle_,
-      ircTimeoutMs_{"10000"}, ircLineBudget_{"8192"}, ircTagBudget_{"4096"},
-      ircBatchDepth_{"16"}, ircEventBudget_{"4096"},
-      ircReadTargetBudget_{"256"}, ircPendingReadBudget_{"64"},
-      ircPendingRecordBudget_{"4096"}, ircPendingByteBudget_{"1048576"},
-      ircSaslUsername_, ircSaslPassword_, ircCredentialLifetime_{"300000"},
-      ircTarget_, ircAfterMessageId_, ircMessageLimit_{"100"},
-      ircHistoryLimit_{"100"};
+      ircTimeoutMs_, ircLineBudget_, ircTagBudget_, ircBatchDepth_,
+      ircEventBudget_, ircReadTargetBudget_, ircPendingReadBudget_,
+      ircPendingRecordBudget_, ircPendingByteBudget_, ircSaslUsername_,
+      ircSaslPassword_, ircCredentialLifetime_{"300000"}, ircTarget_,
+      ircAfterMessageId_, ircMessageLimit_, ircHistoryLimit_;
   std::string mailDraftFrom_, mailDraftSubject_, mailDraftTo_, mailDraftCc_,
       mailDraftBcc_, mailDraftText_, mailDraftHtml_;
   MultilineInputState mailDraftToState_, mailDraftCcState_, mailDraftBccState_,
@@ -88,9 +85,8 @@ private:
   std::size_t joinPage_{};
   std::string windowObservation_, windowTimeBasis_{"event"}, windowTimeColumn_,
       windowArrivalColumn_, windowKeyColumn_, windowStartMs_, windowEndMs_,
-      windowWatermarkMs_, windowLatePolicy_{"exclude"}, windowOutput_{"1000"},
-      windowRetained_{"10000"}, windowWork_{"1000000"}, windowScan_{"100000"},
-      windowScanBytes_{"8388608"};
+      windowWatermarkMs_, windowLatePolicy_{"exclude"}, windowOutput_,
+      windowRetained_, windowWork_, windowScan_, windowScanBytes_;
   std::size_t windowPage_{};
   std::string effectGrantLifetime_{"300000"};
   std::string effectDuplicateAck_;
