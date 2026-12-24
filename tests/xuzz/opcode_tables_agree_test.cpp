@@ -202,6 +202,7 @@ constexpr bool expectedRawOperandSnapshot(const OpcodeKind kind) {
   case OpcodeKind::ScopedChoice:
   case OpcodeKind::RelationNext:
   case OpcodeKind::Keep:
+  case OpcodeKind::HostRequest:
     return true;
   default:
     return false;
@@ -269,7 +270,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
   }
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
-      14U);
+      15U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::AtomicReference)],
             2U);
@@ -280,7 +281,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
                 OutputPublication::Structural)],
             3U);
   EXPECT_EQ(typedCarriers, 5U);
-  EXPECT_EQ(rawSnapshots, 11U);
+  EXPECT_EQ(rawSnapshots, 12U);
   EXPECT_EQ(frameRows, 7U);
   EXPECT_EQ(probeRows, 2U);
 }

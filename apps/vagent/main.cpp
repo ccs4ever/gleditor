@@ -90,7 +90,7 @@ bool checkFile(std::string_view path, const xanadu::ProgramModules &modules) {
   // invocation order; expand is the seam later phases fill.
   const auto imports = xanadu::vagent::moduleImports(modules.vm());
   auto program       = xanadu::vagent::compile(
-      source, {}, modules.host() != nullptr ? &imports : nullptr);
+      source, {}, modules.given() != nullptr ? &imports : nullptr);
   if (!program) {
     for (const auto &diagnostic : program.error()) {
       std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
@@ -129,10 +129,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
            },
        .compileSetup =
            [&limits](WorkerContext &compile) { limits.apply(compile); },
-       .imports =
-           modules.host() != nullptr
-               ? modules.host()->handOut(xanadu::ModuleLanguage::Vagent, source)
-               : xanadu::vagent::ImportedModules{},
+       .imports = modules.given() != nullptr
+                      ? modules.given()->handOut(xanadu::ModuleLanguage::Vagent,
+                                                 source)
+                      : xanadu::vagent::ImportedModules{},
        // The adapter reads its `vagent.*` rows through the executor's
        // setting channel; the runner's channel is the effective limits.
        .setting = [&limits](std::string_view key) { return limits.value(key); },
@@ -141,7 +141,8 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
            [path](const std::string_view why) {
              std::cerr << path << ": turn failed (actor down)"
                        << (why.empty() ? "" : ": ") << why << '\n';
-           }});
+           },
+       .output = [](const std::string_view text) { std::cout << text; }});
   if (!run) {
     for (const auto &error : run.error())
       std::cerr << path << (error.diagnostic ? ":" : ": ") << error.detail

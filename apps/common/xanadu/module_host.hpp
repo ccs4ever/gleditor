@@ -177,44 +177,39 @@ private:
 void offerConsole(zigzag::vortex::VortexVM &vm, std::ostream &out,
                   std::istream &in);
 
-/// What a program compiles and runs on: the host's core and VM when it was
-/// given modules, and a core and VM of its own, as cheap as before, when it was
-/// not. A program with no modules refuses an import by saying how to give it
-/// one.
+/// What a program compiles and runs on: the core and VM of a module host, so
+/// every program can call the standard library, and one that was given modules
+/// can call those. A program that was given none refuses an import by saying
+/// how to give it one.
 class ProgramModules {
 public:
-  /// Opens a host when @p options name any module or library. What the program
-  /// or a module of any language writes while it runs goes to @p out as it is
-  /// written; a module may read lines from @p in.
+  /// Opens a host over the modules and libraries @p options name. What the
+  /// program or a module of any language writes while it runs goes to @p out as
+  /// it is written; a module may read lines from @p in.
   [[nodiscard]] static std::expected<ProgramModules, std::string>
   open(const ModuleOptions &options, const EngineLimits &limits,
        std::ostream &out = std::cout, std::istream &in = std::cin);
 
-  [[nodiscard]] ModuleHost *host() const noexcept { return host_.get(); }
-  /// The worker to run on, or null for a program that was given no modules.
+  /// The host, or null for a program that was given no modules: an agent's
+  /// run brings the standard library itself.
+  [[nodiscard]] ModuleHost *given() const noexcept {
+    return given_ ? host_.get() : nullptr;
+  }
+  /// The worker to run on.
   [[nodiscard]] zigzag::vortex::WorkerContext *worker() const noexcept {
-    return host_ ? &host_->worker() : nullptr;
+    return &host_->worker();
   }
   [[nodiscard]] zigzag::vortex::VortexCore &core() const;
   [[nodiscard]] zigzag::vortex::VortexVM &vm() const;
-  /// ModuleHost::provide; with no host, the refusal of the first import that
-  /// names no module the program's own core has (`vquery` may have opened a
-  /// store that holds one).
+  /// ModuleHost::provide.
   [[nodiscard]] std::expected<void, std::string>
   provide(ModuleLanguage language, std::string_view source) const;
   /// Hands @p limits to the VM the program runs on, and to the host's modules.
   void apply(const EngineLimits &limits) const;
 
 private:
-  struct Machine {
-    zigzag::ArenaManifold arena;
-    zigzag::vortex::VortexCore core{arena};
-    zigzag::vortex::VortexVM vm{core};
-  };
-
   std::unique_ptr<ModuleHost> host_;
-  /// Made when there is no host.
-  std::unique_ptr<Machine> own_;
+  bool given_{false};
 };
 
 } // namespace xanadu

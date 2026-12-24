@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "common/xanadu/vortex/vortex_vm.hpp"
+
 namespace zigzag::vortex::abi {
 
 void ExtensionRegistry::enable(std::string id) {

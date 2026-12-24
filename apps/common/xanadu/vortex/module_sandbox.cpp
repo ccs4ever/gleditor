@@ -258,6 +258,11 @@ checkOpcodeProfile(const std::span<const OpRow> ops, const std::string &path,
                       denial->why + " (profile " +
                       std::string{profileName(profile.opcodes)} + ")"));
     // A HostRequest's service is named by the op, not by its row.
+    if (row->kind == OpcodeKind::HostRequest && op.service.empty())
+      return std::unexpected(refused(
+          RefusalReason::ServiceForbidden,
+          where() +
+              " asks its host for a service that its code does not name"));
     if (!op.service.empty() &&
         std::ranges::find(profile.services, op.service) ==
             profile.services.end())

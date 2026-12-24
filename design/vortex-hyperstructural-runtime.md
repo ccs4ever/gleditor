@@ -672,6 +672,44 @@ graph TD
 
 ______________________________________________________________________
 
+### 3.4 Asking the Host: `HostRequest`
+
+A program asks the program that runs it for something (to print a line, to read one) with one
+opcode, `HostRequest`. Its first operand is the service's name, a text of the program itself and
+never a computed one, so what a module can ask for is known before it runs. The operands after it
+are the cells it passes, and its one output, if bound, is the cell the host answers with, or an
+absent value.
+
+| Service       | What it is passed                                         | What it answers                           |
+| ------------- | --------------------------------------------------------- | ----------------------------------------- |
+| `output`      | the texts and values to print, in order; nothing is added | nothing                                   |
+| `input`       | nothing                                                   | the next line without its end, or nothing |
+| `input-ended` | nothing                                                   | whether no more input is left             |
+
+The host offers a service by its name (`VortexVM::setHostService`) and may offer any others it
+likes. No frontend has a switch in the VM: Vicon's `write`, Vprolog's `writeln/1` and VLACE's
+performed `IO` actions are the same request, and a new language or a new host needs no new opcode.
+The rules are:
+
+- **It reaches the same host from any depth.** A call into another module runs on the calling
+  cursor, so a request made by a Vicon procedure that a VQL function calls from a VPL program goes
+  where the VPL program's own would.
+- **A service no host offers stops the run by name** (`FaultKind::MissingService`), and so does a
+  service that fails, with its own words. Nothing the program wrote is dropped silently.
+- **The host may answer later.** A service that answers `AnswerLater` stops the run at the request
+  (`ExecutionResult::waiting`). `pendingRequest(cursor)` says what is asked,
+  `answerRequest(cursor, cell)` gives the answer, and the next `run` goes on after it. Running
+  without answering asks again.
+- **A service does not run the VM** that asks it, and mints cells only for its answer.
+- **Backtracking does not take a request back.** The text is out, as with any program that prints. A
+  host that can discard a run's effects holds them: an agent's turn hands over what its modules
+  wrote once the turn has finished, and a turn that fails has written nothing.
+
+A sandbox lists a service as `host.<name>` (module ABI extensions §4.3), and a sealed mesh program
+has no host to ask, so the row cannot be sealed. `offerConsole`
+(`apps/common/xanadu/module_host.hpp`) offers the three services over a pair of streams, which is
+all `vquery`, `vpl`, `vlace`, `vicon` and `vprolog` need; an agent's turn has no input to read.
+
 ## 4. Cursor Associative Scopes: `d.vars` and `d.values`
 
 Process cursors (Spin-Heads) maintain their own variable lookup environments directly on the spatial
@@ -1045,9 +1083,9 @@ section specifies:
    `size(table)` counts its answers and `forget(table)` drops them. The arguments of two calls are
    the same when Prolog's standard order calls them equal, so `1`, `1.0` and `"1"` differ;
    `memoize_by(rule, table, fn)` takes any compare rule instead. A key is content and never which
-   cell holds it, so memoize only a function whose answer depends on the values it is given.
-   The table is searched from the answer used last, about 20 instructions for each entry passed, so
-   it pays for a function that does a good deal more than that.
+   cell holds it, so memoize only a function whose answer depends on the values it is given. The
+   table is searched from the answer used last, about 20 instructions for each entry passed, so it
+   pays for a function that does a good deal more than that.
 
    A wrapped function takes up to eight arguments, each one value, and answers one value; the run
    stops with a message where the function answers a list. Wrappers nest, since each answers a
@@ -1186,8 +1224,10 @@ program names one of them, and a Vprolog module that uses them depends on it by 
 program's own predicate of a library name and arity answers the program's goals, and the library's
 keeps answering the library's. What no clause can say is a goal the logic compiler emits
 (`logic_compile_library.cpp`): `;`, `->`, `call/N`, `once/1`, `ignore/1`, `forall/2`, `findall/3`,
-the type tests and the standard order. `catch/3`, `throw/1`, `*->`, `halt`, printing, the clause
-database, text and global variables are still refused by name.
+the type tests and the standard order. `write/1`, `print/1`, `writeln/1` and `nl/0` ask the host to
+print (§3.4). `catch/3`, `throw/1`, `*->`, `halt`, reading, quoted and formatted printing, the
+clause database, text and global variables are still refused by name.
+
 - **SLD Resolution Engine**: `solveQuery` and `solveOnce` execute recursive depth-first search with
   chronological backtracking, rational tree support ($X = f(X)$), and variable freshening via
   `d.clone` ranks.

@@ -163,6 +163,60 @@ lower::Operand streamOf(lower::LowerContext &ctx, const lower::Operand value) {
   return stream;
 }
 
+/// The stream a routine that takes a list reads: the elements of the logic
+/// term @p value when it is a list (toForeign's shape), else that one value.
+lower::Operand listItems(lower::LowerContext &ctx, const lower::Operand value) {
+  const auto grab   = ctx.core().dims().grab;
+  const auto step   = ctx.core().dims().step;
+  const auto stream = freshStream(ctx, "#vlace_foreign_list");
+  const auto at     = ctx.newRegister();
+  const auto cell   = ctx.newRegister();
+  const auto test   = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emitOp(ctx, kind, "#vlace_foreign_list_test", {left, right}, {out.cell});
+    return out;
+  };
+  const auto text = [&](const std::string_view words) {
+    return ctx.emitConstant(CellValue{std::string{words}}).cell;
+  };
+  const auto next = [&](const CellRef from, const zigzag::DimRef dimension) {
+    const auto out = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::Link, "#vlace_foreign_list_next",
+           {from, dimension, ctx.emitConstant(CellValue{std::int64_t{1}}).cell},
+           {out.cell});
+    return out;
+  };
+  const auto append = [&](const CellRef item) {
+    emitOp(ctx, OpcodeKind::StreamAppend, "#vlace_foreign_list_item", {item},
+           {stream.cell});
+  };
+  const CellRef again    = ctx.mintLabel("#vlace_foreign_list_loop");
+  const CellRef noFields = ctx.mintLabel("#vlace_foreign_list_atom");
+  const CellRef single   = ctx.mintLabel("#vlace_foreign_list_single");
+  const CellRef done     = ctx.mintLabel("#vlace_foreign_list_done");
+  lower::emitCopyReference(ctx, value, at);
+  ctx.placeLabel(again);
+  emitOp(ctx, OpcodeKind::Deref, "#vlace_foreign_list_value", {at.cell},
+         {cell.cell});
+  const auto head = next(cell.cell, grab);
+  ctx.branchIfFalse(test(OpcodeKind::SameCell, head.cell, head.cell), noFields);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text(".")), single);
+  const auto item = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::Deref, "#vlace_foreign_list_value", {head.cell},
+         {item.cell});
+  append(item.cell);
+  lower::emitCopyReference(ctx, next(head.cell, step), at);
+  ctx.jumpTo(again);
+  ctx.placeLabel(noFields);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text("[]")), single);
+  ctx.jumpTo(done);
+  ctx.placeLabel(single);
+  append(cell.cell);
+  ctx.placeLabel(done);
+  return stream;
+}
+
 /// The items of @p stream as a VLACE list, in stream order: walked from its
 /// end, each consed onto what is built so far.
 lower::Lowered<lower::Operand> listOfStream(lower::LowerContext &ctx,
@@ -226,8 +280,8 @@ bool answersWithStream(const zigzag::vortex::VortexVM &vm,
 
 /// The saturated call of @p foreign with @p args: a LinkedCall in a module
 /// build, the callee's descriptor entered directly in a plain run. Each
-/// argument passes as a stream of its one value, or as the value itself
-/// where a frame's port takes a cell.
+/// argument passes as a stream of its one value, or for a frame as the value
+/// itself where the port takes a cell and as a list where it takes a stream.
 lower::Lowered<lower::Operand>
 lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
                  const ModulesState::Foreign &foreign,
@@ -277,7 +331,7 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
       const bool cellPort = i < frame->argumentPorts.size() &&
                             frame->argumentPorts[i].kind == FramePortKind::Cell;
       actuals.push_back(cellPort ? values[i].cell
-                                 : streamOf(ctx, values[i]).cell);
+                                 : listItems(ctx, values[i]).cell);
     }
     if (streamResult) result = freshStream(ctx, "#vlace_foreign_results");
     const CellRef call = ctx.emitOp(

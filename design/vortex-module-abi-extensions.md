@@ -445,7 +445,11 @@ for an allow. As landed it admitted 92 rows and denied 19 (OAF-25 later appended
 `readsHostState` (ordinals 80, 86 to 88, 97 to 103, and 106 to 109), `JumpIndirect` (a control
 target read at run time), `PinHistorical`, and `RunCall` and `RunResume` (their head is an operand
 that may be chosen at run time, `OpcodeInfo::headOperand`). The two contract rows are
-`allow service`: admitted when the profile lists `vql.contract-executor`.
+`allow service`: admitted when the profile lists `vql.contract-executor`. `HostRequest` (the runtime
+design's §3.4) is denied as `host-state`. Under `Full` it needs the service it names listed as
+`host.<name>`, so a host can let a module print (`host.output`) and not read; a request whose
+service is not a constant text is refused. The VM holds the same list while the call runs
+(`setAllowedHostServices`), since a program could write another name over its own text.
 
 **Two places hold the list.** Production code cannot read a file under `tests/`, so
 `isolatedDecision()` in `V/module_sandbox.cpp` is a constexpr table of the same lines (111 when
@@ -1553,17 +1557,21 @@ each combination of its arguments' values, the last argument's varying fastest, 
 no value calls nothing. A parameter whose type is a list takes its argument whole instead: the
 values become one list, and an argument that is one list already is that list.
 
+A routine of the standard library that takes a list, such as `std:list`'s, has a stream port for it.
+VQL, VPL, Vicon and VAgent pass their several values there. VLACE and Vprolog build a list out of
+cells, so they pass its elements, and any other value as a list of one (added 2026-12-24).
+
 **Booleans** (amended 2026-12-24). Vprolog writes truth as the atoms `true` and `false`; the other
 five have a Boolean scalar. A Boolean that reaches a clause is its atom, `true` or `false` passed to
 another language's export is a Boolean, and a predicate's one open argument that is bound to either
 atom answers a Boolean. A Boolean inside a term is left as it is, and unifies with the atom.
 
-**Text a callee writes** (amended 2026-12-24). A linked call has no channel for output, so what a
-callee wrote would be lost. An export that can write (a Vicon procedure that reaches `write` or
-`writes`, a VLACE value of an `IO` type) carries the payload `abi.output` version 1, and a link to
-it is refused as `Unsupported`, naming the write. The host's own call of such an export is not a
-link and still sees each write as a yield. An output channel (design step 5 of the cross-language
-limits) takes this refusal away.
+**Text a callee writes** (amended 2026-12-24). A callee that prints or reads asks the host with
+`HostRequest` (runtime design §3.4), and a linked call runs on the calling cursor, so what it writes
+reaches the host of the program that began the run, whatever languages lie between. It is no result
+of the call: a Vicon procedure yields its answers alone, and a VLACE function whose answer is an
+`IO` action performs it and answers its value. This took the place of the payload `abi.output`, by
+which a link to such an export was refused.
 
 **Where a program's modules come from** (added 2026-12-24). `ModuleHost`
 (`apps/common/xanadu/module_host.hpp`) gives each standalone program (`vquery`, `vpl`, `vlace`,
@@ -1586,8 +1594,9 @@ VAgent file's `module` line has to agree with the path. `vagent run` gives each 
 context over its lineage (`ActorOptions::makeContext`) with the same modules, and makes their
 scratch instances ready before each turn. The context never reclaims cells
 (`ContextOptions::hostUsesArena`), because the compilers and plain runs that share its arena keep
-cells that no handle names. A program given neither option runs on a bare core and VM as before, and
-an import then says which options there are. The desktop app's Vortex host (`VortexHost`) is not one
+cells that no handle names. A program given neither option runs in the same kind of context, so it
+can still import the `std:` modules, and an import of any other says which options there are. The
+desktop app's Vortex host (`VortexHost`) is not one
 of these programs yet: it still needs a setting for the folder and a way to ask for a grant.
 
 **Calls from under a guard** (found 2026-12-24, not lifted). A VQL `def` with a typed parameter

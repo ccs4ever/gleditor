@@ -392,10 +392,10 @@ TEST(LogicCompileCoreTest, UnloweredBuiltinsRefuseByNameButUnknownNamesFail) {
     }
   }
   try {
-    (void)h.all("known(X), write(X).", "X");
+    (void)h.all("known(X), writeq(X).", "X");
     ADD_FAILURE() << "a conjunction through a refused goal did not refuse";
   } catch (const logic::LogicRefusal &refusal) {
-    EXPECT_NE(std::string(refusal.what()).find("write/1 is not lowered"),
+    EXPECT_NE(std::string(refusal.what()).find("writeq/1 is not lowered"),
               std::string::npos);
   }
   // The goals P2, P3 and P4 lowered must stay out of the refusal table: an

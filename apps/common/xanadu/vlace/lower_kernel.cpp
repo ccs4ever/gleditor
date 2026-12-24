@@ -28,6 +28,7 @@
 #include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -559,9 +560,10 @@ std::int64_t deepPartLimit(LowerContext &ctx) {
 /// The setting a deep-force refusal names.
 constexpr std::string_view deepPartSetting = "vortex.lazy.max_deep_nodes";
 
-/// The claim text of a closure value root (closure_witness.hpp): a function
-/// value is in normal form, and is not walked.
-constexpr std::string_view closureValueText = "VORTEX_CLOSURE_VALUE/1";
+/// The text of a closure value's own cell, whose kind stands beside it on the
+/// runtime objects' dimension: a function value is in normal form, and is not
+/// walked.
+constexpr std::string_view closureValueText = zigzag::runtimeObjectProbeText;
 
 /// The shared `deep` frame. Arguments: any cell, and how many parts may still
 /// be evaluated. Result: the parts still allowed after this one.

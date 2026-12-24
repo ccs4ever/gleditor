@@ -80,9 +80,8 @@ constexpr std::array kOwnedGoals{
     OwnedGoal{"string_chars", 2}, OwnedGoal{"string_codes", 2},
     OwnedGoal{"string_to_atom", 2}, OwnedGoal{"term_to_atom", 2},
     // input and output
-    OwnedGoal{"write", 1}, OwnedGoal{"print", 1}, OwnedGoal{"writeln", 1},
     OwnedGoal{"writeq", 1}, OwnedGoal{"write_canonical", 1},
-    OwnedGoal{"nl", 0}, OwnedGoal{"tab", 1}, OwnedGoal{"put_char", 1},
+    OwnedGoal{"tab", 1}, OwnedGoal{"put_char", 1},
     OwnedGoal{"read", 1}, OwnedGoal{"format", 1}, OwnedGoal{"format", 2},
     OwnedGoal{"format", 3},
     // global variables

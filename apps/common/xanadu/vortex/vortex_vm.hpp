@@ -1051,6 +1051,15 @@ public:
   [[nodiscard]] bool offersHostService(const std::string &name) const {
     return hostServices_.contains(name);
   }
+  /// The services a program may ask for now, each as a sandbox lists it
+  /// (kHostServicePrefix and the name), or nothing for every one; the caller
+  /// keeps the list while it is set. The module ABI sets it for the duration
+  /// of a sandboxed call, beside the check it makes of the code: a program
+  /// could write another name over its own text.
+  std::optional<std::span<const std::string>> setAllowedHostServices(
+      std::optional<std::span<const std::string>> services) noexcept {
+    return std::exchange(allowedHostServices_, services);
+  }
   /// The request the run of @p cursor waits for (ExecutionResult::waiting):
   /// the service, and the cells it was passed.
   struct PendingRequest {
@@ -1693,6 +1702,7 @@ private:
   };
   std::unordered_map<std::string, RelationProvider> relationProviders_;
   std::unordered_map<std::string, HostService> hostServices_;
+  std::optional<std::span<const std::string>> allowedHostServices_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
   std::size_t closureEnvironmentCellsCreated_{};

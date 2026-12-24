@@ -48,6 +48,9 @@ struct LocalRunOptions {
   /// run goes on with the rest. Why, when a module it imports could not be
   /// made ready; empty for a fault of the turn itself.
   std::function<void(std::string_view why)> turnFailed;
+  /// Given what the modules a turn called wrote, once the turn has finished; a
+  /// turn that fails has written nothing. Without it they cannot write.
+  std::function<void(std::string_view text)> output;
 };
 
 /// One of the root member's variables; nullopt when it is declared unset.

@@ -1215,7 +1215,9 @@ module identity.
 `--library DIR`, both repeatable: `--with lib:geo=geo.vql` names one file, and `--library modules`
 finds `lib:geo` as `modules/geo` with the extension of whichever of the six Vortex languages it is
 written in. An agent calls such a module's exports by name, wherever they are written, and a module
-written in VAgent has to open with the `module` line that its importers use.
+written in VAgent has to open with the `module` line that its importers use. What such an export
+writes is printed once the turn that called it has finished, and a turn that fails prints nothing.
+An export that reads input fails the turn, since an agent is told things by events.
 
 `vagent run` builds the program's module and loads it in process: it finishes, publishes and
 instantiates the module in a module-ABI context, then registers the instance's agent. It does not

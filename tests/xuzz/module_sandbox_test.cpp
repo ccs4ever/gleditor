@@ -293,6 +293,34 @@ TEST(SandboxCheckTest, AServiceNeedsTheProfileToListItAndIsRecordedOnce) {
   EXPECT_EQ(*listed, std::vector<std::string>{std::string{kContract}});
 }
 
+TEST(SandboxCheckTest, AHostRequestNeedsItsServiceListedByName) {
+  // The request names a service, and that name is what a profile allows.
+  zigzag::vortex::WorkerContext w;
+  const CellRef ask = w.vm.mintOpcode(OpcodeKind::HostRequest, "#TEST");
+  w.core.bindInput(ask, w.arena.makeCell("output"));
+  const ExtensionRegistry none;
+  const std::vector<OpRow> rows{opRowOf(w.core, ask)};
+  const auto bare =
+      checkOpcodeProfile(rows, "lib:say", profile(OpcodeProfile::Full), none);
+  ASSERT_FALSE(bare);
+  EXPECT_EQ(refusalOf(bare.error()), RefusalReason::ServiceForbidden);
+  EXPECT_THAT(bare.error().message, HasSubstr("host.output"));
+  EXPECT_FALSE(checkOpcodeProfile(
+      rows, "lib:say", profile(OpcodeProfile::Full, {"host.input"}), none));
+  const auto listed = checkOpcodeProfile(
+      rows, "lib:say", profile(OpcodeProfile::Full, {"host.output"}), none);
+  ASSERT_TRUE(listed) << listed.error().message;
+  EXPECT_EQ(*listed, std::vector<std::string>{"host.output"});
+  EXPECT_FALSE(checkOpcodeProfile(
+      rows, "lib:say", profile(OpcodeProfile::Isolated, {"host.output"}),
+      none));
+  const CellRef unnamed = w.vm.mintOpcode(OpcodeKind::HostRequest, "#TEST");
+  w.core.bindInput(unnamed, w.arena.makeCell());
+  const std::vector<OpRow> hidden{opRowOf(w.core, unnamed)};
+  EXPECT_FALSE(checkOpcodeProfile(
+      hidden, "lib:say", profile(OpcodeProfile::Full, {"host.output"}), none));
+}
+
 TEST(SandboxCheckTest, ACellThatIsNoRowOfTheTableIsRefusedNotAdmitted) {
   const ExtensionRegistry none;
   const std::vector<OpRow> rows{{.op = 7, .ordinal = std::nullopt},

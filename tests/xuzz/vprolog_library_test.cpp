@@ -9,10 +9,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -271,9 +273,35 @@ TEST(VprologLibraryTest, AnImportComesBeforeTheLibrary) {
 
 TEST(VprologLibraryTest, WhatIsLeftOutSaysSo) {
   Prolog p;
-  for (const auto goal : {"catch(true, _, true)", "assertz(a)", "write(a)",
+  for (const auto goal : {"catch(true, _, true)", "assertz(a)", "writeq(a)",
                           "atom_length(a, X)", "( true *-> true ; true )"})
     EXPECT_THAT(p.x(goal), ElementsAre(HasSubstr("is not lowered"))) << goal;
+}
+
+TEST(VprologLibraryTest, PrintingAsksTheHostAndIsNotTakenBack) {
+  Prolog p("say(X) :- member(X, [1, 2, 3]), write(X), nl, X > 1.\n");
+  std::string written;
+  std::ignore =
+      p.vm.setHostService(std::string{zigzag::vortex::kOutputService},
+                          [&](const zigzag::vortex::HostRequest &request)
+                              -> zigzag::vortex::HostAnswer {
+                            written += zigzag::vortex::hostText(request);
+                            return std::nullopt;
+                          });
+  const auto taken = [&] { return std::exchange(written, {}); };
+  EXPECT_THAT(p.x("say(X)", 1), ElementsAre("2"));
+  EXPECT_EQ(taken(), "1\n2\n");
+  EXPECT_THAT(p.x("X = b, writeln(point(X, [a, X], f(1)))"), ElementsAre("b"));
+  EXPECT_EQ(taken(), "point(b, [a, b], f(1))\n");
+  EXPECT_THAT(p.x("print(2.5), write(' '), write([]), nl"), ElementsAre("yes"));
+  EXPECT_EQ(taken(), "2.5 []\n");
+  // Each solution of a goal called by a goal prints as it is found.
+  EXPECT_THAT(p.x("forall(member(X, [1, 2]), writeln(X))"), ElementsAre("X"));
+  EXPECT_EQ(taken(), "1\n2\n");
+  std::ignore =
+      p.vm.setHostService(std::string{zigzag::vortex::kOutputService}, {});
+  EXPECT_THAT(p.x("write(a)"),
+              ElementsAre(HasSubstr("asks its host for output")));
 }
 
 TEST(VprologLibraryTest, LongListsStayInOneActivation) {

@@ -7,6 +7,7 @@
  *        and calls into image code: a Vicon generator and a VAgent def,
  *        each run in the calling instance's image.
  */
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -35,6 +36,7 @@
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -791,6 +793,33 @@ TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
             std::vector<std::int64_t>{3});
 }
 
+TEST(PolyglotModuleTest, TheLibraryReadsAListHoweverALanguageWritesOne) {
+  // VLACE and Vprolog build a list out of cells; the library's routines take
+  // its values. A list in a list stays one value.
+  Polyglot f;
+  EXPECT_EQ(f.vlace("import \"std:list\" (map, reverse);\n"
+                    "reverse (map (fn x => x * 3) [1, 2, 3])"),
+            "[9, 6, 3]");
+  EXPECT_EQ(f.vlace("import \"std:list\" (length);\n"
+                    "[length [], length [7], length [[1, 2], [3]], length 4]"),
+            "[0, 1, 2, 1]");
+  const auto logic = f.logic(":- import(\"std:list\", [nth, take, drop]).\n"
+                             "third(L, X) :- nth(3, L, X).\n"
+                             "held(N, X) :- L = [a, [b, c], N], third(L, X).\n"
+                             "none(_, X) :- take(1, [], X).\n"
+                             "back(N, X) :- drop(1, [1, 2, N], X).\n",
+                             "lib:lists");
+  const auto at    = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> open{abi::Value{std::int64_t{5}},
+                                               abi::Unbound{}};
+  const auto ask = [&](const std::string &name) {
+    return f.query(logic, at, PredicateKey{name, 2}, open, "lib:lists");
+  };
+  EXPECT_EQ(ask("held"), std::vector<std::string>{"5"});
+  EXPECT_EQ(ask("none"), std::vector<std::string>{});
+  EXPECT_EQ(ask("back"), (std::vector<std::string>{"2", "5"}));
+}
+
 TEST(PolyglotModuleTest, ALanguagesOwnFunctionTakesAConditionAStageOrAMemory) {
   // std:contract, std:pipeline and std:memoize take a function as the
   // language makes one and answer another it calls the same way.
@@ -921,6 +950,7 @@ TEST(PolyglotModuleTest, VlaceModulesUseEachOthersFunctionsLazily) {
   EXPECT_EQ(
       f.call(lib, in, "lib:usesfirsts", "two", {abi::Value{std::int64_t{2}}}),
       (std::vector<std::int64_t>{2, 4}));
+}
 
 TEST(PolyglotModuleTest, AVlaceAnswerComesBackFullyEvaluated) {
   // A tuple's fields are lazy inside VLACE. Handed to another language, each
@@ -1585,24 +1615,77 @@ TEST(PolyglotModuleTest, ABooleanIsVprologsTrueOrFalse) {
   EXPECT_EQ(f.vlace("import \"lib:lamps\" (lamp);\nlamp 2 _"), "[False]");
 }
 
-TEST(PolyglotModuleTest, AProcedureThatWritesIsRefusedWhereItIsImported) {
-  // `write` suspends a run the way an answer does, so a caller took the text
-  // for an answer. Until a call can hand the text to the host, it says so.
+/// Hands what a program writes on @p vm to a text, and the lines given to a
+/// program that reads.
+struct Console {
+  std::string written;
+  std::vector<std::string> lines;
+
+  explicit Console(zigzag::vortex::VortexVM &vm) {
+    using zigzag::vortex::HostAnswer;
+    using zigzag::vortex::HostRequest;
+    std::ignore =
+        vm.setHostService(std::string{zigzag::vortex::kOutputService},
+                          [this](const HostRequest &request) -> HostAnswer {
+                            written += zigzag::vortex::hostText(request);
+                            return std::nullopt;
+                          });
+    std::ignore =
+        vm.setHostService(std::string{zigzag::vortex::kInputService},
+                          [this](const HostRequest &request) -> HostAnswer {
+                            if (lines.empty()) return std::nullopt;
+                            const auto line = lines.front();
+                            lines.erase(lines.begin());
+                            return request.core.arena().makeCell(line);
+                          });
+  }
+  [[nodiscard]] std::string taken() { return std::exchange(written, {}); }
+};
+
+TEST(PolyglotModuleTest, WhatAProcedureWritesReachesTheHostFromEveryLanguage) {
   Polyglot f;
   publishIcon(f,
-              "procedure say(n) (write(\"hi\") & n) end\n"
-              "procedure deep(n) say(n) end\n"
-              "procedure quiet(n) n end\nwrite(\"main\")",
+              "procedure say(n) (write(\"hi\") & write(n) & n + 1) end\n"
+              "procedure deep(n) say(n) * 2 end\n0",
               "lib:say");
-  EXPECT_EQ(f.vpl("import 'lib:say' (quiet)\nquiet 7"), Answers{7});
-  for (const std::string name : {"say", "deep"}) {
-    xanadu::vpl::Executor executor(f.core, f.vm);
-    const auto result =
-        executor.execute("import 'lib:say' (" + name + ")\n" + name + " 7");
-    ASSERT_FALSE(result) << name;
-    EXPECT_NE(result.error().message.find("write"), std::string::npos)
-        << result.error().message;
-  }
+  Console console{f.vm};
+  EXPECT_EQ(f.vpl("import 'lib:say' (say deep)\nsay 7"), Answers{8});
+  EXPECT_EQ(console.taken(), "hi\n7\n");
+  EXPECT_EQ(f.vpl("import 'lib:say' (say deep)\ndeep 7"), Answers{16});
+  EXPECT_EQ(console.taken(), "hi\n7\n");
+  EXPECT_EQ(f.vlace("import \"lib:say\" (say);\nsay 3"), "[4]");
+  EXPECT_EQ(console.taken(), "hi\n3\n");
+  publishVql(f,
+             "import \"lib:say\" (say); def twice($n) := "
+             "say($n) + say($n + 1); ##",
+             "lib:twice", {"twice"});
+  EXPECT_EQ(f.vpl("import 'lib:twice' (twice)\ntwice 1"), Answers{5});
+  EXPECT_EQ(console.taken(), "hi\n1\nhi\n2\n");
+}
+
+TEST(PolyglotModuleTest, AHostWithoutAPlaceToWriteIsNamed) {
+  Polyglot f;
+  publishIcon(f, "procedure say(n) (write(n) & n) end\n0", "lib:say");
+  xanadu::vpl::Executor executor(f.core, f.vm);
+  const auto result = executor.execute("import 'lib:say' (say)\nsay 7");
+  ASSERT_FALSE(result);
+  EXPECT_THAT(result.error().message,
+              testing::HasSubstr("asks its host for output, which this host "
+                                 "does not offer"));
+}
+
+TEST(PolyglotModuleTest, AnActionOfVlaceRunsWhenAnotherLanguageCallsIt) {
+  Polyglot f;
+  f.fun("greet n = putStrLn (\"hello \" ++ n) >> pure 5;\n"
+        "echo q = putStr q >> getLine >>= "
+        "(fn a => putStrLn a >> pure 6);\n0",
+        "lib:greet");
+  Console console{f.vm};
+  console.lines = {"Ada"};
+  EXPECT_EQ(f.vpl("import 'lib:greet' (greet echo)\ngreet 'vpl'"), Answers{5});
+  EXPECT_EQ(console.taken(), "hello vpl\n");
+  EXPECT_EQ(f.vpl("import 'lib:greet' (greet echo)\necho '? '"), Answers{6});
+  EXPECT_EQ(console.taken(), "? Ada\n");
 }
 
 } // namespace

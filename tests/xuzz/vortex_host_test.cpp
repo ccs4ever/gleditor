@@ -248,9 +248,9 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
 
   // A refused goal names itself; a query with no solutions is still a
   // success with an empty answer.
-  const auto refused = roomy.solveLogic("write(a).", 1);
+  const auto refused = roomy.solveLogic("writeq(a).", 1);
   ASSERT_FALSE(refused.has_value());
-  EXPECT_NE(refused.error().message.find("write/1"), std::string::npos)
+  EXPECT_NE(refused.error().message.find("writeq/1"), std::string::npos)
       << refused.error().message;
   const auto none = roomy.solveLogic("member(x, [a, b]).", 1);
   ASSERT_TRUE(none.has_value());
@@ -258,19 +258,19 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
 
   // The command bar's :logic path reports the failure instead of "0
   // solutions".
-  const auto script = roomy.executeScript(":logic write(a).");
+  const auto script = roomy.executeScript(":logic writeq(a).");
   EXPECT_FALSE(script.success);
-  EXPECT_NE(script.message.find("write/1"), std::string::npos)
+  EXPECT_NE(script.message.find("writeq/1"), std::string::npos)
       << script.message;
 
   // The batch keeps the failure of one query beside the answers of the rest.
   const auto batch =
-      roomy.solveLogicBatchParallel({"member(E, [a, b]).", "write(a)."}, 5);
+      roomy.solveLogicBatchParallel({"member(E, [a, b]).", "writeq(a)."}, 5);
   ASSERT_EQ(batch.size(), 2U);
   ASSERT_TRUE(batch[0].has_value());
   EXPECT_EQ(batch[0]->size(), 2U);
   ASSERT_FALSE(batch[1].has_value());
-  EXPECT_NE(batch[1].error().message.find("write/1"), std::string::npos);
+  EXPECT_NE(batch[1].error().message.find("writeq/1"), std::string::npos);
 }
 
 TEST(VortexHostTest, VQLCompilationAndAttachmentToArena) {

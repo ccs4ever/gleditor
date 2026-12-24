@@ -9,6 +9,8 @@
  */
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
+#include <algorithm>
+
 namespace zigzag::vortex {
 
 namespace {
@@ -42,6 +44,13 @@ VortexVM::executeHostRequest(const CellRef opcode,
   const auto request = requestOf(opcode);
   if (!request)
     return fail(std::string{kIllFormed}, FaultKind::InvalidState);
+  if (allowedHostServices_ &&
+      !std::ranges::contains(*allowedHostServices_,
+                             std::string{kHostServicePrefix} +
+                                 request->service))
+    return fail("the program asks its host for " + request->service +
+                    ", which its sandbox does not list",
+                FaultKind::Refused);
   const auto offered = hostServices_.find(request->service);
   if (offered == hostServices_.end())
     return fail("the program asks its host for " + request->service +

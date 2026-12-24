@@ -28,6 +28,7 @@
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -646,43 +647,28 @@ std::expected<ProgramModules, std::string>
 ProgramModules::open(const ModuleOptions &options, const EngineLimits &limits,
                      std::ostream &out, std::istream &in) {
   ProgramModules made;
-  if (options.empty()) {
-    made.own_ = std::make_unique<Machine>();
-    made.apply(limits);
-  } else {
-    auto host = ModuleHost::open(options, limits);
-    if (!host) return std::unexpected(std::move(host.error()));
-    made.host_ = std::move(*host);
-  }
+  auto host = ModuleHost::open(options, limits);
+  if (!host) return std::unexpected(std::move(host.error()));
+  made.host_  = std::move(*host);
+  made.given_ = !options.empty();
   offerConsole(made.vm(), out, in);
   return made;
 }
 
-VortexCore &ProgramModules::core() const {
-  return host_ ? host_->worker().core : own_->core;
-}
+VortexCore &ProgramModules::core() const { return host_->worker().core; }
 
 zigzag::vortex::VortexVM &ProgramModules::vm() const {
-  return host_ ? host_->worker().vm : own_->vm;
+  return host_->worker().vm;
 }
 
 void ProgramModules::apply(const EngineLimits &limits) const {
-  if (host_)
-    host_->apply(limits);
-  else
-    limits.apply(own_->vm);
+  host_->apply(limits);
 }
 
 std::expected<void, std::string>
 ProgramModules::provide(const ModuleLanguage language,
                         const std::string_view source) const {
-  if (host_) return host_->provide(language, source);
-  for (const auto &path : importsOf(language, source)) {
-    if (path.starts_with(kCatalogPrefix)) continue;
-    if (abi::findModuleByPath(own_->core, path)) continue;
-    return std::unexpected("no module \"" + path + "\": " + howToName(path));
-  }
-  return {};
+  return host_->provide(language, source);
 }
 
 } // namespace xanadu

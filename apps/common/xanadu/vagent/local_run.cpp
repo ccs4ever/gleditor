@@ -5,11 +5,14 @@
 #include "common/xanadu/vagent/local_run.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <format>
 #include <limits>
 #include <map>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <utility>
 
 #include "common/xanadu/store.hpp"
@@ -23,6 +26,7 @@
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vagent {
@@ -117,6 +121,47 @@ moduleContext(zigzag::vortex::abi::Runtime &runtime,
   if (!options.imports.provide(worker.core)) return nullptr;
   return {held, &worker};
 }
+
+/// What the modules a turn calls ask of the host (HostRequest): the text they
+/// write is held until the turn finishes, and there is no input to read, since
+/// an agent waits for a percept, not for a line. The console outlives its turn
+/// in no VM: the services go with it.
+struct TurnConsole {
+  std::string written;
+  std::string refused;
+
+  TurnConsole(zigzag::vortex::VortexVM &vm, const bool writes) : vm_(vm) {
+    using zigzag::vortex::HostAnswer;
+    using zigzag::vortex::HostRequest;
+    if (writes)
+      std::ignore =
+          vm.setHostService(std::string{zigzag::vortex::kOutputService},
+                            [this](const HostRequest &request) -> HostAnswer {
+                              written += zigzag::vortex::hostText(request);
+                              return std::nullopt;
+                            });
+    for (const auto service : kReading)
+      std::ignore = vm.setHostService(
+          std::string{service}, [this](const HostRequest &) -> HostAnswer {
+            refused = "a module it called reads input, which an agent's turn "
+                      "does not have";
+            return std::unexpected(refused);
+          });
+  }
+  TurnConsole(const TurnConsole &)            = delete;
+  TurnConsole &operator=(const TurnConsole &) = delete;
+  ~TurnConsole() {
+    std::ignore =
+        vm_.setHostService(std::string{zigzag::vortex::kOutputService}, {});
+    for (const auto service : kReading)
+      std::ignore = vm_.setHostService(std::string{service}, {});
+  }
+
+private:
+  static constexpr std::array kReading{zigzag::vortex::kInputService,
+                                       zigzag::vortex::kInputEndService};
+  zigzag::vortex::VortexVM &vm_;
+};
 
 } // namespace
 
@@ -234,8 +279,10 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
               return std::unexpected(ActorError::ExecutionFailed);
             }
           }
+        TurnConsole console(ctx.vm, static_cast<bool>(options.output));
         auto result = adapter(exec, ctx);
-        if (!result && options.turnFailed) options.turnFailed({});
+        if (!result && options.turnFailed) options.turnFailed(console.refused);
+        if (result && !console.written.empty()) options.output(console.written);
         return result;
       });
   runtime.setGenesisHook(

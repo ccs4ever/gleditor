@@ -610,11 +610,11 @@ query combinators), and the call runs in vlace's arena (§3), so a sibling invok
 writes persistently behind the type system's back.
 
 An import may name another language's export (module ABI extensions §9.3). A routine or generator is
-a curried function to the list of its answers. A Vprolog predicate is one too, and a call that writes
-all its arguments out may leave any of them open with `_`: `likes 1 _` is the list of what 1 likes,
-`route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`. `_` is an expression only
-there. A VPL view is a value, the list of the cells it presents. Constructor values cross as logic
-terms and come back as constructors of the same name and arity.
+a curried function to the list of its answers. A Vprolog predicate is one too, and a call that
+writes all its arguments out may leave any of them open with `_`: `likes 1 _` is the list of what 1
+likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`. `_` is an expression
+only there. A VPL view is a value, the list of the cells it presents. Constructor values cross as
+logic terms and come back as constructors of the same name and arity.
 
 ______________________________________________________________________
 
@@ -714,6 +714,11 @@ getLine        :: IO String                   -- console input (§6.6, §7.4)
 isEOF          :: IO Bool                     -- is the console input exhausted?
 putStr         :: String -> IO ()             -- console output
 ```
+
+The last three and `putStrLn` ask the host through the VM's one request (`HostRequest`, runtime
+design §3.4). An action performed inside a VLACE program is run by the driver's trampoline; an
+exported function whose answer is an action performs it when another language calls it, and answers
+its value.
 
 **`isEOF` (end of input).** `getLine` has no value for "no more input" and an empty line is a
 legitimate answer, so a reader that cannot ask would find the end only by hitting `getLine`'s named

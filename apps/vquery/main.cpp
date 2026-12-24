@@ -458,12 +458,8 @@ int main(int argc, char *argv[]) {
       std::cerr << "Query failed: " << provided.error() << "\n";
       return false;
     }
-    // A query gets a VM of its own, unless it may import: only the VM of the
-    // modules' context can call into them.
-    std::optional<zigzag::vortex::VortexVM> own;
-    if (modules->worker() == nullptr)
-      limits.get().apply(own.emplace(coordinator.core()));
-    auto &vm = own ? *own : modules->vm();
+    // Only the VM of the modules' context can call into them.
+    auto &vm = modules->vm();
     xanadu::vql::QueryExecutionOptions executionOptions;
     executionOptions.mode = xanadu::vql::QueryExecutionMode::Vortex;
     xanadu::vql::QueryExecutor executor(engine, vm, executionOptions);

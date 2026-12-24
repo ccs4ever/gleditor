@@ -657,7 +657,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::optional<CellRef> frame;
     try {
       const logic::FrameLimitScope raised(vm());
-      frame = logic::compilePredicateFrame(**context, key);
+      if (const auto origin =
+              logic::predicateOrigin(**context, key, member->library))
+        frame = logic::compilePredicateFrame(**context, key, *origin);
     } catch (const logic::LogicRefusal &error) {
       return refused(fault(FaultKind::Unsupported, error.what()));
     }
@@ -1379,6 +1381,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     /// was already on, and which dimensions the instance quota bound.
     SandboxState *sandbox{nullptr};
     bool strictOpcodes{false};
+    std::optional<std::span<const std::string>> hostServices;
     QuotaBound quota;
   };
 
@@ -1415,6 +1418,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                 .scratchAtEntry = arena().scratchBytes(),
                 .sandbox        = sandbox,
                 .strictOpcodes  = vm().strictOpcodes(),
+                .hostServices   = {},
                 .quota          = {}};
     const BudgetLimit inherited =
         scope != nullptr ? scope->remainder : BudgetLimit{};
@@ -1469,6 +1473,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (sandbox != nullptr) {
       armed.quota = quotaBound(quota, without);
       vm().setStrictOpcodes(true);
+      armed.hostServices =
+          vm().setAllowedHostServices(effectiveServices(*sandbox));
     }
     return armed;
   }
@@ -1521,7 +1527,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     vm().setClosureLimits(armed.closureLimits);
     vm().restoreClosureSpend(armed.spend);
     vm().setStrictOpcodes(armed.strictOpcodes);
-    if (armed.sandbox != nullptr) spendQuota(armed.sandbox->remainder, usage);
+    if (armed.sandbox != nullptr) {
+      vm().setAllowedHostServices(armed.hostServices);
+      spendQuota(armed.sandbox->remainder, usage);
+    }
     if (scope == nullptr) return;
     const auto spend = [](std::optional<std::uint64_t> &left,
                           const std::uint64_t used) {

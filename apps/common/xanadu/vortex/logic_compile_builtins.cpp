@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,10 @@ constexpr std::string_view kIs             = "is";
 constexpr std::string_view kConjunction    = ",";
 constexpr std::string_view kCut            = "!";
 constexpr std::string_view kTrue           = "true";
+constexpr std::string_view kWrite          = "write";
+constexpr std::string_view kPrint          = "print";
+constexpr std::string_view kWriteLine      = "writeln";
+constexpr std::string_view kNewLine        = "nl";
 constexpr std::string_view kFail           = "fail";
 constexpr std::string_view kLess           = "<";
 constexpr std::string_view kGreater        = ">";
@@ -369,7 +374,31 @@ void emitNegation(CompileContext &ctx, FrameScope &scope, Chain &chain,
   placeLabel(ctx, chain, cont);
 }
 
+namespace {
+
+[[nodiscard]] bool isPrinting(const PredicateKey &key) {
+  if (key.arity == kNoArguments) return key.name == kNewLine;
+  return key.arity == kUnary &&
+         (key.name == kWrite || key.name == kPrint || key.name == kWriteLine);
+}
+
+/// Asks the host to print the goal's term, if it has one, and the end of the
+/// line where the goal writes one. Backtracking does not take it back.
+void emitPrinting(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const PredicateKey &key,
+                  const std::span<const CellRef> args) {
+  std::vector<CellRef> inputs{
+      emitConstant(ctx, chain, std::string{kOutputService})};
+  if (!args.empty()) inputs.push_back(emitTerm(ctx, scope, chain, args[0]));
+  if (key.name == kWriteLine || key.name == kNewLine)
+    inputs.push_back(emitConstant(ctx, chain, std::string{"\n"}));
+  appendOp(ctx, chain, OpcodeKind::HostRequest, inputs);
+}
+
+} // namespace
+
 bool isControlBuiltin(const PredicateKey &key) {
+  if (isPrinting(key)) return true;
   if (key.arity == kNoArguments)
     return key.name == kTrue || key.name == kFail || key.name == kCut;
   if (key.arity == kUnary)
@@ -395,6 +424,10 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     return;
   }
   const auto args = ctx.stdlib.argumentsOf(goal);
+  if (isPrinting(key)) {
+    emitPrinting(ctx, scope, chain, key, args);
+    return;
+  }
   if (key.arity == kUnary && key.name != kNegation) {
     emitTypeTest(ctx, scope, chain, key, args[0]);
     return;
@@ -522,6 +555,59 @@ constexpr std::string_view kFalseAtom = "false";
   return passed;
 }
 
+/// A stream of the values of @p value where a routine takes a list: the
+/// elements of a Prolog list, or the one value anything else is.
+[[nodiscard]] CellRef emitListItems(CompileContext &ctx, FrameScope &scope,
+                                    Chain &chain, const CellRef value) {
+  const auto &dims     = ctx.core.dims();
+  const CellRef one    = emitConstant(ctx, chain, std::int64_t{1});
+  const CellRef stream = newLocal(ctx, scope);
+  const CellRef at     = newLocal(ctx, scope);
+  const std::array<CellRef, 1> streamOut{stream};
+  const std::array<CellRef, 1> atOut{at};
+  const auto follow = [&](const CellRef from, const CellRef dimension,
+                          const CellRef to) {
+    const std::array<CellRef, 3> in{from, dimension, one};
+    const std::array<CellRef, 1> out{to};
+    appendOp(ctx, chain, OpcodeKind::Link, in, out);
+  };
+  const auto append = [&](const CellRef item) {
+    const std::array<CellRef, 1> in{item};
+    appendOp(ctx, chain, OpcodeKind::StreamAppend, in, streamOut);
+  };
+  const Label again    = newLabel(ctx);
+  const Label noFields = newLabel(ctx);
+  const Label single   = newLabel(ctx);
+  const Label done     = newLabel(ctx);
+  appendOp(ctx, chain, OpcodeKind::StreamClear, {}, streamOut);
+  const std::array<CellRef, 1> given{value};
+  appendOp(ctx, chain, OpcodeKind::CopyCellRefs, given, atOut);
+  placeLabel(ctx, chain, again);
+  const CellRef cell = op1(ctx, scope, chain, OpcodeKind::Deref, at);
+  const CellRef head = newLocal(ctx, scope);
+  follow(cell, dims.grab, head);
+  emitBranchUnless(ctx, chain,
+                   op2(ctx, scope, chain, OpcodeKind::SameCell, head, head),
+                   noFields);
+  emitBranchUnless(ctx, chain,
+                   op2(ctx, scope, chain, OpcodeKind::Eq, cell,
+                       emitConstant(ctx, chain, std::string{"."})),
+                   single);
+  append(op1(ctx, scope, chain, OpcodeKind::Deref, head));
+  follow(head, dims.step, at);
+  emitJump(ctx, chain, again);
+  placeLabel(ctx, chain, noFields);
+  emitBranchUnless(ctx, chain,
+                   op2(ctx, scope, chain, OpcodeKind::Eq, cell,
+                       emitConstant(ctx, chain, std::string{"[]"})),
+                   single);
+  emitJump(ctx, chain, done);
+  placeLabel(ctx, chain, single);
+  append(cell);
+  placeLabel(ctx, chain, done);
+  return stream;
+}
+
 /// Unifies @p target with an answer from another language: a Boolean is the
 /// atom Vprolog writes it as.
 void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
@@ -583,7 +669,11 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     else
       value = emitTerm(ctx, scope, chain, *actual);
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
-    actuals.push_back(cellPort ? value : streamOf(value));
+    // A routine's stream port takes a list; a function's takes its values.
+    const bool listPort = i < foreign.cellPorts.size() && !cellPort;
+    actuals.push_back(cellPort   ? value
+                      : listPort ? emitListItems(ctx, scope, chain, value)
+                                 : streamOf(value));
   }
 
   const CellRef answer =

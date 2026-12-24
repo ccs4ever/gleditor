@@ -223,6 +223,56 @@ TEST_F(ModuleHostTest, ARunningAgentCallsEveryLanguage) {
   }
 }
 
+TEST_F(ModuleHostTest, EveryProgramReachesTheStandardLibraryUnasked) {
+  EXPECT_EQ(run("vlace", "",
+                "import \"std:list\" (map);\nmap (fn x => x * 3) [1, 2]\n")
+                .output,
+            "[3, 6]\n");
+  EXPECT_EQ(
+      run("vpl", "", "import 'std:list' (reverse)\nreverse 1 2 3\n").output,
+      "3 2 1\n");
+  EXPECT_EQ(run("vquery", "-f",
+                "import \"std:list\" (range, length); length(range(4))")
+                .output,
+            "4\n");
+  EXPECT_THAT(run("vprolog", "-e 'ask(Y).'",
+                  ":- import(\"std:list\", [length]).\n"
+                  "ask(Y) :- length([a, b], Y).\n")
+                  .output,
+              HasSubstr("Y = 2."));
+}
+
+TEST_F(ModuleHostTest, WhatAModuleWritesIsPrintedByEveryProgram) {
+  add("say.icn",
+      "procedure say(n) (write(\"hi\") & write(n) & n + 1) end\n0\n");
+  add("greet.vlace", "greet n = putStrLn (\"hello \" ++ n) >> pure 5;\n0\n");
+  EXPECT_EQ(
+      run("vquery", fromLibrary() + " -f", "import \"lib:say\" (say); say(7)")
+          .output,
+      "hi\n7\n8\n");
+  EXPECT_EQ(
+      run("vpl", fromLibrary(), "import 'lib:greet' (greet)\ngreet 'vpl'\n")
+          .output,
+      "hello vpl\n5\n");
+  EXPECT_THAT(run("vprolog", fromLibrary() + " -e 'ask(Y).'",
+                  ":- import(\"lib:say\", [say]).\nask(Y) :- say(1, Y).\n")
+                  .output,
+              AllOf(HasSubstr("hi\n1\n"), HasSubstr("Y = 2.")));
+  add("show.pl", "show(X, Y) :- writeln(got(X, [a, Z])), Y is X + 1.\n");
+  EXPECT_THAT(
+      run("vicon", fromLibrary(), "import \"lib:show\" (show)\nshow(1, _)\n")
+          .output,
+      AllOf(HasSubstr("got(1, [a, "), HasSubstr("])\n2\n")));
+  // An agent's turn has written nothing until it finishes.
+  const auto ran = run("vagent", fromLibrary() + " run",
+                       "module app:ask\nimport lib:say (say)\nagent Ask {\n"
+                       "  var found: Int := 0\n"
+                       "  on Initialize { found := say(41) }\n}\n");
+  EXPECT_EQ(ran.exitCode, 0);
+  EXPECT_THAT(ran.output,
+              AllOf(HasSubstr("hi\n41\n"), HasSubstr("var found = 42")));
+}
+
 TEST_F(ModuleHostTest, AnAgentCallsItsModuleOnEveryTurn) {
   // What one turn made ready is there, or made again, for the next.
   addCallees();
