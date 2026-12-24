@@ -221,11 +221,12 @@ std::expected<ValuePtr, EvalError> evaluateProgramOnVm(Compiler &compiler,
 
 std::expected<DriverResult, DriverError>
 driverEvaluate(const Program &prog, DriverResult partial,
-               const EngineLimits &limits) {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core(arena);
-  zigzag::vortex::VortexVM vm(core);
-  limits.apply(vm);
+               const EngineLimits &limits,
+               zigzag::vortex::WorkerContext *worker) {
+  std::optional<RunMachine> own;
+  if (worker == nullptr) limits.apply(own.emplace().vm);
+  auto &core = own ? own->core : worker->core;
+  auto &vm   = own ? own->vm : worker->vm;
   Compiler compiler(core, vm);
   const auto driverFailure = [](const EvalError &e, std::string_view phase) {
     return std::unexpected(DriverError{.code   = e.code,

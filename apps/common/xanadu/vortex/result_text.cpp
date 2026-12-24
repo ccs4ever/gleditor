@@ -27,4 +27,12 @@ std::string resultText(const CellValue &value) {
       value);
 }
 
+std::string hostText(const HostRequest &request) {
+  std::string out;
+  for (const CellRef argument : request.arguments)
+    if (const auto value = request.core.render(argument))
+      out += resultText(*value);
+  return out;
+}
+
 } // namespace zigzag::vortex

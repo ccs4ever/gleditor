@@ -21,7 +21,18 @@ namespace xanadu::vagent {
 // export they know only by arity.
 struct ImportedExport {
   std::size_t arity{0};
+  // A Vprolog predicate: a call passes every argument, `_` for the one it
+  // asks for, or none to ask whether the predicate holds.
+  bool predicate{false};
+  // The other arities a predicate of this name is exported at.
+  std::vector<std::size_t> otherArities{};
 };
+
+/// `_` where a call of an imported predicate passes an argument: the call
+/// asks for it.
+[[nodiscard]] inline bool isOpenArgument(const Expr &argument) {
+  return argument.kind == ExprKind::Identifier && argument.text == "_";
+}
 
 // The host's lookup of export @p key of the module current at @p path, for
 // an import outside std:. An error is the reason the import is refused. With

@@ -1318,7 +1318,7 @@ private:
   struct PendingLinkSite {
     zigzag::CellRef holder;
     zigzag::vortex::abi::ModuleId id;
-    std::string key;
+    zigzag::vortex::abi::ExportKey key;
   };
   std::vector<PendingLinkSite> pendingLinkSites_;
   /// Whether the frame being compiled may be replaced by a call. A guard it

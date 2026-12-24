@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/store.hpp"
@@ -60,8 +61,8 @@ void printREPLHelp() {
       << "  :quit / :exit / halt. Exit the REPL\n";
 }
 
-bool consultFile(Compiler &compiler, std::vector<Clause> &clauses,
-                 const std::string &path) {
+bool consultFile(Compiler &compiler, const xanadu::ProgramModules &modules,
+                 std::vector<Clause> &clauses, const std::string &path) {
   std::ifstream f(path);
   if (!f.is_open()) {
     std::cerr << "Error: could not open file '" << path << "'\n";
@@ -70,13 +71,19 @@ bool consultFile(Compiler &compiler, std::vector<Clause> &clauses,
   std::stringstream ss;
   ss << f.rdbuf();
   std::string content = ss.str();
+  if (const auto provided =
+          modules.provide(xanadu::ModuleLanguage::Vprolog, content);
+      !provided) {
+    std::cerr << "Error consulting '" << path << "': " << provided.error()
+              << "\n";
+    return false;
+  }
   try {
     Parser p(content);
     Program prog = p.parseProgram();
-    for (const auto &c : prog.clauses) {
-      compiler.compileClause(c);
-      clauses.push_back(c);
-    }
+    // As one program: its import directives are read before its goals.
+    compiler.compileProgram(prog);
+    clauses.insert(clauses.end(), prog.clauses.begin(), prog.clauses.end());
     std::cout << "% Consulted '" << path << "' (" << prog.clauses.size()
               << " clauses)\n";
     return true;
@@ -184,12 +191,15 @@ void printGrid(Compiler &compiler) {
 }
 
 /// Hands the effective limits to what the compiler built.
-void applyLimits(Compiler &compiler, const xanadu::EngineLimits &limits) {
+void applyLimits(Compiler &compiler, const xanadu::ProgramModules &modules,
+                 const xanadu::EngineLimits &limits) {
+  modules.apply(limits);
   limits.apply(compiler.vm());
   limits.apply(compiler.stdlib());
 }
 
-void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
+void runREPL(Compiler &compiler, const xanadu::ProgramModules &modules,
+             std::vector<Clause> &clauses,
              const std::shared_ptr<xanadu::UserPermascroll> &permascroll,
              xanadu::ProgramLimits &limits) {
   std::cout << "VProlog 0.1.0 (Vortex/Vlog Hyperstructural Logic Engine)\n"
@@ -248,7 +258,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
         continue;
       }
       if (xanadu::isLimitsCommand(line)) {
-        if (limits.refresh()) applyLimits(compiler, limits.get());
+        if (limits.refresh()) applyLimits(compiler, modules, limits.get());
         std::cout << limits.table();
         continue;
       }
@@ -358,7 +368,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
       }
       if (line.starts_with(":consult ")) {
         std::string path = line.substr(9);
-        consultFile(compiler, clauses, path);
+        consultFile(compiler, modules, clauses, path);
         continue;
       }
       if (line.starts_with("consult(") && line.ends_with(").")) {
@@ -368,7 +378,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
              (path.front() == '"' && path.back() == '"'))) {
           path = path.substr(1, path.size() - 2);
         }
-        consultFile(compiler, clauses, path);
+        consultFile(compiler, modules, clauses, path);
         continue;
       }
       if ((line.starts_with("assert(") || line.starts_with("assertz(")) &&
@@ -396,7 +406,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
       buffer.clear();
 
       try {
-        if (limits.refresh()) applyLimits(compiler, limits.get());
+        if (limits.refresh()) applyLimits(compiler, modules, limits.get());
         CompiledQuery q = compiler.compileQuery(input);
         auto sols       = compiler.solve(q, 100);
         lastResults.clear();
@@ -482,7 +492,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
       pastDoubleDash = true;
       continue;
     }
-    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg);
+    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg) ||
+                      std::ranges::contains(xanadu::kModuleValueOptions, arg);
     for (const auto &opt : valueOptions) {
       if (arg == opt) {
         isValueOpt = true;
@@ -575,6 +586,7 @@ int main(int argc, char *argv[]) {
       .default_value(std::string(""));
 
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
   program.add_argument("files")
       .help("Prolog source files (.pl / .vlog) to consult")
       .remaining();
@@ -592,11 +604,14 @@ int main(int argc, char *argv[]) {
   if (started.exitCode) return *started.exitCode;
   auto &limits = *started.limits;
 
-  ArenaManifold arena;
-  vortex::VortexCore core(arena);
-  vortex::VortexVM vm(core);
-  Compiler compiler(core, vm);
-  applyLimits(compiler, limits.get());
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vprolog: " << modules.error() << "\n";
+    return 1;
+  }
+  Compiler compiler(modules->core(), modules->vm());
+  applyLimits(compiler, *modules, limits.get());
   std::vector<Clause> loadedClauses;
   const auto permascrollPath = program.get<std::string>("--permascroll");
   std::shared_ptr<xanadu::UserPermascroll> permascroll =
@@ -633,7 +648,7 @@ int main(int argc, char *argv[]) {
         if (std::filesystem::is_directory(path)) {
           inputProvenance = openFactStore(compiler, opened, loadedClauses, path,
                                           permascroll, file == "-");
-        } else if (!consultFile(compiler, loadedClauses, path)) {
+        } else if (!consultFile(compiler, *modules, loadedClauses, path)) {
           return 1;
         }
       } catch (const std::exception &error) {
@@ -743,7 +758,7 @@ int main(int argc, char *argv[]) {
   }
 
   if (enterRepl) {
-    runREPL(compiler, loadedClauses, permascroll, limits);
+    runREPL(compiler, *modules, loadedClauses, permascroll, limits);
   }
 
   return 0;

@@ -122,7 +122,7 @@ TEST(SandboxGoldenTest,
   }
   // Pinned so a changed decision shows up in review, with the file.
   EXPECT_EQ(allowed, 99U);
-  EXPECT_EQ(denied, 19U);
+  EXPECT_EQ(denied, 20U);
 }
 
 TEST(SandboxGoldenTest, TheRowsTheDesignNamesAreDenied) {

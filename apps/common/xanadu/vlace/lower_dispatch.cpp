@@ -150,6 +150,9 @@ Lowered<std::optional<Operand>> lowerProgram(LowerContext &ctx,
 
 Lowered<Operand> resolveGlobalName(LowerContext &ctx, std::string_view name,
                                    SourceLocation loc) {
+  if (name == openArgumentName)
+    return fail(CompileError::UnexpectedToken, std::string{openArgumentRefusal},
+                loc);
   if (auto r = lookupTopLevel(ctx, name, loc)) return *r;     // L2
   if (auto r = lowerFieldAccessor(ctx, name, loc)) return *r; // L4
   if (auto r = lowerIoBuiltin(ctx, name, loc)) return *r;     // L6

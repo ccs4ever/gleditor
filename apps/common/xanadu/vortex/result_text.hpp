@@ -9,6 +9,7 @@
 #include <string>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace zigzag::vortex {
 
@@ -20,6 +21,10 @@ namespace zigzag::vortex {
 /// The result value as a person reads it: text as itself, a number or boolean
 /// by its shortest round-trip spelling, a reference by referenceText.
 [[nodiscard]] std::string resultText(const CellValue &value);
+
+/// The arguments of a request of the output service (kOutputService) as the
+/// one text it asks to print: each by resultText, in order.
+[[nodiscard]] std::string hostText(const HostRequest &request);
 
 } // namespace zigzag::vortex
 

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -64,6 +65,10 @@ public:
     return compiler_.mintOpcode(kind, label);
   }
   void appendOpcode(zigzag::CellRef op) const { compiler_.appendOpcode(op); }
+  /// The program's first opcode.
+  [[nodiscard]] zigzag::CellRef entryOpcode() const {
+    return compiler_.entryOp_.value();
+  }
   void emitInput(zigzag::CellRef op, zigzag::CellRef operand) const {
     compiler_.emitInput(op, operand);
   }
@@ -152,7 +157,7 @@ public:
   /// Records that `holder` is a LinkedCall's link site for `key` of `id`.
   void addLinkSite(zigzag::CellRef holder,
                    const zigzag::vortex::abi::ModuleId &id,
-                   const std::string &key) const {
+                   const zigzag::vortex::abi::ExportKey &key) const {
     compiler_.pendingLinkSites_.push_back(
         {.holder = holder, .id = id, .key = key});
   }
@@ -331,11 +336,14 @@ Maybe lowerEachMonadic(LowerContext &ctx, const MonadicExpr &expr,
 /// `f/ x`, `f\ x`, and every custom verb that is not Each or a conjunction.
 /// The reduce/scan lowering that exists today lives here, unchanged.
 Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr); // V7
-/// `f x` and `x f y` for a verb `f` an `import` bound (OAF-23 step 2): each
-/// argument passes as a stream of its cells, left first, and a stream result
-/// becomes a fresh rank on d.1.
+/// `f`, `f x` and `x f y` for a verb `f` an `import` bound (OAF-23 step 2):
+/// each argument passes as a stream of its cells, left first, and a stream
+/// result becomes a fresh rank on d.1.
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
-                        std::optional<CellRef> left, CellRef right);
+                        std::span<const CellRef> operands);
+/// Emits, at the end of a module's program, the Generator that yields the
+/// cells @p view presents, in its order. The program's own run skips it.
+ViewCells emitViewCells(LowerContext &ctx, CellRef view);
 Maybe lowerOuterProductMonadic(LowerContext &ctx, const MonadicExpr &expr,
                                const ConjunctionExpr &conjunction); // V9
 /// Every other conjunction: RankOp (⍤), Key (⌸), ...

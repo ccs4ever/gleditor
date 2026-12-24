@@ -465,6 +465,16 @@ enum class OpcodeKind : std::uint8_t {
   // resolver does for LinkedCall. Appended to preserve persisted opcode-kind
   // integers.
   LinkedValue,
+
+  // What a program asks its host to do: print a text, read a line, or
+  // anything else the host offers by name. In: the service's name, a constant
+  // text of the program, so what a module may ask is known before it runs;
+  // then the cells the request passes. Out: a reference to the host's answer,
+  // absent when it gives none, or nothing. A host that must answer later stops
+  // the run here (ExecutionResult::waiting) and continues it with
+  // VortexVM::answerRequest. Backtracking takes back the answer, never what
+  // the host did. Appended to preserve persisted opcode-kind integers.
+  HostRequest,
 };
 
 } // namespace zigzag::vortex

@@ -49,6 +49,18 @@ checkExtensions(const std::span<const ExtensionRequirement> listed,
   return std::nullopt;
 }
 
+OpRow opRowOf(const VortexCore &core, const CellRef op) {
+  OpRow row{.op = op, .ordinal = core.arena().asInt64(op), .service = {}};
+  if (row.ordinal != static_cast<std::int64_t>(OpcodeKind::HostRequest))
+    return row;
+  const auto operands = core.inputsOf(op);
+  if (operands.empty()) return row;
+  const auto name = core.render(operands.front());
+  if (const auto *text = name ? std::get_if<std::string>(&*name) : nullptr)
+    row.service = std::string{kHostServicePrefix} + *text;
+  return row;
+}
+
 const OpcodeInfo *tableRow(const std::int64_t ordinal) {
   if (const auto kind = opcodeKindAt(ordinal)) return &opcodeInfo(*kind);
   return nullptr;

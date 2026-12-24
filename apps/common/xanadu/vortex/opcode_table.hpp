@@ -1582,6 +1582,20 @@ describe(const OpcodeKind kind) noexcept {
                       .publishesReference = true,
                       .meshRefusal = "a linked value needs a module registry",
                       .extension   = kLinkedCallsExtension};
+  case OpcodeKind::HostRequest: // 118
+    // Its operands are read as cells, never as values: what a cell means to
+    // the service is the host's to say.
+    return OpcodeInfo{.kind               = OpcodeKind::HostRequest,
+                      .identifier         = "HostRequest",
+                      .name               = "HOST_REQUEST",
+                      .in                 = atLeast(1),
+                      .out                = atLeast(0),
+                      .acceptedForms      = {form(atLeast(1), between(0, 1))},
+                      .readsHostState     = true,
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .rawOperandSnapshot = true,
+                      .meshRefusal = "a sealed program has no host to ask"};
   }
   return std::nullopt;
 }

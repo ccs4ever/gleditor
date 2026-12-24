@@ -301,20 +301,24 @@ void Compiler::importDirective(const Clause &directive) {
         abi::findImportTarget(vm_, path, abi::ExportKey{name}, "this program");
     if (!target)
       refuse(name + " from \"" + path + "\": " + target.error().message);
-    auto predicate =
-        logic::foreignPredicateOf(vm_, target->link, path + " " + name);
-    if (!predicate)
-      refuse(name + " from \"" + path +
-             "\" takes a varying argument list or answers on more than one "
-             "port; an import calls one of a fixed arity");
-    logic::PredicateKey key{name, target->link.minFormals + 1};
     if (std::ranges::any_of(imports_, [&](const Import &imported) {
           return imported.key.name == name;
         }))
       refuse("duplicate import of " + name);
-    imports_.push_back({.key       = std::move(key),
-                        .target    = std::move(*target),
-                        .predicate = std::move(*predicate)});
+    // A predicate's name brings each arity it is exported at.
+    std::vector<abi::ImportTarget> targets{*target};
+    std::ranges::copy(target->overloads, std::back_inserter(targets));
+    for (auto &each : targets) {
+      auto predicate =
+          logic::foreignPredicateOf(vm_, each.link, path + " " + name);
+      if (!predicate)
+        refuse(name + " from \"" + path +
+               "\" takes a varying argument list or answers on more than one "
+               "port; an import calls one of a fixed arity");
+      imports_.push_back({.key       = logic::foreignKey(name, each.link),
+                          .target    = std::move(each),
+                          .predicate = std::move(*predicate)});
+    }
   }
 }
 
@@ -326,12 +330,19 @@ zigzag::vortex::logic::CompileContext Compiler::logicContext() {
     // scratch instance made for each solve (a module's goals are linked by
     // the context, through its manifest).
     auto predicate = imported.predicate;
-    if (predicate.image && !predicate.binding) {
+    const auto refuse = [&](const std::string &why) {
+      throw zigzag::vortex::logic::LogicRefusal(
+          "import: " + imported.key.name + " from \"" + imported.target.path +
+          "\": " + why);
+    };
+    if (!predicate.image) {
+      if (auto ready =
+              zigzag::vortex::abi::preparePlainCall(vm_, imported.target);
+          !ready)
+        refuse(ready.error().message);
+    } else if (!predicate.binding) {
       auto site = zigzag::vortex::abi::plainImageLink(vm_, imported.target);
-      if (!site)
-        throw zigzag::vortex::logic::LogicRefusal(
-            "import: " + imported.key.name + " from \"" + imported.target.path +
-            "\": " + site.error().message);
+      if (!site) refuse(site.error().message);
       predicate.binding = vm_.core().referenceTarget(*site);
     }
     context.foreign.insert_or_assign(imported.key, std::move(predicate));

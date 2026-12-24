@@ -51,6 +51,10 @@ struct CompiledProgram {
   zigzag::CellRef haltOp;     ///< the shared suspension point
   zigzag::CellRef failOp;     ///< shared `#Fail` for resume()
   std::vector<std::pair<std::string, zigzag::CellRef>> procedures;
+  /// Calls an import, so it walks streams under Vicon's choice points: a host
+  /// that puts a choice point beneath it first gives its cursor the VM's
+  /// streams (VortexVM::setStreamOwner).
+  bool importing{false};
   /// Filled only by a compiler built withExports(): the export of `main` and
   /// one stub per procedure, and every instruction the program minted (the
   /// module's op enumeration).
@@ -66,7 +70,7 @@ struct CompiledProgram {
   struct LinkSite {
     zigzag::CellRef holder;
     zigzag::vortex::abi::ModuleId id;
-    std::string key;
+    zigzag::vortex::abi::ExportKey key;
   };
   std::vector<LinkSite> links;
 };

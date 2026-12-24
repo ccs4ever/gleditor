@@ -9,7 +9,9 @@
 #include <vector>
 
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
+#include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/local_run.hpp"
 #include "common/xanadu/vagent/percept_codec.hpp"
@@ -22,8 +24,9 @@ namespace {
 using zigzag::vortex::WorkerContext;
 
 void usage(std::ostream &out) {
-  out << "Usage: vagent [LIMIT-OPTIONS] check FILE...\n"
-         "       vagent [LIMIT-OPTIONS] run FILE [--send 'EVENT{f: v, "
+  out << "Usage: vagent [LIMIT-OPTIONS] [MODULE-OPTIONS] check FILE...\n"
+         "       vagent [LIMIT-OPTIONS] [MODULE-OPTIONS] run FILE "
+         "[--send 'EVENT{f: v, "
          "...}']...\n"
          "       vagent [LIMIT-OPTIONS] --show-limits\n"
          "       vagent --help\n"
@@ -32,6 +35,11 @@ void usage(std::ostream &out) {
          "store instead of the author's system://settings; --no-settings runs\n"
          "on the compiled-in limits; --limit KEY=VALUE (repeatable) overrides\n"
          "one row; --show-limits prints every limit with its source.\n\n"
+         "MODULE-OPTIONS: --with PATH=FILE (repeatable), such as\n"
+         "lib:geo=geo.vql, lets a program import the module at PATH from a\n"
+         "source file in any of the languages; --library DIR (repeatable)\n"
+         "finds lib:geo as geo with a language's extension in DIR; --grant\n"
+         "PATH=SERVICE (repeatable) grants a module a service it asks for.\n\n"
          "check validates each source unit without running it. run seeds a\n"
          "local lineage, spawns the program's agent on a single-node\n"
          "MeshActorRuntime, wakes it once so the Initialize handler runs,\n"
@@ -65,13 +73,24 @@ bool readSource(std::string_view path, std::string &source) {
   return true;
 }
 
-bool checkFile(std::string_view path) {
+/// Builds the modules @p source imports, or says why one cannot be.
+bool provideModules(const xanadu::ProgramModules &modules,
+                    std::string_view path, const std::string &source) {
+  const auto provided = modules.provide(xanadu::ModuleLanguage::Vagent, source);
+  if (!provided) std::cerr << path << ": " << provided.error() << '\n';
+  return provided.has_value();
+}
+
+bool checkFile(std::string_view path, const xanadu::ProgramModules &modules) {
   std::string source;
-  if (!readSource(path, source)) return false;
+  if (!readSource(path, source) || !provideModules(modules, path, source))
+    return false;
 
   // The staged frontend pipeline — parse → resolve → expand → check — owns
   // invocation order; expand is the seam later phases fill.
-  auto program = xanadu::vagent::compile(source);
+  const auto imports = xanadu::vagent::moduleImports(modules.vm());
+  auto program       = xanadu::vagent::compile(
+      source, {}, modules.host() != nullptr ? &imports : nullptr);
   if (!program) {
     for (const auto &diagnostic : program.error()) {
       std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
@@ -97,9 +116,11 @@ setUpVm(const xanadu::EngineLimits &limits, zigzag::vortex::VortexVM &vm) {
 }
 
 bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
-             const xanadu::EngineLimits &limits) {
+             const xanadu::EngineLimits &limits,
+             const xanadu::ProgramModules &modules) {
   std::string source;
-  if (!readSource(path, source)) return false;
+  if (!readSource(path, source) || !provideModules(modules, path, source))
+    return false;
   auto run = xanadu::vagent::runLocally(
       source,
       {.vmSetup =
@@ -108,12 +129,19 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
            },
        .compileSetup =
            [&limits](WorkerContext &compile) { limits.apply(compile); },
+       .imports =
+           modules.host() != nullptr
+               ? modules.host()->handOut(xanadu::ModuleLanguage::Vagent, source)
+               : xanadu::vagent::ImportedModules{},
        // The adapter reads its `vagent.*` rows through the executor's
        // setting channel; the runner's channel is the effective limits.
        .setting = [&limits](std::string_view key) { return limits.value(key); },
        .sends   = sends,
        .turnFailed =
-           [path] { std::cerr << path << ": turn failed (actor down)\n"; }});
+           [path](const std::string_view why) {
+             std::cerr << path << ": turn failed (actor down)"
+                       << (why.empty() ? "" : ": ") << why << '\n';
+           }});
   if (!run) {
     for (const auto &error : run.error())
       std::cerr << path << (error.diagnostic ? ":" : ": ") << error.detail
@@ -164,6 +192,11 @@ int main(int argc, char *argv[]) {
     std::cerr << "vagent: " << taken.error() << '\n';
     return xanadu::kLimitsRefusedExit;
   }
+  const auto takenModules = xanadu::takeModuleOptions(args);
+  if (!takenModules) {
+    std::cerr << "vagent: " << takenModules.error() << '\n';
+    return 1;
+  }
   // `--show-limits` stands alone; every other run names a command.
   if (!taken->showLimits && args.size() < 2) {
     usage(std::cerr);
@@ -175,6 +208,11 @@ int main(int argc, char *argv[]) {
   if (args.empty() || (args.front() != "check" && args.front() != "run")) {
     usage(std::cerr);
     return 2;
+  }
+  const auto modules = xanadu::ProgramModules::open(*takenModules, limits);
+  if (!modules) {
+    std::cerr << "vagent: " << modules.error() << '\n';
+    return 1;
   }
   const bool run = args.front() == "run";
   // A --send binds to the FILE before it: the arg walk groups each
@@ -201,7 +239,9 @@ int main(int argc, char *argv[]) {
     }
     bool valid = true;
     for (const auto &[file, sends] : units)
-      valid = (run ? runFile(file, sends, limits) : checkFile(file)) && valid;
+      valid = (run ? runFile(file, sends, limits, *modules)
+                   : checkFile(file, *modules)) &&
+              valid;
     return valid ? 0 : 1;
   } catch (const std::exception &error) {
     std::cerr << "vagent: " << error.what() << '\n';

@@ -152,6 +152,7 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
   case OpcodeKind::LinkedValue:
+  case OpcodeKind::HostRequest:
     return OutputPublication::Reference;
   case OpcodeKind::BoxScalar:
   case OpcodeKind::CurrentTimestamp:

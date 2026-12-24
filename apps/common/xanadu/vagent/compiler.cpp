@@ -859,10 +859,18 @@ private:
                  "'" + std::string(callee.text) +
                      "()' is opaque-impure — it cannot appear in a "
                      "condition");
-        for (std::size_t i = 1; i < expression.children.size(); ++i)
-          preflight(*expression.children[i], false, depth + 1, pure);
-        resultTypes_[&expression] = Type{"Int", {}};
-        type                      = Scalar::Int;
+        const bool predicate = importOf(callee.text)->link.predicate();
+        bool open            = false;
+        for (std::size_t i = 1; i < expression.children.size(); ++i) {
+          if (predicate && isOpenArgument(*expression.children[i]))
+            open = true;
+          else
+            preflight(*expression.children[i], false, depth + 1, pure);
+        }
+        // With no argument left open a predicate answers whether it holds.
+        const bool holds          = predicate && !open;
+        resultTypes_[&expression] = Type{holds ? "Bool" : "Int", {}};
+        type                      = holds ? Scalar::Bool : Scalar::Int;
         break;
       }
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
@@ -2096,9 +2104,11 @@ private:
                            CellRef continuation) {
     namespace abi       = zigzag::vortex::abi;
     const auto &callee  = *expression.children.front();
-    const auto &target  = *importOf(callee.text);
-    const auto &link    = target.link;
     const auto argCount = expression.children.size() - 1;
+    // Only a predicate has several arities under one name, and a call of one
+    // passes every argument, so the call's own count picks it.
+    const auto &target = importOf(callee.text)->forArguments(argCount);
+    const auto &link   = target.link;
     if (!fragments_->linkSites)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a call of the import '" + std::string(callee.text) +
@@ -2126,7 +2136,7 @@ private:
     }
     const auto holder = temporary();
     fragments_->linkSites->push_back(
-        {.holder = holder, .id = target.id, .key = std::string{callee.text}});
+        {.holder = holder, .id = target.id, .key = target.key});
 
     // Backwards from the continuation: the cut back to the depth before the
     // call, the answer, the call, the depth, the actuals' streams, then the
@@ -2200,8 +2210,17 @@ private:
       tail = append;
       clear(actuals[i]);
     }
-    for (std::size_t i = argCount; i-- > 0;)
-      tail = emit(*expression.children[i + 1], argTemps[i], tail);
+    for (std::size_t i = argCount; i-- > 0;) {
+      const auto &argument = *expression.children[i + 1];
+      if (!link.predicate() || !isOpenArgument(argument)) {
+        tail = emit(argument, argTemps[i], tail);
+        continue;
+      }
+      const auto open = mint(OpcodeKind::MakeVar);
+      bindOut(open, argTemps[i]);
+      spin(open, tail);
+      tail = open;
+    }
     return tail;
   }
 

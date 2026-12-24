@@ -246,15 +246,19 @@ struct Polyglot : AbiFixture {
     return out;
   }
 
+  /// @p value as an integer, 1 or 0 for a Bool, and -1 for anything else.
   std::int64_t intOf(const abi::OwnedValue &value) {
+    const auto scalar = [](const abi::Value &v) -> std::optional<std::int64_t> {
+      if (const auto *i = std::get_if<std::int64_t>(&v)) return *i;
+      if (const auto *b = std::get_if<bool>(&v)) return *b ? 1 : 0;
+      return std::nullopt;
+    };
     const abi::Value &v = value.view();
-    if (const auto *i = std::get_if<std::int64_t>(&v)) return *i;
     if (const auto *ref = std::get_if<abi::Reference>(&v)) {
       auto read = context->read(ref->target);
-      if (read)
-        if (const auto *i = std::get_if<std::int64_t>(&read->view())) return *i;
+      return read ? scalar(read->view()).value_or(-1) : -1;
     }
-    return -1;
+    return scalar(v).value_or(-1);
   }
 
   /// What export @p name of the module at @p path answers for @p args: each
@@ -873,6 +877,125 @@ TEST(PolyglotModuleTest, VlaceModulesUseEachOthersFunctionsLazily) {
   EXPECT_EQ(
       f.call(lib, in, "lib:usesfirsts", "two", {abi::Value{std::int64_t{2}}}),
       (std::vector<std::int64_t>{2, 4}));
+
+TEST(PolyglotModuleTest, AVlaceAnswerComesBackFullyEvaluated) {
+  // A tuple's fields are lazy inside VLACE. Handed to another language, each
+  // field is evaluated and its slot holds the value itself, not a thunk.
+  zigzag::vortex::RuntimeLimits limits;
+  limits.callMaxCycles = 100'000'000;
+  Polyglot f{limits};
+  const auto fun =
+      f.sourceFun("both x = (x + 1, x * 2);\n"
+                  "nats n = n : nats (n + 1);\n"
+                  "upto n = if n == 0 then [] else n : upto (n - 1);\n",
+                  "vlace:deep");
+  const auto at     = f.instantiate(fun);
+  const auto answer = [&](const std::string &name, const std::int64_t arg) {
+    auto symbol =
+        f.context->resolve(fun.set, "vlace:deep", abi::ExportKey{name});
+    EXPECT_TRUE(symbol) << symbol.error().message;
+    auto callee = f.context->bind(*symbol, at);
+    std::ignore = f.context->release(*symbol);
+    EXPECT_TRUE(callee) << callee.error().message;
+    const std::array<abi::Value, 1> args{abi::Value{arg}};
+    auto scope = f.context->beginScope({});
+    auto done  = f.context->invoke(*scope, {.callee       = *callee,
+                                            .positional   = args,
+                                            .named        = {},
+                                            .budget       = {},
+                                            .cancellation = {}});
+    return std::pair{std::move(scope), std::move(done)};
+  };
+
+  auto [scope, done]  = answer("both", 20);
+  const auto *yielded = std::get_if<abi::Yielded>(&done.outcome);
+  ASSERT_NE(yielded, nullptr);
+  const auto pulled = f.context->pull(yielded->stream, {});
+  const auto *item  = std::get_if<abi::Item>(&pulled.outcome);
+  ASSERT_NE(item, nullptr);
+  const auto *ref = std::get_if<abi::Reference>(&item->values.at(0).view());
+  ASSERT_NE(ref, nullptr);
+  const auto root = abi::cellOf(*f.context, ref->target);
+  ASSERT_TRUE(root);
+  auto &core          = f.core;
+  const auto thunkDim = core.findOrMintDimension("d.thunk");
+  // It is the logic term every frontend reads: the constructor's name with
+  // its fields as arguments.
+  EXPECT_EQ(f.arena.textOf(*root), "Tuple");
+  const auto first = f.arena.linked(*root, core.dims().grab, zigzag::Posward);
+  ASSERT_TRUE(first);
+  const auto second = f.arena.linked(*first, core.dims().step, zigzag::Posward);
+  ASSERT_TRUE(second);
+  const std::array<std::pair<CellRef, std::int64_t>, 2> fields{
+      {{*first, 21}, {*second, 40}}};
+  for (const auto &[slot, want] : fields) {
+    EXPECT_FALSE(f.arena.linked(slot, thunkDim, zigzag::Posward));
+    const auto value = f.arena.asInt64(slot);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(*value, want);
+  }
+  EXPECT_TRUE(f.context->close(yielded->stream, abi::CloseMode::Abandon));
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+
+  // A long finite list comes back whole.
+  {
+    auto [scope1, done1] = answer("upto", 2000);
+    const auto *list     = std::get_if<abi::Yielded>(&done1.outcome);
+    if (const auto *bad = std::get_if<abi::Failed>(&done1.outcome))
+      ADD_FAILURE() << bad->fault.message;
+    ASSERT_NE(list, nullptr);
+    EXPECT_TRUE(f.context->close(list->stream, abi::CloseMode::Abandon));
+    EXPECT_TRUE(scope1->end(abi::ScopeEnd::Rollback));
+  }
+
+  // An infinite list stops at the part limit, with a message that says so,
+  // well before the raised cycle budget.
+  auto [scope2, done2] = answer("nats", 0);
+  const auto *failed   = std::get_if<abi::Failed>(&done2.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_NE(failed->fault.message.find("vortex.lazy.max_deep_nodes"),
+            std::string::npos)
+      << failed->fault.message;
+  EXPECT_TRUE(scope2->end(abi::ScopeEnd::Rollback));
+}
+
+TEST(PolyglotModuleTest, TheDeepNodeSettingBoundsAVlaceAnswer) {
+  // vortex.lazy.max_deep_nodes, as the building VM holds it, bounds how many
+  // parts an answer may have: here 50, so 20 elements (40 parts) come back
+  // and 100 do not.
+  Polyglot f;
+  f.source.vm.setLazyLimits({.maxDeepNodes = 50});
+  const auto fun = f.sourceFun(
+      "upto n = if n == 0 then [] else n : upto (n - 1);\n", "vlace:bounded");
+  const auto at = f.instantiate(fun);
+  EXPECT_EQ(
+      f.call(fun, at, "vlace:bounded", "upto", {abi::Value{std::int64_t{3}}}),
+      (std::vector<std::int64_t>{3, 2, 1}));
+  EXPECT_EQ(
+      f.call(fun, at, "vlace:bounded", "upto", {abi::Value{std::int64_t{20}}})
+          .size(),
+      20U);
+  auto symbol =
+      f.context->resolve(fun.set, "vlace:bounded", abi::ExportKey{"upto"});
+  ASSERT_TRUE(symbol) << symbol.error().message;
+  auto callee = f.context->bind(*symbol, at);
+  std::ignore = f.context->release(*symbol);
+  ASSERT_TRUE(callee) << callee.error().message;
+  const std::array<abi::Value, 1> args{abi::Value{std::int64_t{100}}};
+  auto scope         = f.context->beginScope({});
+  const auto done    = f.context->invoke(*scope, {.callee       = *callee,
+                                                  .positional   = args,
+                                                  .named        = {},
+                                                  .budget       = {},
+                                                  .cancellation = {}});
+  const auto *failed = std::get_if<abi::Failed>(&done.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_NE(failed->fault.message.find("more than 50 parts"), std::string::npos)
+      << failed->fault.message;
+  EXPECT_NE(failed->fault.message.find("vortex.lazy.max_deep_nodes"),
+            std::string::npos)
+      << failed->fault.message;
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
 }
 
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
@@ -898,6 +1021,544 @@ TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   EXPECT_EQ(f.call(*top, at, "lib:n" + std::to_string(kDepth),
                    "f" + std::to_string(kDepth), {abi::Value{std::int64_t{0}}}),
             std::vector<std::int64_t>{kDepth + 1});
+}
+
+/// lib:facts, in Vprolog: relations another language asks in any direction,
+/// one name at two arities, and predicates over compound terms.
+constexpr std::string_view kFacts = R"(
+ready.
+likes(1, 10).
+likes(1, 11).
+likes(2, 20).
+likes(2, 20, 3).
+route(1, 2, 5).
+route(1, 3, 7).
+sum(X, Y, Z) :- Z is X + Y.
+total([], 0).
+total([H|T], N) :- total(T, M), N is M + H.
+wrap(X, box(X, [X, 2])).
+unwrap(box(X, _), X).
+)";
+
+/// A context that holds lib:facts.
+struct Facts : Polyglot {
+  using Polyglot::Polyglot;
+  Published facts = logic(kFacts, "lib:facts");
+
+  /// Publishes lib:facts in the source context too, where the modules built
+  /// there find it by the same id.
+  void shareFacts() {
+    std::optional<abi::ModuleBuilder> built;
+    {
+      xanadu::vprolog::Compiler compiler(source.core, source.vm);
+      xanadu::vprolog::Parser parser(kFacts);
+      compiler.compileProgram(parser.parseProgram());
+      auto made = compiler.moduleOf("lib:facts", "1");
+      if (!made) throw std::runtime_error(made.error().message);
+      built.emplace(std::move(*made));
+    }
+    source.vm.installWriteGuard();
+    EXPECT_EQ(publish(source, *built).id, facts.id);
+  }
+
+  /// What each export in @p names of the VQL module of @p defs answers.
+  std::vector<std::vector<std::int64_t>>
+  viaVql(const std::string &defs, const std::vector<std::string> &names) {
+    const auto lib = publishVql(*this, defs + " ##", "vql:caller", names);
+    const auto at  = instantiate(lib);
+    std::vector<std::vector<std::int64_t>> out;
+    out.reserve(names.size());
+    for (const auto &name : names)
+      out.push_back(call(lib, at, "vql:caller", name, {}));
+    return out;
+  }
+  std::vector<std::int64_t> viaIcon(const std::string &source,
+                                    const std::string &name,
+                                    const std::string &path) {
+    const auto lib = publishIcon(*this, source, path);
+    return call(lib, instantiate(lib), path, name, {});
+  }
+};
+
+using Answers = std::vector<std::int64_t>;
+
+TEST(PolyglotModuleTest, AVqlModuleAsksAPredicateInEveryDirection) {
+  Facts f;
+  const auto answers =
+      f.viaVql("import \"lib:facts\" (ready, likes, route, sum); "
+               "def forward() := likes(1, _); "
+               "def back() := likes(_, 20); "
+               "def three() := likes(2, _, 3); "
+               "def added() := sum(2, 40, _); "
+               "def ways() := ##/route(1, _, _)/+d.grab;",
+               {"forward", "back", "three", "added", "ways"});
+  EXPECT_EQ(answers, (std::vector<Answers>{{10, 11}, {2}, {20}, {42}, {2, 3}}));
+}
+
+TEST(PolyglotModuleTest, AVlaceProgramAsksAPredicateInEveryDirection) {
+  Facts f;
+  const std::string import =
+      "import \"lib:facts\" (ready, likes, route, sum, total, wrap, unwrap);\n";
+  EXPECT_EQ(f.vlace(import + "likes 1 _"), "[10, 11]");
+  EXPECT_EQ(f.vlace(import + "likes _ 20"), "[2]");
+  EXPECT_EQ(f.vlace(import + "likes 2 _ 3"), "[20]");
+  EXPECT_EQ(f.vlace(import + "likes 1 10"), "[True]");
+  EXPECT_EQ(f.vlace(import + "likes 1 12"), "[]");
+  EXPECT_EQ(f.vlace(import + "ready"), "[True]");
+  EXPECT_EQ(f.vlace(import + "sum 2 40 _"), "[42]");
+  EXPECT_EQ(f.vlace(import + "route 1 _ _"), "[(2, 5), (3, 7)]");
+  EXPECT_EQ(f.vlace(import + "total [1, 2, 3] _"), "[6]");
+  EXPECT_EQ(f.vlace(import + "total (likes 1 _) _"), "[21]");
+}
+
+TEST(PolyglotModuleTest, AVplProgramAsksAPredicateInEveryDirection) {
+  Facts f;
+  const std::string import = "import 'lib:facts' (ready likes sum)\n";
+  EXPECT_EQ(f.vpl(import + "1 likes _"), (Answers{10, 11}));
+  EXPECT_EQ(f.vpl(import + "_ likes 20"), Answers{2});
+  EXPECT_EQ(f.vpl(import + "+/ 1 likes _"), Answers{21});
+  EXPECT_EQ(f.vpl(import + "≢ ready"), Answers{1});
+  EXPECT_EQ(f.vpl(import + "≢ 1 likes 10"), Answers{1});
+  EXPECT_EQ(f.vpl(import + "≢ 1 likes 12"), Answers{0});
+}
+
+TEST(PolyglotModuleTest, AViconModuleAsksAPredicateInEveryDirection) {
+  Facts f;
+  const std::string import = "import \"lib:facts\" (ready, likes, sum)\n";
+  EXPECT_EQ(
+      f.viaIcon(import + "procedure a() likes(1, _) end\na()", "a", "icon:a"),
+      (Answers{10, 11}));
+  EXPECT_EQ(
+      f.viaIcon(import + "procedure a() likes(_, 20) end\na()", "a", "icon:b"),
+      Answers{2});
+  EXPECT_EQ(f.viaIcon(import + "procedure a() likes(2, _, 3) end\na()", "a",
+                      "icon:c"),
+            Answers{20});
+  // A predicate is a goal: its call succeeds once per solution, and a later
+  // expression runs for each.
+  EXPECT_EQ(f.viaIcon(import + "procedure a() sum(likes(1, _), 1, _) end\na()",
+                      "a", "icon:d"),
+            (Answers{11, 12}));
+  EXPECT_EQ(
+      f.viaIcon(import + "procedure a() (ready() & 7) end\na()", "a", "icon:e"),
+      Answers{7});
+  EXPECT_EQ(f.viaIcon(import + "procedure a() (likes(1, 12) & 7) end\na()", "a",
+                      "icon:f"),
+            Answers{});
+}
+
+TEST(PolyglotModuleTest, AVagentModuleAsksAPredicate) {
+  // An agent takes the first answer: an Int for the argument it leaves open.
+  Facts f;
+  f.shareFacts();
+  const auto agent = f.agent(R"(module lib:agent
+import lib:facts (likes, sum)
+event Boot
+agent A {
+  def liked(x: Int): Int { likes(x, _) }
+  def liker(x: Int): Int { likes(_, x) }
+  def three(x: Int): Int { likes(x, _, 3) }
+  def plus(x: Int): Int { sum(x, 1, _) }
+  on Boot { }
+}
+)");
+  std::ignore      = agent;
+  const auto lib   = publishVql(
+      f,
+      "import \"lib:agent\" (liked, liker, three, plus); "
+        "def a() := liked(1); def b() := liker(20); def c() := three(2); "
+        "def d() := plus(41); ##",
+      "vql:agent", {"a", "b", "c", "d"});
+  const auto at = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "vql:agent", "a", {}), Answers{10});
+  EXPECT_EQ(f.call(lib, at, "vql:agent", "b", {}), Answers{2});
+  EXPECT_EQ(f.call(lib, at, "vql:agent", "c", {}), Answers{20});
+  EXPECT_EQ(f.call(lib, at, "vql:agent", "d", {}), Answers{42});
+}
+
+/// The solutions of X in the Vprolog query @p goal over a program that
+/// imports @p names of @p path, run here.
+std::vector<std::string> prolog(Polyglot &f, const std::string &program,
+                                const std::string &goal) {
+  xanadu::vprolog::Compiler logic(f.core, f.vm);
+  xanadu::vprolog::Parser parser(program);
+  logic.compileProgram(parser.parseProgram());
+  std::vector<std::string> out;
+  for (const auto &solution : logic.solve(logic.compileQuery(goal))) {
+    const auto x = solution.formatted.find("X");
+    out.push_back(x == solution.formatted.end() ? "yes" : x->second);
+  }
+  return out;
+}
+
+using Texts = std::vector<std::string>;
+
+TEST(PolyglotModuleTest, AVprologProgramAsksAnotherModulesPredicate) {
+  // The imported predicate is the one name in any direction, over terms, and
+  // the two modules' own predicates of one name stay apart.
+  Facts f;
+  const std::string program =
+      ":- import(\"lib:facts\", [likes, wrap, unwrap, total, ready]).\n"
+      "route(9, 9, 9).\n"
+      "mine(X) :- likes(1, X), route(9, 9, 9).\n";
+  EXPECT_EQ(prolog(f, program, "likes(1, X)"), (Texts{"10", "11"}));
+  EXPECT_EQ(prolog(f, program, "likes(X, 20)"), Texts{"2"});
+  EXPECT_EQ(prolog(f, program, "likes(2, 20, X)"), Texts{"3"});
+  EXPECT_EQ(prolog(f, program, "mine(X)"), (Texts{"10", "11"}));
+  EXPECT_EQ(prolog(f, program, "wrap(7, X)"), Texts{"box(7, [7, 2])"});
+  EXPECT_EQ(prolog(f, program, "wrap(X, box(7, [7, 2]))"), Texts{"7"});
+  EXPECT_EQ(prolog(f, program, "unwrap(box(foo(1), z), X)"), Texts{"foo(1)"});
+  EXPECT_EQ(prolog(f, program, "total([4, 5], X)"), Texts{"9"});
+  EXPECT_EQ(prolog(f, program, "ready"), Texts{"yes"});
+  EXPECT_EQ(prolog(f, program, "likes(1, 12)"), Texts{});
+}
+
+/// Publishes the VPL program @p text as the view `main` of @p path.
+Published publishView(Polyglot &f, const std::string &text,
+                      const std::string &path) {
+  xanadu::vpl::CompilationOptions options;
+  options.module = xanadu::vpl::CompilationOptions::ModuleBuild{
+      .path = path, .version = "1", .view = "main"};
+  xanadu::vpl::VPLCompiler compiler(f.core, f.vm);
+  auto compiled = compiler.compile(text, options);
+  if (!compiled.success) throw std::runtime_error(compiled.errorMessage);
+  return publish(f, *compiled.module);
+}
+
+TEST(PolyglotModuleTest, EveryLanguageReadsAViewInTheOrderItPresents) {
+  Polyglot f;
+  publishView(f, "⌽ 10 × ⍳3", "vpl:rev");
+  const Answers want = f.vpl("⌽ 10 × ⍳3");
+  ASSERT_EQ(want.size(), 3U);
+  ASSERT_GT(want[0], want[2]);
+  std::string list;
+  Texts texts;
+  for (const auto item : want) {
+    list += (list.empty() ? "[" : ", ") + std::to_string(item);
+    texts.push_back(std::to_string(item));
+  }
+  EXPECT_EQ(f.vlace("import \"vpl:rev\" (main);\nmain"), list + "]");
+  EXPECT_EQ(f.vpl("import 'vpl:rev' (main)\n1 + main"),
+            (Answers{want[0] + 1, want[1] + 1, want[2] + 1}));
+  EXPECT_EQ(prolog(f, ":- import(\"vpl:rev\", [main]).\n", "main(X)"), texts);
+
+  const auto vql = publishVql(
+      f, "import \"vpl:rev\" (main); def a() := main(); ##", "vql:view", {"a"});
+  EXPECT_EQ(f.call(vql, f.instantiate(vql), "vql:view", "a", {}), want);
+  const auto icon = publishIcon(
+      f, "import \"vpl:rev\" (main)\nprocedure a() main() + 1 end\na()",
+      "icon:view");
+  EXPECT_EQ(f.call(icon, f.instantiate(icon), "icon:view", "a", {}),
+            (Answers{want[0] + 1, want[1] + 1, want[2] + 1}));
+}
+
+TEST(PolyglotModuleTest, AViewOfAnyShapeIsRead) {
+  Polyglot f;
+  int n           = 0;
+  const auto same = [&](const std::string &text) {
+    const auto path = "vpl:shape" + std::to_string(n++);
+    const auto want = f.vpl(text);
+    publishView(f, text, path);
+    EXPECT_EQ(f.vpl("import '" + path + "' (main)\nmain"), want) << text;
+    // A second read answers the same.
+    EXPECT_EQ(f.vpl("import '" + path + "' (main)\nmain"), want) << text;
+  };
+  same("⍳5");
+  same("3↑⍳5");
+  same("⌽ 3↑⍳5");
+  same("(1 2 3) ∘.+ (10 20)");
+  same("⍉ (1 2 3) ∘.+ (10 20)");
+  same("⌽ (1 2 3) ∘.+ (10 20)");
+  same("⌽ ⍉ (1 2 3) ∘.+ (10 20)");
+  same("7");
+  same("0↑⍳5");
+  EXPECT_EQ(f.vpl("import 'vpl:shape0' (main)\n+/ main"), f.vpl("+/ ⍳5"));
+}
+
+TEST(PolyglotModuleTest, CompoundValuesCrossBothWays) {
+  Facts f;
+  // A list spreads into a VPL rank; no other compound value fits one.
+  f.logic("items([4, 0, 6]). nested([1, [2]]). boxed(box(1)). none([]).\n"
+          "loose(X, X).",
+          "lib:terms");
+  const std::string import =
+      "import 'lib:terms' (items nested boxed none loose)\n";
+  EXPECT_EQ(f.vpl(import + "items _"), (Answers{4, 0, 6}));
+  EXPECT_EQ(f.vpl(import + "none _"), Answers{});
+  const auto refused = [&](const std::string &text) {
+    xanadu::vpl::Executor executor(f.core, f.vm);
+    const auto result = executor.execute(import + text);
+    return result ? std::string{"ran"} : result.error().message;
+  };
+  for (const auto *text : {"nested _", "boxed _", "_ loose _"})
+    EXPECT_NE(refused(text).find("a rank cannot hold"), std::string::npos)
+        << text << ": " << refused(text);
+
+  // Vprolog terms are VLACE constructors by name, and back.
+  EXPECT_EQ(f.vlace("import \"lib:facts\" (wrap);\nwrap 7 _"),
+            "[box 7 [7, 2]]");
+  EXPECT_EQ(f.vlace("import \"lib:facts\" (wrap);\nwrap 0 _"),
+            "[box 0 [0, 2]]");
+  EXPECT_EQ(f.vlace("import \"lib:terms\" (nested);\nnested _"), "[[1, [2]]]");
+  EXPECT_EQ(f.vlace("import \"lib:facts\" (unwrap, wrap);\n"
+                    "unwrap (case wrap 7 _ of\n  [b] => b) _"),
+            "[7]");
+}
+
+TEST(PolyglotModuleTest, AVlaceFunctionTakesAndAnswersTerms) {
+  // A VLACE function called from Vprolog reads the term it is passed as its
+  // own constructors, and its answer unifies with the caller's terms.
+  Polyglot f;
+  f.sourceFun("sum xs = case xs of\n  [] => 0 ;\n  y : ys => y + sum ys;\n"
+              "swap p = case p of (a, b) => (b, a);\n"
+              "deep n = (n, [n, n + 1]);\n",
+              "vlace:terms");
+  const std::string program = ":- import(\"vlace:terms\", [sum, swap, deep]).\n"
+                              "second(X) :- deep(4, 'Tuple'(_, [_, X])).\n";
+  EXPECT_EQ(prolog(f, program, "sum([1, 2, 3], X)"), Texts{"6"});
+  EXPECT_EQ(prolog(f, program, "swap('Tuple'(1, [2]), X)"),
+            Texts{"Tuple([2], 1)"});
+  EXPECT_EQ(prolog(f, program, "second(X)"), Texts{"5"});
+}
+
+TEST(PolyglotModuleTest, ModulesAskAPredicateThroughTheirLinks) {
+  // The VLACE, VPL and Vprolog modules hold no copy of lib:facts: each link
+  // names it, and the calling instance's image of it answers.
+  Facts f;
+  f.shareFacts();
+  const auto fun   = f.sourceFun("import \"lib:facts\" (likes, total);\n"
+                                   "tastes x = likes x _;\n"
+                                   "whole x = total (likes x _) _;\n",
+                                 "vlace:asks");
+  const auto funAt = f.instantiate(fun);
+  EXPECT_EQ(f.targets("vlace:asks").at(0), f.facts.id);
+  EXPECT_EQ(
+      f.call(fun, funAt, "vlace:asks", "tastes", {abi::Value{std::int64_t{1}}}),
+      (Answers{10, 11}));
+  EXPECT_EQ(
+      f.call(fun, funAt, "vlace:asks", "whole", {abi::Value{std::int64_t{1}}}),
+      Answers{21});
+
+  publishView(f, "import 'lib:facts' (likes)\n1 likes _", "vpl:asks");
+  EXPECT_EQ(f.targets("vpl:asks").at(0), f.facts.id);
+  EXPECT_EQ(f.vpl("import 'vpl:asks' (main)\nmain"), (Answers{10, 11}));
+
+  const auto logic   = f.logic(":- import(\"lib:facts\", [likes, wrap]).\n"
+                                 "likes_back(Y, X) :- likes(X, Y).\n"
+                                 "wrapped(X, Y) :- wrap(X, Y).\n",
+                               "lib:asks");
+  const auto logicAt = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> back{abi::Value{std::int64_t{20}},
+                                               abi::Unbound{}};
+  EXPECT_EQ(
+      f.query(logic, logicAt, PredicateKey{"likes_back", 2}, back, "lib:asks"),
+      Texts{"2"});
+  const std::array<abi::QueryArgument, 2> wrapped{abi::Value{std::int64_t{3}},
+                                                  abi::Unbound{}};
+  EXPECT_EQ(
+      f.query(logic, logicAt, PredicateKey{"wrapped", 2}, wrapped, "lib:asks"),
+      Texts{"box(3, [3, 2])"});
+}
+
+TEST(PolyglotModuleTest, AnAgentReadsTheFirstCellOfAView) {
+  Polyglot f;
+  const std::string text = "⌽ ⍳4";
+  const auto here        = publishView(f, text, "vpl:list");
+  {
+    xanadu::vpl::CompilationOptions options;
+    options.module = xanadu::vpl::CompilationOptions::ModuleBuild{
+        .path = "vpl:list", .version = "1", .view = "main"};
+    xanadu::vpl::VPLCompiler compiler(f.source.core, f.source.vm);
+    auto compiled = compiler.compile(text, options);
+    ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    EXPECT_EQ(publish(f.source, *compiled.module).id, here.id);
+  }
+  std::ignore = f.agent(R"(module lib:agent
+import vpl:list (main)
+event Boot
+agent A {
+  def last(x: Int): Int { main() + x }
+  on Boot { }
+}
+)");
+  const auto lib =
+      publishVql(f, "import \"lib:agent\" (last); def a() := last(100); ##",
+                 "vql:last", {"a"});
+  EXPECT_EQ(f.call(lib, f.instantiate(lib), "vql:last", "a", {}),
+            Answers{f.vpl(text).front() + 100});
+}
+
+TEST(PolyglotModuleTest, VqlAndViconReadACompoundAnswersParts) {
+  // Neither language has constructors: a compound answer is the term's cells,
+  // its name with its arguments on +d.grab, then +d.step.
+  Polyglot f;
+  f.fun("both x = (x + 1, [x, 0]);\n", "vlace:both");
+  const auto lib =
+      publishVql(f,
+                 "import \"vlace:both\" (both); "
+                 "def left() := ##/both(4)/+d.grab; "
+                 "def head() := ##/both(4)/+d.grab/+d.step/+d.grab; ##",
+                 "vql:both", {"left", "head"});
+  const auto at = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "vql:both", "left", {}), Answers{5});
+  EXPECT_EQ(f.call(lib, at, "vql:both", "head", {}), Answers{4});
+}
+
+TEST(PolyglotModuleTest, AnOpenArgumentIsRefusedOutsideAPredicate) {
+  Facts f;
+  EXPECT_NE(f.vlace("import \"lib:geo\" (inc);\ninc _").find("'_'"),
+            std::string::npos);
+  EXPECT_NE(f.vlace("_").find("'_'"), std::string::npos);
+  EXPECT_NE(f.vplRefusal("import 'lib:geo' (inc)\ninc _"), "");
+  EXPECT_NE(thrown([&] {
+              publishVql(f,
+                         "import \"lib:facts\" (likes); "
+                         "def a() := likes(1, 2, 3, _); ##",
+                         "vql:bad", {"a"});
+            }).find("arguments"),
+            std::string::npos);
+}
+
+TEST(PolyglotModuleTest, AVlaceModuleIsTheSameWhateverTheArenasEpoch) {
+  // A function's value holds a closure, whose witness named the release epoch
+  // it was built in; a module's names none, so it runs in any arena and equal
+  // programs have equal ids.
+  constexpr std::string_view program = "next x = inc x;\nplain x = x + 1;\n";
+  const std::string source =
+      "import \"lib:geo\" (inc);\n" + std::string{program};
+  Polyglot f;
+  const auto here = f.sourceFun(source, "vlace:epoch");
+  Polyglot g;
+  for (int i = 0; i < 3; ++i) {
+    const auto mark = g.source.arena.mark();
+    g.source.arena.makeCell("released");
+    zigzag::expectMarkOrder(g.source.arena.release(mark));
+  }
+  const auto there = g.sourceFun(source, "vlace:epoch");
+  EXPECT_EQ(here.id, there.id);
+  for (auto *const each : {&f, &g}) {
+    const auto &m = each == &f ? here : there;
+    const auto at = each->instantiate(m);
+    EXPECT_EQ(each->call(m, at, "vlace:epoch", "next",
+                         {abi::Value{std::int64_t{41}}}),
+              Answers{42});
+    EXPECT_EQ(each->call(m, at, "vlace:epoch", "plain",
+                         {abi::Value{std::int64_t{41}}}),
+              Answers{42});
+  }
+}
+
+TEST(PolyglotModuleTest, AnAgentAsksWhetherAPredicateHolds) {
+  Facts f;
+  f.shareFacts();
+  std::ignore = f.agent(R"(module lib:agent
+import lib:facts (likes)
+event Boot
+agent A {
+  def known(x: Int): Bool { likes(x, 10) }
+  on Boot { }
+}
+)");
+  const auto lib =
+      publishVql(f, "import \"lib:agent\" (known); def a() := known(1); ##",
+                 "vql:known", {"a"});
+  EXPECT_EQ(f.call(lib, f.instantiate(lib), "vql:known", "a", {}), Answers{1});
+}
+
+TEST(PolyglotModuleTest, AnEnclosedViewHasNoCellsToCall) {
+  Polyglot f;
+  publishView(f, "⊂ ⍳3", "vpl:box");
+  EXPECT_NE(f.vplRefusal("import 'vpl:box' (main)\nmain").find("View"),
+            std::string::npos);
+}
+
+TEST(PolyglotModuleTest, AVlaceFunctionIsCalledForEachValueOfAnArgument) {
+  // As an image callee is: once for each combination, the last argument's
+  // values varying fastest, and not at all for an argument of no value.
+  Facts f;
+  std::ignore = f.fun("same x = x;\nbump x = x + 1;\nscale k x = 10 * k + x;\n"
+                      "pair x = [x, x + 100];\n",
+                      "vlace:each");
+  const std::string import = "import 'vlace:each' (same bump scale pair)\n";
+  EXPECT_EQ(f.vpl(import + "bump 1 2 3"), (Answers{2, 3, 4}));
+  EXPECT_EQ(f.vpl(import + "same 1 2 3"), (Answers{1, 2, 3}));
+  EXPECT_EQ(f.vpl(import + "1 2 scale 3 4"), (Answers{13, 14, 23, 24}));
+  EXPECT_EQ(f.vpl(import + "pair 1 2"), (Answers{1, 101, 2, 102}));
+  EXPECT_EQ(f.vpl(import + "≢ bump ⍳0"), Answers{0});
+  EXPECT_EQ(f.vpl(import + "bump 41"), Answers{42});
+  publishIcon(f, kSeq, "lib:seq");
+  EXPECT_EQ(f.viaVql("import \"vlace:each\" (bump); "
+                     "import \"lib:seq\" (seqn); "
+                     "def all() := bump(seqn(3)); def one() := bump(4);",
+                     {"all", "one"}),
+            (std::vector<Answers>{{2, 3, 4}, {5}}));
+}
+
+TEST(PolyglotModuleTest, AVlaceListParameterTakesEveryValueAsOneList) {
+  // Nothing but the parameter's type says that several values are one list.
+  Polyglot f;
+  std::ignore =
+      f.fun("total xs = case xs of [] => 0 ; (x : r) => x + total r;\n"
+            "over n xs = n * total xs;\n",
+            "vlace:total");
+  const std::string import = "import 'vlace:total' (total over)\n";
+  EXPECT_EQ(f.vpl(import + "total 1 2 3"), Answers{6});
+  EXPECT_EQ(f.vpl(import + "total 7"), Answers{7});
+  EXPECT_EQ(f.vpl(import + "total ⍳0"), Answers{0});
+  EXPECT_EQ(f.vpl(import + "2 3 over 1 2 3"), (Answers{12, 18}));
+  // A list that arrives whole is that list, not a list of it.
+  EXPECT_EQ(prolog(f, ":- import(\"vlace:total\", [total]).\nq(0).\n",
+                   "total([1, 2, 3], X)"),
+            Texts{"6"});
+}
+
+TEST(PolyglotModuleTest, ABooleanIsVprologsTrueOrFalse) {
+  Facts f;
+  std::ignore = publishVql(f,
+                           "def over($a) := $a > 2; "
+                           "def yes($b) := $b == (2 > 1); ##",
+                           "vql:truth", {"over", "yes"});
+  const std::string program =
+      ":- import(\"vql:truth\", [over, yes]).\nq(false).\n";
+  EXPECT_EQ(prolog(f, program, "over(3, true)"), Texts{"yes"});
+  EXPECT_EQ(prolog(f, program, "over(1, true)"), Texts{});
+  EXPECT_EQ(prolog(f, program, "over(1, false)"), Texts{"yes"});
+  EXPECT_EQ(prolog(f, program, "(over(3, X), X = true)"), Texts{"true"});
+  EXPECT_EQ(prolog(f, program, "yes(true, X)"), Texts{"true"});
+  EXPECT_EQ(prolog(f, program, "yes(false, X)"), Texts{"false"});
+  EXPECT_EQ(prolog(f, program, "(q(B), yes(B, true))"), Texts{});
+  EXPECT_EQ(prolog(f, program, "(q(B), yes(B, false))"), Texts{"yes"});
+
+  // And a predicate asked with a Boolean, or answering with one.
+  std::ignore = f.logic("lamp(1, true).\nlamp(2, false).\n", "lib:lamps");
+  EXPECT_EQ(f.viaVql("import \"lib:lamps\" (lamp); "
+                     "def lit() := lamp(_, 2 > 1); "
+                     "def unlit() := lamp(_, 1 > 2); "
+                     "def is() := lamp(2, _) == (1 > 2);",
+                     {"lit", "unlit", "is"}),
+            (std::vector<Answers>{{1}, {2}, {1}}));
+  EXPECT_EQ(f.vlace("import \"lib:lamps\" (lamp);\nlamp _ True"), "[1]");
+  EXPECT_EQ(f.vlace("import \"lib:lamps\" (lamp);\nlamp 2 _"), "[False]");
+}
+
+TEST(PolyglotModuleTest, AProcedureThatWritesIsRefusedWhereItIsImported) {
+  // `write` suspends a run the way an answer does, so a caller took the text
+  // for an answer. Until a call can hand the text to the host, it says so.
+  Polyglot f;
+  publishIcon(f,
+              "procedure say(n) (write(\"hi\") & n) end\n"
+              "procedure deep(n) say(n) end\n"
+              "procedure quiet(n) n end\nwrite(\"main\")",
+              "lib:say");
+  EXPECT_EQ(f.vpl("import 'lib:say' (quiet)\nquiet 7"), Answers{7});
+  for (const std::string name : {"say", "deep"}) {
+    xanadu::vpl::Executor executor(f.core, f.vm);
+    const auto result =
+        executor.execute("import 'lib:say' (" + name + ")\n" + name + " 7");
+    ASSERT_FALSE(result) << name;
+    EXPECT_NE(result.error().message.find("write"), std::string::npos)
+        << result.error().message;
+  }
 }
 
 } // namespace

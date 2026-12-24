@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/percept_codec.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
@@ -29,6 +30,9 @@ struct LocalRunOptions {
   zigzag::vortex::abi::VmSetup vmSetup;
   /// Applied to the scratch context the program lowers in.
   std::function<void(zigzag::vortex::WorkerContext &)> compileSetup;
+  /// The modules the program imports; without them it can import only the
+  /// std: catalogs.
+  ImportedModules imports;
   /// The adapter's `vagent.*` setting channel.
   std::function<std::optional<std::int64_t>(std::string_view)> setting;
   /// Fielded percepts staged on the root member after genesis.
@@ -41,8 +45,9 @@ struct LocalRunOptions {
   /// Turns pumped before the run is refused as not quiescent.
   std::size_t maxTurns{100'000};
   /// Told of each turn whose executor failed; the actor is then down, but the
-  /// run goes on with the rest.
-  std::function<void()> turnFailed;
+  /// run goes on with the rest. Why, when a module it imports could not be
+  /// made ready; empty for a fault of the turn itself.
+  std::function<void(std::string_view why)> turnFailed;
 };
 
 /// One of the root member's variables; nullopt when it is declared unset.

@@ -817,35 +817,25 @@ std::expected<CellRef, CompileFailure> Compiler::emitUntil(const EUntil &e) {
 // ----------------------------------------------------------------------
 
 std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
-  // The `write` builtin tees its argument: suspend the result to the driver
-  // for printing, then forward it to the consumer on resume. At top level
-  // (the produce target IS the halt op) the plain produce already prints.
+  // The `write` builtin asks the host to print its argument's text and a new
+  // line, then hands the argument on. At top level (the produce target IS the
+  // halt op) the plain produce already prints.
   if (c.name == "write") {
     if (c.args.size() != 1) {
       return fail(CompileError::UnexpectedToken,
                   "write takes exactly one argument", {});
     }
-    const CellRef in = core_.arena().makeCell();
-    const auto body  = [&]() -> CellRef {
-      if (plumbing().produceCont == plumbing().haltOp) {
-        return emitProduce(in);
-      }
-      const CellRef tail = emitProduce(in);
-      const CellRef tee  = mintOp(OpcodeKind::Choice, "VICON_WRITE");
-      const CellRef copy = mintOp(OpcodeKind::Value, "VICON_WRITE_TEE");
-      const CellRef susp = mintOp(OpcodeKind::Jump, "VICON_WRITE_SUSP");
-      core_.bindInput(tee, opref(guardedAlt(tail)));
-      core_.bindInput(copy, plumbing().resultCell);
-      core_.bindInput(copy, plumbing().zero);
-      core_.bindInput(copy, plumbing().negOne);
-      core_.bindInput(copy, in);
-      core_.bindInput(susp, opref(plumbing().haltOp));
-      spin(tee, copy);
-      spin(copy, susp);
-      spin(susp, tail);
-      return tee;
-    }();
-    return emitInto(*c.args.front(), in, body);
+    const CellRef in   = core_.arena().makeCell();
+    const CellRef tail = emitProduce(in);
+    if (plumbing().produceCont == plumbing().haltOp)
+      return emitInto(*c.args.front(), in, tail);
+    const CellRef print = mintOp(OpcodeKind::HostRequest, "VICON_WRITE");
+    core_.bindInput(print, core_.arena().makeCell(
+                               zigzag::vortex::kOutputService));
+    core_.bindInput(print, in);
+    core_.bindInput(print, core_.arena().makeCell("\n"));
+    spin(print, tail);
+    return emitInto(*c.args.front(), in, print);
   }
 
   if (const auto imported = imports_.find(c.name); imported != imports_.end())
@@ -931,8 +921,11 @@ Compiler::resolveImports(const Program &program) {
 }
 
 std::expected<CellRef, CompileFailure>
-Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
-  const auto &link = target.link;
+Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
+  // Only a predicate has several arities under one name, and a call of one
+  // passes every argument, so the call's own count picks it.
+  const auto &target = imported.forArguments(c.args.size());
+  const auto &link   = target.link;
   if (c.args.size() < link.minFormals ||
       (!link.variadic && c.args.size() > link.maxFormals))
     return fail(CompileError::UnsupportedConstruct,
@@ -967,6 +960,10 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
                   "imported " + c.name + ": " + site.error().message, {});
     holder = *site;
   } else {
+    if (!exports_)
+      if (auto ready = abi::preparePlainCall(vm_, target); !ready)
+        return fail(CompileError::UnsupportedConstruct,
+                    "imported " + c.name + ": " + ready.error().message, {});
     holder = core_.arena().makeCell();
   }
   const auto label =
@@ -1044,7 +1041,7 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
     chain.push_back(call);
   }
   if (linked && !plainImage)
-    links_.push_back({.holder = holder, .id = target.id, .key = c.name});
+    links_.push_back({.holder = holder, .id = target.id, .key = target.key});
 
   if (streamPort) {
     // The retry idiom over the answer: each item is produced under a choice
@@ -1077,6 +1074,15 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
   // Arguments evaluate left to right, the last landing on the call's ops.
   auto entry = std::expected<CellRef, CompileFailure>{chain.front()};
   for (std::size_t i = c.args.size(); i-- > 0;) {
+    if (const auto *name = std::get_if<EIdent>(&c.args[i]->node);
+        link.predicate() && name != nullptr &&
+        name->name == abi::kOpenArgument) {
+      const CellRef open = mintOp(OpcodeKind::MakeVar, "VICON_OPEN_ARGUMENT");
+      core_.bindOutput(open, argCells[i]);
+      spin(open, *entry);
+      entry = open;
+      continue;
+    }
     entry = emitBounded(*c.args[i], argCells[i], *entry);
     if (!entry) return entry;
   }
@@ -1149,11 +1155,11 @@ Compiler::moduleOf(const CompiledProgram &program, std::string path,
         .captures     = {},
         .namedActuals = abi::NamedActuals::Refuse,
         .yield        = abi::YieldPoint{.haltOp = *halt, .outCell = *out}};
-    if (auto added = made->addExport({.key        = stub.name,
-                                      .kind       = abi::SymbolKind::Generator,
-                                      .definition = *def,
-                                      .routine    = std::move(routine)});
-        !added)
+    abi::Export exported{.key        = stub.name,
+                         .kind       = abi::SymbolKind::Generator,
+                         .definition = *def,
+                         .routine    = std::move(routine)};
+    if (auto added = made->addExport(exported); !added)
       return std::unexpected(std::move(added.error()));
   }
   // std:goal is an ordinary dependency (§11.4): the generation this
@@ -1275,6 +1281,7 @@ Compiler::compile(const Program &program) {
                       .haltOp     = plumbing().haltOp,
                       .failOp     = plumbing().failOp,
                       .procedures = {},
+                      .importing  = !imports_.empty(),
                       .exports    = {},
                       .ops        = {}};
   for (const auto &decl : program.procedures) {
@@ -1287,9 +1294,9 @@ Compiler::compile(const Program &program) {
     spin(mainShell, *entry);
     out.exports.push_back({.name = "main", .entry = mainShell, .arity = 0});
     for (const auto &decl : program.procedures)
-      out.exports.push_back({.name  = decl.name,
-                             .entry = emitExportStub(decl),
-                             .arity = decl.params.size()});
+      out.exports.push_back({.name   = decl.name,
+                             .entry  = emitExportStub(decl),
+                             .arity  = decl.params.size()});
     out.ops   = minted_;
     out.links = links_;
   }

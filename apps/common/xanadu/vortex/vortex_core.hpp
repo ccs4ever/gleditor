@@ -288,6 +288,10 @@ struct ExecutionResult {
   /// run() stopped because its stop token was requested. Cancellation is not a
   /// fault kind: the module ABI turns this into its Cancelled outcome.
   bool stopped{false};
+  /// run() stopped at a HostRequest whose host answers later: the run goes on
+  /// after VortexVM::answerRequest. To a caller that cannot wait it is the
+  /// failure the message says.
+  bool waiting{false};
   /// VM steps run() charged before it returned, surcharges included. Zero for
   /// a result that did not come from run().
   std::uint64_t steps{0};

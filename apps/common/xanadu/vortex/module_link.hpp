@@ -69,15 +69,31 @@ struct ResolvedLink {
   /// explicit, its answer a stream), and @p descriptor is the export's entry,
   /// which the calling instance's image of the module runs. A plain run has
   /// no instance, so only a module build can call it.
+  /// A PredicateSet is called this way too: its clauses are compiled when an
+  /// instance is made. A call passes every argument of the predicate, an open
+  /// one as an unbound variable, and answers once per solution: true when
+  /// no argument was open, the value of the one that was, or a Tuple term of
+  /// the open ones in order.
   bool image{false};
+  [[nodiscard]] bool predicate() const noexcept {
+    return kind == SymbolKind::PredicateSet;
+  }
 };
+
+/// The argument that leaves a predicate's position open, in every frontend.
+inline constexpr std::string_view kOpenArgument{"_"};
+
+/// The key of the Generator a View export is called through: a frontend that
+/// exports a view under `name` exports its cells, in the order the view
+/// presents them, as this Generator of no arguments.
+[[nodiscard]] std::string viewCellsKey(std::string_view name);
 
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
 /// (none: nothing is revoked). Unresolved{LinkDetail} for a module that is
 /// unpublished, superseded at its path or revoked; MissingSymbol for a key
 /// the module does not export; Unsupported for a kind or convention a
 /// linked call cannot enter: one that is not a capture-free Routine or
-/// Generator over a frame, closure or wing, or a Fragment.
+/// Generator over a frame, closure or wing, a Fragment, or a PredicateSet.
 [[nodiscard]] Result<ResolvedLink>
 resolveLink(const VortexVM &vm, const ModuleDimensions &dims, CellRef binding,
             const RevocationList::Snapshot *revocations);
@@ -96,11 +112,19 @@ resolveCallTarget(const VortexVM &vm, const ModuleDimensions &dims,
 /// Routine or Generator, OAF-23 step 2). A module build links it with
 /// addDependency and addLinkSite on @p id; a plain run calls @p descriptor
 /// directly, since it lives on the same core.
+///
+/// A name that no export has by itself can name a predicate, whose key also
+/// holds its arity, or a view, which is called through its viewCellsKey.
 struct ImportTarget {
   ResolvedLink link;
   ModuleId id;
   ModulePath path;
   ExportKey key;
+  /// The predicates of the same name at other arities, by ascending arity.
+  std::vector<ImportTarget> overloads;
+  /// The predicate a call of @p arguments arguments means, or this target.
+  [[nodiscard]] const ImportTarget &
+  forArguments(std::size_t arguments) const noexcept;
 };
 [[nodiscard]] Result<ImportTarget> findImportTarget(const VortexVM &vm,
                                                     const ModulePath &path,
@@ -156,6 +180,14 @@ struct ValueSite {
                                              const ModulePath &path,
                                              const std::string &key,
                                              std::string_view payload);
+
+/// Makes a plain run ready to call @p target, whose code the run enters
+/// directly. That code may itself call image code, in a module it imports or
+/// one further on, and then needs an instance as plainImageLink's callee
+/// does: the context makes the scratch instance of @p target's module, whose
+/// closure holds every module it reaches.
+[[nodiscard]] Result<void> preparePlainCall(VortexVM &vm,
+                                            const ImportTarget &target);
 
 /// Every binding row of @p module's dependency records, in record order.
 [[nodiscard]] std::vector<CellRef> bindingRowsOf(const VortexCore &core,
