@@ -26,7 +26,7 @@ VortexVM::executeShapeProject(const CellRef opcode,
     const auto shapeDims = zigzag::vortex::findShapeDimensions(core_);
     const auto pathDims  = zigzag::vortex::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
-      return fail("VQL a shape handle was projected but no shape was ever "
+      return fail("a shape handle was projected but no shape was ever "
                   "made here");
 
     // One cycle per rule read, so the run's cycle budget bounds the fold as it
@@ -38,12 +38,9 @@ VortexVM::executeShapeProject(const CellRef opcode,
       spent = true;
       return false;
     };
-    const zigzag::vortex::ShapeLimits limits{.maxRules = operands->maxRules,
-                                             .maxDepth = operands->maxDepth,
-                                             .maxPathSteps =
-                                                 operands->maxSteps};
     const auto selection = zigzag::vortex::planShapeProject(
-        core_, *shapeDims, *pathDims, operands->handle, limits, charge);
+        core_, *shapeDims, *pathDims, operands->handle, operands->limits,
+        charge);
     if (spent)
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
                                             BudgetDimension::Cycles);

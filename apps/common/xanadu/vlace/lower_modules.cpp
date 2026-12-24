@@ -658,9 +658,9 @@ std::optional<Lowered<Operand>> lowerBoundedForm(LowerContext &ctx,
       : form->form == BoundedForm::Head || form->form == BoundedForm::Any
           ? constant(std::int64_t{1})
           : constant(std::int64_t{0});
-  const auto end     = ctx.mintLabel("#vlace_bounded_end");
-  const auto kept    = ctx.newRegister();
-  const auto after   = ctx.mintLabel("#vlace_bounded_after");
+  const auto end   = ctx.mintLabel("#vlace_bounded_end");
+  const auto kept  = ctx.newRegister();
+  const auto after = ctx.mintLabel("#vlace_bounded_after");
   // A run's first stream op has to come before any choice point.
   std::ignore        = freshStream(ctx, "#vlace_bounded_streams");
   const CellRef open = ctx.emitOp(OpcodeKind::Collect, "#vlace_bounded");

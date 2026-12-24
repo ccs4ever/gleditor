@@ -8,7 +8,7 @@
  * A closure value is cells the arena moves, so a holder that keeps one by
  * reference follows it. What a bare number cannot do is say whether it still
  * names the cell it was taken for, and a closure root's number is the one every
- * apply, capture and lens use is given. So the root carries, on d.vql.epoch
+ * apply, capture and lens use is given. So the root carries, on d.vortex.epoch
  * (the dimension a view, shape or path handle's witness is on), a scalar box
  * holding the release epoch its cell was minted in. ArenaManifold::freshness()
  * is the one reader: a base cell is fresh by definition, an arena cell while

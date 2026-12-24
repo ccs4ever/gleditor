@@ -893,11 +893,11 @@ private:
   /// Emits the graph that evaluates a computed target once and writes a fresh
   /// scalar copy (or the void marker) onto @p rule.
   /// The handle @p held stands for when only the run-time reader can test it:
-  /// one of its rules has a path target (d.vql.via), which no static lowering
-  /// can read, or shares another handle by a box (d.vql.nested), which the
-  /// compile-time table holds only as the name of a variable in the scope it
-  /// was made in. Absent when neither does, so the literal lowering stands.
-  /// Refuses by name what the reader would refuse at run time.
+  /// one of its rules has a path target (d.vortex.via), which no static
+  /// lowering can read, or shares another handle by a box (d.vortex.nested),
+  /// which the compile-time table holds only as the name of a variable in the
+  /// scope it was made in. Absent when neither does, so the literal lowering
+  /// stands. Refuses by name what the reader would refuse at run time.
   std::optional<zigzag::CellRef>
   runTimeShapeHandle(std::span<const zigzag::CellRef> held,
                      const std::string &name);
@@ -929,12 +929,25 @@ private:
   /// One ShapeHolds op testing @p candidate against the handle @p handle.
   zigzag::CellRef emitShapeHolds(zigzag::CellRef candidate,
                                  zigzag::CellRef handle);
+  /// The bare test `[$x]` or `[f(...)]` of a value known when the query runs:
+  /// ShapeHolds when it is a shape, wherever it was made, and @p truth
+  /// otherwise.
+  zigzag::CellRef emitValueTest(std::span<const zigzag::CellRef> value,
+                                zigzag::CellRef truth,
+                                zigzag::CellRef candidate);
+  /// Whether @p expression may be a shape this compiler has not seen made: it
+  /// is a variable or a call, in code that a caller runs or that calls an
+  /// imported routine, or a call of a function value.
+  [[nodiscard]] bool mayBeUnseenShape(const ValueExpr &expression) const;
+  /// The bare test of @p expression, a shape or a value, for @p candidate.
+  std::optional<zigzag::CellRef> compileBareTest(const ValueExpr &expression,
+                                                 zigzag::CellRef candidate);
   /// ShapeHolds for @p held when runTimeShapeHandle says it needs one.
   std::optional<zigzag::CellRef>
   emitShapeHoldsForRunTimeShape(std::span<const zigzag::CellRef> held,
                                 zigzag::CellRef candidate,
                                 const std::string &name);
-  /// A rule's path target (d.vql.via): a rule-owned copy of @p steps.
+  /// A rule's path target (d.vortex.via): a rule-owned copy of @p steps.
   void linkPathTarget(zigzag::CellRef rule, const DimensionShapeRule &spec,
                       const ShapeDimensions &dims,
                       std::span<const PathStepSpec> steps);
@@ -1196,7 +1209,7 @@ private:
   /// How many iterator or quantifier bodies the code being emitted is inside:
   /// a cell the compiler mints once is written once per turn there.
   std::size_t loopDepth_{0};
-  /// Shape handles this compile made with a rule marked d.vql.late, and
+  /// Shape handles this compile made with a rule marked d.vortex.late, and
   /// whether the one being filled has one. A late handle is read by the
   /// consumers of this query only (shapeOfHandle).
   std::unordered_set<zigzag::CellRef> lateHandles_;
@@ -1395,11 +1408,12 @@ private:
   /// only the run-time reader can test; the predicate emits ShapeHolds for the
   /// neighbour instead of inlining the rules.
   std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeHoldsTargets_;
-  /// While apply_shape resolves its shape: a handle's path targets (d.vql.via)
-  /// are read from its cells and recorded here instead of refused. The key is
-  /// the rule's target expression, which every copy of the table's rule shares,
-  /// so the lowering finds the path cell a flattened rule reads. Any other
-  /// consumer finds the flag clear and refuses a path target by name.
+  /// While apply_shape resolves its shape: a handle's path targets
+  /// (d.vortex.via) are read from its cells and recorded here instead of
+  /// refused. The key is the rule's target expression, which every copy of the
+  /// table's rule shares, so the lowering finds the path cell a flattened rule
+  /// reads. Any other consumer finds the flag clear and refuses a path target
+  /// by name.
   bool shapePathTargetsAllowed_{false};
   std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeViaPaths_;
   /// Handle cell to expanded shape (decision D4: shapes are syntax, so the

@@ -212,7 +212,7 @@ constexpr std::array<InstallerModuleRow, 16> kInstallerModules{{
     {"std:nav",
      "7f3a7797d30f51c03be5fad054e7453d814c56c35d28c73c43f37bbb5d5eb04a"},
     {"std:shape",
-     "d64b40cbdcc6f24e06842949b1a903e54e55748f46085b25784d46845ea42613"},
+     "e58470e82bbdf9108a6e95a3bbcd75c79744731a20e707dcbbfd27e13b2949ec"},
 }};
 
 } // namespace
@@ -1932,125 +1932,6 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
                   "library import: no imported cell is a module");
   }
   return std::move(imported->modules);
-}
-
-// -- std:shape ----------------------------------------------------------------
-// Thin wrappers over ShapeHolds (VM opcode 101), the only run-time shape
-// predicate. A wrapper writes no rule logic: it only turns the two numbers a
-// caller passes (the candidate and the handle) into the cell references
-// ShapeHolds wants and hands every other operand through untouched, so the
-// handle is still checked there (marker, epoch witness, nesting boxes) and each
-// rule it reads still costs the run one cycle.
-void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
-  // holds: candidate number, handle, maxRules, maxDepth, maxPathSteps -> bool
-  {
-    auto &arena       = core_.arena();
-    CellRef cand      = arena.makeCell();
-    CellRef handle    = arena.makeCell();
-    CellRef maxRules  = arena.makeCell();
-    CellRef maxDepth  = arena.makeCell();
-    CellRef maxSteps  = arena.makeCell();
-    CellRef ref       = arena.makeCell();
-    CellRef handleRef = arena.makeCell();
-    CellRef out       = arena.makeCell();
-
-    // call() refuses a cell-number opcode as an entry, so the routine opens on
-    // a Nop as the other std modules' dispatch entries do.
-    CellRef enter = vm_.mintOpcode(OpcodeKind::Nop, "#SHAPE_HOLDS_ENTER");
-    CellRef toRef = vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_CELL_OF_INT");
-    core_.bindInput(toRef, cand);
-    core_.bindOutput(toRef, ref);
-    // The handle number a caller passes becomes the reference ShapeHolds
-    // reads; a number naming no cell leaves a reference to none, which
-    // ShapeHolds refuses by name.
-    CellRef toHandle =
-        vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_HANDLE_CELL_OF_INT");
-    core_.bindInput(toHandle, handle);
-    core_.bindOutput(toHandle, handleRef);
-    CellRef holds = vm_.mintOpcode(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
-    for (const CellRef operand : {ref, handleRef, maxRules, maxDepth, maxSteps})
-      core_.bindInput(holds, operand);
-    core_.bindOutput(holds, out);
-
-    zigzag::expectWritten(arena.link(enter, core_.dims().spin, false, toRef));
-    zigzag::expectWritten(
-        arena.link(toRef, core_.dims().spin, false, toHandle));
-    zigzag::expectWritten(
-        arena.link(toHandle, core_.dims().spin, false, holds));
-
-    routineBindings_[enter] = {
-        .inputParams  = {cand, handle, maxRules, maxDepth, maxSteps},
-        .outputParams = {out}};
-    exportTo(mod, "holds", enter);
-  }
-
-  // first: anchor number, dimension, direction, handle, maxRules, maxDepth,
-  // maxPathSteps -> found, cell. Walks the rank after the anchor along the
-  // dimension and stops at the first cell ShapeHolds accepts. `found` is the
-  // iterator's own presence flag, so an exhausted rank reads as false and
-  // `cell` is never a stale answer: it is the iterator's item slot, which
-  // names no cell exactly when `found` is false.
-  {
-    auto &arena       = core_.arena();
-    CellRef anchor    = arena.makeCell();
-    CellRef dim       = arena.makeCell();
-    CellRef dir       = arena.makeCell();
-    CellRef handle    = arena.makeCell();
-    CellRef maxRules  = arena.makeCell();
-    CellRef maxDepth  = arena.makeCell();
-    CellRef maxSteps  = arena.makeCell();
-    CellRef from      = arena.makeCell();
-    CellRef handleRef = arena.makeCell();
-    CellRef dimRef    = arena.makeCell();
-    CellRef iterator  = arena.makeCell();
-    CellRef item      = arena.makeCell();
-    CellRef found     = arena.makeCell();
-    CellRef hit       = arena.makeCell();
-
-    CellRef enter = vm_.mintOpcode(OpcodeKind::Nop, "#SHAPE_FIRST_ENTER");
-    CellRef toRef = vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_CELL_OF_INT");
-    core_.bindInput(toRef, anchor);
-    core_.bindOutput(toRef, from);
-    CellRef toHandle =
-        vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_HANDLE_CELL_OF_INT");
-    core_.bindInput(toHandle, handle);
-    core_.bindOutput(toHandle, handleRef);
-    // The caller passes the dimension as a number; the walk reads a cell.
-    CellRef toDim =
-        vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_DIM_CELL_OF_INT");
-    core_.bindInput(toDim, dim);
-    core_.bindOutput(toDim, dimRef);
-    CellRef begin = vm_.mintOpcode(OpcodeKind::RankBegin, "#SHAPE_RANK_BEGIN");
-    for (const CellRef operand : {from, dimRef, dir})
-      core_.bindInput(begin, operand);
-    core_.bindOutput(begin, iterator);
-    CellRef next = vm_.mintOpcode(OpcodeKind::IteratorNext, "#SHAPE_NEXT");
-    core_.bindInput(next, iterator);
-    core_.bindOutput(next, item);
-    core_.bindOutput(next, found);
-    CellRef end   = vm_.mintOpcode(OpcodeKind::Nop, "#SHAPE_FIRST_END");
-    CellRef spent = vm_.mintOpcode(OpcodeKind::BranchFalseCell, "#SHAPE_SPENT");
-    core_.bindInput(spent, found);
-    core_.bindInput(spent, end);
-    CellRef holds = vm_.mintOpcode(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
-    for (const CellRef operand :
-         {item, handleRef, maxRules, maxDepth, maxSteps})
-      core_.bindInput(holds, operand);
-    core_.bindOutput(holds, hit);
-    CellRef miss = vm_.mintOpcode(OpcodeKind::BranchFalseCell, "#SHAPE_MISS");
-    core_.bindInput(miss, hit);
-    core_.bindInput(miss, next);
-
-    const std::array chain{enter, toRef, toHandle, toDim, begin,
-                           next,  spent, holds,    miss,  end};
-    for (const auto [from_, to] : chain | std::views::adjacent<2>)
-      zigzag::expectWritten(arena.link(from_, core_.dims().spin, false, to));
-
-    routineBindings_[enter] = {
-        .inputParams = {anchor, dim, dir, handle, maxRules, maxDepth, maxSteps},
-        .outputParams = {found, item}};
-    exportTo(mod, "first", enter);
-  }
 }
 
 } // namespace zigzag::vortex

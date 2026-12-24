@@ -57,12 +57,12 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// for the old shape).
 ///
 /// Version 4: a shape or path handle operand is the handle's own cell, and the
-/// boxes that held a cell number (a rule's or step's d.vql.dim edge, a shared
-/// handle's d.vql.nested edge) are reference cells (OpHandle) naming it. The
-/// node layout did not change, but a version 3 segment holds those as Int64
-/// numbers, and reading one as a reference would follow a number that names
-/// whatever cell now sits there (R11: refuse, do not carry a reader for the
-/// old shape).
+/// boxes that held a cell number (a rule's or step's d.vortex.dim edge, a
+/// shared handle's d.vortex.nested edge) are reference cells (OpHandle) naming
+/// it. The node layout did not change, but a version 3 segment holds those as
+/// Int64 numbers, and reading one as a reference would follow a number that
+/// names whatever cell now sits there (R11: refuse, do not carry a reader for
+/// the old shape).
 ///
 /// Version 5: an operand slot (a cell on an opcode's +d.grab wing) is a
 /// reference cell (OpHandle) naming the operand, not an Int64 holding its cell

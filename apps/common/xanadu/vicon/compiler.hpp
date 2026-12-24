@@ -248,6 +248,8 @@ private:
   /// emitDeliver for the value a call answered, which may be a term or lazy:
   /// that is held by reference, any other value by its content.
   zigzag::CellRef emitProduceAnswer(zigzag::CellRef item);
+  /// The op that holds the answer @p answer in @p held as a variable does.
+  zigzag::CellRef emitHold(zigzag::CellRef answer, zigzag::CellRef held);
   /// Resolves every name of @p program's imports on this core.
   std::expected<void, CompileFailure> resolveImports(const Program &program);
   std::expected<zigzag::CellRef, CompileFailure> emitScan(const EBinary &s);
@@ -313,6 +315,8 @@ private:
   /// The produce contract: `Value produceOut_ := src; Jump produceCont_`.
   /// Emits the two-op fragment and returns its entry.
   zigzag::CellRef emitProduce(zigzag::CellRef srcCell);
+  /// The produce of an imported call that is itself an argument of one.
+  zigzag::CellRef emitHandOver(zigzag::CellRef srcCell);
   /// emitExpr under a produce context ({out, cont}) that differs from the
   /// enclosing one; the previous context is restored on return.
   std::expected<zigzag::CellRef, CompileFailure>
@@ -411,6 +415,8 @@ private:
   /// Whether the program calls an import or a function value, or makes one: it
   /// then walks streams under Vicon's choice points.
   bool walksStreams_{false};
+  /// The next imported call hands its answer over instead of copying it.
+  bool handOver_{false};
   /// The link sites of the program being compiled withExports().
   std::vector<CompiledProgram::LinkSite> links_;
   /// Active `e \ n` sites: every resume path emitted inside an `e` checks

@@ -798,6 +798,82 @@ TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
             std::vector<std::int64_t>{3});
 }
 
+TEST(PolyglotModuleTest, FrontendsMakeAndUseShapesAndPaths) {
+  // A shape is a value of the shared VM: each language makes one with
+  // std:shape and asks it of a cell. iota's cells are linked along d.step.
+  // The other three are not here yet: VLACE and VPL copy the value out of a
+  // cell they are answered, so a shape is refused by name where they pass it
+  // on, and VAgent does not hand on the links of a cell.
+  Polyglot f;
+  const std::vector<abi::Value> four{abi::Value{std::int64_t{4}}};
+  const std::vector<std::int64_t> yes{1};
+  const std::vector<std::int64_t> no{0};
+  const std::vector<std::int64_t> after{2, 3, 4};
+
+  const auto icon = publishIcon(
+      f,
+      "import \"std:shape\" (has_value, lacks, combine, holds, step, reach)\n"
+      "import \"sys:array\" (iota)\n"
+      "procedure two(n) holds(iota(n), combine(has_value(\"d.step\", 2), "
+      "lacks(\"d.other\"))) end\n"
+      "procedure nine(n) holds(iota(n), has_value(\"d.step\", 9)) end\n"
+      "procedure rest(n) reach(iota(n), step(\"d.step\")) end\ntwo(1)",
+      "lib:icon");
+  const auto iconAt = f.instantiate(icon);
+  EXPECT_EQ(f.call(icon, iconAt, "lib:icon", "two", four), yes);
+  EXPECT_EQ(f.call(icon, iconAt, "lib:icon", "nine", four), no);
+  EXPECT_EQ(f.call(icon, iconAt, "lib:icon", "rest", four), after);
+
+  // Vprolog imports no routine with an argument to leave out, as iota has, so
+  // its cells are a term's: the arguments hang on +d.grab, along d.step.
+  const auto logic = f.logic(
+      ":- import(\"std:shape\", [has_value, combine, holds, step, reach]).\n"
+      "is(N, V, X) :- has_value('d.step', V, A), "
+      "has_value('d.grab', A, S), holds(pt(N, 2), S, X).\n"
+      "two(N, X) :- is(N, 2, X).\nnine(N, X) :- is(N, 9, X).\n"
+      "rest(N, X) :- step('d.grab', P), reach(pt(N, 2), P, X).\n");
+  const auto logicAt = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> open{abi::Value{std::int64_t{4}},
+                                               abi::Unbound{}};
+  const auto ask = [&](const std::string &name) {
+    return f.query(logic, logicAt, PredicateKey{name, 2}, open);
+  };
+  EXPECT_EQ(ask("two"), std::vector<std::string>{"true"});
+  EXPECT_EQ(ask("nine"), std::vector<std::string>{"false"});
+  EXPECT_EQ(ask("rest"), std::vector<std::string>{"4"});
+
+  // VQL exports a shape and takes one another language made. A def a module
+  // exports makes it with std:shape: `{ ... }` is not frame eligible.
+  const auto query =
+      publishVql(f,
+                 "import \"std:shape\" (has_value, holds); "
+                 "import \"sys:array\" (iota); "
+                 "def steps_to($v) := has_value(\"d.step\", $v); "
+                 "def pick($n, $s) := { let $c := iota($n); "
+                 "return $c/+d.step[$s]; }; "
+                 "def two($n) := holds(iota($n), steps_to(2)); "
+                 "def made($n) := pick($n, has_value(\"d.step\", 4)); "
+                 "##",
+                 "lib:vql", {"steps_to", "pick", "two", "made"});
+  const auto queryAt = f.instantiate(query);
+  EXPECT_EQ(f.call(query, queryAt, "lib:vql", "two", four), yes);
+  EXPECT_EQ(f.call(query, queryAt, "lib:vql", "made", four),
+            std::vector<std::int64_t>{3});
+  const auto both =
+      publishIcon(f,
+                  "import \"lib:vql\" (steps_to, pick)\n"
+                  "import \"std:shape\" (has_value, holds)\n"
+                  "import \"sys:array\" (iota)\n"
+                  "procedure theirs(n) holds(iota(n), steps_to(2)) end\n"
+                  "procedure mine(n) pick(n, has_value(\"d.step\", 3)) "
+                  "end\ntheirs(1)",
+                  "lib:both");
+  const auto bothAt = f.instantiate(both);
+  EXPECT_EQ(f.call(both, bothAt, "lib:both", "theirs", four), yes);
+  EXPECT_EQ(f.call(both, bothAt, "lib:both", "mine", four),
+            std::vector<std::int64_t>{2});
+}
+
 TEST(PolyglotModuleTest, TheLibraryReadsAListHoweverALanguageWritesOne) {
   // VLACE and Vprolog build a list out of cells; the library's routines take
   // its values. A list in a list stays one value.

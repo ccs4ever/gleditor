@@ -45,14 +45,14 @@ planShapeApply(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
     }
     if (rule.kind == shapeKindNested)
       return refuse(std::format(
-          "VQL apply_shape cannot assign shape rule '{}': a nested shape "
+          "apply_shape cannot assign shape rule '{}': a nested shape "
           "target is not an assignment (nested shape assignment is "
           "unsupported)",
           rule.dimension));
     const auto target = ruleTargetOf(arena, shape, rule.cell);
     if (target.any() && (rule.negated || rule.bidirectional))
       return refuse(std::format(
-          "VQL apply_shape cannot assign shape rule '{}': shape assignments "
+          "apply_shape cannot assign shape rule '{}': shape assignments "
           "require one signed dimension rule, and this one is negated or "
           "bidirectional",
           rule.dimension));
@@ -60,12 +60,12 @@ planShapeApply(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
     const bool isDefault   = rule.kind == shapeKindDefault;
     if (isDefault && target.path)
       return refuse(std::format(
-          "VQL apply_shape cannot assign shape rule '{}': a default is a "
+          "apply_shape cannot assign shape rule '{}': a default is a "
           "value; a path is read per subject",
           rule.dimension));
     if (isDefault && !target.scalar)
       return refuse(std::format(
-          "VQL apply_shape cannot assign shape rule '{}': a default needs one "
+          "apply_shape cannot assign shape rule '{}': a default needs one "
           "value",
           rule.dimension));
     if (isDefault) {

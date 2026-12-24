@@ -26,10 +26,11 @@ VortexVM::readShapeOperands(const OpcodeKind kind, const CellRef opcode,
     return std::unexpected{std::move(message)};
   };
   const std::string who{opcodeInfo(kind).identifier};
-  // The subjects, the handle's number and the three ceilings.
+  // The subjects, the handle and, unless the VM's own hold, three ceilings.
   if (!acceptsOperands(kind, inputs.size(), slots.size()))
     return refuse(who + " expects subjects, a shape handle, the rule, depth "
-                        "and path-step ceilings and one output register");
+                        "and path-step ceilings or none of them, and one "
+                        "output register");
   if (std::ranges::find(inputs, slots.front()) != inputs.end())
     return refuse(who + " output must not alias an input");
   if (isMemoized(opcode)) return refuse(who + " cannot be memoized");
@@ -47,35 +48,37 @@ VortexVM::readShapeOperands(const OpcodeKind kind, const CellRef opcode,
   if (!arena.contains(slots.front()))
     return refuse(who + " output slot is missing");
 
-  const auto integerAt =
-      [&](const std::size_t at) -> std::optional<std::int64_t> {
-    if (streamSlots_.contains(inputs[at]) ||
-        iteratorSlots_.contains(inputs[at]) ||
-        cellReferences_.contains(inputs[at]))
-      return std::nullopt;
-    const auto value = inputValue(inputs[at]);
-    if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
-    return std::nullopt;
-  };
-  const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
-    const auto value = integerAt(at);
-    if (!value || *value < 0) return std::nullopt;
-    return static_cast<std::size_t>(*value);
-  };
-  const auto handle   = handleCellOf(kind, inputs);
-  const auto maxRules = count(2);
-  const auto maxDepth = count(3);
-  const auto maxSteps = count(4);
+  const auto handle = handleCellOf(kind, inputs);
+  const auto limits = shapeCeilings(inputs);
   if (!handle)
-    return refuse("VQL a handle operand that is not a shape handle: it names "
+    return refuse("a handle operand that is not a shape handle: it names "
                   "no cell of this arena (" +
                   who + " takes the shape's own cell)");
-  if (!maxRules || !maxDepth || !maxSteps)
+  if (!limits)
     return refuse(who + "'s ceilings must be non-negative Int64 values");
-  return ShapeOperands{.handle   = *handle,
-                       .maxRules = *maxRules,
-                       .maxDepth = *maxDepth,
-                       .maxSteps = *maxSteps};
+  return ShapeOperands{.handle = *handle, .limits = *limits};
+}
+
+std::optional<ShapeLimits>
+VortexVM::shapeCeilings(const std::vector<CellRef> &inputs) const {
+  constexpr std::size_t first = 2;
+  if (inputs.size() == first) return shapeLimits_;
+  const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
+    const CellRef slot = inputs[at];
+    if (streamSlots_.contains(slot) || iteratorSlots_.contains(slot) ||
+        cellReferences_.contains(slot))
+      return std::nullopt;
+    const auto value = inputValue(slot);
+    const auto *held = std::get_if<std::int64_t>(&value);
+    if (held == nullptr || *held < 0) return std::nullopt;
+    return static_cast<std::size_t>(*held);
+  };
+  const auto maxRules = count(first);
+  const auto maxDepth = count(first + 1);
+  const auto maxSteps = count(first + 2);
+  if (!maxRules || !maxDepth || !maxSteps) return std::nullopt;
+  return ShapeLimits{
+      .maxRules = *maxRules, .maxDepth = *maxDepth, .maxPathSteps = *maxSteps};
 }
 
 ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
@@ -92,13 +95,11 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     if (!operands) return fail(operands.error());
     auto &arena          = core_.arena();
     const auto handle    = operands->handle;
-    const auto maxRules  = operands->maxRules;
-    const auto maxDepth  = operands->maxDepth;
-    const auto maxSteps  = operands->maxSteps;
+    const auto &limits   = operands->limits;
     const auto shapeDims = zigzag::vortex::findShapeDimensions(core_);
     const auto pathDims  = zigzag::vortex::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
-      return fail("VQL a shape handle was applied but no shape was ever made "
+      return fail("a shape handle was applied but no shape was ever made "
                   "here");
 
     std::vector<CellRef> subjects;
@@ -119,7 +120,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
         return fail("ApplyShape subject is not a cell of this arena");
       // What the static lowering refuses for the same subjects.
       if (zigzag::vortex::carriesViewMarker(arena, subject))
-        return fail("VQL a dynamic view handle cannot be used by a shape "
+        return fail("a dynamic view handle cannot be used by a shape "
                     "projection: a handle carried elsewhere would walk as a "
                     "plain cell with none of the view's rules");
       if (core_.hasPipeline(subject))
@@ -138,8 +139,6 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
                                             BudgetDimension::Cycles);
     };
-    const zigzag::vortex::ShapeLimits limits{
-        .maxRules = maxRules, .maxDepth = maxDepth, .maxPathSteps = maxSteps};
     const auto plan = zigzag::vortex::planShapeApply(
         core_, *shapeDims, *pathDims, handle, limits, charge);
     if (spent) return exhausted();
@@ -213,7 +212,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
         }
         const auto walk = zigzag::vortex::walkPath(
             core_, *pathDims, subjects[at], assignment.source,
-            {.maxSteps = maxSteps, .chargeStep = chargeStep});
+            {.maxSteps = limits.maxPathSteps, .chargeStep = chargeStep});
         if (spent) return exhausted();
         if (!walk) return fail(walk.error().message);
         const std::string what = "the path target of shape rule '" +

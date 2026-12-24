@@ -160,6 +160,17 @@ CellRef Compiler::emitProduce(CellRef srcCell) {
   return prod;
 }
 
+CellRef Compiler::emitHandOver(const CellRef srcCell) {
+  // As emitProduce, but the slot comes to name the cell itself.
+  const CellRef give = mintOp(OpcodeKind::CopyCellRefs, "VICON_HAND_OVER");
+  const CellRef susp = mintOp(OpcodeKind::Jump, "VICON_SUSPEND");
+  spin(give, susp);
+  core_.bindInput(give, srcCell);
+  core_.bindOutput(give, plumbing().produceOut);
+  core_.bindInput(susp, opref(plumbing().produceCont));
+  return give;
+}
+
 std::expected<CellRef, CompileFailure>
 Compiler::emitInto(const Expr &e, CellRef out, CellRef cont) {
   const CellRef saveOut  = plumbing().produceOut;
@@ -1048,6 +1059,23 @@ Compiler::emitFunctionCall(const ECall &c) {
 
 std::expected<CellRef, CompileFailure>
 Compiler::emitApplication(const ECall &c, const Callee &callee) {
+  // Vicon's values are content, which a produce copies. What one imported
+  // routine answers straight to another goes as the cell it is, so a rank, a
+  // term or a shape reaches it whole.
+  const bool handOver        = std::exchange(handOver_, false);
+  const auto answersStraight = [&](const std::size_t index) {
+    const auto *inner = std::get_if<ECall>(&c.args[index]->node);
+    return inner != nullptr && inner->name != "write" &&
+           imports_.contains(inner->name);
+  };
+  const auto deliver = [&](const CellRef answer) {
+    if (!handOver) return emitProduceAnswer(answer);
+    if (!lazy_) return emitHandOver(answer);
+    const CellRef held = core_.arena().makeCell();
+    const CellRef hold = emitHold(answer, held);
+    spin(hold, emitHandOver(held));
+    return hold;
+  };
   // The ops run in order once every argument has produced: each argument
   // a stream of its one value (or the value, where a frame port takes a
   // cell), then the call, then the walk of its answer.
@@ -1111,6 +1139,7 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
            {cell, mintScalar(zigzag::vortex::lazyHeldOperand)}, {whole});
       return whole;
     }
+    if (answersStraight(index)) return cell;
     // A value goes by a name of its own, no identifier, which reads a
     // reference as what it refers to.
     const std::string name = "#argument " + std::to_string(index + 1);
@@ -1187,10 +1216,10 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
     core_.bindInput(push, opref(guardedAlt(again)));
     spin(head, more);
     spin(more, done);
-    spin(push, emitProduceAnswer(item));
+    spin(push, deliver(item));
     chain.push_back(head);
   } else {
-    chain.push_back(emitProduceAnswer(answer));
+    chain.push_back(deliver(answer));
   }
   for (std::size_t i = 0; i + 1 < chain.size(); ++i)
     spin(chain[i], chain[i + 1]);
@@ -1218,20 +1247,27 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
       if (!entry) return entry;
       continue;
     }
-    entry = emitBounded(*c.args[i], argCells[i], *entry);
+    handOver_ = answersStraight(i);
+    entry     = emitBounded(*c.args[i], argCells[i], *entry);
+    handOver_ = false;
     if (!entry) return entry;
   }
   return entry;
 }
 
+CellRef Compiler::emitHold(const CellRef answer, const CellRef held) {
+  // The answer may be a term, or hold values not evaluated yet.
+  const CellRef hold = mintOp(OpcodeKind::Force, "VICON_IMPORT_HOLD");
+  core_.bindInput(hold, answer);
+  core_.bindInput(hold, mintScalar(kHeld));
+  core_.bindOutput(hold, held);
+  return hold;
+}
+
 CellRef Compiler::emitProduceAnswer(const CellRef item) {
   if (lazy_) {
-    // The answer may be a term, or hold values not evaluated yet.
     const CellRef held = core_.arena().makeCell();
-    const CellRef hold = mintOp(OpcodeKind::Force, "VICON_IMPORT_HOLD");
-    core_.bindInput(hold, item);
-    core_.bindInput(hold, mintScalar(kHeld));
-    core_.bindOutput(hold, held);
+    const CellRef hold = emitHold(item, held);
     spin(hold, emitDeliver(held));
     return hold;
   }

@@ -110,6 +110,12 @@ CellRef RoutineAssembler::falsity() {
   return answer;
 }
 
+CellRef RoutineAssembler::truth() {
+  const CellRef answer = local();
+  op(OpcodeKind::Eq, {zero_, zero_}, {answer});
+  return answer;
+}
+
 CellRef RoutineAssembler::emptyList() {
   const CellRef slot = local();
   op(OpcodeKind::StreamClear, {}, {slot});

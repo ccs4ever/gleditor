@@ -1,4 +1,4 @@
-// The d.vql.nested edge of a composed shape: a rule whose target is a held
+// The d.vortex.nested edge of a composed shape: a rule whose target is a held
 // shape handle names that handle by an Int64 box instead of copying its rules
 // (design/projects/vql-shape-dispatch-design.md section 11.4). What is pinned:
 // the cells grow linearly with the depth, the answers are the copy's, a stale
@@ -65,7 +65,7 @@ struct VQLNestedEdgeTest : testing::Test {
     (void)engine.resolveDimension("d.n");
     (void)engine.resolveDimension("d.leaf");
     engine.setShapeLimits({.reclaimTriggerCells = std::size_t{1} << 30});
-    // The first shape of a session names the d.vql.* dimensions, which keeps
+    // The first shape of a session names the shape dimensions, which keeps
     // that query's program and pins the arena below it.
     (void)engine.execute("let $warm := { +d.warm } return $warm");
     engine.clearVariables();

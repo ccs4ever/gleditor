@@ -1,5 +1,13 @@
 # VQL shape dispatch: the run-time half of V5 (shapes as cells)
 
+**Names since changed.** Shapes, paths and views belong to the VM and not to VQL, so the dimensions
+they share are named `d.vortex.*` now (`d.vql.rule` here is `d.vortex.rule` in the code, and so on
+for every one but a type contract's own), their settings are `vortex.shape.max_rules`,
+`vortex.shape.max_depth` and `vortex.path.max_steps`, and no message about them opens with "VQL".
+`std:shape` is no longer the two wrappers of §11.5: every language makes, combines, tests and
+applies shapes with it (`design/vortex-hyperstructural-runtime.md` §7.2). The text below keeps the
+names it was written with.
+
 Built since this was written: **P1 `ShapeHolds` (opcode 101) and the `d.vql.via` wiring** (§9). The
 rest of the status below is as of the proposal.
 
