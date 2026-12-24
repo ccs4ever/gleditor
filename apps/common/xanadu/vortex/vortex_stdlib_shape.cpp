@@ -19,7 +19,9 @@
  * language that has no optional ones can import it.
  */
 #include <array>
+#include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -404,6 +406,15 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
   // step_from: dimension, first -> its cells from the first on, from 1
   // step_between: dimension, first, last -> its cells from the first to the
   // last
+  // A path reads a bound as an Int64, so a Double bound is kept only when it
+  // is a whole number an Int64 holds, and is kept as that Int64.
+  constexpr std::string_view notWhole =
+      "a step's first and last cell are whole numbers an Int64 holds";
+  // -2^63 and 2^63: every Double from the first up to, not including, the
+  // second truncates to an Int64.
+  constexpr double lowest =
+      static_cast<double>(std::numeric_limits<std::int64_t>::min());
+  constexpr double beyond = -lowest;
   const auto step = [&](const std::string_view name, const std::size_t bounds) {
     routine(name, [&](RoutineAssembler &as, ShapeWriter &write) {
       const CellRef dimension = as.argument();
@@ -418,7 +429,36 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
         const CellRef number = as.local();
         as.op(OpcodeKind::IsNumber, {held}, {number});
         as.require(number, "a step's first and last cell are numbers");
-        const CellRef copy = as.copyOf(held);
+        // The range is tested before DivMod truncates: its cast of NaN, an
+        // infinity or a Double past the Int64 range has no defined answer. An
+        // Int64 is in range whatever its Double rounds to.
+        const CellRef real    = as.local();
+        const CellRef integer = as.local();
+        const CellRef ordered = as.local();
+        const CellRef above   = as.local();
+        const CellRef below   = as.local();
+        const CellRef fits    = as.local();
+        as.op(OpcodeKind::Add, {held, as.constant(0.0)}, {real});
+        // Eq tells a Double from an Int64, and NaN from itself.
+        as.op(OpcodeKind::Neq, {held, real}, {integer});
+        as.op(OpcodeKind::Eq, {real, real}, {ordered});
+        as.op(OpcodeKind::And, {integer, ordered}, {integer});
+        as.op(OpcodeKind::Lte, {as.constant(lowest), real}, {above});
+        as.op(OpcodeKind::Lt, {real, as.constant(beyond)}, {below});
+        as.op(OpcodeKind::And, {above, below}, {fits});
+        as.op(OpcodeKind::Or, {integer, fits}, {fits});
+        as.require(fits, notWhole);
+        const CellRef truncated = as.local();
+        const CellRef remainder = as.local();
+        const CellRef back      = as.local();
+        const CellRef same      = as.local();
+        as.op(OpcodeKind::DivMod, {held, as.one()}, {truncated, remainder});
+        // A fraction is lost in the truncation, so the Double differs from
+        // the Int64 it became.
+        as.op(OpcodeKind::Add, {truncated, as.constant(0.0)}, {back});
+        as.op(OpcodeKind::Eq, {back, real}, {same});
+        as.require(same, notWhole);
+        const CellRef copy = write.boxed(truncated);
         write.link(after, path.clamp, copy);
         after = copy;
       }

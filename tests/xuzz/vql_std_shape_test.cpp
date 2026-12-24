@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -412,6 +413,42 @@ TEST_F(StdShapeTest, ReachWalksAPathFromEachCell) {
                     made("step", {text("d.tag")})});
   EXPECT_THAT(cells("reach", {refTo(a), tags}),
               ElementsAre(*arena.linked(b, tag, DimVector::POS)));
+}
+
+TEST_F(StdShapeTest, AStepKeepsAWholeDoubleBoundAsAnInteger) {
+  const auto between =
+      made("step_between", {text("d.items"), CellValue{2.0}, CellValue{3.0}});
+  EXPECT_EQ(stepsOf(cellOf(between)), "/+d.items[2,3]");
+  EXPECT_THAT(cells("reach", {refTo(a), between}), ElementsAre(c, d));
+  const auto from = made("step_from", {text("d.items"), CellValue{-1.0}});
+  EXPECT_EQ(stepsOf(cellOf(from)), "/+d.items[-1]");
+  EXPECT_THAT(cells("reach", {refTo(a), from}), ElementsAre(d));
+  // The ends of the Int64 range, as an Int64 and as the Double -2^63.
+  constexpr auto largest  = std::numeric_limits<std::int64_t>::max();
+  constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+  EXPECT_EQ(
+      stepsOf(cellOf(made("step_from", {text("d.items"), num(largest)}))),
+      "/+d.items[" + std::to_string(largest) + "]");
+  EXPECT_EQ(stepsOf(cellOf(made(
+                "step_from", {text("d.items"),
+                              CellValue{static_cast<double>(smallest)}}))),
+            "/+d.items[" + std::to_string(smallest) + "]");
+}
+
+TEST_F(StdShapeTest, AStepRefusesADoubleBoundNoInt64Holds) {
+  const double beyond = -static_cast<double>(
+      std::numeric_limits<std::int64_t>::min());
+  for (const double bad :
+       {2.5, -0.5, beyond, -beyond * 2, std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity(),
+        std::numeric_limits<double>::quiet_NaN()}) {
+    SCOPED_TRACE(bad);
+    EXPECT_THAT(refusal("step_from", {text("d.items"), CellValue{bad}}),
+                HasSubstr("whole numbers an Int64 holds"));
+    EXPECT_THAT(
+        refusal("step_between", {text("d.items"), num(1), CellValue{bad}}),
+        HasSubstr("whole numbers an Int64 holds"));
+  }
 }
 
 // -- refusals and limits ------------------------------------------------------
