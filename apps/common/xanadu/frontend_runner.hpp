@@ -7,17 +7,29 @@
  * layer installs (design/vortex-module-abi.md §13.4, PR-6). Hosts that admit
  * source jobs pass sourceRoutes() to the evaluator, the job worker, or the
  * mesh command.
+ *
+ * A source job runs in a module context over its snapshot, so its code calls
+ * the modules published there, whichever language each is written in. Nothing
+ * is granted to them, and the job's budget bounds what they do too.
  */
 #ifndef COMMON_XANADU_FRONTEND_RUNNER_HPP
 #define COMMON_XANADU_FRONTEND_RUNNER_HPP
 
+#include <memory>
+
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
+#include "common/xanadu/vortex/module_revocation.hpp"
 
 namespace xanadu::frontend_runner {
 
-/// The four source routes. One immutable table, shared by every caller; the
+/// The source routes. One immutable table, shared by every caller; the
 /// routes hold no state, so worker threads may evaluate through it at once.
 [[nodiscard]] const zigzag::vortex::mesh::SourceRoutes &sourceRoutes();
+
+/// The same routes for a worker that keeps a revocation list: a job's call
+/// into a module that @p revocations names is refused.
+[[nodiscard]] zigzag::vortex::mesh::SourceRoutes
+sourceRoutes(std::shared_ptr<zigzag::vortex::abi::RevocationList> revocations);
 
 /// mesh::evaluate over sourceRoutes().
 [[nodiscard]] std::expected<zigzag::vortex::mesh::EvaluatedValue, std::string>
