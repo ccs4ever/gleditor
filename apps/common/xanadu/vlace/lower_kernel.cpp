@@ -325,11 +325,14 @@ struct TopLevel {
       function; ///< the closure root, once a function is built
   /// An import reached through a link at each use (bindLinkedTopLevel).
   LinkedUse linked;
+  /// A declaration with no parameters: a lazy value its first force writes.
+  bool constant{false};
 };
 
 struct KernelState {
   std::optional<CellRef> forceFrame;
   std::optional<CellRef> boxClosure;
+  std::optional<CellRef> delegateClosure;
   std::optional<CellRef> epochCell;
   std::unordered_map<std::string, TopLevel> top;
   std::vector<FrameBuild> frames;
@@ -412,6 +415,39 @@ Lowered<CellRef> boxClosureDescriptor(LowerContext &ctx) {
       ctx, *reserved, 1, 0,
       {{.source = ClosureInputSource::Capture, .index = 0}});
   if (closure) k.boxClosure = *closure;
+  return closure;
+}
+
+/// The closure descriptor of an instance's thunk for a module value (OAF-23):
+/// one captured cell, the published template thunk, whose code closure it
+/// runs when applied. The template itself is never forced, so its module is
+/// never written; the instance's own cell keeps the state and the memo.
+Lowered<CellRef> delegateClosureDescriptor(LowerContext &ctx) {
+  auto &k = kernel(ctx);
+  if (k.delegateClosure) return *k.delegateClosure;
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message);
+  const auto thunkDim = ctx.state().kernelDims(ctx.core()).thunk;
+  BlockSwap swap(ctx);
+  const auto port      = ctx.newRegister();
+  const auto template_ = ctx.newRegister();
+  const auto res       = ctx.newRegister();
+  emitUnpackFirst(ctx, port.cell, template_.cell);
+  const auto code = emitLinkRead(ctx, template_.cell, thunkDim);
+  emitApplyClosure(ctx, "#vlace_delegate_run", code.cell, std::nullopt,
+                   res.cell);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  const Block body = swap.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body,
+                                {FramePort{port.cell, FramePortKind::Stream}},
+                                FramePort{res.cell, FramePortKind::Cell});
+      !done)
+    return std::unexpected(done.error());
+  auto closure = makeClosureDescriptor(
+      ctx, *reserved, 1, 0,
+      {{.source = ClosureInputSource::Capture, .index = 0}});
+  if (closure) k.delegateClosure = *closure;
   return closure;
 }
 
@@ -956,7 +992,8 @@ Lowered<void> lowerValueDecl(LowerContext &ctx, const ValueDecl &d,
                        .decl     = std::move(copy),
                        .failure  = std::nullopt,
                        .function = std::nullopt,
-                       .linked   = {}});
+                       .linked   = {},
+                       .constant = d.params.empty()});
   return {};
 }
 
@@ -1008,7 +1045,8 @@ namespace {
 /// The declared name's operand as it stands: the closure root of a built
 /// function, otherwise the global thunk cell, unforced.
 std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
-                                                std::string_view name) {
+                                                std::string_view name,
+                                                const bool use = true) {
   auto &top        = kernel(ctx).top;
   const auto found = top.find(std::string(name));
   if (found == top.end()) return std::nullopt;
@@ -1048,6 +1086,23 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     if (entry.function) return Operand(*entry.function, Evaluation::Whnf);
     [[fallthrough]];
   default:
+    // A module's value is a thunk its first force writes, so a module build
+    // reads the instance's own copy of it, never the published template.
+    if (use && entry.constant && buildingModule(ctx)) {
+      const CellRef value = entry.cell;
+      const auto ref      = ctx.core().makeReference(value);
+      if (!ref)
+        return Lowered<Operand>(internalError("a value has no reference"));
+      noteLinkedValue(ctx);
+      const auto slot = ctx.newRegister();
+      emit(ctx, OpcodeKind::LinkedValue, "#LINKED_VALUE own",
+           {intConstant(ctx, zigzag::vortex::kLinkedValueInstance), *ref,
+            ctx.emitConstant(CellValue{std::string{}}).cell},
+           {slot.cell});
+      return instanceThunk(ctx, slot, [value](LowerContext &) {
+        return Lowered<Operand>(Operand(value, Evaluation::Unknown));
+      });
+    }
     return Operand(entry.cell, Evaluation::Unknown);
   }
 }
@@ -1061,6 +1116,51 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc) {
   // The caller (lowerVar) hands this back as the value of the expression, so
   // it has to be in WHNF; lowerLazy asks for the unforced operand instead.
   return toWhnf(ctx, **operand, loc);
+}
+
+Lowered<Operand> instanceThunk(LowerContext &ctx, const Operand slot,
+                               const LinkedUse &templateOf) {
+  const auto delegate = delegateClosureDescriptor(ctx);
+  if (!delegate) return std::unexpected(delegate.error());
+  const auto thunkDim = ctx.state().kernelDims(ctx.core()).thunk;
+  const auto init     = ctx.mintLabel("#vlace_instance_init");
+  const auto ready    = ctx.mintLabel("#vlace_instance_ready");
+  const auto code     = emitLinkRead(ctx, slot.cell, thunkDim);
+  ctx.branchIfFalse(code, init);
+  ctx.jumpTo(ready);
+  ctx.placeLabel(init);
+  // Blank: this instance has not read the value since its cell was made, or
+  // backtracking undid the read. It becomes a suspended thunk whose code runs
+  // the template's.
+  auto value = templateOf(ctx);
+  if (!value) return std::unexpected(value.error());
+  const auto stream = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_instance_capture", {},
+       {stream.cell});
+  emit(ctx, OpcodeKind::StreamAppend, "#vlace_instance_capture_item",
+       {value->cell}, {stream.cell});
+  const auto closure = ctx.newRegister();
+  emit(ctx, OpcodeKind::CreateClosure, "#vlace_instance_thunk",
+       {*delegate, stream.cell}, {closure.cell});
+  emitLinkWrite(ctx, slot.cell, thunkDim, closure.cell);
+  emitStateWrite(ctx, slot.cell, intConstant(ctx, thunkSuspended));
+  ctx.placeLabel(ready);
+  return Operand(slot.cell, Evaluation::Unknown);
+}
+
+Lowered<CellRef> exportValueTemplate(LowerContext &ctx,
+                                     const std::string_view name,
+                                     const SourceLocation loc) {
+  auto built = topLevelOperand(ctx, name, false);
+  if (!built)
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  if (!*built) return std::unexpected(built->error());
+  const auto &entry = kernel(ctx).top.at(std::string(name));
+  if (entry.function)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) + "' is a function", loc);
+  return entry.cell;
 }
 
 Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
@@ -1080,7 +1180,7 @@ Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
                     "' is a lazy value, a live thunk, which a module cannot "
                     "export; export a function",
                 loc);
-  if (auto built = topLevelOperand(ctx, name); built && !*built)
+  if (auto built = topLevelOperand(ctx, name, false); built && !*built)
     return std::unexpected(built->error());
   return top.at(std::string(name)).cell;
 }
@@ -1088,7 +1188,7 @@ Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
 Lowered<CellRef> exportFunctionValue(LowerContext &ctx,
                                      const std::string_view name,
                                      const SourceLocation loc) {
-  auto function = topLevelOperand(ctx, name);
+  auto function = topLevelOperand(ctx, name, false);
   if (!function)
     return fail(CompileError::UnboundIdentifier,
                 "no top-level declaration '" + std::string(name) + "'", loc);
@@ -1204,7 +1304,8 @@ void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
                                             .decl     = nullptr,
                                             .failure  = std::nullopt,
                                             .function = std::nullopt,
-                                            .linked   = {}});
+                                            .linked   = {},
+                                            .constant = false});
 }
 
 void bindLinkedTopLevel(LowerContext &ctx, std::string name, LinkedUse use) {
@@ -1214,7 +1315,8 @@ void bindLinkedTopLevel(LowerContext &ctx, std::string name, LinkedUse use) {
                                             .decl     = nullptr,
                                             .failure  = std::nullopt,
                                             .function = std::nullopt,
-                                            .linked   = std::move(use)});
+                                            .linked   = std::move(use),
+                                            .constant = false});
 }
 
 Lowered<Operand> captureOperand(LowerContext &ctx, const ScopeHit &hit,

@@ -110,12 +110,29 @@ TEST(VlaceModuleTest, AUserModuleExportsFunctionsAndConstructors) {
             "12");
 }
 
-TEST(VlaceModuleTest, ALazyValueIsALiveThunkAndIsNotExported) {
+// A lazy value is exported as Data of its template thunk, with the template
+// as its vlace.value payload; the module's own code reads it through the
+// instance's own cell (LinkedValue with the instance flag), so no code
+// forces the template.
+TEST(VlaceModuleTest, AModuleExportsALazyValueAsATemplate) {
   Vlace f;
-  const auto refused = f.publish("xs = [1, 2, 3];\n", "lib:values");
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code, CompileError::NotExportable);
-  EXPECT_NE(refused.error().detail.find("live thunk"), std::string::npos);
+  const auto built = f.publish(
+      "xs = [1, 2, 3];\nfirst = case xs of (h : t) => h ;\n", "lib:values");
+  ASSERT_TRUE(built) << built.error().detail;
+  const auto dims = abi::findModuleDimensions(f.core);
+  ASSERT_TRUE(dims);
+  const auto info = abi::readModuleInfo(f.vm, *dims, *built);
+  ASSERT_TRUE(info);
+  ASSERT_EQ(info->exports.size(), 2U);
+  for (const auto &exported : info->exports) {
+    EXPECT_EQ(exported.kind, abi::SymbolKind::Data);
+    EXPECT_TRUE(std::ranges::any_of(exported.payloads, [](const auto &payload) {
+      return payload.namespaceId == "vlace.value";
+    }));
+  }
+  const auto sites = abi::valueSitesOf(f.core, *dims, *built);
+  ASSERT_EQ(sites.size(), 1U);
+  EXPECT_EQ(sites.front().flags, zigzag::vortex::kLinkedValueInstance);
 }
 
 // An importing module builds: it reads each imported value through a

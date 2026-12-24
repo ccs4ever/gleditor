@@ -1125,6 +1125,15 @@ public:
       std::function<std::optional<std::string>(CellRef module)>;
   VortexVM *setPlainImagePreparer(const PlainImagePreparer &preparer);
   [[nodiscard]] std::optional<std::string> preparePlainImage(CellRef module);
+  /// A plain run's LinkedValue of a value with state (kLinkedValueInstance):
+  /// the context makes, before the run, the scratch instance of the module
+  /// @p binding links and its own cell for the value @p payload names there.
+  /// Answers why it cannot, or nothing. None installed refuses.
+  using PlainValuePreparer = std::function<std::optional<std::string>(
+      CellRef binding, std::string_view payload)>;
+  VortexVM *setPlainValuePreparer(const PlainValuePreparer &preparer);
+  [[nodiscard]] std::optional<std::string>
+  preparePlainValue(CellRef binding, std::string_view payload);
   /// Called when an outermost run() returns (one not nested in a step).
   using RunEndHook = std::function<void()>;
   VortexVM *setRunEndHook(const RunEndHook &hook);
@@ -1389,6 +1398,7 @@ private:
   ValueLinker valueLinker_;
   ImageLinkPlanner imageLinkPlanner_;
   PlainImagePreparer plainImagePreparer_;
+  PlainValuePreparer plainValuePreparer_;
   RunEndHook runEndHook_;
   /// How many run() calls are on the C++ stack.
   std::size_t runDepth_{0};

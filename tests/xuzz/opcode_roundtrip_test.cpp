@@ -1102,7 +1102,7 @@ std::vector<Recipe> recipes() {
   // answers a reference to it.
   add({OpcodeKind::LinkedValue,
        [](Asm &a) {
-         const auto value  = a.num(42);
+         const auto value  = a.text("value");
          const auto site   = a.env.core.makeReference(value);
          const auto linked = a.op(OpcodeKind::LinkedValue);
          const auto answer = a.blank();

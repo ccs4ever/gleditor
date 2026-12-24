@@ -147,6 +147,16 @@ struct ValueSite {
                                                   const ModuleDimensions &dims,
                                                   CellRef module);
 
+/// A plain run's LinkedValue of a value with state (kLinkedValueInstance):
+/// a binding row of its own, as plainImageLink makes, for export @p key of
+/// the module @p id at @p path, and the context's scratch instance of that
+/// module with its own cell for the value, made before the run. Answers the
+/// holder to pass as the op's operand 1.
+[[nodiscard]] Result<CellRef> plainValueLink(VortexVM &vm, const ModuleId &id,
+                                             const ModulePath &path,
+                                             const std::string &key,
+                                             std::string_view payload);
+
 /// Every binding row of @p module's dependency records, in record order.
 [[nodiscard]] std::vector<CellRef> bindingRowsOf(const VortexCore &core,
                                                  const ModuleDimensions &dims,

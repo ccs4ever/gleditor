@@ -1491,7 +1491,8 @@ instance made for it is refused. The frontend fills the blank cell; its writes a
 other, so backtracking past them leaves it blank again. `publish`, `instantiate` and every read
 check the binding as a linked call's is. VLACE is the first consumer: a module build lowers each use
 of an imported function as a linked `LinkedValue` of the export's `vlace.value` payload, so the call
-stays lazy (core §11.6). The lazy-values design's `ext.lazy` rows, tentatively 117 to 120, move to
+stays lazy (core §11.6); a use of a constant adds the `instance` flag, and reads the template through
+a second, plain linked `LinkedValue` only when its cell is blank. The lazy-values design's `ext.lazy` rows, tentatively 117 to 120, move to
 118 to 121.
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,

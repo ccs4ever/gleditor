@@ -362,6 +362,35 @@ Result<CellRef> plainImageLink(VortexVM &vm, const ImportTarget &target) {
   return *holder;
 }
 
+Result<CellRef> plainValueLink(VortexVM &vm, const ModuleId &id,
+                               const ModulePath &path, const std::string &key,
+                               const std::string_view payload) {
+  auto &core      = vm.core();
+  auto &arena     = core.arena();
+  const auto dims = findModuleDimensions(core);
+  if (!dims)
+    return std::unexpected(
+        fault(FaultKind::MissingModule, "this core holds no modules"));
+  if (!findModuleById(core, *dims, id))
+    return std::unexpected(
+        fault(FaultKind::MissingModule, path + " is not published here"));
+  const CellRef caller  = arena.makeCell("a plain run");
+  const CellRef record  = arena.makeCell(id.hex());
+  const CellRef binding = arena.makeCell(key);
+  zigzag::expectWritten(arena.link(caller, (*dims)[ModuleDim::Dependency],
+                                   DimVector::POS, record));
+  zigzag::expectWritten(
+      arena.link(record, (*dims)[ModuleDim::Binding], DimVector::POS, binding));
+  if (auto refused = vm.preparePlainValue(binding, payload))
+    return std::unexpected(
+        fault(FaultKind::Unsupported, path + " " + key + ": " + *refused));
+  const auto holder = core.makeReference(binding);
+  if (!holder)
+    return std::unexpected(
+        fault(FaultKind::Malformed, "the value's binding has no reference"));
+  return *holder;
+}
+
 std::vector<CellRef> bindingRowsOf(const VortexCore &core,
                                    const ModuleDimensions &dims,
                                    const CellRef module) {

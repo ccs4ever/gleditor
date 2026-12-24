@@ -711,6 +711,32 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return std::nullopt;
   }
 
+  /// A plain run's own LinkedValue of a value with state: the scratch
+  /// instance of the module @p binding links, made if it is not, and its own
+  /// cell for the value, made blank if it has none. Why it cannot, or
+  /// nothing.
+  [[nodiscard]] std::optional<std::string>
+  preparePlainValue(const CellRef binding, const std::string_view payload) {
+    auto site = readLinkSite(core(), *dims, binding);
+    if (!site) return site.error().message;
+    const auto module = findModuleById(core(), *dims, site->target);
+    if (!module) return site->target.hex() + " is not published here";
+    if (auto refused = prepareScratch(*module)) return refused;
+    const auto list     = shared->revocations;
+    const auto snapshot = list ? list->snapshot() : nullptr;
+    auto value =
+        resolveValueLink(core(), *dims, binding, payload, snapshot.get());
+    if (!value) return value.error().message;
+    auto &body = scratch.at(*module);
+    if (!body->values) {
+      body->values = std::make_shared<std::unordered_map<CellRef, CellRef>>();
+      for (const auto &member : body->closure) member->values = body->values;
+    }
+    if (!body->values->contains(*value))
+      body->values->emplace(*value, arena().makeCell());
+    return std::nullopt;
+  }
+
   /// Drops the scratch instances a plain run used, once no instance's code
   /// is running and no choice point is left that could resume into one (a
   /// plain run that answers one at a time, as Vicon's driver does, resumes
@@ -5058,6 +5084,14 @@ Runtime::createContext(const ContextOptions &options) noexcept {
           const auto owner = weak.lock();
           if (!owner) return std::string{"the context is gone"};
           return owner->prepareScratch(module);
+        });
+    w.vm.setPlainValuePreparer(
+        [weak = std::weak_ptr<Context::Impl>(impl)](
+            const CellRef binding,
+            const std::string_view payload) -> std::optional<std::string> {
+          const auto owner = weak.lock();
+          if (!owner) return std::string{"the context is gone"};
+          return owner->preparePlainValue(binding, payload);
         });
     w.vm.setRunEndHook([weak = std::weak_ptr<Context::Impl>(impl)] {
       if (const auto owner = weak.lock()) owner->releaseScratch();

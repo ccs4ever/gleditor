@@ -169,6 +169,28 @@ exportFunctionValue(LowerContext &ctx, std::string_view name,
 /// Binds @p name to @p thunk, an exported global of another module, as a
 /// built top-level: a use forces it like any global.
 void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
+/// Whether this lowering builds a module (Compiler::moduleOf): its code then
+/// reads values through LinkedValue, never a cell of another module or a
+/// value cell of its own.
+[[nodiscard]] bool buildingModule(LowerContext &ctx);
+
+/// Records that the module being built reads a value through LinkedValue.
+void noteLinkedValue(LowerContext &ctx);
+
+/// The value a module's own or imported value with state stands for in the
+/// running instance: @p slot is a LinkedValue's answer, the instance's own
+/// cell. A blank cell is made a suspended thunk whose code runs the template
+/// @p templateOf emits a read of, so the template is never forced.
+[[nodiscard]] Lowered<Operand> instanceThunk(
+    LowerContext &ctx, Operand slot,
+    const std::function<Lowered<Operand>(LowerContext &)> &templateOf);
+
+/// The template thunk of the top-level value @p name, built: what a module
+/// exports for it, which no code forces (instanceThunk).
+[[nodiscard]] Lowered<zigzag::CellRef>
+exportValueTemplate(LowerContext &ctx, std::string_view name,
+                    SourceLocation loc);
+
 /// Binds @p name to a value reached through a link at each use (a module
 /// build's import, OAF-23): @p use emits the read and answers its operand,
 /// unforced, so the module's code holds no cell of the dependency.
