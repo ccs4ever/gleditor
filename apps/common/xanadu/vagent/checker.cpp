@@ -93,7 +93,12 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::AwaitEvent;
 }
 
+bool isLazy(const Type &type) {
+  return type.name == "Lazy" && type.arguments.size() == 1;
+}
+// What reading a place gives: a present Opt's value, a lazy value's value.
 Type read(Type type) {
+  if (isLazy(type)) return read(type.arguments.front());
   if (type.name == "Opt" && type.arguments.size() == 1)
     return type.arguments.front();
   return type;
@@ -224,7 +229,10 @@ private:
   bool subtype(std::string_view actual, std::string_view expected) const;
   bool compatible(const Type &actual, const Type &expected) const;
   void expectType(const Type &actual, const Type &expected, SourceLocation loc);
-  void validateType(const Type &type, SourceLocation loc);
+  /// @p place says that the type is that of a local or of a def's parameter,
+  /// the two places a Lazy<T> may live: what is stored, sent or returned is
+  /// evaluated.
+  void validateType(const Type &type, SourceLocation loc, bool place = false);
   Environment environment(const Decl *owner) const;
   Environment copyEnvironment(const Environment &env, SourceLocation loc) const;
   void parameters(const Decl &declaration);
@@ -252,6 +260,9 @@ private:
   bool staticClosed(const Expr &expression, Environment &env, const Decl *owner,
                     bool diagnose);
   Type infer(const Expr &expression, Environment &env, Context context);
+  /// The type of @p expression where a lazy value may stand: `lazy e` and a
+  /// lazy name are not evaluated there.
+  Type inferLazy(const Expr &expression, Environment &env, Context context);
   Type condition(const Expr &expression, Environment &env, Context context);
   Type place(const Expr &expression, Environment &env, Context context);
   Type term(const Expr &expression, Environment &env, Context context,
@@ -646,7 +657,8 @@ void Checker::reservedName(std::string_view name, SourceLocation loc) {
                "namespace",
            loc);
   }
-  if (name == "splice" || name == "static" ||
+  if (name == "splice" || name == "static" || name == "lazy" ||
+      name == "force" ||
       (metaImported_ && (name == "run" || name == "value_of"))) {
     report(DiagnosticCode::InvalidIdentifier,
            "'" + std::string(name) +
@@ -660,6 +672,10 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   if (actual == bottom || actual == unknown || expected == unknown ||
       actual == any || expected == any)
     return true;
+  // A value that is already there is as good as one still to be computed.
+  if (isLazy(expected))
+    return compatible(isLazy(actual) ? actual.arguments.front() : actual,
+                      expected.arguments.front());
   if (expected.name == "Opt" && expected.arguments.size() == 1) {
     if (actual == absent) return true;
     if (actual.name == "Opt" && actual.arguments.size() == 1)
@@ -686,7 +702,18 @@ void Checker::expectType(const Type &actual, const Type &expected,
            "expected " + typeName(expected) + ", got " + typeName(actual), loc);
   }
 }
-void Checker::validateType(const Type &type, SourceLocation loc) {
+void Checker::validateType(const Type &type, SourceLocation loc,
+                           const bool place) {
+  if (type.name == "Lazy") {
+    require(place, DiagnosticCode::InvalidDeclaration,
+            "a Lazy<T> lives only in a local or a parameter of a def; "
+            "anything stored, sent or returned is its value",
+            loc);
+    require(type.arguments.size() == 1, DiagnosticCode::TypeMismatch,
+            "wrong number of type arguments for 'Lazy'", loc);
+    for (const auto &argument : type.arguments) validateType(argument, loc);
+    return;
+  }
   static const std::set<std::string_view> scalars{
       "Int",   "Float", "Str",       "Bool",  "()",    "Duration", "Time",
       "Agent", "Space", "Intention", "Timer", "Event", "Cell",     "Code"};
@@ -741,7 +768,7 @@ void Checker::parameters(const Decl &decl) {
   std::set<std::string> names;
   bool nonkey = false;
   for (const auto &parameter : decl.parameters) {
-    validateType(parameter.type, parameter.loc);
+    validateType(parameter.type, parameter.loc, decl.kind == DeclKind::Method);
     require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
             "parameter/field names must be snake_case", parameter.loc);
     reservedName(parameter.name, parameter.loc);
@@ -908,12 +935,12 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     return Function{std::move(args), std::move(result), false, pure, variadic,
                     nullptr};
   };
-  // A module import's export: n Int arguments to an Int, opaque-impure
-  // like a member call (OAF-23).
+  // A module import's export (OAF-23), opaque-impure like a member call
+  // unless its module says that it has no effect.
   if (!qualifier)
     if (const auto found = foreign_.find(name); found != foreign_.end())
-      return builtin(std::vector<Type>(found->second.arity, named("Int")),
-                     named("Int"), false);
+      return builtin(found->second.parameters, found->second.result,
+                     found->second.pure);
   if (!qualifier || *qualifier == "std:agent") {
     if (name == "text") return builtin({any}, named("Str"));
     if (name == "intentions") return builtin({}, list(named("Intention")));
@@ -1142,7 +1169,10 @@ void Checker::arguments(const Expr &expression, const std::vector<Type> &types,
   require(count == types.size(), DiagnosticCode::TypeMismatch,
           "wrong number of call arguments", expression.loc);
   for (std::size_t i = 0; i < count; ++i) {
-    auto actual = infer(*expression.children[i + 1], env, operand(context));
+    const auto &argument = *expression.children[i + 1];
+    const auto actual    = i < types.size() && isLazy(types[i])
+                               ? inferLazy(argument, env, operand(context))
+                               : infer(argument, env, operand(context));
     if (i < types.size())
       expectType(actual, types[i], expression.children[i + 1]->loc);
   }
@@ -1697,6 +1727,18 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   }
 }
 
+Type Checker::inferLazy(const Expr &expression, Environment &env,
+                        Context context) {
+  if (expression.kind == ExprKind::Identifier)
+    if (const auto found = env.find(expression.text);
+        found != env.end() && isLazy(found->second.type))
+      return found->second.type;
+  auto value = infer(expression, env, context);
+  if (expression.kind == ExprKind::Unary && expression.text == "lazy")
+    return Type{"Lazy", {std::move(value)}};
+  return value;
+}
+
 Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   const auto child = [&](std::size_t index, Context mode) {
     if (index >= expression.children.size()) {
@@ -1773,6 +1815,22 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
                "a Bool operand of 'not' must be compared explicitly",
                expression.loc);
       return unit;
+    }
+    if (expression.text == "lazy" || expression.text == "force") {
+      if (expression.text == "force") return child(0, operand(context));
+      require(context.body != Body::Fragment, DiagnosticCode::InvalidPosition,
+              "'lazy' is not supported inside a code\"…\" fragment",
+              expression.loc);
+      require(!expression.children.empty() &&
+                  pureBody(*expression.children.front(), context.owner),
+              DiagnosticCode::ImpureCondition,
+              "'lazy' takes a pure expression: it runs when its value is "
+              "first needed, or not at all",
+              expression.loc);
+      auto local = copyEnvironment(env, expression.loc);
+      return expression.children.empty()
+                 ? unknown
+                 : infer(*expression.children.front(), local, operand(context));
     }
     auto value = child(0, operand(context));
     if (expression.text == "-") {
@@ -1959,9 +2017,15 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     rhs.bounded = context.bounded && !expression.children.empty() &&
                   directWaitPosition(*expression.children.front());
     rhs.suspend = context.suspend && rhs.bounded;
-    auto value  = child(0, rhs);
+    // `let x := lazy e` holds the lazy value, unless the annotation asks for
+    // the value.
+    const bool keepsLazy =
+        !expression.children.empty() &&
+        (!expression.annotation || isLazy(*expression.annotation));
+    auto value = keepsLazy ? inferLazy(*expression.children.front(), env, rhs)
+                           : child(0, rhs);
     if (expression.annotation) {
-      validateType(*expression.annotation, expression.loc);
+      validateType(*expression.annotation, expression.loc, true);
       expectType(value, *expression.annotation, expression.loc);
       value = *expression.annotation;
     } else if (value == absent || (value.name == "List" &&

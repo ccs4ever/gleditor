@@ -813,6 +813,28 @@ ExprPtr Parser::expression(int minimum) {
   return finish(std::move(left));
 }
 
+namespace {
+
+/// Whether @p token can only begin an operand, never carry on an expression.
+bool startsOperand(const Token &token) {
+  switch (token.kind) {
+  case TokenKind::Identifier:
+  case TokenKind::IntegerLiteral:
+  case TokenKind::FloatLiteral:
+  case TokenKind::StringLiteral:
+  case TokenKind::PrefixedStringLiteral:
+  case TokenKind::OpenParen:
+  case TokenKind::OpenBrace:
+    return true;
+  case TokenKind::Keyword:
+    return token.text == "if" || token.text == "true" || token.text == "false";
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
 ExprPtr Parser::prefix() {
   layout();
   const auto token = peek();
@@ -821,6 +843,15 @@ ExprPtr Parser::prefix() {
     take();
     auto result = make(ExprKind::Unary, token.loc, token.text);
     result->children.push_back(expression(token.text == "not" ? 6 : 11));
+    return finish(std::move(result));
+  }
+  // `lazy e` and `force e` (ext.lazy): words of their own only where an
+  // operand follows. Like `not`, each takes everything up to a `|`, a `to`,
+  // an assignment or a `&`.
+  if ((word("lazy") || word("force")) && startsOperand(peek(1))) {
+    take();
+    auto result = make(ExprKind::Unary, token.loc, token.text);
+    result->children.push_back(expression(6));
     return finish(std::move(result));
   }
   return postfix(primary());
