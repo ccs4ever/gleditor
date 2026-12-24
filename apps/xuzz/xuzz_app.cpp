@@ -4220,7 +4220,7 @@ int XuzzApp::run(const int argc, char **argv) {
   zigzagPresentation->accessibilityActivated = [&keyboardPane] {
     keyboardPane.enterZigzag();
   };
-  zigzagPresentation->setHasKeyboard(false);
+  zigzagPresentation->setHasKeyboard(keyboardPane.inZigzag());
   keyboardPane.setChangeHandler([zigzagPresentation, &session, &renderer,
                                  docSwitcher,
                                  &satelloidOverlay](const bool zigzagHas) {

@@ -2097,7 +2097,16 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
     if (beams_->pending() > 0) beams_->commit();
     worldCanvas_->clear();
     ancillaryCanvas_->clear();
-    for (const auto &[id, cell] : visible_cells_) {
+    // The focused card is drawn last, so a neighbour that lands on it -- a
+    // note on the Z axis is drawn where the cell is -- never covers it.
+    std::vector<const decltype(visible_cells_)::value_type *> drawOrder;
+    drawOrder.reserve(visible_cells_.size());
+    for (const auto &entry : visible_cells_) drawOrder.push_back(&entry);
+    std::ranges::stable_partition(drawOrder, [&](const auto *entry) {
+      return !accursed_cell_focus_ || entry->first != *accursed_cell_focus_;
+    });
+    for (const auto *entry : drawOrder) {
+      const auto &[id, cell] = *entry;
       if (!shown(cell)) continue;
       worldCanvas_->setTag(render::tagKindOverlay,
                            static_cast<std::uint32_t>(id));

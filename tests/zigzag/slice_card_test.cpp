@@ -92,6 +92,36 @@ TEST(SliceAxesTest, SettingsOpenWithGroupsAcrossAndSettingsDown) {
   EXPECT_EQ(viz.currentView().y_dimension, "d.vars");
 }
 
+TEST(SliceAxesTest, TheProbeIsBoundedByTheBudgetAndCountsWhatItFinds) {
+  xanadu::Store store;
+  store.setSystem(true);
+  xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Settings);
+  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
+  const auto home     = manifold.home();
+  ASSERT_TRUE(home.has_value());
+  const auto all = zigzag::homeAxisCandidates(manifold, store, *home, 1U << 20);
+  ASSERT_GE(all.size(), 2U);
+  EXPECT_EQ(all[0].name, "d.vars");
+  EXPECT_EQ(all[1].name, "d.groups");
+  EXPECT_GT(all[0].reach, all[1].reach);
+  EXPECT_GT(all[0].reach, 100U) << "a long rank is counted whole";
+  for (const auto &entry : all) {
+    EXPECT_NE(entry.name, "d.dims");
+  }
+  // The work is the budget per dimension, however long the rank is.
+  const auto bounded = zigzag::homeAxisCandidates(manifold, store, *home, 5);
+  ASSERT_FALSE(bounded.empty());
+  for (const auto &entry : bounded) {
+    EXPECT_LE(entry.reach, 5U) << entry.name;
+  }
+  // Candidates come back in the order chooseViewAxes relies on.
+  for (std::size_t i = 1; i < all.size(); ++i) {
+    EXPECT_TRUE(
+        all[i - 1].reach > all[i].reach ||
+        (all[i - 1].reach == all[i].reach && all[i - 1].name < all[i].name));
+  }
+}
+
 TEST(SliceAxesTest, TheChoiceIsTheSameEveryTimeAStoreIsBound) {
   xanadu::Store store;
   zigzag::ZigzagVisualizer first("Sans 12");

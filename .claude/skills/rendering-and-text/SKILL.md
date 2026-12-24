@@ -41,6 +41,11 @@ Zero Cairo, zero Pango: FreeType 2, HarfBuzz, libunibreak (UAX #14), FriBidi, Fo
 - `GlyphCache` (`src/glyphcache/cache.cpp`) rasterises 8-bit coverage with FreeType into a 2D
   texture array atlas (512² growing to 16384² over 64 layers). Quads anchor to `line.top` at
   `lineHeight`; cluster textures put the baseline at $Y = \text{ascent}$.
+- `Canvas::addText(box, FittedText)` **centres** the fitted text in the box, horizontally and
+  vertically, so a caller that wants text at an exact place gives it a box exactly as wide as
+  `fitted.widthPx` (a HUD label drawn into a window-wide box lands wherever the spare width puts
+  it). A block of several lines is centred by its own height and held at the box's top
+  (`text::centredBlockTop`); it used to hang from the box's middle.
 
 ## Systems realism and performance
 
