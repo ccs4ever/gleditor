@@ -2,13 +2,14 @@
  * @file view_cells.hpp
  * @brief A dynamic view is data: cells and dimensions, read by the graph.
  *
- * A view cell V carries its rules in source order on d.vql.rule, a precomputed
- * base flag on d.vql.base, and each rule's kind, target, negation, direction
- * and bidirectionality as cells of its own. A handle is a cell whose text is a
- * display copy of its source's value and which names, as two Int64 ref-boxes,
- * the source (on d.vql.view) and V (on d.vql.of). Nothing is ever written onto
- * V or the source from a handle, so stepping a stored view writes no older
- * cell and a released program takes only what it minted.
+ * A view cell V carries its rules in source order on d.vortex.rule, a
+ * precomputed base flag on d.vortex.base, and each rule's kind, target,
+ * negation, direction and bidirectionality as cells of its own. A handle is a
+ * cell whose text is a display copy of its source's value and which names, as
+ * two Int64 ref-boxes, the source (on d.vortex.view) and V (on d.vortex.of).
+ * Nothing is ever written onto V or the source from a handle, so stepping a
+ * stored view writes no older cell and a released program takes only what it
+ * minted.
  *
  * The dimension numbers are fixed once per core; see ViewDimensions.
  */
@@ -30,30 +31,30 @@ namespace zigzag::vortex {
 /// The dimension names a view and its handles are made of. The marker is the
 /// source box: a cell carrying it is a handle, and one that does not is a
 /// plain cell, which is what lets a step tell the two apart with one read.
-inline constexpr std::string_view viewMarkerDimension = "d.vql.view";
-inline constexpr std::string_view viewOfDimension     = "d.vql.of";
+inline constexpr std::string_view viewMarkerDimension = "d.vortex.view";
+inline constexpr std::string_view viewOfDimension     = "d.vortex.of";
 /// A shape handle carries one link on this dimension to a box cell of its own,
 /// so a handle is told from a plain cell by the cell itself, wherever it came
 /// from (the table that records the shape is the compiler's and the session's).
-inline constexpr std::string_view shapeMarkerDimension = "d.vql.shape";
-inline constexpr std::string_view viewRuleDimension    = "d.vql.rule";
-inline constexpr std::string_view viewKindDimension    = "d.vql.kind";
-inline constexpr std::string_view viewToDimension      = "d.vql.to";
-inline constexpr std::string_view viewNegDimension     = "d.vql.neg";
-inline constexpr std::string_view viewBidirDimension   = "d.vql.bidir";
-inline constexpr std::string_view viewDirDimension     = "d.vql.dir";
-inline constexpr std::string_view viewBaseDimension    = "d.vql.base";
+inline constexpr std::string_view shapeMarkerDimension = "d.vortex.shape";
+inline constexpr std::string_view viewRuleDimension    = "d.vortex.rule";
+inline constexpr std::string_view viewKindDimension    = "d.vortex.kind";
+inline constexpr std::string_view viewToDimension      = "d.vortex.to";
+inline constexpr std::string_view viewNegDimension     = "d.vortex.neg";
+inline constexpr std::string_view viewBidirDimension   = "d.vortex.bidir";
+inline constexpr std::string_view viewDirDimension     = "d.vortex.dir";
+inline constexpr std::string_view viewBaseDimension    = "d.vortex.base";
 /// The witness rank of a handle: the release epoch its source was minted in,
 /// then the one its view was. A number held as an Int64 names the same cell
 /// only while the cell's epoch is the one recorded beside it.
-inline constexpr std::string_view viewEpochDimension = "d.vql.epoch";
+inline constexpr std::string_view viewEpochDimension = "d.vortex.epoch";
 /// A shape rule's or path step's dimension edge: owner -> one reference cell
 /// naming the dimension cell the owner's text names. A reference cell and not a
 /// link to the dimension itself, because a link evicts: a cell has one
 /// neighbour a side, so the second of many rules over one dimension would
 /// steal it from the first. Readers follow it instead of finding the dimension
 /// by its text, which walks the whole d.dims rank.
-inline constexpr std::string_view dimensionEdgeDimension = "d.vql.dim";
+inline constexpr std::string_view dimensionEdgeDimension = "d.vortex.dim";
 
 /// What a rule does, as the text a rule's kind cell holds. A computed rule is
 /// listed so the fold can see that a step meets one; its expression is not
@@ -65,9 +66,9 @@ inline constexpr std::string_view viewKindPivot    = "pivot";
 inline constexpr std::string_view viewKindComputed = "computed";
 /// A default rule (`+d.x ?: v`): a virtual edge the step yields only where the
 /// source has no edge on that signed dimension. The rule's scalar hangs on its
-/// d.vql.to edge as a cell, captured where the view was made; the step copies
-/// it and mints nothing into the source. The same text as a shape's default
-/// rule kind, as a view's other kinds are.
+/// d.vortex.to edge as a cell, captured where the view was made; the step
+/// copies it and mints nothing into the source. The same text as a shape's
+/// default rule kind, as a view's other kinds are.
 inline constexpr std::string_view viewKindDefault = "default";
 
 /// Stands in for a rule's dimension name when it names none (all and none):
@@ -96,8 +97,8 @@ findViewDimensions(const zigzag::vortex::VortexCore &core);
 ViewDimensions ensureViewDimensions(zigzag::vortex::VortexCore &core);
 
 /// The two cells a handle names, read from its two reference cells (the boxes
-/// on d.vql.marker and d.vql.of): no number is parsed, and a box that names no
-/// cell is no handle.
+/// on d.vortex.view and d.vortex.of): no number is parsed, and a box that names
+/// no cell is no handle.
 struct ViewEnds {
   zigzag::CellRef source{};
   zigzag::CellRef view{};

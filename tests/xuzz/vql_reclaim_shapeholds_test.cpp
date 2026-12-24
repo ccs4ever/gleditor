@@ -1,7 +1,8 @@
-// RECLAIM R-C with P1 ShapeHolds: a shape whose rule targets a path (d.vql.via)
-// is held across collections, then applied. The rule-owned path cell must move
-// with it and keep a witness the opcode accepts, and the number the shape had
-// before the move must be refused by name rather than read as another cell.
+// RECLAIM R-C with P1 ShapeHolds: a shape whose rule targets a path
+// (d.vortex.via) is held across collections, then applied. The rule-owned path
+// cell must move with it and keep a witness the opcode accepts, and the number
+// the shape had before the move must be refused by name rather than read as
+// another cell.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 

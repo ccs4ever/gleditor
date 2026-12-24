@@ -89,6 +89,8 @@ public:
   RoutineAssembler &append(CellRef stream, CellRef item);
   /// A register that is false.
   CellRef falsity();
+  /// A register that is true.
+  CellRef truth();
   /// A register holding a list with nothing in it yet.
   CellRef emptyList();
   /// Runs @p body for every cell of the stream @p stream.

@@ -138,13 +138,13 @@ bool viewHandleIsFresh(const zigzag::ArenaManifold &arena,
 }
 
 std::string viewWitnessMissingReason() {
-  return "VQL a dynamic view handle has no valid epoch witness: it was not "
-         "made by a query of this session, so whether its source and view "
+  return "a dynamic view handle has no valid epoch witness: it was not "
+         "made in this session, so whether its source and view "
          "numbers still name their cells cannot be told";
 }
 
 std::string viewNumberReusedReason(const std::string_view what) {
-  return "VQL a dynamic view handle's " + std::string{what} +
+  return "a dynamic view handle's " + std::string{what} +
          " cell was released and its number reused: the handle no longer "
          "names the cell it was made with";
 }
@@ -166,18 +166,19 @@ readDimensionEdge(const zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
                   const CellRef owner, const std::string_view what) {
   const auto damaged = [&](const std::string_view why) {
     return std::unexpected{std::format(
-        "VQL {} is damaged: {} (cell {}); it has no usable dimension edge "
-        "(d.vql.dim) and is never read by searching for its dimension by text",
+        "{} is damaged: {} (cell {}); it has no usable dimension edge "
+        "(d.vortex.dim) and is never read by searching for its dimension by "
+        "text",
         what, why, owner)};
   };
   const auto box = arena.linked(owner, edge, DimVector::POS);
-  if (!box) return damaged("it has no d.vql.dim edge");
+  if (!box) return damaged("it has no d.vortex.dim edge");
   const auto dimension = arena.handleTarget(*box);
-  if (!dimension) return damaged("its d.vql.dim edge is not a reference");
+  if (!dimension) return damaged("its d.vortex.dim edge is not a reference");
   if (!arena.contains(*dimension))
-    return damaged("its d.vql.dim edge names no cell");
+    return damaged("its d.vortex.dim edge names no cell");
   if (arena.textOf(*dimension) != arena.textOf(owner))
-    return damaged("its d.vql.dim edge names a cell of another name");
+    return damaged("its d.vortex.dim edge names a cell of another name");
   return *dimension;
 }
 

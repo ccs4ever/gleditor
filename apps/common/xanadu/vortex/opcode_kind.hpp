@@ -261,13 +261,14 @@ enum class OpcodeKind : std::uint8_t {
   // and released. Appended to preserve persisted opcode-kind integers.
   EpochOfCell,
 
-  // Stream x Int64 -> stream: applies a rootless path value (VQL RP2) to every
+  // Stream x cell [x Int64] -> stream: applies a rootless path value to every
   // cell of the first input, which may be one cell or a stream. Inputs: the
-  // subjects, the path handle (an Int64 box holding the path cell's number)
-  // and the step ceiling (an Int64, the vql.path.max_steps setting the
-  // compiler read); one stream output, the cells every subject reached, in
+  // subjects, the path handle (the path's own cell) and the step ceiling (an
+  // Int64, the vortex.path.max_steps setting a compiler read; left out, the
+  // VM's own shapeLimits() holds); one stream output, the cells every subject
+  // reached, in
   // walk order with duplicates kept. The walk is the one the shape test uses
-  // (vql/path_cells.hpp walkPath), charged to the arena's work budget one unit
+  // (path_cells.hpp walkPath), charged to the arena's work budget one unit
   // per link read. A handle that is not a live path cell of this arena, or
   // whose epoch witness is missing or names another epoch, is refused by name
   // and so is a path longer than the ceiling. A pure read: it mints and writes
@@ -277,37 +278,39 @@ enum class OpcodeKind : std::uint8_t {
   // lenses (V6) give descriptors one. Appended to preserve persisted
   // opcode-kind integers.
   ApplyPath,
-  // Cell x Cell x Int64 x Int64 x Int64 -> Bool: whether the cell holds a
-  // shape handle's rules (VQL P1, design/projects/vql-shape-dispatch-design.md
-  // §3.2). Inputs: the candidate (a cell reference), the shape handle (an
-  // Int64 box holding the handle cell's number) and the three ceilings the
-  // compiler read from the settings (vql.shape.max_rules, vql.shape.max_depth,
-  // vql.path.max_steps). One Bool output. It folds the handle's rule rank left
+  // Cell x Cell [x Int64 x Int64 x Int64] -> Bool: whether the cell holds a
+  // shape handle's rules (design/projects/vql-shape-dispatch-design.md §3.2).
+  // Inputs: the candidate (a cell reference), the shape handle (the shape's
+  // own cell) and, unless the VM's own shapeLimits() are to hold, the three
+  // ceilings a compiler read from the settings (vortex.shape.max_rules,
+  // vortex.shape.max_depth,
+  // vortex.path.max_steps). One Bool output. It folds the handle's rule rank
+  // left
   // to right as the compiled predicate does, so the two cannot disagree: a
   // rule is a presence test, or a match of the neighbour along its dimension
   // and direction against a captured scalar (compared by value), against a
-  // nested shape, or against the one cell a path target (d.vql.via) reaches
-  // from the candidate (path_cells.hpp walkPath); d.vql.void never matches,
+  // nested shape, or against the one cell a path target (d.vortex.via) reaches
+  // from the candidate (path_cells.hpp walkPath); d.vortex.void never matches,
   // an unbound `$name` is a binder and so only a presence test, and the
   // wildcard and exact forms are answered by the mask planner MaskProbe
   // shares. Charged to the arena's work budget one unit per rule and per link
   // read. A handle that is not a shape, whose epoch witness (or a nested
   // shape's, or a path target's) is missing or names another epoch, a rule
-  // marked d.vql.late, a pivot or computed rule, and a shape over a ceiling
+  // marked d.vortex.late, a pivot or computed rule, and a shape over a ceiling
   // are refused by name. A pure read. Not mesh-pure and not exportable: the
   // handle is a cell number of the evaluating session's arena. Appended to
   // preserve persisted opcode-kind integers.
   ShapeHolds,
   // (102) apply_shape of a shape handle read at run time. Inputs: the subject
-  // stream, the handle's cell number and the three ceilings the compiler read
-  // from the settings (vql.shape.max_rules, vql.shape.max_depth,
-  // vql.path.max_steps), all Int64; one stream output, the subjects, masked
+  // stream, the handle's cell and, as for ShapeHolds, the three ceilings read
+  // from the settings (vortex.shape.max_rules, vortex.shape.max_depth,
+  // vortex.path.max_steps), all Int64; one stream output, the subjects, masked
   // and assigned. It reads the handle's rule rank as ShapeHolds does and does
   // what compileSemanticShapeCall's static lowering does: the mask is folded
   // from the rules with their targets stripped and applied by the same planner
   // MaskLinks uses; each signed, non-negated, single-direction dimension
   // rule with a scalar target links a scalar boxed fresh for each subject, and
-  // one with a path target (d.vql.via) links the one cell the path reaches
+  // one with a path target (d.vortex.via) links the one cell the path reaches
   // from that subject ("reaches no cell" and "reaches several cells" refuse by
   // name). Void and binder rules assign nothing. A nested, pivot, computed or
   // late rule, an assignment to d.clone, a handle or a nested shape or a path
@@ -319,9 +322,10 @@ enum class OpcodeKind : std::uint8_t {
   // arena. Appended to preserve persisted opcode-kind integers.
   ApplyShape,
   // (103) project of a shape handle read at run time. Inputs: the subject
-  // stream, the handle's cell number and the three ceilings the compiler read
-  // from the settings (vql.shape.max_rules, vql.shape.max_depth,
-  // vql.path.max_steps), all Int64; one stream output, a detached copy of each
+  // stream, the handle's cell and, as for ShapeHolds, the three ceilings read
+  // from the settings (vortex.shape.max_rules, vortex.shape.max_depth,
+  // vortex.path.max_steps), all Int64; one stream output, a detached copy of
+  // each
   // subject. It reads the handle's rule rank as ShapeHolds does and folds it to
   // the edge selection compileProject folds syntax to, then makes the copy
   // ProjectTopology makes. project takes a mask only, so a rule that carries

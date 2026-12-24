@@ -44,7 +44,7 @@ struct ShapeRuleCell {
   zigzag::CellRef cell{};
   std::string kind;
   std::string dimension;
-  /// The rule's dimension, from its d.vql.dim edge; absent for a wildcard.
+  /// The rule's dimension, from its d.vortex.dim edge; absent for a wildcard.
   std::optional<zigzag::DimRef> dimensionCell;
   bool negated{false};
   bool bidirectional{false};

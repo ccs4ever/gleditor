@@ -19,10 +19,10 @@ namespace zigzag::vortex {
 namespace {
 
 /// A frame descriptor is told from a plain cell by a one-cell closed rank on
-/// this dimension, as a shape handle is (d.vql.shape). Whether it is finished
-/// is a second such rank: reserved and finalized are two arrangements of cells,
-/// not two spellings of one text. The shape of the records beneath is the ops
-/// format's to version, so no version is spelled into either name.
+/// this dimension, as a shape handle is (d.vortex.shape). Whether it is
+/// finished is a second such rank: reserved and finalized are two arrangements
+/// of cells, not two spellings of one text. The shape of the records beneath is
+/// the ops format's to version, so no version is spelled into either name.
 constexpr std::string_view frameMarkerDimension = "d.vortex.frame";
 constexpr std::string_view frameSealedDimension = "d.vortex.frame.sealed";
 /// A port record's kind, a cell beside its direction: the record's role says

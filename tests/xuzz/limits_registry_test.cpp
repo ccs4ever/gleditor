@@ -66,9 +66,9 @@ constexpr Seeded kMigrated[]{
     {"vortex.frame.max_depth", 128},
     {"vortex.lazy.max_deep_nodes", 10'000},
     {"vortex.logic.max_cycles", 10'000'000}, // was vortex.logic_max_cycles
-    {"vql.shape.max_rules", 4096},
-    {"vql.shape.max_depth", 128},
-    {"vql.path.max_steps", 64},
+    {"vortex.shape.max_rules", 4096},
+    {"vortex.shape.max_depth", 128},
+    {"vortex.path.max_steps", 64},
     {"vql.reclaim.trigger_cells", 16'384},
     {"vortex.scheduler.cycle_budget", 1000}, // was vortex.cycle_budget
     {"vortex.scheduler.gc_interval_frames",
@@ -188,7 +188,7 @@ TEST(LimitsRegistryTest, AnEngineLimitsHoldsTheCompiledDefaults) {
 TEST(LimitsRegistryTest, FromStoreReadsAnEditedValue) {
   const auto store  = settingsStore({
       {"vortex.frame.max_depth", std::int64_t{600}},
-      {"vql.shape.max_depth", std::int64_t{7}},
+      {"vortex.shape.max_depth", std::int64_t{7}},
       {"vortex.logic.max_cycles", std::int64_t{10}},
       {"vortex.scheduler.cycle_budget", std::int64_t{500}},
       {"vagent.journal_size", std::int64_t{9}},
@@ -209,7 +209,7 @@ TEST(LimitsRegistryTest,
      AValueOutsideTheRowsRangeKeepsTheDefaultAndIsReported) {
   const auto store = handEditedSettingsStore({
       {"vortex.frame.max_depth", 0},
-      {"vql.path.max_steps", -5},
+      {"vortex.path.max_steps", -5},
       {"vortex.abi.max_handles", 5'000'000'000}, // > uint32
       {"vagent.max_live_cells", 0},              // 0 is this row's "off"
   });
@@ -225,7 +225,7 @@ TEST(LimitsRegistryTest,
   std::ranges::sort(keys);
   EXPECT_EQ(keys, (std::vector<std::string>{"vortex.abi.max_handles",
                                             "vortex.frame.max_depth",
-                                            "vql.path.max_steps"}));
+                                            "vortex.path.max_steps"}));
 }
 
 // -- ranges in the schema (card L0b) ----------------------------------------
@@ -350,13 +350,14 @@ TEST(LimitsRangeTest, TheReaderAndTheEditorAgreeOnEveryBound) {
 
 TEST(LimitsRegistryTest, SetOverridesOneRowUnderTheRowsOwnRange) {
   xanadu::EngineLimits limits;
-  ASSERT_TRUE(limits.set("vql.path.max_steps", 3));
+  ASSERT_TRUE(limits.set("vortex.path.max_steps", 3));
   EXPECT_EQ(limits.shape.maxPathSteps, 3U);
-  EXPECT_EQ(limits.value("vql.path.max_steps"), std::optional<std::int64_t>{3});
+  EXPECT_EQ(limits.value("vortex.path.max_steps"),
+            std::optional<std::int64_t>{3});
 
-  const auto zero = limits.set("vql.path.max_steps", 0);
+  const auto zero = limits.set("vortex.path.max_steps", 0);
   ASSERT_FALSE(zero);
-  EXPECT_EQ(zero.error().key, "vql.path.max_steps");
+  EXPECT_EQ(zero.error().key, "vortex.path.max_steps");
   const auto wide = limits.set("vortex.abi.max_handles", 1LL << 40);
   ASSERT_FALSE(wide);
   EXPECT_THAT(wide.error().reason, HasSubstr("outside"));
@@ -378,7 +379,7 @@ TEST(LimitsRegistryTest, AnEditedRowReachesEveryContextAndTheEngineLive) {
   const auto store = settingsStore({
       {"vortex.frame.max_depth", std::int64_t{42}},
       {"vortex.logic.max_cycles", std::int64_t{1234}},
-      {"vql.shape.max_rules", std::int64_t{11}},
+      {"vortex.shape.max_rules", std::int64_t{11}},
   });
   host.loadConfigFromStore(*store); // what xuzz's settings observer calls
 
@@ -509,8 +510,8 @@ std::unique_ptr<xanadu::Store> storeWithoutBounds(
 
 TEST(SettingsRangeStartTest, AStoreWithoutBoundsGetsThemAndKeepsEveryValue) {
   auto old = storeWithoutBounds(
-      nullptr, {{"vortex.frame.max_depth", 600}, {"vql.path.max_steps", 7}});
-  ASSERT_EQ(boundsInStore(*old, "vql.path.max_steps"),
+      nullptr, {{"vortex.frame.max_depth", 600}, {"vortex.path.max_steps", 7}});
+  ASSERT_EQ(boundsInStore(*old, "vortex.path.max_steps"),
             (xanadu::IntegerBounds{}));
   const auto before = xanadu::SystemStoreModel::fromStore(*old);
   const auto head   = xanadu::ensureAllSettings(
@@ -534,7 +535,7 @@ TEST(SettingsRangeStartTest, AStoreWithoutBoundsGetsThemAndKeepsEveryValue) {
         << row.key;
   }
   // The editor now refuses what the bounds refuse.
-  EXPECT_THROW(xanadu::setSetting(*old, head, "vql.path.max_steps",
+  EXPECT_THROW(xanadu::setSetting(*old, head, "vortex.path.max_steps",
                                   xanadu::CellValue{std::int64_t{0}}),
                std::invalid_argument);
   // A second start changes nothing.
@@ -544,10 +545,10 @@ TEST(SettingsRangeStartTest, AStoreWithoutBoundsGetsThemAndKeepsEveryValue) {
 }
 
 TEST(SettingsRangeStartTest, ARegistryRangeChangeReachesAnAlreadySeededRow) {
-  auto store     = settingsStore({{"vql.path.max_steps", std::int64_t{9}}});
+  auto store     = settingsStore({{"vortex.path.max_steps", std::int64_t{9}}});
   auto head      = store->primaryCurrentVersion();
-  auto spec      = *specNamed(seeded(), "vql.path.max_steps");
-  const auto row = xanadu::findLimit("vql.path.max_steps")->get();
+  auto spec      = *specNamed(seeded(), "vortex.path.max_steps");
+  const auto row = xanadu::findLimit("vortex.path.max_steps")->get();
   // The registry now says 5 to 50.
   spec.schemas.front().bounds = {{.min = 5, .max = 50}};
   spec.notes.resize(spec.notes.rfind("; range: "));
@@ -600,7 +601,7 @@ TEST(SettingsStoreReaderTest, ASavedStoreReadsBackAndIsLeftByteForByte) {
   {
     const auto written =
         settingsStore({{"vortex.frame.max_depth", std::int64_t{600}},
-                       {"vql.shape.max_rules", std::int64_t{99}}},
+                       {"vortex.shape.max_rules", std::int64_t{99}}},
                       permascrollAt(scratch.path / "permascroll"));
     written->save(store.string());
   }
@@ -664,7 +665,7 @@ TEST(SettingsStoreReaderTest, AReadRacingASaveSeesAWholeSaveAndWritesNothing) {
   std::thread saver([&] {
     auto head = written->primaryCurrentVersion();
     for (int i = 1; i <= kSaves; ++i) {
-      head = xanadu::setSetting(*written, head, "vql.shape.max_rules",
+      head = xanadu::setSetting(*written, head, "vortex.shape.max_rules",
                                 std::int64_t{1000 + i});
       written->repointCurrentVersion(head);
       written->save(store.string());

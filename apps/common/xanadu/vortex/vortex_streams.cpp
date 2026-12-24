@@ -816,7 +816,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
                          "ProjectTopology");
   }
   case OpcodeKind::ApplyPath: {
-    // Inputs: the subjects, the path handle, the step ceiling. This is a
+    // Inputs: the subjects, the path handle and the step ceiling (the VM's
+    // own when it is left out). This is a
     // stream opcode and not a Vortex loop for the reason walkPath is C++: it
     // is the body of a query step run once per candidate cell, and it needs the
     // arena's linked read, its work budget and its proxy minting.
@@ -831,10 +832,13 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
       return std::nullopt;
     };
     const auto handle  = handleCellOf(OpcodeKind::ApplyPath, inputs);
-    const auto ceiling = integerAt(2);
+    const auto ceiling = inputs.size() > 2
+                             ? integerAt(2)
+                             : std::optional{static_cast<std::int64_t>(
+                                   shapeLimits_.maxPathSteps)};
     if (!handle)
       return invalidStreamOperation(
-          "VQL a handle operand that is not a path handle: it names no cell of "
+          "a handle operand that is not a path handle: it names no cell of "
           "this arena (ApplyPath takes the path's own cell)");
     if (!ceiling || *ceiling < 0)
       return invalidStreamOperation(
@@ -842,7 +846,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     const auto dims = zigzag::vortex::findPathDimensions(core_);
     if (!dims)
       return invalidStreamOperation(
-          "VQL a path handle was applied but no path was ever made here");
+          "a path handle was applied but no path was ever made here");
 
     std::vector<CellRef> subjects;
     const CellRef in = inputs.front();

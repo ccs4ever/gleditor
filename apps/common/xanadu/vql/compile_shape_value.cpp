@@ -181,7 +181,7 @@ const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
         if (!shapePathTargetsAllowed_)
           refuseShape(
               "shape value '$" + name +
-              "' has a path target (d.vql.via), which only a test of the "
+              "' has a path target (d.vortex.via), which only a test of the "
               "whole shape reads (a bare `[$" +
               name +
               "]` predicate) or apply_shape assigns: it cannot be composed, "
@@ -196,7 +196,9 @@ const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
         "shape value '$" + name +
         "' is not statically known: it is a shape handle the compiler "
         "has no record of (the session was cleared, its cell was released, "
-        "or it came from another session or engine)");
+        "or it came from another session, engine or language). It can "
+        "be tested bare, as [$" +
+        name + "]");
   case HandleKind::ViewHandle:
     throw TypeContractError("variable $" + name +
                             " does not contain a Shape value (it is a "

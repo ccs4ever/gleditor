@@ -9,13 +9,13 @@
  * presence test, or a match of the neighbour along its dimension and
  * direction. What a match compares with is the rule's one target form:
  *
- *  - d.vql.target: a scalar captured by value, compared by value;
- *  - d.vql.void: nothing was captured, so nothing matches;
- *  - d.vql.nested: a nested shape the neighbour must hold in turn, the rule's
- *    own copy or a shared handle named by a box (shape_cells.hpp);
- *  - d.vql.via: a path (path_cells.hpp) walked from the candidate, which must
- *    reach exactly one cell, equal by value to the neighbour (Q10, Q11);
- *  - a `$name` binder on d.vql.to, which only requires the neighbour.
+ *  - d.vortex.target: a scalar captured by value, compared by value;
+ *  - d.vortex.void: nothing was captured, so nothing matches;
+ *  - d.vortex.nested: a nested shape the neighbour must hold in turn, the
+ *    rule's own copy or a shared handle named by a box (shape_cells.hpp);
+ *  - d.vortex.via: a path (path_cells.hpp) walked from the candidate, which
+ *    must reach exactly one cell, equal by value to the neighbour (Q10, Q11);
+ *  - a `$name` binder on d.vortex.to, which only requires the neighbour.
  *
  * A negated rule is the absence of its dimension on both signs and ignores its
  * target, as the compiled form does. Reading is pure: nothing is minted or

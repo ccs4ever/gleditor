@@ -36,6 +36,7 @@
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
@@ -1167,6 +1168,15 @@ public:
     return this;
   }
   [[nodiscard]] LazyLimits lazyLimits() const noexcept { return lazyLimits_; }
+  /// The ceilings a shape or path opcode holds to when it names none of its
+  /// own, as std:shape's do. Host configuration, as the lazy limits are.
+  VortexVM *setShapeLimits(const ShapeLimits &limits) noexcept {
+    shapeLimits_ = limits;
+    return this;
+  }
+  [[nodiscard]] const ShapeLimits &shapeLimits() const noexcept {
+    return shapeLimits_;
+  }
   /// Cumulative number of table entries InvokeFrame and ReturnFrame have
   /// copied or journalled so far. A frame's rollback cost must depend on what
   /// the frame changes, never on how many runs the VM has already finished;
@@ -1580,14 +1590,18 @@ private:
   /// after their subjects: the handle's cell and the three ceilings.
   struct ShapeOperands {
     CellRef handle{};
-    std::size_t maxRules{};
-    std::size_t maxDepth{};
-    std::size_t maxSteps{};
+    ShapeLimits limits;
   };
+  /// The rule, depth and path-step ceilings a shape opcode with the operands
+  /// @p inputs is held to: the three after the handle, or this VM's own when
+  /// it has none. Nothing when one is not a count.
+  [[nodiscard]] std::optional<ShapeLimits>
+  shapeCeilings(const std::vector<CellRef> &inputs) const;
   /// Checks the operand and output registers of the stream opcode called
-  /// @p name (five inputs, one output that aliases none, no memo, conditions
-  /// or pipelines) and reads the handle and ceilings; the refusal, by name,
-  /// when one is wrong or the handle operand names no cell of this arena.
+  /// @p name (two or five inputs, one output that aliases none, no memo,
+  /// conditions or pipelines) and reads the handle and ceilings; the refusal,
+  /// by name, when one is wrong or the handle operand names no cell of this
+  /// arena.
   [[nodiscard]] std::expected<ShapeOperands, std::string>
   readShapeOperands(OpcodeKind kind, CellRef opcode,
                     const std::vector<CellRef> &inputs,
@@ -1850,6 +1864,7 @@ private:
   std::uint64_t nextChoiceId_{1};
   FrameLimits frameLimits_;
   LazyLimits lazyLimits_;
+  ShapeLimits shapeLimits_;
   std::shared_ptr<RetainedGroupsAccounting> retainedGroupsAccounting_{
       std::make_shared<RetainedGroupsAccounting>(
           frameLimits_.maxRetainedGroupsReferences)};

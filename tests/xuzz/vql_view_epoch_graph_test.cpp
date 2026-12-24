@@ -118,19 +118,19 @@ const std::vector<std::pair<const char *, const char *>> blindRoutes{
 };
 
 TEST_F(VqlViewEpochGraphTest, AReusedSourceNumberRefusesOnEveryBlindRoute) {
-  repoint("d.vql.view", reusedNumber());
+  repoint("d.vortex.view", reusedNumber());
   for (const auto &[route, query] : blindRoutes)
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(sourceReused)) << route;
 }
 
 TEST_F(VqlViewEpochGraphTest, AReusedViewNumberRefusesOnEveryBlindRoute) {
-  repoint("d.vql.of", reusedNumber());
+  repoint("d.vortex.of", reusedNumber());
   for (const auto &[route, query] : blindRoutes)
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(viewReused)) << route;
 }
 
 TEST_F(VqlViewEpochGraphTest, ANumberNamingNoCellSaysSoOnEveryBlindRoute) {
-  repoint("d.vql.view", absentNumber());
+  repoint("d.vortex.view", absentNumber());
   for (const auto &[route, query] : blindRoutes) {
     const auto message = refusalOf(query);
     EXPECT_THAT(message, testing::HasSubstr("no longer a cell")) << route;
@@ -139,7 +139,7 @@ TEST_F(VqlViewEpochGraphTest, ANumberNamingNoCellSaysSoOnEveryBlindRoute) {
 }
 
 TEST_F(VqlViewEpochGraphTest, ARefusalLeavesNoCellsOrMarks) {
-  repoint("d.vql.view", reusedNumber());
+  repoint("d.vortex.view", reusedNumber());
   const auto cells = arena.cellCount();
   const auto marks = arena.outstandingMarks();
   (void)refusalOf("def f($c) := $c/+d.1/value(); f($v)");
@@ -193,7 +193,7 @@ TEST_F(VqlViewEpochGraphTest, AStaleHandleWithoutAWitnessIsRefusedNotAnswered) {
   const auto dims = *zigzag::vortex::findViewDimensions(engine.core());
   ASSERT_TRUE(
       arena.unlink(handle, dims.epoch, zigzag::DimVector::POS).has_value());
-  repoint("d.vql.view", reusedNumber());
+  repoint("d.vortex.view", reusedNumber());
   for (const auto &[route, query] : blindRoutes)
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(noWitness)) << route;
 }

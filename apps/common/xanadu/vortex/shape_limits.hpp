@@ -7,10 +7,11 @@
  * a nesting-depth ceiling, and a functor-tier path (path_cells.hpp) under a
  * step-count one. The numbers are not the compiler's to hard-code: they are
  * the defaults of three `system://settings` entries
- * (settings::kVqlShapeMaxRules, kVqlShapeMaxDepth, kVqlPathMaxSteps), and a
- * host that has read those hands them to the engine
- * (VQLEngine::setShapeLimits), so the compiler and every later reader of a
- * shape's or path's cells hold the same ones.
+ * (vortex.shape.max_rules, vortex.shape.max_depth and vortex.path.max_steps),
+ * and a host that has read those hands them to the VM
+ * (VortexVM::setShapeLimits) and to each engine that writes shapes, so every
+ * maker and every later reader of a shape's or path's cells hold the same
+ * ones.
  */
 #ifndef COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
 #define COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
@@ -54,22 +55,22 @@ struct ShapeLimits {
   bool operator==(const ShapeLimits &) const = default;
 };
 
-/// The four VQL settings, in the order they are seeded. Native recursion
+/// The four settings, in the order they are seeded. Native recursion
 /// bounds the depth rows (limits-as-settings.md §3.5); their `max` is the
 /// member type's until card L4 measures the stack.
 inline constexpr std::array kShapeLimitRows{
     xanadu::limitRow<&ShapeLimits::maxRules>(
-        "vql.shape.max_rules", "rules",
-        "the most rules one expanded VQL shape may hold, counting the rules "
+        "vortex.shape.max_rules", "rules",
+        "the most rules one expanded shape may hold, counting the rules "
         "of shapes it names",
         "a larger shape is refused"),
     xanadu::limitRow<&ShapeLimits::maxDepth>(
-        "vql.shape.max_depth", "shapes",
-        "the deepest nest of VQL shapes inside shapes",
+        "vortex.shape.max_depth", "shapes",
+        "the deepest nest of shapes inside shapes",
         "a deeper one is refused; the compiler recurses once per level"),
     xanadu::limitRow<&ShapeLimits::maxPathSteps>(
-        "vql.path.max_steps", "steps",
-        "the most steps one rootless VQL path (a functor such as "
+        "vortex.path.max_steps", "steps",
+        "the most steps one rootless path (a functor such as "
         "/+d.fwd[1]) may hold",
         "a longer one is refused when it is made and when it is walked"),
     xanadu::limitRow<&ShapeLimits::reclaimTriggerCells>(

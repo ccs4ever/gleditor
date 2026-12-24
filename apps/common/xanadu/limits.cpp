@@ -174,6 +174,7 @@ void EngineLimits::apply(zigzag::vortex::WorkerContext &context) const {
 void EngineLimits::apply(zigzag::vortex::VortexVM &vm) const {
   vm.setFrameLimits(frame);
   vm.setLazyLimits(lazy);
+  vm.setShapeLimits(shape);
 }
 
 void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
