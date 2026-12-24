@@ -392,4 +392,97 @@ TEST(LibraryRoutinesTest, ALoopThatNeverEndsStopsAtTheCallsBudget) {
               HasSubstr("cycle"));
 }
 
+// -- std:list in the order of a caller's rule ---------------------------------
+
+/// The first value std:list @p name answers for the values of the rank
+/// @p items under @p rule, then the next, until it has no more.
+std::vector<CellValue> inOrder(Library &lib, const std::string_view name,
+                               const CellValue &rule,
+                               const std::vector<CellValue> &items) {
+  const DimRef along    = lib.dim("d.items");
+  const CellRef routine = *lib.entry("std:list", name);
+  const CellRef nth     = *lib.entry("std:list", "nth");
+  const CellRef head    = lib.rankOf(items, along);
+  const CellRef compare = std::get<CellReference>(rule).cell;
+  const auto pick       = lib.function([&](RoutineAssembler &as) {
+    const CellRef place = as.argument();
+    const CellRef out   = as.result();
+    const CellRef list  = as.emptyList();
+    const CellRef made  = as.emptyList();
+    as.forEachFrom(head, along, as.one(),
+                         [&](const CellRef item) { as.append(list, item); });
+    as.op(OpcodeKind::InvokeFrame, {routine, compare, list}, {made});
+    const CellRef found = as.local();
+    as.op(OpcodeKind::InvokeFrame, {nth, place, made}, {found});
+    as.copyRef(as.copyOf(found), out);
+  });
+  std::vector<CellValue> out;
+  for (std::int64_t at = 1; at <= static_cast<std::int64_t>(items.size());
+       ++at) {
+    const DimRef one = lib.dim("d.one");
+    const auto found = lib.rank("std:functional", "map",
+                                {refTo(lib.rankOf({num(at)}, one)), refTo(one),
+                                 refTo(lib.dim("d.found")), pick},
+                                lib.dim("d.found"));
+    out.insert(out.end(), found.begin(), found.end());
+  }
+  return out;
+}
+
+TEST(LibraryRoutinesTest, SortTakesAnyCompareRuleAndKeepsEqualsInOrder) {
+  Library lib;
+  const auto rising  = lib.arithmetic(OpcodeKind::Sub, std::nullopt);
+  const auto falling = lib.function([](RoutineAssembler &as) {
+    const CellRef a   = as.argument();
+    const CellRef b   = as.argument();
+    const CellRef out = as.result();
+    const CellRef raw = as.local();
+    as.op(OpcodeKind::Sub, {b, a}, {raw});
+    as.op(OpcodeKind::BoxScalar, {raw}, {out});
+  });
+  const std::vector<CellValue> items{num(3), num(1), num(2), num(5), num(4)};
+  EXPECT_THAT(inOrder(lib, "sort", rising, items),
+              ElementsAre(num(1), num(2), num(3), num(4), num(5)));
+  EXPECT_THAT(inOrder(lib, "sort", falling, items),
+              ElementsAre(num(5), num(4), num(3), num(2), num(1)));
+  // Even before odd, and each as it came.
+  const auto parity = lib.function([](RoutineAssembler &as) {
+    const CellRef a   = as.argument();
+    const CellRef b   = as.argument();
+    const CellRef out = as.result();
+    const CellRef x   = as.local();
+    const CellRef y   = as.local();
+    as.op(OpcodeKind::Mod, {a, as.constant(std::int64_t{2})}, {x});
+    as.op(OpcodeKind::Mod, {b, as.constant(std::int64_t{2})}, {y});
+    as.op(OpcodeKind::Sub, {x, y}, {x});
+    as.op(OpcodeKind::BoxScalar, {x}, {out});
+  });
+  EXPECT_THAT(inOrder(lib, "sort", parity, items),
+              ElementsAre(num(2), num(4), num(3), num(1), num(5)));
+}
+
+/// What the rule @p module exports as `compare` says of @p a and @p b.
+std::int64_t ruled(Library &lib, const std::string_view module,
+                   const CellValue &a, const CellValue &b) {
+  const auto order = lib.value(module, "compare", {a, b});
+  EXPECT_TRUE(order && std::holds_alternative<std::int64_t>(*order));
+  return order ? std::get<std::int64_t>(*order) : 99;
+}
+
+TEST(LibraryRoutinesTest, EachLanguagesOrderIsItsOwnFunction) {
+  Library lib;
+  const CellValue ten{std::string{"10"}};
+  const CellValue nine{std::string{"9"}};
+  // VQL reads the number a text spells beside a number; Prolog puts every
+  // number before every text. Neither is known to the sort, or to the other.
+  EXPECT_EQ(ruled(lib, "std:vql", ten, num(9)), 1);
+  EXPECT_EQ(ruled(lib, "std:vql", num(9), ten), -1);
+  EXPECT_EQ(ruled(lib, "std:vql", ten, nine), -1);
+  EXPECT_EQ(ruled(lib, "std:vql", num(9), nine), 0);
+  EXPECT_EQ(ruled(lib, "std:logic", nine, num(10)), 1);
+  EXPECT_EQ(ruled(lib, "std:logic", num(10), nine), -1);
+  EXPECT_EQ(ruled(lib, "std:logic", CellValue{1.0}, num(1)), -1);
+  EXPECT_EQ(ruled(lib, "std:logic", num(1), num(1)), 0);
+}
+
 } // namespace

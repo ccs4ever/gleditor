@@ -436,6 +436,10 @@ private:
   void buildGoalLoops(abi::ModuleInstaller &mod);
   void buildArrayModule(abi::ModuleInstaller &mod);
   void buildListModule(abi::ModuleInstaller &mod);
+  void buildOrderRoutines(abi::ModuleInstaller &mod);
+  void buildTermOrder(abi::ModuleInstaller &mod);
+  void buildTermRoutines(abi::ModuleInstaller &mod, CellRef compare);
+  void buildQueryModule(abi::ModuleInstaller &mod);
   void buildZigzagModule(abi::ModuleInstaller &mod);
   void buildGCModule(abi::ModuleInstaller &mod);
   void buildNavModule(abi::ModuleInstaller &mod);

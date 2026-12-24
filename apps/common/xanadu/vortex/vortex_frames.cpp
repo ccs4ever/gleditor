@@ -834,6 +834,83 @@ VortexVM *VortexVM::setRunEndHook(const RunEndHook &hook) {
   return this;
 }
 
+namespace {
+
+/// The term at @p root, copied; nothing when it reaches itself (the copy would
+/// not end).
+[[nodiscard]] std::shared_ptr<const KeptTerm> copyTerm(VortexCore &core,
+                                                       const CellRef root) {
+  auto &arena     = core.arena();
+  const auto vlog = core.vlog();
+  if (!arena.contains(root)) return nullptr;
+  auto kept = std::make_shared<KeptTerm>();
+  std::vector<CellRef> cells{vlog.deref(root)};
+  kept->nodes.emplace_back();
+  const std::size_t bound = arena.cellCount() + 1;
+  for (std::size_t at = 0; at < cells.size(); ++at) {
+    arena.consumeWork();
+    const CellRef cell = cells[at];
+    if (vlog.isUnbound(cell)) {
+      kept->nodes[at].variable = cell;
+      continue;
+    }
+    kept->nodes[at].value = core.render(cell).value_or(CellValue{Absent{}});
+    for (const CellRef position : vlog.argumentsOf(cell)) {
+      if (cells.size() > bound) return nullptr;
+      kept->nodes[at].args.push_back(cells.size());
+      cells.push_back(vlog.deref(position));
+      kept->nodes.emplace_back();
+      if (const auto field = vlog.fieldNameOf(position))
+        kept->nodes.back().field = std::string{*field};
+    }
+  }
+  return kept;
+}
+
+/// @p kept as fresh cells: its root.
+[[nodiscard]] CellRef mintTerm(VortexCore &core, const KeptTerm &kept) {
+  auto &arena = core.arena();
+  auto vlog   = core.vlog();
+  std::vector<CellRef> made(kept.nodes.size(), noCell);
+  std::unordered_map<CellRef, CellRef> variables;
+  // Every argument stands after its term, so from the last to the first each
+  // term finds its arguments made.
+  for (std::size_t at = kept.nodes.size(); at-- > 0;) {
+    arena.consumeWork();
+    const auto &node = kept.nodes[at];
+    if (!node.value) {
+      const auto [known, fresh] = variables.try_emplace(node.variable, noCell);
+      if (fresh) known->second = vlog.makeVar();
+      made[at] = known->second;
+      continue;
+    }
+    if (node.args.empty()) {
+      made[at] = arena.makeCell();
+      core.writeValue(made[at], 0, std::nullopt, *node.value);
+      continue;
+    }
+    std::vector<zigzag::Argument> args;
+    args.reserve(node.args.size());
+    for (const std::size_t arg : node.args)
+      args.push_back(
+          {.value = made[arg],
+           .name  = kept.nodes[arg].field
+                        ? std::optional<std::string_view>{*kept.nodes[arg].field}
+                        : std::nullopt});
+    const auto *functor = std::get_if<std::string>(&*node.value);
+    const auto record   = vlog.makeRecord(
+        functor != nullptr ? std::string_view{*functor} : std::string_view{},
+        std::span<const zigzag::Argument>{args});
+    if (!record) throw std::runtime_error("a kept term cannot be made again");
+    made[at] = *record;
+    if (functor == nullptr)
+      core.writeValue(made[at], 0, std::nullopt, *node.value);
+  }
+  return made.front();
+}
+
+} // namespace
+
 ExecutionResult VortexVM::executeCollect(const CellRef opcode,
                                          const std::optional<CellRef> cursor,
                                          const std::vector<CellValue> &inputs) {
@@ -851,8 +928,9 @@ ExecutionResult VortexVM::executeCollect(const CellRef opcode,
   if (!end) return refuse("needs its end as an op");
   const auto *mode  = std::get_if<std::int64_t>(&inputs[1]);
   const auto *limit = std::get_if<std::int64_t>(&inputs[2]);
-  if (!mode || (*mode != 0 && *mode != 1))
-    return refuse("takes mode 0 (the kept cells) or 1 (how many)");
+  if (!mode || *mode < kCollectCells || *mode > kCollectTerms)
+    return refuse("takes mode 0 (the kept cells), 1 (how many) or 2 (the kept "
+                  "terms, copied)");
   if (!limit || *limit < 0)
     return refuse("takes a limit that is a count, or 0 for none");
   const std::size_t base = choiceStack_.size();
@@ -863,15 +941,18 @@ ExecutionResult VortexVM::executeCollect(const CellRef opcode,
                 [base](const Collection &stale) { return stale.base >= base; });
   pushChoicePoint(cursor, *end);
   open.push_back(Collection{
-      .kind     = *mode == 0 ? CollectionKind::Cells : CollectionKind::Count,
-      .base     = base,
-      .endOp    = *end,
-      .sentinel = choiceStack_.back().choiceId,
-      .slot     = slots.front(),
+      .kind         = *mode == kCollectCells   ? CollectionKind::Cells
+                      : *mode == kCollectCount ? CollectionKind::Count
+                                               : CollectionKind::Terms,
+      .base         = base,
+      .endOp        = *end,
+      .sentinel     = choiceStack_.back().choiceId,
+      .slot         = slots.front(),
       .continuation = *end,
       .values       = {},
       .epochs       = {},
       .fallbacks    = {},
+      .terms        = {},
       .count        = 0,
       .limit        = static_cast<std::uint64_t>(*limit),
       .op           = opcode,
@@ -905,9 +986,17 @@ ExecutionResult VortexVM::executeKeep(const CellRef opcode,
     return refuse("has no Collect open on its cursor", FaultKind::Unsupported);
   Collection &collection = found->second.back();
   auto &arena            = core_.arena();
+  bool cyclic            = false;
   const auto keep        = [&](const CellRef cell) {
     arena.consumeWork();
     ++collection.count;
+    if (collection.kind == CollectionKind::Terms) {
+      auto term = copyTerm(core_, cell);
+      cyclic    = cyclic || !term;
+      collection.values.emplace_back(CellReference{.cell = cell});
+      collection.terms.emplace(collection.values.size() - 1, std::move(term));
+      return;
+    }
     if (collection.kind != CollectionKind::Cells) return;
     collection.values.emplace_back(CellReference{.cell = cell});
     collection.epochs.push_back(arena.epochOfCell(cell));
@@ -929,6 +1018,9 @@ ExecutionResult VortexVM::executeKeep(const CellRef opcode,
     if (streamSlots_.contains(input)) continue;
     if (const auto cell = resultCell(input)) keep(*cell);
   }
+  if (cyclic)
+    return refuse("cannot copy a term that contains itself",
+                  FaultKind::Unsupported);
   if (collection.limit == 0 || collection.count < collection.limit)
     return ExecutionResult{.success = true};
   // The limit is met: nothing after the sentinel is wanted, so its choice
@@ -1236,6 +1328,10 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
       cells.reserve(done.values.size());
       for (std::size_t index = 0; index < done.values.size(); ++index) {
         arena.consumeWork();
+        if (done.kind == CollectionKind::Terms) {
+          cells.push_back(mintTerm(core_, *done.terms.at(index)));
+          continue;
+        }
         const auto &value = done.values[index];
         if (const auto *reference = std::get_if<CellReference>(&value)) {
           if (arena.contains(reference->cell) &&

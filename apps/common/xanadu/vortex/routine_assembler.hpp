@@ -52,10 +52,13 @@ public:
   CellRef result();
   /// The routine's one answer, a list: an empty stream to append to.
   CellRef listResult();
+  /// The routine itself, for a call of it from its own body (InvokeFrame).
+  [[nodiscard]] CellRef self() const noexcept { return descriptor_; }
 
   // -- registers and constants ----------------------------------------------
   CellRef local();
   CellRef constant(std::int64_t value);
+  CellRef constant(double value);
   CellRef constant(std::string_view text);
 
   // -- instructions ---------------------------------------------------------
@@ -81,6 +84,10 @@ public:
                                 CellRef direction, Body body);
   /// Adds the cell @p item names to the stream @p stream.
   RoutineAssembler &append(CellRef stream, CellRef item);
+  /// A register that is false.
+  CellRef falsity();
+  /// A register holding a list with nothing in it yet.
+  CellRef emptyList();
   /// Runs @p body for every cell of the stream @p stream.
   RoutineAssembler &forEachIn(CellRef stream, Body body, bool reversed = false);
   /// A register naming a fresh cell with the value of the cell @p from names.

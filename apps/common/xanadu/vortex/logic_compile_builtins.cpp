@@ -11,6 +11,7 @@
  */
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -350,13 +351,14 @@ void emitTypeTest(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      : unbound);
 }
 
+} // namespace
+
 // `\+ G` and `\=` share the shape: push a CONT choice, run a test that FAILS
 // when the goal does not hold (backtracking into CONT, which rolls the test's
 // bindings back and continues), and when the test succeeds cut CONT away and
 // fail. The caller supplies the test, emitted inside the negation scope.
-template <typename Test>
-void emitNegated(CompileContext &ctx, FrameScope &scope, Chain &chain,
-                 Test &&test) {
+void emitNegation(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const std::function<void()> &test) {
   const NegationScope negation = openNegationScope(ctx, scope, chain);
   const Label cont             = newLabel(ctx);
   emitChoice(ctx, chain, cont);
@@ -366,8 +368,6 @@ void emitNegated(CompileContext &ctx, FrameScope &scope, Chain &chain,
   emitFailNow(ctx, scope, chain);
   placeLabel(ctx, chain, cont);
 }
-
-} // namespace
 
 bool isControlBuiltin(const PredicateKey &key) {
   if (key.arity == kNoArguments)
@@ -408,10 +408,10 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     emitGoal(ctx, scope, chain, args[0]);
     emitGoal(ctx, scope, chain, args[1]);
   } else if (key.name == kNegation) {
-    emitNegated(ctx, scope, chain,
-                [&] { emitGoal(ctx, scope, chain, args[0]); });
+    emitNegation(ctx, scope, chain,
+                 [&] { emitGoal(ctx, scope, chain, args[0]); });
   } else if (key.name == kNotUnifiable) {
-    emitNegated(ctx, scope, chain, [&] {
+    emitNegation(ctx, scope, chain, [&] {
       const CellRef left  = emitTerm(ctx, scope, chain, args[0]);
       const CellRef right = emitTerm(ctx, scope, chain, args[1]);
       emitUnifyOrFail(ctx, scope, chain, left, right);

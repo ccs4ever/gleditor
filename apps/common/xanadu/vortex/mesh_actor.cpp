@@ -198,7 +198,8 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
       static_cast<std::uint32_t>(initial) + grant->maxCells,
       static_cast<std::size_t>(std::min<std::uint64_t>(
           grant->maxInstructions, std::numeric_limits<std::size_t>::max())),
-      grant->maxOutputBytes);
+      // The limit counts the arena's text from its start, the library's too.
+      context.arena.scratchBytes() + grant->maxOutputBytes);
   try {
     const auto entry = context.arena.makeCell("actor:await-message");
     actor->cursor    = context.vm.spawnCursor(entry, actor->pid.cursor);
@@ -329,7 +330,7 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
         static_cast<std::uint32_t>(initial) + grant->maxCells,
         static_cast<std::size_t>(std::min<std::uint64_t>(
             grant->maxInstructions, std::numeric_limits<std::size_t>::max())),
-        grant->maxOutputBytes);
+        context.arena.scratchBytes() + grant->maxOutputBytes);
     actor->pid = ActorPid{node_, content, epoch_, nextSpawn_};
     if (actor->pid == continuation->pid) {
       return std::unexpected(ActorError::WrongEpoch);

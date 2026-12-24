@@ -1452,7 +1452,8 @@ target, a mode, a limit; out: the result) pushes a sentinel whose alternative is
 collection on the cursor, kept outside the choice snapshots with the collecting `LinkedCall`'s.
 `Keep` (row 116; in: what to keep, read as `StreamAppend` reads its operands) adds to the innermost
 open collection and goes on. When backtracking reaches the sentinel, the result is written (mode 0:
-the kept cells as a stream; mode 1: how many) and the run goes on at the end; when the limit is met,
+the kept cells as a stream; mode 1: how many; mode 2: a copy of each kept term as it was when it was
+kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end; when the limit is met,
 `Keep` cuts to the sentinel and backtracks to it at once. A kept cell made after the sentinel is
 gone with everything else made there, so `Keep` also records the value it held, which is minted
 again; one that held no value is refused. VQL lowers a path step that calls a linked generator as a

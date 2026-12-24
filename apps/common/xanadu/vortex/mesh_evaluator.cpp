@@ -718,7 +718,8 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
       return std::unexpected(
           "Evaluation cell budget is smaller than runtime genesis");
     arena.setExecutionLimits(static_cast<std::uint32_t>(budget.maxCells),
-                             budget.maxCycles, budget.maxOutputBytes);
+                             budget.maxCycles,
+                             arena.scratchBytes() + budget.maxOutputBytes);
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
     CellRef tail = root;

@@ -147,6 +147,9 @@ struct InstanceBody {
   /// The predicate cells of the PredicateSet exports of this module and its
   /// dependencies, collected once here: a query's custom predicates (§7.6).
   std::vector<CellRef> predicates;
+  /// A module of the platform (`std:`): its predicates are the library's, so
+  /// a query of a program that defines one of the same name finds its own.
+  bool library{false};
   /// ext.linked-calls, LinkedValue: the root's own cell for each value cell
   /// that a LinkedValue op of the closure asks an instance's copy of, made
   /// blank when the root was, shared by every body of the root's closure.
@@ -3676,6 +3679,7 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                                        std::to_string(service.minVersion)));
   }
 
+  body->library = entry.path.starts_with("std:");
   // A query's custom predicates: the clause-carrying cells of the
   // PredicateSet exports, collected once here (§7.6).
   {
@@ -4195,9 +4199,12 @@ Result<StreamHandle> Context::query(CallScope &scope,
       arguments.emplace_back(std::move(*converted));
     }
     std::vector<CellRef> predicates;
-    for (const auto &member : body->closure)
-      predicates.insert(predicates.end(), member->predicates.begin(),
-                        member->predicates.end());
+    std::vector<CellRef> library;
+    for (const auto &member : body->closure) {
+      auto &into = member->library ? library : predicates;
+      into.insert(into.end(), member->predicates.begin(),
+                  member->predicates.end());
+    }
 
     Entry &owner         = impl.stack.back();
     const CellRef cursor = impl.pool[impl.stack.size()];
@@ -4233,6 +4240,9 @@ Result<StreamHandle> Context::query(CallScope &scope,
           std::make_shared<logic::CompileContext>(logic::makeCompileContext(
               impl.core(), impl.vm(), impl.stdlib(), predicates,
               impl.stdlib().logicCycleBudget()));
+      logicContext->libraryPredicates.insert(
+          logicContext->libraryPredicates.begin(), library.begin(),
+          library.end());
       // A logic module's imports (OAF-23): each named binding of a member
       // with predicates resolves now, by this context's revocations, and
       // its callee answers as the predicate of its arity plus one.

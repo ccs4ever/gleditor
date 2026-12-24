@@ -77,6 +77,11 @@ public:
   [[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
   moduleOf(std::string path, std::string versionLabel);
 
+  /// The library module std:prolog, compiled and published on this core the
+  /// first time a program names one of its predicates. A core that loads a
+  /// module which depends on it installs it first; every core's has one id.
+  zigzag::CellRef installLibrary();
+
   /// Runs @p query on the VM; every solution, up to @p maxSolutions.
   std::vector<zigzag::vortex::LogicSolution>
   solve(const CompiledQuery &query, std::size_t maxSolutions = 100);
@@ -114,6 +119,10 @@ private:
     zigzag::vortex::logic::ForeignPredicate predicate;
   };
   std::vector<Import> imports_;
+  /// A clause or query of this program has a name the library defines.
+  bool usesLibrary_{false};
+  /// This compiler is building the library itself.
+  bool isLibrary_{false};
 };
 
 } // namespace xanadu::vprolog

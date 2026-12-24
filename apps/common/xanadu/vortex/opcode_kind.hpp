@@ -439,7 +439,9 @@ enum class OpcodeKind : std::uint8_t {
   // ext.linked-calls, the caller's side of the hand-back (115): opens a
   // collection that outlives backtracking. In: the alternative op (the
   // collection's end, as Choice's), the mode (0: the kept cells as a stream,
-  // 1: how many were kept) and a limit (0: none). Out: the result. It pushes
+  // 1: how many were kept, 2: each kept cell copied as the term it was then,
+  // its unbound variables fresh) and a limit (0: none). Out: the result. It
+  // pushes
   // a sentinel choice point whose alternative is the end; Keep adds to the
   // collection, and when backtracking reaches the sentinel (every answer
   // read, or the limit met) the result is written and the run goes on at the

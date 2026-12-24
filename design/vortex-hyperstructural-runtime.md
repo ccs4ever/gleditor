@@ -1040,6 +1040,15 @@ and only tests called the C++ helpers beside them. The modules this section spec
    `length`, `reverse`, `take`, `drop`, `nth`, `map`, `filter` and `fold`. Each takes a fixed number
    of arguments, so every language can import it.
 
+   `sort(rule, list)`, `unique(rule, list)`, `max(rule, list)` and `min(rule, list)` put values in
+   the order of a **compare rule**: a function of two values that answers a number below zero, zero
+   or above zero. A language with an order of its own supplies it as such a function
+   (`std:logic/compare` for Prolog, `std:vql/compare` for VQL), and a program may pass its own; the
+   VM and the sort know none of them. `sort` keeps values the rule calls equal in the order they
+   came.
+
+1. **`std:vql`**: `compare`, VQL's compare rule.
+
 1. **`std:zigzag`**: Edits of the cells themselves: `step`, `insert`, `unlink`, `link`, `delete`,
    `clone_to_chain` and `duplicate`.
 
@@ -1138,6 +1147,22 @@ The standard library exports the `std:logic` module off `d.stdlib`:
   - `std:logic/append`: `append([], L, L)`, `append([H|T], L, [H|R]) :- append(T, L, R)`. Fully
     reversible (concatenation and splitting).
   - `std:logic/length`: Computes and verifies list lengths.
+- **Functions any language calls**:
+  - `std:logic/compare`: Prolog's compare rule, the standard order of terms, answered as a number
+    below zero, zero or above zero.
+  - `std:logic/compare_keys` and `std:logic/compare_keys_down`: the same rule on the keys of two
+    `Key-Value` pairs, and its reverse.
+  - `std:logic/arguments`, `std:logic/make_term`, `std:logic/list_items` and `std:logic/make_list`:
+    a term's arguments or a Prolog list as a list of values, and back.
+
+The rest of Prolog's library is the module `std:prolog`: Prolog clauses
+(`apps/common/xanadu/vprolog/library.cpp`) the Vprolog compiler publishes on a core the first time a
+program names one of them, and a Vprolog module that uses them depends on it by its exact id. A
+program's own predicate of a library name and arity answers the program's goals, and the library's
+keeps answering the library's. What no clause can say is a goal the logic compiler emits
+(`logic_compile_library.cpp`): `;`, `->`, `call/N`, `once/1`, `ignore/1`, `forall/2`, `findall/3`,
+the type tests and the standard order. `catch/3`, `throw/1`, `*->`, `halt`, printing, the clause
+database, text and global variables are still refused by name.
 - **SLD Resolution Engine**: `solveQuery` and `solveOnce` execute recursive depth-first search with
   chronological backtracking, rational tree support ($X = f(X)$), and variable freshening via
   `d.clone` ranks.

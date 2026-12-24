@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -60,26 +61,11 @@ struct OwnedGoal {
 // One row per line so a card deleting its rows touches nothing else.
 // clang-format off
 constexpr std::array kOwnedGoals{
-    // type tests
-    OwnedGoal{"atom", 1}, OwnedGoal{"atomic", 1}, OwnedGoal{"number", 1},
-    OwnedGoal{"integer", 1}, OwnedGoal{"float", 1}, OwnedGoal{"compound", 1},
-    OwnedGoal{"callable", 1}, OwnedGoal{"is_list", 1}, OwnedGoal{"ground", 1},
-    // term comparison and construction
-    OwnedGoal{"==", 2}, OwnedGoal{"\\==", 2}, OwnedGoal{"@<", 2},
-    OwnedGoal{"@>", 2}, OwnedGoal{"@=<", 2}, OwnedGoal{"@>=", 2},
-    OwnedGoal{"compare", 3}, OwnedGoal{"functor", 3}, OwnedGoal{"arg", 3},
-    OwnedGoal{"=..", 2}, OwnedGoal{"copy_term", 2},
     // control
-    OwnedGoal{"call", 1}, OwnedGoal{"call", 2}, OwnedGoal{"call", 3},
-    OwnedGoal{"call", 4}, OwnedGoal{"once", 1}, OwnedGoal{"ignore", 1},
-    OwnedGoal{";", 2}, OwnedGoal{"->", 2}, OwnedGoal{"*->", 2},
-    OwnedGoal{"catch", 3}, OwnedGoal{"throw", 1}, OwnedGoal{"forall", 2},
+    OwnedGoal{"*->", 2}, OwnedGoal{"catch", 3}, OwnedGoal{"throw", 1},
     OwnedGoal{"halt", 0}, OwnedGoal{"halt", 1},
-    // all-solutions and counting
-    OwnedGoal{"findall", 3}, OwnedGoal{"findall", 4}, OwnedGoal{"bagof", 3},
-    OwnedGoal{"setof", 3}, OwnedGoal{"aggregate_all", 3},
-    OwnedGoal{"aggregate_all", 4}, OwnedGoal{"between", 3},
-    OwnedGoal{"succ", 2}, OwnedGoal{"plus", 3},
+    // all-solutions
+    OwnedGoal{"aggregate_all", 4},
     // clause database
     OwnedGoal{"assert", 1}, OwnedGoal{"asserta", 1}, OwnedGoal{"assertz", 1},
     OwnedGoal{"retract", 1}, OwnedGoal{"retractall", 1},
@@ -102,20 +88,6 @@ constexpr std::array kOwnedGoals{
     // global variables
     OwnedGoal{"nb_setval", 2}, OwnedGoal{"nb_getval", 2},
     OwnedGoal{"b_setval", 2}, OwnedGoal{"b_getval", 2},
-    // list library
-    OwnedGoal{"memberchk", 2}, OwnedGoal{"reverse", 2},
-    OwnedGoal{"nth0", 3}, OwnedGoal{"nth1", 3}, OwnedGoal{"last", 2},
-    OwnedGoal{"select", 3}, OwnedGoal{"permutation", 2},
-    OwnedGoal{"flatten", 2}, OwnedGoal{"numlist", 3},
-    OwnedGoal{"sum_list", 2}, OwnedGoal{"sumlist", 2},
-    OwnedGoal{"max_list", 2}, OwnedGoal{"min_list", 2},
-    OwnedGoal{"list_to_set", 2}, OwnedGoal{"delete", 3},
-    OwnedGoal{"subtract", 3}, OwnedGoal{"msort", 2}, OwnedGoal{"sort", 2},
-    OwnedGoal{"sort", 4}, OwnedGoal{"predsort", 3}, OwnedGoal{"keysort", 2},
-    OwnedGoal{"include", 3}, OwnedGoal{"exclude", 3},
-    OwnedGoal{"partition", 4}, OwnedGoal{"maplist", 2},
-    OwnedGoal{"maplist", 3}, OwnedGoal{"maplist", 4}, OwnedGoal{"maplist", 5},
-    OwnedGoal{"foldl", 4}, OwnedGoal{"foldl", 5}, OwnedGoal{"foldl", 6},
     // The relations (cell_value and the rest) are lowered by P3 and P4 and
     // are deliberately absent.
 };
@@ -267,11 +239,12 @@ void collectVariables(const VortexStdLib &stdlib, CellRef term,
   }
 }
 
-[[nodiscard]] std::vector<CellRef> clausesOf(const CompileContext &ctx,
-                                             const PredicateKey &key) {
+[[nodiscard]] std::vector<CellRef>
+clausesOf(const CompileContext &ctx, const std::span<const CellRef> predicates,
+          const PredicateKey &key, const bool firstOnly) {
   auto &arena = arenaOf(ctx);
   std::vector<CellRef> clauses;
-  for (const CellRef pred : ctx.candidatePredicates) {
+  for (const CellRef pred : predicates) {
     if (pred == noCell || !arena.contains(pred)) continue;
     if (arena.textOf(pred) != key.name) continue;
     auto clause = arena.linked(pred, ctx.core.dims().clause, DimVector::POS);
@@ -288,6 +261,7 @@ void collectVariables(const VortexStdLib &stdlib, CellRef term,
       }
       clause = arena.linked(*clause, ctx.core.dims().clause, DimVector::POS);
     }
+    if (firstOnly && !clauses.empty()) break;
   }
   return clauses;
 }
@@ -530,6 +504,15 @@ CellRef emitChoice(CompileContext &ctx, Chain &chain, Label target) {
   return appendOp(ctx, chain, OpcodeKind::Choice, inputs);
 }
 
+CellRef emitCollect(CompileContext &ctx, Chain &chain, Label end, CellRef out) {
+  markTargeted(ctx, end);
+  const std::array<CellRef, 3> inputs{
+      end.op, emitConstant(ctx, chain, kCollectTerms),
+      emitConstant(ctx, chain, std::int64_t{0})};
+  const std::array<CellRef, 1> outputs{out};
+  return appendOp(ctx, chain, OpcodeKind::Collect, inputs, outputs);
+}
+
 CellRef emitJump(CompileContext &ctx, Chain &chain, Label target) {
   markTargeted(ctx, target);
   return emitJumpToOp(ctx, chain, target.op);
@@ -589,19 +572,34 @@ CellRef emitCutTo(CompileContext &ctx, Chain &chain, CellRef barrier) {
 
 // -- User predicates ----------------------------------------------------------
 
-bool hasUserClauses(const CompileContext &ctx, const PredicateKey &key) {
-  // The old solver tried its builtin arms before any clause, so a user clause
-  // named like a builtin never replaced it; the same holds here.
-  if (isOwnedGoal(key) || isControlBuiltin(key) ||
+std::optional<PredicateOrigin> predicateOrigin(const CompileContext &ctx,
+                                               const PredicateKey &key,
+                                               const bool fromLibrary) {
+  // A builtin answers before any clause, so a clause named like one never
+  // replaces it.
+  if (isOwnedGoal(key) || isControlBuiltin(key) || isLibraryGoal(key) ||
       ctx.relations.find(key) != nullptr)
-    return false;
-  auto &arena = arenaOf(ctx);
-  return std::ranges::any_of(ctx.candidatePredicates, [&](const CellRef pred) {
+    return std::nullopt;
+  const bool program =
+      !clausesOf(ctx, ctx.candidatePredicates, key, true).empty();
+  const bool library =
+      !clausesOf(ctx, ctx.libraryPredicates, key, true).empty();
+  if (program && !(fromLibrary && library)) return PredicateOrigin::Program;
+  if (library) return PredicateOrigin::Library;
+  // A predicate of that name with clauses of another arity is no unknown
+  // name: the goal simply has no solutions.
+  auto &arena      = arenaOf(ctx);
+  const auto named = [&](const CellRef pred) {
     return pred != noCell && arena.contains(pred) &&
            arena.textOf(pred) == key.name &&
            arena.linked(pred, ctx.core.dims().clause, DimVector::POS)
                .has_value();
-  });
+  };
+  if (std::ranges::any_of(ctx.candidatePredicates, named))
+    return PredicateOrigin::Program;
+  if (std::ranges::any_of(ctx.libraryPredicates, named))
+    return PredicateOrigin::Library;
+  return std::nullopt;
 }
 
 void emitNonTermGoal(CompileContext &, FrameScope &, Chain &, CellRef) {
@@ -690,21 +688,25 @@ void emitClause(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
   for (const CellRef g : goals) emitGoal(ctx, scope, chain, g);
 
-  const auto descriptor = ctx.frames.find(scope.predicate);
-  if (descriptor == ctx.frames.end())
-    throw LogicRefusal("clause emitted outside a registered frame " +
-                       scope.predicate.display());
-  const std::array<CellRef, 1> inputs{descriptor->second};
-  appendOp(ctx, chain, OpcodeKind::ReturnFrame, inputs);
+  emitFrameReturn(ctx, scope, chain);
 
   if (next) placeLabel(ctx, chain, *next);
 }
 
-std::optional<CellRef> compilePredicateFrame(CompileContext &ctx,
-                                             const PredicateKey &key) {
-  if (const auto it = ctx.frames.find(key); it != ctx.frames.end())
-    return it->second;
-  if (!hasUserClauses(ctx, key)) return std::nullopt;
+void emitFrameReturn(CompileContext &ctx, const FrameScope &scope,
+                     Chain &chain) {
+  const std::array<CellRef, 1> inputs{scope.descriptor};
+  appendOp(ctx, chain, OpcodeKind::ReturnFrame, inputs);
+}
+
+namespace {
+
+using FrameTable = std::unordered_map<PredicateKey, CellRef, PredicateKeyHash>;
+
+CellRef buildFrame(CompileContext &ctx, FrameTable &frames,
+                   const PredicateKey &key, const bool library,
+                   const std::function<void(FrameScope &, Chain &)> &body) {
+  if (const auto it = frames.find(key); it != frames.end()) return it->second;
 
   const auto reserved = ctx.vm.reserveFrameDescriptor();
   if (!reserved)
@@ -712,13 +714,15 @@ std::optional<CellRef> compilePredicateFrame(CompileContext &ctx,
                        reserved.error().message);
   // Registered before the body compiles so a call to itself, or to a
   // predicate that calls back, resolves to this descriptor.
-  ctx.frames.emplace(key, *reserved);
+  frames.emplace(key, *reserved);
   const std::size_t bookMark = labelBook().size();
 
   try {
     FrameScope scope;
-    scope.predicate = key;
-    scope.failOp    = makeFailOp(ctx);
+    scope.predicate  = key;
+    scope.descriptor = *reserved;
+    scope.library    = library;
+    scope.failOp     = makeFailOp(ctx);
     for (std::size_t i = 0; i < key.arity; ++i)
       scope.locals.push_back(arenaOf(ctx).makeCell());
     const CellRef barrier = arenaOf(ctx).makeCell();
@@ -728,13 +732,7 @@ std::optional<CellRef> compilePredicateFrame(CompileContext &ctx,
     Chain chain;
     const std::array<CellRef, 1> barrierOut{barrier};
     appendOp(ctx, chain, OpcodeKind::ChoiceDepth, {}, barrierOut);
-
-    const auto clauses = clausesOf(ctx, key);
-    if (clauses.empty()) {
-      emitJumpToOp(ctx, chain, scope.failOp);
-    }
-    for (std::size_t i = 0; i < clauses.size(); ++i)
-      emitClause(ctx, scope, chain, clauses[i], i + 1 == clauses.size());
+    body(scope, chain);
     settleLabels(ctx, bookMark, key);
 
     FrameDescriptorSpec spec{.entry = chain.head, .locals = scope.locals};
@@ -744,22 +742,44 @@ std::optional<CellRef> compilePredicateFrame(CompileContext &ctx,
     if (!finalised)
       throw LogicRefusal("cannot finish the frame for " + key.display() + ": " +
                          finalised.error().message);
-    GLEDITOR_LOG_DEBUG("vortex.logic", "compiled {} with {} clauses, {} locals",
-                       key.display(), clauses.size(), scope.locals.size());
+    GLEDITOR_LOG_DEBUG("vortex.logic", "compiled {} with {} locals",
+                       key.display(), scope.locals.size());
   } catch (...) {
     labelBook().resize(std::min(labelBook().size(), bookMark));
-    ctx.frames.erase(key);
+    frames.erase(key);
     throw;
   }
   return *reserved;
 }
 
+} // namespace
+
+CellRef compileFrame(CompileContext &ctx, const PredicateKey &key,
+                     const std::function<void(FrameScope &, Chain &)> &body) {
+  return buildFrame(ctx, ctx.frames, key, false, body);
+}
+
+CellRef compilePredicateFrame(CompileContext &ctx, const PredicateKey &key,
+                              const PredicateOrigin origin) {
+  const bool library = origin == PredicateOrigin::Library;
+  return buildFrame(
+      ctx, library ? ctx.libraryFrames : ctx.frames, key, library,
+      [&](FrameScope &scope, Chain &chain) {
+        const auto clauses = clausesOf(
+            ctx, library ? ctx.libraryPredicates : ctx.candidatePredicates, key,
+            library);
+        if (clauses.empty()) emitJumpToOp(ctx, chain, scope.failOp);
+        for (std::size_t i = 0; i < clauses.size(); ++i)
+          emitClause(ctx, scope, chain, clauses[i], i + 1 == clauses.size());
+      });
+}
+
 void emitUserCall(CompileContext &ctx, FrameScope &scope, Chain &chain,
                   const PredicateKey &key, CellRef goal) {
-  const auto descriptor = compilePredicateFrame(ctx, key);
-  if (!descriptor)
+  const auto origin = predicateOrigin(ctx, key, scope.library);
+  if (!origin)
     throw LogicRefusal("no clauses for " + key.display() + " to call");
-  std::vector<CellRef> inputs{*descriptor};
+  std::vector<CellRef> inputs{compilePredicateFrame(ctx, key, *origin)};
   std::vector<CellRef> consumed;
   for (const CellRef arg : ctx.stdlib.argumentsOf(goal)) {
     bool fresh = false;
@@ -794,9 +814,11 @@ LoweredQuery lowerQuery(CompileContext &ctx, std::span<const CellRef> goals) {
     throw LogicRefusal("cannot reserve the query frame: " +
                        reserved.error().message);
   const std::size_t bookMark = labelBook().size();
+  ctx.queryGoals.assign(goals.begin(), goals.end());
 
   FrameScope scope;
   scope.predicate       = key;
+  scope.descriptor      = *reserved;
   scope.failOp          = makeFailOp(ctx);
   const CellRef barrier = arenaOf(ctx).makeCell();
   scope.locals.push_back(barrier);
@@ -881,7 +903,8 @@ DriveOutcome SolutionDriver::next() {
     // A foreign goal walks its answer stream under the query's choice points,
     // and the VM hands stream ownership to a cursor only while no ordinary
     // choice point stands: the query's cursor takes it before the sentinel.
-    if (!impl.ctx.foreign.empty()) vm.setStreamOwner(impl.cursor);
+    if (!impl.ctx.foreign.empty() || impl.ctx.usesStreams)
+      vm.setStreamOwner(impl.cursor);
     // The sentinel sits beneath the query's own choices: when the search runs
     // dry, backtracking lands on it (a Halt) instead of failing outright.
     vm.pushChoicePoint(impl.cursor, impl.sentinel);

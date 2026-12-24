@@ -177,7 +177,7 @@ namespace {
 // bootstrap installs them and its idempotence check looks for them by path
 // and id. The UI, bridge and application catalogs are their hosts'
 // (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
-constexpr std::array<InstallerModuleRow, 13> kInstallerModules{{
+constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
     {"std:contract",
      "5a42ae723f82d01e05b50872fe3c4103ce52f8d769934ba59f5d6a680a054105"},
     {"std:pipeline",
@@ -189,7 +189,7 @@ constexpr std::array<InstallerModuleRow, 13> kInstallerModules{{
     {"std:string",
      "07d9c61ebb80485938ec10beaab5e380118d91e0a77eed69e3c11dd45f94d542"},
     {"std:logic",
-     "dedfcdd06b4a64f2ab418ab916ad64fea35887ebef16d872151c3b3482fb8221"},
+     "f9d6c1a001de8492fd83759b23fcac8ac1ef241fa05536c954360aa076ec6499"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
@@ -197,7 +197,9 @@ constexpr std::array<InstallerModuleRow, 13> kInstallerModules{{
     {"sys:array",
      "dcb315ab08692afe4ef6bee34e4471a48d2b5115a09dcb8dd57c46a56f9fd122"},
     {"std:list",
-     "8aa79ee0c31b9d72b566ad6aa20bcc1a85d7a7e2fa33445890bee9198d263180"},
+     "a5685203a27b0edc46fd8e47d0cfa9dd4ac5df91e6a69a3859989b5f28ec0059"},
+    {"std:vql",
+     "931faa1fb16c9f8909817159c10939557d9a8bb67200e1d00bdf194b1ed2fbbb"},
     {"std:zigzag",
      "5c4d5cfab9f7b5c1ab6833ba1bfad58751559ae5c0d68b8a34787bd28b0a3984"},
     {"std:gc",
@@ -249,9 +251,12 @@ void VortexStdLib::bootstrap() {
   buildPipelineModule(module("std:pipeline"));
   buildFunctionalModule(module("std:functional"));
   buildLogicModule(module("std:logic"));
+  buildTermOrder(module("std:logic"));
   buildGoalModule(module("std:goal"));
   buildArrayModule(module("sys:array"));
   buildListModule(module("std:list"));
+  buildOrderRoutines(module("std:list"));
+  buildQueryModule(module("std:vql"));
   buildZigzagModule(module("std:zigzag"));
   buildGCModule(module("std:gc"));
   buildNavModule(module("std:nav"));

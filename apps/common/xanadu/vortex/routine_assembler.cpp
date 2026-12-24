@@ -73,6 +73,18 @@ CellRef RoutineAssembler::listResult() {
   return slot;
 }
 
+CellRef RoutineAssembler::falsity() {
+  const CellRef answer = local();
+  op(OpcodeKind::Lt, {zero_, zero_}, {answer});
+  return answer;
+}
+
+CellRef RoutineAssembler::emptyList() {
+  const CellRef slot = local();
+  op(OpcodeKind::StreamClear, {}, {slot});
+  return slot;
+}
+
 RoutineAssembler &RoutineAssembler::append(const CellRef stream,
                                            const CellRef item) {
   op(OpcodeKind::StreamAppend, {item}, {stream});
@@ -90,6 +102,10 @@ CellRef RoutineAssembler::local() {
 }
 
 CellRef RoutineAssembler::constant(const std::int64_t value) {
+  return core_.arena().makeScalarCell(value);
+}
+
+CellRef RoutineAssembler::constant(const double value) {
   return core_.arena().makeScalarCell(value);
 }
 

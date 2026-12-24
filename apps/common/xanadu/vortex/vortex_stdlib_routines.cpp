@@ -38,6 +38,21 @@ void increment(RoutineAssembler &as, const CellRef count) {
   as.op(OpcodeKind::Add, {count, as.one()}, {count});
 }
 
+// What the compare rule @p rule says of @p a and @p b: a register true when
+// a's place is before b's (@p holds Lt), after it (Gt) or the same (Eq).
+CellRef ordered(RoutineAssembler &as, const CellRef rule, const CellRef a,
+                const OpcodeKind holds, const CellRef b) {
+  const CellRef order = as.apply(rule, {a, b});
+  as.require(as.present(order), "the compare rule gave no answer");
+  const CellRef told = as.local();
+  as.op(OpcodeKind::IsNumber, {order}, {told});
+  as.require(told, "a compare rule answers a number: below zero, zero or "
+                   "above zero");
+  const CellRef answer = as.local();
+  as.op(holds, {order, as.zero()}, {answer});
+  return answer;
+}
+
 } // namespace
 
 void VortexStdLib::buildArrayModule(abi::ModuleInstaller &mod) {
@@ -407,6 +422,423 @@ void VortexStdLib::buildListModule(abi::ModuleInstaller &mod) {
       as.copyRef(answer, out);
     });
   });
+}
+
+// The list routines that put values in order. The order is the caller's
+// compare rule, a function of two values that answers a number below zero,
+// zero or above zero, so a language with an order of its own passes its rule
+// (std:logic compare, std:vql compare) and the VM holds none of them.
+void VortexStdLib::buildOrderRoutines(abi::ModuleInstaller &mod) {
+  const auto routine = [&](const std::string_view name, const auto &body) {
+    RoutineAssembler as(core_, vm_, "std:list " + std::string{name});
+    body(as);
+    exportFrame(mod, name, as.finish());
+  };
+  // sort: rule, list -> its values in the rule's order; values the rule calls
+  // equal keep the order they came in
+  routine("sort", [](RoutineAssembler &as) {
+    const CellRef rule  = as.argument();
+    const CellRef list  = as.listArgument();
+    const CellRef out   = as.listResult();
+    const CellRef count = counter(as);
+    const CellRef test  = as.local();
+    const auto done     = as.label();
+    const auto split    = as.label();
+    as.forEachIn(list, [&](CellRef) { increment(as, count); });
+    as.op(OpcodeKind::Lte, {count, as.one()}, {test});
+    as.branchUnless(test, split);
+    as.forEachIn(list, [&](const CellRef item) { as.append(out, item); });
+    as.jump(done).placeLabel(split);
+
+    const CellRef half  = as.local();
+    const CellRef odd   = as.local();
+    const CellRef front = as.emptyList();
+    const CellRef back  = as.emptyList();
+    const CellRef i     = counter(as);
+    as.op(OpcodeKind::DivMod, {count, as.constant(std::int64_t{2})},
+          {half, odd});
+    as.forEachIn(list, [&](const CellRef item) {
+      const auto toBack = as.label();
+      const auto next   = as.label();
+      as.op(OpcodeKind::Lt, {i, half}, {test});
+      increment(as, i);
+      as.branchUnless(test, toBack);
+      as.append(front, item).jump(next);
+      as.placeLabel(toBack).append(back, item).placeLabel(next);
+    });
+    const CellRef left  = as.emptyList();
+    const CellRef right = as.emptyList();
+    as.op(OpcodeKind::InvokeFrame, {as.self(), rule, front}, {left});
+    as.op(OpcodeKind::InvokeFrame, {as.self(), rule, back}, {right});
+
+    // The merge: one of the right-hand half goes first only when the rule
+    // puts it strictly before, which keeps equals in order.
+    const CellRef leftAt  = as.local();
+    const CellRef rightAt = as.local();
+    const CellRef x       = as.local();
+    const CellRef y       = as.local();
+    const CellRef hasX    = as.local();
+    const CellRef hasY    = as.local();
+    const auto merge      = as.label();
+    const auto takeLeft   = as.label();
+    const auto restRight  = as.label();
+    const auto restLeft   = as.label();
+    as.op(OpcodeKind::StreamBegin, {left}, {leftAt});
+    as.op(OpcodeKind::StreamBegin, {right}, {rightAt});
+    as.op(OpcodeKind::IteratorNext, {leftAt}, {x, hasX});
+    as.op(OpcodeKind::IteratorNext, {rightAt}, {y, hasY});
+    as.placeLabel(merge);
+    as.branchUnless(hasX, restRight).branchUnless(hasY, restLeft);
+    as.branchUnless(ordered(as, rule, y, OpcodeKind::Lt, x), takeLeft);
+    as.append(out, y);
+    as.op(OpcodeKind::IteratorNext, {rightAt}, {y, hasY});
+    as.jump(merge).placeLabel(takeLeft).append(out, x);
+    as.op(OpcodeKind::IteratorNext, {leftAt}, {x, hasX});
+    as.jump(merge);
+    as.placeLabel(restLeft).branchUnless(hasX, done).append(out, x);
+    as.op(OpcodeKind::IteratorNext, {leftAt}, {x, hasX});
+    as.jump(restLeft);
+    as.placeLabel(restRight).branchUnless(hasY, done).append(out, y);
+    as.op(OpcodeKind::IteratorNext, {rightAt}, {y, hasY});
+    as.jump(restRight).placeLabel(done);
+  });
+  // unique: rule, list -> its values without one the rule calls equal to the
+  // value kept before it; after sort, each value once
+  routine("unique", [](RoutineAssembler &as) {
+    const CellRef rule = as.argument();
+    const CellRef list = as.listArgument();
+    const CellRef out  = as.listResult();
+    const CellRef last = as.local();
+    as.op(OpcodeKind::ClearCellRefs, {}, {last});
+    as.forEachIn(list, [&](const CellRef item) {
+      const auto keep = as.label();
+      const auto next = as.label();
+      as.branchUnless(as.present(last), keep);
+      as.branchUnless(ordered(as, rule, last, OpcodeKind::Eq, item), keep);
+      as.jump(next).placeLabel(keep).append(out, item).copyRef(item, last);
+      as.placeLabel(next);
+    });
+  });
+  // max and min: rule, list -> its last or first value in the rule's order,
+  // the earliest of equals; none of an empty list
+  const auto extreme = [&](const std::string_view name,
+                           const OpcodeKind better) {
+    routine(name, [better](RoutineAssembler &as) {
+      const CellRef rule = as.argument();
+      const CellRef list = as.listArgument();
+      const CellRef out  = as.result();
+      as.op(OpcodeKind::ClearCellRefs, {}, {out});
+      as.forEachIn(list, [&](const CellRef item) {
+        const auto take = as.label();
+        const auto next = as.label();
+        as.branchUnless(as.present(out), take);
+        as.branchUnless(ordered(as, rule, item, better, out), next);
+        as.placeLabel(take).copyRef(item, out).placeLabel(next);
+      });
+    });
+  };
+  extreme("max", OpcodeKind::Gt);
+  extreme("min", OpcodeKind::Lt);
+}
+
+namespace {
+
+// Answers -1 or 1 and leaves by @p done when @p a and @p b differ in the
+// machine's own order (two numbers, or two texts); goes on when they do not.
+void answerDifference(RoutineAssembler &as, const CellRef a, const CellRef b,
+                      const CellRef out, const RoutineAssembler::Label done) {
+  const CellRef test  = as.local();
+  const auto notBelow = as.label();
+  const auto same     = as.label();
+  as.op(OpcodeKind::Lt, {a, b}, {test});
+  as.branchUnless(test, notBelow);
+  as.op(OpcodeKind::BoxScalar, {as.minusOne()}, {out});
+  as.jump(done).placeLabel(notBelow);
+  as.op(OpcodeKind::Gt, {a, b}, {test});
+  as.branchUnless(test, same);
+  as.op(OpcodeKind::BoxScalar, {as.one()}, {out});
+  as.jump(done).placeLabel(same);
+}
+
+} // namespace
+
+// Prolog's compare rule, the standard order of terms: a variable before a
+// number before a text before a compound; variables by age, numbers by value
+// and a float before the integer it equals, texts by their characters,
+// compounds by arity, then name, then arguments from the left.
+void VortexStdLib::buildTermOrder(abi::ModuleInstaller &mod) {
+  RoutineAssembler as(core_, vm_, "std:logic compare");
+  const CellRef grab  = core_.dims().grab;
+  const CellRef step  = core_.dims().step;
+  const CellRef left  = as.argument();
+  const CellRef right = as.argument();
+  const CellRef out   = as.result();
+  const CellRef x     = as.local();
+  const CellRef y     = as.local();
+  const CellRef a     = as.local();
+  const CellRef b     = as.local();
+  const CellRef test  = as.local();
+  const CellRef argsA = as.local();
+  const CellRef argsB = as.local();
+  const CellRef numA  = as.local();
+  const CellRef numB  = as.local();
+  const CellRef varA  = as.local();
+  const CellRef varB  = as.local();
+  const auto again    = as.label();
+  const auto differ   = as.label();
+  const auto done     = as.label();
+  as.copyRef(left, x).copyRef(right, y).placeLabel(again);
+  as.op(OpcodeKind::Deref, {x}, {a});
+  as.op(OpcodeKind::Deref, {y}, {b});
+  as.op(OpcodeKind::SameCell, {a, b}, {test});
+  as.branchUnless(test, differ);
+  as.op(OpcodeKind::BoxScalar, {as.zero()}, {out});
+  as.jump(done).placeLabel(differ);
+
+  // 0 a variable, 1 a number, 2 a text, 3 a compound.
+  const auto classify = [&](const CellRef term, const CellRef isVar,
+                            const CellRef isNumber, const CellRef args) {
+    const CellRef kind = as.local();
+    const auto number  = as.label();
+    const auto other   = as.label();
+    const auto known   = as.label();
+    as.op(OpcodeKind::Add, {as.zero(), as.zero()}, {kind});
+    as.op(OpcodeKind::ClearCellRefs, {}, {args});
+    as.op(OpcodeKind::Lt, {as.zero(), as.zero()}, {isNumber});
+    as.op(OpcodeKind::IsVar, {term}, {isVar});
+    as.branchUnless(isVar, number).jump(known).placeLabel(number);
+    increment(as, kind);
+    as.op(OpcodeKind::IsNumber, {term}, {isNumber});
+    as.branchUnless(isNumber, other).jump(known).placeLabel(other);
+    increment(as, kind);
+    as.op(OpcodeKind::Link, {term, grab, as.one()}, {args});
+    as.branchUnless(as.present(args), known);
+    increment(as, kind);
+    as.placeLabel(known);
+    return kind;
+  };
+  const CellRef kindA = classify(a, varA, numA, argsA);
+  const CellRef kindB = classify(b, varB, numB, argsB);
+  answerDifference(as, kindA, kindB, out, done);
+
+  const auto notVars = as.label();
+  as.branchUnless(varA, notVars);
+  {
+    const CellRef ageA = as.local();
+    const CellRef ageB = as.local();
+    as.op(OpcodeKind::IntOfCell, {a}, {ageA});
+    as.op(OpcodeKind::IntOfCell, {b}, {ageB});
+    answerDifference(as, ageA, ageB, out, done);
+  }
+  as.placeLabel(notVars);
+  const auto notNumbers = as.label();
+  const auto equal      = as.label();
+  as.branchUnless(numA, notNumbers);
+  {
+    answerDifference(as, a, b, out, done);
+    // Of one value: 1.0 before 1. Eq tells a float from an integer.
+    const auto isInteger = [&](const CellRef number) {
+      const CellRef asFloat = as.local();
+      const CellRef integer = as.local();
+      as.op(OpcodeKind::Add, {number, as.constant(0.0)}, {asFloat});
+      as.op(OpcodeKind::Neq, {number, asFloat}, {integer});
+      const CellRef flag = counter(as);
+      const auto counted = as.label();
+      as.branchUnless(integer, counted);
+      increment(as, flag);
+      as.placeLabel(counted);
+      return flag;
+    };
+    const CellRef intA = isInteger(a);
+    const CellRef intB = isInteger(b);
+    answerDifference(as, intA, intB, out, done);
+    as.jump(equal);
+  }
+  as.placeLabel(notNumbers);
+  const CellRef textA  = as.local();
+  const CellRef textB  = as.local();
+  const auto compounds = as.label();
+  const auto byText    = [&] {
+    as.op(OpcodeKind::ScalarToText, {a}, {textA});
+    as.op(OpcodeKind::ScalarToText, {b}, {textB});
+    answerDifference(as, textA, textB, out, done);
+  };
+  as.op(OpcodeKind::SameCell, {argsA, argsA}, {test});
+  const auto texts = as.label();
+  as.branchUnless(test, texts).jump(compounds).placeLabel(texts);
+  byText();
+  as.placeLabel(equal);
+  as.op(OpcodeKind::BoxScalar, {as.zero()}, {out});
+  as.jump(done);
+
+  as.placeLabel(compounds);
+  const auto arityOf = [&](const CellRef args) {
+    const CellRef count = counter(as);
+    as.forEachFrom(args, step, as.one(),
+                   [&](CellRef) { increment(as, count); });
+    return count;
+  };
+  const CellRef arityA = arityOf(argsA);
+  const CellRef arityB = arityOf(argsB);
+  answerDifference(as, arityA, arityB, out, done);
+  byText();
+  // Every argument but the last by a call, and the last in this activation,
+  // so a list is as long as it likes.
+  const CellRef nextA = as.local();
+  const CellRef nextB = as.local();
+  const CellRef order = as.local();
+  const auto each     = as.label();
+  const auto last     = as.label();
+  const auto go       = as.label();
+  as.placeLabel(each);
+  as.op(OpcodeKind::Link, {argsA, step, as.one()}, {nextA});
+  as.op(OpcodeKind::Link, {argsB, step, as.one()}, {nextB});
+  as.branchUnless(as.present(nextA), last);
+  as.op(OpcodeKind::InvokeFrame, {as.self(), argsA, argsB}, {order});
+  as.op(OpcodeKind::Neq, {order, as.zero()}, {test});
+  as.branchUnless(test, go);
+  as.copyRef(order, out).jump(done).placeLabel(go);
+  as.copyRef(nextA, argsA).copyRef(nextB, argsB).jump(each);
+  as.placeLabel(last);
+  as.copyRef(argsA, x).copyRef(argsB, y).jump(again);
+  as.placeLabel(done);
+  const CellRef compare = as.finish();
+  exportFrame(mod, "compare", compare);
+  buildTermRoutines(mod, compare);
+}
+
+// Between a term and a list as the languages pass one: a term's arguments and
+// a Prolog list's values as a stream, and back. With them a Prolog list is
+// the argument of any std:list routine.
+void VortexStdLib::buildTermRoutines(abi::ModuleInstaller &mod,
+                                     const CellRef compare) {
+  const CellRef grab = core_.dims().grab;
+  const CellRef step = core_.dims().step;
+  const auto routine = [&](const std::string_view name, const auto &body) {
+    RoutineAssembler as(core_, vm_, "std:logic " + std::string{name});
+    body(as);
+    exportFrame(mod, name, as.finish());
+  };
+  // arguments: term -> its arguments, none for a variable, number or text
+  routine("arguments", [&](RoutineAssembler &as) {
+    const CellRef term  = as.argument();
+    const CellRef out   = as.listResult();
+    const CellRef bound = as.local();
+    const CellRef first = as.local();
+    as.op(OpcodeKind::Deref, {term}, {bound});
+    as.op(OpcodeKind::Link, {bound, grab, as.one()}, {first});
+    as.forEachFrom(first, step, as.one(),
+                   [&](const CellRef item) { as.append(out, item); });
+  });
+  // make_term: name, list -> the term of that name over the list's values
+  routine("make_term", [](RoutineAssembler &as) {
+    const CellRef name = as.argument();
+    const CellRef list = as.listArgument();
+    const CellRef out  = as.result();
+    const CellRef text = as.local();
+    as.op(OpcodeKind::ScalarToText, {name}, {text});
+    as.op(OpcodeKind::MakeTerm, {text, list}, {out});
+  });
+  // list_items: a Prolog list -> its values; a list with an open end or a
+  // term that is none stops the run
+  routine("list_items", [&](RoutineAssembler &as) {
+    const CellRef list  = as.argument();
+    const CellRef out   = as.listResult();
+    const CellRef at    = as.local();
+    const CellRef cell  = as.local();
+    const CellRef head  = as.local();
+    const CellRef test  = as.local();
+    const auto again    = as.label();
+    const auto closed   = as.label();
+    const auto notEmpty = as.label();
+    const auto done     = as.label();
+    as.copyRef(list, at).placeLabel(again);
+    as.op(OpcodeKind::Deref, {at}, {cell});
+    as.op(OpcodeKind::IsVar, {cell}, {test});
+    as.branchUnless(test, closed);
+    as.require(as.falsity(), "instantiation error: the list has an open end");
+    as.placeLabel(closed);
+    as.op(OpcodeKind::Link, {cell, grab, as.one()}, {head});
+    const CellRef pair = as.present(head);
+    as.op(OpcodeKind::Not, {pair}, {test});
+    as.branchUnless(test, notEmpty);
+    as.op(OpcodeKind::Eq, {cell, as.constant("[]")}, {test});
+    as.require(test, "type error: a list is needed");
+    as.jump(done).placeLabel(notEmpty);
+    as.op(OpcodeKind::Eq, {cell, as.constant(".")}, {test});
+    as.require(test, "type error: a list is needed");
+    as.append(out, head);
+    as.op(OpcodeKind::Link, {head, step, as.one()}, {at});
+    as.jump(again).placeLabel(done);
+  });
+  // make_list: list -> the Prolog list of its values
+  routine("make_list", [](RoutineAssembler &as) {
+    const CellRef list = as.listArgument();
+    const CellRef out  = as.result();
+    const CellRef made = as.local();
+    as.op(OpcodeKind::BoxScalar, {as.constant("[]")}, {out});
+    as.forEachIn(
+        list,
+        [&](const CellRef item) {
+          as.op(OpcodeKind::MakeTerm, {as.constant("."), item, out}, {made});
+          as.copyRef(made, out);
+        },
+        /*reversed=*/true);
+  });
+  // compare_keys and compare_keys_down: the standard order of the keys of two
+  // Key-Value pairs, and its reverse
+  const auto byKey = [&](const std::string_view name, const bool down) {
+    routine(name, [&, down](RoutineAssembler &as) {
+      const CellRef x    = as.argument();
+      const CellRef y    = as.argument();
+      const CellRef out  = as.result();
+      const CellRef test = as.local();
+      const auto keyOf   = [&](const CellRef pair) {
+        const CellRef bound = as.local();
+        const CellRef key   = as.local();
+        as.op(OpcodeKind::Deref, {pair}, {bound});
+        as.op(OpcodeKind::Link, {bound, grab, as.one()}, {key});
+        as.require(as.present(key), "type error: a Key-Value pair is needed");
+        as.op(OpcodeKind::Eq, {bound, as.constant("-")}, {test});
+        as.require(test, "type error: a Key-Value pair is needed");
+        return key;
+      };
+      const CellRef a = keyOf(x);
+      const CellRef b = keyOf(y);
+      as.op(OpcodeKind::InvokeFrame, {compare, down ? b : a, down ? a : b},
+            {out});
+    });
+  };
+  byKey("compare_keys", false);
+  byKey("compare_keys_down", true);
+}
+
+// VQL's compare rule: two texts by their characters, and a text beside a
+// number by the number the text spells, else as texts.
+void VortexStdLib::buildQueryModule(abi::ModuleInstaller &mod) {
+  RoutineAssembler as(core_, vm_, "std:vql compare");
+  const CellRef a    = as.argument();
+  const CellRef b    = as.argument();
+  const CellRef out  = as.result();
+  const CellRef test = as.local();
+  const auto notLess = as.label();
+  const auto same    = as.label();
+  const auto done    = as.label();
+  const auto holds   = [&](const VqlComparisonKind kind) {
+    as.op(OpcodeKind::VqlCompare,
+            {as.constant(static_cast<std::int64_t>(kind)), a, b}, {test});
+  };
+  holds(VqlComparisonKind::LessThan);
+  as.branchUnless(test, notLess);
+  as.op(OpcodeKind::BoxScalar, {as.minusOne()}, {out});
+  as.jump(done).placeLabel(notLess);
+  holds(VqlComparisonKind::GreaterThan);
+  as.branchUnless(test, same);
+  as.op(OpcodeKind::BoxScalar, {as.one()}, {out});
+  as.jump(done).placeLabel(same);
+  as.op(OpcodeKind::BoxScalar, {as.zero()}, {out});
+  as.placeLabel(done);
+  exportFrame(mod, "compare", as.finish());
 }
 
 void VortexStdLib::buildNavModule(abi::ModuleInstaller &mod) {

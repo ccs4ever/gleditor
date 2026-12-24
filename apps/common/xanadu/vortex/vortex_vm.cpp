@@ -4455,6 +4455,15 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     std::vector<CellRef> args;
     std::size_t maxArgs = std::max(inCells.size(), inputs.size());
     for (std::size_t i = 1; i < maxArgs; ++i) {
+      // A list gives an argument per value, so a term's arity may be known
+      // only when the instruction runs.
+      if (i < inCells.size() && streamSlots_.contains(inCells[i])) {
+        if (const auto stream = streams_.find(inCells[i]);
+            stream != streams_.end() && stream->second)
+          args.insert(args.end(), stream->second->begin(),
+                      stream->second->end());
+        continue;
+      }
       const auto argCell =
           resolveCell(inCells, inputs, cellReferences_, i, core_.arena());
       if (argCell) {
@@ -5288,7 +5297,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       if (stateful || opcodeInfo(kind).typedRegisterCarrier ||
           opcodeInfo(kind).rawOperandSnapshot ||
           opcodeInfo(kind).family == Family::ScalarLeaf ||
-          opcodeInfo(kind).family == Family::Probe) {
+          opcodeInfo(kind).family == Family::Probe ||
+          (kind == OpcodeKind::MakeTerm && streamSlots_.contains(paramCell))) {
         oldInputs.emplace_back(false);
       } else {
         oldInputs.push_back(inputValue(paramCell));

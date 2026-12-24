@@ -57,6 +57,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "!";
   case TokenKind::Arrow:
     return "->";
+  case TokenKind::SoftArrow:
+    return "*->";
   case TokenKind::Not:
     return "\\+";
   case TokenKind::Equal:
@@ -67,6 +69,14 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "==";
   case TokenKind::StrictNotEqual:
     return "\\==";
+  case TokenKind::OrderLess:
+    return "@<";
+  case TokenKind::OrderGreater:
+    return "@>";
+  case TokenKind::OrderNotAfter:
+    return "@=<";
+  case TokenKind::OrderNotBefore:
+    return "@>=";
   case TokenKind::Univ:
     return "=..";
   case TokenKind::Is:
@@ -99,6 +109,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "rem";
   case TokenKind::Power:
     return "**";
+  case TokenKind::Caret:
+    return "^";
   case TokenKind::BitAnd:
     return "/\\";
   case TokenKind::BitOr:
@@ -285,6 +297,14 @@ Token Lexer::nextToken() {
                    .text = source_.substr(startPos, 2),
                    .loc  = startLoc};
     }
+    if (match('-')) {
+      if (match('>')) {
+        return Token{.kind = TokenKind::SoftArrow,
+                     .text = source_.substr(startPos, 3),
+                     .loc  = startLoc};
+      }
+      backupChar();
+    }
     return Token{.kind = TokenKind::Star,
                  .text = source_.substr(startPos, 1),
                  .loc  = startLoc};
@@ -359,6 +379,26 @@ Token Lexer::nextToken() {
     return Token{.kind = TokenKind::Equal,
                  .text = source_.substr(startPos, 1),
                  .loc  = startLoc};
+  case '^':
+    return Token{.kind = TokenKind::Caret,
+                 .text = source_.substr(startPos, 1),
+                 .loc  = startLoc};
+  case '@': {
+    const auto order = [&](const TokenKind kind, const std::size_t length) {
+      return Token{.kind = kind,
+                   .text = source_.substr(startPos, length),
+                   .loc  = startLoc};
+    };
+    if (match('<')) return order(TokenKind::OrderLess, 2);
+    if (match('>'))
+      return match('=') ? order(TokenKind::OrderNotBefore, 3)
+                        : order(TokenKind::OrderGreater, 2);
+    if (match('=')) {
+      if (match('<')) return order(TokenKind::OrderNotAfter, 3);
+      backupChar();
+    }
+    break;
+  }
   case '<':
     if (match('<')) {
       return Token{.kind = TokenKind::BitShiftLeft,

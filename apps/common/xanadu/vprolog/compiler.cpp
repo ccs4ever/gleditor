@@ -16,6 +16,7 @@
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vprolog/library.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 
 namespace xanadu::vprolog {
@@ -75,6 +76,15 @@ Compiler::moduleOf(std::string path, std::string versionLabel) {
         "a Vprolog module depends on std:logic, which this core lacks"));
   if (auto added = made->addDependency(*id, {}); !added)
     return std::unexpected(std::move(added.error()));
+  if (usesLibrary_ && !isLibrary_) {
+    const auto library = abi::recordedModuleId(core_, *dims, installLibrary());
+    if (!library)
+      return std::unexpected(
+          abi::fault(zigzag::vortex::FaultKind::MissingModule,
+                     "the Prolog library this module uses has no recorded id"));
+    if (auto added = made->addDependency(*library, {}); !added)
+      return std::unexpected(std::move(added.error()));
+  }
   // Each imported module once, with a binding per imported name: the query
   // entry resolves these rows as it lowers a goal (OAF-23), so the link is
   // part of the module's identity and obeys revocation.
@@ -96,6 +106,25 @@ Compiler::moduleOf(std::string path, std::string versionLabel) {
   return made;
 }
 
+zigzag::CellRef Compiler::installLibrary() {
+  namespace abi = zigzag::vortex::abi;
+  if (const auto installed = abi::findModuleByPath(core_, kLibraryPath))
+    return *installed;
+  Compiler library(core_, vm_);
+  library.isLibrary_ = true;
+  Parser parser(librarySource());
+  library.compileProgram(parser.parseProgram());
+  const auto done = [](auto result) {
+    if (!result)
+      throw std::logic_error("installing the Prolog library: " +
+                             result.error().message);
+    return *std::move(result);
+  };
+  auto made        = done(library.moduleOf(std::string{kLibraryPath}, "1"));
+  const auto built = done(made.build());
+  return done(abi::publishModule(core_, built.module));
+}
+
 zigzag::CellRef
 Compiler::lowerTerm(const Term &term,
                     std::unordered_map<std::string, zigzag::CellRef> &varMap) {
@@ -114,6 +143,7 @@ Compiler::lowerTerm(const Term &term,
   }
 
   if (const auto *atom = term.asAtom()) {
+    usesLibrary_ = usesLibrary_ || isLibraryPredicate(atom->name);
     return core_.arena().makeCell(atom->name);
   }
 
@@ -143,6 +173,7 @@ Compiler::lowerTerm(const Term &term,
   }
 
   if (const auto *comp = term.asCompound()) {
+    usesLibrary_ = usesLibrary_ || isLibraryPredicate(comp->functor);
     std::vector<zigzag::CellRef> loweredArgs;
     loweredArgs.reserve(comp->args.size());
     for (const auto &arg : comp->args) {
@@ -177,7 +208,8 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
   // the compiler's own internal predicates.
   const zigzag::vortex::logic::PredicateKey key{functor, arity};
   if (zigzag::vortex::logic::isControlBuiltin(key) ||
-      functor.starts_with('$')) {
+      zigzag::vortex::logic::isLibraryGoal(key) ||
+      (functor.starts_with('$') && !isLibrary_)) {
     throw zigzag::vortex::logic::LogicRefusal("cannot redefine builtin " +
                                               key.display());
   }
@@ -233,6 +265,7 @@ void Compiler::compileProgram(const Program &program) {
             "import of " + imported.key.name + " from \"" +
             imported.target.path + "\" clashes with the predicate " +
             predicate.key.display());
+  if (usesLibrary_ && !isLibrary_) installLibrary();
 }
 
 void Compiler::importDirective(const Clause &directive) {
@@ -352,6 +385,7 @@ CompiledQuery Compiler::compileQuery(const Clause &queryClause) {
   if (!result.goals.empty()) {
     result.primaryGoal = result.goals[0];
   }
+  if (usesLibrary_) installLibrary();
 
   for (const auto &name : varNames) {
     auto it = varMap.find(name);

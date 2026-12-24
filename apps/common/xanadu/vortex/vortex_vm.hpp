@@ -537,9 +537,27 @@ struct ImageCall {
   std::string what;
 };
 using ImageCallStack = std::vector<ImageCall>;
+/// A term copied out of the arena, so that it can be made again
+/// after backtracking has released it: the root first, every argument after
+/// the term it belongs to. An unbound variable holds no value and is named by
+/// the cell it was, so one that occurs twice stays one variable.
+struct KeptTerm {
+  struct Node {
+    std::optional<CellValue> value;
+    CellRef variable{noCell};
+    std::optional<std::string> field;
+    std::vector<std::size_t> args;
+  };
+  std::vector<Node> nodes;
+};
+/// Collect's modes: the kept cells, how many were kept, or a copy of each
+/// kept cell as the term it was when it was kept, its unbound variables fresh.
+inline constexpr std::int64_t kCollectCells = 0;
+inline constexpr std::int64_t kCollectCount = 1;
+inline constexpr std::int64_t kCollectTerms = 2;
 /// What a collection keeps: a LinkedCall's image callee's answers, or the
-/// cells a Collect's Keep ops add, or only how many they add.
-enum class CollectionKind : std::uint8_t { Image, Cells, Count };
+/// cells a Collect's Keep ops add, only how many they add, or their terms.
+enum class CollectionKind : std::uint8_t { Image, Cells, Count, Terms };
 /// Answers that outlive the backtracking that finds the next one, kept here,
 /// outside the choice snapshots: a LinkedCall into image code collecting
 /// its callee's answers until the callee is exhausted, or a Collect whose
@@ -554,8 +572,8 @@ struct Collection {
   /// The sentinel's choice identity: only backtracking into that choice
   /// point ends this collection, never a stale entry's depth and op.
   std::uint64_t sentinel{0};
-  /// Where the result goes: a stream slot (Image, Cells) or a cell that is
-  /// given the count (Count).
+  /// Where the result goes: a stream slot (Image, Cells, Terms) or a cell that
+  /// is given the count (Count).
   std::optional<CellRef> slot;
   std::optional<CellRef> continuation;
   /// Each answer, and for a cell it names, the epoch that cell was born in.
@@ -564,6 +582,8 @@ struct Collection {
   /// Keep's: the value a kept cell held, minted again if backtracking
   /// released the cell, when it held a value that is not a reference.
   std::vector<std::optional<CellValue>> fallbacks;
+  /// The term each kept cell was, copied, by its position (Terms).
+  std::unordered_map<std::size_t, std::shared_ptr<const KeptTerm>> terms{};
   /// How many were kept (Count), and how many end the collection early
   /// (0: no limit).
   std::uint64_t count{0};
