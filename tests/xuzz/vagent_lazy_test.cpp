@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/parser.hpp"
 
 namespace {
 
@@ -56,6 +57,21 @@ TEST(VagentLazyTest, ALazyExpressionIsPure) {
   expectRefused("  def set(i: Int): Int { n := i\n i }\n"
                 "  def f(i: Int): Int { let x := lazy set(i)\n x }",
                 kPure);
+}
+
+TEST(VagentLazyTest, AnyOperandMayFollowTheTwoWords) {
+  for (const std::string_view word : {"lazy", "force"})
+    for (const std::string_view operand :
+         {"i", "1", "1.5", "1s", "\"a\"", "(i)", "{ i }", "[1, 2]", "-i",
+          "!true", "*i", "true", "none", "self", "not true",
+          "if true then 1 else 2"}) {
+      const auto parsed =
+          xanadu::vagent::Parser(
+              "agent A { def f(i: Int): Int { let x := " + std::string{word} +
+              " " + std::string{operand} + "\n i } }")
+              .parseProgram();
+      EXPECT_TRUE(parsed) << word << " " << operand;
+    }
 }
 
 TEST(VagentLazyTest, TheTwoWordsNameNoDeclaration) {
