@@ -105,6 +105,10 @@ printf 'def pure inc($a: Int): Int := $a + 1;' > geo.vql
 inc(41)'
 ```
 
+An import may rename what it takes and say its types, `import "lib:geo" (inc as next "Int -> Int")`,
+and every language can pass a function to one that calls it. The
+[module design](design/vortex-module-abi-extensions.md) (§9.3) says what crosses and how.
+
 The [vagent user guide](docs/vagent-user-guide.md) introduces its typed agent language and explains
 which commands are implemented. Build, check, and run a program with:
 

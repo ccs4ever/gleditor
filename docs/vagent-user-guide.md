@@ -1219,6 +1219,13 @@ written in VAgent has to open with the `module` line that its importers use. Wha
 writes is printed once the turn that called it has finished, and a turn that fails prints nothing.
 An export that reads input fails the turn, since an agent is told things by events.
 
+An import may be renamed and typed: `import lib:geo (add as plus "Int Int -> Int")`. Without a
+signature of its own it takes the one its module publishes, and otherwise every argument and the
+answer is an `Int`. A list, a tuple or a constructor is a `Cell` to an agent, which it can keep and
+hand to another call; `std:term` takes one apart. `got := odd_of(4) else 9` is 9 when the call
+answers nothing. A call may stand in an `if`, where whatever the callee changed is undone once it
+has answered. A call that takes a function is given the name of another import: `twice(inc, 5)`.
+
 `vagent run` builds the program's module and loads it in process: it finishes, publishes and
 instantiates the module in a module-ABI context, then registers the instance's agent. It does not
 publish the module to a store or a package, and it provides no artifact loading or native binding

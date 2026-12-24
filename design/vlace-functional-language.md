@@ -614,7 +614,14 @@ a curried function to the list of its answers. A Vprolog predicate is one too, a
 writes all its arguments out may leave any of them open with `_`: `likes 1 _` is the list of what 1
 likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`. `_` is an expression
 only there. A VPL view is a value, the list of the cells it presents. Constructor values cross as
-logic terms and come back as constructors of the same name and arity.
+logic terms and come back as constructors of the same name and arity. An unbound variable inside an
+answer is a value that vlace can only pass on.
+
+A name may be renamed and given a signature, `import "lib:geo" (add as plus "Int Int -> Int")`; the
+call is then typed by it, and `T` as the answer is one value where a bare import answers a list. A
+function may be passed where the signature takes one, `each (fn x => x * 2) 3`, and an exported
+function whose parameter is one is called with a function of any language. A constant is exported as
+a function of no arguments.
 
 ______________________________________________________________________
 
