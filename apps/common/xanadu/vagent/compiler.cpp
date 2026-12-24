@@ -757,6 +757,23 @@ private:
         refuse(expression, DiagnosticCode::TypeMismatch,
                "value-producing conditional arms require a common type");
       type = thenType == Scalar::Bottom ? elseType : thenType;
+      // What the scalar type does not say, such as a list's element, is the
+      // conditional's where the arms that give a value agree on it.
+      if (expression.children.size() == 3) {
+        const auto richOf = [&](const std::size_t arm) {
+          const auto found = resultTypes_.find(expression.children[arm].get());
+          return found == resultTypes_.end() ? std::nullopt
+                                             : std::optional{found->second};
+        };
+        const auto rich = richOf(thenType == Scalar::Bottom ? 2 : 1);
+        const bool alone =
+            thenType == Scalar::Bottom || elseType == Scalar::Bottom;
+        if (rich && (alone || rich == richOf(2)))
+          resultTypes_[&expression] = *rich;
+        else if (type == Scalar::List)
+          refuse(expression, DiagnosticCode::TypeMismatch,
+                 "value-producing conditional arms require a common type");
+      }
       break;
     }
     case ExprKind::Index: {
