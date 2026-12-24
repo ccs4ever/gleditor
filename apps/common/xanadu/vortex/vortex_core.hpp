@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -684,6 +685,24 @@ private:
                                            CellRef &rankTail, DimRef dimsDim);
 
   ArenaManifold &arena_;
+
+  /// Where findDimension() last found each name. The VM looks its own names up
+  /// on every call of a routine, and the d.dims rank is long; an entry is
+  /// trusted only while its cell is the one recorded, still has the name and
+  /// still stands on the rank.
+  struct FoundDimension {
+    DimRef cell;
+    ArenaManifold::ReleaseEpoch epoch;
+  };
+  struct NameHash {
+    using is_transparent = void;
+    std::size_t operator()(const std::string_view name) const noexcept {
+      return std::hash<std::string_view>{}(name);
+    }
+  };
+  mutable std::unordered_map<std::string, FoundDimension, NameHash,
+                             std::equal_to<>>
+      foundDimensions_;
   CellRef home_{noCell};
   std::optional<SystemDimensions> dims_;
   std::array<CellRef, kSystemRoles.size()> roles_{};

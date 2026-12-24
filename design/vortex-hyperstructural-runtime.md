@@ -1015,10 +1015,11 @@ graph TD
 
 ### 7.2 Standard Library Modules
 
-The core modules are the rows of `kInstallerModules` (`vortex_stdlib.cpp`). `std:memoize` and
-`std:collections` were removed: their exports ran and never answered, and only tests called the C++
-helpers beside them. A list or map module returns when a language needs one, written in Vortex. The
-modules this section specifies:
+The core modules are the rows of `kInstallerModules` (`vortex_stdlib.cpp`). Their routines are
+Vortex code, written with `RoutineAssembler`: an entry is a frame, or a closure descriptor when an
+argument may be left out, so any language calls one as it calls its own procedure and a routine may
+call itself. `std:memoize` and `std:collections` were removed: their exports ran and never answered,
+and only tests called the C++ helpers beside them. The modules this section specifies:
 
 1. **`std:contract`**: Supplies reusable assertion and invariant templates for `-d.contract`
    (preconditions) and `+d.contract` (postconditions). Exports `require_positive`,
@@ -1027,14 +1028,20 @@ modules this section specifies:
 1. **`std:pipeline`**: Standard parameter preprocessors and postprocessors for `+d.spin` pipelines.
    Exports `trim`, `to_lower`, and `to_upper`.
 
-1. **`std:functional`**: Higher-order spatial combinators operating across arbitrary manifold
-   dimensions:
+1. **`std:functional`**: Higher-order combinators over ranks. A rank is named by its first cell, and
+   an empty rank by no cell. A function argument is a closure or a descriptor:
 
-   - `map(dim, fn)`: walks a rank along `dim`, applying `fn` to each cell's value or sub-manifold.
-   - `filter(dim, pred)`: links cells satisfying `pred` into a new result rank.
-   - `fold(dim, initial, fn)`: reduces a dimensional rank to an accumulated result.
-   - `zip(dim_a, dim_b)`: traverses two parallel ranks simultaneously, producing paired tuples on
-     orthogonal wings.
+   - `map(rank, dim, resultDim, fn)`, `filter(rank, dim, resultDim, pred)`: a new rank along
+     `resultDim`, of `fn`'s answers or of the values `pred` keeps.
+   - `fold(rank, dim, initial, fn)`: reduces the rank to one value.
+   - `zip(rankA, rankB, dimA, dimB, resultDim)`: walks two ranks together, a pair per step.
+
+1. **`std:list`**: The same work over a list as the languages pass one, a stream of values: `range`,
+   `length`, `reverse`, `take`, `drop`, `nth`, `map`, `filter` and `fold`. Each takes a fixed number
+   of arguments, so every language can import it.
+
+1. **`std:zigzag`**: Edits of the cells themselves: `step`, `insert`, `unlink`, `link`, `delete`,
+   `clone_to_chain` and `duplicate`.
 
 1. **`std:math`**: Pure mathematical functions: `abs`, `min`, `max`, `clamp`, `add`, `sub`, `mul`,
    `div`, `mod`, and `neg`.

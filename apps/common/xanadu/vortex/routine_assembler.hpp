@@ -1,0 +1,144 @@
+/**
+ * @file routine_assembler.hpp
+ * @brief Assembles one standard-library routine as Vortex code: a frame
+ *        every language calls the same way, through InvokeFrame, an applied
+ *        closure or a linked call.
+ *
+ * A routine written with it runs in an activation of its own, so it may be
+ * re-entered (a `map` whose function maps) and may be called from inside a
+ * running program, which a native host routine cannot. The assembler owns
+ * the frame's bookkeeping: ports, locals, the instruction chain and the
+ * labels of its branches; what a routine does is the opcodes it emits.
+ */
+#ifndef COMMON_XANADU_VORTEX_ROUTINE_ASSEMBLER_HPP
+#define COMMON_XANADU_VORTEX_ROUTINE_ASSEMBLER_HPP
+
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
+#include <gleditor/cpp26.hpp>
+
+namespace zigzag::vortex {
+
+class RoutineAssembler {
+public:
+  /// A branch target. placeLabel() puts it in the chain once.
+  struct Label {
+    CellRef op;
+  };
+  using Body = gleditor::cpp26::function_ref<void(CellRef item)>;
+
+  /// Begins the routine @p name, which labels its instructions.
+  RoutineAssembler(VortexCore &core, VortexVM &vm, std::string_view name);
+
+  // -- ports ----------------------------------------------------------------
+  /// The next argument, one cell the caller must supply.
+  CellRef argument();
+  /// The next argument, which a caller may leave out: a register that holds
+  /// the argument, or @p fallback when none is given. Every argument after
+  /// it is optional too.
+  CellRef optionalArgument(CellRef fallback);
+  /// The next argument, a list: a stream of its values, held as one.
+  CellRef listArgument();
+  /// All arguments from here on, as one stream. The last port.
+  CellRef restArguments();
+  /// The routine's one answer, a cell; left unwritten, the answer is absent.
+  CellRef result();
+  /// The routine's one answer, a list: an empty stream to append to.
+  CellRef listResult();
+
+  // -- registers and constants ----------------------------------------------
+  CellRef local();
+  CellRef constant(std::int64_t value);
+  CellRef constant(std::string_view text);
+
+  // -- instructions ---------------------------------------------------------
+  /// Appends one instruction to the chain.
+  CellRef op(OpcodeKind kind, std::initializer_list<CellRef> inputs,
+             std::initializer_list<CellRef> outputs = {});
+  [[nodiscard]] Label label();
+  RoutineAssembler &placeLabel(Label label);
+  RoutineAssembler &jump(Label target);
+  RoutineAssembler &branchUnless(CellRef condition, Label target);
+  /// Points @p to at the cell @p from names; absent when it names none.
+  RoutineAssembler &copyRef(CellRef from, CellRef to);
+  /// A register that is true when @p slot names a cell.
+  CellRef present(CellRef slot);
+  /// Stops the run with @p message unless @p condition is true.
+  RoutineAssembler &require(CellRef condition, std::string_view message);
+
+  // -- idioms ---------------------------------------------------------------
+  /// Runs @p body for @p first and then every cell after it along
+  /// @p dimension, once each; not at all when @p first names no cell. The
+  /// rank is read as the walk goes.
+  RoutineAssembler &forEachFrom(CellRef first, CellRef dimension,
+                                CellRef direction, Body body);
+  /// Adds the cell @p item names to the stream @p stream.
+  RoutineAssembler &append(CellRef stream, CellRef item);
+  /// Runs @p body for every cell of the stream @p stream.
+  RoutineAssembler &forEachIn(CellRef stream, Body body, bool reversed = false);
+  /// A register naming a fresh cell with the value of the cell @p from names.
+  CellRef copyOf(CellRef from);
+  /// Applies the function @p fn to @p arguments; a register naming its
+  /// answer, the first where the function answers a stream, as a function
+  /// written in VQL does.
+  CellRef apply(CellRef fn, std::initializer_list<CellRef> arguments);
+  /// Applies the function @p fn, of no arguments, for its first answer only:
+  /// a register naming it, absent when the function answers nothing or fails.
+  CellRef firstOf(CellRef fn);
+
+  /// A rank under construction along @p dimension: append() adds a cell at
+  /// its end, headInto() hands out its first cell (absent for none).
+  class Rank {
+  public:
+    Rank(RoutineAssembler &as, CellRef dimension);
+    Rank &append(CellRef cell);
+    Rank &headInto(CellRef slot);
+
+  private:
+    RoutineAssembler &as_;
+    CellRef dimension_;
+    CellRef anchor_;
+    CellRef tail_;
+  };
+
+  /// Ends the routine with a return and writes its descriptor: a frame
+  /// descriptor, or a closure descriptor when an argument is optional. The
+  /// cell a library module exports.
+  CellRef finish();
+
+  [[nodiscard]] CellRef one() const noexcept { return one_; }
+  [[nodiscard]] CellRef zero() const noexcept { return zero_; }
+  [[nodiscard]] CellRef minusOne() const noexcept { return minusOne_; }
+
+private:
+  CellRef emit(OpcodeKind kind, std::initializer_list<CellRef> inputs,
+               std::initializer_list<CellRef> outputs);
+  void chain(CellRef instruction);
+
+  VortexCore &core_;
+  VortexVM &vm_;
+  std::string name_;
+  CellRef descriptor_;
+  CellRef zero_;
+  CellRef one_;
+  CellRef minusOne_;
+  std::optional<CellRef> entry_;
+  std::optional<CellRef> tail_;
+  std::optional<CellRef> emptyContext_;
+  std::vector<CellRef> locals_;
+  std::vector<FramePort> arguments_;
+  std::vector<FramePort> results_;
+  std::size_t required_{0};
+  bool rest_{false};
+};
+
+} // namespace zigzag::vortex
+
+#endif

@@ -43,14 +43,7 @@ TEST(RoutineRegistryTest, ExportedRoutinesAreFoundByTheirCell) {
     std::string_view symbol;
     RoutineKind kind;
   } expected[] = {
-      {"sys:array", "iota", RoutineKind::ArrayIota},
-      {"sys:array", "tally", RoutineKind::ArrayTally},
-      {"std:zigzag", "step", RoutineKind::ZzStep},
-      {"std:zigzag", "duplicate", RoutineKind::ZzDuplicate},
-      {"std:nav", "hop_head", RoutineKind::NavHopHead},
-      {"std:nav", "jump_home", RoutineKind::NavJumpHome},
       {"std:gc", "sweep", RoutineKind::GcSweep},
-      {"std:goal", "while", RoutineKind::GoalWhile},
       {"std:ui", "view", RoutineKind::Acknowledge},
       {"std:bridge", "doc_text", RoutineKind::Acknowledge},
   };
@@ -60,6 +53,10 @@ TEST(RoutineRegistryTest, ExportedRoutinesAreFoundByTheirCell) {
     EXPECT_EQ(h.stdlib.routineOf(*cell), row.kind)
         << row.module << ' ' << row.symbol;
   }
+  // A routine written as Vortex code is no native routine.
+  const auto iota = h.abi.entry("sys:array", "iota");
+  ASSERT_TRUE(iota);
+  EXPECT_FALSE(h.stdlib.routineOf(*iota));
 }
 
 TEST(RoutineRegistryTest, TableLabelsAreDistinctAndNamedByTheirKind) {
@@ -75,17 +72,14 @@ TEST(RoutineRegistryTest, TableLabelsAreDistinctAndNamedByTheirKind) {
 TEST(RoutineRegistryTest, ACellWhoseTextSpellsARoutineIsNotOne) {
   Harness h;
   for (const char *spelling :
-       {"#ARRAY_IOTA", "#ARRAY_ANYTHING", "#ZZ_STEP", "#UI_VIEW",
-        "#BRIDGE_DOC_TEXT", "#GC_SWEEP", "#GOAL_WHILE"}) {
+       {"#ZZ_STEP", "#ZZ_ANYTHING", "#UI_VIEW", "#BRIDGE_DOC_TEXT", "#GC_SWEEP",
+        "#GOAL_WHILE"}) {
     const CellRef impostor = h.arena.makeCell(spelling);
     EXPECT_FALSE(h.stdlib.routineOf(impostor)) << spelling;
   }
-  // Running it does not run iota: the cell is no routine's entry.
-  const CellRef impostor = h.arena.makeCell("#ARRAY_IOTA");
-  const std::vector<CellValue> args{
-      CellValue{static_cast<std::int64_t>(3)},
-      CellValue{CellReference{.cell = h.core.dims().step}}};
-  const auto answer = h.stdlib.runHostRoutine(impostor, args);
+  // Running it does not step: the cell is no routine's entry.
+  const CellRef impostor = h.arena.makeCell("#ZZ_STEP");
+  const auto answer      = h.stdlib.runHostRoutine(impostor);
   ASSERT_FALSE(answer);
   EXPECT_EQ(answer.error(), HostRoutineRefusal::NotAHostRoutine);
 }
@@ -93,9 +87,8 @@ TEST(RoutineRegistryTest, ACellWhoseTextSpellsARoutineIsNotOne) {
 TEST(RoutineRegistryTest, RegisteredRoutineStillRuns) {
   Harness h;
   const auto answer =
-      h.abi.call("sys:array", "iota",
-                 {CellValue{static_cast<std::int64_t>(3)},
-                  CellValue{CellReference{.cell = h.core.dims().step}}});
+      h.abi.call("std:zigzag", "duplicate",
+                 {CellValue{CellReference{.cell = h.core.home()}}});
   ASSERT_EQ(answer.size(), 1u);
   EXPECT_TRUE(std::holds_alternative<CellReference>(answer.front()));
   const auto swept = h.abi.call("std:gc", "sweep", {});

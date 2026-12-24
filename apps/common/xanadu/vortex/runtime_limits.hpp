@@ -56,9 +56,6 @@ struct RuntimeLimits {
   /// `vortex.call.max_cycles`: VM steps one module ABI call may take when its
   /// BudgetLimit leaves cycles unset (the root allowance, §7.8).
   std::uint64_t callMaxCycles{100'000};
-  /// `vortex.goal.max_iterations`: condition re-entries of one std:goal
-  /// `while` or `until` loop.
-  std::uint64_t goalMaxIterations{100'000};
   /// `vortex.mesh.max_artifact_nodes`: cells, and instructions, one sealed
   /// mesh artifact may hold.
   std::uint32_t meshMaxArtifactNodes{512};
@@ -117,10 +114,6 @@ inline constexpr std::array kRuntimeLimitRows{
         "vortex.call.max_cycles", "VM steps",
         "VM steps one host call of a Vortex routine may take before it stops "
         "with a budget fault"),
-    xanadu::limitRow<&RuntimeLimits::goalMaxIterations>(
-        "vortex.goal.max_iterations", "iterations",
-        "how many times one std:goal while or until loop re-enters its "
-        "condition"),
     xanadu::limitRow<&RuntimeLimits::meshMaxArtifactNodes>(
         "vortex.mesh.max_artifact_nodes", "nodes",
         "the most cells, and the most instructions, one sealed mesh artifact "

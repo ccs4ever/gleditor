@@ -132,10 +132,26 @@ CellRef VortexCore::mintDimension(std::string_view name) {
 
 std::optional<DimRef>
 VortexCore::findDimension(const std::string_view name) const {
-  return zigzag::firstOf(zigzag::rank(arena_, dims().dims, dims().dims) |
-                         std::views::filter([&](const DimRef dim) {
-                           return arena_.textOf(dim) == name;
-                         }));
+  if (const auto found = foundDimensions_.find(name);
+      found != foundDimensions_.end()) {
+    const auto [cell, epoch] = found->second;
+    if (arena_.contains(cell) && arena_.witnessHolds(cell, epoch) &&
+        (cell == dims().dims ||
+         arena_.linked(cell, dims().dims, DimVector::NEG)) &&
+        arena_.textOf(cell) == name)
+      return cell;
+    foundDimensions_.erase(found);
+  }
+  const auto found =
+      zigzag::firstOf(zigzag::rank(arena_, dims().dims, dims().dims) |
+                      std::views::filter([&](const DimRef dim) {
+                        return arena_.textOf(dim) == name;
+                      }));
+  if (found)
+    if (const auto epoch = arena_.epochOfCell(*found))
+      foundDimensions_.insert_or_assign(std::string{name},
+                                        FoundDimension{*found, *epoch});
+  return found;
 }
 
 DimRef VortexCore::resolveDimension(const std::string_view name) {

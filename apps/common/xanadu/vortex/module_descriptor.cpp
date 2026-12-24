@@ -1278,7 +1278,7 @@ std::optional<CellRef> ModuleInstaller::installed() const {
 
 Result<void> ModuleInstaller::adopt(const CellRef existing) {
   const auto &core = stdlib_->core();
-  for (const auto &[name, entry] : exports_) {
+  for (const auto &[name, entry, frame] : exports_) {
     const auto symbol = resolveExport(core, dims_, existing, ExportKey{name});
     if (!symbol) return std::unexpected(symbol.error());
     const auto target = exportEntry(core, *symbol);
@@ -1306,6 +1306,16 @@ Result<void> ModuleInstaller::addExport(std::string name, const CellRef entry) {
         fault(FaultKind::DuplicateExport,
               "module " + path_ + " already exports " + name));
   exports_.push_back({.name = std::move(name), .entry = entry});
+  return {};
+}
+
+Result<void> ModuleInstaller::addFrameExport(std::string name,
+                                             const CellRef descriptor) {
+  if (const auto routine = deriveFrameRoutine(stdlib_->vm(), descriptor);
+      !routine)
+    return std::unexpected(routine.error());
+  if (auto added = addExport(std::move(name), descriptor); !added) return added;
+  exports_.back().frame = true;
   return {};
 }
 
@@ -1367,19 +1377,21 @@ Result<CellRef> ModuleInstaller::install() {
     const auto params = stdlib_->wingParameters(record.entry);
     if (stdlib_->routineOf(record.entry))
       kind = SymbolKind::HostRoutine;
-    else if (params)
+    else if (params || record.frame)
       kind = SymbolKind::Routine;
     write.link(symbol, ModuleDim::Kind,
                write.integer(static_cast<std::int64_t>(kind)));
     // A routine whose entry's wings are its parameters is read from them
     // (form B); one whose parameters reach past its entry op (clamp's hi is
     // an operand of its second op) stores its signature (form D).
-    if (kind != SymbolKind::Data &&
-        (!params ||
-         wingCount(core, record.entry, DimVector::POS) !=
-             params->inputs.size() ||
-         wingCount(core, record.entry, DimVector::NEG) !=
-             params->outputs.size())) {
+    if (record.frame) {
+      write.link(symbol, ModuleDim::Signature, write.reference(record.entry));
+    } else if (kind != SymbolKind::Data &&
+               (!params ||
+                wingCount(core, record.entry, DimVector::POS) !=
+                    params->inputs.size() ||
+                wingCount(core, record.entry, DimVector::NEG) !=
+                    params->outputs.size())) {
       RoutineDescriptor routine{.convention =
                                     kind == SymbolKind::HostRoutine
                                         ? CallConvention::Host

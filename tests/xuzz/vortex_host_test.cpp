@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <gmock/gmock.h>
+
 #include <gtest/gtest.h>
 
 #include "../support/scratch_dir.hpp"
 #include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -80,47 +82,36 @@ TEST(VortexHostTest, TheCellActionsAreTheHostsModule) {
                                             "duplicate"));
 }
 
-TEST(VortexHostTest, ZigzagStdLibOperations) {
+TEST(VortexHostTest, CallRunsALibraryRoutineAndAnswersItsCells) {
   VortexHost host;
-  auto &core   = host.core();
-  auto &stdlib = host.stdlib();
-  auto &arena  = host.arena();
-
-  DimRef dimX = arena.makeCell("d.1");
-  CellRef c1  = arena.makeCell("Node 1");
-
-  // Test zzInsert posward
-  CellRef c2 = stdlib.zzInsert(c1, dimX, DimVector::POS, "Node 2").value();
-  EXPECT_NE(c2, c1);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), c2);
-  EXPECT_EQ(stdlib.zzStep(c2, dimX, DimVector::NEG), c1);
-
-  // Test zzInsert negward
-  CellRef c0 = stdlib.zzInsert(c1, dimX, DimVector::NEG, "Node 0").value();
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::NEG), c0);
-  EXPECT_EQ(stdlib.zzStep(c0, dimX, DimVector::POS), c1);
-
-  // Test zzUnlink
-  CellRef unlinked = stdlib.zzUnlink(c1, dimX, DimVector::POS).value();
-  EXPECT_EQ(unlinked, c2);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), std::nullopt);
-
-  // Test zzLink
-  CellRef linked = stdlib.zzLink(c1, c2, dimX, DimVector::POS).value();
-  EXPECT_EQ(linked, c2);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), c2);
-
-  // Test zzDelete
-  CellRef del = stdlib.zzDelete(c2).value();
-  EXPECT_EQ(del, c2);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), std::nullopt);
-
-  // Test zzCloneToChain
-  CellRef c3     = arena.makeCell("Original");
-  CellRef clone  = stdlib.zzCloneToChain(c3, c1).value();
-  auto cloneLink = core.readLink(c3, core.dims().clone, DimVector::POS);
-  EXPECT_TRUE(cloneLink.has_value());
-  EXPECT_EQ(*cloneLink, clone);
+  const auto values = [&](const std::string_view action,
+                          const std::vector<zigzag::vortex::CellValue> &args) {
+    std::vector<std::string> out;
+    const auto answer = host.callRoutine(action, args);
+    if (!answer) return std::vector{answer.error()};
+    for (const zigzag::vortex::CellValue &value : *answer)
+      if (const auto *ref = std::get_if<CellReference>(&value))
+        out.push_back(zigzag::vortex::resultText(
+            host.core().render(ref->cell).value_or(
+                zigzag::vortex::CellValue{})));
+    return out;
+  };
+  EXPECT_THAT(
+      values("std:list/range", {zigzag::vortex::CellValue{std::int64_t{3}}}),
+      testing::ElementsAre("1", "2", "3"));
+  // One with an optional argument, given and left out.
+  EXPECT_THAT(
+      values("sys:array/iota", {zigzag::vortex::CellValue{std::int64_t{3}}}),
+      testing::ElementsAre("1"));
+  EXPECT_THAT(
+      values("sys:array/iota", {zigzag::vortex::CellValue{std::int64_t{-1}}}),
+      testing::ElementsAre(testing::HasSubstr("negative")));
+  // A failed call leaves nothing behind that a later one trips on.
+  EXPECT_THAT(
+      values("std:list/range", {zigzag::vortex::CellValue{std::int64_t{2}}}),
+      testing::ElementsAre("1", "2"));
+  EXPECT_THAT(values("std:math/add", {}),
+              testing::ElementsAre(testing::HasSubstr("module context")));
 }
 
 TEST(VortexHostTest, GarbageCollectorSweepAndDaemon) {

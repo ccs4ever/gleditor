@@ -1692,7 +1692,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       vm().setCutFloor(vm().choiceDepth());
       vm().setStreamOwner(cursor);
       if (callee.convention == Convention::Host) {
-        auto ran = stdlib().runHostRoutine(callee.entry, args);
+        auto ran = stdlib().runHostRoutine(callee.entry);
         steps    = vm().totalCycles() - cyclesAtEntry;
         if (ran) {
           results = std::move(*ran);
@@ -3018,6 +3018,24 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
         .yield      = {},
         .body       = {}};
     callable.sandbox = (*inst)->body->sandbox;
+    // Shared code: a frame or closure runs from the published cells, its
+    // locals per activation, so it needs no image (§6.4).
+    const auto bindShared = [&]() -> std::optional<Fault> {
+      auto shared =
+          impl.sharedCallable((*sym)->set, (*sym)->module, (*sym)->symbol,
+                              (*sym)->key, (*sym)->entry);
+      if (!shared) return std::move(shared.error());
+      if (shared->kind == SymbolKind::ClosureTemplate ||
+          !shared->routine.captures.empty())
+        return fault(FaultKind::Unsupported,
+                     "export " + keyName((*sym)->key) +
+                         " captures cells; it is called through "
+                         "createCallable");
+      callable.convention = shared->convention;
+      callable.entry      = shared->entry;
+      callable.routine    = std::move(shared->routine);
+      return std::nullopt;
+    };
     if (!symModule.installer) {
       // A published generation's image-class export runs in the instance's
       // image; the published cells are its template and never execute.
@@ -3049,22 +3067,8 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
         callable.yield   = exported->second.yield;
         callable.body    = body;
       } else {
-        // Shared code: a frame or closure runs from the published cells, its
-        // locals per activation, so it needs no image (§6.4).
-        auto shared =
-            impl.sharedCallable((*sym)->set, (*sym)->module, (*sym)->symbol,
-                                (*sym)->key, (*sym)->entry);
-        if (!shared) return std::unexpected(std::move(shared.error()));
-        if (shared->kind == SymbolKind::ClosureTemplate ||
-            !shared->routine.captures.empty())
-          return std::unexpected(
-              fault(FaultKind::Unsupported,
-                    "export " + keyName((*sym)->key) +
-                        " captures cells; it is called through "
-                        "createCallable"));
-        callable.convention = shared->convention;
-        callable.entry      = shared->entry;
-        callable.routine    = std::move(shared->routine);
+        if (auto refused = bindShared())
+          return std::unexpected(std::move(*refused));
       }
     } else if (impl.stdlib().routineOf((*sym)->entry)) {
       callable.convention = Convention::Host;
@@ -3072,6 +3076,9 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
                    impl.stdlib().wingParameters((*sym)->entry)) {
       callable.inputs.assign(params->inputs.begin(), params->inputs.end());
       callable.outputs.assign(params->outputs.begin(), params->outputs.end());
+    } else if (signatureDescriptor(impl.core(), *impl.dims, (*sym)->symbol)) {
+      if (auto refused = bindShared())
+        return std::unexpected(std::move(*refused));
     } else {
       // No fallback to an opcode's compiler-internal operand slots (§13.1).
       return std::unexpected(
@@ -4894,7 +4901,6 @@ Runtime::create(const RuntimeOptions &options) noexcept {
         {"vortex.call.max_scratch_bytes", l.callMaxScratchBytes},
         {"vortex.call.max_depth", l.callMaxDepth},
         {"vortex.call.max_cycles", l.callMaxCycles},
-        {"vortex.goal.max_iterations", l.goalMaxIterations},
         {"vortex.mesh.max_artifact_nodes", l.meshMaxArtifactNodes},
     };
     for (const auto &[key, value] : fields)
@@ -4921,8 +4927,7 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     auto impl = std::make_shared<Context::Impl>(limits_, tag, options.base,
                                                 shared_.get());
     WorkerContext &w = *impl->worker;
-    w.stdlib.setGoalIterationBound(limits_.goalMaxIterations)
-        ->setModuleClosureBound(limits_.moduleMaxClosureCells);
+    w.stdlib.setModuleClosureBound(limits_.moduleMaxClosureCells);
     if (options.base != nullptr && options.base->setup)
       impl->services = options.base->setup(w.vm);
     auto dims = ensureModuleDimensions(w.core);

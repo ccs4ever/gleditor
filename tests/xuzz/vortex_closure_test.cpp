@@ -1742,11 +1742,13 @@ TEST(VortexClosureTest,
     const auto spans      = h.arena.contentOf(descriptor);
     h.arena.setExecutionLimits(4096, spans.size(), 1'048'576);
 
-    const auto parsed = h.vm.closureDescriptor(descriptor);
-    ASSERT_FALSE(parsed);
-    EXPECT_NE(
-        parsed.error().message.find("Vortex evaluation work budget exhausted"),
-        std::string::npos);
+    // No refusal of the descriptor: the stop keeps its own type and counter.
+    try {
+      std::ignore = h.vm.closureDescriptor(descriptor);
+      ADD_FAILURE() << "the read did not stop";
+    } catch (const zigzag::BudgetExhausted &spent) {
+      EXPECT_EQ(spent.dimension(), zigzag::BudgetDimension::Fuel);
+    }
   }
 }
 

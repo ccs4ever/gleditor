@@ -1,0 +1,305 @@
+#include "common/xanadu/vortex/routine_assembler.hpp"
+
+#include <stdexcept>
+#include <utility>
+
+#include "common/xanadu/zigzag/zzstructure.hpp"
+
+namespace zigzag::vortex {
+
+namespace {
+
+// A refusal here is a defect of the library's own tables, so it throws.
+template <typename T, typename E>
+T built(std::expected<T, E> made, const std::string &name) {
+  if (!made)
+    throw std::logic_error("assembling " + name + ": " + made.error().message);
+  return *std::move(made);
+}
+
+} // namespace
+
+RoutineAssembler::RoutineAssembler(VortexCore &core, VortexVM &vm,
+                                   const std::string_view name)
+    : core_(core), vm_(vm), name_(name),
+      descriptor_(built(vm.reserveFrameDescriptor(), name_)),
+      zero_(core.arena().makeScalarCell(std::int64_t{0})),
+      one_(core.arena().makeScalarCell(std::int64_t{1})),
+      minusOne_(core.arena().makeScalarCell(std::int64_t{-1})) {}
+
+CellRef RoutineAssembler::argument() {
+  if (required_ != arguments_.size() || rest_)
+    throw std::logic_error(name_ + ": a required argument after an optional");
+  const CellRef slot = local();
+  arguments_.emplace_back(slot, FramePortKind::Cell);
+  ++required_;
+  return slot;
+}
+
+CellRef RoutineAssembler::optionalArgument(const CellRef fallback) {
+  if (rest_)
+    throw std::logic_error(name_ + ": an argument after the rest arguments");
+  const CellRef given = local();
+  const CellRef slot  = local();
+  arguments_.emplace_back(given, FramePortKind::Cell);
+  const Label chosen = label();
+  copyRef(fallback, slot);
+  branchUnless(present(given), chosen);
+  copyRef(given, slot);
+  placeLabel(chosen);
+  return slot;
+}
+
+CellRef RoutineAssembler::restArguments() {
+  if (rest_)
+    throw std::logic_error(name_ + ": an argument after the rest arguments");
+  const CellRef slot = local();
+  arguments_.emplace_back(slot, FramePortKind::Stream);
+  rest_ = true;
+  return slot;
+}
+
+CellRef RoutineAssembler::listArgument() {
+  const CellRef slot = local();
+  arguments_.emplace_back(slot, FramePortKind::Stream);
+  ++required_;
+  return slot;
+}
+
+CellRef RoutineAssembler::listResult() {
+  const CellRef slot = local();
+  results_.emplace_back(slot, FramePortKind::Stream);
+  op(OpcodeKind::StreamClear, {}, {slot});
+  return slot;
+}
+
+RoutineAssembler &RoutineAssembler::append(const CellRef stream,
+                                           const CellRef item) {
+  op(OpcodeKind::StreamAppend, {item}, {stream});
+  return *this;
+}
+
+CellRef RoutineAssembler::result() {
+  const CellRef slot = local();
+  results_.emplace_back(slot, FramePortKind::Cell);
+  return slot;
+}
+
+CellRef RoutineAssembler::local() {
+  return locals_.emplace_back(core_.arena().makeCell());
+}
+
+CellRef RoutineAssembler::constant(const std::int64_t value) {
+  return core_.arena().makeScalarCell(value);
+}
+
+CellRef RoutineAssembler::constant(const std::string_view text) {
+  return core_.arena().makeCell(text);
+}
+
+CellRef RoutineAssembler::emit(const OpcodeKind kind,
+                               const std::initializer_list<CellRef> inputs,
+                               const std::initializer_list<CellRef> outputs) {
+  const CellRef made = vm_.mintOpcode(kind, name_);
+  for (const CellRef input : inputs) core_.bindInput(made, input);
+  for (const CellRef output : outputs) core_.bindOutput(made, output);
+  return made;
+}
+
+void RoutineAssembler::chain(const CellRef instruction) {
+  if (tail_)
+    zigzag::expectWritten(core_.arena().link(*tail_, core_.dims().spin,
+                                             DimVector::POS, instruction));
+  else
+    entry_ = instruction;
+  tail_ = instruction;
+}
+
+CellRef RoutineAssembler::op(const OpcodeKind kind,
+                             const std::initializer_list<CellRef> inputs,
+                             const std::initializer_list<CellRef> outputs) {
+  const CellRef made = emit(kind, inputs, outputs);
+  chain(made);
+  return made;
+}
+
+RoutineAssembler::Label RoutineAssembler::label() {
+  return {.op = emit(OpcodeKind::Nop, {}, {})};
+}
+
+RoutineAssembler &RoutineAssembler::placeLabel(const Label label) {
+  chain(label.op);
+  return *this;
+}
+
+RoutineAssembler &RoutineAssembler::jump(const Label target) {
+  op(OpcodeKind::Jump, {target.op});
+  return *this;
+}
+
+RoutineAssembler &RoutineAssembler::branchUnless(const CellRef condition,
+                                                 const Label target) {
+  op(OpcodeKind::BranchFalseCell, {condition, target.op});
+  return *this;
+}
+
+RoutineAssembler &RoutineAssembler::copyRef(const CellRef from,
+                                            const CellRef to) {
+  op(OpcodeKind::CopyCellRefs, {from}, {to});
+  return *this;
+}
+
+CellRef RoutineAssembler::present(const CellRef slot) {
+  // SameCell finds no cell equal to an absent one, itself included.
+  const CellRef held = local();
+  op(OpcodeKind::SameCell, {slot, slot}, {held});
+  return held;
+}
+
+RoutineAssembler &RoutineAssembler::require(const CellRef condition,
+                                            const std::string_view message) {
+  op(OpcodeKind::Assert,
+     {condition, constant(name_ + ": " + std::string{message})});
+  return *this;
+}
+
+RoutineAssembler &RoutineAssembler::forEachFrom(const CellRef first,
+                                                const CellRef dimension,
+                                                const CellRef direction,
+                                                const Body body) {
+  const CellRef item     = local();
+  const CellRef iterator = local();
+  const CellRef held     = local();
+  const Label again      = label();
+  const Label done       = label();
+  branchUnless(present(first), done);
+  copyRef(first, item);
+  op(OpcodeKind::RankBegin, {first, dimension, direction}, {iterator});
+  placeLabel(again);
+  body(item);
+  op(OpcodeKind::IteratorNext, {iterator}, {item, held});
+  branchUnless(held, done);
+  jump(again);
+  placeLabel(done);
+  return *this;
+}
+
+RoutineAssembler &RoutineAssembler::forEachIn(const CellRef stream,
+                                              const Body body,
+                                              const bool reversed) {
+  const CellRef item     = local();
+  const CellRef iterator = local();
+  const CellRef held     = local();
+  const Label again      = label();
+  const Label done       = label();
+  op(reversed ? OpcodeKind::StreamReverseBegin : OpcodeKind::StreamBegin,
+     {stream}, {iterator});
+  placeLabel(again);
+  op(OpcodeKind::IteratorNext, {iterator}, {item, held});
+  branchUnless(held, done);
+  body(item);
+  jump(again);
+  placeLabel(done);
+  return *this;
+}
+
+CellRef RoutineAssembler::copyOf(const CellRef from) {
+  const CellRef fresh = local();
+  op(OpcodeKind::BoxScalar, {constant(std::string_view{})}, {fresh});
+  op(OpcodeKind::Value, {fresh, zero_, minusOne_, from});
+  return fresh;
+}
+
+CellRef
+RoutineAssembler::apply(const CellRef fn,
+                        const std::initializer_list<CellRef> arguments) {
+  if (!emptyContext_) emptyContext_ = local();
+  // Cleared at each call: the instruction before it may be in another branch.
+  op(OpcodeKind::StreamClear, {}, {*emptyContext_});
+  const CellRef answer = local();
+  const CellRef call   = emit(
+      OpcodeKind::ApplyClosure,
+      {fn, constant(static_cast<std::int64_t>(ClosureCallMode::Explicit)),
+         *emptyContext_, constant(static_cast<std::int64_t>(arguments.size()))},
+      {answer});
+  for (const CellRef argument : arguments) {
+    core_.bindInput(call, constant(std::string_view{}));
+    core_.bindInput(call, argument);
+  }
+  chain(call);
+  // One reading for a cell and for a stream: the first cell, or none.
+  const CellRef answers  = local();
+  const CellRef iterator = local();
+  const CellRef first    = local();
+  const CellRef held     = local();
+  op(OpcodeKind::StreamClear, {}, {answers});
+  op(OpcodeKind::StreamAppend, {answer}, {answers});
+  op(OpcodeKind::StreamBegin, {answers}, {iterator});
+  op(OpcodeKind::IteratorNext, {iterator}, {first, held});
+  return first;
+}
+
+CellRef RoutineAssembler::firstOf(const CellRef fn) {
+  // A function that fails backtracks here, and one with further answers
+  // leaves them behind; the cut drops both ways back into it.
+  const CellRef first = local();
+  const CellRef depth = local();
+  const Label done    = label();
+  op(OpcodeKind::ClearCellRefs, {}, {first});
+  op(OpcodeKind::ChoiceDepth, {}, {depth});
+  op(OpcodeKind::Choice, {done.op});
+  copyRef(apply(fn, {}), first);
+  op(OpcodeKind::Cut, {depth});
+  placeLabel(done);
+  return first;
+}
+
+RoutineAssembler::Rank::Rank(RoutineAssembler &as, const CellRef dimension)
+    : as_(as), dimension_(dimension), anchor_(as.local()), tail_(as.local()) {
+  // The rank grows after a cell of its own, so appending needs no test for
+  // the first cell; headInto() cuts it off again.
+  as_.op(OpcodeKind::BoxScalar, {as_.constant(std::string_view{})}, {anchor_});
+  as_.copyRef(anchor_, tail_);
+}
+
+RoutineAssembler::Rank &RoutineAssembler::Rank::append(const CellRef cell) {
+  as_.op(OpcodeKind::Link, {tail_, dimension_, as_.one(), cell});
+  as_.copyRef(cell, tail_);
+  return *this;
+}
+
+RoutineAssembler::Rank &RoutineAssembler::Rank::headInto(const CellRef slot) {
+  as_.op(OpcodeKind::Link, {anchor_, dimension_, as_.one()}, {slot});
+  as_.op(OpcodeKind::Break, {anchor_, dimension_, as_.one()});
+  return *this;
+}
+
+CellRef RoutineAssembler::finish() {
+  op(OpcodeKind::ReturnFrame, {descriptor_});
+  built(vm_.finalizeFrameDescriptor(descriptor_, {.entry         = entry_,
+                                                  .locals        = locals_,
+                                                  .argumentPorts = arguments_,
+                                                  .resultPorts   = results_}),
+        name_);
+  if (required_ == arguments_.size()) return descriptor_;
+  ClosureDescriptorSpec spec{
+      .frameDescriptor     = descriptor_,
+      .captureStreamCount  = 0,
+      .minFormalCount      = required_,
+      .maxFormalCount      = arguments_.size(),
+      .frameInputs         = {},
+      .variadicFormalIndex = {},
+      .formalNames         = {},
+  };
+  for (std::size_t i = 0; i < arguments_.size(); ++i)
+    spec.frameInputs.push_back(
+        {.source = ClosureInputSource::Applied, .index = i});
+  if (rest_) {
+    spec.frameInputs.back()  = {.source = ClosureInputSource::AppliedRest,
+                                .index  = arguments_.size() - 1};
+    spec.variadicFormalIndex = arguments_.size() - 1;
+  }
+  return built(vm_.makeClosureDescriptor(spec), name_);
+}
+
+} // namespace zigzag::vortex

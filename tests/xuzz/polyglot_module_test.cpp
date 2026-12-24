@@ -730,6 +730,63 @@ TEST(PolyglotModuleTest, OtherFrontendsCallVlaceFunctions) {
   EXPECT_EQ(f.vlace("import \"vlace:pairs\" (pair);\npair 3"), "[3, 4]");
 }
 
+TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
+  // std:list is Vortex code that takes and answers a list as every language
+  // passes one, so no language needs a library of its own for it.
+  Polyglot f;
+  const std::vector<abi::Value> five{abi::Value{std::int64_t{5}}};
+  const std::vector<std::int64_t> oneToFive{1, 2, 3, 4, 5};
+  const auto icon   = publishIcon(f,
+                                  "import \"std:list\" (range, length)\n"
+                                    "procedure upto(n) range(n) end\n"
+                                    "procedure size(n) length(n) end\nupto(1)",
+                                  "lib:icon");
+  const auto iconAt = f.instantiate(icon);
+  EXPECT_EQ(f.call(icon, iconAt, "lib:icon", "upto", five), oneToFive);
+  EXPECT_EQ(f.call(icon, iconAt, "lib:icon", "size", five),
+            std::vector<std::int64_t>{1});
+
+  const auto logic = f.logic(":- import(\"std:list\", [range]).\n"
+                             "upto(N, X) :- range(N, X).\n");
+  const std::array<abi::QueryArgument, 2> open{abi::Value{std::int64_t{5}},
+                                               abi::Unbound{}};
+  EXPECT_EQ(f.query(logic, f.instantiate(logic), PredicateKey{"upto", 2}, open),
+            (std::vector<std::string>{"1", "2", "3", "4", "5"}));
+
+  const auto agent =
+      f.agent("module lib:agent\nimport std:list (range)\nevent Boot\n"
+              "agent A {\n  def first(x: Int): Int { range(x) }\n"
+              "  on Boot { }\n}\n");
+  EXPECT_EQ(f.call(agent, f.instantiate(agent), "lib:agent", "first", five),
+            std::vector<std::int64_t>{1});
+
+  const auto query   = publishVql(f,
+                                  "import \"std:list\" "
+                                    "(range, length, reverse, take, drop, nth); "
+                                    "def size($n) := length(range($n)); "
+                                    "def back($n) := reverse(range($n)); "
+                                    "def mid($n) := drop(1, take(3, range($n))); "
+                                    "def third($n) := nth(3, reverse(range($n))); "
+                                    "##",
+                                  "lib:vql", {"size", "back", "mid", "third"});
+  const auto queryAt = f.instantiate(query);
+  EXPECT_EQ(f.call(query, queryAt, "lib:vql", "size", five),
+            std::vector<std::int64_t>{5});
+  EXPECT_EQ(f.call(query, queryAt, "lib:vql", "back", five),
+            (std::vector<std::int64_t>{5, 4, 3, 2, 1}));
+  EXPECT_EQ(f.call(query, queryAt, "lib:vql", "mid", five),
+            (std::vector<std::int64_t>{2, 3}));
+  EXPECT_EQ(f.call(query, queryAt, "lib:vql", "third", five),
+            std::vector<std::int64_t>{3});
+
+  EXPECT_EQ(f.vlace("import \"std:list\" (range);\nrange 5"),
+            "[1, 2, 3, 4, 5]");
+  EXPECT_EQ(f.vpl("import 'std:list' (range, reverse)\nreverse range 5"),
+            (std::vector<std::int64_t>{5, 4, 3, 2, 1}));
+  EXPECT_EQ(f.vpl("import 'std:list' (length)\nlength 7 8 9"),
+            std::vector<std::int64_t>{3});
+}
+
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   // Each module's procedure calls the one below it, twelve deep; the calls
   // run on the calling cursor, bounded by the frame depth budget.

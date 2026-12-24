@@ -232,19 +232,40 @@ struct ParamItem {
   CellRef target{};
 };
 
-std::vector<ParamItem> collectParams(VortexCore &core,
+// A symbol's parameter cells by side: the ports of a frame or closure
+// descriptor, the operand wings of anything else.
+struct ParamCells {
+  std::vector<CellRef> inputs;
+  std::vector<CellRef> outputs;
+};
+
+ParamCells paramCellsOf(const VortexVM &vm, const VortexCore &core,
+                        const CellRef entry) {
+  auto descriptor = entry;
+  if (const auto closure = vm.closureDescriptor(entry);
+      closure && closure->frameDescriptor)
+    descriptor = *closure->frameDescriptor;
+  const auto frame = vm.frameDescriptor(descriptor);
+  if (!frame)
+    return {.inputs = core.inputsOf(entry), .outputs = core.outputsOf(entry)};
+  ParamCells out;
+  for (const auto &port : frame->argumentPorts) out.inputs.push_back(port.slot);
+  for (const auto &port : frame->resultPorts) out.outputs.push_back(port.slot);
+  return out;
+}
+
+std::vector<ParamItem> collectParams(const VortexVM &vm, VortexCore &core,
                                      const std::optional<std::string> &module,
                                      const std::optional<std::string> &symbol) {
   std::vector<ParamItem> items;
   for (const auto &entry : symbolEntries(core, module, symbol)) {
     if (!entry.entry) continue;
-    const auto inCells = core.inputsOf(*entry.entry);
+    const auto [inCells, outCells] = paramCellsOf(vm, core, *entry.entry);
     for (std::size_t i = 0; i < inCells.size(); ++i) {
       core.arena().consumeWork();
       items.push_back({entry.module, entry.symbol, ParamSide::Input,
                        static_cast<std::int64_t>(i), inCells[i]});
     }
-    const auto outCells = core.outputsOf(*entry.entry);
     for (std::size_t i = 0; i < outCells.size(); ++i) {
       core.arena().consumeWork();
       items.push_back({entry.module, entry.symbol, ParamSide::Output,
@@ -591,9 +612,9 @@ public:
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto items =
-        collectParams(*core_, boundName(stdlib_, *core_, request.arguments[0]),
-                      boundName(stdlib_, *core_, request.arguments[1]));
+    const auto items = collectParams(
+        stdlib_.vm(), *core_, boundName(stdlib_, *core_, request.arguments[0]),
+        boundName(stdlib_, *core_, request.arguments[1]));
     const auto limit = request.limit.value_or(items.size());
 
     const auto bound2 = stdlib_.deref(request.arguments[2]);

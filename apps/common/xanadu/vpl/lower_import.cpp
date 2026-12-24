@@ -175,14 +175,15 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                                std::to_string(index + 1));
       actuals.push_back(cellPort ? operand : argumentStream(ctx, operand));
     }
-    const auto call = ctx.emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
-    ctx.emitInput(call, linked ? holder : link.descriptor);
-    for (const CellRef actual : actuals) ctx.emitInput(call, actual);
+    // Cleared before the call, which fills it.
     const bool streamResult =
         frame->resultPorts.front().kind == FramePortKind::Stream;
     const auto result =
         streamResult ? freshStream(ctx, "#IMPORT_RESULTS") : arena.makeCell();
+    const auto call = ctx.emitOp(
+        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+    ctx.emitInput(call, linked ? holder : link.descriptor);
+    for (const CellRef actual : actuals) ctx.emitInput(call, actual);
     ctx.emitOutput(call, result);
     if (linked && !plainImage) ctx.addLinkSite(holder, target->id, name);
     return streamResult ? rankOfStream(ctx, result, operands) : result;

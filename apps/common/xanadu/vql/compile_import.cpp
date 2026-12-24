@@ -119,19 +119,18 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
     if (!frame)
       throw QueryRefusal(QueryErrorCategory::Unsupported,
                          "imported " + name + ": " + frame.error().message);
+    // A stream register is cleared before the call, which fills it.
+    std::vector<CellRef> results;
+    for (const auto &port : frame->resultPorts) {
+      const bool stream = port.kind == FramePortKind::Stream;
+      results.push_back(stream ? emitStreamClear() : core_.arena().makeCell());
+      if (stream) dynamicStreams_.insert(results.back());
+    }
     const CellRef call =
         emitOp(linked ? linkedKind : OpcodeKind::InvokeFrame, label);
     emitInput(call, linked ? holder : link.descriptor);
     for (const CellRef actual : actuals) emitInput(call, actual);
-    std::vector<CellRef> results;
-    for (const auto &port : frame->resultPorts) {
-      const CellRef result = port.kind == FramePortKind::Stream
-                                 ? emitStreamClear()
-                                 : core_.arena().makeCell();
-      emitOutput(call, result);
-      if (port.kind == FramePortKind::Stream) dynamicStreams_.insert(result);
-      results.push_back(result);
-    }
+    for (const CellRef result : results) emitOutput(call, result);
     if (linked && !plainImage)
       pendingLinkSites_.push_back(
           {.holder = holder, .id = target.id, .key = name});

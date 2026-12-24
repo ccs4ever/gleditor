@@ -62,7 +62,6 @@ constexpr Seeded kMigrated[]{
     {"vortex.call.max_scratch_bytes", 67'108'864},
     {"vortex.call.max_depth", 128},
     {"vortex.call.max_cycles", 100'000},
-    {"vortex.goal.max_iterations", 100'000},
     {"vortex.mesh.max_artifact_nodes", 512},
     {"vortex.frame.max_depth", 128},
     {"vortex.logic.max_cycles", 10'000'000}, // was vortex.logic_max_cycles
@@ -378,7 +377,6 @@ TEST(LimitsRegistryTest, AnEditedRowReachesEveryContextAndTheEngineLive) {
   const auto store = settingsStore({
       {"vortex.frame.max_depth", std::int64_t{42}},
       {"vortex.logic.max_cycles", std::int64_t{1234}},
-      {"vortex.goal.max_iterations", std::int64_t{3}},
       {"vql.shape.max_rules", std::int64_t{11}},
   });
   host.loadConfigFromStore(*store); // what xuzz's settings observer calls
@@ -392,7 +390,6 @@ TEST(LimitsRegistryTest, AnEditedRowReachesEveryContextAndTheEngineLive) {
        {&host.primaryContext(), &earlyWorker, &lateWorker}) {
     EXPECT_EQ(context->vm.frameLimits().maxDepth, 42U);
     EXPECT_EQ(context->stdlib.logicCycleBudget(), 1234U);
-    EXPECT_EQ(context->stdlib.goalIterationBound(), 3U);
   }
   EXPECT_EQ(host.vqlEngine().shapeLimits().maxRules, 11U);
 
