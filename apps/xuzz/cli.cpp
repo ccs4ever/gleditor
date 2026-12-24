@@ -503,16 +503,19 @@ std::optional<CliOptions> CliParser::parse(argparse::ArgumentParser &parser,
   // stem() rather than filename(), so xudu.exe on Windows is xudu too.
   const std::string progName = fs::path(argv[0]).stem().string();
   if (progName == "zigzag") {
-    opts.viewMode = ViewMode::ZigzagOnly;
+    opts.viewMode       = ViewMode::ZigzagOnly;
+    opts.viewModeChosen = true;
   } else if (progName == "xudu") {
-    opts.viewMode = ViewMode::XanadocOnly;
+    opts.viewMode       = ViewMode::XanadocOnly;
+    opts.viewModeChosen = true;
   } else {
     opts.viewMode = ViewMode::Unified;
   }
 
   if (const auto vmStr = parser.get<std::string>("--view"); !vmStr.empty()) {
     if (const auto mode = parseViewMode(vmStr)) {
-      opts.viewMode = *mode;
+      opts.viewMode       = *mode;
+      opts.viewModeChosen = opts.viewModeChosen || parser.is_used("--view");
     }
   }
 

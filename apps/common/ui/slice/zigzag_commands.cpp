@@ -225,6 +225,13 @@ void registerZigzagCommands(gleditor::CommandTable &table,
        "delete currently focused cell", moving("delete-focus-cell"));
 }
 
+std::string zigzagAxesKey(const gleditor::CommandTable &table) {
+  const auto bound = table.bindingFor(settings::kKeymapCycleDimsForward);
+  return !bound || 0 == bound->first
+             ? std::string{}
+             : gleditor::formatKeyCombo(bound->first, bound->second);
+}
+
 std::pair<std::string, std::string>
 zigzagKeyHints(const gleditor::CommandTable &table,
                const std::string_view toggle) {

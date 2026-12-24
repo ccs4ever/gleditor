@@ -239,7 +239,7 @@ BatchOrchestrator::execute(Session &session,
     const auto &firstFile = importFiles[0];
     if (const auto kind = systemDocKindFromUri(firstFile)) {
       const auto sIdx      = session.systemStoreIndex(*kind);
-      const auto openedVer = session.openSystemDoc(*kind);
+      const auto openedVer = session.systemDocHead(*kind);
       extraImports.emplace_back(openedVer, sIdx);
       startIdx = 1;
       if (!quiet) {
@@ -294,7 +294,7 @@ BatchOrchestrator::execute(Session &session,
       const auto &f = importFiles[i];
       if (const auto kind = systemDocKindFromUri(f)) {
         const auto sIdx      = session.systemStoreIndex(*kind);
-        const auto openedVer = session.openSystemDoc(*kind);
+        const auto openedVer = session.systemDocHead(*kind);
         extraImports.emplace_back(openedVer, sIdx);
         if (!quiet) {
           std::cout << "xuzz: opened system store " << f << " in store " << sIdx
@@ -319,7 +319,7 @@ BatchOrchestrator::execute(Session &session,
           name.starts_with("system://") ? name : "system://" + name;
       if (const auto kind = systemDocKindFromUri(uri)) {
         const auto sIdx      = session.systemStoreIndex(*kind);
-        const auto openedVer = session.openSystemDoc(*kind);
+        const auto openedVer = session.systemDocHead(*kind);
         extraImports.emplace_back(openedVer, sIdx);
         if (!quiet) {
           std::cout << "xuzz: opened system store " << uri << " in store "

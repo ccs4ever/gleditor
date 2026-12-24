@@ -192,9 +192,10 @@ TEST(WorldPresentationTest, ZigzagLabelsHaveLodWithoutChangingCellContent) {
       {0, static_cast<std::uint32_t>(full.size()),
        gleditor::decorationBit(gleditor::Decoration::Underline)}};
   const auto layout = viz.measureCellLayout(rich, true);
-  EXPECT_EQ(layout.value.visibleBytes, rich.text.size());
-  EXPECT_FALSE(layout.value.truncated);
-  EXPECT_GT(layout.value.lines, 1);
+  // The card label is the first line; the cell content is unchanged.
+  EXPECT_EQ(layout.value.visibleBytes, full.size());
+  EXPECT_EQ(layout.value.lines, 1);
+  EXPECT_EQ(rich.text, full + "\n" + full);
   EXPECT_TRUE(
       std::ranges::any_of(layout.value.shaping.glyphs, [](const auto &glyph) {
         return gleditor::hasDecoration(glyph.decorations,
@@ -309,3 +310,42 @@ TEST(WorldPresentationTest,
 }
 
 } // namespace
+
+// The slice alone has no page to anchor its scale to; a narrow window or a
+// large font used to leave every card under the legibility floor, so each was
+// drawn as a blank box. The slice is scaled until a line of card text is
+// readable, so the cards it does show always carry their label.
+TEST(WorldPresentationTest, NoCardIsBlankInANarrowSliceOnlyWindow) {
+  for (const int width : {480, 640, 800}) {
+    for (const float fontScale : {1.F, 2.F}) {
+      WorldRecordingDevice device;
+      RenderState state(&device);
+      zigzag::ZigzagVisualizer viz("");
+      viz.setHasKeyboard(false);
+      viz.deviceReady(device, {});
+      constexpr int height  = 600;
+      const float half      = Doc::pixelsToWorld;
+      const auto projection = glm::ortho(
+          -0.5F * width * half, 0.5F * width * half, -0.5F * height * half,
+          0.5F * height * half, -1000.F, 1000.F);
+      ch::Timeline timeline;
+      gleditor::FrameContext ctx{.state          = state,
+                                 .viewProjection = projection,
+                                 .screenWidth    = width,
+                                 .screenHeight   = height,
+                                 .timeline       = timeline,
+                                 .metrics        = {.fontScale    = fontScale,
+                                                    .screenWidth  = width,
+                                                    .screenHeight = height}};
+      for (unsigned i = 0; i < 30; ++i) {
+        state.beginPickScene();
+        ctx.chrome = {};
+        viz.drawFrame(ctx);
+      }
+      const auto focus = focusedCell(viz);
+      ASSERT_TRUE(viz.projectedCell(focus)) << width << " x" << fontScale;
+      EXPECT_TRUE(viz.labelVisible(focus)) << width << " x" << fontScale;
+      EXPECT_GT(viz.visibleWorldLabelCount(), 0U);
+    }
+  }
+}

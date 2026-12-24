@@ -535,6 +535,17 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"float"},
                       .defaultValues = {double{
                           ZigzagPresentationConfig{}.minReadableTextPx}}}}},
+        {.name  = std::string(settings::kZigzagAxisProbeCells),
+         .notes = "Cells counted along each of home's dimensions when a "
+                  "slice with no saved view chooses its axes",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {ZigzagPresentationConfig{}.axisProbeCells}}}},
+        {.name    = std::string(settings::kZigzagCardLabelMaxLines),
+         .notes   = "Lines a card label may wrap to in the content view",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {ZigzagPresentationConfig{}.cardLabelMaxLines}}}},
         {.name    = std::string(settings::kBridgeCellRadius),
          .notes   = "Discovery and visual neighborhood cell radius",
          .schemas = {{.expectedTypes = {"integer"},
@@ -2012,8 +2023,13 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   getOrMakeDim(store, cur, manifold, kDimArgs);
 
   // Set home cell description of dimensions in use
-  constexpr std::string_view kHomeDesc =
-      "Dimensions in use:\n"
+  // A new store's first line names it, so its card reads as the store. Only
+  // the placeholder a slice is born with is replaced: a store that already
+  // has home text keeps it, as cell text is not rewritten.
+  const auto homeHeading = "system://" + std::string(systemDocName(kind));
+  const std::string kHomeDesc =
+      homeHeading +
+      "\nDimensions in use:\n"
       "- d.dims: dimension registry (posward from home)\n"
       "- d.vars: master setting names (posward from home) and group member "
       "clones\n"
@@ -2033,8 +2049,12 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "- d.min, d.max: an integer type's inclusive bounds, one cell each "
       "(posward from the schema type clone)\n"
       "- d.args: cell arguments, one cell each (posward from the setting)";
-  cur      = store.setCellText(cur, home, kHomeDesc);
-  manifold = store.rebuildManifold(cur);
+  if (const auto have =
+          manifold.textOf(home, static_cast<const SpanReader &>(store));
+      have.empty() || "home" == have) {
+    cur      = store.setCellText(cur, home, kHomeDesc);
+    manifold = store.rebuildManifold(cur);
+  }
 
   // Mint store-level notes cell off home along +d.notes
   const auto storeNoteCell =
@@ -3720,6 +3740,12 @@ LayoutConfig LayoutConfig::fromStore(const Store &store) {
   cfg.zigzag.minReadableTextPx = static_cast<float>(
       model.getDouble(settings::kZigzagMinReadableTextPx,
                       static_cast<double>(cfg.zigzag.minReadableTextPx)));
+  cfg.zigzag.axisProbeCells =
+      std::max<std::int64_t>(1, model.getInt64(settings::kZigzagAxisProbeCells,
+                                               cfg.zigzag.axisProbeCells));
+  cfg.zigzag.cardLabelMaxLines = std::max<std::int64_t>(
+      1, model.getInt64(settings::kZigzagCardLabelMaxLines,
+                        cfg.zigzag.cardLabelMaxLines));
 
   cfg.bridge = BridgeRuntimeConfig::fromSystemDocs(store);
 

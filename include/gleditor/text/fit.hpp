@@ -46,4 +46,22 @@ struct FittedText {
                              const TextFit &constraints,
                              ShapingCache *cache = nullptr);
 
+/// The top of @p fitted when it is drawn centred in a box, given the top
+/// @p singleLineTop a single line of height @p lineBox would have there. One
+/// line keeps that top. A block of lines is centred by its own height instead,
+/// and never starts above the box: put at a single line's top, the first line
+/// of a tall block began at the box's middle and the rest ran out of its
+/// bottom, leaving a blank band above the text.
+[[nodiscard]] inline float centredBlockTop(const float boxBottom,
+                                           const float boxHeight,
+                                           const float singleLineTop,
+                                           const float lineBox,
+                                           const FittedText &fitted) noexcept {
+  if (fitted.lines <= 1) {
+    return singleLineTop;
+  }
+  const float top = singleLineTop + ((fitted.heightPx - lineBox) * 0.5F);
+  return top < boxBottom + boxHeight ? top : boxBottom + boxHeight;
+}
+
 } // namespace gleditor::text

@@ -420,3 +420,37 @@ TEST_F(TextFitTest, EndEllipsisLineRangeExcludesOmittedSource) {
 }
 
 } // namespace
+
+namespace {
+
+using namespace gleditor::text;
+
+TEST(CenteredBlockTopTest, OneLineKeepsItsTop) {
+  FittedText one;
+  one.lines    = 1;
+  one.heightPx = 20.0F;
+  EXPECT_EQ(centredBlockTop(0.0F, 100.0F, 60.0F, 18.0F, one), 60.0F);
+}
+
+TEST(CenteredBlockTopTest, ABlockTheHeightOfItsBoxStartsAtTheBoxTop) {
+  // A single line's top sits mid-box in a tall box; a block as tall as the box
+  // must start at the box's top, not hang from the middle.
+  FittedText block;
+  block.lines               = 5;
+  block.heightPx            = 100.0F;
+  const float singleLineTop = 50.0F + 9.0F; // centre plus half a line
+  EXPECT_FLOAT_EQ(centredBlockTop(0.0F, 100.0F, singleLineTop, 18.0F, block),
+                  100.0F);
+}
+
+TEST(CenteredBlockTopTest, AShortBlockIsCentredAndATallOneIsHeldAtTheTop) {
+  FittedText block;
+  block.lines    = 3;
+  block.heightPx = 60.0F;
+  EXPECT_FLOAT_EQ(centredBlockTop(0.0F, 100.0F, 59.0F, 18.0F, block),
+                  59.0F + 21.0F); // centre 50 + half of 60
+  block.heightPx = 400.0F;
+  EXPECT_FLOAT_EQ(centredBlockTop(0.0F, 100.0F, 59.0F, 18.0F, block), 100.0F);
+}
+
+} // namespace

@@ -571,6 +571,8 @@ void Canvas::addText(RenderState &state, const ui::Rect box,
             : box.bottom + std::round((box.height - capHeight) * 0.5F);
     drawTop  = baselineY + fm.ascent;
     drawLeft = box.left + std::round((box.width - fitted.widthPx) * 0.5F);
+    drawTop  = text::centredBlockTop(box.bottom, box.height, drawTop,
+                                     fm.ascent + std::abs(fm.descent), fitted);
   }
   drawText(state, drawLeft, drawTop, fitted.shaping, colour, background);
 }

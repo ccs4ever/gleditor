@@ -364,61 +364,77 @@ TEST(SystemSliceTest, ASentenceThatMentionsRangesIsNotTheGeneratedRangeText) {
 }
 
 TEST(SystemSliceTest, EveryRegistryRowIsStableOverTenRefreshesInEveryShape) {
-  xanadu::Store store;
-  store.setSystem(true);
-  xanadu::initializeSystemStore(store, SystemDocKind::Settings);
-  const auto model    = SystemStoreModel::fromStore(store);
-  const auto notesDim = store.rebuildManifold(store.primaryCurrentVersion())
-                            .dimensionNamed(xanadu::kDimNotes, store);
-  ASSERT_TRUE(notesDim.has_value());
+  // Each call re-reads the whole store, so a store of every row makes every
+  // refresh cost the registry's size. The rows are batched into small stores
+  // instead -- the same coverage for a fraction of the folding, as in
+  // LimitsRangeTest.TheReaderAndTheEditorAgreeOnEveryBound.
+  constexpr std::size_t kRowsPerStore = 12;
   std::map<std::string, xanadu::SettingSpec> specs;
   for (auto &spec : xanadu::defaultSettingSpecs(SystemDocKind::Settings)) {
     specs.emplace(spec.name, spec);
   }
-  const auto write = [&](const zigzag::CellRef master,
-                         const std::string &text) {
-    const auto head = store.primaryCurrentVersion();
-    const auto cell = store.rebuildManifold(head).linked(master, *notesDim);
-    ASSERT_TRUE(cell.has_value());
-    store.repointCurrentVersion(store.setCellText(head, *cell, text));
-  };
-  const auto read = [&](const zigzag::CellRef master) {
-    const auto head   = store.primaryCurrentVersion();
-    const auto folded = store.rebuildManifold(head);
-    return folded.textOf(*folded.linked(master, *notesDim),
-                         static_cast<const xanadu::SpanReader &>(store));
-  };
-  std::size_t checked = 0;
+  std::vector<std::string> keys;
   for (const auto &row : xanadu::limitRegistry()) {
-    const auto &spec = specs.at(std::string{row.key});
-    const auto entry = model.find(row.key);
-    ASSERT_TRUE(entry.has_value()) << row.key;
-    const auto master = entry->nameCell;
-    const auto cut    = spec.notes.rfind("; range: ");
-    ASSERT_NE(cut, std::string::npos) << row.key;
-    const auto head = spec.notes.substr(0, cut);
-    // What the notes are written as, and what ten refreshes must leave.
-    const std::vector<std::pair<std::string, std::string>> shapes{
-        {spec.notes, spec.notes},
-        {spec.notes + " -- mine, after the range",
-         spec.notes + " -- mine, after the range"},
-        {head + "; range: 3 to 4 -- mine", spec.notes + " -- mine"},
-        {head, spec.notes},
+    keys.emplace_back(row.key);
+  }
+  std::size_t checked = 0;
+  for (std::size_t first = 0; first < keys.size(); first += kRowsPerStore) {
+    const auto last = std::min(keys.size(), first + kRowsPerStore);
+    xanadu::Store store;
+    store.setSystem(true);
+    auto head =
+        xanadu::initializeSystemStoreGenesis(store, SystemDocKind::Settings);
+    for (auto at = first; at < last; ++at) {
+      head = xanadu::ensureSetting(store, head, specs.at(keys[at]));
+    }
+    store.repointCurrentVersion(head);
+    const auto model = SystemStoreModel::fromStore(store);
+    const auto notesDim =
+        store.rebuildManifold(head).dimensionNamed(xanadu::kDimNotes, store);
+    ASSERT_TRUE(notesDim.has_value());
+    const auto write = [&](const zigzag::CellRef master,
+                           const std::string &text) {
+      const auto now  = store.primaryCurrentVersion();
+      const auto cell = store.rebuildManifold(now).linked(master, *notesDim);
+      ASSERT_TRUE(cell.has_value());
+      store.repointCurrentVersion(store.setCellText(now, *cell, text));
     };
-    for (const auto &[written, settled] : shapes) {
-      write(master, written);
-      for (int round = 0; round < 10; ++round) {
-        const auto before = store.primaryCurrentVersion();
-        store.repointCurrentVersion(xanadu::ensureSetting(store, before, spec));
-        if (round > 0) {
-          EXPECT_EQ(store.primaryCurrentVersion(), before) << row.key;
+    const auto read = [&](const zigzag::CellRef master) {
+      const auto folded = store.rebuildManifold(store.primaryCurrentVersion());
+      return folded.textOf(*folded.linked(master, *notesDim),
+                           static_cast<const xanadu::SpanReader &>(store));
+    };
+    for (auto at = first; at < last; ++at) {
+      const auto &spec = specs.at(keys[at]);
+      const auto entry = model.find(keys[at]);
+      ASSERT_TRUE(entry.has_value()) << keys[at];
+      const auto master = entry->nameCell;
+      const auto cut    = spec.notes.rfind("; range: ");
+      ASSERT_NE(cut, std::string::npos) << keys[at];
+      const auto before = spec.notes.substr(0, cut);
+      // What the notes are written as, and what ten refreshes must leave.
+      const std::vector<std::pair<std::string, std::string>> shapes{
+          {spec.notes, spec.notes},
+          {spec.notes + " -- mine, after the range",
+           spec.notes + " -- mine, after the range"},
+          {before + "; range: 3 to 4 -- mine", spec.notes + " -- mine"},
+          {before, spec.notes},
+      };
+      for (const auto &[written, settled] : shapes) {
+        write(master, written);
+        for (int round = 0; round < 10; ++round) {
+          const auto was = store.primaryCurrentVersion();
+          store.repointCurrentVersion(xanadu::ensureSetting(store, was, spec));
+          if (round > 0) {
+            EXPECT_EQ(store.primaryCurrentVersion(), was) << keys[at];
+          }
+          EXPECT_EQ(read(master), settled) << keys[at] << " round " << round;
         }
-        EXPECT_EQ(read(master), settled) << row.key << " round " << round;
+        ++checked;
       }
-      ++checked;
     }
   }
-  EXPECT_EQ(checked, xanadu::limitRegistry().size() * 4);
+  EXPECT_EQ(checked, keys.size() * 4);
 }
 
 TEST(SystemSliceTest, ANoteOnASettingTheUserAddedIsNeverTouched) {

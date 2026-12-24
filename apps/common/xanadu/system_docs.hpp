@@ -232,6 +232,10 @@ inline constexpr std::string_view kZigzagHudVerticalPaddingPx =
     "zigzag.hudVerticalPaddingPx";
 inline constexpr std::string_view kZigzagHudColumnGapPx =
     "zigzag.hudColumnGapPx";
+inline constexpr std::string_view kZigzagAxisProbeCells =
+    "zigzag.axisProbeCells";
+inline constexpr std::string_view kZigzagCardLabelMaxLines =
+    "zigzag.cardLabelMaxLines";
 inline constexpr std::string_view kZigzagMinReadableTextPx =
     "zigzag.minReadableTextPx";
 inline constexpr std::string_view kZigzagConnectionBeamWidthPx =
@@ -1295,6 +1299,13 @@ struct ZigzagPresentationConfig {
   /// a presentation embedded beside a page. Below it the presentation is
   /// scaled up; zero leaves it at the page's own scale.
   float minReadableTextPx{14.0F};
+  /// Cells counted along each of home's dimensions when a slice with no saved
+  /// view picks its axes. The work is this times home's dimension count,
+  /// however large the slice is; a longer rank counts as this many.
+  std::int64_t axisProbeCells{1024};
+  /// Lines a card's label may wrap to in the content view, before it ends in
+  /// an ellipsis. The topology view is always one line.
+  std::int64_t cardLabelMaxLines{3};
 
   // A byte-wise memcmp is unsafe here: +0.0F and -0.0F compare equal but
   // have different bit patterns, so field-wise == is the correct notion of
@@ -1310,7 +1321,9 @@ struct ZigzagPresentationConfig {
            hudVerticalPaddingPx == other.hudVerticalPaddingPx &&
            hudColumnGapPx == other.hudColumnGapPx &&
            connectionBeamWidthPx == other.connectionBeamWidthPx &&
-           minReadableTextPx == other.minReadableTextPx;
+           minReadableTextPx == other.minReadableTextPx &&
+           axisProbeCells == other.axisProbeCells &&
+           cardLabelMaxLines == other.cardLabelMaxLines;
   }
 };
 

@@ -1787,18 +1787,23 @@ void Session::repointSystemDoc(const SystemDocKind kind,
   }
 }
 
-MicroversionId Session::openSystemDoc(const SystemDocKind kind) {
-  const auto sIdx = systemStoreIndex(kind);
-  auto &st        = store(sIdx);
-  auto ver        = st.primaryCurrentVersion();
+MicroversionId Session::systemDocHead(const SystemDocKind kind) {
+  auto &st = store(systemStoreIndex(kind));
+  auto ver = st.primaryCurrentVersion();
   if (ver.isZero()) {
     ver = st.latest();
   }
+  return ver;
+}
+
+MicroversionId Session::openSystemDoc(const SystemDocKind kind) {
+  const auto sIdx = systemStoreIndex(kind);
   for (auto &i : open) {
     if (i.storeIndex == sIdx) {
       return i.version;
     }
   }
+  const auto ver = systemDocHead(kind);
   viewOpened(ver, sIdx);
   return ver;
 }
