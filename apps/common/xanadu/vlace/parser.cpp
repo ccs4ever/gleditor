@@ -713,8 +713,78 @@ Expr Parser::desugarList(std::vector<Expr> elems, SourceLocation loc) {
   return acc;
 }
 
+// The parenthesis arm recurses through parseExpr once per bracket, so the
+// arms that do not nest are out of line: the frame a deep run of brackets
+// holds is this one, not theirs (design/projects/limits-as-settings.md §7.12).
 std::expected<Expr, ParseError> Parser::parseAtom() {
   const SourceLocation loc = cur_.loc;
+  switch (cur_.kind) {
+  case TokenKind::OpenParen: {
+    advance();
+    // "(op)" operator section as a function value.
+    if ((cur_.kind == TokenKind::Operator || cur_.kind == TokenKind::Dot) &&
+        next_.kind == TokenKind::CloseParen)
+      return parseOperatorSection(loc);
+    auto first = parseExpr();
+    if (!first) return std::unexpected(first.error());
+    if (match(TokenKind::CloseParen)) {
+      return first; // grouping
+    }
+    return parseTupleRest(std::move(*first), loc);
+  }
+  case TokenKind::OpenBracket:
+    return parseListLiteral(loc);
+  default:
+    return parseAtomLeaf(loc);
+  }
+}
+
+[[gnu::noinline]] std::expected<Expr, ParseError>
+Parser::parseOperatorSection(const SourceLocation loc) {
+  std::string op(cur_.text);
+  advance();
+  advance(); // )
+  return makeExpr(EVar{.name = op}, loc);
+}
+
+// Tuple: (a, b, ...) -- needs >= 1 comma.
+[[gnu::noinline]] std::expected<Expr, ParseError>
+Parser::parseTupleRest(Expr first, const SourceLocation loc) {
+  if (cur_.kind == TokenKind::Comma) {
+    std::vector<Expr> elems;
+    elems.push_back(std::move(first));
+    while (match(TokenKind::Comma)) {
+      auto e = parseExpr();
+      if (!e) return std::unexpected(e.error());
+      elems.push_back(std::move(*e));
+    }
+    auto cp = expect(TokenKind::CloseParen, ") to close tuple");
+    if (!cp) return std::unexpected(cp.error());
+    return makeExpr(ETuple{.elems = std::move(elems)}, loc);
+  }
+  return err(CompileError::UnexpectedToken, "expected ) or , in parentheses",
+             cur_.loc);
+}
+
+[[gnu::noinline]] std::expected<Expr, ParseError>
+Parser::parseListLiteral(const SourceLocation loc) {
+  advance();
+  std::vector<Expr> elems;
+  if (cur_.kind != TokenKind::CloseBracket) {
+    for (;;) {
+      auto e = parseExpr();
+      if (!e) return std::unexpected(e.error());
+      elems.push_back(std::move(*e));
+      if (!match(TokenKind::Comma)) break;
+    }
+  }
+  auto cb = expect(TokenKind::CloseBracket, "] to close list");
+  if (!cb) return std::unexpected(cb.error());
+  return desugarList(std::move(elems), loc);
+}
+
+[[gnu::noinline]] std::expected<Expr, ParseError>
+Parser::parseAtomLeaf(const SourceLocation loc) {
   switch (cur_.kind) {
   case TokenKind::Identifier: {
     std::string n(cur_.text);
@@ -749,52 +819,6 @@ std::expected<Expr, ParseError> Parser::parseAtom() {
     advance();
     return err(CompileError::UnexpectedToken,
                "'_' is a pattern wildcard, not an expression", loc);
-  case TokenKind::OpenParen: {
-    advance();
-    // "(op)" operator section as a function value.
-    if ((cur_.kind == TokenKind::Operator || cur_.kind == TokenKind::Dot) &&
-        next_.kind == TokenKind::CloseParen) {
-      std::string op(cur_.text);
-      advance();
-      advance(); // )
-      return makeExpr(EVar{.name = op}, loc);
-    }
-    auto first = parseExpr();
-    if (!first) return std::unexpected(first.error());
-    if (match(TokenKind::CloseParen)) {
-      return first; // grouping
-    }
-    // Tuple: (a, b, ...) -- needs >= 1 comma.
-    if (cur_.kind == TokenKind::Comma) {
-      std::vector<Expr> elems;
-      elems.push_back(std::move(*first));
-      while (match(TokenKind::Comma)) {
-        auto e = parseExpr();
-        if (!e) return std::unexpected(e.error());
-        elems.push_back(std::move(*e));
-      }
-      auto cp = expect(TokenKind::CloseParen, ") to close tuple");
-      if (!cp) return std::unexpected(cp.error());
-      return makeExpr(ETuple{.elems = std::move(elems)}, loc);
-    }
-    return err(CompileError::UnexpectedToken, "expected ) or , in parentheses",
-               cur_.loc);
-  }
-  case TokenKind::OpenBracket: {
-    advance();
-    std::vector<Expr> elems;
-    if (cur_.kind != TokenKind::CloseBracket) {
-      for (;;) {
-        auto e = parseExpr();
-        if (!e) return std::unexpected(e.error());
-        elems.push_back(std::move(*e));
-        if (!match(TokenKind::Comma)) break;
-      }
-    }
-    auto cb = expect(TokenKind::CloseBracket, "] to close list");
-    if (!cb) return std::unexpected(cb.error());
-    return desugarList(std::move(elems), loc);
-  }
   default:
     return err(CompileError::UnexpectedToken,
                std::string("unexpected '") +
@@ -975,8 +999,73 @@ std::expected<Pattern, ParseError> Parser::parseAppPattern() {
   return parseAtomPattern();
 }
 
+// The bracket arms recurse through parsePattern once per level, so the arms
+// that do not nest are out of line (design/projects/limits-as-settings.md
+// §7.12).
 std::expected<Pattern, ParseError> Parser::parseAtomPattern() {
   const SourceLocation loc = cur_.loc;
+  switch (cur_.kind) {
+  case TokenKind::OpenParen: {
+    advance();
+    auto first = parsePattern();
+    if (!first) return std::unexpected(first.error());
+    if (match(TokenKind::CloseParen)) {
+      return first;
+    }
+    return parseTuplePatternRest(std::move(*first), loc);
+  }
+  case TokenKind::OpenBracket:
+    return parseListPattern(loc);
+  default:
+    return parseAtomPatternLeaf(loc);
+  }
+}
+
+[[gnu::noinline]] std::expected<Pattern, ParseError>
+Parser::parseTuplePatternRest(Pattern first, const SourceLocation loc) {
+  if (cur_.kind == TokenKind::Comma) {
+    PTuple tup;
+    tup.elems.push_back(std::move(first));
+    while (match(TokenKind::Comma)) {
+      auto p = parsePattern();
+      if (!p) return std::unexpected(p.error());
+      tup.elems.push_back(std::move(*p));
+    }
+    auto cp = expect(TokenKind::CloseParen, ") to close tuple pattern");
+    if (!cp) return std::unexpected(cp.error());
+    return makePat(std::move(tup), loc);
+  }
+  return err(CompileError::UnexpectedToken, "expected ) or , in pattern",
+             cur_.loc);
+}
+
+[[gnu::noinline]] std::expected<Pattern, ParseError>
+Parser::parseListPattern(const SourceLocation loc) {
+  advance();
+  // [a, b] => Cons a (Cons b Nil)
+  std::vector<Pattern> elems;
+  if (cur_.kind != TokenKind::CloseBracket) {
+    for (;;) {
+      auto p = parsePattern();
+      if (!p) return std::unexpected(p.error());
+      elems.push_back(std::move(*p));
+      if (!match(TokenKind::Comma)) break;
+    }
+  }
+  auto cb = expect(TokenKind::CloseBracket, "] to close list pattern");
+  if (!cb) return std::unexpected(cb.error());
+  Pattern acc = makePat(PConstructor{.ctor = "Nil", .args = {}}, loc);
+  for (auto it = elems.rbegin(); it != elems.rend(); ++it) {
+    std::vector<Pattern> args;
+    args.push_back(std::move(*it));
+    args.push_back(std::move(acc));
+    acc = makePat(PConstructor{.ctor = "Cons", .args = std::move(args)}, loc);
+  }
+  return acc;
+}
+
+[[gnu::noinline]] std::expected<Pattern, ParseError>
+Parser::parseAtomPatternLeaf(const SourceLocation loc) {
   switch (cur_.kind) {
   case TokenKind::Underscore:
     advance();
@@ -998,51 +1087,6 @@ std::expected<Pattern, ParseError> Parser::parseAtomPattern() {
     Literal lit = literalFromToken(cur_);
     advance();
     return makePat(PLiteral{.lit = std::move(lit)}, loc);
-  }
-  case TokenKind::OpenParen: {
-    advance();
-    auto first = parsePattern();
-    if (!first) return std::unexpected(first.error());
-    if (match(TokenKind::CloseParen)) {
-      return first;
-    }
-    if (cur_.kind == TokenKind::Comma) {
-      PTuple tup;
-      tup.elems.push_back(std::move(*first));
-      while (match(TokenKind::Comma)) {
-        auto p = parsePattern();
-        if (!p) return std::unexpected(p.error());
-        tup.elems.push_back(std::move(*p));
-      }
-      auto cp = expect(TokenKind::CloseParen, ") to close tuple pattern");
-      if (!cp) return std::unexpected(cp.error());
-      return makePat(std::move(tup), loc);
-    }
-    return err(CompileError::UnexpectedToken, "expected ) or , in pattern",
-               cur_.loc);
-  }
-  case TokenKind::OpenBracket: {
-    advance();
-    // [a, b] => Cons a (Cons b Nil)
-    std::vector<Pattern> elems;
-    if (cur_.kind != TokenKind::CloseBracket) {
-      for (;;) {
-        auto p = parsePattern();
-        if (!p) return std::unexpected(p.error());
-        elems.push_back(std::move(*p));
-        if (!match(TokenKind::Comma)) break;
-      }
-    }
-    auto cb = expect(TokenKind::CloseBracket, "] to close list pattern");
-    if (!cb) return std::unexpected(cb.error());
-    Pattern acc = makePat(PConstructor{.ctor = "Nil", .args = {}}, loc);
-    for (auto it = elems.rbegin(); it != elems.rend(); ++it) {
-      std::vector<Pattern> args;
-      args.push_back(std::move(*it));
-      args.push_back(std::move(acc));
-      acc = makePat(PConstructor{.ctor = "Cons", .args = std::move(args)}, loc);
-    }
-    return acc;
   }
   default:
     return err(CompileError::UnexpectedToken, "expected a pattern", loc);

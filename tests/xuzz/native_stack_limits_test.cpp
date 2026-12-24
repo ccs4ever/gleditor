@@ -622,4 +622,20 @@ TEST_F(NativeStackLimits, EveryDefaultSitsWithinItsMax) {
   }
 }
 
+// A program of bare brackets 1001 to 2000 deep has no AST depth, so before
+// card L4 it parsed (the parser allowed twice the row), checked and ran. It
+// still does, on the main thread's stack and on a worker's.
+TEST_F(NativeStackLimits, BareBracketsBeyondTheRowStillRunInVlace) {
+  const auto run = [] {
+    const auto outcome = viaVlace(rep("(", "1", ")", 1500));
+    return std::string{outcome.ok ? "ok" : outcome.text};
+  };
+  const auto main = inChildMainThread(kNativeStackBytes, run);
+  EXPECT_TRUE(main.exitedCleanly) << main.signal;
+  EXPECT_EQ(main.report, "ok");
+  const auto worker = inChildOnStack(kNativeStackBytes, run);
+  EXPECT_TRUE(worker.exitedCleanly) << worker.signal;
+  EXPECT_EQ(worker.report, "ok");
+}
+
 } // namespace

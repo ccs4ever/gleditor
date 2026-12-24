@@ -45,9 +45,11 @@ struct VlaceLimits {
   std::size_t maxDepth{512};
   /// How deeply one expression may nest before the type checker and lowering
   /// refuse it: both recurse on the host stack, one frame set per level. The
-  /// parser's own bound is this row too (it was twice this until card L4
-  /// measured a parse level at 2.8 KiB, so twice the row overran the
-  /// native-stack budget). A long flat list literal is not limited by it.
+  /// parser's own bound is twice this, because a parse level costs far less
+  /// stack (about 1.7 KiB, after card L4 took the arms that do not nest out of
+  /// `parseAtom`); bare brackets 1001 to 2000 deep make no AST depth, so such a
+  /// program parses, checks and lowers. A long flat list literal is not
+  /// limited by it.
   std::size_t maxExprNesting{1000};
   /// Closure values a run may create: the ceiling a run raises the VM's own
   /// (65'536) to, because a lazy program makes two per thunk.
@@ -79,8 +81,7 @@ inline constexpr std::array kVlaceLimitRows{
         kVlaceExprMaxNestingKey, "levels",
         "how deeply one vlace expression may nest before the checker and "
         "lowering refuse it",
-        "the parser, the checker and lowering each recurse once per level on "
-        "the host stack",
+        "both recurse on the host stack; parsing allows twice this",
         nativeDepthBounds(4096)),
     limitRow<&VlaceLimits::maxClosureValues>(
         kVlaceClosureValuesKey, "values",
@@ -100,10 +101,9 @@ inline constexpr std::array kVlaceLimitRows{
 [[nodiscard]] inline std::size_t exprNestingLimit() {
   return vlaceSnapshot().get()->maxExprNesting;
 }
-/// The parser's own bound: the same row, so a bracket, a pattern or a type
-/// nests no deeper than an expression does.
+/// The parser's own bound, larger because a parse level costs far less stack.
 [[nodiscard]] inline std::size_t parseNestingLimit() {
-  return exprNestingLimit();
+  return 2 * exprNestingLimit();
 }
 using ScopedVlaceLimits = ScopedLimitSnapshot<VlaceLimits>;
 

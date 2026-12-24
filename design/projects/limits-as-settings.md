@@ -1498,7 +1498,7 @@ times `max`, against the 4 MiB budget).
 | `vprolog.parse.max_nesting` (new)      | list                     |   2433 |     2560 |    1024 |       - |    1638 | 3.80 MiB |
 | `mesh.result.max_prolog_nesting` (new) | term (parse-dominated)   |   2177 |     2560 |     512 |   const |    1638 | 3.40 MiB |
 | `vicon.parse.max_nesting` (new)        | `if`                     |   2081 |     2304 |     256 |       - |    1820 | 3.61 MiB |
-| `vlace.expr.max_nesting`               | paren                    |   2833 |     4096 |    1000 |   int64 |    1024 | 2.77 MiB |
+| `vlace.expr.max_nesting`               | paren                    |   3425 |     4096 |    1000 |   int64 |    1024 | 3.34 MiB |
 | `mesh.result.max_vlace_nesting` (new)  | list spine               |    369 |     1024 |     512 |   const |    4096 | 1.44 MiB |
 | `vagent.parse.max_depth`               | paren                    |   2321 |     5120 |     256 |   int64 |     819 | 1.81 MiB |
 | `vagent.compile.max_depth`             | `1 + 1 + ...`            |   4145 |     5120 |     256 |   int64 |     819 | 3.24 MiB |
@@ -1556,10 +1556,13 @@ lost the row on the way out; the vagent scalar compiler reported a depth stop un
 
 **Deviations from the brief.**
 
-- `vlace.expr.max_nesting` no longer lets the parser go to twice the row. At 2.8 KiB a level, 2000
-  levels was 5.7 MiB, over the budget, and the checker and lowering refuse at 1000 anyway; a program
-  of 1001 to 2000 brackets that parsed and was then refused by the checker (`BudgetExhausted`) is
-  now refused by the parser, with the same row.
+- `vlace.expr.max_nesting` still lets the parser go to twice the row. A program of bare brackets
+  1001 to 2000 deep makes no AST depth, so before L4 it parsed, checked, lowered and ran; the other
+  forms (nested `let`, `if`, `fn`, application) make AST depth and were refused by the checker at
+  1000\. To keep the bare-bracket form, `parseAtom` and `parseAtomPattern` now send the arms that do
+  not nest to `[[gnu::noinline]]` members, so a parse level is 1.7 KiB and the measured cost of one
+  row unit (two parse levels) is 3.4 KiB, inside the 4096 declared. A test runs 1500 bare brackets
+  on the main thread and a worker.
 - Three constants in `frontend_runner.cpp` (VPL enclosure 64, Prolog result 512, Vlace result 512)
   are rows now (`mesh.result.*`, `nesting_limits.hpp`), the defaults unchanged, as §7.6 left them to
   this card. Likewise two new rows, `lens.union.max_nesting` and `config.json.max_nesting`, for
