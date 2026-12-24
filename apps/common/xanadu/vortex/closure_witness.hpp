@@ -46,7 +46,8 @@ void witnessClosureRoot(VortexCore &core, CellRef root);
 
 /// Takes the witness again for each of @p cells that is a closure root with
 /// one: for the roots a move re-minted under new numbers, whose copied box
-/// still holds the epoch of the cell they replaced. Other cells are left alone.
+/// still holds the epoch of the cell they replaced. Other cells, and closures a
+/// module holds, are left alone.
 void refreshClosureWitnesses(VortexCore &core, std::span<const CellRef> cells);
 
 /// Marks each of @p cells that is a closure root with a witness as a module's

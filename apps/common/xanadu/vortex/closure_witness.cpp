@@ -42,7 +42,9 @@ void refreshClosureWitnesses(VortexCore &core,
   for (const auto cell : cells) {
     if (!arena.contains(cell)) continue;
     const auto box = arena.linked(cell, *edge, DimVector::POS);
-    if (box && isClosureValueRoot(core, cell)) arena.refreshWitness(*box, cell);
+    if (box && arena.asInt64(*box) != kModuleWitness &&
+        isClosureValueRoot(core, cell))
+      arena.refreshWitness(*box, cell);
   }
 }
 

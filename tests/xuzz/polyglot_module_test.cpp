@@ -821,10 +821,49 @@ TEST(PolyglotModuleTest, AVlaceAnswerComesBackFullyEvaluated) {
   auto [scope2, done2] = answer("nats", 0);
   const auto *failed   = std::get_if<abi::Failed>(&done2.outcome);
   ASSERT_NE(failed, nullptr);
-  EXPECT_NE(failed->fault.message.find("more than 10000 parts"),
+  EXPECT_NE(failed->fault.message.find("vortex.lazy.max_deep_nodes"),
             std::string::npos)
       << failed->fault.message;
   EXPECT_TRUE(scope2->end(abi::ScopeEnd::Rollback));
+}
+
+TEST(PolyglotModuleTest, TheDeepNodeSettingBoundsAVlaceAnswer) {
+  // vortex.lazy.max_deep_nodes, as the building VM holds it, bounds how many
+  // parts an answer may have: here 50, so 20 elements (40 parts) come back
+  // and 100 do not.
+  Polyglot f;
+  f.source.vm.setLazyLimits({.maxDeepNodes = 50});
+  const auto fun = f.sourceFun(
+      "upto n = if n == 0 then [] else n : upto (n - 1);\n", "vlace:bounded");
+  const auto at = f.instantiate(fun);
+  EXPECT_EQ(
+      f.call(fun, at, "vlace:bounded", "upto", {abi::Value{std::int64_t{3}}}),
+      (std::vector<std::int64_t>{3, 2, 1}));
+  EXPECT_EQ(
+      f.call(fun, at, "vlace:bounded", "upto", {abi::Value{std::int64_t{20}}})
+          .size(),
+      20U);
+  auto symbol =
+      f.context->resolve(fun.set, "vlace:bounded", abi::ExportKey{"upto"});
+  ASSERT_TRUE(symbol) << symbol.error().message;
+  auto callee = f.context->bind(*symbol, at);
+  std::ignore = f.context->release(*symbol);
+  ASSERT_TRUE(callee) << callee.error().message;
+  const std::array<abi::Value, 1> args{abi::Value{std::int64_t{100}}};
+  auto scope         = f.context->beginScope({});
+  const auto done    = f.context->invoke(*scope, {.callee       = *callee,
+                                                  .positional   = args,
+                                                  .named        = {},
+                                                  .budget       = {},
+                                                  .cancellation = {}});
+  const auto *failed = std::get_if<abi::Failed>(&done.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_NE(failed->fault.message.find("more than 50 parts"), std::string::npos)
+      << failed->fault.message;
+  EXPECT_NE(failed->fault.message.find("vortex.lazy.max_deep_nodes"),
+            std::string::npos)
+      << failed->fault.message;
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
 }
 
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
