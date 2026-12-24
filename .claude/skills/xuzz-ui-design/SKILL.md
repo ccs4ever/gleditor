@@ -94,8 +94,8 @@ pull against each other, readable text wins, then alignment of the thing being f
 
 **Nothing is hardcoded.** Every action has a default chord in `system://keymap` and a Vortex routine
 behind it. Every spacing, timing, colour and threshold a user could want to change is read live from
-a system xanadoc, with an entry in `defaultSettingSpecs()`. A number written into a layout routine
-is a finding.
+a system store, with an entry in `defaultSettingSpecs()`. A number written into a layout routine is
+a finding.
 
 **The render path does not allocate or block.** No heap allocation in a hot draw loop, no network or
 content resolution on the UI thread, and a settled frame shapes no text.

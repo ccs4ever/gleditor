@@ -22,9 +22,9 @@ does; code that looks as if it should work is not a pass.
   finding, not a pass.
 
 - **Headless always** (AGENTS.md). Use `make`'s environment or set it yourself, and give every run
-  its **own** configuration and data directories: system xanadocs are read through the open
-  document's permascroll, so a configuration shared across runs with different permascrolls silently
-  loads no key bindings.
+  its **own** configuration and data directories: system stores are read through the open document's
+  permascroll, so a configuration shared across runs with different permascrolls silently loads no
+  key bindings.
 
   ```sh
   run=$(mktemp -d)
@@ -84,8 +84,8 @@ parent agent. Each subagent works in its own run directory and edits no product 
    the journey headless, keeping evidence, and classify every step (Pass, Fail, No affordance,
    Missing, Harness gap).
 1. **Persistence auditor.** Owns J5 and the save half of every journey: `store-dump` (`xudu-dump`)
-   before closing and after reopening, the permascroll and system xanadocs, and whether caret,
-   camera, slice focus, pouch items, selected link, calculated views and asserted rules come back.
+   before closing and after reopening, the permascroll and system stores, and whether caret, camera,
+   slice focus, pouch items, selected link, calculated views and asserted rules come back.
 1. **Keyboard and accessibility reviewer.** Repeats each passing graphical journey with the keyboard
    and the accessibility tree alone: every step reachable without the pointer, every control named,
    focus never lost. For REPL journeys, checks that commands, errors and solutions are readable in

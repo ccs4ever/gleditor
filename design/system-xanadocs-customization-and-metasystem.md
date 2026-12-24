@@ -1,5 +1,10 @@
 # System Xanadocs for Universal Customization & Metasystem State
 
+> **Owner ruling 2026-12-23:** "every system store should abandon the xanadoc representation in
+> favor of a zigzag slice." Below, "System Xanadoc" names a system store, which is a ZigZag slice
+> and nothing else: the text page (Schema and Purpose, Notes) this document once describes is
+> retired. See §3.4 and §6.1.
+
 ## 1. Executive Summary & The Nelsonian Metasystem Principle
 
 In classical computing environments, a rigid boundary separates "documents" (user data) from
@@ -298,41 +303,36 @@ To reflect authentic Xanadulogical reality:
      recalculating toast layout vectors, or updating UI font descriptions without restarting the
      process.
 
-### 3.4 First-Class Introspection: Opening & Editing System Xanadocs Live
+### 3.4 First-Class Introspection: Opening & Editing System Stores Live
 
-While System Xanadocs operate headlessly behind the scenes by default to power the UI, they are
-**fully openable, inspectable, and editable as standard xanadocs**. In Nelsonian architecture, there
-are no black boxes.
+Owner ruling 2026-12-23: every system store is represented only as a ZigZag slice. The text page
+that earlier builds put beside the slice (a "Schema and Purpose" page and a "Notes" page) is
+retired. System stores still operate headlessly behind the scenes, and are **fully openable,
+inspectable, and editable** as slices. In Nelsonian architecture, there are no black boxes.
 
 1. **Zero Special-Cased Dialogs**:
 
-   - Instead of sequestering configuration behind rigid graphical preference panes, an author can
-     open any system xanadoc (e.g. `system://keymap`, `system://settings`, `system://layout`)
-     directly into the document row via `Ctrl+O` or command line.
-   - The document renders as a normal 3D quad at $Z = 0$, titled with its canonical URI (e.g.
-     `⚙ system://keymap`).
+   - An author opens any system store (`system://keymap`, `system://settings`, `system://layout`,
+     `system://ui`, `system://pouches`) through the open-document command (`Ctrl+O`), the
+     `--system-doc` option, a link, or a saved session that had one open. Every route lands on the
+     store's slice with the keyboard in ZigZag; none shows a page, and none builds a replacement
+     panel or list.
+   - `Session::viewOpened` selects the slice structure for a system store, so the view of a store
+     that an earlier build wrote (with its page) shows no text either. The old page stays in the
+     append-only store, unused. If its text differs from what the generator wrote (more than the two
+     inserts and one break), one `xuzz.system` warning names the store kind, without the text.
 
-1. **Interactive Live Typing & Hot Reload**:
+1. **Interactive Live Editing & Hot Reload**:
 
-   - The user can click anywhere in the system document and edit its text using standard caret
-     movements, deletions, typing, and transclusions.
-   - Every keystroke appends to the author's `UserPermascroll` and records an operation in the
-     system store.
-   - Because it is a System Xanadoc, the current version automatically advances with each edit
-     ($|currentVersions| = 1$), and the engine hot-reloads the updated concatext immediately:
-     - Changing `quit: Ctrl+Q` to `quit: Ctrl+X` in `system://keymap` dynamically updates
-       `CommandTable` live while typing.
-     - Tweaking `ui.font.size: 11` to `14` in `system://settings` instantly updates font faces
-       across the interface.
-     - Moving `notifications.offset_x` in `system://layout` shifts toast placement in real time.
+   - A setting's value, group and Notes are cells; editing one appends to the author's
+     `UserPermascroll` and records an operation in the system store.
+   - Because it is a system store, the current version automatically advances with each edit
+     ($|currentVersions| = 1$), and the engine hot-reloads the updated settings.
 
 1. **Hypertime Scrubbing as Live Config Time Travel**:
 
-   - When viewing an open System Xanadoc, pressing `Ctrl+[` (`scrub-back`) or dragging the hypertime
-     scrubber steps the document through past configurations.
-   - Because the system xanadoc's active head is linked to its current view, stepping backward
-     immediately repoints the active configuration to that historical state.
-   - Stepping forward (`Ctrl+]`) returns to newer configurations without data loss.
+   - Stepping the store's history repoints the active configuration to that historical state, and
+     stepping forward returns to newer configurations without data loss.
 
 ### 3.5 Version Annotations Mapping: Aliases, Descriptions & Semantic Tags
 
@@ -524,13 +524,16 @@ updated to say so. Also removed: the now-parser-less `extractConfigSection` help
 `assets/zigzag/system_layout_slice.yaml`/`system_settings_slice.yaml` fixtures that existed only to
 feed it, and `tests/zigzag/test_system_projector.cpp`.
 
-A system xanadoc is now exactly two pages -- **Schema and Purpose**, then **Notes** -- joined by one
-bidirectional `xanadu::LinkType::Comment` xanalink, built by `initializeSystemStore()`
-(`apps/common/xanadu/system_docs.cpp`). Neither page's text is read by any config loader; both exist
-only so a person opening `system://layout` (etc.) as a document has something to read, per the
-governance requirement in [`AGENTS.md`](../AGENTS.md) that a system xanadoc stay bidirectionally
-xanalinked to a schema/purpose page and a notes page. The actual runtime values live exclusively in
-the structured cell geometry §6.2 describes, read through `SystemStoreModel`.
+A system store is a slice and nothing else (2026-12-23). `initializeSystemStore()`
+(`apps/common/xanadu/system_docs.cpp`) writes slice genesis and the default rows. What the retired
+page said is in the slice: the purpose (and, for keymap and UI, the shape rules and reading
+guidance) is the note on the home cell (`systemStorePurpose()`), and each setting's role, unit,
+range and default are its own `d.notes`, `d.min`/`d.max` and `d.default` cells. The per-entry
+descriptions the page repeated were stale (older defaults, settings since removed) and were not
+carried over. An existing store gets every default row it lacks and the range text of the rows it
+has when it is opened (`refreshSystemStore()`, all kinds but pouches, whose rows are the user's own
+zones); a user's values, Notes and added rows are never rewritten, and only text of exactly the form
+`; range: <min> to <max>` is the system's to replace.
 
 ______________________________________________________________________
 

@@ -67,7 +67,7 @@ Never open a window or touch a display, GPU, or audio device unless the user exp
 visual confirmation (prevents focus stealing and keeps runs reproducible in CI/SSH). `make` exports
 `SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`, `LIBGL_ALWAYS_SOFTWARE=1`, and
 `XDG_{DATA,CONFIG,CACHE}_HOME` under `build/xdg/` so tests do not write to your real permascroll
-(`$XDG_DATA_HOME`), system xanadocs (`$XDG_CONFIG_HOME`), or LMDB cache (`$XDG_CACHE_HOME`). All six
+(`$XDG_DATA_HOME`), system stores (`$XDG_CONFIG_HOME`), or LMDB cache (`$XDG_CACHE_HOME`). All six
 use `?=`, so explicit overrides (`SDL_VIDEODRIVER=wayland make test`) still work.
 
 Outside `make` (e.g., `./build/xuzz_test --gtest_filter=...`), set them in order of preference:
