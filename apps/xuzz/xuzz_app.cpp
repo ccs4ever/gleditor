@@ -1984,7 +1984,7 @@ int XuzzApp::run(const int argc, char **argv) {
           keyboardPane.leaveZigzag(true);
         }
       });
-  viewCoordinator.setViewMode(opts.viewMode);
+  viewCoordinator.setViewMode(opts.viewMode, opts.viewModeChosen);
   views.cellSourceEntry =
       [&bindZigzag, zigzagPresentation, &keyboardPane, &viewCoordinator,
        &showZigzagFocus](RenderState &rState, const std::size_t index,
@@ -1992,7 +1992,7 @@ int XuzzApp::run(const int argc, char **argv) {
         keyboardPane.enterZigzag();
         bindZigzag(rState, index, site.version);
         if (viewCoordinator.viewMode() == ViewMode::XanadocOnly)
-          viewCoordinator.setViewMode(ViewMode::Unified);
+          viewCoordinator.setViewMode(ViewMode::Unified, false);
         zigzagPresentation->focusCell(site.cell);
         showZigzagFocus();
       };
@@ -2001,7 +2001,7 @@ int XuzzApp::run(const int argc, char **argv) {
       [&bridgeCoordinator, &keyboardPane, &showZigzagFocus,
        &viewCoordinator](const zigzag::CellRef cell, xanadu::Extent) {
         if (viewCoordinator.viewMode() == ViewMode::XanadocOnly)
-          viewCoordinator.setViewMode(ViewMode::Unified);
+          viewCoordinator.setViewMode(ViewMode::Unified, false);
         bridgeCoordinator.onDocumentLinkActivated(cell);
         keyboardPane.enterZigzag();
         showZigzagFocus();
@@ -2648,7 +2648,9 @@ int XuzzApp::run(const int argc, char **argv) {
         });
   };
   const auto showSliceOf = [&session, &views, &bindZigzag, &renderer,
+                            &viewCoordinator,
                             enterSlice](const std::size_t storeIndex) {
+    viewCoordinator.openSliceOnly();
     renderer->runWithState([&session, &views, &bindZigzag, enterSlice,
                             storeIndex](RenderState &rState) {
       const auto &opened = session->store(storeIndex);
@@ -2798,7 +2800,9 @@ int XuzzApp::run(const int argc, char **argv) {
   if (opts.onionSkin) {
     views.setOnionSkin(true);
   }
-  if (!resuming) {
+  // The first tab is lit unless a system store was opened: its tab is, with
+  // its slice, and lighting the first would show one tab over another's cells.
+  if (!resuming && !openedSystemStore) {
     views.selectDoc(0);
   }
 
@@ -4218,7 +4222,7 @@ int XuzzApp::run(const int argc, char **argv) {
   zigzagPresentation->accessibilityActivated = [&keyboardPane] {
     keyboardPane.enterZigzag();
   };
-  zigzagPresentation->setHasKeyboard(false);
+  zigzagPresentation->setHasKeyboard(keyboardPane.inZigzag());
   keyboardPane.setChangeHandler([zigzagPresentation, &session, &renderer,
                                  docSwitcher,
                                  &satelloidOverlay](const bool zigzagHas) {
@@ -4241,9 +4245,11 @@ int XuzzApp::run(const int argc, char **argv) {
     auto [here, elsewhere] = zigzag::zigzagKeyHints(
         app.commands(), xanadu::settings::kKeymapFocusToggle);
     renderer->runWithState([zigzagPresentation, here = std::move(here),
-                            elsewhere =
-                                std::move(elsewhere)](RenderState &) mutable {
+                            elsewhere = std::move(elsewhere),
+                            axes      = zigzag::zigzagAxesKey(app.commands())](
+                               RenderState &) mutable {
       zigzagPresentation->setKeyHints(std::move(here), std::move(elsewhere));
+      zigzagPresentation->setAxesKeyHint(std::move(axes));
     });
   };
 

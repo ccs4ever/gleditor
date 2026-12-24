@@ -27,8 +27,15 @@ public:
                   xanadu::SatelloidOverlay &satelloids, RendererRef renderer,
                   AppStateRef state);
 
-  void setViewMode(ViewMode mode);
+  /// @param chosen Whether a person asked for this mode (a key, a command, or
+  ///        --view). Only the program's own defaults pass false.
+  void setViewMode(ViewMode mode, bool chosen = true);
   [[nodiscard]] ViewMode viewMode() const noexcept { return mode_; }
+
+  /// A system store is a slice and nothing else: show it alone, so no blank
+  /// page shows behind it -- unless a person has picked a view, which stays.
+  void openSliceOnly();
+  [[nodiscard]] bool viewModeChosen() const noexcept { return chosen_; }
 
   void cycleViewMode();
   ViewCoordinator *
@@ -46,6 +53,7 @@ private:
   RendererRef renderer_;
   AppStateRef state_;
   ViewMode mode_{ViewMode::Unified};
+  bool chosen_{false};
   std::function<void(ViewMode)> modeChanged_;
 };
 

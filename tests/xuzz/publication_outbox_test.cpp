@@ -1367,8 +1367,10 @@ TEST_F(PublicationOutboxNetworkTest,
         testing::HasSubstr("list item \"left member 2 of 2\" = \"chosen\""));
     EXPECT_THAT(read(enableLog), testing::HasSubstr("[caret 11 from 6]"));
     EXPECT_THAT(read(enableLog), testing::HasSubstr("reading: left member 2"));
+    // The focused cell is named as its card is: its text, then its id.
     EXPECT_THAT(read(enableLog),
-                testing::HasSubstr("Research [value kind: none] (Focused)"));
+                testing::ContainsRegex("Research \\(#[0-9]+\\) \\[value kind: "
+                                       "none\\].*\\(Focused\\)"));
     EXPECT_TRUE(xanadu::ReaderLinkPackages(readerProfile /
                                            "data/xuzz/package-visibility")
                     .enabled(cached[0].hash));

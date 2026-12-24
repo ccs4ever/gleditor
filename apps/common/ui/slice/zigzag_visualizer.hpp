@@ -309,6 +309,11 @@ public:
    *        @p elsewhere while another pane does.
    */
   ZigzagVisualizer *setKeyHints(std::string here, std::string elsewhere);
+  /// The chord that cycles the view's axes, named in the focus bar.
+  ZigzagVisualizer *setAxesKeyHint(std::string chord);
+  /// The dimensions the focused cell links along: the ones on the view's axes
+  /// first, in X, Y, Z order, then the rest by name.
+  [[nodiscard]] std::vector<std::string> focusDimensionNames() const;
   /// Whether ZigZag has the keyboard; always, in a program with no other
   /// pane.
   ZigzagVisualizer *setHasKeyboard(bool has) noexcept {
@@ -663,9 +668,10 @@ private:
 
   void refreshTypography(const gleditor::FrameContext &);
   void describeCellBounds(gleditor::a11y::Node &, CellRef) const;
-  [[nodiscard]] bool labelVisible(CellRef cell) const;
 
 public:
+  /// Whether @p cell's label is drawn at the present scale.
+  [[nodiscard]] bool labelVisible(CellRef cell) const;
   [[nodiscard]] gleditor::text::ShapingCache::Stats worldShapingStats() const {
     return shaping_.stats();
   }
@@ -685,7 +691,7 @@ private:
   /// when the view is rebuilt rather than per frame.
   /// Enlarge the embedded presentation, when its text would draw below
   /// minReadableTextPx, and fold that into presentation_transform_.
-  void applyReadableScale(const gleditor::FrameContext &ctx);
+  void applyReadableScale(const gleditor::FrameContext &ctx, bool onPage);
   /// Factor the embedded presentation is enlarged by so its text meets
   /// minReadableTextPx on screen, in quarter steps so a zoom re-lays the
   /// cards a few times rather than every frame. Kept out of the host's
@@ -708,6 +714,12 @@ private:
   std::optional<CellID> accursed_cell_focus_;
   std::optional<CellRef> preview_cell_;
   ViewAxisBinding current_view_;
+  /// The axes fitViewToHome chose, so a later rebind can tell them from a view
+  /// that was saved with the slice.
+  std::optional<ViewAxisBinding> autoView_;
+  /// A person changed the axes -- by a key, a bundle, a command -- so no later
+  /// binding of a store may choose them again.
+  bool viewPicked_{false};
 
   SceneVisual scene_;
   ViewMode view_mode_{ViewMode::CellContent};
@@ -792,6 +804,7 @@ private:
   std::string paletteFilter_;
 
   std::string keyHintsHere_;
+  std::string axesKeyHint_;
   std::string keyHintsElsewhere_;
   std::atomic<bool> keyboardHere_{true};
   /// How often the keyboard changed pane: part of accessibilityRevision(),

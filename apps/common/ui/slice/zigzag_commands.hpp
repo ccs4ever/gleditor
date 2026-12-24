@@ -62,6 +62,10 @@ void registerZigzagCommands(gleditor::CommandTable &table,
 [[nodiscard]] std::pair<std::string, std::string>
 zigzagKeyHints(const gleditor::CommandTable &table, std::string_view toggle);
 
+/// The chord that cycles the view's axes forward, as the hint writes it; empty
+/// when none is bound.
+[[nodiscard]] std::string zigzagAxesKey(const gleditor::CommandTable &table);
+
 } // namespace zigzag
 
 #endif // ZIGZAG_ZIGZAG_COMMANDS_HPP

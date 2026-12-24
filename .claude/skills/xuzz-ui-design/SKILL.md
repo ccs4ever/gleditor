@@ -29,7 +29,21 @@ that the behaviour exists.
   context, the overview, the pouch drawer, the swarm telescope and the transcopyright overlay.
 - **Slice components** are in `apps/common/ui/slice/`. `ZigzagVisualizer` has two presentations:
   cell content (cells sized to their content, pulled close to the focus) and topology (fixed-size
-  cells on a rigid lattice).
+  cells on a rigid lattice). Any slice, a system store included, follows these rules, with no
+  special panel or page:
+  - **Axes.** A slice with no saved or chosen view opens along the two dimensions home leads the
+    most cells along (`zigzag::chooseViewAxes`, work bounded by the `zigzag.axisProbeCells` row),
+    the most structured down. A settings store therefore has groups across and settings down. A view
+    a person picked is never replaced.
+  - **Labels.** A card is called by the first line of its text, with `#id` secondary
+    (`zigzag::cardLabel`); a cell with no text is called by its id. The focus bar and the focused
+    cell's accessible name use the same label, and the focus bar lists the dimensions the focused
+    cell links along beside the key that cycles the axes.
+  - **Top-right labels** are placed from their measured width (`zz_hud::placeRightAligned`).
+    `Canvas::addText(box, FittedText)` centres the text in whatever box it is given, so a HUD label
+    is drawn into a box exactly as wide as the text.
+  - **Views.** A system store opens in the slice-only view unless a person has chosen another
+    (`ViewCoordinator::openSliceOnly`).
 - **Device-free layout** is in `apps/common/xanadu/`: `tension_layout.cpp` (the spring solver that
   balances readability, alignment and tidiness), `link_layout.cpp`, `bridge_config.cpp`.
 - **Generic UI** is in the library and is used, not rebuilt: `ui::Theme`, `ui::UiMetrics`,

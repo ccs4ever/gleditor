@@ -646,6 +646,10 @@ public:
   /// and trigger subsystem notification.
   void repointSystemDoc(SystemDocKind kind, const MicroversionId &version);
 
+  /// The version a system store opens at, without opening a view of it: for
+  /// a caller whose renderer opens the document and registers the view.
+  MicroversionId systemDocHead(SystemDocKind kind);
+
   /// Open a sovereign system xanadoc in the active session view.
   MicroversionId openSystemDoc(SystemDocKind kind);
 
