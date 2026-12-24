@@ -21,6 +21,7 @@
 #include "common/xanadu/spool.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace zigzag::vortex::abi {
@@ -148,6 +149,8 @@ private:
         grab_ = dim;
       else if (name == "d.vars")
         vars_ = dim;
+      else if (name == viewEpochDimension)
+        epoch_ = dim;
       else {
         const auto at = std::ranges::find(kModuleDimensionNames, name);
         if (at != kModuleDimensionNames.end())
@@ -482,6 +485,11 @@ private:
   }
 
   Result<Wire> valueOf(const CellRef cell) const {
+    // A freshness witness holds the epoch its cell was minted in, and a copy
+    // takes it again for the cell it made (closure_witness.hpp): where the
+    // module sits, not what it is.
+    if (along(cell, epoch_, DimVector::NEG))
+      return Wire::list({Wire::string("epoch")});
     const auto slot = source_.slot(cell);
     const auto kind = static_cast<xanadu::ValueKind>(slot->valueKind);
     switch (kind) {
@@ -549,7 +557,7 @@ private:
   const xanadu::SpanReader *reader_;
   const ClosureWalkRequest &request_;
   std::unordered_map<CellRef, std::string> dimensionNames_;
-  std::optional<CellRef> step_, values_, symbols_, spin_, grab_, vars_;
+  std::optional<CellRef> step_, values_, symbols_, spin_, grab_, vars_, epoch_;
   std::array<std::optional<CellRef>, kModuleDimensionNames.size()>
       moduleDims_{};
   std::optional<CellRef> opsRecord_;

@@ -30,6 +30,7 @@ CellRef VortexCore::mintNamedDimension(std::string_view name, CellRef &rankTail,
   zigzag::expectWritten(
       arena_.link(rankTail, dimsDim, DimVector::POS, dimCell));
   rankTail = dimCell;
+  if (name == thunkDimensionName) rememberThunkDimension(dimCell);
   return dimCell;
 }
 
@@ -115,6 +116,9 @@ void VortexCore::initGenesis() {
                 symbols, values, pinningCursors, name, role, dimsDim, stdlib,
                 clause, stores, absent, open, varName, fragmentResult,
                 fragmentProduced, std::optional<DimRef>{runtimeObjectClaim});
+  // A base, or the arena itself, may already hold lazy values.
+  if (const auto thunk = findDimension(thunkDimensionName))
+    rememberThunkDimension(*thunk);
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
@@ -128,6 +132,31 @@ CellRef VortexCore::mintDimension(std::string_view name) {
   // Mint through the same stable rank root that name lookup uses.
   CellRef tail = zigzag::rankTail(arena_, dims().dims, dims().dims);
   return mintNamedDimension(name, tail, dims().dims);
+}
+
+std::optional<DimRef> VortexCore::thunkDimension() const {
+  if (!thunkDimension_) return std::nullopt;
+  if (arena_.contains(thunkDimension_->cell) &&
+      arena_.epochOfCell(thunkDimension_->cell) == thunkDimension_->epoch)
+    return thunkDimension_->cell;
+  // Released, or moved by a collection: look once more, and remember either
+  // answer until the next one is minted.
+  thunkDimension_.reset();
+  const auto found = findDimension(thunkDimensionName);
+  if (found) rememberThunkDimension(*found);
+  return found;
+}
+
+DimRef VortexCore::mintThunkDimension() {
+  if (const auto known = thunkDimension()) return *known;
+  const DimRef dim = findOrMintDimension(thunkDimensionName);
+  rememberThunkDimension(dim);
+  return dim;
+}
+
+void VortexCore::rememberThunkDimension(const DimRef dim) const {
+  thunkDimension_ =
+      ThunkDimension{.cell = dim, .epoch = arena_.epochOfCell(dim)};
 }
 
 std::optional<DimRef>

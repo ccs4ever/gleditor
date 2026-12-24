@@ -460,6 +460,75 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void linksChanged() {
     ++linkEpoch;
     linkCache.clear();
+    lazyOwners.clear();
+  }
+
+  /// ext.lazy: what the last look at a lazy value's code found, by its closure
+  /// descriptor: the module the code belongs to, or none for code of no module.
+  /// Like linkCache, it never outlives a change of the rank, a move of the
+  /// cells, or a new revocation.
+  struct LazyOwner {
+    std::uint64_t revocations{};
+    std::optional<std::pair<CellRef, ModuleId>> module;
+    std::optional<Fault> refusal;
+  };
+  std::unordered_map<CellRef, LazyOwner> lazyOwners;
+
+  /// Why the code of a lazy value made from @p descriptor may not run now, or
+  /// nothing. The code of the running instance's own module always may, as a
+  /// call to it may; another module's follows the rules a linked call to it
+  /// does, now and not when the value was handed over.
+  std::optional<VortexVM::ImageLinkFailure>
+  lazyOwnerRefusal(const CellRef descriptor) {
+    const auto list   = shared->revocations;
+    const auto marked = list ? list->version() : 0;
+    auto found        = lazyOwners.find(descriptor);
+    if (found == lazyOwners.end() || found->second.revocations != marked) {
+      LazyOwner owner{.revocations = marked,
+                      .module      = publishedOwner(descriptor),
+                      .refusal     = {}};
+      if (owner.module) {
+        const auto snapshot = list ? list->snapshot() : nullptr;
+        owner.refusal       = versionRefusal(
+            core(), *dims, owner.module->first,
+            SymbolRef{.module = owner.module->second,
+                            .key    = ExportKey{std::string{"a lazy value"}}},
+            "a lazy value's code is in", snapshot.get());
+      }
+      found = lazyOwners.insert_or_assign(descriptor, std::move(owner)).first;
+    }
+    const LazyOwner &owner = found->second;
+    if (!owner.module) return std::nullopt;
+    const auto root = activeRoots.empty() ? nullptr : activeRoots.back();
+    if (root && root->module == owner.module->first) return std::nullopt;
+    if (owner.refusal) {
+      linkRefusal = owner.refusal;
+      return VortexVM::ImageLinkFailure{.message = owner.refusal->message,
+                                        .kind    = owner.refusal->kind,
+                                        .steps   = 0};
+    }
+    // The profile was checked against the ops of the instance's own closure,
+    // so a sandboxed instance runs no other module's code.
+    if (root && root->sandbox) {
+      const auto member =
+          std::ranges::find(root->closure, owner.module->first,
+                            [](const auto &body) { return body->module; });
+      if (member == root->closure.end())
+        return VortexVM::ImageLinkFailure{
+            .message = "a lazy value's code is in " +
+                       std::string{arena().textOf(owner.module->first)} +
+                       ", which the running instance's sandbox was not "
+                       "checked against",
+            .kind  = FaultKind::Unsupported,
+            .steps = 0};
+      if (auto refused = sandboxRefusal(
+              (*member)->sandbox.get(),
+              SymbolRef{.module = owner.module->second,
+                        .key    = ExportKey{std::string{"a lazy value"}}}))
+        return VortexVM::ImageLinkFailure{
+            .message = refused->message, .kind = refused->kind, .steps = 0};
+    }
+    return std::nullopt;
   }
 
   /// The callee @p binding links to now, by this context's rank and the
@@ -4954,6 +5023,13 @@ Runtime::createContext(const ContextOptions &options) noexcept {
           const auto owner = weak.lock();
           if (!owner) return std::string{"the context is gone"};
           return owner->prepareScratch(module);
+        });
+    w.vm.setLazyOwnerCheck(
+        [weak = std::weak_ptr<Context::Impl>(impl)](const CellRef descriptor)
+            -> std::optional<VortexVM::ImageLinkFailure> {
+          const auto owner = weak.lock();
+          if (!owner) return std::nullopt;
+          return owner->lazyOwnerRefusal(descriptor);
         });
     w.vm.setRunEndHook([weak = std::weak_ptr<Context::Impl>(impl)] {
       if (const auto owner = weak.lock()) owner->releaseScratch();

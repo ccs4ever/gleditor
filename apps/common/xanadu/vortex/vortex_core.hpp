@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "common/xanadu/vortex/fault_kind.hpp"
+#include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -271,6 +272,8 @@ faultOf(const std::exception &cause) noexcept {
     return FaultCause{FaultKind::Budget, budget->dimension()};
   if (dynamic_cast<const ReentrancyRefused *>(&cause) != nullptr)
     return FaultCause{FaultKind::Reentrancy};
+  if (dynamic_cast<const LazyBodyFailed *>(&cause) != nullptr)
+    return FaultCause{FaultKind::LazyFailed};
   return std::nullopt;
 }
 
@@ -467,11 +470,22 @@ public:
   /// and open terms included. Built here so no caller can leave one out.
   [[nodiscard]] zigzag::Vlog vlog() {
     const auto &d = dims();
-    return zigzag::Vlog{arena_, d.clone, d.grab, d.step,
-                        d.vars, d.name,  d.open, d.varName};
+    zigzag::Vlog made{arena_, d.clone, d.grab, d.step,
+                      d.vars, d.name,  d.open, d.varName};
+    if (const auto thunk = thunkDimension())
+      made.lazy = zigzag::Vlog::Lazy{.dim = *thunk, .done = lazyDone};
+    return made;
   }
   [[nodiscard]] ArenaManifold &arena() noexcept { return arena_; }
   [[nodiscard]] const ArenaManifold &arena() const noexcept { return arena_; }
+
+  /// The dimension a lazy value names its code or its memo on (d.thunk,
+  /// lazy_value.hpp), when this arena has one. It is looked for once and
+  /// remembered, since every Force and every lazy-aware reader asks; one that
+  /// a release took away is not answered for.
+  [[nodiscard]] std::optional<DimRef> thunkDimension() const;
+  /// The same, minting it when there is none.
+  DimRef mintThunkDimension();
 
   // -- The Single-Primitive Core ----------------------------------------------
   /// Read the neighbour along a dimension, or nullopt when there is none.
@@ -665,6 +679,8 @@ public:
   bool retireMemo(std::string_view opName);
 
 private:
+  /// Remember @p dim as d.thunk, with the epoch its cell was born in.
+  void rememberThunkDimension(DimRef dim) const;
   /// cloneMaster(), total: a cell the arena cannot reach is its own master.
   [[nodiscard]] CellRef masterOf(CellRef cell) const noexcept;
   /// The base manifold's dimension named @p name, when there is a base.
@@ -687,6 +703,12 @@ private:
   CellRef home_{noCell};
   std::optional<SystemDimensions> dims_;
   std::array<CellRef, kSystemRoles.size()> roles_{};
+  /// d.thunk and the epoch its cell was born in, once this arena has one.
+  struct ThunkDimension {
+    DimRef cell;
+    std::optional<ArenaManifold::ReleaseEpoch> epoch;
+  };
+  mutable std::optional<ThunkDimension> thunkDimension_;
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM
   /// over this core has installed one.

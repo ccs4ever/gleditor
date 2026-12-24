@@ -173,9 +173,11 @@ VortexVM::liveControlState() const noexcept {
   if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
       !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
       !resumeTokenIds_.empty() ||
-      std::ranges::any_of(imageCalls_, [](const auto &entry) {
-        return entry.second && !entry.second->empty();
-      }))
+      std::ranges::any_of(imageCalls_,
+                          [](const auto &entry) {
+                            return entry.second && !entry.second->empty();
+                          }) ||
+      !lazyRuns_.empty())
     return LiveControl::Control;
   const auto live = [](const auto &entry) {
     return entry.second && !entry.second->empty();

@@ -734,8 +734,16 @@ Result<void> ModuleBuilder::addOp(const CellRef instruction) {
     return std::unexpected(
         descriptorFault("instruction " + std::to_string(instruction) +
                         " is not a cell of the source arena"));
-  if (std::ranges::find(ops_, instruction) == ops_.end())
-    ops_.push_back(instruction);
+  if (std::ranges::find(ops_, instruction) != ops_.end()) return {};
+  ops_.push_back(instruction);
+  // A module that holds a lazy row needs the extension, whichever front end
+  // wrote it.
+  const auto number = source_->arena().asInt64(instruction);
+  const auto kind   = number ? opcodeKindAt(*number) : std::nullopt;
+  if (kind && opcodeInfo(*kind).extension == kLazyExtension &&
+      std::ranges::find(extensions_, kLazyExtension,
+                        &ExtensionRequirement::id) == extensions_.end())
+    return addExtension(std::string{kLazyExtension}, true);
   return {};
 }
 

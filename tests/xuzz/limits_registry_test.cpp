@@ -65,6 +65,7 @@ constexpr Seeded kMigrated[]{
     {"vortex.goal.max_iterations", 100'000},
     {"vortex.mesh.max_artifact_nodes", 512},
     {"vortex.frame.max_depth", 128},
+    {"vortex.lazy.max_deep_nodes", 10'000},
     {"vortex.logic.max_cycles", 10'000'000}, // was vortex.logic_max_cycles
     {"vql.shape.max_rules", 4096},
     {"vql.shape.max_depth", 128},

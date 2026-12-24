@@ -21,6 +21,11 @@ namespace zigzag::vortex {
 /// by its shortest round-trip spelling, a reference by referenceText.
 [[nodiscard]] std::string resultText(const CellValue &value);
 
+/// A term as Prolog writes one: `[1, 2]`, `pair(1, x)`. @p cell is its root, a
+/// scalar or a reference to either; lazy values already evaluated are read
+/// through, and one that is not is written `_lazy`. Never runs anything.
+[[nodiscard]] std::string termText(const VortexCore &core, CellRef cell);
+
 } // namespace zigzag::vortex
 
 #endif // COMMON_XANADU_VORTEX_RESULT_TEXT_HPP

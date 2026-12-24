@@ -354,6 +354,10 @@ inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
 /// enables it with Runtime::enableExtension.
 inline constexpr std::string_view kLinkedCallsExtension = "ext.linked-calls";
 
+/// The extension a module holding Delay, Force, ForceDeep or UnifyLazy must
+/// require. A host enables it with Runtime::enableExtension.
+inline constexpr std::string_view kLazyExtension = "ext.lazy";
+
 /// The extension a module must require when a tail row of it may replace a
 /// Stream-result frame with a Cell-result callee (TAILGEN-b): the VM then
 /// returns the callee's result as a stream. It adds no row, so no opcode names
@@ -410,6 +414,10 @@ inline constexpr std::string_view kMeshApplyLens =
 inline constexpr std::string_view kMeshProjectTopology =
     "Vortex mesh does not support ProjectTopology: it mints cells on every "
     "run";
+
+inline constexpr std::string_view kMeshLazy =
+    "Vortex mesh does not support lazy values: one is a closure of the "
+    "evaluating arena and has no sealed form";
 
 inline constexpr std::string_view kMeshJumpIndirect =
     "Vortex mesh does not support JumpIndirect: a reference cell is a cell of "
@@ -1562,6 +1570,49 @@ describe(const OpcodeKind kind) noexcept {
         .rawOperandSnapshot   = true,
         .meshRefusal = "a collection that outlives backtracking needs the VM",
         .extension   = kLinkedCallsExtension};
+  case OpcodeKind::Delay: // 117
+    return OpcodeInfo{.kind               = OpcodeKind::Delay,
+                      .identifier         = "Delay",
+                      .name               = "DELAY",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .rawOperandSnapshot = true,
+                      .meshRefusal        = kMeshLazy,
+                      .extension          = kLazyExtension};
+  case OpcodeKind::Force: // 118
+    // The lazy rows below run a closure in an activation frame and finish
+    // when it returns, so they are the frame dispatcher's.
+    return OpcodeInfo{.kind           = OpcodeKind::Force,
+                      .identifier     = "Force",
+                      .name           = "FORCE",
+                      .in             = exactly(2),
+                      .out            = atLeast(1),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshLazy,
+                      .extension      = kLazyExtension};
+  case OpcodeKind::ForceDeep: // 119
+    return OpcodeInfo{.kind           = OpcodeKind::ForceDeep,
+                      .identifier     = "ForceDeep",
+                      .name           = "FORCE_DEEP",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshLazy,
+                      .extension      = kLazyExtension};
+  case OpcodeKind::UnifyLazy: // 120
+    return OpcodeInfo{.kind           = OpcodeKind::UnifyLazy,
+                      .identifier     = "UnifyLazy",
+                      .name           = "UNIFY_LAZY",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshLazy,
+                      .extension      = kLazyExtension};
   }
   return std::nullopt;
 }

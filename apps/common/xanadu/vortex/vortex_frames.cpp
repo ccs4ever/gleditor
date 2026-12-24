@@ -2,6 +2,7 @@
  * @file vortex_frames.cpp
  * @brief Versioned frame descriptors and cursor-owned activation storage.
  */
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 #include "common/xanadu/vortex/vortex_frame_journal.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -60,6 +61,19 @@ FrameDescriptorError descriptorError(std::string message) {
   return {.message = std::move(message)};
 }
 
+/// Whether @p cell is an instruction, and not a variable whose value is an
+/// integer that some opcode has: an instruction sits in a chain or has operands
+/// (the rule module_identity.cpp follows).
+bool isInstruction(const VortexVM &vm, const CellRef cell) {
+  if (!vm.getOpcodeKind(cell)) return false;
+  const auto &arena = vm.core().arena();
+  const auto &dims  = vm.core().dims();
+  return vm.hasOpcodeKind(cell) ||
+         arena.linked(cell, dims.spin, DimVector::POS) ||
+         arena.linked(cell, dims.spin, DimVector::NEG) ||
+         arena.linked(cell, dims.grab, DimVector::POS);
+}
+
 bool validPortKind(const FramePortKind kind) {
   return kind == FramePortKind::Cell || kind == FramePortKind::Stream ||
          kind == FramePortKind::Groups;
@@ -91,7 +105,7 @@ validateFrameSpec(const VortexVM &vm, const FrameDescriptorSpec &spec) {
   locals.reserve(spec.locals.size());
   for (const auto local : spec.locals) {
     if (local == noCell || !arena.contains(local) ||
-        !locals.insert(local).second || vm.getOpcodeKind(local))
+        !locals.insert(local).second || isInstruction(vm, local))
       return fail("frame descriptor locals must be unique non-opcode cells");
   }
   const auto validPorts = [&locals](const std::vector<FramePort> &ports) {
@@ -336,7 +350,7 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
       result.entry = target;
       foundEntry   = true;
     } else if (role == localRole) {
-      if (!locals.insert(target).second || getOpcodeKind(target))
+      if (!locals.insert(target).second || isInstruction(*this, target))
         return fail("frame descriptor local record is invalid or duplicated");
       result.locals.push_back(target);
     } else if (role == argumentRole) {
@@ -434,6 +448,13 @@ CellRef VortexVM::runtimeSlot(const CellRef slot) const {
   const auto found = frames->second.back()->localBacking.find(slot);
   return found == frames->second.back()->localBacking.end() ? slot
                                                             : found->second;
+}
+
+std::optional<CellValue> VortexVM::renderFrameCell(const CellRef cell) const {
+  const CellRef slot = runtimeSlot(cell);
+  if (slot == cell) return core_.render(cell);
+  const auto held = resultCell(slot);
+  return held ? core_.render(*held) : std::nullopt;
 }
 
 bool VortexVM::isGroupsPort(const CellRef slot) const {
@@ -810,6 +831,7 @@ ExecutionResult VortexVM::executeCollect(const CellRef opcode,
       .values       = {},
       .epochs       = {},
       .fallbacks    = {},
+      .terms        = {},
       .count        = 0,
       .limit        = static_cast<std::uint64_t>(*limit),
       .op           = opcode,
@@ -853,6 +875,7 @@ ExecutionResult VortexVM::executeKeep(const CellRef opcode,
     if (fallback && std::holds_alternative<CellReference>(*fallback))
       fallback.reset();
     collection.fallbacks.push_back(std::move(fallback));
+    collection.terms.push_back(keepTerm(cell));
   };
   // Read as StreamAppend reads its operands: a stream for its cells, and any
   // other operand for the cell it holds.
@@ -897,29 +920,27 @@ std::size_t VortexVM::imageCallDepth(const CellRef cursor) const noexcept {
                                                       : found->second->size();
 }
 
-std::size_t VortexVM::imageCallFloor() const noexcept {
+std::size_t VortexVM::calleeCutFloor() const noexcept {
   if (!activeCursor_) return 0;
-  const auto found = imageCalls_.find(*activeCursor_);
-  if (found == imageCalls_.end() || !found->second || found->second->empty())
-    return 0;
-  return found->second->back().base;
+  const auto *lazy  = lazyRun(*activeCursor_);
+  const auto *calls = liveImageCalls(*activeCursor_);
+  return std::max(lazy ? lazy->base : 0, calls ? calls->back().base : 0);
 }
 
 namespace {
 
 /// The one-value arguments of a call into image code, read from the actuals
 /// after mode, hidden context and count; or why they cannot be read.
-template <class Unsupported, class Each>
+template <class Unsupported, class Each, class Lazy>
 std::expected<std::vector<std::vector<CellValue>>, std::string>
 imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
-               Unsupported &&unsupported, Each &&forEachCell) {
+               Unsupported &&unsupported, Each &&forEachCell, Lazy &&lazy) {
   auto &arena = core.arena();
   if (inputs.size() < 4)
     return std::unexpected(std::string{
         "LinkedCall to image code requires mode, hidden context and count"});
   const auto rawMode = arena.asInt64(inputs[1]);
-  if (!rawMode ||
-      *rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit))
+  if (!rawMode || callModeOf(*rawMode) != ClosureCallMode::Explicit)
     return std::unexpected(
         std::string{"LinkedCall to image code takes its arguments explicitly"});
   const auto rawCount = arena.asInt64(inputs[3]);
@@ -938,7 +959,9 @@ imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
     std::vector<CellValue> values;
     forEachCell(slot, [&](const CellRef cell) {
       arena.consumeWork();
-      values.push_back(core.render(cell).value_or(Absent{}));
+      auto value = lazy(cell);
+      if (!value) value = core.render(cell);
+      values.push_back(std::move(value).value_or(Absent{}));
     });
     arguments.push_back(std::move(values));
   }
@@ -992,6 +1015,20 @@ ExecutionResult VortexVM::enterImageLinkCall(
         },
         [this](const CellRef cell, auto &&visit) {
           forEachResultCell(cell, visit);
+        },
+        [this](const CellRef cell) -> std::optional<CellValue> {
+          // Image code takes values. One that is lazy still is named by a
+          // reference, as a language of image code holds one; one already
+          // evaluated is its value.
+          const auto lazy = lazyCell(heldValue(cell));
+          if (!lazy) return std::nullopt;
+          const auto value = settledValue(lazy->cell);
+          if (!value) return CellValue{CellReference{lazy->cell}};
+          const bool term =
+              core_.arena().linked(*value, core_.dims().grab, DimVector::POS) &&
+              !getOpcodeKind(*value) && !isClosureValueRoot(core_, *value);
+          if (term) return CellValue{CellReference{*value}};
+          return core_.render(*value);
         });
     if (!arguments) return fail(std::move(arguments.error()));
     lists = std::move(*arguments);
@@ -1183,6 +1220,10 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
           }
           // A cell made after the sentinel is gone with everything else made
           // there; a value it held is minted again.
+          if (index < done.terms.size() && done.terms[index]) {
+            cells.push_back(remintTerm(*done.terms[index]));
+            continue;
+          }
           if (index < done.fallbacks.size() && done.fallbacks[index]) {
             const CellRef cell = arena.makeCell();
             core_.writeValue(cell, 0, std::nullopt, *done.fallbacks[index]);
@@ -1341,7 +1382,10 @@ ExecutionResult VortexVM::executeLinkedCall(const CellRef opcode,
       auto &values = arguments.emplace_back();
       forEachResultCell(inputs[index], [&](const CellRef cell) {
         arena.consumeWork();
-        values.push_back(cell);
+        // A lazy value kept as a reference in a cell of the caller is passed
+        // as itself.
+        const CellRef held = heldValue(cell);
+        values.push_back(lazyCell(held) ? held : cell);
       });
     }
     return invokeFramePrepared(*descriptor, arguments, outputs, cursor,
@@ -1366,11 +1410,10 @@ ExecutionResult VortexVM::executeLinkedCall(const CellRef opcode,
       isGroupsPort(modeSlot))
     return fail("LinkedCall mode must be an Int64 cell");
   const auto rawMode = arena.asInt64(modeSlot);
-  if (!rawMode ||
-      (*rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit) &&
-       *rawMode != static_cast<std::int64_t>(ClosureCallMode::Contextual)))
-    return fail("LinkedCall has an invalid call mode");
-  const auto mode = static_cast<ClosureCallMode>(*rawMode);
+  const auto parsedMode =
+      rawMode ? callModeOf(*rawMode) : std::optional<ClosureCallMode>{};
+  if (!parsedMode) return fail("LinkedCall has an invalid call mode");
+  const auto mode = *parsedMode;
   if (streamSlots_.contains(inputs[3]) || iteratorSlots_.contains(inputs[3]) ||
       isGroupsPort(inputs[3]))
     return fail("LinkedCall count must be an Int64 cell");
@@ -1401,6 +1444,7 @@ ExecutionResult VortexVM::executeLinkedCall(const CellRef opcode,
   return applyClosureValue({.who       = "LinkedCall",
                             .handle    = *handle,
                             .mode      = mode,
+                            .modeCell  = modeSlot,
                             .context   = inputs[2],
                             .arguments = arguments,
                             .nameSlots = &nameSlots,
@@ -1433,6 +1477,9 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   if (kind == OpcodeKind::LinkedCall || kind == OpcodeKind::LinkedCallEach)
     return executeLinkedCall(opcode, cursor,
                              kind == OpcodeKind::LinkedCallEach);
+  if (kind == OpcodeKind::Force || kind == OpcodeKind::ForceDeep ||
+      kind == OpcodeKind::UnifyLazy)
+    return executeLazyOpcode(kind, opcode, cursor);
   auto &arena = core_.arena();
   if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::TailInvokeFrame) {
     // A tail call (ext.tail-call) reads its actuals as a call does and then

@@ -78,6 +78,8 @@ struct ModulesState {
     std::string key;
   };
   std::map<std::string, Foreign, std::less<>> foreign;
+  /// The names an import of std:fun bound, and the prelude's name for each.
+  std::map<std::string, std::string, std::less<>> prelude;
   bool building{false};
   std::vector<Site> sites;
 };
@@ -227,27 +229,46 @@ bool answersWithStream(const zigzag::vortex::VortexVM &vm,
          frame->resultPorts.front().kind == FramePortKind::Stream;
 }
 
-/// The saturated call of @p foreign with @p args: a LinkedCall in a module
-/// build, the callee's descriptor entered directly in a plain run. Each
-/// argument passes as a stream of its one value, or as the value itself
-/// where a frame's port takes a cell.
-lower::Lowered<lower::Operand>
-lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
-                 const ModulesState::Foreign &foreign,
+/// The arguments a call of @p link passes: evaluated, but for a formal that
+/// takes a lazy value.
+lower::Lowered<std::vector<lower::Operand>>
+foreignArguments(lower::LowerContext &ctx, const abi::ResolvedLink &link,
                  std::span<const lower::Operand> args,
                  const SourceLocation loc) {
-  auto &state       = modules(ctx);
-  const auto &link  = foreign.target.link;
+  std::vector<lower::Operand> values;
+  for (std::size_t formal = 0; formal < args.size(); ++formal) {
+    // A formal that takes a lazy value gets the argument as it is, so a
+    // callee that never looks at it never computes it.
+    if (link.takesLazy(formal)) {
+      values.push_back(args[formal]);
+      continue;
+    }
+    auto forced = lower::forceOperand(ctx, args[formal], loc);
+    if (!forced) return std::unexpected(forced.error());
+    values.push_back(*forced);
+  }
+  return values;
+}
+
+/// The saturated call of @p foreign with @p values: a LinkedCall in a module
+/// build, the callee's descriptor entered directly in a plain run. Each
+/// argument passes as a stream of its one value, or as the value itself
+/// where a frame's port takes a cell. The answer is as the callee gives it, a
+/// stream where answersWithStream says so; with @p each, a stream of the next
+/// answer alone, the one after it on backtracking into the call.
+lower::Lowered<lower::Operand>
+emitForeignCall(lower::LowerContext &ctx, const std::string &name,
+                const ModulesState::Foreign &foreign,
+                std::span<const lower::Operand> values, const bool each,
+                const SourceLocation loc) {
+  auto &state      = modules(ctx);
+  const auto &link = foreign.target.link;
   // A plain run calls image code through a link site of its own, in a
   // scratch instance made for the run.
   const bool plainImage = link.image && !state.building;
   const bool linked     = state.building || plainImage;
-  std::vector<lower::Operand> values;
-  for (const auto &arg : args) {
-    auto forced = lower::forceOperand(ctx, arg, loc);
-    if (!forced) return forced;
-    values.push_back(*forced);
-  }
+  const auto linkedKind =
+      each ? OpcodeKind::LinkedCallEach : OpcodeKind::LinkedCall;
   CellRef holder = zigzag::noCell;
   if (plainImage) {
     auto site = abi::plainImageLink(ctx.vm(), foreign.target);
@@ -278,8 +299,8 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
                                  : streamOf(ctx, values[i]).cell);
     }
     if (streamResult) result = freshStream(ctx, "#vlace_foreign_results");
-    const CellRef call = ctx.emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+    const CellRef call =
+        ctx.emitOp(linked ? linkedKind : OpcodeKind::InvokeFrame, label);
     ctx.emitInput(call, linked ? holder : link.descriptor);
     for (const CellRef actual : actuals) ctx.emitInput(call, actual);
     ctx.emitOutput(call, result.cell);
@@ -294,8 +315,8 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
              {link.descriptor}, {closure.cell});
       callee = closure.cell;
     }
-    const CellRef call = ctx.emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
+    const CellRef call =
+        ctx.emitOp(linked ? linkedKind : OpcodeKind::ApplyClosure, label);
     ctx.emitInput(call, callee);
     ctx.emitInput(call, ctx.emitConstant(CellValue{static_cast<std::int64_t>(
                                              ClosureCallMode::Explicit)})
@@ -314,14 +335,263 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
   if (linked && !plainImage)
     state.sites.push_back(
         {.holder = holder, .id = foreign.target.id, .key = name});
-  if (!streamResult)
-    return lower::Operand(result.cell, lower::Evaluation::Whnf);
-  return listOfStream(ctx, result, loc);
+  return lower::Operand(result.cell, lower::Evaluation::Whnf);
+}
+
+/// The same call as a VLACE value: a stream of answers is a list.
+lower::Lowered<lower::Operand>
+lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
+                 const ModulesState::Foreign &foreign,
+                 std::span<const lower::Operand> args,
+                 const SourceLocation loc) {
+  const auto values = foreignArguments(ctx, foreign.target.link, args, loc);
+  if (!values) return std::unexpected(values.error());
+  auto result = emitForeignCall(ctx, name, foreign, *values, false, loc);
+  if (!result || !answersWithStream(ctx.vm(), foreign.target.link))
+    return result;
+  return listOfStream(ctx, *result, loc);
+}
+
+/// A saturated application of a name: `f a b`, and `f a $ b`.
+struct Application {
+  std::string name;
+  std::vector<const ExprNode *> args;
+};
+
+std::optional<Application> applicationOf(const ExprNode &e) {
+  std::vector<const ExprNode *> reversed;
+  const ExprNode *head = &e;
+  while (true) {
+    if (const auto *app = std::get_if<EApp>(&head->node)) {
+      reversed.push_back(app->arg.get());
+      head = app->fn.get();
+    } else if (const auto *dollar = std::get_if<EBinOp>(&head->node);
+               dollar && dollar->op == "$" && reversed.empty()) {
+      reversed.push_back(dollar->rhs.get());
+      head = dollar->lhs.get();
+    } else {
+      break;
+    }
+  }
+  const auto *name = std::get_if<EVar>(&head->node);
+  if (name == nullptr || reversed.empty()) return std::nullopt;
+  return Application{.name = name->name,
+                     .args = {reversed.rbegin(), reversed.rend()}};
+}
+
+/// The list functions that read a generator's answers as they come.
+enum class BoundedForm : std::uint8_t { Take, Head, Any, Fold, Length };
+
+struct BoundedName {
+  std::string_view name;
+  BoundedForm form;
+  std::size_t arity;
+};
+
+constexpr std::array boundedNames{
+    BoundedName{"take", BoundedForm::Take, 2},
+    BoundedName{"head", BoundedForm::Head, 1},
+    BoundedName{"any", BoundedForm::Any, 2},
+    BoundedName{"fold", BoundedForm::Fold, 3},
+    BoundedName{"foldl", BoundedForm::Fold, 3},
+    BoundedName{"length", BoundedForm::Length, 1},
+};
+
+/// The form @p name stands for here: the prelude's function of that name, or
+/// the name itself where the program gives it no meaning of its own.
+const BoundedName *boundedForm(lower::LowerContext &ctx,
+                               const std::string &name) {
+  if (ctx.lookup(name)) return nullptr;
+  const auto &prelude = modules(ctx).prelude;
+  const auto imported = prelude.find(name);
+  const bool declared = lower::isDeclaredHere(ctx, name);
+  if (declared || (imported == prelude.end() && lower::isTopLevel(ctx, name)))
+    return nullptr;
+  const std::string_view plain =
+      imported == prelude.end() ? std::string_view{name} : imported->second;
+  const auto found = std::ranges::find(boundedNames, plain, &BoundedName::name);
+  return found == boundedNames.end() ? nullptr : &*found;
 }
 
 } // namespace
 
 namespace lower {
+
+std::optional<Lowered<Operand>> lowerBoundedForm(LowerContext &ctx,
+                                                 const ExprNode &e) {
+  const auto outer = applicationOf(e);
+  if (!outer) return std::nullopt;
+  const auto *form = boundedForm(ctx, outer->name);
+  if (form == nullptr || outer->args.size() != form->arity) return std::nullopt;
+  const auto inner = applicationOf(*outer->args.back());
+  if (!inner || ctx.lookup(inner->name) || isTopLevel(ctx, inner->name))
+    return std::nullopt;
+  const auto &foreign = modules(ctx).foreign;
+  const auto found    = foreign.find(inner->name);
+  if (found == foreign.end() || found->second.arity != inner->args.size() ||
+      !answersWithStream(ctx.vm(), found->second.target.link))
+    return std::nullopt;
+  const auto callee     = found->second;
+  const std::string key = abi::keyName(callee.target.key);
+
+  // What does not depend on an answer is evaluated before the first one, so
+  // backtracking for the next does not undo it.
+  std::vector<Operand> before;
+  for (std::size_t index = 0; index + 1 < outer->args.size(); ++index) {
+    auto operand = lowerLazy(ctx, *outer->args[index]);
+    // The start of a fold is its answer when there is nothing to fold: it
+    // stays unevaluated.
+    if (operand && !(form->form == BoundedForm::Fold && index == 1))
+      operand = forceOperand(ctx, *operand, e.loc);
+    if (!operand) return operand;
+    before.push_back(*operand);
+  }
+  const auto result = ctx.newRegister();
+  const auto done   = ctx.mintLabel("#vlace_bounded_done");
+  const auto finish = [&](const Operand value) {
+    emitCopyReference(ctx, value, result);
+  };
+  const auto constant = [&ctx](const auto value) {
+    return ctx.emitConstant(CellValue{value});
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emitOp(ctx, kind, "#vlace_bounded_test", {left, right}, {out.cell});
+    return out;
+  };
+  if (form->form == BoundedForm::Take) {
+    // `take 0` asks for nothing, and a Collect's limit of 0 is no limit.
+    const auto some = ctx.mintLabel("#vlace_bounded_some");
+    ctx.branchIfFalse(test(OpcodeKind::Lte, before.front().cell,
+                           constant(std::int64_t{0}).cell),
+                      some);
+    auto nil = makeTerm(ctx, "Nil", {}, e.loc);
+    if (!nil) return nil;
+    finish(*nil);
+    ctx.jumpTo(done);
+    ctx.placeLabel(some);
+  }
+  std::vector<Operand> actuals;
+  for (const auto *arg : inner->args) {
+    auto operand = lowerLazy(ctx, *arg);
+    if (!operand) return operand;
+    actuals.push_back(*operand);
+  }
+  const auto values = foreignArguments(ctx, callee.target.link, actuals, e.loc);
+  if (!values) return std::unexpected(values.error());
+
+  // Each answer is read where the generator left it, and only what is kept
+  // outlives the backtracking that asks for the next: the end of the answers,
+  // or the limit met, goes on at `end` (module ABI extensions,
+  // ext.linked-calls).
+  const bool counts =
+      form->form == BoundedForm::Length || form->form == BoundedForm::Any;
+  const auto limit =
+      form->form == BoundedForm::Take ? before.front()
+      : form->form == BoundedForm::Head || form->form == BoundedForm::Any
+          ? constant(std::int64_t{1})
+          : constant(std::int64_t{0});
+  const auto end     = ctx.mintLabel("#vlace_bounded_end");
+  const auto kept    = ctx.newRegister();
+  const auto after   = ctx.mintLabel("#vlace_bounded_after");
+  const CellRef open = ctx.emitOp(OpcodeKind::Collect, "#vlace_bounded");
+  ctx.emitInput(open, end);
+  ctx.emitInput(open, constant(std::int64_t{counts ? 1 : 0}).cell);
+  ctx.emitInput(open, limit.cell);
+  ctx.emitOutput(open, kept.cell);
+  emitOp(ctx, OpcodeKind::Choice, "#vlace_bounded_resume", {after});
+  auto answer = emitForeignCall(ctx, key, callee, *values, true, e.loc);
+  if (!answer) return answer;
+  const auto iterator = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::StreamBegin, "#vlace_bounded_answer", {answer->cell},
+         {iterator.cell});
+  const auto loop = ctx.mintLabel("#vlace_bounded_loop");
+  const auto next = ctx.mintLabel("#vlace_bounded_next");
+  ctx.placeLabel(loop);
+  const auto item    = ctx.newRegister();
+  const auto present = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_bounded_item", {iterator.cell},
+         {item.cell, present.cell});
+  ctx.branchIfFalse(present, next);
+  if (form->form == BoundedForm::Any) {
+    auto holds = applyOperand(ctx, before.front(),
+                              Operand(item.cell, Evaluation::Whnf), e.loc);
+    if (holds) holds = forceOperand(ctx, *holds, e.loc);
+    if (!holds) return holds;
+    ctx.branchIfFalse(*holds, loop);
+  }
+  emitOp(ctx, OpcodeKind::Keep, "#vlace_bounded_keep", {item.cell});
+  ctx.jumpTo(loop);
+  ctx.placeLabel(next);
+  emitOp(ctx, OpcodeKind::Fail, "#vlace_bounded_another", {});
+  ctx.placeLabel(after);
+  emitOp(ctx, OpcodeKind::Fail, "#vlace_bounded_no_more", {});
+  ctx.placeLabel(end);
+
+  switch (form->form) {
+  case BoundedForm::Length:
+    finish(kept);
+    break;
+  case BoundedForm::Any:
+    finish(test(OpcodeKind::Gt, kept.cell, constant(std::int64_t{0}).cell));
+    break;
+  case BoundedForm::Take: {
+    auto list = listOfStream(ctx, kept, e.loc);
+    if (!list) return list;
+    finish(*list);
+    break;
+  }
+  case BoundedForm::Head: {
+    const auto first = ctx.newRegister();
+    const auto there = ctx.newRegister();
+    const auto walk  = ctx.newRegister();
+    const auto some  = ctx.mintLabel("#vlace_bounded_some");
+    const auto none  = ctx.mintLabel("#vlace_bounded_none");
+    emitOp(ctx, OpcodeKind::StreamBegin, "#vlace_bounded_first", {kept.cell},
+           {walk.cell});
+    emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_bounded_first_item",
+           {walk.cell}, {first.cell, there.cell});
+    ctx.branchIfFalse(there, none);
+    finish(first);
+    ctx.jumpTo(some);
+    ctx.placeLabel(none);
+    ctx.emitRuntimeFailure(CompileError::NonExhaustiveMatch, e.loc,
+                           "head of no answers: " + inner->name + " gave none");
+    ctx.placeLabel(some);
+    break;
+  }
+  case BoundedForm::Fold: {
+    // The step may keep any value, so it runs over what was kept, first
+    // answer first.
+    finish(before[1]);
+    const auto walk = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::StreamBegin, "#vlace_bounded_fold", {kept.cell},
+           {walk.cell});
+    const auto step  = ctx.mintLabel("#vlace_bounded_fold_step");
+    const auto ended = ctx.mintLabel("#vlace_bounded_fold_done");
+    ctx.placeLabel(step);
+    const auto value = ctx.newRegister();
+    const auto more  = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_bounded_fold_item",
+           {walk.cell}, {value.cell, more.cell});
+    ctx.branchIfFalse(more, ended);
+    auto partial = applyOperand(ctx, before[0], result, e.loc);
+    if (partial) partial = forceOperand(ctx, *partial, e.loc);
+    if (partial)
+      partial = applyOperand(ctx, *partial,
+                             Operand(value.cell, Evaluation::Whnf), e.loc);
+    if (partial) partial = forceOperand(ctx, *partial, e.loc);
+    if (!partial) return partial;
+    finish(*partial);
+    ctx.jumpTo(step);
+    ctx.placeLabel(ended);
+    break;
+  }
+  }
+  ctx.placeLabel(done);
+  return forceOperand(ctx, Operand(result.cell), e.loc);
+}
 
 std::optional<Lowered<Operand>> lowerForeignVerb(LowerContext &ctx,
                                                  const std::string_view name,
@@ -425,6 +695,13 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
       ctx.state().ctors().declare(readConstructor(core, *entry));
     else
       bindTopLevel(ctx, bound, *entry);
+    if (!constructor) {
+      auto &prelude = modules(ctx).prelude;
+      if (d.modulePath == preludePath)
+        prelude.insert_or_assign(bound, *name);
+      else
+        prelude.erase(bound);
+    }
     boundNames.insert(*name);
   }
   for (const auto &name : selected)

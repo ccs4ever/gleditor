@@ -151,6 +151,7 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::CellOfInt:
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
+  case OpcodeKind::Delay:
     return OutputPublication::Reference;
   case OpcodeKind::BoxScalar:
   case OpcodeKind::CurrentTimestamp:
@@ -200,6 +201,7 @@ constexpr bool expectedRawOperandSnapshot(const OpcodeKind kind) {
   case OpcodeKind::ScopedChoice:
   case OpcodeKind::RelationNext:
   case OpcodeKind::Keep:
+  case OpcodeKind::Delay:
     return true;
   default:
     return false;
@@ -215,6 +217,9 @@ constexpr bool expectedFrameCondition(const OpcodeKind kind) {
   case OpcodeKind::GroupNext:
   case OpcodeKind::LinkedCall:
   case OpcodeKind::LinkedCallEach:
+  case OpcodeKind::Force:
+  case OpcodeKind::ForceDeep:
+  case OpcodeKind::UnifyLazy:
     return true;
   default:
     return false;
@@ -267,7 +272,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
   }
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
-      13U);
+      14U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::AtomicReference)],
             2U);
@@ -278,8 +283,8 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
                 OutputPublication::Structural)],
             3U);
   EXPECT_EQ(typedCarriers, 5U);
-  EXPECT_EQ(rawSnapshots, 11U);
-  EXPECT_EQ(frameRows, 7U);
+  EXPECT_EQ(rawSnapshots, 12U);
+  EXPECT_EQ(frameRows, 10U);
   EXPECT_EQ(probeRows, 2U);
 }
 
@@ -326,10 +331,11 @@ void expectConditionPolicyRefusal(const OpcodeKind kind, const bool post,
 }
 
 TEST(OpcodeTablesAgreeTest, FrameGroupAndGuardConditionsUseDescriptorPolicies) {
-  for (const auto kind : {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
-                          OpcodeKind::TailInvokeFrame, OpcodeKind::LinkedCall,
-                          OpcodeKind::LinkedCallEach, OpcodeKind::GroupBegin,
-                          OpcodeKind::GroupNext}) {
+  for (const auto kind :
+       {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
+        OpcodeKind::TailInvokeFrame, OpcodeKind::LinkedCall,
+        OpcodeKind::LinkedCallEach, OpcodeKind::Force, OpcodeKind::ForceDeep,
+        OpcodeKind::UnifyLazy, OpcodeKind::GroupBegin, OpcodeKind::GroupNext}) {
     for (const bool post : {false, true})
       expectConditionPolicyRefusal(kind, post, "activation-frame opcodes");
   }

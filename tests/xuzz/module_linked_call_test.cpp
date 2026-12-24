@@ -29,6 +29,7 @@
 #include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_revocation.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
+#include "common/xanadu/vortex/module_sandbox.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -42,6 +43,7 @@ using xanadu::identity::StandardCryptoEngine;
 struct Links : AbiFixture {
   explicit Links(const bool enable = true) {
     if (enable) runtime->enableExtension(std::string{kLinkedCallsExtension});
+    runtime->enableExtension(std::string{kLazyExtension});
   }
 
   CellRef op(const OpcodeKind kind, const std::vector<CellRef> &inputs,
@@ -160,6 +162,99 @@ struct Links : AbiFixture {
                                .definition = *entry,
                                .outputs    = {*out}}));
     };
+  }
+
+  /// A frame routine of the ops from @p entry, whose ReturnFrame @p ret takes
+  /// the descriptor.
+  CellRef frameOf(const CellRef entry, const CellRef ret,
+                  const std::vector<CellRef> &locals,
+                  const std::vector<FramePort> &in, const CellRef out) {
+    const auto made =
+        vm.makeFrameDescriptor({.entry         = entry,
+                                .locals        = locals,
+                                .argumentPorts = in,
+                                .resultPorts   = {{out, FramePortKind::Cell}}});
+    EXPECT_TRUE(made) << made.error().message;
+    core.bindInput(ret, *made);
+    return *made;
+  }
+
+  /// Module @p path exporting `later`, which answers a lazy 42 and takes no
+  /// notice of its argument, and `force`, which answers its argument's value.
+  Built lazyModule(const std::string &path, const std::int64_t version,
+                   const bool replace = false) {
+    const CellRef product = arena.makeCell();
+    const CellRef mul     = op(OpcodeKind::Mul,
+                               {arena.makeScalarCell(std::int64_t{42} * version),
+                                arena.makeScalarCell(std::int64_t{1})},
+                               {product});
+    const CellRef bodyRet = op(OpcodeKind::ReturnFrame, {});
+    spin(mul, bodyRet);
+    const auto body = vm.makeClosureDescriptor(
+        {.frameDescriptor    = frameOf(mul, bodyRet, {product}, {}, product),
+         .captureStreamCount = 0,
+         .maxFormalCount     = 0});
+    EXPECT_TRUE(body);
+    const CellRef unused  = arena.makeCell();
+    const CellRef handle  = arena.makeCell();
+    const CellRef lazy    = arena.makeCell();
+    const CellRef create  = op(OpcodeKind::CreateClosure, {*body}, {handle});
+    const CellRef delay   = op(OpcodeKind::Delay, {handle}, {lazy});
+    const CellRef lazyRet = op(OpcodeKind::ReturnFrame, {});
+    spin(create, delay);
+    spin(delay, lazyRet);
+    const CellRef later = frameOf(create, lazyRet, {unused, handle, lazy},
+                                  {{unused, FramePortKind::Cell}}, lazy);
+    const CellRef a     = arena.makeCell();
+    const CellRef r     = arena.makeCell();
+    const CellRef force =
+        op(OpcodeKind::Force, {a, arena.makeScalarCell(std::int64_t{0})}, {r});
+    const CellRef forceRet = op(OpcodeKind::ReturnFrame, {});
+    spin(force, forceRet);
+    const CellRef forcing =
+        frameOf(force, forceRet, {a, r}, {{a, FramePortKind::Cell}}, r);
+    auto built = module(
+        path,
+        [&](ModuleBuilder &b) {
+          ASSERT_TRUE(b.addExtension(std::string{kLazyExtension}, true));
+          for (const auto &[name, entry] :
+               {std::pair{"later", later}, std::pair{"force", forcing}}) {
+            const auto def = b.addDefinition(entry);
+            ASSERT_TRUE(def);
+            ASSERT_TRUE(b.addExport({.key            = name,
+                                     .kind           = SymbolKind::Routine,
+                                     .definition     = *def,
+                                     .routine        = {},
+                                     .frameSignature = true}));
+          }
+        },
+        replace);
+    EXPECT_TRUE(built) << built.error().message;
+    return *built;
+  }
+
+  /// Calls @p name of @p m in @p scope with @p arg: its one value, or the
+  /// fault.
+  Result<OwnedValue> call(CallScope &scope, const Built &m,
+                          const std::string &path, const std::string &name,
+                          const Value &arg) {
+    auto symbol = context->resolve(m.set, path, ExportKey{name});
+    if (!symbol) return std::unexpected(symbol.error());
+    auto callee = context->bind(*symbol, *m.instance);
+    if (!callee) return std::unexpected(callee.error());
+    auto done = context->invoke(scope, {.callee       = *callee,
+                                        .positional   = std::array{arg},
+                                        .named        = {},
+                                        .budget       = {},
+                                        .cancellation = {}});
+    if (auto *failed = std::get_if<Failed>(&done.outcome))
+      return std::unexpected(std::move(failed->fault));
+    auto *returned = std::get_if<Returned>(&done.outcome);
+    if (returned == nullptr || returned->values.size() != 1)
+      return std::unexpected(Fault{.kind    = FaultKind::Internal,
+                                   .detail  = {},
+                                   .message = "not one value"});
+    return std::move(returned->values.front());
   }
 
   std::optional<std::int64_t> intOf(const OwnedValue &value) {
@@ -407,6 +502,80 @@ TEST(ModuleLinkedCallTest, ARevokedModuleCannotBeLinkedAtPublish) {
   const auto *detail = linkDetail(refused.error());
   ASSERT_NE(detail, nullptr) << refused.error().message;
   EXPECT_EQ(detail->reason, ModuleRevocationReason::Malicious);
+}
+
+// -- lazy values handed over by another module (ext.lazy) --------------------
+
+TEST(ModuleLinkedCallTest, AnotherModulesLazyValueRunsItsCode) {
+  Links f;
+  const auto maker = f.lazyModule("lib:maker", 1);
+  const auto taker = f.lazyModule("lib:taker", 2);
+  auto scope       = f.context->beginScope({});
+  const auto handed =
+      f.call(*scope, maker, "lib:maker", "later", Value{std::int64_t{0}});
+  ASSERT_TRUE(handed) << handed.error().message;
+  const auto value =
+      f.call(*scope, taker, "lib:taker", "force", handed->view());
+  ASSERT_TRUE(value) << value.error().message;
+  EXPECT_EQ(f.intOf(*value), 42);
+  EXPECT_TRUE(scope->end(ScopeEnd::Rollback));
+}
+
+TEST(ModuleLinkedCallTest, ALazyValueOfAModuleRevokedSinceIsUnresolved) {
+  Links f;
+  const auto key = signer();
+  auto list = std::make_shared<RevocationList>(std::vector{key.publicKey()});
+  f.runtime->setRevocations(list);
+  const auto maker = f.lazyModule("lib:maker", 1);
+  const auto taker = f.lazyModule("lib:taker", 2);
+  auto scope       = f.context->beginScope({});
+  const auto handed =
+      f.call(*scope, maker, "lib:maker", "later", Value{std::int64_t{0}});
+  const auto second =
+      f.call(*scope, maker, "lib:maker", "later", Value{std::int64_t{0}});
+  ASSERT_TRUE(handed && second);
+  ASSERT_TRUE(f.call(*scope, taker, "lib:taker", "force", handed->view()));
+  ASSERT_TRUE(
+      list->add(revoke(key, maker.id, ModuleRevocationReason::Vulnerable)));
+  const auto refused =
+      f.call(*scope, taker, "lib:taker", "force", second->view());
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().kind, FaultKind::Unresolved);
+  const auto *detail = linkDetail(refused.error());
+  ASSERT_NE(detail, nullptr) << refused.error().message;
+  EXPECT_EQ(detail->why, LinkRefusal::Revoked);
+  EXPECT_THAT(refused.error().message, HasSubstr("lib:maker"));
+  // One it evaluated before is a value, and stays readable.
+  const auto kept = f.call(*scope, taker, "lib:taker", "force", handed->view());
+  ASSERT_TRUE(kept) << kept.error().message;
+  EXPECT_EQ(f.intOf(*kept), 42);
+  EXPECT_TRUE(scope->end(ScopeEnd::Rollback));
+}
+
+TEST(ModuleLinkedCallTest, ASandboxedInstanceRunsNoLazyCodeItWasNotCheckedFor) {
+  Links f;
+  f.runtime->enableExtension(std::string{kSandboxExtension});
+  const auto maker = f.lazyModule("lib:maker", 1);
+  auto taker       = f.lazyModule("lib:taker", 2);
+  auto confined    = f.context->instantiate(taker.set, taker.id,
+                                            {.sandbox = SandboxProfile{}});
+  ASSERT_TRUE(confined) << confined.error().message;
+  taker.instance = *confined;
+  auto scope     = f.context->beginScope({});
+  const auto handed =
+      f.call(*scope, maker, "lib:maker", "later", Value{std::int64_t{0}});
+  const auto own =
+      f.call(*scope, taker, "lib:taker", "later", Value{std::int64_t{0}});
+  ASSERT_TRUE(handed && own);
+  const auto refused =
+      f.call(*scope, taker, "lib:taker", "force", handed->view());
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().kind, FaultKind::Unsupported);
+  EXPECT_THAT(refused.error().message, HasSubstr("sandbox"));
+  const auto value = f.call(*scope, taker, "lib:taker", "force", own->view());
+  ASSERT_TRUE(value) << value.error().message;
+  EXPECT_EQ(f.intOf(*value), 84);
+  EXPECT_TRUE(scope->end(ScopeEnd::Rollback));
 }
 
 TEST(ModuleLinkedCallTest, TheSetTakesOnlyTrustedSignaturesAndOnlyGrows) {

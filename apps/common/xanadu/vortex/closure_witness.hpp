@@ -32,6 +32,10 @@ namespace zigzag::vortex {
 inline constexpr std::string_view closureValueClaimText =
     "VORTEX_CLOSURE_VALUE/1";
 
+/// Whether @p cell is a closure value root: its claim link names a cell whose
+/// text is the closure value claim.
+[[nodiscard]] bool isClosureValueRoot(const VortexCore &core, CellRef cell);
+
 /// Gives the fresh closure root @p root the witness of its own cell.
 void witnessClosureRoot(VortexCore &core, CellRef root);
 

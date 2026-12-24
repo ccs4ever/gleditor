@@ -355,6 +355,10 @@ public:
     if (!program) throw std::runtime_error(program.error().detail);
     auto &vm            = context.vm;
     const CellRef entry = vm.spawnCursor(program->entry, "vicon:mesh");
+    // As goalProduce does: a stream's owner is settled before any choice.
+    if (const auto owner = vm.streamOwner();
+        !owner || !vm.getCursorOpcode(*owner))
+      vm.setStreamOwner(entry);
     vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp());
     std::size_t cycles = budget.maxCycles;
     std::vector<CellValue> results;

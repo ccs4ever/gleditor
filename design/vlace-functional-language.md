@@ -609,6 +609,13 @@ needs that 1.0 left implicit: calling a sibling is `import "vql"` (a module whos
 query combinators), and the call runs in vlace's arena (§3), so a sibling invoked from vlace never
 writes persistently behind the type system's back.
 
+An import may name another language's export. A routine is a curried function, and a generator a
+curried function to the list of its answers. An argument stays unevaluated where the export reads
+that parameter lazily, and is evaluated before the call elsewhere. `take n`, `head`, `any p`,
+`fold f z` and `length` applied directly to a call of a generator ask it for its answers one at a
+time and stop when they have what they need, so `take 20 (seqn 100000000)` takes twenty steps; any
+other use of the call builds the list first. `fold` keeps every answer while it runs.
+
 ______________________________________________________________________
 
 ## 6. Evaluation
@@ -901,6 +908,7 @@ exports it (§7.1–§7.3) or the prelude ADT it belongs to. Signatures use the 
 | `List`, `[]`, `(:)`                                                  | `data List a = Nil \| Cons a (List a)`                 | prelude ADT (§5.1)            |
 | `IO`, `pure`, `(>>=)`, `(>>)`                                        | the `IO` monad (§6.5)                                  | `std:fun/io`                  |
 | `id`, `const`, `flip`, `(.)`, `($)`                                  | combinator basis                                       | `std:fun`                     |
+| `any`, `fold`                                                        | `(a -> Bool) -> List a -> Bool` / as `foldl`           | `std:fun`                     |
 | `fst`, `snd`                                                         | `(a, b) -> a` / `-> b`                                 | `std:fun`                     |
 | `map`, `filter`, `foldr`, `foldl`, `zip`                             | over `List`                                            | `std:functional`              |
 | `cons`, `head`, `tail`, `take`, `drop`, `repeat`, `iterate`          | lazy lists                                             | `std:fun` (§7.2)              |

@@ -91,6 +91,11 @@ struct FrameTestAccess {
                           out << s.get() << ':' << (s ? s->size() : 0);
                           return out.str();
                         }));
+    // Only when there is one, so transcripts taken before ext.lazy hold.
+    if (!vm.lazyRuns_.empty())
+      result.emplace_back("lazyRuns", dump(vm.lazyRuns_, [](const auto &run) {
+                            return identity(run);
+                          }));
     std::ostringstream scalars;
     scalars << vm.frameBackingCellsAllocated_ << '/' << vm.nextActivationId_
             << '/' << optionalCell(vm.streamCursor_) << '/'
@@ -285,6 +290,7 @@ struct FrameTestAccess {
         pc, named, guards, 0, std::nullopt);
     vm.guardScopes_[key]      = std::make_shared<std::vector<GuardScope>>();
     vm.mutationGroups_[key]   = std::make_shared<std::vector<MutationGroup>>();
+    vm.lazyRuns_[key]         = std::make_shared<LazyRun>();
     const std::uint64_t token = 1'000'000 + key;
     vm.resumeTokenIds_[key]   = token;
     vm.resumeValues_[token]   = VortexVM::ResumeValue{.tokenCell  = key,

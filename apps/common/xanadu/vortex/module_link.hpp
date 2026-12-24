@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/xanadu/vortex/module_abi.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_revocation.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -70,7 +71,28 @@ struct ResolvedLink {
   /// which the calling instance's image of the module runs. A plain run has
   /// no instance, so only a module build can call it.
   bool image{false};
+  /// The callee reads what form of answer the call can take, so a call may ask
+  /// for a lazy one (callAnswerLazy, ext.lazy).
+  bool lazyAnswers{false};
+  /// Which formals take a lazy value as it is, in order; a formal past the end
+  /// takes a value evaluated in full. A callee that reads the form of answer
+  /// (@p lazyAnswers) takes one in every formal; another says so in its
+  /// export's kLazyFormalsPayload.
+  std::vector<bool> lazyFormals;
+  [[nodiscard]] bool takesLazy(const std::size_t formal) const {
+    return lazyAnswers || (formal < lazyFormals.size() && lazyFormals[formal]);
+  }
 };
+
+/// The payload block of an export that takes a lazy value in some formal: text
+/// with one letter per formal, `l` for lazy and `s` for a value. Optional: a
+/// caller that does not know it passes values.
+inline constexpr std::string_view kLazyFormalsPayload = "vortex.lazy-formals";
+inline constexpr std::uint32_t kLazyFormalsVersion    = 1;
+
+/// That block for @p formals, its text in a fresh cell of @p core.
+[[nodiscard]] PayloadBlock lazyFormalsPayload(VortexCore &core,
+                                              const std::vector<bool> &formals);
 
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
 /// (none: nothing is revoked). Unresolved{LinkDetail} for a module that is
@@ -81,6 +103,17 @@ struct ResolvedLink {
 [[nodiscard]] Result<ResolvedLink>
 resolveLink(const VortexVM &vm, const ModuleDimensions &dims, CellRef binding,
             const RevocationList::Snapshot *revocations);
+
+/// The rules a link follows on the version of @p module, published under
+/// @p target: no trusted revocation names it, and it is the current module at
+/// its path. Unresolved{LinkDetail} when one fails; @p subject says in the
+/// message who depends on it. A lazy value handed over by a module follows the
+/// same rules each time its code is about to run (ext.lazy).
+[[nodiscard]] std::optional<Fault>
+versionRefusal(const VortexCore &core, const ModuleDimensions &dims,
+               CellRef module, const SymbolRef &target,
+               const std::string &subject,
+               const RevocationList::Snapshot *revocations);
 
 /// The export @p key of @p module as a linked call's callee, with no version
 /// or revocation rule: what resolveLink checks once those have passed, and
