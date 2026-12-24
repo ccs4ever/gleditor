@@ -1598,10 +1598,10 @@ lost the row on the way out; the vagent scalar compiler reported a depth stop un
    `std::thread`, the platform default. Windows takes the link-line flag instead; this card could
    not build or run it.
 1. `evidence.mime.max_depth` is bounded from the code, not run, because the build has no GMime.
-1. Benchmarks (the machine was loaded by other agents' builds, so only the run is a fair
-   comparison): `vql-rank-benchmark` median run 3.35 ms before (`l6`'s binary, the same VM) and 3.32
-   ms after, three alternating runs each; compile time swung 216 to 527 us on both sides. A parse
-   guard is an increment and a decrement. Gates: `gleditor_test` 842, `zigzag_test` 271, `xuzz_test`
-   8439 (the excluded suites aside) all pass;
-   `VagentEpistemicIngress. ReplacementBootsWithNewKeysStayBounded` failed once under load and
-   passed alone.
+1. Benchmarks at load 1.8 to 2: `vql-rank-benchmark` median run 2.51, 2.55 ms before (`l6`'s binary,
+   which has the same VM and no L4) against 2.53, 2.48 ms after (three alternating runs, 2.59 to
+   2.46 ms), compile 199 to 205 us before and 165 to 169 us after. A parse guard is an increment and
+   a decrement. A binary built from `41e5d771` and the parser benchmark were not run (unmeasured).
+   Gates after merging `limits-int`: `gleditor_test` 842, `zigzag_test` 274, `xuzz_test` 8453 pass
+   with the usual filter; `SpanfiladeBeamTest.ViewportIntervalStabbing` (a timing test) failed once
+   under load and passed alone.
