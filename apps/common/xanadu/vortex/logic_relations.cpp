@@ -1031,6 +1031,12 @@ void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      : rawArgs[i]));
   }
 
+  // A provider reads its arguments outside the VM, so a lazy one is evaluated
+  // before it is asked.
+  if (ctx.lazy)
+    for (CellRef &slot : argSlots)
+      slot = emitForced(ctx, scope, chain, slot, true);
+
   // 2. Static constants for relation key and 0.
   const CellRef keyCell  = emitConstant(ctx, chain, key.name);
   const CellRef zeroCell = emitConstant(ctx, chain, std::int64_t{0});

@@ -117,7 +117,9 @@ void emitRaise(CompileContext &ctx, Chain &chain, std::string message) {
                                        Chain &chain, CellRef variable,
                                        const std::string &site) {
   const CellRef slot    = variableSlot(ctx, scope, chain, variable);
-  const CellRef bound   = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+  const CellRef bound =
+      emitForced(ctx, scope, chain,
+                 op1(ctx, scope, chain, OpcodeKind::Deref, slot), false);
   const CellRef numeric = emitNumericTest(ctx, scope, chain, bound);
 
   // The call goal is built over two fresh placeholder variables that are then
@@ -338,7 +340,9 @@ void emitTypeTest(CompileContext &ctx, FrameScope &scope, Chain &chain,
   }
   const CellRef term = emitTerm(ctx, scope, chain, argument);
   if (key.name == kNumberTest) {
-    const CellRef bound = op1(ctx, scope, chain, OpcodeKind::Deref, term);
+    const CellRef bound =
+        emitForced(ctx, scope, chain,
+                   op1(ctx, scope, chain, OpcodeKind::Deref, term), false);
     emitFailUnless(ctx, scope, chain,
                    emitNumericTest(ctx, scope, chain, bound));
     return;
@@ -433,7 +437,11 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
                        .streamAnswer = true,
                        .label        = std::move(label),
                        .binding      = std::nullopt,
-                       .image        = link.image};
+                       .image        = link.image,
+                       .lazyAnswers  = link.lazyAnswers,
+                       .lazyFormals  = {}};
+  for (std::size_t formal = 0; formal < link.maxFormals; ++formal)
+    out.lazyFormals.push_back(link.takesLazy(formal));
   if (!out.closure) {
     const auto frame = vm.frameDescriptor(link.descriptor);
     if (!frame) return std::nullopt;
@@ -474,8 +482,31 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                          kind == xanadu::ValueKind::Int64 ||
                          kind == xanadu::ValueKind::Double ||
                          !ctx.stdlib.argumentsOf(*actual).empty();
-    const CellRef value = numeric ? emitEval(ctx, scope, chain, *actual, site)
-                                  : emitTerm(ctx, scope, chain, *actual);
+    CellRef value{};
+    if (ctx.lazy && ctx.stdlib.isVar(*actual) &&
+        i < foreign.lazyFormals.size() && foreign.lazyFormals[i]) {
+      // A lazy value goes over as it is where the callee takes one.
+      value                = newLocal(ctx, scope);
+      const Label evaluate = newLabel(ctx);
+      const Label done     = newLabel(ctx);
+      const CellRef slot   = variableSlot(ctx, scope, chain, *actual);
+      const CellRef held   = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+      const std::array<CellRef, 1> out{value};
+      const auto give = [&](const CellRef from) {
+        const std::array<CellRef, 1> in{from};
+        appendOp(ctx, chain, OpcodeKind::CopyCellRefs, in, out);
+      };
+      emitBranchUnless(ctx, chain, emitIsUnevaluated(ctx, scope, chain, slot),
+                       evaluate);
+      give(held);
+      emitJump(ctx, chain, done);
+      placeLabel(ctx, chain, evaluate);
+      give(emitEval(ctx, scope, chain, *actual, site));
+      placeLabel(ctx, chain, done);
+    } else {
+      value = numeric ? emitEval(ctx, scope, chain, *actual, site)
+                      : emitTerm(ctx, scope, chain, *actual);
+    }
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
     actuals.push_back(cellPort ? value : streamOf(value));
   }
@@ -513,8 +544,11 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
       appendOp(ctx, chain, OpcodeKind::CreateClosure, descriptor, closureOut);
     }
     inputs.push_back(closure);
-    inputs.push_back(emitConstant(
-        ctx, chain, static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+    const auto mode = static_cast<std::int64_t>(ClosureCallMode::Explicit);
+    inputs.push_back(emitConstant(ctx, chain,
+                                  foreign.lazyAnswers && ctx.lazy
+                                      ? mode | callAnswerLazy | callAnswerEach
+                                      : mode));
     inputs.push_back(streamOf(std::nullopt));
     inputs.push_back(
         emitConstant(ctx, chain, static_cast<std::int64_t>(actuals.size())));

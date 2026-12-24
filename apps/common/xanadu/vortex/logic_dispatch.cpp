@@ -32,6 +32,7 @@ CompileContext makeCompileContext(VortexCore &core, VortexVM &vm,
   ctx.candidatePredicates.insert(ctx.candidatePredicates.end(),
                                  customPredicates.begin(),
                                  customPredicates.end());
+  ctx.lazy = core.thunkDimension().has_value();
   registerStdlibRelations(ctx.relations, stdlib);
   registerArenaRelations(ctx.relations, stdlib);
   return ctx;
@@ -48,6 +49,8 @@ void emitGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
   if (hasUserClauses(ctx, key)) {
     emitUserCall(ctx, scope, chain, key, goal);
+  } else if (isLazyGoal(key)) {
+    emitLazyGoal(ctx, scope, chain, key, goal);
   } else if (ctx.foreign.contains(key)) {
     emitForeignGoal(ctx, scope, chain, key, goal);
   } else if (isControlBuiltin(key)) {
