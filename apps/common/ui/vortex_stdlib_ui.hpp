@@ -1,8 +1,9 @@
 /**
  * @file vortex_stdlib_ui.hpp
  * @brief The shared UI and bridge modules a VortexHost installs on its
- *        primary context: std:ui, std:nav-actions and std:bridge
- *        (vortex-module-abi.md §13.4, "Where the UI modules go").
+ *        primary context: std:ui, std:nav-actions, std:bridge and
+ *        std:zigzag-actions (vortex-module-abi.md §13.4, "Where the UI
+ *        modules go").
  *
  * They are host routines whose effect the host owns (an Acknowledge routine
  * only acknowledges a raw call) and keymap actions the host dispatches by

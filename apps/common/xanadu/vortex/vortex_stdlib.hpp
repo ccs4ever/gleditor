@@ -4,20 +4,18 @@
  *
  * Implements Section 7 of the Vortex Hyperstructural Runtime specification.
  * The standard library lives as zzstructures in the manifold off `d.stdlib`
- * with spatial symbol resolution ("std:<module>/<symbol>") and provides the
- * 7 fundamental modules:
- * 1. std:memoize    (topological caching, LRU, atomic flush, retirement)
- * 2. std:contract   (reusable precondition and postcondition assertion
- * templates)
- * 3. std:pipeline   (parameter pre/postprocessing pipelines along +d.spin)
- * 4. std:functional (map, filter, fold, zip combinators)
- * 5. std:collections (sequences/lists, associative maps, 2D matrix grids)
- * 6. std:math       (abs, min, max, clamp, gcd, lcm, pow, sqrt)
- * 7. std:string     (split, join, starts_with, ends_with, to_upper, to_lower,
- * trim)
- * 8. std:logic      (unification, terms, variables, choice points, resolution)
- * 9. std:goal       (vicon's goal-directed evaluation: generators, outcomes,
- * alternation, limitation, and the d.scan string-scanning environment)
+ * with spatial symbol resolution ("std:<module>/<symbol>"). Its modules:
+ * - std:contract   (reusable precondition templates)
+ * - std:pipeline   (parameter pre/postprocessing pipelines along +d.spin)
+ * - std:functional (map, filter, fold, zip combinators)
+ * - std:math       (abs, min, max, clamp, add, sub, mul, div, mod, neg)
+ * - std:string     (to_upper, to_lower, trim, clean)
+ * - std:logic      (unification, terms, variables, choice points, resolution)
+ * - std:goal       (vicon's goal-directed evaluation: generators, outcomes,
+ *   alternation, limitation, and the d.scan string-scanning environment)
+ * - sys:array, std:zigzag, std:nav, std:gc (host routines over ranks, cells,
+ *   the cursor and the arena)
+ * - std:shape      (the run-time shape predicate, wrapped)
  */
 #ifndef COMMON_XANADU_VORTEX_STDLIB_HPP
 #define COMMON_XANADU_VORTEX_STDLIB_HPP
@@ -39,7 +37,6 @@
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
 #include <gleditor/cpp26.hpp>
@@ -94,14 +91,6 @@ struct LogicSolution {
   std::vector<std::pair<CellRef, CellRef>> bindings;
   std::unordered_map<CellRef, CellRef> varMap;
   std::unordered_map<std::string, std::string> formatted;
-};
-
-/// A grid's head plus its shape. An empty dimension has no head, but retains
-/// both requested dimensions so empty grids remain distinguishable values.
-struct GridResult {
-  std::optional<CellRef> head;
-  std::size_t rows{};
-  std::size_t cols{};
 };
 
 /// Why a library could not be imported. Typed rather than a bare false so the
@@ -260,30 +249,15 @@ public:
   [[nodiscard]] std::expected<std::vector<CellValue>, HostRoutineRefusal>
   runHostRoutine(CellRef entry, std::span<const CellValue> args);
 
-  // -- Module 1: std:memoize --------------------------------------------------
-  /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
-  /// An opcode whose row is not memoizable is refused by name before any pin
-  /// is minted or arena state changes.
-  [[nodiscard]] std::expected<CellRef, std::string>
-  memoize(CellRef op, std::string_view cacheKey, std::size_t capacity = 100);
-  bool flushMemo(std::string_view cacheKey);
-  bool retireMemo(std::string_view cacheKey);
-  [[nodiscard]] std::size_t memoEntryCount(std::string_view cacheKey) const;
-
   // -- Module 2: std:contract -------------------------------------------------
   CellRef createRequirePositive(CellRef inParam);
   CellRef createRequireNonNegative(CellRef inParam);
-  CellRef createRequireRange(CellRef inParam, double lo, double hi);
   CellRef createRequireNonEmpty(CellRef inParam);
-  CellRef createEnsureGrowth(CellRef outParam, CellRef inParam);
 
   // -- Module 3: std:pipeline -------------------------------------------------
   CellRef createTrimPipeline();
   CellRef createToLowerPipeline();
   CellRef createToUpperPipeline();
-  CellRef createClampPipeline(double lo, double hi);
-  CellRef createParseNumPipeline();
-  CellRef createFormatCurrencyPipeline();
 
   // -- Module 4: std:functional -----------------------------------------------
   std::optional<CellRef>
@@ -317,64 +291,6 @@ public:
     return this;
   }
 
-  // -- Module 5: std:collections ----------------------------------------------
-  /// The head of a non-empty list; nullopt is a valid empty list.
-  std::optional<CellRef> createList(const std::vector<CellValue> &items,
-                                    std::optional<DimRef> dim = std::nullopt);
-  [[nodiscard]] std::vector<CellValue>
-  listToVector(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
-  void pushBack(CellRef head, const CellValue &val,
-                std::optional<DimRef> dim = std::nullopt);
-  CellRef pushFront(CellRef head, const CellValue &val,
-                    std::optional<DimRef> dim = std::nullopt);
-  std::optional<CellValue> popBack(CellRef head,
-                                   std::optional<DimRef> dim = std::nullopt);
-  std::optional<CellRef> popFront(std::optional<CellRef> head,
-                                  std::optional<DimRef> dim = std::nullopt);
-  [[nodiscard]] std::size_t
-  listLength(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
-
-  CellRef createMap();
-  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val);
-  [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
-                                                std::string_view key) const;
-  [[nodiscard]] bool mapHas(CellRef mapRoot, std::string_view key) const;
-  [[nodiscard]] std::vector<std::string> mapKeys(CellRef mapRoot) const;
-
-  /// The first cell and dimensions; a zero-sized grid has no head but retains
-  /// its shape in the result.
-  GridResult
-  createGrid(std::size_t rows, std::size_t cols, DimRef dRow, DimRef dCol,
-             const CellValue &initVal = static_cast<std::int64_t>(0));
-  [[nodiscard]] std::optional<CellValue> getGrid(CellRef gridRoot,
-                                                 std::size_t r, std::size_t c,
-                                                 DimRef dRow,
-                                                 DimRef dCol) const;
-  void setGrid(CellRef gridRoot, std::size_t r, std::size_t c, DimRef dRow,
-               DimRef dCol, const CellValue &val);
-
-  // -- Module 6: std:math -----------------------------------------------------
-  static CellValue mathAbs(const CellValue &x);
-  static CellValue mathMin(const CellValue &a, const CellValue &b);
-  static CellValue mathMax(const CellValue &a, const CellValue &b);
-  static CellValue mathClamp(const CellValue &x, const CellValue &lo,
-                             const CellValue &hi);
-  static std::int64_t mathGcd(std::int64_t a, std::int64_t b);
-  static std::int64_t mathLcm(std::int64_t a, std::int64_t b);
-  static double mathPow(double base, double exp);
-  static double mathSqrt(double x);
-
-  // -- Module 7: std:string ---------------------------------------------------
-  static std::string strToUpper(std::string_view s);
-  static std::string strToLower(std::string_view s);
-  static bool strStartsWith(std::string_view s, std::string_view prefix);
-  static bool strEndsWith(std::string_view s, std::string_view suffix);
-  static std::vector<std::string> strSplit(std::string_view s,
-                                           std::string_view delim);
-  static std::string strJoin(const std::vector<std::string> &parts,
-                             std::string_view delim);
-  static std::string strTrim(std::string_view s);
-
   // -- Module 8: std:logic ----------------------------------------------------
   CellRef makeVar(std::string_view name = {});
   CellRef makeTerm(std::string_view functor,
@@ -401,39 +317,6 @@ public:
   }
   [[nodiscard]] const xanadu::Store *boundStore() const noexcept {
     return boundStore_;
-  }
-
-  [[nodiscard]] CellRef predicateEqual() const noexcept { return predEqual_; }
-  [[nodiscard]] CellRef predicateUnify() const noexcept { return predUnify_; }
-  [[nodiscard]] CellRef predicateMember() const noexcept { return predMember_; }
-  [[nodiscard]] CellRef predicateAppend() const noexcept { return predAppend_; }
-  [[nodiscard]] CellRef predicateLength() const noexcept { return predLength_; }
-  [[nodiscard]] CellRef predicateSetting() const noexcept {
-    return predSetting_;
-  }
-  [[nodiscard]] CellRef predicateSettingShape() const noexcept {
-    return predSettingShape_;
-  }
-  [[nodiscard]] CellRef predicateSettingDefault() const noexcept {
-    return predSettingDefault_;
-  }
-  [[nodiscard]] CellRef predicateCellValue() const noexcept {
-    return predCellValue_;
-  }
-  [[nodiscard]] CellRef predicateCellLink() const noexcept {
-    return predCellLink_;
-  }
-  [[nodiscard]] CellRef predicateTransclude() const noexcept {
-    return predTransclude_;
-  }
-  [[nodiscard]] CellRef predicateXanalink() const noexcept {
-    return predXanalink_;
-  }
-  [[nodiscard]] CellRef predicateCellSpan() const noexcept {
-    return predCellSpan_;
-  }
-  [[nodiscard]] CellRef predicateBridgeEdge() const noexcept {
-    return predBridgeEdge_;
   }
 
   /// The predicate cells bootstrap() seeded, in the order the old solver tried
@@ -589,26 +472,6 @@ public:
   std::optional<CellRef> hopTail(CellRef cursor, DimRef dim);
   [[nodiscard]] CellRef jumpHome() const noexcept;
 
-  // -- Bridge helpers (the std:bridge module is the host's, common/ui) -------
-  /// Returns primary document text from the store as an ephemeral cell.
-  CellRef bridgeDocText(const xanadu::Store &store);
-  /// Returns primary version string of the store as an ephemeral cell.
-  CellRef bridgeStoreVersion(const xanadu::Store &store);
-  /// Links or transcludes a Zigzag cell into a Xanadoc document span.
-  bool bridgeCellToDoc(xanadu::Store &store, CellRef cell,
-                       std::uint32_t docOffset);
-  /// Transcludes a document span into a new Zigzag cell.
-  CellRef bridgeDocToCell(xanadu::Store &store, std::uint32_t docOffset,
-                          std::uint32_t length);
-  /// Queries transcopyright royalty for a Zigzag cell.
-  static std::optional<xanadu::TranscopyrightDescriptor>
-  bridgeCellRoyalty(const xanadu::ZigzagPresentationSurface &surface,
-                    CellRef cell);
-  /// Unlocks a transcopyright-locked Zigzag cell, paying royalty via state
-  /// channel.
-  static bool bridgeCellUnlock(xanadu::ZigzagPresentationSurface &surface,
-                               CellRef cell);
-
   // -- Module 15: std:goal (vicon goal-directed evaluation) -------------------
   //
   // design/vicon-implementation.md's export table, over the suspension
@@ -661,33 +524,6 @@ public:
   [[nodiscard]] std::vector<CellValue>
   goalResults(CellRef entryOp, std::optional<CellRef> outCell, CellRef haltOp);
 
-  /// The operand cells bound for routine @p entryOp: the argument cells
-  /// Context::invoke writes, in contract order. Empty for an unregistered op.
-  [[nodiscard]] std::span<const CellRef> routineInputs(CellRef entryOp) const;
-  /// Its result cells (what Context::invoke and goal drivers read back).
-  [[nodiscard]] std::span<const CellRef> routineOutputs(CellRef entryOp) const;
-
-  // -- d.scan: the &subject/&pos scanning environment (spec section 6.1) ------
-  /// Push a scanning cursor for @p subject onto the tail of home's +d.scan
-  /// rank -- the posward-most cursor is the current one. The cursor's content
-  /// is &pos (1-based, as Icon); its +d.grab is the subject cell. Answers the
-  /// cursor, or nullopt when @p subject is not in the arena.
-  std::optional<CellRef> scanPush(CellRef subject);
-  /// Drop @p cursor out of the d.scan rank, healing the gap so the enclosing
-  /// scan's cursor becomes current again.
-  void scanPop(CellRef cursor);
-  /// The current scanning cursor: the posward-most cell on home's +d.scan
-  /// rank, or nullopt when no scan is open.
-  [[nodiscard]] std::optional<CellRef> scanCursor() const;
-  /// &subject: the current cursor's +d.grab cell.
-  [[nodiscard]] std::optional<CellRef> scanSubject() const;
-  /// &pos: the current cursor's content as a 1-based position.
-  [[nodiscard]] std::optional<std::int64_t> scanPos() const;
-  /// Set &pos on the current cursor. A write under a live mark is trailed,
-  /// so an enclosing #Fail restores it (spec section 6.2). false when no
-  /// scan is open.
-  bool scanSetPos(std::int64_t pos);
-
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
   /// Exports one module with abi::exportModule, bounded by
   /// moduleClosureBound(), building an installer module's definition table
@@ -716,6 +552,9 @@ private:
   /// The texts of the cells on @p from's rank along @p dim, after @p from.
   [[nodiscard]] std::vector<std::string> namesAfter(CellRef from,
                                                     DimRef dim) const;
+  /// The head of a list of fresh cells holding @p items along d.step; nullopt
+  /// is a valid empty list.
+  std::optional<CellRef> createList(const std::vector<CellValue> &items);
   /// A fresh arena cell holding @p val.
   CellRef valueCell(const CellValue &val);
   /// A fresh cell with @p source's value: its typed bits when it has them,
@@ -723,13 +562,6 @@ private:
   CellRef copyValueCell(CellRef source);
   /// @p dim, or d.step when a list builtin was handed no dimension.
   [[nodiscard]] DimRef listDim(std::optional<DimRef> dim) const noexcept;
-  /// The key cell on @p mapRoot's d.vars rank reading @p key.
-  [[nodiscard]] std::optional<CellRef> mapKeyCell(CellRef mapRoot,
-                                                  std::string_view key) const;
-  /// The cell @p r hops along @p dRow then @p c along @p dCol from the root.
-  [[nodiscard]] std::optional<CellRef> gridCell(CellRef gridRoot, std::size_t r,
-                                                std::size_t c, DimRef dRow,
-                                                DimRef dCol) const;
 
   /// Adds @p entry as export @p name of @p mod; a refusal is a defect of
   /// the installer's own tables, so it throws.
@@ -740,9 +572,7 @@ private:
   void buildStringModule(abi::ModuleInstaller &mod);
   void buildContractModule(abi::ModuleInstaller &mod);
   void buildPipelineModule(abi::ModuleInstaller &mod);
-  void buildMemoizeModule(abi::ModuleInstaller &mod);
   void buildFunctionalModule(abi::ModuleInstaller &mod);
-  void buildCollectionsModule(abi::ModuleInstaller &mod);
   void buildLogicModule(abi::ModuleInstaller &mod);
   void buildGoalModule(abi::ModuleInstaller &mod);
   void buildArrayModule(abi::ModuleInstaller &mod);

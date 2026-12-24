@@ -67,6 +67,19 @@ TEST(VortexHostTest, ALogicGoalLeavesTheHostsOpcodesProtected) {
   refuse();
 }
 
+// The keymap's cell actions are the host's module; std:zigzag holds only the
+// cell routines.
+TEST(VortexHostTest, TheCellActionsAreTheHostsModule) {
+  VortexHost host;
+  const auto actions = host.symbolsInModule("std:zigzag-actions");
+  EXPECT_EQ(actions.size(), 13U);
+  EXPECT_THAT(actions, testing::Contains("save_store"));
+  EXPECT_THAT(host.symbolsInModule("std:zigzag"),
+              testing::UnorderedElementsAre("step", "insert", "unlink", "link",
+                                            "delete", "clone_to_chain",
+                                            "duplicate"));
+}
+
 TEST(VortexHostTest, ZigzagStdLibOperations) {
   VortexHost host;
   auto &core   = host.core();

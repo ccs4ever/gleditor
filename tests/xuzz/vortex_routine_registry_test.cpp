@@ -117,16 +117,6 @@ TEST(NumericCoercionTest, TypedValuesConvertAndTextAndReferencesSayWhy) {
                OperandIsNotANumber);
 }
 
-TEST(NumericCoercionTest, StdlibMathRefusesTextInsteadOfReadingZero) {
-  Harness h;
-  EXPECT_THROW(std::ignore = h.stdlib.mathAbs(CellValue{std::string{"abc"}}),
-               OperandIsNotANumber);
-  EXPECT_EQ(h.stdlib.mathAbs(CellValue{std::int64_t{-4}}),
-            CellValue{std::int64_t{4}});
-  EXPECT_EQ(h.stdlib.mathMax(CellValue{std::int64_t{2}}, CellValue{1.5}),
-            CellValue{2.0});
-}
-
 TEST(NumericCoercionTest, VmArithmeticOnTextIsATypedPreconditionFault) {
   Harness h;
   const CellRef text = h.arena.makeCell("not a number");

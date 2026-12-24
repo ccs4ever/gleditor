@@ -1,6 +1,7 @@
 /**
  * @file vortex_stdlib_ui.cpp
- * @brief The std:ui, std:nav-actions and std:bridge catalogs.
+ * @brief The std:ui, std:nav-actions, std:bridge and std:zigzag-actions
+ *        catalogs.
  */
 #include "common/ui/vortex_stdlib_ui.hpp"
 
@@ -20,13 +21,15 @@ namespace {
 // Each module's id is the digest of the cells its builder below writes; the
 // installer test recomputes it and prints the value to put here when a
 // builder changes.
-constexpr std::array<InstallerModuleRow, 3> kUiModules{{
+constexpr std::array<InstallerModuleRow, 4> kUiModules{{
     {"std:ui",
      "b97a26fb880af5877863def6e27834d8b893e2d1058fcc0b24cdea307369f368"},
     {"std:nav-actions",
      "f35064deca5597320d7d9e6131d8f8eb831d36d8ef1b11db5e4fe104486573d4"},
     {"std:bridge",
      "a5ff4ed4ebe1151c7c48b4cf318c93ee591412a185f18a53049f16c055619b93"},
+    {"std:zigzag-actions",
+     "92b77ac8b270a0281e754f9c57602e401cd1a8f90e3bfe7a7c4c1185d8fc54d9"},
 }};
 
 /// One host routine: its export name, its cell's label, and how many input
@@ -98,6 +101,24 @@ constexpr std::array<HostAction, 15> kNavActions{{
     {"zigzag_step_z_neg", "#NAV_ZZ_STEP_Z_NEG"},
 }};
 
+// The keymap's cell actions, which the host dispatches by name; std:zigzag
+// keeps its native cell routines (step, insert, unlink, ...).
+constexpr std::array<HostAction, 13> kZigzagActions{{
+    {"rasterize_print", "#ZZ_RASTERIZE_PRINT"},
+    {"export_link_package", "#ZZ_EXPORT_LINK_PACKAGE"},
+    {"insert_cell_x_pos", "#ZZ_INSERT_CELL_X_POS"},
+    {"insert_cell_x_neg", "#ZZ_INSERT_CELL_X_NEG"},
+    {"insert_cell_y_pos", "#ZZ_INSERT_CELL_Y_POS"},
+    {"insert_cell_y_neg", "#ZZ_INSERT_CELL_Y_NEG"},
+    {"unlink_x_pos", "#ZZ_UNLINK_X_POS"},
+    {"unlink_x_neg", "#ZZ_UNLINK_X_NEG"},
+    {"delete_focus_cell", "#ZZ_DELETE_FOCUS_CELL"},
+    {"delete_focus_cell_bksp", "#ZZ_DELETE_FOCUS_CELL_BKSP"},
+    {"save_store", "#ZZ_SAVE_STORE"},
+    {"zigzag_duplicate_cell", "#ZZ_ZZ_DUPLICATE_CELL"},
+    {"zigzag_save_store", "#ZZ_ZZ_SAVE_STORE"},
+}};
+
 constexpr std::array<HostAction, 6> kBridgeActions{{
     {"doc_text", "#BRIDGE_DOC_TEXT"},
     {"store_version", "#BRIDGE_STORE_VERSION"},
@@ -143,6 +164,7 @@ void installUiModules(VortexStdLib &stdlib) {
   abi::installModule(stdlib, kUiModules[0], actions(kUiActions, true));
   abi::installModule(stdlib, kUiModules[1], actions(kNavActions, false));
   abi::installModule(stdlib, kUiModules[2], actions(kBridgeActions, true));
+  abi::installModule(stdlib, kUiModules[3], actions(kZigzagActions, false));
 }
 
 } // namespace zigzag::vortex

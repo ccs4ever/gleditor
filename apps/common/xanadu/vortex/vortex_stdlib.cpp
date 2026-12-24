@@ -169,17 +169,13 @@ namespace {
 // bootstrap installs them and its idempotence check looks for them by path
 // and id. The UI, bridge and application catalogs are their hosts'
 // (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
-constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
-    {"std:memoize",
-     "ec03481da472ab1b9ef25644ba7f98013e50b9bd1ff78d2635f62cee093f3998"},
+constexpr std::array<InstallerModuleRow, 12> kInstallerModules{{
     {"std:contract",
      "5a42ae723f82d01e05b50872fe3c4103ce52f8d769934ba59f5d6a680a054105"},
     {"std:pipeline",
      "5e3c127397bc58b7c4e6d39ccb666beae461d970620ef0e56e59bbcdaeb5130f"},
     {"std:functional",
      "bc3fc9c69125c2f0706e58c56d5f5a342cd13c3480f4f865b6da9594504a4502"},
-    {"std:collections",
-     "6ca33fdc07119fa3c19ca89de8325e9a2fb6f358a95de90cbf6f98765041b732"},
     {"std:math",
      "d3a24e2f71264925b222f4e2f0b74770067746f2a312a92799e1eafb7aab353a"},
     {"std:string",
@@ -193,7 +189,7 @@ constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
     {"sys:array",
      "5073ee2f68dc2d8419def7cef779689ffaa1e1e9c0fd6188ac44c292b6819da8"},
     {"std:zigzag",
-     "3c583e97f884cd05e2f48e5ec29958f1df5037c7c1e0c95184ddf0b05cbfa104"},
+     "b8fc525d460da991b6e9ba295da5abf014e6c4a7d875a04c37480ee1859f6b28"},
     {"std:gc",
      "7aa624fef1cb1ade0933f06177a780562220805049bee9563cd6ab0ef22b56ee"},
     {"std:nav",
@@ -241,9 +237,7 @@ void VortexStdLib::bootstrap() {
   buildStringModule(module("std:string"));
   buildContractModule(module("std:contract"));
   buildPipelineModule(module("std:pipeline"));
-  buildMemoizeModule(module("std:memoize"));
   buildFunctionalModule(module("std:functional"));
-  buildCollectionsModule(module("std:collections"));
   buildLogicModule(module("std:logic"));
   buildGoalModule(module("std:goal"));
   buildArrayModule(module("sys:array"));
@@ -513,46 +507,6 @@ void VortexStdLib::buildPipelineModule(abi::ModuleInstaller &mod) {
   exportTo(mod, "to_upper", createToUpperPipeline());
 }
 
-void VortexStdLib::buildMemoizeModule(abi::ModuleInstaller &mod) {
-  // memoize: targetOp, cacheKey, capacity
-  {
-    CellRef targetOp = core_.arena().makeCell();
-    CellRef cacheKey = core_.arena().makeCell();
-    CellRef capacity = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#MEMO_WRAPPER");
-    core_.bindInput(op, targetOp);
-    core_.bindInput(op, cacheKey);
-    core_.bindInput(op, capacity);
-    routineBindings_[op] = {.inputParams  = {targetOp, cacheKey, capacity},
-                            .outputParams = {}};
-    exportTo(mod, "memoize", op);
-  }
-
-  // flush: cacheKey -> status
-  {
-    CellRef cacheKey = core_.arena().makeCell();
-    CellRef status   = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#MEMO_FLUSH");
-    core_.bindInput(op, cacheKey);
-    core_.bindOutput(op, status);
-    routineBindings_[op] = {.inputParams  = {cacheKey},
-                            .outputParams = {status}};
-    exportTo(mod, "flush", op);
-  }
-
-  // retire: cacheKey -> status
-  {
-    CellRef cacheKey = core_.arena().makeCell();
-    CellRef status   = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#MEMO_RETIRE");
-    core_.bindInput(op, cacheKey);
-    core_.bindOutput(op, status);
-    routineBindings_[op] = {.inputParams  = {cacheKey},
-                            .outputParams = {status}};
-    exportTo(mod, "retire", op);
-  }
-}
-
 void VortexStdLib::buildFunctionalModule(abi::ModuleInstaller &mod) {
   // map: inHead, inDim, outDim, fnOp -> outHead
   {
@@ -626,92 +580,6 @@ void VortexStdLib::buildFunctionalModule(abi::ModuleInstaller &mod) {
     routineBindings_[op] = {.inputParams  = {headA, headB, dimA, dimB, outDim},
                             .outputParams = {out}};
     exportTo(mod, "zip", op);
-  }
-}
-
-void VortexStdLib::buildCollectionsModule(abi::ModuleInstaller &mod) {
-  // list: items, dim -> head
-  {
-    CellRef inItems = core_.arena().makeCell();
-    CellRef inDim   = core_.arena().makeCell();
-    CellRef outHead = core_.arena().makeCell();
-    CellRef op      = vm_.mintOpcode(OpcodeKind::Nop, "#COLL_LIST");
-    core_.bindInput(op, inItems);
-    core_.bindInput(op, inDim);
-    core_.bindOutput(op, outHead);
-    routineBindings_[op] = {.inputParams  = {inItems, inDim},
-                            .outputParams = {outHead}};
-    exportTo(mod, "list", op);
-  }
-
-  // map: entries -> head
-  {
-    CellRef inEntries = core_.arena().makeCell();
-    CellRef outHead   = core_.arena().makeCell();
-    CellRef op        = vm_.mintOpcode(OpcodeKind::Nop, "#COLL_MAP");
-    core_.bindInput(op, inEntries);
-    core_.bindOutput(op, outHead);
-    routineBindings_[op] = {.inputParams  = {inEntries},
-                            .outputParams = {outHead}};
-    exportTo(mod, "map", op);
-  }
-
-  // grid: rows, cols -> head
-  {
-    CellRef inRows  = core_.arena().makeCell();
-    CellRef inCols  = core_.arena().makeCell();
-    CellRef outHead = core_.arena().makeCell();
-    CellRef op      = vm_.mintOpcode(OpcodeKind::Nop, "#COLL_GRID");
-    core_.bindInput(op, inRows);
-    core_.bindInput(op, inCols);
-    core_.bindOutput(op, outHead);
-    routineBindings_[op] = {.inputParams  = {inRows, inCols},
-                            .outputParams = {outHead}};
-    exportTo(mod, "grid", op);
-  }
-
-  // push_back: head, val, dim
-  {
-    CellRef inHead = core_.arena().makeCell();
-    CellRef inVal  = core_.arena().makeCell();
-    CellRef inDim  = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#COLL_PUSH_BACK");
-    core_.bindInput(op, inHead);
-    core_.bindInput(op, inVal);
-    core_.bindInput(op, inDim);
-    routineBindings_[op] = {.inputParams  = {inHead, inVal, inDim},
-                            .outputParams = {}};
-    exportTo(mod, "push_back", op);
-  }
-
-  // push_front: head, val, dim -> outHead
-  {
-    CellRef inHead  = core_.arena().makeCell();
-    CellRef inVal   = core_.arena().makeCell();
-    CellRef inDim   = core_.arena().makeCell();
-    CellRef outHead = core_.arena().makeCell();
-    CellRef op      = vm_.mintOpcode(OpcodeKind::Nop, "#COLL_PUSH_FRONT");
-    core_.bindInput(op, inHead);
-    core_.bindInput(op, inVal);
-    core_.bindInput(op, inDim);
-    core_.bindOutput(op, outHead);
-    routineBindings_[op] = {.inputParams  = {inHead, inVal, inDim},
-                            .outputParams = {outHead}};
-    exportTo(mod, "push_front", op);
-  }
-
-  // pop_back: head, dim -> outVal
-  {
-    CellRef inHead = core_.arena().makeCell();
-    CellRef inDim  = core_.arena().makeCell();
-    CellRef outVal = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#COLL_POP_BACK");
-    core_.bindInput(op, inHead);
-    core_.bindInput(op, inDim);
-    core_.bindOutput(op, outVal);
-    routineBindings_[op] = {.inputParams  = {inHead, inDim},
-                            .outputParams = {outVal}};
-    exportTo(mod, "pop_back", op);
   }
 }
 
@@ -883,7 +751,7 @@ VortexStdLib::dispatchRoutine(const RoutineKind routine,
   // structures the vicon compiler emits inline. Operands read as the
   // routines above read them; a goal that produces nothing answers nothing.
   case RoutineKind::GoalBang: {
-    // !x over a rank: every element as a reference in a std:collections
+    // !x over a rank: every element as a reference in a
     // list, eagerly. The lazy one-#Choice-per-step form is the inline
     // emission.
     const auto head  = refArg(0);
@@ -951,32 +819,6 @@ VortexStdLib::dispatchRoutine(const RoutineKind routine,
   return {};
 }
 
-// -- Module 1: std:memoize ----------------------------------------------------
-std::expected<CellRef, std::string>
-VortexStdLib::memoize(CellRef op, std::string_view cacheKey,
-                      std::size_t /*capacity*/) {
-  auto enabled = vm_.enableMemoization(op, cacheKey);
-  if (!enabled) return std::unexpected(std::move(enabled.error()));
-  return core_.getOrCreateMemoPin(cacheKey);
-}
-
-bool VortexStdLib::flushMemo(std::string_view cacheKey) {
-  return core_.flushMemo(cacheKey);
-}
-
-bool VortexStdLib::retireMemo(std::string_view cacheKey) {
-  return core_.retireMemo(cacheKey);
-}
-
-std::size_t VortexStdLib::memoEntryCount(std::string_view cacheKey) const {
-  auto pinOpt = core_.findPin(cacheKey);
-  if (!pinOpt) {
-    return 0;
-  }
-  return static_cast<std::size_t>(std::ranges::distance(
-      rankAfter(core_.arena(), *pinOpt, core_.dims().cache)));
-}
-
 // -- Module 2: std:contract ---------------------------------------------------
 CellRef VortexStdLib::createRequirePositive(CellRef inParam) {
   CellRef zero = core_.arena().makeScalarCell(static_cast<std::int64_t>(0));
@@ -994,36 +836,11 @@ CellRef VortexStdLib::createRequireNonNegative(CellRef inParam) {
   return req;
 }
 
-CellRef VortexStdLib::createRequireRange(CellRef inParam, double lo,
-                                         double hi) {
-  CellRef loCell = core_.arena().makeScalarCell(lo);
-  CellRef hiCell = core_.arena().makeScalarCell(hi);
-  CellRef gte    = vm_.mintOpcode(OpcodeKind::Gte, "#RANGE_LO");
-  core_.bindInput(gte, inParam);
-  core_.bindInput(gte, loCell);
-
-  CellRef lte = vm_.mintOpcode(OpcodeKind::Lte, "#RANGE_HI");
-  core_.bindInput(lte, inParam);
-  core_.bindInput(lte, hiCell);
-
-  CellRef andOp = vm_.mintOpcode(OpcodeKind::And, "#RANGE_AND");
-  core_.bindInput(andOp, gte);
-  core_.bindInput(andOp, lte);
-  return andOp;
-}
-
 CellRef VortexStdLib::createRequireNonEmpty(CellRef inParam) {
   CellRef emptyStr = core_.arena().makeCell("");
   CellRef req      = vm_.mintOpcode(OpcodeKind::Neq, "#REQUIRE_NON_EMPTY");
   core_.bindInput(req, inParam);
   core_.bindInput(req, emptyStr);
-  return req;
-}
-
-CellRef VortexStdLib::createEnsureGrowth(CellRef outParam, CellRef inParam) {
-  CellRef req = vm_.mintOpcode(OpcodeKind::Gte, "#ENSURE_GROWTH");
-  core_.bindInput(req, outParam);
-  core_.bindInput(req, inParam);
   return req;
 }
 
@@ -1038,23 +855,6 @@ CellRef VortexStdLib::createToLowerPipeline() {
 
 CellRef VortexStdLib::createToUpperPipeline() {
   return vm_.mintOpcode(OpcodeKind::ToUpper, "#PIPE_TO_UPPER");
-}
-
-CellRef VortexStdLib::createClampPipeline(double lo, double hi) {
-  CellRef op     = vm_.mintOpcode(OpcodeKind::Clamp, "#PIPE_CLAMP");
-  CellRef loCell = core_.arena().makeScalarCell(lo);
-  CellRef hiCell = core_.arena().makeScalarCell(hi);
-  core_.bindInput(op, loCell);
-  core_.bindInput(op, hiCell);
-  return op;
-}
-
-CellRef VortexStdLib::createParseNumPipeline() {
-  return vm_.mintOpcode(OpcodeKind::Add, "#PIPE_PARSE_NUM");
-}
-
-CellRef VortexStdLib::createFormatCurrencyPipeline() {
-  return vm_.mintOpcode(OpcodeKind::Add, "#PIPE_FORMAT_CURRENCY");
 }
 
 // -- Module 4: std:functional -------------------------------------------------
@@ -1190,184 +990,14 @@ std::optional<CellRef> VortexStdLib::zip(CellRef headA, CellRef headB,
       outDim);
 }
 
-// -- Module 5: std:collections ----------------------------------------------
+// -- Lists -------------------------------------------------------------------
 std::optional<CellRef>
-VortexStdLib::createList(const std::vector<CellValue> &items,
-                         std::optional<DimRef> dim) {
+VortexStdLib::createList(const std::vector<CellValue> &items) {
   return chainCells(core_.arena(),
                     items | std::views::transform([this](const CellValue &v) {
                       return valueCell(v);
                     }) | std::ranges::to<std::vector>(),
-                    listDim(dim));
-}
-
-std::vector<CellValue>
-VortexStdLib::listToVector(CellRef head, std::optional<DimRef> dim) const {
-  return rank(core_.arena(), head, listDim(dim)) |
-         std::views::transform([this](const CellRef cell) {
-           return core_.render(cell).value();
-         }) |
-         std::ranges::to<std::vector>();
-}
-
-void VortexStdLib::pushBack(CellRef head, const CellValue &val,
-                            std::optional<DimRef> dim) {
-  if (head == noCell) return;
-  const DimRef linkDim = listDim(dim);
-  zigzag::expectWritten(
-      core_.arena().link(rankTail(core_.arena(), head, linkDim), linkDim,
-                         DimVector::POS, valueCell(val)));
-}
-
-CellRef VortexStdLib::pushFront(CellRef head, const CellValue &val,
-                                std::optional<DimRef> dim) {
-  const CellRef c = valueCell(val);
-  if (head != noCell) {
-    zigzag::expectWritten(
-        core_.arena().link(c, listDim(dim), DimVector::POS, head));
-  }
-  return c;
-}
-
-std::optional<CellValue> VortexStdLib::popBack(CellRef head,
-                                               std::optional<DimRef> dim) {
-  if (head == noCell) return std::nullopt;
-  const DimRef linkDim = listDim(dim);
-  // The last pair of the list is (the new tail, the cell popped). A list of
-  // one has no pair, and popping it leaves the head where it is.
-  const auto lastPair =
-      lastOf(rank(core_.arena(), head, linkDim) | std::views::adjacent<2>);
-  if (!lastPair) {
-    return core_.render(head).value();
-  }
-  const auto [newTail, popped] = *lastPair;
-  CellValue val                = core_.render(popped).value();
-  core_.breakLink(newTail, linkDim, DimVector::POS);
-  return val;
-}
-
-std::optional<CellRef> VortexStdLib::popFront(std::optional<CellRef> head,
-                                              std::optional<DimRef> dim) {
-  if (!head || *head == noCell || !core_.arena().contains(*head)) {
-    return std::nullopt;
-  }
-  const DimRef linkDim = listDim(dim);
-  const auto next      = core_.arena().linked(*head, linkDim, DimVector::POS);
-  core_.breakLink(*head, linkDim, DimVector::POS);
-  return next;
-}
-
-std::size_t VortexStdLib::listLength(CellRef head,
-                                     std::optional<DimRef> dim) const {
-  return static_cast<std::size_t>(
-      std::ranges::distance(rank(core_.arena(), head, listDim(dim))));
-}
-
-CellRef VortexStdLib::createMap() { return core_.arena().makeCell("map"); }
-
-void VortexStdLib::mapSet(CellRef mapRoot, std::string_view key,
-                          const CellValue &val) {
-  if (mapRoot == noCell) return;
-  auto &arena = core_.arena();
-  if (const auto keyCell = mapKeyCell(mapRoot, key)) {
-    // An existing key: restate its value cell, minting one if it had none.
-    const auto valCell = step(arena, *keyCell, core_.dims().values);
-    if (valCell) {
-      core_.writeValue(*valCell, 0, std::nullopt, val);
-    } else {
-      zigzag::expectWritten(
-          arena.link(*keyCell, core_.dims().values, false, valueCell(val)));
-    }
-    return;
-  }
-
-  // A fresh key-value pair onto the tail of the key rank.
-  const CellRef keyCell = arena.makeCell(key);
-  zigzag::expectWritten(
-      arena.link(keyCell, core_.dims().values, false, valueCell(val)));
-  zigzag::expectWritten(arena.link(rankTail(arena, mapRoot, core_.dims().vars),
-                                   core_.dims().vars, false, keyCell));
-}
-
-std::optional<CellValue> VortexStdLib::mapGet(CellRef mapRoot,
-                                              std::string_view key) const {
-  if (mapRoot == noCell) return std::nullopt;
-  return mapKeyCell(mapRoot, key)
-      .and_then(hop(core_.arena(), core_.dims().values))
-      .transform(
-          [this](const CellRef cell) { return core_.render(cell).value(); });
-}
-
-bool VortexStdLib::mapHas(CellRef mapRoot, std::string_view key) const {
-  return mapGet(mapRoot, key).has_value();
-}
-
-std::vector<std::string> VortexStdLib::mapKeys(CellRef mapRoot) const {
-  return rankAfter(core_.arena(), mapRoot, core_.dims().vars) |
-         std::views::transform([this](const CellRef cell) {
-           return core_.arena().textOf(cell);
-         }) |
-         std::ranges::to<std::vector>();
-}
-
-GridResult VortexStdLib::createGrid(std::size_t rows, std::size_t cols,
-                                    DimRef dRow, DimRef dCol,
-                                    const CellValue &initVal) {
-  if (rows == 0 || cols == 0) {
-    return GridResult{.head = std::nullopt, .rows = rows, .cols = cols};
-  }
-  std::vector<std::vector<CellRef>> grid(rows,
-                                         std::vector<CellRef>(cols, noCell));
-
-  for (std::size_t r = 0; r < rows; ++r) {
-    for (std::size_t c = 0; c < cols; ++c) {
-      grid[r][c] = core_.arena().makeCell();
-      core_.writeValue(grid[r][c], 0, std::nullopt, initVal);
-    }
-  }
-
-  // Link horizontally on dCol
-  for (std::size_t r = 0; r < rows; ++r) {
-    for (std::size_t c = 0; c + 1 < cols; ++c) {
-      zigzag::expectWritten(
-          core_.arena().link(grid[r][c], dCol, DimVector::POS, grid[r][c + 1]));
-    }
-  }
-
-  // Link vertically on dRow
-  for (std::size_t r = 0; r + 1 < rows; ++r) {
-    for (std::size_t c = 0; c < cols; ++c) {
-      zigzag::expectWritten(
-          core_.arena().link(grid[r][c], dRow, DimVector::POS, grid[r + 1][c]));
-    }
-  }
-
-  return GridResult{.head = grid[0][0], .rows = rows, .cols = cols};
-}
-
-std::optional<CellValue> VortexStdLib::getGrid(CellRef gridRoot, std::size_t r,
-                                               std::size_t c, DimRef dRow,
-                                               DimRef dCol) const {
-  return gridCell(gridRoot, r, c, dRow, dCol)
-      .transform(
-          [this](const CellRef cell) { return core_.render(cell).value(); });
-}
-
-void VortexStdLib::setGrid(CellRef gridRoot, std::size_t r, std::size_t c,
-                           DimRef dRow, DimRef dCol, const CellValue &val) {
-  if (const auto cell = gridCell(gridRoot, r, c, dRow, dCol)) {
-    core_.writeValue(*cell, 0, std::nullopt, val);
-  }
-}
-
-std::optional<CellRef> VortexStdLib::gridCell(const CellRef gridRoot,
-                                              const std::size_t r,
-                                              const std::size_t c,
-                                              const DimRef dRow,
-                                              const DimRef dCol) const {
-  return hops(core_.arena(), gridRoot, dRow, r)
-      .and_then(
-          [&](const CellRef row) { return hops(core_.arena(), row, dCol, c); });
+                    core_.dims().step);
 }
 
 CellRef VortexStdLib::valueCell(const CellValue &val) {
@@ -1395,123 +1025,6 @@ CellRef VortexStdLib::copyValueCell(const CellRef source) {
 
 DimRef VortexStdLib::listDim(const std::optional<DimRef> dim) const noexcept {
   return dim.value_or(core_.dims().step);
-}
-
-std::optional<CellRef>
-VortexStdLib::mapKeyCell(const CellRef mapRoot,
-                         const std::string_view key) const {
-  return firstOf(rankAfter(core_.arena(), mapRoot, core_.dims().vars) |
-                 std::views::filter([&](const CellRef cell) {
-                   return core_.arena().textOf(cell) == key;
-                 }));
-}
-
-// -- Module 6: std:math -------------------------------------------------------
-CellValue VortexStdLib::mathAbs(const CellValue &x) {
-  if (std::holds_alternative<double>(x)) {
-    return std::abs(std::get<double>(x));
-  }
-  std::int64_t v = requireInteger(x);
-  return v < 0 ? -v : v;
-}
-
-CellValue VortexStdLib::mathMin(const CellValue &a, const CellValue &b) {
-  if (std::holds_alternative<double>(a) || std::holds_alternative<double>(b)) {
-    return std::min(requireReal(a), requireReal(b));
-  }
-  return std::min(requireInteger(a), requireInteger(b));
-}
-
-CellValue VortexStdLib::mathMax(const CellValue &a, const CellValue &b) {
-  if (std::holds_alternative<double>(a) || std::holds_alternative<double>(b)) {
-    return std::max(requireReal(a), requireReal(b));
-  }
-  return std::max(requireInteger(a), requireInteger(b));
-}
-
-CellValue VortexStdLib::mathClamp(const CellValue &x, const CellValue &lo,
-                                  const CellValue &hi) {
-  if (std::holds_alternative<double>(x) || std::holds_alternative<double>(lo) ||
-      std::holds_alternative<double>(hi)) {
-    return std::clamp(requireReal(x), requireReal(lo), requireReal(hi));
-  }
-  return std::clamp(requireInteger(x), requireInteger(lo), requireInteger(hi));
-}
-
-std::int64_t VortexStdLib::mathGcd(std::int64_t a, std::int64_t b) {
-  return std::gcd(a, b);
-}
-
-std::int64_t VortexStdLib::mathLcm(std::int64_t a, std::int64_t b) {
-  return std::lcm(a, b);
-}
-
-double VortexStdLib::mathPow(double base, double exp) {
-  return std::pow(base, exp);
-}
-
-double VortexStdLib::mathSqrt(double x) { return std::sqrt(x); }
-
-// -- Module 7: std:string -----------------------------------------------------
-std::string VortexStdLib::strToUpper(std::string_view s) {
-  std::string res(s);
-  for (char &c : res) {
-    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  }
-  return res;
-}
-
-std::string VortexStdLib::strToLower(std::string_view s) {
-  std::string res(s);
-  for (char &c : res) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return res;
-}
-
-bool VortexStdLib::strStartsWith(std::string_view s, std::string_view prefix) {
-  return s.starts_with(prefix);
-}
-
-bool VortexStdLib::strEndsWith(std::string_view s, std::string_view suffix) {
-  return s.ends_with(suffix);
-}
-
-std::vector<std::string> VortexStdLib::strSplit(std::string_view s,
-                                                std::string_view delim) {
-  std::vector<std::string> parts;
-  if (delim.empty()) {
-    parts.emplace_back(s);
-    return parts;
-  }
-  std::size_t start = 0;
-  while (start < s.size()) {
-    auto pos = s.find(delim, start);
-    if (pos == std::string_view::npos) {
-      parts.emplace_back(s.substr(start));
-      break;
-    }
-    parts.emplace_back(s.substr(start, pos - start));
-    start = pos + delim.size();
-  }
-  return parts;
-}
-
-std::string VortexStdLib::strJoin(const std::vector<std::string> &parts,
-                                  std::string_view delim) {
-  std::string res;
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    if (i > 0) res += delim;
-    res += parts[i];
-  }
-  return res;
-}
-
-std::string VortexStdLib::strTrim(std::string_view s) {
-  auto start = s.find_first_not_of(" \t\n\r");
-  if (start == std::string_view::npos) return "";
-  auto end = s.find_last_not_of(" \t\n\r");
-  return std::string(s.substr(start, end - start + 1));
 }
 
 void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
@@ -2627,79 +2140,6 @@ VortexStdLib::goalResults(const CellRef entryOp,
   return results;
 }
 
-std::span<const CellRef>
-VortexStdLib::routineInputs(const CellRef entryOp) const {
-  const auto it = routineBindings_.find(entryOp);
-  return it == routineBindings_.end()
-             ? std::span<const CellRef>{}
-             : std::span<const CellRef>{it->second.inputParams};
-}
-
-std::span<const CellRef>
-VortexStdLib::routineOutputs(const CellRef entryOp) const {
-  const auto it = routineBindings_.find(entryOp);
-  return it == routineBindings_.end()
-             ? std::span<const CellRef>{}
-             : std::span<const CellRef>{it->second.outputParams};
-}
-
-std::optional<CellRef> VortexStdLib::scanPush(const CellRef subject) {
-  if (!core_.arena().contains(subject)) {
-    return std::nullopt;
-  }
-  // &pos is 1-based; appended at the tail, so the posward-most cursor is
-  // the current one (spec section 6.1).
-  const CellRef cursor =
-      core_.arena().makeScalarCell(static_cast<std::int64_t>(1));
-  zigzag::expectWritten(core_.arena().link(
-      zigzag::rankTail(core_.arena(), core_.home(), scanDim_), scanDim_,
-      DimVector::POS, cursor));
-  zigzag::expectWritten(
-      core_.arena().link(cursor, core_.dims().grab, DimVector::POS, subject));
-  return cursor;
-}
-
-void VortexStdLib::scanPop(const CellRef cursor) {
-  if (cursor == noCell || !core_.arena().contains(cursor)) {
-    return;
-  }
-  const auto prev =
-      zigzag::step(core_.arena(), cursor, scanDim_, DimVector::NEG);
-  const auto next =
-      zigzag::step(core_.arena(), cursor, scanDim_, DimVector::POS);
-  zigzag::expectWritten(core_.arena().unlink(cursor, scanDim_, DimVector::NEG));
-  zigzag::expectWritten(core_.arena().unlink(cursor, scanDim_, DimVector::POS));
-  // Heal the gap so the enclosing scan's cursor is reachable again.
-  if (prev.has_value() && next.has_value()) {
-    zigzag::expectWritten(
-        core_.arena().link(*prev, scanDim_, DimVector::POS, *next));
-  }
-}
-
-std::optional<CellRef> VortexStdLib::scanCursor() const {
-  const CellRef tail = zigzag::rankTail(core_.arena(), core_.home(), scanDim_);
-  return tail != core_.home() ? std::optional<CellRef>{tail} : std::nullopt;
-}
-
-std::optional<CellRef> VortexStdLib::scanSubject() const {
-  return scanCursor().and_then(zigzag::hop(core_.arena(), core_.dims().grab));
-}
-
-std::optional<std::int64_t> VortexStdLib::scanPos() const {
-  return scanCursor().and_then(
-      [this](const CellRef cursor) { return core_.arena().asInt64(cursor); });
-}
-
-bool VortexStdLib::scanSetPos(const std::int64_t pos) {
-  return scanCursor()
-      .and_then([this, pos](const CellRef cursor) {
-        // Trailed under any live mark taken inside the scan, so an
-        // inner #Fail restores &pos for free (spec section 6.2).
-        return core_.writeValue(cursor, 0, std::nullopt, pos);
-      })
-      .has_value();
-}
-
 void VortexStdLib::buildArrayModule(abi::ModuleInstaller &mod) {
   // iota: n, dim -> head
   {
@@ -3194,29 +2634,6 @@ void VortexStdLib::buildZigzagModule(abi::ModuleInstaller &mod) {
     routineBindings_[op] = {.inputParams = {cell}, .outputParams = {out}};
     exportTo(mod, "duplicate", op);
   }
-
-  constexpr std::pair<std::string_view, std::string_view> kExtraZzActions[] = {
-      {"rasterize_print", "#ZZ_RASTERIZE_PRINT"},
-      {"export_link_package", "#ZZ_EXPORT_LINK_PACKAGE"},
-      {"insert_cell_x_pos", "#ZZ_INSERT_CELL_X_POS"},
-      {"insert_cell_x_neg", "#ZZ_INSERT_CELL_X_NEG"},
-      {"insert_cell_y_pos", "#ZZ_INSERT_CELL_Y_POS"},
-      {"insert_cell_y_neg", "#ZZ_INSERT_CELL_Y_NEG"},
-      {"unlink_x_pos", "#ZZ_UNLINK_X_POS"},
-      {"unlink_x_neg", "#ZZ_UNLINK_X_NEG"},
-      {"delete_focus_cell", "#ZZ_DELETE_FOCUS_CELL"},
-      {"delete_focus_cell_bksp", "#ZZ_DELETE_FOCUS_CELL_BKSP"},
-      {"save_store", "#ZZ_SAVE_STORE"},
-      {"zigzag_duplicate_cell", "#ZZ_ZZ_DUPLICATE_CELL"},
-      {"zigzag_save_store", "#ZZ_ZZ_SAVE_STORE"},
-  };
-  for (const auto &[name, opcode] : kExtraZzActions) {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportTo(mod, name, op);
-  }
 }
 
 void VortexStdLib::buildGCModule(abi::ModuleInstaller &mod) {
@@ -3559,55 +2976,6 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
                   "library import: no imported cell is a module");
   }
   return std::move(imported->modules);
-}
-
-CellRef VortexStdLib::bridgeDocText(const xanadu::Store &store) {
-  auto ver        = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                                : store.primaryCurrentVersion();
-  std::string txt = store.textOf(ver);
-  return core_.arena().makeCell(txt);
-}
-
-CellRef VortexStdLib::bridgeStoreVersion(const xanadu::Store &store) {
-  auto ver = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                         : store.primaryCurrentVersion();
-  return core_.arena().makeCell(ver.str());
-}
-
-bool VortexStdLib::bridgeCellToDoc(xanadu::Store &store, CellRef cell,
-                                   std::uint32_t docOffset) {
-  if (cell == noCell || !core_.arena().contains(cell)) {
-    return false;
-  }
-  std::string text = core_.arena().textOf(cell);
-  auto parent      = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                                 : store.primaryCurrentVersion();
-  auto newVer      = store.insert(parent, docOffset, text);
-  store.repointCurrentVersion(newVer);
-  return true;
-}
-
-CellRef VortexStdLib::bridgeDocToCell(xanadu::Store &store,
-                                      std::uint32_t docOffset,
-                                      std::uint32_t length) {
-  auto ver            = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                                    : store.primaryCurrentVersion();
-  std::string docText = store.textOf(ver);
-  if (docOffset >= docText.size()) {
-    return core_.arena().makeCell("");
-  }
-  std::string sub = docText.substr(docOffset, length);
-  return core_.arena().makeCell(sub);
-}
-
-std::optional<xanadu::TranscopyrightDescriptor> VortexStdLib::bridgeCellRoyalty(
-    const xanadu::ZigzagPresentationSurface &surface, const CellRef cell) {
-  return surface.cellRoyalty(cell);
-}
-
-bool VortexStdLib::bridgeCellUnlock(xanadu::ZigzagPresentationSurface &surface,
-                                    const CellRef cell) {
-  return surface.unlockCell(cell);
 }
 
 // -- std:shape ----------------------------------------------------------------

@@ -176,39 +176,6 @@ TEST(XuzzFocusManagerTest, ReverseOrderDispatchAndGrabbing) {
   EXPECT_EQ(primary.receivedText, "world");
 }
 
-TEST(XuzzBridgeTest, VortexStdLibBridgeOperations) {
-  xanadu::Store store;
-  const auto v1 = store.insert({}, 0, "Hello Xanadu World!");
-  store.repointCurrentVersion(v1);
-
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core(arena);
-  zigzag::vortex::VortexVM vm(core);
-  zigzag::vortex::VortexStdLib stdlib(core, vm);
-
-  // bridgeDocText
-  const auto docTextCell = stdlib.bridgeDocText(store);
-  EXPECT_NE(docTextCell, zigzag::noCell);
-  EXPECT_EQ(core.arena().textOf(docTextCell), "Hello Xanadu World!");
-
-  // bridgeStoreVersion
-  const auto versionCell = stdlib.bridgeStoreVersion(store);
-  EXPECT_NE(versionCell, zigzag::noCell);
-  EXPECT_EQ(core.arena().textOf(versionCell), v1.str());
-
-  // bridgeDocToCell
-  const auto sliceCell = stdlib.bridgeDocToCell(store, 6, 6);
-  EXPECT_NE(sliceCell, zigzag::noCell);
-  EXPECT_EQ(core.arena().textOf(sliceCell), "Xanadu");
-
-  // bridgeCellToDoc
-  const auto newCell = core.arena().makeCell(" Beautiful");
-  EXPECT_TRUE(stdlib.bridgeCellToDoc(store, newCell, 5));
-  const auto v2 = store.primaryCurrentVersion();
-  EXPECT_NE(v1, v2);
-  EXPECT_EQ(store.textOf(v2), "Hello Beautiful Xanadu World!");
-}
-
 TEST(XuzzSovereignKeymapTest, SovereignKeymapGovernance) {
   xanadu::Store store;
   xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Keymap);
@@ -310,43 +277,4 @@ TEST(XuzzBridgeTest,
   };
   onDocumentLinkActivated(c2);
   EXPECT_EQ(surface.focusCell(), c2);
-}
-
-TEST(XuzzBridgeTest, VortexBridgeTranscopyrightSettlement) {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core(arena);
-  zigzag::vortex::VortexVM vm(core);
-  zigzag::vortex::VortexStdLib stdlib(core, vm);
-  stdlib.bootstrap();
-
-  MockSurface surface;
-  const zigzag::CellRef cell = 77;
-
-  // Unlocked by default
-  EXPECT_FALSE(stdlib.bridgeCellRoyalty(surface, cell).has_value());
-  EXPECT_FALSE(stdlib.bridgeCellUnlock(surface, cell));
-
-  // Lock the cell with royalty descriptor
-  surface.locked_ = true;
-  std::array<std::uint8_t, 32> keyId{};
-  keyId.fill(0xEF);
-  xanadu::TranscopyrightDescriptor tc{
-      .priceAtomicUnits = 100,
-      .keyId            = keyId,
-      .currencySymbol   = "XU",
-  };
-  surface.royalty_ = tc;
-
-  EXPECT_TRUE(surface.isCellLocked(cell));
-  const auto roy = stdlib.bridgeCellRoyalty(surface, cell);
-  ASSERT_TRUE(roy.has_value());
-  EXPECT_EQ(roy->priceAtomicUnits, 100U);
-  EXPECT_EQ(roy->currencySymbol, "XU");
-  EXPECT_EQ(roy->keyId, keyId);
-
-  // Unlock cell via stdlib
-  const auto revBefore = surface.bridgeRevision();
-  EXPECT_TRUE(stdlib.bridgeCellUnlock(surface, cell));
-  EXPECT_FALSE(surface.isCellLocked(cell));
-  EXPECT_GT(surface.bridgeRevision(), revBefore);
 }
