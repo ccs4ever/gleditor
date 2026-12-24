@@ -46,7 +46,9 @@ homeAxisCandidates(const Manifold &manifold, const xanadu::SpanReader &reader,
                    CellRef home, std::size_t budget);
 
 /**
- * The X and Y a slice opens along: the two with the most structure, the most
+ * The X and Y a slice opens along. A slice whose home leads only along
+ * dimensions the conventional view shows keeps it, and one other dimension
+ * goes on X. Otherwise: the two with the most structure, the most
  * across the Y (a long list reads downward) and the next across X. A pair that
  * is already the conventional one keeps its axes, and a dimension that is
  * already a conventional axis stays on it. Z is the third when it

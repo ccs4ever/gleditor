@@ -56,12 +56,16 @@ TEST(ChooseViewAxesTest, AConventionalDimensionStaysOnItsOwnAxis) {
   EXPECT_EQ(withY.x_dimension, "d.result");
 }
 
-TEST(ChooseViewAxesTest, OneDimensionGoesDownAndNoneLeavesTheConvention) {
+TEST(ChooseViewAxesTest, OneDimensionGoesAcrossAndNoneLeavesTheConvention) {
   EXPECT_EQ(chooseViewAxes({}, ViewAxisBinding{}), ViewAxisBinding{});
   const auto one = chooseViewAxes(std::vector<AxisCandidate>{{"d.result", 9}},
                                   ViewAxisBinding{});
-  EXPECT_EQ(one.y_dimension, "d.result");
-  EXPECT_EQ(one.x_dimension, "d.1");
+  EXPECT_EQ(one.x_dimension, "d.result");
+  EXPECT_EQ(one.y_dimension, "d.2");
+  // Only dimensions the conventional view shows: nothing moves.
+  EXPECT_EQ(chooseViewAxes(std::vector<AxisCandidate>{{"d.2", 9}, {"d.3", 4}},
+                           ViewAxisBinding{}),
+            ViewAxisBinding{});
 }
 
 TEST(ChooseViewAxesTest, TiesAreBrokenByNameNotByCreationOrder) {

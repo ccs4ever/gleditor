@@ -54,11 +54,21 @@ ViewAxisBinding chooseViewAxes(const std::span<const AxisCandidate> candidates,
   if (candidates.empty()) {
     return axes;
   }
+  const auto shown = [&](const DimID &name) {
+    return name == conventional.x_dimension ||
+           name == conventional.y_dimension || name == conventional.z_dimension;
+  };
+  // A slice that already reads well along the conventional axes does not
+  // move: the choice is made only when they would hide a dimension home
+  // leads along.
+  if (std::ranges::all_of(candidates, [&](const AxisCandidate &candidate) {
+        return shown(candidate.name);
+      })) {
+    return axes;
+  }
   const auto &most = candidates[0].name;
   if (candidates.size() == 1) {
-    if (most != conventional.x_dimension && most != conventional.y_dimension) {
-      axes.y_dimension = most;
-    }
+    axes.x_dimension = most; // its neighbour sits to the right, as before
     return axes;
   }
   const auto &next = candidates[1].name;
