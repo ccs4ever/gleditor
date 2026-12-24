@@ -2800,7 +2800,9 @@ int XuzzApp::run(const int argc, char **argv) {
   if (opts.onionSkin) {
     views.setOnionSkin(true);
   }
-  if (!resuming) {
+  // The first tab is lit unless a system store was opened: its tab is, with
+  // its slice, and lighting the first would show one tab over another's cells.
+  if (!resuming && !openedSystemStore) {
     views.selectDoc(0);
   }
 

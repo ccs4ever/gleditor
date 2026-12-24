@@ -102,6 +102,44 @@ TEST(SystemSliceTest, AnOldStoreOpensOnItsSliceAndNeverShowsItsRetiredPage) {
   }
 }
 
+// The renderer builds a tab for each view the session lists, in order; a view
+// registered ahead of its document made every tab index one off, so the tab
+// of the store lit while another's slice was shown.
+TEST(SystemSliceTest, FindingASystemStoresHeadRegistersNoView) {
+  TemporaryConfig config;
+  xanadu::Session session{"", std::make_shared<xanadu::UserPermascroll>()};
+  const auto before = session.views().size();
+  const auto head   = session.systemDocHead(SystemDocKind::Settings);
+  EXPECT_EQ(session.views().size(), before);
+  EXPECT_EQ(session.openSystemDoc(SystemDocKind::Settings), head);
+  EXPECT_EQ(session.views().size(), before + 1);
+}
+
+// A new store's home card names the store on its first line; a store that
+// already has home text keeps it.
+TEST(SystemSliceTest, ANewStoresHomeNamesItAndAnOldOneKeepsItsText) {
+  TemporaryConfig config;
+  xanadu::Session session{"", std::make_shared<xanadu::UserPermascroll>()};
+  auto &store     = session.systemStore(SystemDocKind::Settings);
+  const auto text = [&] {
+    const auto head     = store.primaryCurrentVersion();
+    const auto manifold = store.rebuildManifold(head);
+    return manifold.textOf(*manifold.home(), store);
+  };
+  EXPECT_TRUE(text().starts_with("system://settings\n")) << text();
+  const auto kept = text();
+  auto head       = store.primaryCurrentVersion();
+  head            = store.setCellText(head, *store.rebuildManifold(head).home(),
+                                      "Dimensions in use:\nold text");
+  xanadu::initializeSystemStoreGenesis(store, SystemDocKind::Settings, head);
+  EXPECT_EQ(
+      store.rebuildManifold(store.primaryCurrentVersion())
+          .textOf(*store.rebuildManifold(store.primaryCurrentVersion()).home(),
+                  store),
+      "Dimensions in use:\nold text");
+  EXPECT_NE(kept, "Dimensions in use:\nold text");
+}
+
 TEST(SystemSliceTest, ANewSystemStoreOpensOnItsSliceWithNoPage) {
   TemporaryConfig config;
   xanadu::Session session{"", std::make_shared<xanadu::UserPermascroll>()};
