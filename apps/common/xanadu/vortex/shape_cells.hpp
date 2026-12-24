@@ -2,11 +2,14 @@
  * @file shape_cells.hpp
  * @brief A shape value is data: cells and dimensions, as a dynamic view is.
  *
- * A shape handle H heads its rules in source order on d.vortex.rule, the rank a
- * view's rules are on (view_cells.hpp). A rule cell's text is the dimension it
- * names and its kind, negation, direction and bidirectionality are cells of
- * their own on d.vortex.kind, d.vortex.neg, d.vortex.dir and d.vortex.bidir.
- * What a rule may carry beyond that is exactly one of:
+ * A shape handle H is told by the d.vortex.shape edge to itself, and has one
+ * field on d.grab, a reference to itself, so that every language takes it for
+ * the whole value it is (markHandleWhole). It heads its rules in source order
+ * on d.vortex.rule, the rank a view's rules are on (view_cells.hpp). A rule
+ * cell's text is the dimension it names and its kind, negation, direction and
+ * bidirectionality are cells of their own on d.vortex.kind, d.vortex.neg,
+ * d.vortex.dir and d.vortex.bidir. What a rule may carry beyond that is exactly
+ * one of:
  *
  *  - nothing: a presence-only rule;
  *  - one scalar on d.vortex.target: the value its expression had when the shape
@@ -135,6 +138,12 @@ void linkSharedShape(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
 sharedShapeBoxes(const zigzag::ArenaManifold &arena,
                  const ShapeDimensions &dims, zigzag::CellRef shape,
                  std::size_t maxDepth = defaultShapeMaxDepth);
+
+/// Gives the shape or path @p handle a field, as a term and a function have:
+/// a reference to itself. A language that holds a value as the content of a
+/// cell holds whatever has a field as a reference to it, so a handle crosses to
+/// and through every one as the cell it is, and is equal to no other.
+void markHandleWhole(zigzag::vortex::VortexCore &core, zigzag::CellRef handle);
 
 /// Records, on @p shape, the release epoch it was minted in.
 void recordShapeWitness(zigzag::ArenaManifold &arena,

@@ -86,9 +86,6 @@ struct ModulesState {
   /// The names an import of std:fun bound, and the prelude's name for each.
   std::map<std::string, std::string, std::less<>> prelude;
   bool building{false};
-  /// Whether the module's code reads a value through LinkedValue, which
-  /// needs ext.linked-calls even with no link site.
-  bool linkedValues{false};
   std::vector<Site> sites;
 };
 
@@ -361,27 +358,34 @@ bool answersWithStream(const zigzag::vortex::VortexVM &vm,
          frame->resultPorts.front().kind == FramePortKind::Stream;
 }
 
-/// The arguments a call of @p target passes, as the terms every frontend
+/// The argument @p formal of a call of @p target, as the term every frontend
 /// shares: evaluated, but for a formal that takes a lazy value.
+lower::Lowered<lower::Operand> foreignArgument(lower::LowerContext &ctx,
+                                               const abi::ImportTarget &target,
+                                               const std::size_t formal,
+                                               const lower::Operand argument,
+                                               const SourceLocation loc) {
+  // A signature says which argument is a function to call.
+  const auto *type =
+      target.signature && formal < target.signature->parameters.size()
+          ? &target.signature->parameters[formal].type
+          : nullptr;
+  if (type != nullptr && type->kind == abi::SignatureType::Kind::Function)
+    return lower::passFunction(ctx, argument, *type, loc);
+  // A formal that takes a lazy value gets the argument as it is, so a callee
+  // that never looks at it never computes it.
+  return target.link.takesLazy(formal) ? lower::toForeignLazily(ctx, argument)
+                                       : lower::toForeign(ctx, argument, loc);
+}
+
+/// The arguments of a call of @p target, each as foreignArgument gives it.
 lower::Lowered<std::vector<lower::Operand>>
 foreignArguments(lower::LowerContext &ctx, const abi::ImportTarget &target,
                  std::span<const lower::Operand> args,
                  const SourceLocation loc) {
   std::vector<lower::Operand> values;
   for (std::size_t formal = 0; formal < args.size(); ++formal) {
-    // A signature says which argument is a function to call.
-    const auto *type =
-        target.signature && formal < target.signature->parameters.size()
-            ? &target.signature->parameters[formal].type
-            : nullptr;
-    // A formal that takes a lazy value gets the argument as it is, so a
-    // callee that never looks at it never computes it.
-    auto term =
-        type != nullptr && type->kind == abi::SignatureType::Kind::Function
-            ? lower::passFunction(ctx, args[formal], *type, loc)
-        : target.link.takesLazy(formal)
-            ? lower::toForeignLazily(ctx, args[formal])
-            : lower::toForeign(ctx, args[formal], loc);
+    auto term = foreignArgument(ctx, target, formal, args[formal], loc);
     if (!term) return std::unexpected(term.error());
     values.push_back(*term);
   }
@@ -491,18 +495,30 @@ emitForeignCall(lower::LowerContext &ctx, const std::string &name,
 
 /// The same call as a VLACE value: a stream of answers is a list.
 lower::Lowered<lower::Operand>
+foreignValue(lower::LowerContext &ctx, const std::string &name,
+             const ModulesState::Foreign &foreign,
+             std::span<const lower::Operand> values, const SourceLocation loc) {
+  auto result = emitForeignCall(ctx, name, foreign, values, false, loc);
+  if (!result) return result;
+  if (answersWithStream(ctx.vm(), foreign.target.link))
+    return lower::listOfStream(ctx, *result, loc);
+  // A signature says that the answer is a function to call.
+  const auto &signature = foreign.target.signature;
+  auto value =
+      signature && signature->answer.kind == abi::SignatureType::Kind::Function
+          ? lower::receiveFunction(ctx, *result, signature->answer, loc)
+          : lower::fromForeign(ctx, *result, loc);
+  return value ? lower::forceOperand(ctx, *value, loc) : value;
+}
+
+lower::Lowered<lower::Operand>
 lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
                  const ModulesState::Foreign &foreign,
                  std::span<const lower::Operand> args,
                  const SourceLocation loc) {
   const auto values = foreignArguments(ctx, foreign.target, args, loc);
   if (!values) return std::unexpected(values.error());
-  auto result = emitForeignCall(ctx, name, foreign, *values, false, loc);
-  if (!result) return result;
-  if (answersWithStream(ctx.vm(), foreign.target.link))
-    return lower::listOfStream(ctx, *result, loc);
-  auto value = lower::fromForeign(ctx, *result, loc);
-  return value ? lower::forceOperand(ctx, *value, loc) : value;
+  return foreignValue(ctx, name, foreign, *values, loc);
 }
 
 /// A saturated application of a name: `f a b`, and `f a $ b`.
@@ -566,13 +582,89 @@ const BoundedName *boundedForm(lower::LowerContext &ctx,
   return found == boundedNames.end() ? nullptr : &*found;
 }
 
+/// The import @p call calls with all its arguments, none of them left open;
+/// null for any other application.
+const ModulesState::Foreign *foreignOf(lower::LowerContext &ctx,
+                                       const Application &call) {
+  if (ctx.lookup(call.name) || lower::isTopLevel(ctx, call.name))
+    return nullptr;
+  const auto &foreign = modules(ctx).foreign;
+  const auto found    = foreign.find(call.name);
+  if (found == foreign.end() || found->second.arity != call.args.size() ||
+      found->second.target.link.predicate() ||
+      std::ranges::any_of(call.args, [](const ExprNode *argument) {
+        const auto *name = std::get_if<EVar>(&argument->node);
+        return name != nullptr && name->name == abi::kOpenArgument;
+      }))
+    return nullptr;
+  return &found->second;
+}
+
+/// The call @p node makes when it is one of an import that answers one cell,
+/// for another import to take as it is.
+std::optional<Application> handedOver(lower::LowerContext &ctx,
+                                      const ExprNode &node) {
+  auto call = applicationOf(node);
+  if (!call) return std::nullopt;
+  const auto *foreign = foreignOf(ctx, *call);
+  if (foreign == nullptr || foreign->target.link.lazyAnswers ||
+      foreign->target.link.form != abi::CallForm::Frame ||
+      answersWithStream(ctx.vm(), foreign->target.link))
+    return std::nullopt;
+  return call;
+}
+
+/// The arguments of @p call of @p foreign as the call passes them: what
+/// another import answers straight to this one goes as the cell it is, with
+/// its links, and any other as foreignArguments gives it.
+lower::Lowered<std::vector<lower::Operand>>
+directArguments(lower::LowerContext &ctx, const ModulesState::Foreign &foreign,
+                const Application &call, const SourceLocation loc) {
+  std::vector<lower::Operand> values;
+  for (std::size_t formal = 0; formal < call.args.size(); ++formal) {
+    const auto &argument = *call.args[formal];
+    if (!foreign.target.link.takesLazy(formal))
+      if (const auto inner = handedOver(ctx, argument)) {
+        const auto callee = *foreignOf(ctx, *inner);
+        const auto given  = directArguments(ctx, callee, *inner, argument.loc);
+        if (!given) return std::unexpected(given.error());
+        auto answer = emitForeignCall(ctx, abi::keyName(callee.target.key),
+                                      callee, *given, false, argument.loc);
+        if (!answer) return std::unexpected(answer.error());
+        values.push_back(*answer);
+        continue;
+      }
+    auto lazy = lower::lowerLazy(ctx, argument);
+    if (!lazy) return std::unexpected(lazy.error());
+    auto value = foreignArgument(ctx, foreign.target, formal, *lazy, loc);
+    if (!value) return std::unexpected(value.error());
+    values.push_back(*value);
+  }
+  return values;
+}
+
 } // namespace
 
 namespace lower {
 
-bool buildingModule(LowerContext &ctx) { return modules(ctx).building; }
+std::optional<Lowered<Operand>> lowerHandOver(LowerContext &ctx,
+                                              const ExprNode &e) {
+  const auto outer = applicationOf(e);
+  if (!outer) return std::nullopt;
+  const auto *found = foreignOf(ctx, *outer);
+  if (found == nullptr ||
+      std::ranges::none_of(outer->args, [&](const ExprNode *argument) {
+        return handedOver(ctx, *argument).has_value();
+      }))
+    return std::nullopt;
+  const auto foreign = *found;
+  const auto values  = directArguments(ctx, foreign, *outer, e.loc);
+  if (!values) return std::unexpected(values.error());
+  return foreignValue(ctx, abi::keyName(foreign.target.key), foreign, *values,
+                      e.loc);
+}
 
-void noteLinkedValue(LowerContext &ctx) { modules(ctx).linkedValues = true; }
+bool buildingModule(LowerContext &ctx) { return modules(ctx).building; }
 
 std::optional<Lowered<Operand>> lowerBoundedForm(LowerContext &ctx,
                                                  const ExprNode &e) {
@@ -1130,13 +1222,6 @@ Compiler::lowerModule(const Program &prog, std::string path,
     if (lowerState().usesTailCall())
       if (auto added = made->addExtension(
               std::string{zigzag::vortex::kTailCallExtension}, true);
-          !added)
-        return std::unexpected(moduleError(added.error()));
-    // A read of a value through LinkedValue, the module's own or another's,
-    // requires ext.linked-calls; addLinkSite would declare it again.
-    if (modules(ctx).linkedValues || !modules(ctx).sites.empty())
-      if (auto added = made->addExtension(
-              std::string{zigzag::vortex::kLinkedCallsExtension}, true);
           !added)
         return std::unexpected(moduleError(added.error()));
     for (const auto &[name, cell] : values) {

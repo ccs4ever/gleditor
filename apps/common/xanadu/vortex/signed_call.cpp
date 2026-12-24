@@ -26,6 +26,21 @@ using Label = RoutineAssembler::Label;
 constexpr std::string_view kPair      = ".";
 constexpr std::string_view kEmptyList = "[]";
 
+/// One list term of the values of @p stream, in order.
+CellRef listOf(RoutineAssembler &as, const CellRef stream) {
+  const CellRef out = as.local();
+  as.op(OpcodeKind::BoxScalar, {as.constant(kEmptyList)}, {out});
+  as.forEachIn(
+      stream,
+      [&](const CellRef item) {
+        const CellRef made = as.local();
+        as.op(OpcodeKind::MakeTerm, {as.constant(kPair), item, out}, {made});
+        as.copyRef(made, out);
+      },
+      /*reversed=*/true);
+  return out;
+}
+
 struct SignedCall {
   CellRef descriptor{noCell};
   std::vector<CellRef> instructions;
@@ -44,7 +59,11 @@ public:
   Result<SignedCall> assemble() {
     const auto &link = callee_.link;
     const auto count = signature_.parameters.size();
-    if (count < link.minFormals || (!link.variadic && count > link.maxFormals))
+    // A predicate's last argument is its answer, unless the signature has them
+    // all.
+    const bool answers = link.predicate() && count + 1 == link.minFormals;
+    if (!answers && (count < link.minFormals ||
+                     (!link.variadic && count > link.maxFormals)))
       return refused(std::format("takes {} arguments; the signature has {}",
                                  link.minFormals, count));
     if (link.resultPorts != 1)
@@ -69,6 +88,7 @@ public:
     opens_ = link.predicate();
     for (std::size_t i = 0; i < count; ++i) ports[i] = gathered(i, ports[i]);
     actuals_.resize(count);
+    if (answers) actuals_.push_back(noCell);
     eachCombination(ports, 0);
     const CellRef descriptor = as_.finish();
     return SignedCall{.descriptor   = descriptor,
@@ -256,20 +276,8 @@ private:
     return out;
   }
 
-  /// One list term of the values of @p stream, in order.
   CellRef listOf(const CellRef stream) {
-    const CellRef out = as_.local();
-    as_.op(OpcodeKind::BoxScalar, {as_.constant(kEmptyList)}, {out});
-    as_.forEachIn(
-        stream,
-        [&](const CellRef item) {
-          const CellRef made = as_.local();
-          as_.op(OpcodeKind::MakeTerm, {as_.constant(kPair), item, out},
-                 {made});
-          as_.copyRef(made, out);
-        },
-        /*reversed=*/true);
-    return out;
+    return vortex::abi::listOf(as_, stream);
   }
 
   /// A register naming the one value of @p stream when it has exactly one and
@@ -339,6 +347,14 @@ private:
   void eachCombination(const std::vector<CellRef> &ports,
                        const std::size_t index) {
     if (index == ports.size()) {
+      if (actuals_.size() > ports.size()) {
+        const CellRef open = as_.local();
+        const CellRef one  = as_.local();
+        as_.op(OpcodeKind::MakeVar, {}, {open});
+        as_.op(OpcodeKind::StreamClear, {}, {one});
+        as_.append(one, open);
+        actuals_.back() = one;
+      }
       call();
       return;
     }
@@ -573,6 +589,10 @@ Result<SignedLink> assembleSigned(VortexCore &core, VortexVM &vm,
     link.resultPorts = 1;
     link.image       = false;
     link.lazyAnswers = false;
+    // A predicate whose last argument is left to be the answer is called as a
+    // function.
+    if (callee.link.predicate() && link.minFormals < callee.link.minFormals)
+      link.kind = SymbolKind::Routine;
     // An argument of a type is looked at here, so only one of any type goes on
     // unevaluated.
     link.lazyFormals.clear();
@@ -591,6 +611,21 @@ Result<SignedLink> assembleSigned(VortexCore &core, VortexVM &vm,
 }
 
 } // namespace
+
+Result<ListFrame> listFrame(VortexCore &core, VortexVM &vm) {
+  try {
+    RoutineAssembler as(core, vm, "every answer as a list");
+    const CellRef values = as.listArgument();
+    const CellRef out    = as.result();
+    as.copyRef(listOf(as, values), out);
+    const CellRef descriptor = as.finish();
+    return ListFrame{.descriptor   = descriptor,
+                     .instructions = as.instructions()};
+  } catch (const std::logic_error &error) {
+    // The assembler's own refusal of a frame past the VM's limits.
+    return std::unexpected(fault(FaultKind::Budget, error.what()));
+  }
+}
 
 Result<SignedLink> signLink(VortexCore &core, VortexVM &vm,
                             const SignedCallee &callee,
@@ -612,8 +647,12 @@ Result<ImportTarget> findSignedTarget(const VortexVM &vm,
       return listed;
   auto found = findImportTarget(vm, path, ExportKey{name}, caller);
   if (!found) return found;
-  // Only its arguments pick a predicate among those of one name.
-  return found->forArguments(signature.parameters.size());
+  // Only its arguments pick a predicate among those of one name: all of them,
+  // or all but its answer.
+  const auto count  = signature.parameters.size();
+  const auto &exact = found->forArguments(count);
+  return exact.link.minFormals == count ? exact
+                                        : found->forArguments(count + 1);
 }
 
 Result<BoundImport> bindImport(VortexCore &core, VortexVM &vm,

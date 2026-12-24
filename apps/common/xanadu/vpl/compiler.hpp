@@ -141,6 +141,12 @@ struct ViewCells {
 
 class LowerContext;
 
+/// What one import answers straight to another.
+struct HandedOver {
+  zigzag::CellRef stream{zigzag::noCell};
+  bool several{false};
+};
+
 /// Which imported names stand for values: those whose export, in the modules
 /// on @p vm's core, takes no argument, as another program's view does.
 [[nodiscard]] Parser::IsValue
@@ -231,7 +237,8 @@ private:
   zigzag::vortex::abi::ModuleBuilder
   recordModule(const CompilationOptions::ModuleBuild &build,
                const ViewPayloadDimensions &fields,
-               const std::optional<ViewCells> &cells, std::size_t arguments);
+               const std::optional<ViewCells> &cells,
+               std::span<const ProgramArgument> arguments);
   void recordView(zigzag::vortex::abi::ModuleBuilder &builder,
                   const CompilationOptions::ModuleBuild &build,
                   const ViewPayloadDimensions &fields);
@@ -245,10 +252,10 @@ private:
   /// The version compileFunction is compiling, and those that do not compile.
   std::optional<std::size_t> version_;
   std::set<std::size_t> skippedVersions_;
-  /// The cell of argument @p index of a call of the imported verb @p verb with
+  /// The cell of argument @p index of a call of the named verb @p verb with
   /// @p count of them: a fresh unbound variable for the `_` a call of a
   /// predicate leaves open, and a function for the name of an import where the
-  /// verb's signature takes one.
+  /// verb's signature takes one, or for a verb written alone.
   zigzag::CellRef compileImportedArgument(const std::string &verb,
                                           std::size_t index, std::size_t count,
                                           const AstNode &argument);
@@ -257,10 +264,21 @@ private:
   zigzag::CellRef
   compileNamedFunction(const std::string &name,
                        const zigzag::vortex::abi::SignatureType &type);
-  /// The result of @p node when it is a call of an imported verb, `f x`,
-  /// `x f y` or `f[a; b]`; nothing for any other node.
+  /// The verb @p verb of the language as a function, for a parameter of the
+  /// type @p type, or one that takes two arguments.
+  zigzag::CellRef
+  compileVerbFunction(TokenKind verb,
+                      const zigzag::vortex::abi::SignatureType *type);
+  /// The function @p form, whose code this program now holds.
+  zigzag::CellRef functionOf(const zigzag::vortex::abi::FunctionForm &form);
+  /// The result of @p node when it is a call of a named verb, `f x`, `x f y`
+  /// or `f[a; b]`, or the function that `⍺⍺` or `⍵⍵` alone names; nothing for
+  /// any other node.
+  /// With @p handOver the call is an argument of another, which takes the cell
+  /// it answers as it is.
   std::optional<zigzag::CellRef> compileImportedCall(const AstNode &node,
-                                                     std::int64_t limit);
+                                                     std::int64_t limit,
+                                                     bool handOver = false);
   std::optional<zigzag::CellRef> compileFirst(const AstNode &node,
                                               std::int64_t limit);
 
@@ -311,6 +329,8 @@ private:
   /// Static array facts, keyed like rankAxes_ by the cell a value lives in.
   /// Valence is rankAxes_.at(cell).size(); these two cover what axes cannot.
   std::unordered_set<zigzag::CellRef> enclosedCells_;
+  /// The answers that only go on to another call.
+  std::unordered_map<zigzag::CellRef, HandedOver> handedOver_;
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::DirectedDim>>
       dimensionValues_;
   std::unordered_set<std::string> varEnclosed_;

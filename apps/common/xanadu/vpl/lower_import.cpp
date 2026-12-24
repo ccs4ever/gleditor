@@ -38,6 +38,7 @@
 #include "common/xanadu/vpl/graph_emit.hpp"
 #include "common/xanadu/vpl/lower_decls.hpp"
 #include "common/xanadu/vpl/lower_support.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace xanadu::vpl {
 
@@ -100,17 +101,122 @@ VPLCompiler::compileNamedFunction(const std::string &name,
   if (!made)
     throw std::invalid_argument("VPL: " + name +
                                 " as a function: " + made.error().message);
-  allOps_.insert(allOps_.end(), made->instructions.begin(),
-                 made->instructions.end());
-  if (made->holder)
+  return functionOf(*made);
+}
+
+zigzag::CellRef VPLCompiler::functionOf(const abi::FunctionForm &form) {
+  allOps_.insert(allOps_.end(), form.instructions.begin(),
+                 form.instructions.end());
+  if (form.holder)
     pendingLinkSites_.push_back(
-        {.holder = *made->holder, .id = made->id, .key = made->key});
+        {.holder = *form.holder, .id = form.id, .key = form.key});
   const zigzag::CellRef function = core_.arena().makeCell();
   const zigzag::CellRef create =
-      emitOp(zigzag::vortex::OpcodeKind::CreateClosure, "#IMPORT_AS_FUNCTION");
-  emitInput(create, made->descriptor);
+      emitOp(zigzag::vortex::OpcodeKind::CreateClosure, "#AS_FUNCTION");
+  emitInput(create, form.descriptor);
   emitOutput(create, function);
   return function;
+}
+
+namespace {
+
+using zigzag::CellRef;
+using zigzag::vortex::OpcodeKind;
+using zigzag::vortex::RoutineAssembler;
+
+CellRef valueOf(RoutineAssembler &as, const OpcodeKind kind,
+                const std::initializer_list<CellRef> in) {
+  const CellRef out = as.local();
+  as.op(kind, in, {out});
+  return out;
+}
+
+/// Whether @p value is a number or a truth value, as emitIsNumeric asks it.
+CellRef isNumeric(RoutineAssembler &as, const CellRef value) {
+  const CellRef twice =
+      valueOf(as, OpcodeKind::Not, {valueOf(as, OpcodeKind::Not, {value})});
+  return valueOf(as, OpcodeKind::Or,
+                 {valueOf(as, OpcodeKind::IsNumber, {value}),
+                  valueOf(as, OpcodeKind::Eq, {value, twice})});
+}
+
+/// `left = right`, two numbers by value, as emitEquals compares.
+CellRef areEqual(RoutineAssembler &as, const CellRef left,
+                 const CellRef right) {
+  const CellRef out = as.local();
+  const auto done   = as.label();
+  as.op(OpcodeKind::Eq, {left, right}, {out});
+  as.branchUnless(
+      valueOf(as, OpcodeKind::And, {isNumeric(as, left), isNumeric(as, right)}),
+      done);
+  as.op(OpcodeKind::And,
+        {valueOf(as, OpcodeKind::Lte, {left, right}),
+         valueOf(as, OpcodeKind::Gte, {left, right})},
+        {out});
+  as.placeLabel(done);
+  return out;
+}
+
+/// `left ÷ right` on doubles, as emitDivide divides.
+CellRef quotient(RoutineAssembler &as, const CellRef left,
+                 const CellRef right) {
+  const CellRef none    = as.constant(0.0);
+  const CellRef divisor = valueOf(as, OpcodeKind::Add, {right, none});
+  as.require(valueOf(as, OpcodeKind::Neq, {divisor, none}),
+             "VPL divide by zero (DOMAIN ERROR)");
+  return valueOf(as, OpcodeKind::Div,
+                 {valueOf(as, OpcodeKind::Add, {left, none}), divisor});
+}
+
+/// The opcode of @p verb with one argument that is a number.
+std::optional<OpcodeKind> monadicOpcode(const TokenKind verb) {
+  switch (verb) {
+  case TokenKind::Minus:
+    return OpcodeKind::Neg;
+  case TokenKind::Magnitude:
+    return OpcodeKind::Abs;
+  case TokenKind::Not:
+    return OpcodeKind::Not;
+  default:
+    return std::nullopt;
+  }
+}
+
+} // namespace
+
+CellRef VPLCompiler::compileVerbFunction(const TokenKind verb,
+                                         const abi::SignatureType *type) {
+  const std::string glyph{tokenKindToString(verb)};
+  const std::size_t arity = type != nullptr ? type->parts.size() - 1 : 2;
+  const auto dyadic       = lower::scalarDyadicVerb(verb);
+  const auto monadic      = monadicOpcode(verb);
+  if ((arity != 1 || (!monadic && verb != TokenKind::Divide)) &&
+      (arity != 2 || !dyadic))
+    throw std::invalid_argument(
+        "VPL: " + glyph + " is no function of " + std::to_string(arity) +
+        (arity == 1 ? " argument" : " arguments") + " to pass on");
+  const auto body = [&](RoutineAssembler &as, std::span<const CellRef>,
+                        const std::span<const CellRef> given) {
+    if (lower::isArithmeticVerb(verb))
+      for (const CellRef argument : given)
+        as.require(isNumeric(as, argument), lower::textArithmeticMessage(verb));
+    const auto answer = [&] {
+      if (verb == TokenKind::Divide)
+        return arity == 1 ? quotient(as, as.constant(1.0), given[0])
+                          : quotient(as, given[0], given[1]);
+      if (arity == 1) return valueOf(as, *monadic, {given[0]});
+      if (verb == TokenKind::Equal) return areEqual(as, given[0], given[1]);
+      if (verb == TokenKind::NotEqual)
+        return valueOf(as, OpcodeKind::Not, {areEqual(as, given[0], given[1])});
+      return valueOf(as, dyadic->opcode, {given[0], given[1]});
+    }();
+    return valueOf(as, OpcodeKind::BoxScalar, {answer});
+  };
+  auto made = abi::solutionFunction(core_, vm_, glyph, 0, arity, body);
+  if (!made)
+    throw std::invalid_argument("VPL: " + glyph +
+                                " as a function: " + made.error().message);
+  return functionOf(*made);
 }
 
 namespace lower {
@@ -128,9 +234,19 @@ constexpr std::string_view kResultDimension = "d.1";
 constexpr std::string_view kPair      = ".";
 constexpr std::string_view kEmptyList = "[]";
 
+/// The name of a value that is called where an array would be indexed.
+constexpr std::string_view kCalledValue = "in the value before [";
+
+/// What a message calls the verb @p name.
+std::string verbText(const std::string &name) {
+  return (isOperandName(name) || name == kCalledValue ? "function "
+                                                      : "imported verb ") +
+         name;
+}
+
 [[noreturn]] void refuseImport(const std::string &name,
                                const std::string &why) {
-  refuse("VPL imported verb " + name + " " + why);
+  refuse("VPL " + verbText(name) + " " + why);
 }
 
 CellRef freshStream(LowerContext &ctx, std::string_view label) {
@@ -296,7 +412,7 @@ CellRef heldAs(LowerContext &ctx, const std::string &name, CellRef item) {
   emit::branchIfFalse(
       ctx, computed(ctx, OpcodeKind::IsVar, "#IMPORT_IS_OPEN", {cell}), bound,
       "#IMPORT_IF_OPEN");
-  stopRun(ctx, "VPL: the imported verb " + name +
+  stopRun(ctx, "VPL: the " + verbText(name) +
                    " answered an unbound variable, which has no value an "
                    "array could hold");
   emit::placeLabel(ctx, bound);
@@ -366,7 +482,7 @@ CellRef matrixOfStream(LowerContext &ctx, const std::string &name,
                emitBinaryOp(ctx, OpcodeKind::Eq, "#IMPORT_EVEN",
                             lattice.columnIndex, width),
                "#IMPORT_EVEN_ROWS",
-               "VPL: the imported verb " + name +
+               "VPL: the " + verbText(name) +
                    " answered rows of different lengths, which make no "
                    "matrix");
     emit::placeLabel(ctx, known);
@@ -374,14 +490,14 @@ CellRef matrixOfStream(LowerContext &ctx, const std::string &name,
                emitBinaryOp(ctx, OpcodeKind::Gt, "#IMPORT_ROW_FILLED",
                             lattice.columnIndex, kNoneYet),
                "#IMPORT_ROW_NOT_EMPTY",
-               "VPL: the imported verb " + name +
+               "VPL: the " + verbText(name) +
                    " answered an empty row, and a matrix keeps no extent "
                    "without cells");
     endRow(ctx, lattice);
   });
   emit::branchAlways(ctx, done, "#IMPORT_MATRIX_MADE");
   emit::placeLabel(ctx, broken);
-  stopRun(ctx, "VPL: the imported verb " + name +
+  stopRun(ctx, "VPL: the " + verbText(name) +
                    " answered something else than a list of rows");
   emit::placeLabel(ctx, done);
   const auto root = endLattice(ctx, lattice);
@@ -478,6 +594,7 @@ CellRef streamOfOne(LowerContext &ctx, CellRef item) {
 /// of a matrix's rows or of an enclosed value's cells.
 CellRef argumentStream(LowerContext &ctx, const std::string &name,
                        CellRef operand) {
+  if (const auto answered = ctx.handedOver(operand)) return answered->stream;
   if (ctx.dimensionValuesOf(operand) != nullptr)
     refuseImport(name, "takes no dimension value");
   if (!ctx.isEnclosed(operand))
@@ -539,10 +656,51 @@ AnswerShape shapeOf(LowerContext &ctx, const abi::ImportTarget &target) {
   return {.one = answersCell(ctx, target), .type = {}};
 }
 
-const abi::ImportTarget &callee(LowerContext &ctx, const std::string &name,
-                                const std::size_t arguments) {
+/// What a named verb calls: the export an `import` bound, or a function the
+/// program holds in a cell.
+struct Verb {
+  const abi::ImportTarget *target{nullptr};
+  CellRef function{zigzag::noCell};
+};
+
+/// The function that the cell @p value of an array holds; the run stops with
+/// @p message when it holds anything else.
+CellRef functionIn(LowerContext &ctx, const CellRef value,
+                   const std::string_view message) {
+  const auto held  = emit::heldTerm(ctx, value);
+  const auto other = emit::mintLabel(ctx, "#FUNCTION_OTHER");
+  const auto known = emit::mintLabel(ctx, "#FUNCTION_KNOWN");
+  const auto is    = ctx.core().arena().makeCell();
+  copyRegister(ctx, ctx.emitConstant(false), is, "#FUNCTION_NONE");
+  emit::branchIfFalse(ctx, emit::namesCell(ctx, held), other,
+                      "#FUNCTION_IF_HELD");
+  copyRegister(
+      ctx,
+      computed(ctx, OpcodeKind::Eq, "#FUNCTION_IS",
+               {held, textConstant(ctx, zigzag::runtimeObjectProbeText)}),
+      is, "#FUNCTION_TEST");
+  emit::branchAlways(ctx, known, "#FUNCTION_TESTED");
+  emit::placeLabel(ctx, other);
+  emit::placeLabel(ctx, known);
+  assertCell(ctx, is, "#FUNCTION_CHECK", message);
+  return held;
+}
+
+Verb callee(LowerContext &ctx, const std::string &name,
+            const std::size_t arguments) {
+  if (const auto given = ctx.operand(name))
+    return {.target   = nullptr,
+            .function = functionIn(ctx, *given,
+                                   "VPL: " + name +
+                                       " is a function to call, and the "
+                                       "caller passed another value")};
   const auto *imported = ctx.importedVerb(name);
-  if (imported == nullptr) refuse("VPL verb " + name + " is not imported");
+  if (imported == nullptr)
+    refuse(isOperandName(name)
+               ? "VPL " + name +
+                     " is a function a caller passes, so only a module that "
+                     "another program calls has one"
+               : "VPL verb " + name + " is not imported");
   // Only a predicate has several arities under one name, and a call of one
   // passes every argument, so the call's own count picks it.
   const auto &target = imported->forArguments(arguments);
@@ -555,7 +713,32 @@ const abi::ImportTarget &callee(LowerContext &ctx, const std::string &name,
   if (link.resultPorts != 1)
     refuseImport(name, "returns " + std::to_string(link.resultPorts) +
                            " results; a verb returns one");
-  return target;
+  return {.target = &target, .function = zigzag::noCell};
+}
+
+/// The answers of the function @p function for a stream for each argument, in
+/// a fresh stream.
+CellRef answersOf(LowerContext &ctx, const std::string &name,
+                  const CellRef function,
+                  const std::span<const CellRef> actuals) {
+  // As for an import: the first stream op of a run comes before the call.
+  const auto context = freshStream(ctx, "#FUNCTION_NO_CONTEXT");
+  const auto result  = ctx.core().arena().makeCell();
+  const auto call =
+      ctx.emitOp(OpcodeKind::ApplyClosure, "#FUNCTION_CALL " + name);
+  ctx.emitInput(call, function);
+  ctx.emitInputConstant(call,
+                        static_cast<std::int64_t>(ClosureCallMode::Explicit));
+  ctx.emitInput(call, context);
+  ctx.emitInputConstant(call, static_cast<std::int64_t>(actuals.size()));
+  for (const CellRef actual : actuals) {
+    ctx.emitInput(call, ctx.emitConstant(std::string{}));
+    ctx.emitInput(call, actual);
+  }
+  ctx.emitOutput(call, result);
+  const auto answers = freshStream(ctx, "#FUNCTION_ANSWERS");
+  append(ctx, result, answers);
+  return answers;
 }
 
 /// The call of @p target with a stream for each argument, its answers in a
@@ -618,7 +801,7 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
       }
       const auto [item, held] = firstOf(ctx, actuals[index]);
       assertCell(ctx, held, "#IMPORT_ARGUMENT_THERE",
-                 "VPL imported verb " + name + " takes a value as argument " +
+                 "VPL " + verbText(name) + " takes a value as argument " +
                      std::to_string(index + 1));
       inputs.push_back(item);
     }
@@ -673,14 +856,42 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
   return answers;
 }
 
+/// How many items `stream` has.
+CellRef countOf(LowerContext &ctx, const CellRef stream) {
+  const auto count = ctx.core().arena().makeCell();
+  zero(ctx, count, "#IMPORT_COUNT");
+  forEachIn(ctx, stream,
+            [&](CellRef) { increment(ctx, count, "#IMPORT_COUNT"); });
+  return count;
+}
+
 /// The answer to a call for one cell or pair, as the cell of a result holds
 /// it: the value, or one list of the answers of a callee that may have
-/// several.
+/// several. A function says nothing of that, so its one answer is the value
+/// and any other number of them a list.
 CellRef elementAnswer(LowerContext &ctx, const std::string &name,
-                      const abi::ImportTarget &target,
-                      const std::span<const CellRef> items) {
+                      const Verb &verb, const std::span<const CellRef> items) {
   std::vector<CellRef> actuals;
   for (const CellRef item : items) actuals.push_back(streamOfOne(ctx, item));
+  if (verb.target == nullptr) {
+    const auto answers = answersOf(ctx, name, verb.function, actuals);
+    const auto held    = ctx.core().arena().makeCell();
+    const auto several = emit::mintLabel(ctx, "#FUNCTION_SEVERAL");
+    const auto done    = emit::mintLabel(ctx, "#FUNCTION_ANSWERED");
+    emit::branchIfFalse(ctx,
+                        emitBinaryOp(ctx, OpcodeKind::Eq, "#FUNCTION_IS_ONE",
+                                     countOf(ctx, answers), kOneStep),
+                        several, "#FUNCTION_IF_ONE");
+    copyRegister(ctx, heldAs(ctx, name, firstOf(ctx, answers).first), held,
+                 "#FUNCTION_ONE");
+    emit::branchAlways(ctx, done, "#FUNCTION_ONE_DONE");
+    emit::placeLabel(ctx, several);
+    copyRegister(ctx, heldAs(ctx, name, listOf(ctx, answers)), held,
+                 "#FUNCTION_LIST");
+    emit::placeLabel(ctx, done);
+    return held;
+  }
+  const auto &target = *verb.target;
   const auto answers = answersOf(ctx, name, target, actuals);
   const auto shape   = shapeOf(ctx, target);
   // An unsigned callee that answers a list gives its elements one by one.
@@ -689,19 +900,21 @@ CellRef elementAnswer(LowerContext &ctx, const std::string &name,
     return heldAs(ctx, name, listOf(ctx, answers));
   const auto [item, held] = firstOf(ctx, answers);
   assertCell(ctx, held, "#IMPORT_ANSWER_THERE",
-             "VPL imported verb " + name + " answered nothing");
+             "VPL " + verbText(name) + " answered nothing");
   return heldAs(ctx, name, item);
 }
 
 /// The one answer a fold goes on with.
-CellRef foldAnswer(LowerContext &ctx, const std::string &name,
-                   const abi::ImportTarget &target, CellRef left,
-                   CellRef right) {
+CellRef foldAnswer(LowerContext &ctx, const std::string &name, const Verb &verb,
+                   CellRef left, CellRef right) {
   const std::array actuals{streamOfOne(ctx, left), streamOfOne(ctx, right)};
   constexpr std::int64_t kOneAndASecond = 2;
-  const auto answers = answersOf(ctx, name, target, actuals, kOneAndASecond);
-  const auto count   = ctx.core().arena().makeCell();
-  const auto result  = ctx.core().arena().makeCell();
+  const auto answers =
+      verb.target != nullptr
+          ? answersOf(ctx, name, *verb.target, actuals, kOneAndASecond)
+          : answersOf(ctx, name, verb.function, actuals);
+  const auto count  = ctx.core().arena().makeCell();
+  const auto result = ctx.core().arena().makeCell();
   zero(ctx, count, "#IMPORT_FOLD_COUNT");
   forEachIn(ctx, answers, [&](CellRef item) {
     copyRegister(ctx, item, result, "#IMPORT_FOLD_ANSWER");
@@ -711,14 +924,14 @@ CellRef foldAnswer(LowerContext &ctx, const std::string &name,
       ctx,
       emitBinaryOp(ctx, OpcodeKind::Eq, "#IMPORT_FOLD_ONE", count, kOneStep),
       "#IMPORT_FOLD_ONE_ANSWER",
-      "VPL reduction with the imported verb " + name +
+      "VPL reduction with the " + verbText(name) +
           " needs one answer from each call");
   return result;
 }
 
 /// The right fold of the items of `stream`, as APL reads `f/ v`.
-CellRef foldStream(LowerContext &ctx, const std::string &name,
-                   const abi::ImportTarget &target, CellRef stream) {
+CellRef foldStream(LowerContext &ctx, const std::string &name, const Verb &verb,
+                   CellRef stream) {
   auto &arena      = ctx.core().arena();
   const auto acc   = arena.makeCell();
   const auto begun = arena.makeCell();
@@ -729,7 +942,7 @@ CellRef foldStream(LowerContext &ctx, const std::string &name,
         const auto first = emit::mintLabel(ctx, "#IMPORT_FOLD_FIRST");
         const auto next  = emit::mintLabel(ctx, "#IMPORT_FOLD_NEXT");
         emit::branchIfFalse(ctx, begun, first, "#IMPORT_FOLD_IF_FIRST");
-        copyRegister(ctx, foldAnswer(ctx, name, target, item, acc), acc,
+        copyRegister(ctx, foldAnswer(ctx, name, verb, item, acc), acc,
                      "#IMPORT_FOLDED");
         emit::branchAlways(ctx, next, "#IMPORT_FOLD_ON");
         emit::placeLabel(ctx, first);
@@ -761,7 +974,7 @@ CellRef heldLazily(LowerContext &ctx, const std::string &name,
                    const std::span<const CellRef> operands) {
   const auto [item, present] = firstOf(ctx, answers);
   assertCell(ctx, present, "#IMPORT_ANSWERED",
-             "VPL imported verb " + name + " gave no answer");
+             "VPL " + verbText(name) + " gave no answer");
   const auto held = ctx.core().arena().makeCell();
   const auto hold = ctx.emitOp(OpcodeKind::Force, "#IMPORT_HOLD");
   ctx.emitInput(hold, item);
@@ -879,19 +1092,45 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
   return finishRank(ctx, result, inputs);
 }
 
+CellRef lowerFunctionCall(LowerContext &ctx, const std::string &name,
+                          const CellRef function,
+                          const std::span<const CellRef> operands) {
+  std::vector<CellRef> actuals;
+  for (const CellRef operand : operands)
+    actuals.push_back(argumentStream(ctx, name, operand));
+  return rankOfStream(ctx, name, answersOf(ctx, name, function, actuals),
+                      operands);
+}
+
+CellRef lowerHeldCall(LowerContext &ctx, const CellRef value,
+                      const std::span<const CellRef> operands) {
+  return lowerFunctionCall(
+      ctx, std::string{kCalledValue},
+      functionIn(
+          ctx, value,
+          "VPL brackets after a single value call the function it holds, "
+          "and this one holds no function to call"),
+      operands);
+}
+
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         const std::span<const CellRef> operands,
-                        const std::int64_t limit) {
-  const auto &target = callee(ctx, name, operands.size());
+                        const std::int64_t limit, const bool handOver) {
+  const auto verb = callee(ctx, name, operands.size());
+  if (verb.target == nullptr)
+    return lowerFunctionCall(ctx, name, verb.function, operands);
+  const auto &target = *verb.target;
   const auto &link   = target.link;
   const auto isOne   = [&](const CellRef operand) {
-    return !ctx.isRank(operand) && !ctx.isEnclosed(operand);
+    const auto given = ctx.handedOver(operand);
+    return !ctx.isRank(operand) && !ctx.isEnclosed(operand) &&
+           !(given && given->several);
   };
   std::vector<CellRef> actuals;
   for (CellRef operand : operands) {
     // A lazy answer may keep an argument after the call, when the cell it was
     // computed into may hold another. An element of an array is a cell already.
-    if (link.lazyAnswers && isOne(operand)) {
+    if (link.lazyAnswers && isOne(operand) && !ctx.handedOver(operand)) {
       const auto keep = ctx.emitOp(OpcodeKind::Force, "#IMPORT_KEEP");
       ctx.emitInput(keep, operand);
       ctx.emitInputConstant(keep, zigzag::vortex::lazyKeep);
@@ -914,6 +1153,13 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                          ? shapeOf(ctx, target)
                          : AnswerShape{.one = answersCell(ctx, target)};
   using Kind       = abi::SignatureType::Kind;
+  // A routine's answers are cells; a function's may still have to be read.
+  if (handOver && (shape.one ? shape.type.kind != Kind::List
+                             : link.form == abi::CallForm::Frame)) {
+    const auto answer = ctx.core().arena().makeCell();
+    ctx.handOver(answer, {.stream = answers, .several = !shape.one});
+    return answer;
+  }
   if (!shape.one) return rankOfStream(ctx, name, answers, operands);
   if (shape.type.kind == Kind::List)
     return shape.type.parts.front().kind == Kind::List
@@ -921,39 +1167,39 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                : rankOfStream(ctx, name, answers, operands);
   const auto [item, held] = firstOf(ctx, answers);
   assertCell(ctx, held, "#IMPORT_ANSWER_THERE",
-             "VPL imported verb " + name + " answered nothing");
+             "VPL " + verbText(name) + " answered nothing");
   return inFreshCell(ctx, heldAs(ctx, name, item));
 }
 
 Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
                         const CellRef operand) {
-  const auto &target = callee(ctx, name, 1);
-  const auto items   = argumentStream(ctx, name, operand);
+  const auto verb  = callee(ctx, name, 1);
+  const auto items = argumentStream(ctx, name, operand);
   if (!ctx.isRank(operand))
     return inFreshCell(ctx,
-                       elementAnswer(ctx, name, target, std::array{operand}));
+                       elementAnswer(ctx, name, verb, std::array{operand}));
   const auto result = beginResult(ctx, ctx.resolveDimension(kResultDimension));
   forEachIn(ctx, items, [&](CellRef item) {
     std::ignore = mintValue(ctx, result,
-                            elementAnswer(ctx, name, target, std::array{item}));
+                            elementAnswer(ctx, name, verb, std::array{item}));
   });
   return finishRank(ctx, result, std::array{operand});
 }
 
 Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
                         const CellRef operand, const bool scan) {
-  const auto &target = callee(ctx, name, 2);
-  const auto items   = argumentStream(ctx, name, operand);
+  const auto verb  = callee(ctx, name, 2);
+  const auto items = argumentStream(ctx, name, operand);
   if (!scan)
     return inFreshCell(ctx,
-                       heldAs(ctx, name, foldStream(ctx, name, target, items)));
+                       heldAs(ctx, name, foldStream(ctx, name, verb, items)));
   // Each prefix folded from its end, as APL reads `f\ v`.
   const auto prefix = freshStream(ctx, "#IMPORT_SCAN_PREFIX");
   const auto result = beginResult(ctx, ctx.core().dims().step);
   forEachIn(ctx, items, [&](CellRef item) {
     append(ctx, item, prefix);
     std::ignore = mintValue(
-        ctx, result, heldAs(ctx, name, foldStream(ctx, name, target, prefix)));
+        ctx, result, heldAs(ctx, name, foldStream(ctx, name, verb, prefix)));
   });
   return finishRank(ctx, result, std::array{operand});
 }
@@ -1022,7 +1268,8 @@ CellRef yieldedAs(LowerContext &ctx, const CellRef item) {
 }
 
 /// Yields the items of @p answers one by one, and the entries that ask for
-/// them: each writes the @p arguments of its call to its first op's inputs.
+/// them: a call writes its arguments to the inputs of the entry's first op,
+/// which are @p arguments.
 ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
                        const CellRef answers,
                        const std::span<const CellRef> arguments) {
@@ -1048,15 +1295,9 @@ ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
   ctx.emitOp(OpcodeKind::Fail, "#VIEW_CELLS_DONE");
 
   // An entry takes the arguments, says what is wanted, then runs the program.
-  constexpr std::size_t kEntryInputs = 2;
-  const auto entryFor                = [&](const std::int64_t what) {
-    const auto entry = ctx.mintOpcode(OpcodeKind::Eq, "#VIEW_CELLS_ENTRY");
-    for (std::size_t index = 0; index < kEntryInputs; ++index)
-      if (index < arguments.size())
-        ctx.emitInput(entry, arguments[index]);
-      else
-        ctx.emitInputConstant(entry, std::int64_t{0});
-    ctx.emitOutput(entry, arena.makeCell());
+  const auto entryFor = [&](const std::int64_t what) {
+    const auto entry = ctx.mintOpcode(OpcodeKind::Nop, "#VIEW_CELLS_ENTRY");
+    for (const CellRef argument : arguments) ctx.emitInput(entry, argument);
     const auto want = ctx.mintOpcode(OpcodeKind::Add, "#VIEW_CELLS_WANTED");
     ctx.emitInputConstant(want, what);
     ctx.emitInputConstant(want, std::int64_t{0});
@@ -1135,8 +1376,10 @@ FunctionBody::FunctionBody(LowerContext &ctx, const std::size_t arguments)
 std::vector<CellRef> FunctionBody::begin(const std::vector<std::string> &names,
                                          const std::vector<bool> &ranks) {
   next_ = emit::mintLabel(ctx_, "#FUNCTION_NEXT_VERSION");
+  // A call of a function given says when it is none.
   for (std::size_t index = 0; index < arguments_.size(); ++index)
-    requireShape(ctx_, arguments_[index], ranks[index], next_);
+    if (!isOperandName(names[index]))
+      requireShape(ctx_, arguments_[index], ranks[index], next_);
   std::vector<CellRef> values;
   for (std::size_t index = 0; index < arguments_.size(); ++index)
     values.push_back(

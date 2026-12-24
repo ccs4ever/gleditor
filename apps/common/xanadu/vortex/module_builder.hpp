@@ -265,9 +265,12 @@ public:
 
   /// Records @p descriptor, a frame or closure descriptor on this core, as
   /// the export @p name: a frame Routine (§9.1 form A) every caller reaches
-  /// by InvokeFrame, ApplyClosure or a linked call. Refuses as addExport
-  /// does, and a cell that is no descriptor.
-  Result<void> addFrameExport(std::string name, CellRef descriptor);
+  /// by InvokeFrame, ApplyClosure or a linked call. A @p signature, as
+  /// module_signature.hpp writes one, is published with it. Refuses as
+  /// addExport does, a cell that is no descriptor and a signature that does
+  /// not read.
+  Result<void> addFrameExport(std::string name, CellRef descriptor,
+                              std::string_view signature = {});
 
   /// Takes @p existing, a generation of this path and id already on the rank
   /// (a base that a VAgent image promote reached), as this library's: each
@@ -290,6 +293,7 @@ private:
     std::string name;
     CellRef entry{noCell};
     bool frame{false};
+    std::optional<Signature> signature{};
   };
   ModuleInstaller(VortexStdLib &stdlib, ModuleDimensions dims, ModulePath path,
                   std::string version, const ModuleId &id)

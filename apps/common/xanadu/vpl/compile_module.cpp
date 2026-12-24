@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vortex/module_builder.hpp"
@@ -29,6 +31,30 @@ namespace {
 template <class T> T checked(abi::Result<T> result) {
   if (!result) throw std::invalid_argument(result.error().message);
   if constexpr (!std::is_void_v<T>) return std::move(*result);
+}
+
+/// What a function that takes functions publishes, so a caller passes one
+/// where it has a name alone; nothing when it takes none, or calls one with
+/// different numbers of arguments.
+std::optional<abi::Signature>
+signatureOf(const std::span<const ProgramArgument> arguments) {
+  if (std::ranges::none_of(arguments, &ProgramArgument::function))
+    return std::nullopt;
+  abi::Signature out{
+      .parameters = {}, .answer = {}, .count = abi::AnswerCount::Any};
+  for (const auto &argument : arguments) {
+    abi::SignatureType type;
+    if (argument.function) {
+      if (!argument.arity) return std::nullopt;
+      // Its parameters, then its answer.
+      type = {.kind  = abi::SignatureType::Kind::Function,
+              .name  = {},
+              .parts = std::vector<abi::SignatureType>(*argument.arity + 1),
+              .count = abi::AnswerCount::Any};
+    }
+    out.parameters.push_back({.type = std::move(type), .several = false});
+  }
+  return out;
 }
 
 } // namespace
@@ -52,28 +78,34 @@ abi::ModuleBuilder
 VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
                           const ViewPayloadDimensions &fields,
                           const std::optional<ViewCells> &cells,
-                          const std::size_t arguments) {
+                          const std::span<const ProgramArgument> arguments) {
   auto builder =
       checked(abi::ModuleBuilder::create(core_, build.path, build.version));
-  if (arguments == 0) recordView(builder, build, fields);
+  if (arguments.empty()) recordView(builder, build, fields);
   if (cells) {
     for (const CellRef op : cells->ops) checked(builder.addOp(op));
-    const auto halt     = checked(builder.addDefinition(cells->halt));
-    const auto out      = checked(builder.addDefinition(cells->out));
-    const auto generate = [&](std::string key, const CellRef entry) {
+    const auto halt      = checked(builder.addDefinition(cells->halt));
+    const auto out       = checked(builder.addDefinition(cells->out));
+    const auto signature = signatureOf(arguments);
+    const auto generate  = [&](std::string key, const CellRef entry) {
       checked(builder.addExport(
           {.key        = std::move(key),
-           .kind       = abi::SymbolKind::Generator,
-           .definition = checked(builder.addDefinition(entry)),
-           .routine    = abi::RoutineDescriptor{
-                  .convention   = abi::CallConvention::WingRoutine,
-                  .parameters   = std::vector<abi::FormalParameter>(arguments),
-                  .results      = {abi::ResultPort{}},
-                  .captures     = {},
-                  .namedActuals = abi::NamedActuals::Refuse,
-                  .yield = abi::YieldPoint{.haltOp = halt, .outCell = out}}}));
+            .kind       = abi::SymbolKind::Generator,
+            .definition = checked(builder.addDefinition(entry)),
+            .routine =
+               abi::RoutineDescriptor{
+                    .convention = abi::CallConvention::WingRoutine,
+                    .parameters =
+                       std::vector<abi::FormalParameter>(arguments.size()),
+                    .results      = {abi::ResultPort{}},
+                    .captures     = {},
+                    .namedActuals = abi::NamedActuals::Refuse,
+                    .yield = abi::YieldPoint{.haltOp = halt, .outCell = out}},
+            .payloads =
+               signature ? std::vector{abi::signaturePayload(core_, *signature)}
+                          : std::vector<abi::PayloadBlock>{}}));
     };
-    generate(arguments == 0 ? abi::viewCellsKey(build.view) : build.view,
+    generate(arguments.empty() ? abi::viewCellsKey(build.view) : build.view,
              cells->entry);
     generate(abi::viewListKey(build.view), cells->listEntry);
   }
@@ -164,7 +196,13 @@ void VPLCompiler::recordView(abi::ModuleBuilder &builder,
 }
 
 ViewCells VPLCompiler::compileFunction(const Program &program) {
-  const auto &names = program.arguments();
+  std::vector<std::string> names;
+  // The arguments that may each be one value or a list.
+  std::vector<std::size_t> shaped;
+  for (const auto &argument : program.arguments()) {
+    if (!argument.function) shaped.push_back(names.size());
+    names.push_back(argument.name);
+  }
   LowerContext ctx(*this);
   lower::FunctionBody body(ctx, names.size());
   // Each version starts from what the program starts from.
@@ -174,13 +212,13 @@ ViewCells VPLCompiler::compileFunction(const Program &program) {
   const auto bounds     = varBounds_;
   const auto enclosed   = varEnclosed_;
   const auto dimensions = varDimensionValues_;
-  for (std::size_t version = 0; version < (std::size_t{1} << names.size());
+  for (std::size_t version = 0; version < (std::size_t{1} << shaped.size());
        ++version) {
     if (skippedVersions_.contains(version)) continue;
     version_ = version;
-    std::vector<bool> ranks;
-    for (std::size_t index = 0; index < names.size(); ++index)
-      ranks.push_back((version >> index & 1U) != 0);
+    std::vector<bool> ranks(names.size());
+    for (std::size_t bit = 0; bit < shaped.size(); ++bit)
+      ranks[shaped[bit]] = (version >> bit & 1U) != 0;
     varBindings_        = bindings;
     varAxes_            = axes;
     varReversed_        = reversed;

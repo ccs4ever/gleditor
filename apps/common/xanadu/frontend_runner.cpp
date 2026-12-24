@@ -1,5 +1,6 @@
 #include "common/xanadu/frontend_runner.hpp"
 
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 #include "common/xanadu/vlace/lexer.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/types.hpp"
+#include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/lexer.hpp"
@@ -50,6 +52,12 @@ void requirePortable(const std::string_view text) {
     throw std::runtime_error("a function is not a portable result");
 }
 
+/// How an answer that is a shape or a path reads: what it is made of are cells
+/// of the run that made it.
+std::string shownHandle(const std::string_view kind) {
+  return std::format("<{}>", kind);
+}
+
 // Resolution rolls the arena back after each solution, so retaining a CellRef
 // from the callback would retain a dangling name. Capture values before undo.
 struct LogicValue {
@@ -69,6 +77,8 @@ LogicValue captureLogic(VortexCore &core, VortexStdLib &stdlib, CellRef ref,
   }
   ref = *dereferenced;
   requirePortable(arena.textOf(ref));
+  if (const auto kind = zigzag::vortex::handleKind(core, ref))
+    return {.value = shownHandle(*kind), .arguments = {}};
   if (!active.insert(ref).second)
     throw std::runtime_error("a cyclic term result is not portable");
   LogicValue result{.value = core.render(ref).value(), .arguments = {}};
@@ -159,6 +169,9 @@ std::optional<CellRef> vplCell(WorkerContext &context, ResultBuilder &builder,
                                             active, captured, maxCells));
   };
   if (shown.isScalar()) {
+    if (const auto cell = shown.origin())
+      if (const auto kind = zigzag::vortex::handleKind(context.core, *cell))
+        return arena.makeCell(shownHandle(*kind));
     if (const auto cell = shown.origin())
       if (const auto term = termAt(*cell)) return term;
     if (shown.isString()) {
@@ -273,6 +286,10 @@ public:
     std::size_t captured = 0;
     for (const CellRef value : *execution) {
       requirePortable(context.arena.textOf(value));
+      if (const auto kind = zigzag::vortex::handleKind(context.core, value)) {
+        result.append(tail, context.arena.makeCell(shownHandle(*kind)));
+        continue;
+      }
       // A term the query made, as a call answers one, crosses whole; any
       // other cell is named.
       if (value < before || context.stdlib.argumentsOf(value).empty()) {

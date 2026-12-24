@@ -261,6 +261,23 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
   if (!expr.target()) {
     throw std::invalid_argument("VPL indexing requires a target");
   }
+  auto target = ctx.compileReached(*expr.target());
+  if (!target) {
+    throw std::invalid_argument("VPL indexing target has no VM result");
+  }
+  // A single value has no positions, so brackets call it, as they call a verb,
+  // where it may be a function another language made.
+  if (ctx.mayHoldTerms() && !ctx.isRank(*target) && !ctx.isLazyList(*target) &&
+      !ctx.isEnclosed(*target) && ctx.dimensionValuesOf(*target) == nullptr) {
+    std::vector<CellRef> operands;
+    for (const auto &index : expr.indices()) {
+      const auto operand = index ? ctx.compileNode(*index) : std::nullopt;
+      if (!operand)
+        throw std::invalid_argument("VPL call has an argument missing");
+      operands.push_back(*operand);
+    }
+    return lowerHeldCall(ctx, *target, operands);
+  }
   if (expr.indices().empty()) {
     throw std::invalid_argument("VPL indexing requires at least one index");
   }
@@ -278,10 +295,6 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
     return whole;
   };
 
-  auto target = ctx.compileReached(*expr.target());
-  if (!target) {
-    throw std::invalid_argument("VPL indexing target has no VM result");
-  }
   const auto indexNode = expr.indices().front();
   // Of a list another module gave lazily, one position reads only that far.
   std::optional<CellRef> indexCell;

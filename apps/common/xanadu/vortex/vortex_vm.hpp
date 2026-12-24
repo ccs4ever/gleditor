@@ -624,19 +624,9 @@ using ImageCallStack = std::vector<ImageCall>;
 /// The functor of the term that answers several open arguments together,
 /// which is also VLACE's tuple.
 inline constexpr std::string_view kTupleTermFunctor{"Tuple"};
-/// A term copied out of the arena, so that it can be made again
-/// after backtracking has released it: the root first, every argument after
-/// the term it belongs to. An unbound variable holds no value and is named by
-/// the cell it was, so one that occurs twice stays one variable.
-struct KeptTerm {
-  struct Node {
-    std::optional<CellValue> value;
-    CellRef variable{noCell};
-    std::optional<std::string> field;
-    std::vector<std::size_t> args;
-  };
-  std::vector<Node> nodes;
-};
+/// A value copied out of the arena, so that it can be made again after
+/// backtracking has released it (kept_term.hpp).
+struct KeptTerm;
 /// Collect's modes: the kept cells, how many were kept, or a copy of each
 /// kept cell as the term it was when it was kept, its unbound variables fresh.
 inline constexpr std::int64_t kCollectCells = 0;
@@ -1395,6 +1385,9 @@ public:
   /// A fresh suspended lazy value whose body is the closure @p code, which
   /// takes no argument: what Delay makes.
   [[nodiscard]] CellRef makeLazy(CellRef code);
+  /// Gives @p lazy, a cell with no body yet, the body @p code, which other lazy
+  /// values may have too.
+  void linkLazyCode(CellRef lazy, CellRef code);
   /// How many times a Force ran a body whose value it had already remembered
   /// once, and backtracking had taken back; and how many bodies ran at all.
   /// The measure of what undoing memos costs (design, rule 6).

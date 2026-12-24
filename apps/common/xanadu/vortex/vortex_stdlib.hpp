@@ -423,9 +423,10 @@ private:
                        CellRef entry);
 
   /// The same for @p descriptor, the frame or closure descriptor of a routine
-  /// written as Vortex code (vortex_stdlib_routines.cpp).
+  /// written as Vortex code (vortex_stdlib_routines.cpp), with the
+  /// @p signature it publishes (module_signature.hpp), if any.
   static void exportFrame(abi::ModuleInstaller &mod, std::string_view name,
-                          CellRef descriptor);
+                          CellRef descriptor, std::string_view signature = {});
 
   void buildMathModule(abi::ModuleInstaller &mod);
   void buildStringModule(abi::ModuleInstaller &mod);

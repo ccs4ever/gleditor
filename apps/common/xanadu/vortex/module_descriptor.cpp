@@ -739,14 +739,16 @@ Result<void> ModuleBuilder::addOp(const CellRef instruction) {
                         " is not a cell of the source arena"));
   if (std::ranges::find(ops_, instruction) != ops_.end()) return {};
   ops_.push_back(instruction);
-  // A module that holds a lazy row needs the extension, whichever front end
-  // wrote it.
+  // A module that holds a row of one of these needs the extension, whichever
+  // front end wrote it.
   const auto number = source_->arena().asInt64(instruction);
   const auto kind   = number ? opcodeKindAt(*number) : std::nullopt;
-  if (kind && opcodeInfo(*kind).extension == kLazyExtension &&
-      std::ranges::find(extensions_, kLazyExtension,
-                        &ExtensionRequirement::id) == extensions_.end())
-    return addExtension(std::string{kLazyExtension}, true);
+  if (!kind) return {};
+  const auto needed = opcodeInfo(*kind).extension;
+  if ((needed == kLazyExtension || needed == kLinkedCallsExtension) &&
+      std::ranges::find(extensions_, needed, &ExtensionRequirement::id) ==
+          extensions_.end())
+    return addExtension(std::string{needed}, true);
   return {};
 }
 
@@ -1299,7 +1301,7 @@ std::optional<CellRef> ModuleInstaller::installed() const {
 
 Result<void> ModuleInstaller::adopt(const CellRef existing) {
   const auto &core = stdlib_->core();
-  for (const auto &[name, entry, frame] : exports_) {
+  for (const auto &[name, entry, frame, signature] : exports_) {
     const auto symbol = resolveExport(core, dims_, existing, ExportKey{name});
     if (!symbol) return std::unexpected(symbol.error());
     const auto target = exportEntry(core, *symbol);
@@ -1331,12 +1333,22 @@ Result<void> ModuleInstaller::addExport(std::string name, const CellRef entry) {
 }
 
 Result<void> ModuleInstaller::addFrameExport(std::string name,
-                                             const CellRef descriptor) {
+                                             const CellRef descriptor,
+                                             const std::string_view signature) {
   if (const auto routine = deriveFrameRoutine(stdlib_->vm(), descriptor);
       !routine)
     return std::unexpected(routine.error());
+  std::optional<Signature> typed;
+  if (!signature.empty()) {
+    auto read = parseSignature(signature);
+    if (!read)
+      return std::unexpected(
+          fault(FaultKind::Unsupported, name + ": " + read.error()));
+    typed = *std::move(read);
+  }
   if (auto added = addExport(std::move(name), descriptor); !added) return added;
-  exports_.back().frame = true;
+  exports_.back().frame     = true;
+  exports_.back().signature = std::move(typed);
   return {};
 }
 
@@ -1423,6 +1435,8 @@ Result<CellRef> ModuleInstaller::install() {
       }
       write.signature(symbol, routine, {});
     }
+    if (record.signature)
+      write.payloads(symbol, {signaturePayload(core, *record.signature)});
     zigzag::expectWritten(arena.link(previous.value_or(module),
                                      core.dims().symbols, DimVector::POS,
                                      symbol));

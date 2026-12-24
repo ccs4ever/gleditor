@@ -59,6 +59,12 @@ ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core) {
   };
 }
 
+void markHandleWhole(zigzag::vortex::VortexCore &core, const CellRef handle) {
+  if (const auto self = core.makeReference(handle))
+    zigzag::expectWritten(
+        core.arena().link(handle, core.dims().grab, DimVector::POS, *self));
+}
+
 void recordShapeWitness(zigzag::ArenaManifold &arena,
                         const ShapeDimensions &dims, const CellRef shape) {
   if (const auto box = arena.mintWitness(shape))

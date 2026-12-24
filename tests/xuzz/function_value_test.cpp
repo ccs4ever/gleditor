@@ -7,6 +7,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -173,9 +174,217 @@ TEST_F(FunctionValueTest, ItsTypeIsCheckedWhereItIsPassed) {
        "module app:ask\nimport lib:big (twice \"(Int -> Int) Int -> Int\")\n"
        "agent Ask {\n  var got: Int := 0\n"
        "  on Initialize { got := twice(4, 5) }\n}\n",
-       "error: give the name of an import"},
+       "error: expected (Int) -> Int, got Int"},
   };
   expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, VplCallsAFunctionAsItCallsAVerb) {
+  add("each.vpl", "⍺⍺¨ ⍵\n");
+  add("folded.vpl", "⍺⍺/ ⍵\n");
+  add("scanned.vpl", "⍺⍺\\ ⍵\n");
+  add("table.vpl", "⍺ ∘.⍺⍺ ⍵\n");
+  add("after.vpl", "⍺⍺ ⍵⍵ ⍵\n");
+  add("between.vpl", "⍺ ⍺⍺ ⍵\n");
+  add("three.vpl", "⍺⍺[1; ⍵; 3]\n");
+  add("onward.vpl", "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\n"
+                    "map[⍺⍺; ⍵]\n");
+  for (const auto *name : {"each", "folded", "scanned", "table", "after",
+                           "between", "three", "onward"})
+    ASSERT_NO_FATAL_FAILURE(file(std::string{"lib:"} + name));
+  constexpr Case kCases[]{
+      {Frontend::Vquery,
+       "import \"lib:each\" (main as each \"(Int -> Int) [Int] -> [Int]\"); "
+       "import \"lib:up\" (upto \"Int -> [Int]\"); "
+       "each(\\($x) $x + $x, upto(3))",
+       kDoubled},
+      {Frontend::Vlace,
+       "import \"lib:folded\" (main as folded \"(Int Int -> Int) [Int] -> "
+       "Int\");\nfolded (fn x y => x * 10 + y) [1, 2, 3]\n",
+       "33"},
+      {Frontend::Vlace,
+       "import \"lib:scanned\" (main as scanned \"(Int Int -> Int) [Int] -> "
+       "[Int]\");\nscanned (fn x y => x + y) [1, 2, 3]\n",
+       ".(1, .(3, .(6, [])))"},
+      {Frontend::Vpl,
+       "import 'lib:plus' (add)\n"
+       "import 'lib:table' (main as table '(Int Int -> Int) [Int] [Int] -> "
+       "[[Int]]')\ntable[add; 1 2; 10 20]\n",
+       "11 21 12 22"},
+      {Frontend::Vicon,
+       "import \"lib:after\" (main as after \"(Int -> Int) (Int -> Int) Int -> "
+       "Int\")\nprocedure double(x) x + x end\n"
+       "procedure more(x) x + 1 end\nafter(double, more, 5)\n",
+       "12"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:between\", [as(main, between, \"(Int Int -> Int) Int "
+       "Int -> Int\")]).\nminus(X, Y, Z) :- Z is X - Y.\n"
+       "?- between(minus, 9, 2, Y).\n",
+       "7"},
+      {Frontend::Vlace,
+       "import \"lib:three\" (main as three \"(Int Int Int -> Int) Int -> "
+       "Int\");\nthree (fn a b c => a * 100 + b * 10 + c) 2\n",
+       "123"},
+      {Frontend::Vagent,
+       "module app:ask\nimport lib:onward (main as onward \"(Int -> Int) "
+       "[Int] -> [Int]\")\nimport lib:up (upto \"Int -> [Int]\")\n"
+       "agent Ask {\n  var got: Int := 0\n"
+       "  def double(x: Int): Int { x + x }\n"
+       "  on Initialize { got := onward(double, upto(3))[2] }\n}\n",
+       "6"},
+      // The export says what it takes, so a name alone is a function there.
+      {Frontend::Vicon,
+       "import \"lib:each\" (main as each)\n"
+       "procedure double(x) x + x end\neach(double, 4)\n",
+       "8"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, VplIndexesWhatAFunctionAnswers) {
+  // The second brackets are no call, so the module still says that its
+  // function takes two arguments.
+  add("picked.vpl", "⍺⍺[⍵; ⍵][1]\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:picked"));
+  constexpr Case kCases[]{
+      {Frontend::Vlace,
+       "import \"lib:picked\" (main as picked);\n"
+       "picked (fn a b => [a, a + b, 9]) 4\n",
+       ".(8, [])"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, VplPassesItsOwnVerbs) {
+  constexpr Case kCases[]{
+      {Frontend::Vpl,
+       "import 'lib:big' (fold '(Int Int -> Int) Int [Int] -> Int')\n"
+       "fold[+; 0; 1 2 3]\n",
+       "6"},
+      {Frontend::Vpl,
+       "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\n"
+       "map[-; 1 2 3]\n",
+       "-1 -2 -3"},
+      {Frontend::Vpl, "import 'std:list' (fold)\nfold[⌈; 0; 4 9 2]\n", "9"},
+      {Frontend::Vpl,
+       "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\n"
+       "map[⌽; 1 2 3]\n",
+       "error: is no function of 1 argument"},
+      // Brackets after one value call it.
+      {Frontend::Vpl,
+       "import 'lib:big' (adder 'Int -> (Int -> Int)')\n(adder 2)[5]\n", "7"},
+      {Frontend::Vpl,
+       "import 'lib:big' (adder 'Int -> (Int -> Int)')\nx ← 4\nx[5]\n",
+       "error: holds no function to call"},
+      {Frontend::Vpl, "⍺⍺ 3\n", "error: is a function a caller passes"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, AnAgentsLocalHidesAnImportItPassesOn) {
+  EXPECT_EQ(plain(ask(Frontend::Vagent,
+                      "module app:ask\nimport lib:up (inc \"Int -> Int\")\n"
+                      "import lib:big (twice \"(Int -> Int) Int -> Int\")\n"
+                      "agent Ask {\n  var got: Int := 0\n"
+                      "  def double(x: Int): Int { x + x }\n"
+                      "  on Initialize {\n"
+                      "    got := { let inc := double\n"
+                      "             twice(inc, 5) }\n  }\n}\n")),
+            "20");
+}
+
+TEST_F(FunctionValueTest, AnAgentTakesEveryAnswerOfAFunctionAsAList) {
+  add("made.icn", "procedure from(n) n to n + 2 end\n"
+                  "procedure none(n) fail end\n"
+                  "procedure pick(n) if n > 0 then from else none end\n0\n");
+  add("count.pl", "count(F, X, N) :- findall(Y, call(F, X, Y), L), "
+                  "length(L, N).\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:made"));
+  ASSERT_NO_FATAL_FAILURE(file("lib:count"));
+  const auto got = [&](const std::string_view body) {
+    return plain(
+        ask(Frontend::Vagent,
+            std::format(
+                "module app:ask\nimport lib:made (from \"Int -> Int*\", pick "
+                "\"Int -> (Int -> Int*)\")\n"
+                "import lib:count (count \"(Int -> Int*) Int -> Int\")\n"
+                "import std:list (length \"_* -> Int\")\n"
+                "agent Ask {{\n  var got: Int := 0\n"
+                "  def all(x: Int): List<Int> {{ from(x) }}\n"
+                "  def second(f: (Int) -> List<Int>): Int {{ f(4)[1] }}\n"
+                "  on Initialize {{ {} }}\n}}\n",
+                body)));
+  };
+  EXPECT_EQ(got("let f := pick(1)\n    got := f(4)[2]"), "6");
+  EXPECT_EQ(got("let f := pick(0)\n    got := length(f(4)) + 10"), "10");
+  EXPECT_EQ(got("got := count(pick(1), 4)"), "3");
+  // The name of an import is a function either way.
+  EXPECT_EQ(got("got := count(from, 4)"), "3");
+  EXPECT_EQ(got("got := second(from)"), "5");
+  EXPECT_EQ(got("got := second(all)"), "5");
+  // One list and several answers are not the same function.
+  EXPECT_THAT(got("got := second(pick(1))"),
+              testing::HasSubstr("expected (Int) -> [Int], got (Int) -> Int*"));
+  EXPECT_THAT(got("got := count(all, 4)"),
+              testing::HasSubstr("expected (Int) -> Int*, got (Int) -> [Int]"));
+}
+
+TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
+  const auto agent = [](const std::string_view imports,
+                        const std::string_view defs,
+                        const std::string_view body) {
+    return std::format("module app:ask\n{}agent Ask {{\n  var got: Int := 0\n"
+                       "{}  on Initialize {{ {} }}\n}}\n",
+                       imports, defs, body);
+  };
+  const std::string big = "import lib:big (twice \"(Int -> Int) Int -> Int\", "
+                          "adder \"Int -> (Int -> Int)\")\n";
+  const std::string up  = "import lib:up (inc \"Int -> Int\")\n";
+  const std::string defs =
+      "  def double(x: Int): Int { x + x }\n"
+      "  def apply(f: (Int) -> Int, x: Int): Int { f(x) }\n"
+      "  def both(f: (Int, Int) -> Int): Int { f(1, 2) }\n"
+      "  def minus(x: Int, y: Int): Int { x - y }\n"
+      "  def pick(first: Bool): (Int) -> Int {\n"
+      "    if first == true then double else inc\n  }\n"
+      "  def beyond(x: Int): Int { twice(inc, x) + x }\n"
+      "  def base(x: Int): Int { got + x }\n"
+      "  def odd(x: Int): Int { if x % 2 == 1 then x else fail }\n"
+      "  def store(x: Int): Int { got := x\n    x }\n";
+  const auto got = [&](const std::string_view body) {
+    return plain(
+        ask(Frontend::Vagent, agent(big + up, defs, std::string{body})));
+  };
+  EXPECT_EQ(got("let f := double\n    got := f(4)"), "8");
+  EXPECT_EQ(got("let f: (Int) -> Int := inc\n    got := f(4)"), "5");
+  EXPECT_EQ(got("got := apply(double, 4)"), "8");
+  EXPECT_EQ(got("got := apply(inc, 4)"), "5");
+  EXPECT_EQ(got("got := both(minus)"), "-1");
+  EXPECT_EQ(got("let f := pick(true)\n    let g := pick(false)\n"
+                "    got := f(10) + g(10)"),
+            "31");
+  EXPECT_EQ(got("got := twice(double, 3)"), "12");
+  EXPECT_EQ(got("got := twice(adder(10), 3)"), "23");
+  EXPECT_EQ(got("got := apply(adder(10), 3)"), "13");
+  // A def that calls out with a function may itself be one called back.
+  EXPECT_EQ(got("got := twice(beyond, 1)"), "10");
+  // It reads what the agent holds.
+  EXPECT_EQ(got("got := 5\n    got := twice(base, 1)"), "11");
+  // One that answers nothing fails the call, which may have another answer.
+  EXPECT_EQ(got("let f := odd\n    let other := f(4) else 100\n"
+                "    got := f(3) + other"),
+            "103");
+
+  EXPECT_THAT(got("got := twice(store, 1)"),
+              testing::HasSubstr("'store' changes what the agent holds"));
+  EXPECT_THAT(got("got := apply(minus, 1)"),
+              testing::HasSubstr("expected (Int) -> Int, got (Int, Int) -> "
+                                 "Int"));
+  EXPECT_THAT(got("got := double"),
+              testing::HasSubstr("expected Int, got (Int) -> Int"));
+  EXPECT_THAT(ask(Frontend::Vagent,
+                  agent("", "  var held: (Int) -> Int := 0\n", "got := 1")),
+              testing::HasSubstr("a function lives only in a local"));
 }
 
 } // namespace

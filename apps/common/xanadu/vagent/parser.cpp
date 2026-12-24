@@ -396,8 +396,19 @@ Type Parser::type() {
     return result;
   }
   if (accept(TokenKind::OpenParen)) {
-    expect(TokenKind::CloseParen, "')' in the unit type");
-    return Type{"()", {}};
+    // `()` is the unit type, and `(A, B) -> C` that of a function.
+    Type function{std::string{kFunctionType}, {}};
+    if (!at(TokenKind::CloseParen)) {
+      function.arguments.push_back(type());
+      while (accept(TokenKind::Comma)) function.arguments.push_back(type());
+    }
+    expect(TokenKind::CloseParen, "')' in the type");
+    if (function.arguments.empty() && !at(TokenKind::Minus))
+      return Type{"()", {}};
+    expect(TokenKind::Minus, "'->' after a function's parameter types");
+    expect(TokenKind::Greater, "'->' after a function's parameter types");
+    function.arguments.push_back(type());
+    return function;
   }
   Type result{identifier().text, {}};
   if (accept(TokenKind::Less)) {

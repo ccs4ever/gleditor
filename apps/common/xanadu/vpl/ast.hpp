@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -293,11 +294,21 @@ struct ImportDeclaration {
   SourceLocation location{};
 };
 
+/// Something a program is given when it is called as a function.
+struct ProgramArgument {
+  std::string name;
+  /// Whether it is a function to call, `⍺⍺` or `⍵⍵`.
+  bool function{false};
+  /// How many arguments every call of the function passes; nothing where the
+  /// calls differ, or there is none.
+  std::optional<std::size_t> arity;
+};
+
 class Program final : public AstNode {
 public:
   Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions,
           std::vector<ImportDeclaration> imports = {},
-          std::vector<std::string> arguments     = {})
+          std::vector<ProgramArgument> arguments = {})
       : AstNode(loc), expressions_(std::move(expressions)),
         imports_(std::move(imports)), arguments_(std::move(arguments)) {}
 
@@ -308,9 +319,9 @@ public:
   [[nodiscard]] const std::vector<ImportDeclaration> &imports() const noexcept {
     return imports_;
   }
-  /// Those of `⍺` and `⍵` the program reads, in that order: as a module it is
-  /// a function of them.
-  [[nodiscard]] const std::vector<std::string> &arguments() const noexcept {
+  /// Those of `⍺⍺`, `⍵⍵`, `⍺` and `⍵` the program reads, in that order: as a
+  /// module it is a function of them, and the first two are functions.
+  [[nodiscard]] const std::vector<ProgramArgument> &arguments() const noexcept {
     return arguments_;
   }
 
@@ -319,7 +330,7 @@ public:
 private:
   std::vector<std::shared_ptr<AstNode>> expressions_;
   std::vector<ImportDeclaration> imports_;
-  std::vector<std::string> arguments_;
+  std::vector<ProgramArgument> arguments_;
 };
 
 class AstVisitor {

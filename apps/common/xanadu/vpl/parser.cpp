@@ -20,6 +20,25 @@ bool isNounToken(TokenKind k) noexcept {
          k == TokenKind::LParen;
 }
 
+/// ASCII `<` and `>` lex as Enclose and Disclose, the monadic meaning in the
+/// glyph table. A verb with a left operand (or one folded by an adverb, which
+/// applies it dyadically) is the comparison, as in J.
+TokenKind dyadicKindOf(const Token &verb) noexcept {
+  if (verb.kind == TokenKind::Enclose && verb.text == "<") {
+    return TokenKind::LessThan;
+  }
+  if (verb.kind == TokenKind::Disclose && verb.text == ">") {
+    return TokenKind::GreaterThan;
+  }
+  return verb.kind;
+}
+
+/// What a message calls the verb @p name.
+std::string verbText(const std::string_view name) {
+  return (isOperandName(name) ? "the function " : "the imported verb ") +
+         std::string(name);
+}
+
 } // namespace
 
 Parser::Parser(std::string_view source, IsValue isValue)
@@ -64,18 +83,23 @@ bool Parser::isAtEnd() const {
          tokens_[current_].kind == TokenKind::EndOfFile;
 }
 
-bool Parser::isImportedVerb(const Token &token) const {
+bool Parser::isNamedVerb(const Token &token) const {
   return token.kind == TokenKind::Identifier &&
-         importedVerbs_.contains(std::string(token.text));
+         (isOperandName(token.text) ||
+          importedVerbs_.contains(std::string(token.text)));
+}
+
+void Parser::noteCall(const std::string &name, const std::size_t arguments) {
+  if (isOperandName(name)) operandCalls_[name].insert(arguments);
 }
 
 bool Parser::isVerbAt(std::size_t offset) const {
   const Token &token = peek(offset);
-  return isVerb(token.kind) || isImportedVerbAt(offset);
+  return isVerb(token.kind) || isNamedVerbAt(offset);
 }
 
-bool Parser::isImportedVerbAt(std::size_t offset) const {
-  return isImportedVerb(peek(offset)) && !isImportedValue(peek(offset)) &&
+bool Parser::isNamedVerbAt(std::size_t offset) const {
+  return isNamedVerb(peek(offset)) && !isImportedValue(peek(offset)) &&
          !check(TokenKind::LBracket, offset + 1);
 }
 
@@ -163,10 +187,16 @@ std::shared_ptr<Program> Parser::parseProgram() {
     }
   }
 
-  std::vector<std::string> arguments;
-  for (const auto argument : {kLeftArgument, kRightArgument})
-    if (std::ranges::contains(tokens_, argument, &Token::text))
-      arguments.emplace_back(argument);
+  std::vector<ProgramArgument> arguments;
+  for (const auto argument :
+       {kLeftOperand, kRightOperand, kLeftArgument, kRightArgument}) {
+    if (!std::ranges::contains(tokens_, argument, &Token::text)) continue;
+    auto &given = arguments.emplace_back(std::string{argument},
+                                         isOperandName(argument), std::nullopt);
+    if (const auto calls = operandCalls_.find(given.name);
+        calls != operandCalls_.end() && calls->second.size() == 1)
+      given.arity = *calls->second.begin();
+  }
   return std::make_shared<Program>(loc, std::move(stmts), std::move(imports_),
                                    std::move(arguments));
 }
@@ -181,11 +211,17 @@ std::shared_ptr<AstNode> Parser::parseSubExpr() {
     return nullptr;
   }
 
+  // 0. A verb alone between brackets is that function: fold[+; 0; v]
+  if (isVerb(peek().kind) &&
+      (check(TokenKind::RBracket, 1) || check(TokenKind::Semicolon, 1))) {
+    const Token &verb = advance();
+    return std::make_shared<VerbExpr>(verb.location, dyadicKindOf(verb));
+  }
+
   // 1. Assignment: name ← expr or name =. expr
   if (check(TokenKind::Identifier) && isAssignToken(peek(1).kind)) {
-    if (isImportedVerb(peek()))
-      throw std::runtime_error("cannot assign to the imported verb " +
-                               std::string(peek().text));
+    if (isNamedVerb(peek()))
+      throw std::runtime_error("cannot assign to " + verbText(peek().text));
     Token idTok = advance();
     advance(); // consume assignment token
     auto val = parseSubExpr();
@@ -216,23 +252,6 @@ std::shared_ptr<AstNode> Parser::parseSubExpr() {
   return leftNoun;
 }
 
-namespace {
-
-/// ASCII `<` and `>` lex as Enclose and Disclose, the monadic meaning in the
-/// glyph table. A verb with a left operand (or one folded by an adverb, which
-/// applies it dyadically) is the comparison, as in J.
-TokenKind dyadicKindOf(const Token &verb) noexcept {
-  if (verb.kind == TokenKind::Enclose && verb.text == "<") {
-    return TokenKind::LessThan;
-  }
-  if (verb.kind == TokenKind::Disclose && verb.text == ">") {
-    return TokenKind::GreaterThan;
-  }
-  return verb.kind;
-}
-
-} // namespace
-
 std::shared_ptr<AstNode>
 Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   SourceLocation loc = peek().location;
@@ -245,12 +264,14 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
     }
     Token verbTok = advance();
     std::shared_ptr<AstNode> verb;
-    if (isImportedVerb(verbTok))
+    if (isNamedVerb(verbTok)) {
       verb = std::make_shared<IdentifierExpr>(verbTok.location,
                                               std::string(verbTok.text));
-    else
+      noteCall(std::string(verbTok.text), 2);
+    } else {
       verb =
           std::make_shared<VerbExpr>(verbTok.location, dyadicKindOf(verbTok));
+    }
     auto derivedVerb = std::make_shared<ConjunctionExpr>(
         loc, TokenKind::OuterProduct, std::move(verb), nullptr);
 
@@ -282,22 +303,22 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   Token verbTok = advance();
   std::shared_ptr<AstNode> customVerb;
 
-  // An imported verb is called with one argument (monadic) or two (dyadic,
-  // the left first), or once per cell of its operand by ¨, / or \\.
-  if (isImportedVerb(verbTok)) {
+  // A named verb is called with one argument (monadic) or two (dyadic, the
+  // left first), or once per cell of its operand by ¨, / or \\.
+  if (isNamedVerb(verbTok)) {
     customVerb = std::make_shared<IdentifierExpr>(verbTok.location,
                                                   std::string(verbTok.text));
     if (!isAtEnd() &&
         (isConjunction(peek().kind) || peek().kind == TokenKind::Compress))
-      throw std::runtime_error("the imported verb " +
-                               std::string(verbTok.text) +
+      throw std::runtime_error(verbText(verbTok.text) +
                                " takes no conjunction but ∘.");
     if (!isAtEnd() && isAdverb(peek().kind)) {
       if (leftNoun)
-        throw std::runtime_error("the imported verb " +
-                                 std::string(verbTok.text) +
+        throw std::runtime_error(verbText(verbTok.text) +
                                  " takes an adverb with one operand only");
       const Token adverb = advance();
+      noteCall(std::string(verbTok.text),
+               adverb.kind == TokenKind::Each ? 1 : 2);
       customVerb   = std::make_shared<AdverbExpr>(adverb.location, adverb.kind,
                                                   std::move(customVerb));
       auto operand = parseSubExpr();
@@ -328,9 +349,9 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   }
 
   auto right = parseSubExpr();
-  // An imported name with nothing on either side is a call with no argument,
-  // as another program's view is.
-  if (!right && !leftNoun && isImportedVerb(verbTok)) {
+  // A name with nothing on either side is a call with no argument, as another
+  // program's view is; `⍺⍺` is the function itself.
+  if (!right && !leftNoun && isNamedVerb(verbTok)) {
     return std::make_shared<MonadicExpr>(loc, customVerb, nullptr);
   }
   if (!right) {
@@ -338,6 +359,8 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
                              std::string(verbTok.text));
   }
 
+  if (customVerb && isNamedVerb(verbTok))
+    noteCall(std::string(verbTok.text), leftNoun ? 2 : 1);
   if (leftNoun) {
     if (customVerb) {
       return std::make_shared<DyadicExpr>(loc, customVerb, std::move(leftNoun),
@@ -363,7 +386,7 @@ std::shared_ptr<AstNode> Parser::parseNounStrand() {
   std::vector<std::shared_ptr<AstNode>> strand;
   strand.push_back(std::move(first));
 
-  while (!isAtEnd() && isNounToken(peek().kind) && !isImportedVerbAt()) {
+  while (!isAtEnd() && isNounToken(peek().kind) && !isNamedVerbAt()) {
     auto next = parsePrimary();
     if (!next) break;
     strand.push_back(std::move(next));
@@ -420,7 +443,7 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
         std::make_shared<IdentifierExpr>(tok.location, tok.stringValue);
 
     // Check for Indexing: target[index; index...]
-    while (match(TokenKind::LBracket)) {
+    for (bool named = true; match(TokenKind::LBracket); named = false) {
       std::vector<std::shared_ptr<AstNode>> indices;
       if (!check(TokenKind::RBracket)) {
         indices.push_back(parseSubExpr());
@@ -429,6 +452,8 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
         }
       }
       match(TokenKind::RBracket);
+      // Brackets after the first are on what the call answers.
+      if (named) noteCall(tok.stringValue, indices.size());
       node = std::make_shared<IndexingExpr>(tok.location, node,
                                             std::move(indices));
     }

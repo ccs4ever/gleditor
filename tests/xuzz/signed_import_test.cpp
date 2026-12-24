@@ -277,7 +277,7 @@ TEST_F(CallShapeTest, AVplProgramOfItsArgumentsIsAFunction) {
        "second([5, 6, 7], Y).\n",
        "7"},
       {Frontend::Vicon, "import \"lib:second\" (main as second)\nsecond(3)\n",
-       "error: these shapes"},
+       "error: holds no function to call"},
   };
   expectAll(kCases);
 }

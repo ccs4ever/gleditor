@@ -238,7 +238,7 @@ private:
   void expectType(const Type &actual, const Type &expected, SourceLocation loc);
   /// @p place says that the type is that of a local or of a def's parameter,
   /// the two places a Lazy<T> may live: what is stored, sent or returned is
-  /// evaluated.
+  /// evaluated. A function may be a def's result as well.
   void validateType(const Type &type, SourceLocation loc, bool place = false);
   Environment environment(const Decl *owner) const;
   Environment copyEnvironment(const Environment &env, SourceLocation loc) const;
@@ -252,7 +252,18 @@ private:
   std::optional<Type> fieldType(const Type &type, std::string_view name) const;
   std::optional<Function> function(const Expr &callee, const Decl *owner,
                                    bool diagnose = true);
-  bool pureBody(const Expr &expression, const Decl *owner);
+  /// Whether @p expression has no effect; with @p calls, whether it changes
+  /// nothing the agent holds, whatever a function of another module does.
+  bool pureBody(const Expr &expression, const Decl *owner, bool calls = false);
+  /// Whether @p method, and every def it calls, changes nothing the agent
+  /// holds.
+  bool changesNothing(const Decl &method);
+  /// The type of the function that the local or parameter @p callee holds.
+  static std::optional<Type> heldFunction(const Expr &callee,
+                                          const Environment &env);
+  /// The type of the def or import @p name as a value: a function to call or
+  /// pass on. Nothing for any other name.
+  std::optional<Type> namedFunction(const Expr &name, const Decl *owner);
   void derivePurity();
   void purityWork(SourceLocation loc);
   // §5.5's form-level closedness judgment: true when the expression can
@@ -277,6 +288,11 @@ private:
   Type call(const Expr &expression, Environment &env, Context context);
   Type construct(const Expr &expression, Environment &env, Context context,
                  DeclKind kind, Type result);
+  /// The type of @p argument where @p wanted is: the name of an import stands
+  /// for a function that gives its answers one by one, or all in a list, as
+  /// the place it goes to has it.
+  Type asPassed(const Expr &argument, Type actual, const Type &wanted,
+                const Environment &env, const Decl *owner) const;
   /// Checks the arguments of @p call, and gives their types.
   std::vector<Type> arguments(const Expr &call, const std::vector<Type> &types,
                               Environment &env, Context context,
@@ -330,6 +346,8 @@ private:
   Symbols globals_;
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
+  /// What changesNothing answers, found for every def when it is first asked.
+  std::map<const Decl *, bool> changesNothing_;
   std::map<const Decl *, const Decl *> methodOwners_;
   std::set<std::pair<const Decl *, const Decl *>> checkedGoals_;
   std::set<const Decl *> checkedGoalDeclarations_;
@@ -727,6 +745,15 @@ void Checker::validateType(const Type &type, SourceLocation loc,
     for (const auto &argument : type.arguments) validateType(argument, loc);
     return;
   }
+  if (isFunctionType(type)) {
+    require(place, DiagnosticCode::InvalidDeclaration,
+            "a function lives only in a local, or in a parameter or the "
+            "result of a def; it names cells of the turn that made it",
+            loc);
+    for (const auto &argument : type.arguments)
+      validateType(argument, loc, isFunctionType(argument));
+    return;
+  }
   static const std::set<std::string_view> scalars{
       "Int",   "Float", "Str",       "Bool",  "()",    "Duration", "Time",
       "Agent", "Space", "Intention", "Timer", "Event", "Cell",     "Code"};
@@ -1110,7 +1137,8 @@ void Checker::purityWork(SourceLocation loc) {
   --purityWork_;
 }
 
-bool Checker::pureBody(const Expr &expression, const Decl *owner) {
+bool Checker::pureBody(const Expr &expression, const Decl *owner,
+                       const bool calls) {
   purityWork(expression.loc);
   switch (expression.kind) {
   case ExprKind::Binary:
@@ -1119,6 +1147,11 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner) {
   case ExprKind::Call: {
     if (expression.children.empty()) return false;
     auto callee = function(*expression.children.front(), owner, false);
+    if (calls && (!callee || callee->imported)) break;
+    if (calls && callee && callee->declaration != nullptr) {
+      if (!changesNothing(*callee->declaration)) return false;
+      break;
+    }
     if (!callee || !callee->pure || callee->effect) return false;
     break;
   }
@@ -1163,17 +1196,17 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner) {
     // operand's own purity is what the 'static' arm verifies, so the
     // same answer serves derivePurity, conditions and this check alike.
     return !expression.children.empty() && expression.children.front() &&
-           pureBody(*expression.children.front(), owner);
+           pureBody(*expression.children.front(), owner, calls);
   default:
     break;
   }
   for (const auto &child : expression.children)
-    if (child && !pureBody(*child, owner)) return false;
+    if (child && !pureBody(*child, owner, calls)) return false;
   const Expr *extra[] = {expression.scope.get(), expression.recipients.get(),
                          expression.deadline.get(), expression.guard.get(),
                          expression.recovery.get()};
   for (const auto *child : extra)
-    if (child && !pureBody(*child, owner)) return false;
+    if (child && !pureBody(*child, owner, calls)) return false;
   return true;
 }
 void Checker::derivePurity() {
@@ -1212,15 +1245,12 @@ std::vector<Type> Checker::arguments(const Expr &expression,
           "wrong number of call arguments", expression.loc);
   for (std::size_t i = 0; i < count; ++i) {
     const auto &argument = *expression.children[i + 1];
-    // A function goes to another language by the name it is imported by; an
-    // agent holds none in a variable.
+    // An import's name stands for it here under the type the call wants.
     if (imported && imported->signature &&
-        takesFunction(*imported->signature, i)) {
-      require(argument.kind == ExprKind::Identifier &&
-                  foreign_.contains(argument.text),
-              DiagnosticCode::TypeMismatch,
-              "this argument is a function: give the name of an import",
-              argument.loc);
+        takesFunction(*imported->signature, i) &&
+        argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
+        !member(context.owner, argument.text, DeclKind::Method) &&
+        foreign_.contains(argument.text)) {
       given.push_back(any);
       continue;
     }
@@ -1229,9 +1259,19 @@ std::vector<Type> Checker::arguments(const Expr &expression,
                             : infer(argument, env, operand(context));
     given.push_back(actual);
     if (i < types.size())
-      expectType(actual, types[i], expression.children[i + 1]->loc);
+      expectType(asPassed(argument, actual, types[i], env, context.owner),
+                 types[i], argument.loc);
   }
   return given;
+}
+Type Checker::asPassed(const Expr &argument, Type actual, const Type &wanted,
+                       const Environment &env, const Decl *owner) const {
+  if (wanted.name == kSeveralFunctionType && actual.name == kFunctionType &&
+      argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
+      !member(owner, argument.text, DeclKind::Method) &&
+      foreign_.contains(argument.text))
+    actual.name = kSeveralFunctionType;
+  return actual;
 }
 Type Checker::predicateArguments(const Expr &expression, const Function &callee,
                                  Environment &env, Context context) {
@@ -1252,7 +1292,9 @@ Type Checker::predicateArguments(const Expr &expression, const Function &callee,
     const auto actual = infer(argument, env, operand(context));
     if (predicate.signature) {
       if (i < callee.parameters.size())
-        expectType(actual, callee.parameters[i], argument.loc);
+        expectType(asPassed(argument, actual, callee.parameters[i], env,
+                            context.owner),
+                   callee.parameters[i], argument.loc);
       continue;
     }
     require(actual.arguments.empty() &&
@@ -1396,6 +1438,28 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
     case MetaForm::None:
       break;
     }
+  }
+  if (const auto held = heldFunction(*expression.children.front(), env)) {
+    std::vector<Type> parameters(held->arguments.begin(),
+                                 std::prev(held->arguments.end()));
+    (void)arguments(expression, parameters, env, context, nullptr);
+    if (expression.recovery) {
+      auto otherwise   = copyEnvironment(env, expression.loc);
+      const auto value = infer(*expression.recovery, otherwise, context);
+      if (!context.discard)
+        expectType(value, held->arguments.back(), expression.recovery->loc);
+    }
+    if (context.pure || context.readonly)
+      report(DiagnosticCode::ImpureCondition,
+             "what a function given at run time changes is not known, so a "
+             "condition does not call one",
+             expression.loc);
+    require(!function(*expression.children.front(), context.owner, false),
+            DiagnosticCode::DuplicateName,
+            "'" + expression.children.front()->text +
+                "' names both a function held here and a def or an import",
+            expression.loc);
+    return held->arguments.back();
   }
   auto signature = function(*expression.children.front(), context.owner);
   if (!signature) {
@@ -1696,7 +1760,12 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
       return refuse("'static' operand may not name the implicit '" +
                     std::string(expression.text) + "'");
     const auto found = env.find(expression.text);
-    if (found == env.end()) return false; // infer's unknown-name covers it
+    if (found == env.end()) {
+      if (namedFunction(expression, owner))
+        return refuse("'static' operand may not name the function '" +
+                      expression.text + "'");
+      return false; // infer's unknown-name covers it
+    }
     if (found->second.unvalued)
       return refuse("'static' operand name '" +
                     std::string(displayName(expression.text)) +
@@ -1838,6 +1907,64 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   }
 }
 
+std::optional<Type> Checker::heldFunction(const Expr &callee,
+                                          const Environment &env) {
+  if (callee.kind != ExprKind::Identifier) return std::nullopt;
+  const auto found = env.find(callee.text);
+  return found != env.end() && isFunctionType(found->second.type)
+             ? std::optional{found->second.type}
+             : std::nullopt;
+}
+
+std::optional<Type> Checker::namedFunction(const Expr &name,
+                                           const Decl *owner) {
+  if (name.kind != ExprKind::Identifier) return std::nullopt;
+  const auto *method = member(owner, name.text, DeclKind::Method);
+  if (method == nullptr && !foreign_.contains(name.text)) return std::nullopt;
+  const auto found = function(name, owner, false);
+  if (!found) return std::nullopt;
+  if (method != nullptr) {
+    require(!found->effect, DiagnosticCode::InvalidPosition,
+            "'" + name.text +
+                "' is an effect, which only a plan or a handler calls; it is "
+                "no function to pass on",
+            name.loc);
+    // The call back is undone once it has answered, as any call into code
+    // that may still be waiting is.
+    require(changesNothing(*method), DiagnosticCode::ImpureCondition,
+            "'" + name.text +
+                "' changes what the agent holds, and what a function changes "
+                "is undone when another language has called it; pass a def "
+                "that only answers",
+            name.loc);
+  }
+  Type out{std::string{kFunctionType}, {}};
+  for (const auto &parameter : found->parameters)
+    out.arguments.push_back(read(parameter));
+  out.arguments.push_back(found->result);
+  return out;
+}
+
+bool Checker::changesNothing(const Decl &method) {
+  if (changesNothing_.empty()) {
+    for (const auto &[each, owner] : methodOwners_) {
+      (void)owner;
+      changesNothing_[each] = !each->effect && each->body;
+    }
+    bool changed;
+    do {
+      changed = false;
+      for (const auto &[each, owner] : methodOwners_)
+        if (changesNothing_[each] && !pureBody(*each->body, owner, true)) {
+          changesNothing_[each] = false;
+          changed               = true;
+        }
+    } while (changed);
+  }
+  const auto found = changesNothing_.find(&method);
+  return found != changesNothing_.end() && found->second;
+}
+
 Type Checker::inferLazy(const Expr &expression, Environment &env,
                         Context context) {
   if (expression.kind == ExprKind::Identifier)
@@ -1892,6 +2019,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::LogicVariable: {
     auto found = env.find(expression.text);
     if (found != env.end()) return read(found->second.type);
+    if (const auto function = namedFunction(expression, context.owner))
+      return *function;
     report(DiagnosticCode::UnknownName,
            "unknown name '" + std::string(displayName(expression.text)) + "'",
            expression.loc);
@@ -2729,7 +2858,9 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
             "value/method/plan names must be snake_case", decl.loc);
   reservedName(decl.name, decl.loc);
   parameters(decl);
-  if (decl.result) validateType(*decl.result, decl.loc);
+  if (decl.result)
+    validateType(*decl.result, decl.loc,
+                 decl.kind == DeclKind::Method && isFunctionType(*decl.result));
   if (decl.kind == DeclKind::Event || decl.kind == DeclKind::Capacity) {
     for (const auto &name : decl.names) {
       const auto *base = global(name);

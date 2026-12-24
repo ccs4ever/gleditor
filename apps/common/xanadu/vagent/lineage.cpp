@@ -16,6 +16,8 @@
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -138,6 +140,30 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
 // mint/file
 // ---------------------------------------------------------------------------
 
+namespace {
+
+constexpr std::array kHandleDimensionNames{
+    zigzag::vortex::shapeMarkerDimension,
+    zigzag::vortex::viewRuleDimension,
+    zigzag::vortex::viewKindDimension,
+    zigzag::vortex::viewToDimension,
+    zigzag::vortex::viewNegDimension,
+    zigzag::vortex::viewBidirDimension,
+    zigzag::vortex::viewDirDimension,
+    zigzag::vortex::viewEpochDimension,
+    zigzag::vortex::dimensionEdgeDimension,
+    zigzag::vortex::shapeTargetDimension,
+    zigzag::vortex::shapeVoidDimension,
+    zigzag::vortex::shapeNestedDimension,
+    zigzag::vortex::shapeLateDimension,
+    zigzag::vortex::shapeViaDimension,
+    zigzag::vortex::pathMarkerDimension,
+    zigzag::vortex::pathStepDimension,
+    zigzag::vortex::pathClampDimension,
+};
+
+} // namespace
+
 std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
   std::set<std::string> names;
   for (const auto name : kGenesisDimensionNames) {
@@ -159,6 +185,11 @@ std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
   // The module ABI's fields, so a resumed fork that publishes a module finds
   // them filed and mints no arena-side twins (PR-12).
   for (const auto name : zigzag::vortex::abi::kModuleDimensionNames) {
+    names.emplace(name);
+  }
+  // What a shape and a path of another module are made of: the module's code
+  // writes them and the VM reads them, each by its own lookup of the name.
+  for (const auto name : kHandleDimensionNames) {
     names.emplace(name);
   }
   // The base∪arenaDims_ surface — never the arena-local d.dims rank.
