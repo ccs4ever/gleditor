@@ -904,13 +904,13 @@ TEST(ClosureSelfLifecycleTest, ExportRefusesAStaleSelfClosureByName) {
 }
 
 // T12: no opcode was added for self; the only later rows are
-// ext.linked-calls' and HostRequest.
+// ext.linked-calls', HostRequest and ext.lazy's.
 TEST(ClosureSelfLifecycleTest, NoOpcodeWasAddedForSelf) {
-  // 119 rows: ordinals 0 .. 118, TailApplyClosure at 112 (design note 3.1),
+  // 123 rows: ordinals 0 .. 122, TailApplyClosure at 112 (design note 3.1),
   // OAF-23's LinkedCall, LinkedCallEach, Collect, Keep and LinkedValue after
-  // it, and HostRequest.
-  EXPECT_EQ(opcodeCount, 119U);
-  EXPECT_EQ(lastOpcode, OpcodeKind::HostRequest);
+  // it, then HostRequest, and Delay, Force, ForceDeep and UnifyLazy last.
+  EXPECT_EQ(opcodeCount, 123U);
+  EXPECT_EQ(lastOpcode, OpcodeKind::UnifyLazy);
   EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::TailApplyClosure), 112U);
 }
 

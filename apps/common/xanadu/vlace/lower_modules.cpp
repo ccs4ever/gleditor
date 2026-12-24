@@ -73,6 +73,9 @@ struct ModulesState {
     abi::ImportTarget target; ///< a predicate's other arities ride on it
     std::size_t arity{0};
     bool view{false};
+    /// The import that bound it, to bind it again for a bounded form.
+    std::string path{};
+    std::optional<abi::ImportedName> imported{};
   };
   struct Site {
     CellRef holder;
@@ -80,6 +83,8 @@ struct ModulesState {
     abi::ExportKey key;
   };
   std::map<std::string, Foreign, std::less<>> foreign;
+  /// The names an import of std:fun bound, and the prelude's name for each.
+  std::map<std::string, std::string, std::less<>> prelude;
   bool building{false};
   /// Whether the module's code reads a value through LinkedValue, which
   /// needs ext.linked-calls even with no link site.
@@ -256,18 +261,25 @@ std::vector<abi::ImportedName> bindingsOf(const ImportDecl &decl,
 }
 
 /// @p target's callee for the import @p imported of @p path.
-abi::Result<abi::BoundImport> boundImport(zigzag::vortex::VortexCore &core,
-                                          zigzag::vortex::VortexVM &vm,
-                                          const std::string &path,
-                                          const abi::ImportedName &imported,
-                                          const bool building) {
+abi::Result<abi::BoundImport>
+boundImport(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+            const std::string &path, const abi::ImportedName &imported,
+            const bool building, const abi::AnswerMode mode) {
   return abi::bindImport(core, vm,
                          {.path       = path,
                           .imported   = imported,
                           .building   = building,
-                          .mode       = abi::AnswerMode::Collect,
+                          .mode       = mode,
                           .cellForOne = true,
                           .caller     = "this program"});
+}
+
+/// Gives the frame @p bound calls its import by, if any, to the program.
+void noteImport(lower::LowerContext &ctx, const abi::BoundImport &bound) {
+  for (const CellRef op : bound.instructions) ctx.state().noteOp(op);
+  if (bound.holder)
+    modules(ctx).sites.push_back(
+        {.holder = *bound.holder, .id = bound.id, .key = bound.key});
 }
 
 /// The scheme of a function of @p signature, as TypeChecker::declareImport
@@ -349,35 +361,53 @@ bool answersWithStream(const zigzag::vortex::VortexVM &vm,
          frame->resultPorts.front().kind == FramePortKind::Stream;
 }
 
-/// The saturated call of @p foreign with @p args: a LinkedCall in a module
+/// The arguments a call of @p target passes, as the terms every frontend
+/// shares: evaluated, but for a formal that takes a lazy value.
+lower::Lowered<std::vector<lower::Operand>>
+foreignArguments(lower::LowerContext &ctx, const abi::ImportTarget &target,
+                 std::span<const lower::Operand> args,
+                 const SourceLocation loc) {
+  std::vector<lower::Operand> values;
+  for (std::size_t formal = 0; formal < args.size(); ++formal) {
+    // A signature says which argument is a function to call.
+    const auto *type =
+        target.signature && formal < target.signature->parameters.size()
+            ? &target.signature->parameters[formal].type
+            : nullptr;
+    // A formal that takes a lazy value gets the argument as it is, so a
+    // callee that never looks at it never computes it.
+    auto term =
+        type != nullptr && type->kind == abi::SignatureType::Kind::Function
+            ? lower::passFunction(ctx, args[formal], *type, loc)
+        : target.link.takesLazy(formal)
+            ? lower::toForeignLazily(ctx, args[formal])
+            : lower::toForeign(ctx, args[formal], loc);
+    if (!term) return std::unexpected(term.error());
+    values.push_back(*term);
+  }
+  return values;
+}
+
+/// The saturated call of @p foreign with @p values: a LinkedCall in a module
 /// build, the callee's descriptor entered directly in a plain run. Each
 /// argument passes as a stream of its one value, or for a frame as the value
 /// itself where the port takes a cell and as a list where it takes a stream.
+/// The answer is as the callee gives it, a stream where answersWithStream says
+/// so; with @p each, a stream of the next answer alone, the one after it on
+/// backtracking into the call.
 lower::Lowered<lower::Operand>
-lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
-                 const ModulesState::Foreign &foreign,
-                 std::span<const lower::Operand> args,
-                 const SourceLocation loc) {
+emitForeignCall(lower::LowerContext &ctx, const std::string &name,
+                const ModulesState::Foreign &foreign,
+                std::span<const lower::Operand> values, const bool each,
+                const SourceLocation loc) {
   auto &state      = modules(ctx);
   const auto &link = foreign.target.link;
   // A plain run calls image code through a link site of its own, in a
   // scratch instance made for the run.
   const bool plainImage = link.image && !state.building;
   const bool linked = (state.building && !foreign.target.local) || plainImage;
-  std::vector<lower::Operand> values;
-  const auto &signature = foreign.target.signature;
-  for (std::size_t i = 0; i < args.size(); ++i) {
-    // A signature says which argument is a function to call.
-    const auto *type = signature && i < signature->parameters.size()
-                           ? &signature->parameters[i].type
-                           : nullptr;
-    auto term =
-        type != nullptr && type->kind == abi::SignatureType::Kind::Function
-            ? lower::passFunction(ctx, args[i], *type, loc)
-            : lower::toForeign(ctx, args[i], loc);
-    if (!term) return term;
-    values.push_back(*term);
-  }
+  const auto linkedKind =
+      each ? OpcodeKind::LinkedCallEach : OpcodeKind::LinkedCall;
   CellRef holder = zigzag::noCell;
   if (plainImage) {
     auto site = abi::plainImageLink(ctx.vm(), foreign.target);
@@ -416,8 +446,8 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
                             : listItems(ctx, values[i]).cell);
     }
     if (streamResult) result = freshStream(ctx, "#vlace_foreign_results");
-    const CellRef call = ctx.emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+    const CellRef call =
+        ctx.emitOp(linked ? linkedKind : OpcodeKind::InvokeFrame, label);
     ctx.emitInput(call, linked ? holder : link.descriptor);
     for (const CellRef actual : actuals) ctx.emitInput(call, actual);
     ctx.emitOutput(call, result.cell);
@@ -436,8 +466,8 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
     // stream op of a run clears what an earlier run left, and would clear the
     // answer of a call with no argument.
     const auto context = freshStream(ctx, "#vlace_foreign_no_context");
-    const CellRef call = ctx.emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
+    const CellRef call =
+        ctx.emitOp(linked ? linkedKind : OpcodeKind::ApplyClosure, label);
     ctx.emitInput(call, callee);
     ctx.emitInput(call, ctx.emitConstant(CellValue{static_cast<std::int64_t>(
                                              ClosureCallMode::Explicit)})
@@ -456,10 +486,84 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
   if (linked && !plainImage)
     state.sites.push_back(
         {.holder = holder, .id = foreign.target.id, .key = foreign.target.key});
-  if (!streamResult)
-    return lower::fromForeign(
-        ctx, lower::Operand(result.cell, lower::Evaluation::Whnf), loc);
-  return lower::listOfStream(ctx, result, loc);
+  return lower::Operand(result.cell, lower::Evaluation::Whnf);
+}
+
+/// The same call as a VLACE value: a stream of answers is a list.
+lower::Lowered<lower::Operand>
+lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
+                 const ModulesState::Foreign &foreign,
+                 std::span<const lower::Operand> args,
+                 const SourceLocation loc) {
+  const auto values = foreignArguments(ctx, foreign.target, args, loc);
+  if (!values) return std::unexpected(values.error());
+  auto result = emitForeignCall(ctx, name, foreign, *values, false, loc);
+  if (!result) return result;
+  if (answersWithStream(ctx.vm(), foreign.target.link))
+    return lower::listOfStream(ctx, *result, loc);
+  auto value = lower::fromForeign(ctx, *result, loc);
+  return value ? lower::forceOperand(ctx, *value, loc) : value;
+}
+
+/// A saturated application of a name: `f a b`, and `f a $ b`.
+struct Application {
+  std::string name;
+  std::vector<const ExprNode *> args;
+};
+
+std::optional<Application> applicationOf(const ExprNode &e) {
+  std::vector<const ExprNode *> reversed;
+  const ExprNode *head = &e;
+  while (true) {
+    if (const auto *app = std::get_if<EApp>(&head->node)) {
+      reversed.push_back(app->arg.get());
+      head = app->fn.get();
+    } else if (const auto *dollar = std::get_if<EBinOp>(&head->node);
+               dollar && dollar->op == "$" && reversed.empty()) {
+      reversed.push_back(dollar->rhs.get());
+      head = dollar->lhs.get();
+    } else {
+      break;
+    }
+  }
+  const auto *name = std::get_if<EVar>(&head->node);
+  if (name == nullptr || reversed.empty()) return std::nullopt;
+  return Application{.name = name->name,
+                     .args = {reversed.rbegin(), reversed.rend()}};
+}
+
+/// The list functions that read a generator's answers as they come.
+enum class BoundedForm : std::uint8_t { Take, Head, Any, Fold, Length };
+
+struct BoundedName {
+  std::string_view name;
+  BoundedForm form;
+  std::size_t arity;
+};
+
+constexpr std::array boundedNames{
+    BoundedName{"take", BoundedForm::Take, 2},
+    BoundedName{"head", BoundedForm::Head, 1},
+    BoundedName{"any", BoundedForm::Any, 2},
+    BoundedName{"fold", BoundedForm::Fold, 3},
+    BoundedName{"foldl", BoundedForm::Fold, 3},
+    BoundedName{"length", BoundedForm::Length, 1},
+};
+
+/// The form @p name stands for here: the prelude's function of that name, or
+/// the name itself where the program gives it no meaning of its own.
+const BoundedName *boundedForm(lower::LowerContext &ctx,
+                               const std::string &name) {
+  if (ctx.lookup(name) || modules(ctx).foreign.contains(name)) return nullptr;
+  const auto &prelude = modules(ctx).prelude;
+  const auto imported = prelude.find(name);
+  const bool declared = lower::isDeclaredHere(ctx, name);
+  if (declared || (imported == prelude.end() && lower::isTopLevel(ctx, name)))
+    return nullptr;
+  const std::string_view plain =
+      imported == prelude.end() ? std::string_view{name} : imported->second;
+  const auto found = std::ranges::find(boundedNames, plain, &BoundedName::name);
+  return found == boundedNames.end() ? nullptr : &*found;
 }
 
 } // namespace
@@ -469,6 +573,196 @@ namespace lower {
 bool buildingModule(LowerContext &ctx) { return modules(ctx).building; }
 
 void noteLinkedValue(LowerContext &ctx) { modules(ctx).linkedValues = true; }
+
+std::optional<Lowered<Operand>> lowerBoundedForm(LowerContext &ctx,
+                                                 const ExprNode &e) {
+  const auto outer = applicationOf(e);
+  if (!outer) return std::nullopt;
+  const auto *form = boundedForm(ctx, outer->name);
+  if (form == nullptr || outer->args.size() != form->arity) return std::nullopt;
+  const auto inner = applicationOf(*outer->args.back());
+  if (!inner || ctx.lookup(inner->name) || isTopLevel(ctx, inner->name))
+    return std::nullopt;
+  const auto &foreign = modules(ctx).foreign;
+  const auto found    = foreign.find(inner->name);
+  if (found == foreign.end() || found->second.arity != inner->args.size() ||
+      !answersWithStream(ctx.vm(), found->second.target.link))
+    return std::nullopt;
+  auto callee           = found->second;
+  const std::string key = abi::keyName(callee.target.key);
+  if (callee.target.local && callee.imported) {
+    // The frame that calls a signed import takes every answer at once; this
+    // one takes the next when it is asked for.
+    auto oneByOne =
+        boundImport(ctx.core(), ctx.vm(), callee.path, *callee.imported,
+                    modules(ctx).building, abi::AnswerMode::Each);
+    if (!oneByOne) return std::unexpected(moduleError(oneByOne.error(), e.loc));
+    noteImport(ctx, *oneByOne);
+    callee.target = std::move(oneByOne->target);
+  }
+
+  // The count of a take is evaluated before the first answer. A function, and
+  // the start of a fold, stay unevaluated: with no answers nothing asks for
+  // the one, and the other is what the fold comes to.
+  std::vector<Operand> before;
+  for (std::size_t index = 0; index + 1 < outer->args.size(); ++index) {
+    auto operand = lowerLazy(ctx, *outer->args[index]);
+    if (operand && form->form == BoundedForm::Take)
+      operand = forceOperand(ctx, *operand, e.loc);
+    if (!operand) return operand;
+    before.push_back(*operand);
+  }
+  const auto result = ctx.newRegister();
+  const auto done   = ctx.mintLabel("#vlace_bounded_done");
+  const auto finish = [&](const Operand value) {
+    emitCopyReference(ctx, value, result);
+  };
+  const auto constant = [&ctx](const auto value) {
+    return ctx.emitConstant(CellValue{value});
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emitOp(ctx, kind, "#vlace_bounded_test", {left, right}, {out.cell});
+    return out;
+  };
+  if (form->form == BoundedForm::Take) {
+    // `take 0` asks for nothing, and a Collect's limit of 0 is no limit.
+    const auto some = ctx.mintLabel("#vlace_bounded_some");
+    ctx.branchIfFalse(test(OpcodeKind::Lte, before.front().cell,
+                           constant(std::int64_t{0}).cell),
+                      some);
+    auto nil = makeTerm(ctx, "Nil", {}, e.loc);
+    if (!nil) return nil;
+    finish(*nil);
+    ctx.jumpTo(done);
+    ctx.placeLabel(some);
+  }
+  std::vector<Operand> actuals;
+  for (const auto *arg : inner->args) {
+    auto operand = lowerLazy(ctx, *arg);
+    if (!operand) return operand;
+    actuals.push_back(*operand);
+  }
+  const auto values = foreignArguments(ctx, callee.target, actuals, e.loc);
+  if (!values) return std::unexpected(values.error());
+
+  // Each answer is read where the generator left it, and only what is kept
+  // outlives the backtracking that asks for the next: the end of the answers,
+  // or the limit met, goes on at `end` (module ABI extensions,
+  // ext.linked-calls).
+  const bool counts =
+      form->form == BoundedForm::Length || form->form == BoundedForm::Any;
+  const auto limit =
+      form->form == BoundedForm::Take ? before.front()
+      : form->form == BoundedForm::Head || form->form == BoundedForm::Any
+          ? constant(std::int64_t{1})
+          : constant(std::int64_t{0});
+  const auto end     = ctx.mintLabel("#vlace_bounded_end");
+  const auto kept    = ctx.newRegister();
+  const auto after   = ctx.mintLabel("#vlace_bounded_after");
+  // A run's first stream op has to come before any choice point.
+  std::ignore        = freshStream(ctx, "#vlace_bounded_streams");
+  const CellRef open = ctx.emitOp(OpcodeKind::Collect, "#vlace_bounded");
+  ctx.emitInput(open, end);
+  ctx.emitInput(open, constant(std::int64_t{counts ? 1 : 0}).cell);
+  ctx.emitInput(open, limit.cell);
+  ctx.emitOutput(open, kept.cell);
+  emitOp(ctx, OpcodeKind::Choice, "#vlace_bounded_resume", {after});
+  auto answer = emitForeignCall(ctx, key, callee, *values, true, e.loc);
+  if (!answer) return answer;
+  const auto iterator = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::StreamBegin, "#vlace_bounded_answer", {answer->cell},
+         {iterator.cell});
+  const auto loop = ctx.mintLabel("#vlace_bounded_loop");
+  const auto next = ctx.mintLabel("#vlace_bounded_next");
+  ctx.placeLabel(loop);
+  const auto item    = ctx.newRegister();
+  const auto present = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_bounded_item", {iterator.cell},
+         {item.cell, present.cell});
+  ctx.branchIfFalse(present, next);
+  if (form->form == BoundedForm::Any) {
+    auto value = fromForeign(ctx, Operand(item.cell, Evaluation::Whnf), e.loc);
+    if (!value) return value;
+    auto holds = applyOperand(ctx, before.front(), *value, e.loc);
+    if (holds) holds = forceOperand(ctx, *holds, e.loc);
+    if (!holds) return holds;
+    ctx.branchIfFalse(*holds, loop);
+  }
+  emitOp(ctx, OpcodeKind::Keep, "#vlace_bounded_keep", {item.cell});
+  ctx.jumpTo(loop);
+  ctx.placeLabel(next);
+  emitOp(ctx, OpcodeKind::Fail, "#vlace_bounded_another", {});
+  ctx.placeLabel(after);
+  emitOp(ctx, OpcodeKind::Fail, "#vlace_bounded_no_more", {});
+  ctx.placeLabel(end);
+
+  switch (form->form) {
+  case BoundedForm::Length:
+    finish(kept);
+    break;
+  case BoundedForm::Any:
+    finish(test(OpcodeKind::Gt, kept.cell, constant(std::int64_t{0}).cell));
+    break;
+  case BoundedForm::Take: {
+    auto list = listOfStream(ctx, kept, e.loc);
+    if (!list) return list;
+    finish(*list);
+    break;
+  }
+  case BoundedForm::Head: {
+    const auto first = ctx.newRegister();
+    const auto there = ctx.newRegister();
+    const auto walk  = ctx.newRegister();
+    const auto some  = ctx.mintLabel("#vlace_bounded_some");
+    const auto none  = ctx.mintLabel("#vlace_bounded_none");
+    emitOp(ctx, OpcodeKind::StreamBegin, "#vlace_bounded_first", {kept.cell},
+           {walk.cell});
+    emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_bounded_first_item",
+           {walk.cell}, {first.cell, there.cell});
+    ctx.branchIfFalse(there, none);
+    auto value = fromForeign(ctx, Operand(first.cell, Evaluation::Whnf), e.loc);
+    if (!value) return value;
+    finish(*value);
+    ctx.jumpTo(some);
+    ctx.placeLabel(none);
+    ctx.emitRuntimeFailure(CompileError::NonExhaustiveMatch, e.loc,
+                           "head of no answers: " + inner->name + " gave none");
+    ctx.placeLabel(some);
+    break;
+  }
+  case BoundedForm::Fold: {
+    // The step may keep any value, so it runs over what was kept, first
+    // answer first.
+    finish(before[1]);
+    const auto walk = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::StreamBegin, "#vlace_bounded_fold", {kept.cell},
+           {walk.cell});
+    const auto step  = ctx.mintLabel("#vlace_bounded_fold_step");
+    const auto ended = ctx.mintLabel("#vlace_bounded_fold_done");
+    ctx.placeLabel(step);
+    const auto value = ctx.newRegister();
+    const auto more  = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_bounded_fold_item",
+           {walk.cell}, {value.cell, more.cell});
+    ctx.branchIfFalse(more, ended);
+    auto read = fromForeign(ctx, Operand(value.cell, Evaluation::Whnf), e.loc);
+    if (!read) return read;
+    auto partial = applyOperand(ctx, before[0], result, e.loc);
+    if (partial) partial = forceOperand(ctx, *partial, e.loc);
+    if (partial) partial = applyOperand(ctx, *partial, *read, e.loc);
+    if (partial) partial = forceOperand(ctx, *partial, e.loc);
+    if (!partial) return partial;
+    finish(*partial);
+    ctx.jumpTo(step);
+    ctx.placeLabel(ended);
+    break;
+  }
+  }
+  ctx.placeLabel(done);
+  return forceOperand(ctx, Operand(result.cell), e.loc);
+}
 
 std::optional<Lowered<Operand>> lowerForeignVerb(LowerContext &ctx,
                                                  const std::string_view name,
@@ -561,13 +855,11 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
                    exported.kind == abi::SymbolKind::PredicateSet ||
                    exported.kind == abi::SymbolKind::View)) {
       if (boundNames.contains(imported.local)) continue;
-      auto target = boundImport(core, ctx.vm(), d.modulePath, imported,
-                                modules(ctx).building);
+      auto target =
+          boundImport(core, ctx.vm(), d.modulePath, imported,
+                      modules(ctx).building, abi::AnswerMode::Collect);
       if (!target) return std::unexpected(moduleError(target.error(), loc));
-      for (const CellRef op : target->instructions) ctx.state().noteOp(op);
-      if (target->holder)
-        modules(ctx).sites.push_back(
-            {.holder = *target->holder, .id = target->id, .key = target->key});
+      noteImport(ctx, *target);
       const auto &link = target->target.link;
       const bool view  = exported.kind == abi::SymbolKind::View;
       if (link.variadic || link.minFormals != link.maxFormals)
@@ -584,9 +876,11 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
                     loc);
       const std::size_t arity = link.minFormals;
       modules(ctx).foreign.insert_or_assign(
-          bound, ModulesState::Foreign{.target = std::move(target->target),
-                                       .arity  = arity,
-                                       .view   = view || arity == 0});
+          bound, ModulesState::Foreign{.target   = std::move(target->target),
+                                       .arity    = arity,
+                                       .view     = view || arity == 0,
+                                       .path     = d.modulePath,
+                                       .imported = imported});
       boundNames.insert(imported.local);
       continue;
     }
@@ -700,6 +994,13 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
           });
     } else {
       bindTopLevel(ctx, bound, *entry);
+    }
+    if (!constructor) {
+      auto &prelude = modules(ctx).prelude;
+      if (d.modulePath == preludePath)
+        prelude.insert_or_assign(bound, *name);
+      else
+        prelude.erase(bound);
     }
     boundNames.insert(imported.local);
   }

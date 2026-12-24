@@ -52,6 +52,20 @@ public:
   std::optional<zigzag::CellRef> compileNode(const AstNode &node) const {
     return compiler_.compileNode(node);
   }
+  /// compileNode, but a lazy list comes back unread: see isLazyList.
+  std::optional<zigzag::CellRef> compileReached(const AstNode &node) const {
+    return compiler_.compileReached(node);
+  }
+  [[nodiscard]] bool isLazyList(zigzag::CellRef cell) const {
+    return compiler_.lazyLists_.contains(cell);
+  }
+  void markLazyList(zigzag::CellRef cell, std::string verb) const {
+    compiler_.lazyLists_.insert_or_assign(cell, std::move(verb));
+  }
+  /// The verb that answered the lazy list @p cell.
+  [[nodiscard]] const std::string &lazyListVerb(zigzag::CellRef cell) const {
+    return compiler_.lazyLists_.at(cell);
+  }
 
   // Emission. emitOp appends to the instruction chain at once; mintOpcode
   // makes an opcode that is not in the chain yet (a branch target), and
@@ -347,6 +361,13 @@ Maybe lowerEachMonadic(LowerContext &ctx, const MonadicExpr &expr,
 /// `f/ x`, `f\ x`, and every custom verb that is not Each or a conjunction.
 /// The reduce/scan lowering that exists today lives here, unchanged.
 Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr); // V7
+/// The elements of the lazy list @p list as a rank on d.1, evaluated as far as
+/// they are read: the first @p count, a whole number no less than 0, stopping
+/// with @p tooFew when there are not so many, or all of them, up to the
+/// setting vortex.lazy.max_deep_nodes.
+zigzag::CellRef readLazyList(LowerContext &ctx, zigzag::CellRef list,
+                             std::optional<zigzag::CellRef> count,
+                             std::string_view tooFew = {});
 /// `f`, `f x`, `x f y` and `f[a; b; c]` for a verb `f` an `import` bound
 /// (OAF-23 step 2): each argument passes as a stream of its cells, left first,
 /// and several answers become a fresh rank on d.1. @p limit, where it is not

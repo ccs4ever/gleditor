@@ -63,6 +63,25 @@ struct FragmentObject {
 struct MethodTarget {
   zigzag::CellRef head{};
   Type result{};
+  std::vector<Parameter> parameters;
+};
+
+// The body of a `lazy e` (ext.lazy), emitted but not yet a closure: its frame
+// lists every cell the body can write, in the defs it calls as well, so it is
+// finished once they are all emitted (Compiler::finishDelays).
+struct PendingDelay {
+  zigzag::CellRef frame{};
+  zigzag::CellRef entry{};
+  // The cell the body's value leaves in.
+  zigzag::CellRef out{};
+  // The CreateClosure whose operands wait for the frame, the stream of each
+  // value it captures, and the frame's port for each.
+  zigzag::CellRef create{};
+  // The op that gives the body cells to write, once they are known.
+  zigzag::CellRef open{};
+  std::vector<zigzag::CellRef> streams;
+  std::vector<zigzag::CellRef> ports;
+  SourceLocation loc{};
 };
 
 // A closed `let` carried into a deferred `static` eval: the name bound
@@ -127,6 +146,9 @@ struct FragmentContext {
   // site. Absent, `static` evaluates eagerly at emit — the statement-
   // level path's behavior.
   std::vector<PendingStatic> *pendingStatics{};
+  // The bodies of `lazy e`, finished after the member walk. Absent, each
+  // statement finishes its own.
+  std::vector<PendingDelay> *pendingDelays{};
   // The module imports' exports by local name (OAF-23): a call of one
   // emits a LinkedCall whose holder lands in `linkSites`.
   const std::map<std::string, zigzag::vortex::abi::ImportTarget, std::less<>>

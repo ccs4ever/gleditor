@@ -158,7 +158,8 @@ protected:
         "upto n = if n < 1 then [] else upto_from 1 n;\n"
         "upto_from i n = if n < i then [] else i : upto_from (i + 1) n;\n"
         "rows n = [[1, 2], [3, n]];\nragged n = [[1], [2, n]];\n"
-        "inc x = x + 1;\npair n = (n, \"x\");\nbig n = n > 10;\n");
+        "inc x = x + 1;\npair n = (n, \"x\");\nbig n = n > 10;\n"
+        "nats n = n : nats (n + 1);\npick c a b = if c == 0 then a else b;\n");
     add("facts.pl",
         "up(X, Y) :- Y is X + 1.\nthree(X, Y, Z) :- Y is X + Z.\n"
         "even(X) :- 0 is X mod 2.\nsplit(X, A, B) :- A is X - 1, B is X + 1.\n"
@@ -339,6 +340,77 @@ TEST_F(CallShapeTest, AnAgentDefaultsTestsAndTakesSeveralAnswers) {
   for (const auto &each : cases)
     EXPECT_EQ(plain(ask(Frontend::Vagent, each.program)), each.answers)
         << each.program;
+}
+
+TEST_F(CallShapeTest, AnAgentReadsTheListACallAnswers) {
+  const std::string upto = "import lib:gen (upto \"Int -> Int*\")";
+  struct {
+    std::string program;
+    std::string_view answers;
+  } const cases[]{
+      {agentThat(upto, "Int", "0", "let all := upto(4)\n    got := all[2]"),
+       "3"},
+      {agentThat(upto, "Int", "0", "for x in upto(4) do got := got + x"), "10"},
+      {agentThat("import lib:lists (rows)", "Int", "0",
+                 "let all := rows(4)\n    got := all[1][1]"),
+       "4"},
+      {agentThat("import lib:lists (nats)", "Int", "0",
+                 "let all := nats(1)\n    got := all[5]"),
+       "6"},
+      {agentThat("import lib:lists (pick)", "Str", "\"\"",
+                 "got := pick(0, \"a\", \"b\")"),
+       "a"},
+  };
+  for (const auto &each : cases)
+    EXPECT_EQ(plain(ask(Frontend::Vagent, each.program)), each.answers)
+        << each.program;
+}
+
+TEST_F(CallShapeTest, AnArgumentNothingLooksAtIsNeverComputed) {
+  constexpr Case kCases[]{
+      {Frontend::Vquery,
+       "import \"lib:lists\" (pick \"Int _ _ -> Int\"); "
+       "def spin($n) := spin($n + 1); pick(0, 7, lazy(spin(1)))",
+       "7"},
+      {Frontend::Vicon,
+       "import \"lib:lists\" (pick \"Int _ _ -> Int\")\n"
+       "pick(0, 7, delay 1 / 0)\n",
+       "7"},
+      {Frontend::Vicon,
+       "import \"lib:lists\" (pick)\npick(1, 7, delay 6 * 7)\n", "42"},
+      {Frontend::Vlace, "import \"lib:lists\" (pick);\npick 0 7 (1 / 0)\n",
+       "7"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(CallShapeTest, ASignedGeneratorRunsOnlyAsFarAsItIsRead) {
+  constexpr Case kCases[]{
+      {Frontend::Vlace,
+       "import \"lib:gen\" (upto \"Int -> Int*\");\n"
+       "take 3 (upto 1000000000)\n",
+       ".(1, .(2, .(3, [])))"},
+      {Frontend::Vlace,
+       "import \"lib:gen\" (upto \"Int -> Int*\");\n"
+       "head (upto 1000000000)\n",
+       "1"},
+      {Frontend::Vpl, "import 'lib:lists' (nats)\n3 ↑ nats 5\n", "5 6 7"},
+      {Frontend::Vpl, "import 'lib:lists' (rows)\n1 ↑ rows 4\n",
+       ".(1, .(2, []))"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(CallShapeTest, ADelayedExpressionCallsAFunctionItsNamesHold) {
+  constexpr Case kCases[]{
+      {Frontend::Vicon,
+       "procedure inc(x) x + 1 end\nf := inc\nd := delay f(3)\nd + 0\n", "4"},
+      {Frontend::Vicon,
+       "procedure inc(x) x + 1 end\nprocedure twice(f, x) f(f(x)) end\n"
+       "d := delay twice(inc, 3)\nd + 0\n",
+       "5"},
+  };
+  expectAll(kCases);
 }
 
 // The parameter's guard stands while the callee writes its own cells.

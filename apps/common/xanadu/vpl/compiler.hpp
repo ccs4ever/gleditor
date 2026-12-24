@@ -202,6 +202,10 @@ private:
 
   // AST compilation subroutines
   std::optional<zigzag::CellRef> compileNode(const AstNode &node);
+  /// compileNode, except that a list another module gave lazily (ext.lazy)
+  /// comes back unread, as a cell of lazyLists_: for a use that reads only
+  /// part of it, or none.
+  std::optional<zigzag::CellRef> compileReached(const AstNode &node);
   std::optional<zigzag::CellRef> compileProgram(const Program &prog);
   zigzag::CellRef compileScalar(const ScalarExpr &expr);
   std::optional<zigzag::CellRef> compileVector(const VectorExpr &expr);
@@ -310,6 +314,10 @@ private:
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::DirectedDim>>
       dimensionValues_;
   std::unordered_set<std::string> varEnclosed_;
+  /// Cells that hold a lazy answer: a reference to a list with a lazy spine,
+  /// or a value that is no list, each with the verb that answered it. Reading
+  /// one gives a rank on d.1.
+  std::unordered_map<zigzag::CellRef, std::string> lazyLists_;
   std::unordered_map<std::string, std::vector<zigzag::DirectedDim>>
       varDimensionValues_;
   bool printRequested_{false};

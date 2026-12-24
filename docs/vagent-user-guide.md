@@ -537,6 +537,33 @@ unchanged. A contract violation is ordinary call/statement failure with cause `c
 language exception that stops the actor. Since `store` writes a field, it is not callable from a
 pure condition or an answer. The purity restriction follows calls transitively.
 
+### Values computed only when they are used
+
+`lazy e` puts off a pure expression until something reads it, and then keeps the answer. A local or
+a `def` parameter holds one with the type `Lazy<T>`:
+
+```vagent
+agent Chooser {
+  def slow(n: Int): Int { if n == 0 then 0 else slow(n - 1) }
+  def choose(first: Bool, a: Lazy<Int>, b: Lazy<Int>): Int {
+    if first == true then a else b
+  }
+  def quick(): Int { choose(true, lazy 6 * 7, lazy slow(1000)) }
+}
+```
+
+`quick` gives 42 and `slow` never runs. Reading `a` where an `Int` is expected evaluates it; passing
+it on to another `Lazy<Int>` does not. An ordinary value may be given where a `Lazy<T>` is asked
+for. `force e` evaluates a value completely, with everything inside it.
+
+`Lazy<T>` is for locals and `def` parameters only. A field, an event, a belief or a message holds a
+value, so storing one evaluates it first. The expression must be pure, by the same rule that a
+condition follows, and it uses the values its names had where `lazy` is written. If it fails, the
+expression that reads it fails.
+
+A list that comes from another language, such as a VLACE list, is evaluated as far as it is read:
+`xs[4]` computes five elements, and `for x in xs do` one for each turn.
+
 ### String scanning
 
 The binary `text ? expression` establishes a scanning subject and position. This differs from the
@@ -1898,6 +1925,7 @@ rules in §8.1 of the design when choosing identifiers.
 | `await`, `as`, `within`                             | Wait for a fact or future event; capture the match and bound its lifetime.                                |
 | `spawn`, `self`, `parent`, `inner`, `outer`         | Named actors, family relationships and space context.                                                     |
 | `yield`, `fail`, `stop`, `terminate`                | Cooperate, fail computation, request a child's stop, or stop self.                                        |
+| `lazy`, `force`                                     | Prefix forms: put an expression off, or evaluate a value fully. Neither can name a declaration.           |
 | `code`, `splice`, `static`, `cells`                 | Prefix forms — fragment literal, compile-time substitution/eval, arena path — contextual, not bare names. |
 | `run`, `reify`, `graft_*`, `learn_*`, `unlearn`     | `std:meta` special forms and mutation verbs — available only after `import std:meta`.                     |
 

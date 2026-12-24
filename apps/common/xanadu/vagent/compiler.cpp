@@ -1,6 +1,7 @@
 #include "common/xanadu/vagent/compiler.hpp"
 
 #include "common/xanadu/vagent/cell_path.hpp"
+#include "common/xanadu/vagent/foreign_types.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vortex/function_value.hpp"
@@ -40,13 +41,33 @@ enum class Scalar : std::uint8_t {
   Unit,
   Cell,
   CellList,
+  /// A list of scalars another module gave: a reference to its term, whose
+  /// parts are evaluated as they are read (ext.lazy). Locals, parameters and
+  /// results hold one; nothing stored does.
+  List,
   Bottom
 };
+
+bool isLazy(const Type &type) {
+  return type.name == "Lazy" && type.arguments.size() == 1;
+}
+
+/// How a cell holds a value that may be lazy: as its content.
+constexpr std::int64_t kHeld =
+    zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyHeldResult;
 
 std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "List" && type.arguments.size() == 1 &&
       type.arguments.front() == Type{"Cell", {}})
     return Scalar::CellList;
+  if (type.name == "List" && type.arguments.size() == 1) {
+    const auto element = scalarType(type.arguments.front());
+    if (element == Scalar::Int || element == Scalar::Float ||
+        element == Scalar::Str || element == Scalar::List)
+      return Scalar::List;
+  }
+  // A lazy value is a value of its type to whatever looks at it.
+  if (isLazy(type)) return scalarType(type.arguments.front());
   if (!type.arguments.empty()) return std::nullopt;
   if (type.name == "Int") return Scalar::Int;
   if (type.name == "Float") return Scalar::Float;
@@ -57,22 +78,10 @@ std::optional<Scalar> scalarType(const Type &type) {
   return std::nullopt;
 }
 
-/// How an agent holds a value another language's signature calls @p type: a
-/// tuple, a constructor or a list is a cell it can pass on.
-Scalar signatureScalar(const zigzag::vortex::abi::SignatureType &type) {
-  using Kind = zigzag::vortex::abi::SignatureType::Kind;
-  switch (type.kind) {
-  case Kind::Int:
-    return Scalar::Int;
-  case Kind::Float:
-    return Scalar::Float;
-  case Kind::Str:
-    return Scalar::Str;
-  case Kind::Bool:
-    return Scalar::Bool;
-  default:
-    return Scalar::Cell;
-  }
+/// The scalar type of a place that outlives the call: a field or a binding.
+std::optional<Scalar> storedType(const Type &type) {
+  const auto scalar = scalarType(type);
+  return scalar == Scalar::List ? std::nullopt : scalar;
 }
 
 std::optional<Type> resultType(Scalar type) {
@@ -91,6 +100,7 @@ std::optional<Type> resultType(Scalar type) {
     return Type{"Cell", {}};
   case Scalar::CellList:
     return Type{"List", {Type{"Cell", {}}}};
+  case Scalar::List:
   case Scalar::Bottom:
     return std::nullopt;
   }
@@ -143,7 +153,9 @@ public:
         refuse(expression, DiagnosticCode::InvalidPosition,
                "assemble a statement before opening turn marks or choices");
       const auto type = preflight(expression, true, 0, false, false, use);
-      return emitStatement(expression, type);
+      auto statement  = emitStatement(expression, type);
+      finishOwnDelays();
+      return statement;
     } catch (const Diagnostic &diagnostic) {
       return std::unexpected(diagnostic);
     }
@@ -175,7 +187,12 @@ public:
                  "fragment parameter type is outside the scalar lowering "
                  "subset: " +
                      typeName(parameter.type));
-        scopes_.back().emplace(parameter.name, Local{localCount_, *scalar});
+        Local local{localCount_, *scalar};
+        local.lazy = isLazy(parameter.type);
+        const auto &held =
+            local.lazy ? parameter.type.arguments.front() : parameter.type;
+        if (*scalar == Scalar::List) local.rich = held;
+        scopes_.back().emplace(parameter.name, std::move(local));
         paramNames_.push_back(parameter.name);
         ++localCount_;
       }
@@ -197,7 +214,9 @@ public:
                  "parameter");
       }
       const auto type = preflight(body, true, 0, false, false, use);
-      return emitFragmentBody(body, type);
+      auto fragment   = emitFragmentBody(body, type);
+      finishOwnDelays();
+      return fragment;
     } catch (const Diagnostic &diagnostic) {
       return std::unexpected(diagnostic);
     }
@@ -229,6 +248,7 @@ public:
     // A `static` inside the operand evaluates eagerly at its own emit —
     // the enclosing run needs the folded cell before it starts.
     evalContext.pendingStatics = nullptr;
+    evalContext.pendingDelays  = nullptr;
     evalContext.bindings       = &bindings;
     Emitter eval(core_, vm_, bindings, limits_, &evalContext, compiler_, false);
     auto lowered = eval.compile(*expression.children.front(), ResultUse::Value);
@@ -312,6 +332,7 @@ private:
       const auto local = scope->find(expression.text);
       if (local != scope->end()) {
         localReferences_[&expression] = local->second.index;
+        if (local->second.lazy) lazyReads_.insert(&expression);
         if (local->second.rich) resultTypes_[&expression] = *local->second.rich;
         return local->second.type;
       }
@@ -327,7 +348,7 @@ private:
           refuse(expression, DiagnosticCode::UnknownName,
                  "owner field '" + field->second + "' captured by " +
                      expression.text + " is not declared");
-        const auto type = scalarType(found->second);
+        const auto type = storedType(found->second);
         if (!type)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "owner field '" + field->second +
@@ -346,7 +367,7 @@ private:
     if (ownerFields_) {
       if (const auto field = ownerFields_->find(expression.text);
           field != ownerFields_->end()) {
-        const auto type = scalarType(field->second);
+        const auto type = storedType(field->second);
         if (!type)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "owner field '" + expression.text +
@@ -360,7 +381,7 @@ private:
     if (found == bindings_.end())
       refuse(expression, DiagnosticCode::UnknownName,
              "unbound scalar name '" + expression.text + "'");
-    const auto type = scalarType(found->second.type);
+    const auto type = storedType(found->second.type);
     if (!type)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar lowering does not yet support binding type " +
@@ -417,6 +438,17 @@ private:
     return *type;
   }
 
+  /// Marks @p expression, which stands where a lazy value may, to be passed
+  /// on unevaluated if it is a lazy value; says whether it is one.
+  bool passesLazy(const Expr &expression) {
+    const bool lazy =
+        (expression.kind == ExprKind::Identifier &&
+         lazyReads_.contains(&expression)) ||
+        (expression.kind == ExprKind::Unary && expression.text == "lazy");
+    if (lazy) passed_.insert(&expression);
+    return lazy;
+  }
+
   static bool numeric(Scalar type) {
     return type == Scalar::Int || type == Scalar::Float;
   }
@@ -443,7 +475,7 @@ private:
     if (expression.scope || expression.recipients || expression.deadline ||
         expression.guard ||
         (expression.recovery && !isImportedCall(expression)) ||
-        expression.binding ||
+        (expression.binding && expression.kind != ExprKind::For) ||
         (expression.annotation && expression.kind != ExprKind::Let) ||
         (!expression.names.empty() && expression.kind != ExprKind::Record))
       refuse(expression, DiagnosticCode::InvalidDeclaration,
@@ -529,6 +561,8 @@ private:
           break;
         }
       }
+      // The names declared before here are the ones a lazy body captures.
+      if (expression.text == "lazy") delayFloor_[&expression] = localCount_;
       const auto value = preflight(operand, false, depth + 1, pure);
       if (expression.text == "-") {
         if (!numeric(value) && value != Scalar::Bottom)
@@ -538,9 +572,15 @@ private:
       } else if (expression.text == "not") {
         conditionValue(operand, value);
         type = Scalar::Unit;
+      } else if (expression.text == "lazy" || expression.text == "force") {
+        if (const auto rich = resultTypes_.find(&operand);
+            rich != resultTypes_.end())
+          resultTypes_[&expression] = rich->second;
+        type = value;
       } else {
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "scalar lowering supports only unary '-' and 'not'");
+               "scalar lowering supports only unary '-', 'not', 'lazy' and "
+               "'force'");
       }
       break;
     }
@@ -584,9 +624,9 @@ private:
         const auto effective =
             leftType == Scalar::Bottom ? rightType : leftType;
         if (comparison(op)) {
-          if (effective == Scalar::CellList)
+          if (effective == Scalar::CellList || effective == Scalar::List)
             refuse(expression, DiagnosticCode::TypeMismatch,
-                   "cell lists do not support comparison; compare elements");
+                   "lists do not support comparison; compare elements");
           if (op != "==" && op != "!=" && effective != Scalar::Bottom &&
               effective != Scalar::Int && effective != Scalar::Float &&
               effective != Scalar::Str)
@@ -678,6 +718,12 @@ private:
       {
         Local local{index, value};
         local.init = expression.children.front().get();
+        const bool keepsLazy =
+            !expression.annotation || isLazy(*expression.annotation);
+        // Marked whether or not the annotation says so already: the mark is
+        // what leaves the initializer unevaluated here.
+        const bool given = keepsLazy && passesLazy(*local.init);
+        local.lazy       = given || (expression.annotation && keepsLazy);
         if (const auto rich =
                 resultTypes_.find(expression.children.front().get());
             rich != resultTypes_.end())
@@ -713,6 +759,52 @@ private:
         refuse(expression, DiagnosticCode::TypeMismatch,
                "value-producing conditional arms require a common type");
       type = thenType == Scalar::Bottom ? elseType : thenType;
+      break;
+    }
+    case ExprKind::Index: {
+      arity(2);
+      const auto &list = *expression.children[0];
+      const auto held  = preflight(list, false, depth + 1, pure);
+      const auto index =
+          preflight(*expression.children[1], false, depth + 1, pure);
+      if (held != Scalar::List || !resultTypes_.contains(&list))
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "scalar lowering indexes only a list another module gave");
+      requireSame(*expression.children[1], index, Scalar::Int);
+      const auto element        = resultTypes_.at(&list).arguments.front();
+      resultTypes_[&expression] = element;
+      type                      = scalarType(element).value();
+      break;
+    }
+    case ExprKind::For: {
+      arity(2);
+      const auto &over = *expression.children[0];
+      std::optional<Type> element;
+      if (over.kind == ExprKind::Range && over.children.size() == 2) {
+        for (const auto &bound : over.children)
+          requireSame(*bound, preflight(*bound, false, depth + 2, pure),
+                      Scalar::Int);
+        element = Type{"Int", {}};
+      } else if (preflight(over, false, depth + 1, pure) == Scalar::List &&
+                 resultTypes_.contains(&over)) {
+        element = resultTypes_.at(&over).arguments.front();
+      } else {
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "scalar lowering loops only over a range or a list another "
+               "module gave");
+      }
+      // Every loop has a cell for its element, named or not.
+      const auto index = localCount_++;
+      Local local{index, scalarType(*element).value()};
+      if (local.type == Scalar::List) local.rich = *element;
+      localReferences_[&expression] = index;
+      scopes_.emplace_back();
+      if (expression.binding && *expression.binding != "_")
+        scopes_.back().emplace(*expression.binding, std::move(local));
+      preflight(*expression.children[1], bounded, depth + 1, pure, false,
+                ResultUse::Discard);
+      scopes_.pop_back();
+      type = Scalar::Unit;
       break;
     }
     case ExprKind::Cells: {
@@ -873,30 +965,46 @@ private:
       const auto &callee = *expression.children.front();
       if (callee.kind == ExprKind::Identifier && callee.text != "run" &&
           importOf(callee.text)) {
-        // A module import's export (OAF-23): typed by its signature, or
-        // without one Int actuals to an Int, made through a LinkedCall. In a
-        // condition the call is undone once it has answered.
-        if (pure) testedCalls_.insert(&expression);
+        // A module import's export (OAF-23), called through a LinkedCall and
+        // typed by its signature, or by what its module says of it. In a
+        // condition the call is undone once it has answered, unless it has no
+        // effect.
         const auto &target =
             importOf(callee.text)->forArguments(expression.children.size() - 1);
+        const auto foreign = foreignSignature(core_, target);
+        if (pure && !foreign.pure) testedCalls_.insert(&expression);
+        // Only a predicate leaves an argument open, or has several arities.
         const bool predicate = target.link.predicate();
         std::size_t open     = 0;
+        std::vector<Type> given(expression.children.size() - 1);
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
-          if (predicate && isOpenArgument(*expression.children[i]))
+          const auto &argument = *expression.children[i];
+          if (predicate && isOpenArgument(argument)) {
             ++open;
-          else if (!target.signature ||
-                   !takesFunction(*target.signature, i - 1))
-            preflight(*expression.children[i], false, depth + 1, pure);
+            continue;
+          }
+          if (target.signature && takesFunction(*target.signature, i - 1))
+            continue;
+          const auto held = preflight(argument, false, depth + 1, pure);
+          const auto rich = resultTypes_.find(&argument);
+          given[i - 1]    = held == Scalar::List && rich != resultTypes_.end()
+                                ? rich->second
+                                : resultType(held).value_or(Type{"Cell", {}});
+          // A lazy value goes unevaluated to an export that takes it so.
+          if (target.link.takesLazy(i - 1)) (void)passesLazy(argument);
         }
         // With no argument left open a predicate answers whether it holds,
         // and with several a tuple of them.
-        if (predicate && open == 0)
-          type = Scalar::Bool;
-        else if (target.signature)
-          type = signatureScalar(target.signature->answer);
-        else
-          type = open > 1 ? Scalar::Cell : Scalar::Int;
-        resultTypes_[&expression] = *resultType(type);
+        const auto result = predicate && open == 0 ? Type{"Bool", {}}
+                            : target.signature
+                                ? signatureType(target.signature->answer)
+                            : open > 1       ? Type{"Cell", {}}
+                            : foreign.sameAs ? given.at(*foreign.sameAs)
+                                             : foreign.result;
+        // An agent holds any other value in a Cell and passes it on.
+        type = scalarType(result).value_or(Scalar::Cell);
+        resultTypes_[&expression] =
+            type == Scalar::List ? result : *resultType(type);
         if (expression.recovery)
           requireSame(expression, type,
                       preflight(*expression.recovery, false, depth + 1, pure));
@@ -918,8 +1026,12 @@ private:
                  "'" + std::string(callee.text) +
                      "()' is opaque-impure — it cannot appear in a "
                      "condition");
-        for (std::size_t i = 1; i < expression.children.size(); ++i)
+        for (std::size_t i = 1; i < expression.children.size(); ++i) {
           preflight(*expression.children[i], false, depth + 1, pure);
+          if (i <= target->parameters.size() &&
+              isLazy(target->parameters[i - 1].type))
+            (void)passesLazy(*expression.children[i]);
+        }
         resultTypes_[&expression] = target->result;
         if (const auto scalar = scalarType(target->result)) {
           type = *scalar;
@@ -1411,6 +1523,14 @@ private:
     case ExprKind::Unit:
       return copy(output, cells_->unit, continuation);
     case ExprKind::Identifier: {
+      if (delayNames_)
+        if (const auto held = delayNames_->find(captureKey(expression));
+            held != delayNames_->end()) {
+          if (lazyReads_.contains(&expression) &&
+              !passed_.contains(&expression))
+            return force(held->second, output, kHeld, continuation);
+          return copy(output, held->second, continuation);
+        }
       // An owner-relative field reads exactly like `term.field`: the
       // $owner local's int names the instance cell whose +d.step rank
       // #FIND walks for the +d.name-matched field holder. A cap$N
@@ -1424,6 +1544,10 @@ private:
                       output, continuation);
       }
       const auto source = resolved(expression);
+      // A lazy name is evaluated by its first reader, which leaves the value
+      // for the next, unless this one only passes it on.
+      if (lazyReads_.contains(&expression) && !passed_.contains(&expression))
+        return force(source, output, kHeld, continuation);
       // A cap$N operand wraps its binding cell in a capture slot —
       // masterOf(slot) at run time — never an int64 snapshot.
       return copyValue(output, source, continuation,
@@ -1432,6 +1556,19 @@ private:
     case ExprKind::Fail:
       return jump(cells_->fail);
     case ExprKind::Unary: {
+      if (expression.text == "lazy")
+        return passed_.contains(&expression)
+                   ? emitDelay(expression, output, continuation)
+                   : emit(*expression.children.front(), output, continuation);
+      if (expression.text == "force") {
+        const auto held = temporary();
+        const auto op   = mint(OpcodeKind::ForceDeep);
+        bindIn(op, held);
+        bindIn(op, scalar(kHeld));
+        bindOut(op, output);
+        spin(op, jump(continuation));
+        return emit(*expression.children.front(), held, op);
+      }
       const auto input = temporary();
       if (expression.text == "-") {
         const auto op = mint(OpcodeKind::Neg);
@@ -1587,6 +1724,10 @@ private:
       spin(readDepth, choice);
       return readDepth;
     }
+    case ExprKind::Index:
+      return emitIndex(expression, output, continuation);
+    case ExprKind::For:
+      return emitFor(expression, output, continuation);
     case ExprKind::Static:
       return copy(output, emitStaticCell(expression), continuation);
     case ExprKind::Code: {
@@ -1934,7 +2075,10 @@ private:
     fragment.entry      = entry;
     fragment.result     = output;
     fragment.produced   = produced;
-    fragment.resultType = resultType(type);
+    const auto rich     = resultTypes_.find(&body);
+    fragment.resultType = type == Scalar::List && rich != resultTypes_.end()
+                              ? std::optional{rich->second}
+                              : resultType(type);
     body_               = nullptr;
     return fragment;
   }
@@ -2177,6 +2321,251 @@ private:
            importOf(expression.children.front()->text) != nullptr;
   }
 
+  // -- Lists another module gave (ext.lazy)
+
+  // Evaluates the value in @p source to its outermost layer, on to @p next.
+  // @p mode adds how the two cells hold a value (lazy_value.hpp).
+  CellRef force(CellRef source, CellRef target, std::int64_t mode,
+                CellRef next) {
+    const auto op = mint(OpcodeKind::Force);
+    bindIn(op, source);
+    bindIn(op, scalar(mode));
+    bindOut(op, target);
+    spin(op, jump(next));
+    return op;
+  }
+  // @p from's neighbor on +@p dim into @p target, then @p onSome, or
+  // @p onNone where there is none.
+  CellRef follow(CellRef from, zigzag::DimRef dim, std::string_view name,
+                 CellRef target, CellRef onSome, CellRef onNone) {
+    const auto there = temporary();
+    const auto test  = mint(OpcodeKind::SameCell);
+    bindIn(test, target);
+    bindIn(test, target);
+    bindOut(test, there);
+    spin(test, gate(there, onSome, onNone));
+    const auto op = mint(OpcodeKind::Link);
+    bindIn(op, from);
+    bindIn(op, dimOperand(dim, name));
+    bindIn(op, scalar(std::int64_t{1}));
+    bindOut(op, target);
+    spin(op, jump(test));
+    return op;
+  }
+  CellRef firstOf(CellRef list, CellRef target, CellRef onSome,
+                  CellRef onNone) {
+    return follow(list, core_.dims().grab, "d.grab", target, onSome, onNone);
+  }
+
+  // `xs[i]`, counted from 0: only the list's spine up to the element is
+  // evaluated, and then the element. The expression fails past the end.
+  /// What an identifier names outside the lazy body it stands in, as the key
+  /// of the value captured for it.
+  std::string captureKey(const Expr &identifier) const {
+    if (ownerRefs_.contains(&identifier)) return "field " + identifier.text;
+    if (const auto local = localReferences_.find(&identifier);
+        local != localReferences_.end())
+      return std::format("local {}", local->second);
+    return std::format("cell {}", static_cast<std::int64_t>(
+                                      externalReferences_.at(&identifier)));
+  }
+
+  /// The identifiers of @p expression that name something made before
+  /// @p floor locals were: what a lazy body captures.
+  void capturedNames(const Expr &expression, const std::size_t floor,
+                     std::map<std::string, const Expr *> &names) const {
+    if (expression.kind == ExprKind::Identifier &&
+        !literals_.contains(&expression)) {
+      const auto local = localReferences_.find(&expression);
+      if (local == localReferences_.end()
+              ? ownerRefs_.contains(&expression) ||
+                    externalReferences_.contains(&expression)
+              : local->second < floor)
+        names.emplace(captureKey(expression), &expression);
+    }
+    for (const auto &child : expression.children)
+      if (child) capturedNames(*child, floor, names);
+  }
+
+  /// `lazy e`: a closure over e and what its names hold now, and a value that
+  /// runs it when it is first looked at (ext.lazy). @p output holds it as a
+  /// reference.
+  CellRef emitDelay(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    const auto &body = *expression.children.front();
+    const auto frame = vm_.reserveFrameDescriptor();
+    if (!frame)
+      refuse(expression, DiagnosticCode::InvalidDeclaration,
+             "lazy: " + frame.error().message);
+    std::map<std::string, const Expr *> names;
+    capturedNames(body, delayFloor_.at(&expression), names);
+
+    PendingDelay made{.frame   = *frame,
+                      .entry   = {},
+                      .out     = temporary(),
+                      .create  = mint(OpcodeKind::CreateClosure),
+                      .open    = {},
+                      .streams = {},
+                      .ports   = {},
+                      .loc     = expression.loc};
+
+    // The body's value leaves the frame: a list as itself, anything else in a
+    // cell of its own, since the frame takes this one back.
+    const auto done = mint(OpcodeKind::ReturnFrame);
+    core_.bindInput(done, *frame);
+    const auto raw    = temporary();
+    const auto looked = temporary();
+    const auto leave =
+        force(raw, looked, zigzag::vortex::lazyHeldOperand,
+              force(looked, made.out, zigzag::vortex::lazyKeep, done));
+    std::map<std::string, CellRef> held;
+    for (const auto &[key, name] : names) held.emplace(key, temporary());
+    const auto *const outer = std::exchange(delayNames_, &held);
+    CellRef entry           = emit(body, raw, leave);
+    delayNames_             = outer;
+    for (const auto &[key, cell] : held) {
+      made.ports.push_back(temporary());
+      entry = force(made.ports.back(), cell,
+                    zigzag::vortex::lazyHeldResult | zigzag::vortex::lazyKeep,
+                    entry);
+    }
+    // The body writes the content of its cells, which a frame gives no cell to
+    // write until this op has.
+    made.open =
+        force(cells_->zero, temporary(),
+              zigzag::vortex::lazyHeldResult | zigzag::vortex::lazyKeep, entry);
+    made.entry = made.open;
+
+    // Here: each captured value into a cell of its own, then the closure and
+    // the lazy value over it.
+    const auto code = temporary();
+    const auto lazy = temporary();
+    const auto name = force(
+        lazy, output, zigzag::vortex::lazyHeldResult | zigzag::vortex::lazyKeep,
+        continuation);
+    const auto delay = mint(OpcodeKind::Delay);
+    bindIn(delay, code);
+    bindOut(delay, lazy);
+    spin(delay, name);
+    bindOut(made.create, code);
+    spin(made.create, delay);
+    CellRef start = made.create;
+    for (const auto &[key, identifier] : names) {
+      const auto now    = temporary();
+      const auto own    = temporary();
+      const auto stream = temporary();
+      made.streams.push_back(stream);
+      const auto append = mint(OpcodeKind::StreamAppend);
+      bindIn(append, own);
+      bindOut(append, stream);
+      spin(append, start);
+      const auto clear = mint(OpcodeKind::StreamClear);
+      bindOut(clear, stream);
+      spin(clear, append);
+      const auto keep = force(
+          now, own, zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep,
+          clear);
+      // A lazy name is captured as it is.
+      const bool added = passed_.insert(identifier).second;
+      start            = emitValue(*identifier, now, keep);
+      if (added) passed_.erase(identifier);
+    }
+    delays().push_back(std::move(made));
+    return start;
+  }
+
+  std::vector<PendingDelay> &delays() {
+    return fragments_ && fragments_->pendingDelays ? *fragments_->pendingDelays
+                                                   : ownDelays_;
+  }
+
+  /// Finishes the lazy bodies no program walk will.
+  void finishOwnDelays() {
+    if (ownDelays_.empty() || !compiler_) return;
+    if (auto finished = compiler_->finishDelays(ownDelays_); !finished)
+      throw std::move(finished.error());
+  }
+
+  CellRef emitIndex(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyHeldResult;
+    const auto held  = temporary();
+    const auto index = temporary();
+    const auto left  = temporary();
+    const auto list  = temporary();
+    const auto item  = temporary();
+    const auto rest  = temporary();
+    const auto atEnd = temporary();
+    const auto below = temporary();
+    const auto fewer = temporary();
+    const auto take =
+        force(item, output, lazyHeldOperand | lazyHeldResult, continuation);
+    const auto head   = mint(OpcodeKind::Nop);
+    const auto onward = arithmetic(
+        OpcodeKind::Sub, left, scalar(std::int64_t{1}), fewer,
+        copy(left, fewer,
+             follow(item, core_.dims().step, "d.step", rest,
+                    force(rest, list, lazyHeldOperand, head), cells_->fail)));
+    spin(head, firstOf(list, item,
+                       arithmetic(OpcodeKind::Eq, left, cells_->zero, atEnd,
+                                  gate(atEnd, take, onward)),
+                       cells_->fail));
+    const auto start = arithmetic(
+        OpcodeKind::Lt, index, cells_->zero, below,
+        gate(below, cells_->fail,
+             copy(left, index, force(held, list, lazyHeldOperand, head))));
+    return emit(*expression.children[0], held,
+                emit(*expression.children[1], index, start));
+  }
+
+  // `for x in e do body`: the body runs once per element, each time bounded,
+  // so nothing backtracks into an earlier turn and what the body did stands.
+  // An element, and the spine up to it, is evaluated when its turn comes.
+  CellRef emitFor(const Expr &expression, CellRef output,
+                  CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyHeldResult;
+    const auto &over   = *expression.children[0];
+    const auto element = resolved(expression);
+    const auto done    = copy(output, cells_->unit, continuation);
+    const auto head    = mint(OpcodeKind::Nop);
+    if (over.kind == ExprKind::Range) {
+      const auto low  = temporary();
+      const auto high = temporary();
+      const auto at   = temporary();
+      const auto next = temporary();
+      const auto past = temporary();
+      const auto last = temporary();
+      // The step is taken only below the end, so a range up to the largest
+      // Int ends.
+      const auto onward = arithmetic(
+          OpcodeKind::Eq, at, high, last,
+          gate(last, done,
+               arithmetic(OpcodeKind::Add, at, scalar(std::int64_t{1}), next,
+                          copy(at, next, head))));
+      spin(head, copy(element, at,
+                      bounded(*expression.children[1], temporary(), onward)));
+      return emit(*over.children[0], low,
+                  emit(*over.children[1], high,
+                       arithmetic(OpcodeKind::Lt, high, low, past,
+                                  gate(past, done, copy(at, low, head)))));
+    }
+    const auto held = temporary();
+    const auto list = temporary();
+    const auto item = temporary();
+    const auto rest = temporary();
+    const auto onward =
+        follow(item, core_.dims().step, "d.step", rest,
+               force(rest, list, lazyHeldOperand, head), cells_->fail);
+    spin(head,
+         firstOf(list, item,
+                 force(item, element, lazyHeldOperand | lazyHeldResult,
+                       bounded(*expression.children[1], temporary(), onward)),
+                 done));
+    return emit(over, held, force(held, list, lazyHeldOperand, head));
+  }
+
   // A call of a module import's export (OAF-23): a LinkedCall whose holder
   // agentModule links to the binding of the export under the module's
   // dependency, so the call reaches the callee's instance and obeys
@@ -2236,16 +2625,25 @@ private:
     const auto answer = temporary();
     CellRef after{};
     std::optional<CellRef> collect;
-    // A Cell holds a reference to the value, whatever the value is.
+    // A callee that gives lazy values is asked for its answer as it is; where
+    // the answer is a list and the call wants one value, for its elements one
+    // at a time, of which the call takes the first.
+    const bool lazy     = link.lazyAnswers;
+    const bool whole    = types_.at(&expression) == Scalar::List;
     const auto received = [&](const CellRef value, const CellRef next) {
-      if (types_.at(&expression) != Scalar::Cell)
-        return copy(output, value, next);
+      const bool cell = types_.at(&expression) == Scalar::Cell;
+      if (whole || (lazy && !cell)) return force(value, output, kHeld, next);
+      if (!cell) return copy(output, value, next);
+      // A Cell holds a reference to the value, whatever it is.
+      const auto evaluated = lazy ? temporary() : value;
       const auto reference = temporary();
       const auto refer     = mint(OpcodeKind::MakeReference);
-      bindIn(refer, value);
+      bindIn(refer, evaluated);
       bindOut(refer, reference);
       spin(refer, copy(output, reference, next));
-      return refer;
+      return lazy ? force(value, evaluated, zigzag::vortex::lazyHeldOperand,
+                          refer)
+                  : refer;
     };
     if (tested) {
       const auto kept     = temporary();
@@ -2304,7 +2702,11 @@ private:
     } else {
       context = temporary();
       bindIn(call, scalar(static_cast<std::int64_t>(
-                       zigzag::vortex::ClosureCallMode::Explicit)));
+                              zigzag::vortex::ClosureCallMode::Explicit) |
+                          (!lazy   ? 0
+                           : whole ? zigzag::vortex::callAnswerLazy
+                                   : zigzag::vortex::callAnswerLazy |
+                                         zigzag::vortex::callAnswerEach)));
       bindIn(call, *context);
       bindIn(call, scalar(static_cast<std::int64_t>(argCount)));
       for (const auto actual : actuals) {
@@ -2329,13 +2731,30 @@ private:
     };
     if (streamAnswer) clear(answer);
     if (context) clear(*context);
+    // A lazy answer may keep an argument after the call, when the cell it was
+    // evaluated into may hold another. A predicate keeps terms, so only one
+    // passed unevaluated needs a cell of its own. A Cell names one already.
+    const auto ownsCell = [&](const std::size_t i) {
+      const Expr *const argument = expression.children[i + 1].get();
+      if (cellPorts[i] || (link.predicate() && isOpenArgument(*argument)) ||
+          (target.signature && takesFunction(*target.signature, i)) ||
+          types_.at(argument) == Scalar::Cell)
+        return false;
+      return lazy || (link.takesLazy(i) &&
+                      (!link.predicate() || passed_.contains(argument)));
+    };
     for (std::size_t i = argCount; i-- > 0;) {
       if (cellPorts[i]) continue;
+      const auto kept   = ownsCell(i) ? temporary() : argTemps[i];
       const auto append = mint(OpcodeKind::StreamAppend);
-      bindIn(append, argTemps[i]);
+      bindIn(append, kept);
       bindOut(append, actuals[i]);
       spin(append, tail);
       tail = append;
+      if (kept != argTemps[i])
+        tail = force(argTemps[i], kept,
+                     zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep,
+                     tail);
       clear(actuals[i]);
     }
     if (collect) {
@@ -2350,7 +2769,19 @@ private:
         continue;
       }
       if (!link.predicate() || !isOpenArgument(argument)) {
-        if (types_.at(&argument) != Scalar::Cell) {
+        const auto type = types_.at(&argument);
+        if (type == Scalar::List && !ownsCell(i)) {
+          // The callee takes the whole list, each part evaluated.
+          const auto held = temporary();
+          const auto deep = mint(OpcodeKind::ForceDeep);
+          bindIn(deep, held);
+          bindIn(deep, scalar(zigzag::vortex::lazyHeldOperand));
+          bindOut(deep, argTemps[i]);
+          spin(deep, tail);
+          tail = emit(argument, held, deep);
+          continue;
+        }
+        if (type != Scalar::Cell) {
           tail = emit(argument, argTemps[i], tail);
           continue;
         }
@@ -2412,6 +2843,8 @@ private:
     // `let c := code"…"` binds Cell here but `Code<T>` on the
     // resultTypes_ channel; `run(c)` reads T back off this slot.
     std::optional<Type> rich{};
+    // The local holds a lazy value: a Lazy<T>, evaluated by its first reader.
+    bool lazy{false};
     // The let's initializer expression — parameters carry none. The
     // closed-name overlay reads it to tell a manifest value (literal,
     // `static`, closed alias) from a runtime binding.
@@ -2419,6 +2852,14 @@ private:
   };
   std::vector<std::map<std::string, Local, std::less<>>> scopes_;
   std::size_t localCount_{0};
+  // `lazy e`: identifiers that name a lazy local; the expressions passed on
+  // unevaluated; the locals declared before each `lazy`; and, while a lazy
+  // body is emitted, the cells that hold what it captured.
+  std::unordered_set<const Expr *> lazyReads_;
+  std::unordered_set<const Expr *> passed_;
+  std::unordered_map<const Expr *, std::size_t> delayFloor_;
+  const std::map<std::string, CellRef> *delayNames_{nullptr};
+  std::vector<PendingDelay> ownDelays_;
   std::vector<CellRef> localCells_;
   std::unordered_map<const Expr *, std::size_t> localReferences_;
   // §5.3's per-literal in-scope local snapshot — preflight's scopes_
@@ -2518,6 +2959,94 @@ Compiler::compileFragmentBody(const FragmentBodyRequest &request) {
                   /*recordOps=*/true);
   return emitter.compileFragment(*request.body, request.parameters, request.use,
                                  request.ownerFields, request.capFieldNames);
+}
+
+std::expected<void, Diagnostic>
+Compiler::finishDelays(std::vector<PendingDelay> &delays) {
+  using zigzag::vortex::ClosureInputSource;
+  using zigzag::vortex::FramePort;
+  using zigzag::vortex::FramePortKind;
+  const auto &arena  = core_.arena();
+  const auto &dims   = core_.dims();
+  const auto entries = core_.findOrMintDimension("d.entry");
+  for (const auto &delay : delays) {
+    const auto refuse = [&](std::string why) {
+      return std::unexpected(Diagnostic{DiagnosticCode::InvalidDeclaration,
+                                        "lazy: " + std::move(why), delay.loc});
+    };
+    std::vector<CellRef> locals = delay.ports;
+    std::unordered_set<CellRef> known{locals.begin(), locals.end()};
+    const auto writes = [&](const CellRef cell) {
+      if (known.insert(cell).second) locals.push_back(cell);
+    };
+    writes(delay.out);
+    std::vector<CellRef> opened;
+    // Every op the body can reach, through the defs it calls as well.
+    std::vector<CellRef> pending{delay.entry};
+    std::unordered_set<CellRef> reached{delay.entry};
+    const auto reach = [&](const std::optional<CellRef> op) {
+      if (op && vm_.getOpcodeKind(*op) && reached.insert(*op).second)
+        pending.push_back(*op);
+    };
+    while (!pending.empty()) {
+      const CellRef op = pending.back();
+      pending.pop_back();
+      const auto kind   = vm_.getOpcodeKind(op);
+      const auto inputs = core_.inputsOf(op);
+      // Inside a frame the VM refuses an op with nothing after it, a Fail and
+      // a Return too, so each gets a successor that is never reached.
+      if ((kind == OpcodeKind::Fail || kind == OpcodeKind::Return) &&
+          !arena.linked(op, dims.spin, zigzag::DimVector::POS)) {
+        const CellRef never = vm_.mintOpcode(OpcodeKind::Nop, "vagent.never");
+        recordProgramOp(never);
+        zigzag::expectWritten(
+            core_.arena().link(op, dims.spin, zigzag::DimVector::POS, never));
+      }
+      for (const CellRef cell : core_.outputsOf(op)) writes(cell);
+      if (kind == OpcodeKind::Value && inputs.size() == 4)
+        opened.push_back(inputs.front());
+      for (const CellRef cell : inputs) reach(cell);
+      reach(arena.linked(op, dims.spin, zigzag::DimVector::POS));
+      if (kind != OpcodeKind::RunCall || inputs.empty()) continue;
+      std::optional<CellRef> at = inputs.front();
+      for (int hops = 0; at && !vm_.getOpcodeKind(*at) && hops < 16; ++hops)
+        at = arena.linked(*at, entries, zigzag::DimVector::POS);
+      if (!at || !vm_.getOpcodeKind(*at))
+        return refuse("it runs code that is known only when it runs");
+      reach(at);
+    }
+    std::ranges::sort(opened);
+    const auto repeated = std::ranges::unique(opened);
+    opened.erase(repeated.begin(), repeated.end());
+    for (const CellRef cell : opened) {
+      writes(cell);
+      core_.bindOutput(delay.open, cell);
+    }
+    zigzag::vortex::FrameDescriptorSpec frame{
+        .entry         = delay.entry,
+        .locals        = std::move(locals),
+        .argumentPorts = {},
+        .resultPorts   = {FramePort{delay.out, FramePortKind::Cell}}};
+    zigzag::vortex::ClosureDescriptorSpec code{.frameDescriptor = delay.frame,
+                                               .captureStreamCount =
+                                                   delay.ports.size(),
+                                               .maxFormalCount = 0};
+    for (std::size_t index = 0; index < delay.ports.size(); ++index) {
+      frame.argumentPorts.emplace_back(delay.ports[index], FramePortKind::Cell);
+      code.frameInputs.push_back(
+          {.source = ClosureInputSource::Capture, .index = index});
+    }
+    if (const auto done = vm_.finalizeFrameDescriptor(delay.frame, frame);
+        !done)
+      return refuse(done.error().message);
+    const auto closure = vm_.makeClosureDescriptor(code);
+    if (!closure) return refuse(closure.error().message);
+    core_.bindInput(delay.create, *closure);
+    for (const CellRef stream : delay.streams)
+      core_.bindInput(delay.create, stream);
+  }
+  delays.clear();
+  return {};
 }
 
 std::expected<void, std::vector<Diagnostic>>

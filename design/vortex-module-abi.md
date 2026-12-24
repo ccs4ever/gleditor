@@ -17,18 +17,17 @@ Status: implemented, apart from the conditional and deferred cards. OAF-1 to OAF
 OAF-17 landed, and OAF-10 closed the workstream with the conformance matrix of §16.4. OAF-29
 (PR-24), OAF-30, OAF-34 (PR-25), OAF-35 (PR-26), OAF-19 (`ext.inline-templates`), OAF-37
 (`ext.targets`), OAF-36 (`ext.capabilities`), and step 1 of OAF-25 (`ext.tail-call`, PR-27) landed
-after it. OAF-12b and OAF-18
-are conditional and not funded (U-Q1); OAF-13, OAF-20 to OAF-22, OAF-24, OAF-26 to OAF-28, and
-OAF-31 to OAF-33 are deferred cards, each scheduled on its own (§15). OAF-19, OAF-23, OAF-25, and
-the new OAF-34 to OAF-40 are the extension cards: designed on 2026-12-14; the owner approved PR-25
-to PR-30 the same day, OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and step 1 of OAF-25 have landed, and
-the others are not yet implemented; PR-31 and PR-32 (OAF-40, OAF-39) are pending (§14, §17). The text
-below is the design as approved, corrected where the code differs; each card's "landed" subsection
-records the corrections. Every change to an existing file is listed in the
-[Proposal Register](#14-proposal-register) and needed owner approval. Register entries are numbered
-`PR-1` and up. The tree already uses `P16` for VAgent's end-of-turn checkpoint ceremony
-(`V/mesh_actor.hpp:260-273`, `X/vagent/p16.hpp`), so this register is `PR-n` and the document never
-writes a bare `P<k>` for a register entry.
+after it. OAF-12b and OAF-18 are conditional and not funded (U-Q1); OAF-13, OAF-20 to OAF-22,
+OAF-24, OAF-26 to OAF-28, and OAF-31 to OAF-33 are deferred cards, each scheduled on its own (§15).
+OAF-19, OAF-23, OAF-25, and the new OAF-34 to OAF-40 are the extension cards: designed on
+2026-12-14; the owner approved PR-25 to PR-30 the same day, OAF-34, OAF-35, OAF-19, OAF-37, OAF-36,
+and step 1 of OAF-25 have landed, and the others are not yet implemented; PR-31 and PR-32 (OAF-40,
+OAF-39) are pending (§14, §17). The text below is the design as approved, corrected where the code
+differs; each card's "landed" subsection records the corrections. Every change to an existing file
+is listed in the [Proposal Register](#14-proposal-register) and needed owner approval. Register
+entries are numbered `PR-1` and up. The tree already uses `P16` for VAgent's end-of-turn checkpoint
+ceremony (`V/mesh_actor.hpp:260-273`, `X/vagent/p16.hpp`), so this register is `PR-n` and the
+document never writes a bare `P<k>` for a register entry.
 
 Evidence: the `vql-completion` worktree at the revision date. Every claim about existing code
 carries a `file:line` citation checked against that tree; line numbers drift, so re-check before
@@ -3376,13 +3375,13 @@ As landed (OAF-17), the code differs from that plan in these places:
   each top-level function as a `Data` export of its global, the forced thunk over the function's
   closure, and each data constructor as a `Data` export of a constructor record (name, arity on
   `+d.values`, field names on `+d.grab` then `+d.step`) carrying a `vlace.constructor` payload, so
-  an importer tells the two apart by structure. There is no `vlace.types` payload: the type
-  checker does not read imports yet. Amended 2026-12-23 (owner's choice): a function of one or more
-  parameters is exported as its callable form, a `Generator` over a closure descriptor of a frame
-  of its own (form A) that takes each argument as a stream of one evaluated value, applies the
-  function to them, and answers a stream of the result evaluated to weak head normal form, a list
-  as its elements each so evaluated in order and any other value as one item, so other frontends
-  and `Context::invoke` call it. The function's lazy value rides on the export as a `vlace.value`
+  an importer tells the two apart by structure. There is no `vlace.types` payload: the type checker
+  does not read imports yet. Amended 2026-12-23 (owner's choice): a function of one or more
+  parameters is exported as its callable form, a `Generator` over a closure descriptor of a frame of
+  its own (form A) that takes each argument as a stream of one evaluated value, applies the function
+  to them, and answers a stream of the result evaluated to weak head normal form, a list as its
+  elements each so evaluated in order and any other value as one item, so other frontends and
+  `Context::invoke` call it. The function's lazy value rides on the export as a `vlace.value`
   payload, which a VLACE importer binds as it binds `Data`, so a call between VLACE modules stays
   lazy.
 - **A lazy value is not exported.** A zero-parameter declaration is a thunk its first force writes,
@@ -3409,8 +3408,7 @@ As landed (OAF-17), the code differs from that plan in these places:
   running instance's cell for it (`LinkedValue` with the `instance` flag); a blank cell becomes a
   suspended thunk whose code runs the template's, so the first force memoises in the instance and
   never writes the published module. A constant may be infinite (`nats = from 1`). A plain program
-  that imports a constant prepares a scratch instance for it before the run
-  (`abi::plainValueLink`).
+  that imports a constant prepares a scratch instance for it before the run (`abi::plainValueLink`).
 
 ### 11.7 Vlog and `std:logic`
 
@@ -3741,7 +3739,7 @@ that is not yet sized. Every card that touches existing core files names its reg
 |     - | OAF-33  | OAF-10                       | -    | Deferred (OAF-10): the conformance cases of §16.4 that no landed code can yet produce or that need a shape no front end emits, listed there by row, and the VM's `Deref` answering a cell number as an Int64 (§16.4 open findings).                                                                                                                                                                                                                                                                                                                                        | Decided when scheduled.                                                                                       |
 |     - | OAF-34  | OAF-11                       | S    | Foundation for the extension cards (not on the owner's list): a runtime registry of enabled extensions, `ModuleBuilder::addPayload`, extension records read before the descriptor decode, the ABI range rule of §7.11, and PR-25's two opcode-row fields. Status: landed fe3ff742 (PR-25 approved 2026-12-14). [Extensions §3](vortex-module-abi-extensions.md#3-the-shared-foundation-oaf-34).                                                                                                                                                                            | None; no `ModuleId` changes.                                                                                  |
 |     - | OAF-35  | OAF-34                       | M    | `ext.sandbox`: opcode profiles (`Sealed`, `Isolated`, `Full`) with a golden-pinned allowlist, a service allowlist, a per-instance quota, and strict opcode decoding in the VM. Status: landed 459f2d19 (PR-26 approved 2026-12-14). [Extensions §4](vortex-module-abi-extensions.md#4-extsandbox-oaf-35).                                                                                                                                                                                                                                                                  | None persisted.                                                                                               |
-|     - | OAF-36  | OAF-34, OAF-35               | M    | `ext.capabilities`: structured scopes, requests in a module-level payload, host grants, attenuation, revocation; enforced for `Service` and `Target` only. No existing core file. Status: landed 12444e82. [Extensions §5](vortex-module-abi-extensions.md#5-extcapabilities-oaf-36).                                                                                                                                                                                                                                                                          | Payload namespace and two dimension names; no `ModuleId` change without a request.                            |
+|     - | OAF-36  | OAF-34, OAF-35               | M    | `ext.capabilities`: structured scopes, requests in a module-level payload, host grants, attenuation, revocation; enforced for `Service` and `Target` only. No existing core file. Status: landed 12444e82. [Extensions §5](vortex-module-abi-extensions.md#5-extcapabilities-oaf-36).                                                                                                                                                                                                                                                                                      | Payload namespace and two dimension names; no `ModuleId` change without a request.                            |
 |     - | OAF-37  | OAF-34, OAF-35               | S    | `ext.targets`: a module-level target declaration verified with the sandbox profiles; `vortex.vm` and `vortex.mesh-sealed` built in. No existing core file. Status: landed e3cb6f06, no register entry. [Extensions §6](vortex-module-abi-extensions.md#6-exttargets-oaf-37).                                                                                                                                                                                                                                                                                               | Payload namespace; none otherwise.                                                                            |
 |     - | OAF-38  | OAF-34, OAF-35               | M    | `ext.compile-time`: a `CompileTimeEntry` symbol kind and a closed, deterministic evaluation context with scalar arguments and results; no consumer for the symbol form yet. No existing core file. Status: designed, no register entry. [Extensions §7](vortex-module-abi-extensions.md#7-extcompile-time-oaf-38).                                                                                                                                                                                                                                                         | One `SymbolKind` ordinal appended.                                                                            |
 |     - | OAF-39  | OAF-34, OAF-35, OAF-40       | M    | `ext.logic-update` seam, after OAF-40: `StageClause` and `StageRetract` rows (`PR-29`, revised by `PR-32`) and `VortexVM::setUpdateSink`, replacing OAF-40's interim write relations. The sink applies at once; `StageRetract` names a clause; `Transactional` is withdrawn; the sandbox lists the rows apart from `RelationNext`. OAF-40's suite is its oracle. Status: designed; PR-29 approved 2026-12-14, `PR-32` pending. [Extensions §10](vortex-module-abi-extensions.md#10-extlogic-update-oaf-39-oaf-40).                                                         | Two opcode ordinals; the id `ext.logic-update.2`.                                                             |
@@ -4605,8 +4603,8 @@ The code corrects this document in these places:
   `join/2` and `join/3`; the fix is OAF-32.
 - **`main` has a shell** (§11.4), and **VLACE exports are `Data`** with a `vlace.constructor`
   payload for constructors, not closure-ABI callables, and an importing VLACE module is not built
-  (§11.6). Since 2026-12-23 a function is exported as its callable form, a `Generator` with its
-  lazy value on a `vlace.value` payload (§11.6).
+  (§11.6). Since 2026-12-23 a function is exported as its callable form, a `Generator` with its lazy
+  value on a `vlace.value` payload (§11.6).
 - **The Stream-port limit does not reach Vicon.** A Vicon generator uses choice points and no stream
   opcode, so a second instance's generator runs in a scope above an open stream; the stream's own
   instance refuses as `ActivationOpen`. OAF-17 hit the limit nowhere.
@@ -5031,6 +5029,7 @@ stay unfunded. A frontend may not use a reserved field, mode, or kind and expect
 | `ext.compile-time`          | A `CompileTimeEntry` symbol kind and a closed compiler environment (a base-less context under the `Isolated` profile; scalar arguments and results only)                                                                                                                                                                                                                                                                                 | Generated artifacts obey the same rules; no compile-arena cell leaks         | none beyond new `module_*` files                                                                                                    | OAF-38; designed, no register entry                                       |
 | `ext.targets`               | A module-level declaration of execution targets, verified with the sandbox profiles; `vortex.vm` and `vortex.mesh-sealed` built in                                                                                                                                                                                                                                                                                                       | Opcode ordinals checked at verify                                            | none beyond new `module_*` files                                                                                                    | OAF-37; landed e3cb6f06, no register entry                                |
 | `ext.linked-calls`          | A `LinkedCall` row whose operand is a reference cell to a dependency binding record (a portable form: the binding is resolved at link time). A link may name only the generation current at its path, never its history, and a host-held, grow-only revoked-id list refuses revoked and superseded ids by name at link time and at each call (`vortex-module-abi-extensions.md` §9). Its first compiler consumer is OAF-23 step 2 (U-Q4) | A module's code holds no cell of another module (§6.4)                       | `V/vortex_vm.{hpp,cpp}`, `V/vortex_frames.cpp`, `V/vortex_closures.cpp`, `V/opcode_*`, `X/system_docs.*`, `U/vortex_host.*` (PR-28) | OAF-23; designed, pending owner approval of PR-25, PR-28 (PR-30 optional) |
+| `ext.lazy`                  | Four rows, `Delay`, `Force`, `ForceDeep` and `UnifyLazy`, over one shape for a value that is not evaluated yet, which every front end can hold (`vortex-module-abi-extensions.md` §18)                                                                                                                                                                                                                                                   | A lazy value never leaves the arena                                          | `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`, `V/vortex_frames.cpp`                                                                |                                                                           |
 | `ext.inline-templates`      | Compiler-instantiated templates: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate (`vortex-vql-scalar-extraction.md`). Its own card, OAF-19, for niche cases; landed                                                                                                                                                                                                                   | Ordinals are append-only: the enumerators sit at 4 and 3, behind the id      | `V/opcode_table.hpp` (PR-16)                                                                                                        | OAF-19; landed 430920bb                                                   |
 
 **The design round of 2026-12-14.** It covers the seven extensions the owner named,

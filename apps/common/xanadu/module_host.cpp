@@ -332,6 +332,7 @@ std::expected<void, std::string> copyCatalog(const VortexCore &from,
 
 void enableModuleCalls(abi::Runtime &runtime) {
   runtime.enableExtension(std::string{zigzag::vortex::kLinkedCallsExtension})
+      ->enableExtension(std::string{zigzag::vortex::kLazyExtension})
       ->enableExtension(std::string{abi::kCapabilitiesExtension})
       ->enableExtension(std::string{zigzag::vortex::kTailCallExtension})
       ->enableExtension(

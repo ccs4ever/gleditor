@@ -40,14 +40,13 @@ namespace {
 }
 
 [[nodiscard]] Fault
-linkFault(const LinkSite &site, const LinkRefusal why,
-          const std::optional<ModuleId> current,
+linkFault(const SymbolRef &target, const std::string &subject,
+          const LinkRefusal why, const std::optional<ModuleId> current,
           const std::optional<ModuleRevocationReason> reason,
           const std::string &targetPath) {
   std::string message =
-      site.callerPath + " links " +
-      (targetPath.empty() ? std::string{} : targetPath + " ") +
-      site.target.hex() + ": ";
+      subject + " " + (targetPath.empty() ? std::string{} : targetPath + " ") +
+      target.module.hex() + ": ";
   if (why == LinkRefusal::Revoked) {
     message += "revoked (" +
                std::string(revocationReasonName(
@@ -60,15 +59,32 @@ linkFault(const LinkSite &site, const LinkRefusal why,
     message += "superseded: no module is current at its path";
   }
   return Fault{.kind    = FaultKind::Unresolved,
-               .detail  = LinkDetail{.target  = site.target,
+               .detail  = LinkDetail{.target  = target.module,
                                      .why     = why,
                                      .current = current,
                                      .reason  = reason},
-               .blame   = SymbolRef{.module = site.target, .key = site.key},
+               .blame   = target,
                .message = std::move(message)};
 }
 
 } // namespace
+
+std::optional<Fault>
+versionRefusal(const VortexCore &core, const ModuleDimensions &dims,
+               const CellRef module, const SymbolRef &target,
+               const std::string &subject,
+               const RevocationList::Snapshot *revocations) {
+  const std::string path = core.arena().textOf(module);
+  if (revocations != nullptr)
+    if (const auto *revoked = revocations->find(target.module))
+      return linkFault(target, subject, LinkRefusal::Revoked,
+                       revoked->supersededBy, revoked->reason, path);
+  const auto latest = findModuleByPath(core, path);
+  if (latest && *latest == module) return std::nullopt;
+  return linkFault(
+      target, subject, LinkRefusal::Superseded,
+      latest ? recordedModuleId(core, dims, *latest) : std::nullopt, {}, path);
+}
 
 Result<LinkSite> readLinkSite(const VortexCore &core,
                               const ModuleDimensions &dims,
@@ -141,20 +157,11 @@ currentTarget(const VortexCore &core, const ModuleDimensions &dims,
               .blame   = SymbolRef{.module = site->target, .key = site->key},
               .message = site->callerPath + " links " + site->target.hex() +
                          ", which is not published here"});
-  const std::string path = core.arena().textOf(*module);
-
-  if (revocations != nullptr)
-    if (const auto *revoked = revocations->find(site->target))
-      return std::unexpected(linkFault(*site, LinkRefusal::Revoked,
-                                       revoked->supersededBy, revoked->reason,
-                                       path));
-  const auto latest = findModuleByPath(core, path);
-  if (!latest || *latest != *module) {
-    const auto current =
-        latest ? recordedModuleId(core, dims, *latest) : std::nullopt;
-    return std::unexpected(
-        linkFault(*site, LinkRefusal::Superseded, current, {}, path));
-  }
+  if (auto refusal =
+          versionRefusal(core, dims, *module,
+                         SymbolRef{.module = site->target, .key = site->key},
+                         site->callerPath + " links", revocations))
+    return std::unexpected(std::move(*refusal));
   return CurrentTarget{.site = std::move(*site), .module = *module};
 }
 
@@ -229,11 +236,23 @@ std::vector<ValueSite> valueSitesOf(const VortexCore &core,
   return out;
 }
 
-Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
-                                       const ModuleDimensions &dims,
-                                       const CellRef module,
-                                       const ExportKey &key,
-                                       const std::string &caller) {
+PayloadBlock lazyFormalsPayload(VortexCore &core,
+                                const std::vector<bool> &formals) {
+  std::string letters;
+  for (const bool lazy : formals) letters += lazy ? 'l' : 's';
+  return PayloadBlock{.namespaceId = std::string{kLazyFormalsPayload},
+                      .version     = kLazyFormalsVersion,
+                      .required    = false,
+                      .root        = core.arena().makeCell(letters),
+                      .opaque      = std::nullopt};
+}
+
+namespace {
+
+Result<ResolvedLink> resolveCallee(const VortexVM &vm,
+                                   const ModuleDimensions &dims,
+                                   const CellRef module, const ExportKey &key,
+                                   const std::string &caller) {
   const auto &core       = vm.core();
   const std::string path = core.arena().textOf(module);
   auto symbol            = resolveExport(core, dims, module, key);
@@ -328,8 +347,14 @@ Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
   out.maxFormals  = closure->maxFormalCount;
   out.resultPorts = 1;
   out.variadic    = closure->variadicFormalIndex.has_value();
+  out.lazyAnswers = std::ranges::any_of(
+      closure->frameInputs, [](const ClosureFrameInput &input) {
+        return input.source == ClosureInputSource::AnswerMode;
+      });
   return out;
 }
+
+} // namespace
 
 Result<std::optional<Signature>>
 publishedSignature(const VortexCore &core, const ModuleDimensions &dims,
@@ -343,6 +368,19 @@ publishedSignature(const VortexCore &core, const ModuleDimensions &dims,
   return std::optional{*std::move(read)};
 }
 
+Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
+                                       const ModuleDimensions &dims,
+                                       const CellRef module,
+                                       const ExportKey &key,
+                                       const std::string &caller) {
+  auto link = resolveCallee(vm, dims, module, key, caller);
+  if (!link) return link;
+  if (const auto root =
+          payloadRoot(vm.core(), dims, link->symbol, kLazyFormalsPayload))
+    for (const char letter : vm.core().arena().textOf(*root))
+      link->lazyFormals.push_back(letter == 'l');
+  return link;
+}
 Result<ImportTarget> findImportTarget(const VortexVM &vm,
                                       const ModulePath &path,
                                       const ExportKey &key,

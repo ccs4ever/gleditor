@@ -186,6 +186,33 @@ TypeChecker::TypeChecker() {
   builtins_["words"] =
       Scheme{.vars = {}, .body = tyFun(tyStr(), tyList(tyStr()))};
 
+  // The functions that read a foreign generator's answers as they come
+  // (lower_modules.cpp, lowerBoundedForm). A program's own function of the
+  // name, or the prelude's, comes before these.
+  {
+    const auto variable = [this] {
+      auto type   = std::make_shared<Ty>();
+      type->kind  = Ty::Kind::Var;
+      type->varId = nextVar_++;
+      return type;
+    };
+    const auto a  = variable();
+    const auto b  = variable();
+    const auto of = [this](const TyPtr &type) { return tyList(type); };
+    builtins_["take"] =
+        Scheme{.vars = {a->varId}, .body = tyFun(tyInt(), tyFun(of(a), of(a)))};
+    builtins_["head"] = Scheme{.vars = {a->varId}, .body = tyFun(of(a), a)};
+    builtins_["any"] =
+        Scheme{.vars = {a->varId},
+               .body = tyFun(tyFun(a, tyBool()), tyFun(of(a), tyBool()))};
+    builtins_["fold"] =
+        Scheme{.vars = {a->varId, b->varId},
+               .body = tyFun(tyFun(b, tyFun(a, b)), tyFun(b, tyFun(of(a), b)))};
+    builtins_["foldl"] = builtins_["fold"];
+    builtins_["length"] =
+        Scheme{.vars = {a->varId}, .body = tyFun(of(a), tyInt())};
+  }
+
   // Lens session gestures (vlace-lens-bridge §4). Each takes a
   // session-member cell and reports refusal as Err String inside the IO;
   // runIO's IO.Lens* handlers perform them (P1).

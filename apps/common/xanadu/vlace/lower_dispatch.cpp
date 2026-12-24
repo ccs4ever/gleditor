@@ -45,6 +45,7 @@ Lowered<Operand> toWhnf(LowerContext &ctx, Operand value, SourceLocation loc) {
 
 Lowered<Operand> lowerExpr(LowerContext &ctx, const ExprNode &e) {
   const SourceLocation loc = e.loc;
+  if (auto bounded = lowerBoundedForm(ctx, e)) return std::move(*bounded); // L9
   return std::visit(
       [&](const auto &node) -> Lowered<Operand> {
         using T = std::decay_t<decltype(node)>;
@@ -79,6 +80,10 @@ Lowered<Operand> lowerExpr(LowerContext &ctx, const ExprNode &e) {
 Lowered<std::optional<Operand>> lowerExprTail(LowerContext &ctx,
                                               const ExprNode &e) {
   const SourceLocation loc = e.loc;
+  if (auto bounded = lowerBoundedForm(ctx, e)) { // L9
+    if (!*bounded) return std::unexpected(bounded->error());
+    return std::optional<Operand>{**bounded};
+  }
   if (const auto *ifExpr = std::get_if<EIf>(&e.node))
     return lowerIfTail(ctx, *ifExpr, loc);
   if (const auto *letExpr = std::get_if<ELet>(&e.node))

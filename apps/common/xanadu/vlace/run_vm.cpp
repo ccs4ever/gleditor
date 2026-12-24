@@ -179,7 +179,6 @@ Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   if (!block.entry) return result; // nothing to execute: constants only
   auto &vm = ctx.vm();
   const RunLimits limits(vm);
-  beginEvaluation(ctx);
   auto &state = ctx.state().cardState<RunState>(Card::Scalars);
   if (!state.cursor || !ctx.arena().contains(*state.cursor)) {
     state.cursor = vm.spawnCursor(*block.entry, "vlace_eval");

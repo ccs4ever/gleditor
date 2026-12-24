@@ -55,8 +55,8 @@ public:
   /// Drive the generator to exhaustion, projecting each result to text
   /// through render() at the arena boundary. On a VM whose host offers no
   /// output, what the program writes goes to @p sink too, in its place among
-  /// the results and without the new line that ends it. `cpp26::function_ref` because
-  /// the sink is called and not kept (spec §8.2).
+  /// the results and without the new line that ends it. `cpp26::function_ref`
+  /// because the sink is called and not kept (spec §8.2).
   Driver &every(gleditor::cpp26::function_ref<void(std::string_view)> sink);
 
   /// Convenience: compile and drive to exhaustion, collecting rendered
@@ -83,6 +83,13 @@ private:
     zigzag::vortex::VortexCore core{arena};
     zigzag::vortex::VortexVM vm{core};
   };
+  /// Whether the program's cursor needs the VM's streams from its start: a
+  /// call of an import passes its arguments in them, and a delayed expression
+  /// holds what it captured in them.
+  [[nodiscard]] bool ownsStreams() const {
+    return program_.importing || program_.takesLazy;
+  }
+
   /// The core and VM of a driver that was given none.
   std::unique_ptr<Machine> own_;
   zigzag::vortex::VortexCore &core_;

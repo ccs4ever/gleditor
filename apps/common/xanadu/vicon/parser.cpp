@@ -175,6 +175,22 @@ bool startsExpr(TokenKind k) noexcept {
   }
 }
 
+/// An expression start that is no infix operator or call bracket, so one that
+/// cannot continue the name before it.
+bool startsOperand(TokenKind k) noexcept {
+  switch (k) {
+  case TokenKind::OpenParen:
+  case TokenKind::OpenBracket:
+  case TokenKind::Minus:
+  case TokenKind::Plus:
+  case TokenKind::Scan:
+  case TokenKind::At:
+    return false;
+  default:
+    return startsExpr(k);
+  }
+}
+
 template <typename N> ExprPtr mkExpr(N &&n, SourceLocation loc) {
   return std::make_unique<Expr>(std::forward<N>(n), loc);
 }
@@ -570,6 +586,14 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
   case TokenKind::Identifier: {
     std::string name(t.text);
     advance();
+    // `delay` is a word only where an operand follows it that could follow no
+    // name, so a variable or a procedure may still be called that. The
+    // compiler reads `delay (e)`, which parses as a call.
+    if (name == "delay" && startsOperand(peek().kind)) {
+      auto e = parseExpr();
+      if (!e) return std::unexpected(e.error());
+      return mkExpr(EDelay{.expr = std::move(*e)}, loc);
+    }
     return mkExpr(EIdent{.name = std::move(name)}, loc);
   }
   case TokenKind::Keyword: {
@@ -900,6 +924,13 @@ std::expected<ProcDecl, ParseFailure> Parser::parseProcedure() {
                       "parameter name");
       if (!p) return std::unexpected(p.error());
       pd.params.emplace_back(p->text);
+      ExprPtr standard;
+      if (accept(TokenKind::Assign)) {
+        auto e = parseExpr();
+        if (!e) return std::unexpected(e.error());
+        standard = std::move(*e);
+      }
+      pd.defaults.push_back(std::move(standard));
       if (!accept(TokenKind::Comma)) break;
     }
   }

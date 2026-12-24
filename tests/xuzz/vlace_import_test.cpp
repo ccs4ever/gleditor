@@ -57,6 +57,7 @@ struct Imports : AbiFixture {
         std::string{zigzag::vortex::kLinkedCallsExtension});
     // A VLACE module that recurses through a tail call requires it.
     runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+    runtime->enableExtension(std::string{zigzag::vortex::kLazyExtension});
   }
 
   Compiler compiler{core, vm};

@@ -174,10 +174,19 @@ struct ECase {
   ExprPtr otherwise; ///< `default:` arm, may be null
 };
 
-/// One `procedure name(p, ...) ... end` declaration.
+/// `delay e`: e unevaluated, a value that runs e the first time something
+/// looks at it and keeps its first result.
+struct EDelay {
+  ExprPtr expr;
+};
+
+/// One `procedure name(p, q := e, ...) ... end` declaration.
 struct ProcDecl {
   std::string name;
   std::vector<std::string> params;
+  /// Per parameter, what it is when a call leaves it out, evaluated when it is
+  /// first looked at; null for one with no default.
+  std::vector<ExprPtr> defaults;
   ExprPtr body; ///< an ESequence
   SourceLocation loc{};
 };
@@ -186,7 +195,7 @@ struct Expr {
   std::variant<ELiteral, EIdent, EKeyword, EUnary, EBinary, EAlternation, ETo,
                ELimit, ECall, ESubscript, ESlice, ESequence, EIf, EWhile,
                EUntil, EEvery, EBreak, ENext, EReturn, EFail, ESuspend, ERepeat,
-               ECase>
+               ECase, EDelay>
       node;
   SourceLocation loc{};
 

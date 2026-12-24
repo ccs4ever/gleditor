@@ -1136,6 +1136,50 @@ std::vector<Recipe> recipes() {
            return HostAnswer{std::optional{request.arguments.front()}};
          });
        }});
+  // ext.lazy: a closure of no argument that adds 3 and 4, delayed, then
+  // demanded by each of the ways to demand it.
+  const auto lazily = [](const OpcodeKind demand) {
+    return [demand](Asm &a) {
+      const auto sum = a.blank();
+      const auto add = a.op(OpcodeKind::Add);
+      const auto ret = a.op(OpcodeKind::ReturnFrame);
+      a.in(add, a.num(3));
+      a.in(add, a.num(4));
+      a.out(add, sum);
+      a.link(add, ret);
+      const auto frame = a.env.vm.makeFrameDescriptor(FrameDescriptorSpec{
+          .entry = add, .locals = {sum}, .resultPorts = {sum}});
+      a.in(ret, frame.value());
+      const auto descriptor = a.env.vm.makeClosureDescriptor(
+          ClosureDescriptorSpec{.frameDescriptor    = frame.value(),
+                                .captureStreamCount = 0,
+                                .maxFormalCount     = 0});
+      const auto handle = a.blank();
+      const auto create = a.op(OpcodeKind::CreateClosure);
+      a.in(create, descriptor.value());
+      a.out(create, handle);
+      a.place(create);
+      const auto lazy  = a.blank();
+      const auto delay = a.op(OpcodeKind::Delay);
+      a.in(delay, handle);
+      a.out(delay, lazy);
+      a.place(delay);
+      const auto answer = a.blank();
+      const auto force  = a.op(demand);
+      a.in(force, lazy);
+      a.in(force, demand == OpcodeKind::UnifyLazy ? a.num(7) : a.num(0));
+      a.out(force, answer);
+      a.place(force);
+      a.halt({answer});
+    };
+  };
+  add({OpcodeKind::Delay, lazily(OpcodeKind::Force), std::nullopt,
+       Norm::Opaque});
+  add({OpcodeKind::Force, lazily(OpcodeKind::Force), std::nullopt,
+       Norm::Opaque});
+  add({OpcodeKind::ForceDeep, lazily(OpcodeKind::ForceDeep), std::nullopt,
+       Norm::Opaque});
+  add({OpcodeKind::UnifyLazy, lazily(OpcodeKind::UnifyLazy)});
 
   // Guards: a validator frame that copies its argument, pushed, checked and
   // popped.

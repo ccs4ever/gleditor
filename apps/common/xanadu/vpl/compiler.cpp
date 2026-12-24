@@ -448,6 +448,13 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
 }
 
 std::optional<CellRef> VPLCompiler::compileNode(const AstNode &node) {
+  const auto cell = compileReached(node);
+  if (!cell || !lazyLists_.contains(*cell)) return cell;
+  LowerContext ctx(*this);
+  return lower::readLazyList(ctx, *cell, std::nullopt);
+}
+
+std::optional<CellRef> VPLCompiler::compileReached(const AstNode &node) {
   if (optimize_) {
     auto folded = tryFoldConstant(node);
     if (folded) {
@@ -513,7 +520,10 @@ std::optional<CellRef> VPLCompiler::compileProgram(const Program &prog) {
   for (const auto &expr : prog.expressions()) {
     if (!expr)
       throw std::invalid_argument("VPL program contains a missing expression");
-    lastRes = compileNode(*expr);
+    // Only the last expression's value leaves the program, so only it is read
+    // to the end.
+    lastRes = expr == prog.expressions().back() ? compileNode(*expr)
+                                                : compileReached(*expr);
     if (!lastRes)
       throw std::invalid_argument("VPL expression has no VM-compiled result");
     lastResultCells_.clear();
@@ -649,8 +659,9 @@ CellRef VPLCompiler::compileVerb(const VerbExpr &expr) {
 }
 
 std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
+  // Naming a list another module gave lazily reads none of it.
   std::optional<CellRef> valCell =
-      expr.value() ? compileNode(*expr.value()) : std::nullopt;
+      expr.value() ? compileReached(*expr.value()) : std::nullopt;
   if (!valCell)
     throw std::invalid_argument("VPL assignment requires a compiled value");
   CellRef bindOp = emitOp(OpcodeKind::Bind, "#BIND " + expr.target());
@@ -784,7 +795,7 @@ VPLCompiler::compileImportedCall(const AstNode &node,
 std::optional<CellRef> VPLCompiler::compileFirst(const AstNode &node,
                                                  const std::int64_t limit) {
   if (const auto called = compileImportedCall(node, limit)) return called;
-  return compileNode(node);
+  return compileReached(node);
 }
 
 std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
@@ -1124,6 +1135,7 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
   varAxes_.clear();
   varReversed_.clear();
   varBounds_.clear();
+  lazyLists_.clear();
   rankAxes_.clear();
   rankReversed_.clear();
   rankBounds_.clear();
@@ -1200,6 +1212,10 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
         varBounds_[name]   = binding.bounds();
       }
     }
+    // A name from an earlier program may still hold a list lazily: its cell
+    // holds a reference to it.
+    if (cell && binding.axes().empty() && vm_.heldValue(*cell) != *cell)
+      lazyLists_.insert_or_assign(*cell, name);
     if (cell && binding.isEnclosed()) {
       enclosedCells_.insert(*cell);
       varEnclosed_.insert(name);

@@ -62,6 +62,7 @@ struct CompiledStatement {
 // fragment.hpp; forward-declared so the scalar API needs no
 // expand/checker includes.
 struct FragmentContext;
+struct PendingDelay;
 
 // §6.1's marking inventory item — one emitter-minted int64 ref cell
 // (a wing slot, a jump/branch/choice `reference`, a ref-box, a
@@ -218,6 +219,11 @@ public:
   // consumed and the context's sink cleared.
   [[nodiscard]] std::expected<void, std::vector<Diagnostic>>
   drainStatics(FragmentContext &context);
+
+  // Finishes the bodies of the program's `lazy e` expressions, once every
+  // def they may call is emitted.
+  [[nodiscard]] std::expected<void, Diagnostic>
+  finishDelays(std::vector<PendingDelay> &delays);
 
   // The program-image bookkeeping §6.6's programRef record reads: ops
   // minted in mint order (the canonical post-fold positions for a

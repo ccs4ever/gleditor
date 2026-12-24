@@ -609,13 +609,19 @@ needs that 1.0 left implicit: calling a sibling is `import "vql"` (a module whos
 query combinators), and the call runs in vlace's arena (§3), so a sibling invoked from vlace never
 writes persistently behind the type system's back.
 
-An import may name another language's export (module ABI extensions §9.3). A routine or generator is
-a curried function to the list of its answers. A Vprolog predicate is one too, and a call that
-writes all its arguments out may leave any of them open with `_`: `likes 1 _` is the list of what 1
-likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`. `_` is an expression
-only there. A VPL view is a value, the list of the cells it presents. Constructor values cross as
-logic terms and come back as constructors of the same name and arity. An unbound variable inside an
-answer is a value that vlace can only pass on.
+An import may name another language's export (module ABI extensions §9.3). A routine is a curried
+function, and a generator a curried function to the list of its answers. A Vprolog predicate is one
+too, and a call that writes all its arguments out may leave any of them open with `_`: `likes 1 _`
+is the list of what 1 likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`.
+`_` is an expression only there. A VPL view is a value, the list of the cells it presents.
+Constructor values cross as logic terms and come back as constructors of the same name and arity. An unbound
+variable inside an answer is a value that vlace can only pass on.
+
+An argument stays unevaluated where the export reads that parameter lazily, as every predicate does,
+and is evaluated before the call elsewhere. `take n`, `head`, `any p`, `fold f z` and `length`
+applied directly to a call of a generator ask it for its answers one at a time and stop when they
+have what they need, so `take 20 (seqn 100000000)` takes twenty steps; any other use of the call
+builds the list first. `fold` keeps every answer while it runs.
 
 A name may be renamed and given a signature, `import "lib:geo" (add as plus "Int Int -> Int")`; the
 call is then typed by it, and `T` as the answer is one value where a bare import answers a list. A
@@ -920,6 +926,7 @@ exports it (§7.1–§7.3) or the prelude ADT it belongs to. Signatures use the 
 | `List`, `[]`, `(:)`                                                  | `data List a = Nil \| Cons a (List a)`                 | prelude ADT (§5.1)            |
 | `IO`, `pure`, `(>>=)`, `(>>)`                                        | the `IO` monad (§6.5)                                  | `std:fun/io`                  |
 | `id`, `const`, `flip`, `(.)`, `($)`                                  | combinator basis                                       | `std:fun`                     |
+| `any`, `fold`                                                        | `(a -> Bool) -> List a -> Bool` / as `foldl`           | `std:fun`                     |
 | `fst`, `snd`                                                         | `(a, b) -> a` / `-> b`                                 | `std:fun`                     |
 | `map`, `filter`, `foldr`, `foldl`, `zip`                             | over `List`                                            | `std:functional`              |
 | `cons`, `head`, `tail`, `take`, `drop`, `repeat`, `iterate`          | lazy lists                                             | `std:fun` (§7.2)              |

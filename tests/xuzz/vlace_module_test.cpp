@@ -212,6 +212,7 @@ TEST(VlaceModuleTest, ThePreludeModuleFinishesIntoAContext) {
   // (ext.tail-call, design §8.8); a runtime that would link it enables the
   // extension, as core §7.11 and the extension design require by name.
   context.runtime->enableExtension("ext.tail-call");
+  context.runtime->enableExtension("ext.lazy");
   const auto made = module->finish(*context.context, {});
   ASSERT_TRUE(made) << made.error().message;
   const auto info = context.context->inspect(*made);

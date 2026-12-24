@@ -6,13 +6,8 @@
 #include "common/xanadu/vortex/view_cells.hpp"
 
 namespace zigzag::vortex {
-namespace {
-
-/// Whether @p cell is a closure value root: its claim link names a cell whose
-/// text is the closure value claim. Bounded by the tag's own length, so a long
-/// text is no tag.
-[[nodiscard]] bool isClosureValueRoot(const VortexCore &core,
-                                      const CellRef cell) {
+// Bounded by the tag's own length, so a long text is no tag.
+bool isClosureValueRoot(const VortexCore &core, const CellRef cell) {
   const auto claim = core.dims().runtimeObjectClaim;
   if (!claim) return false;
   const auto &arena = core.arena();
@@ -23,8 +18,6 @@ namespace {
   return bytes == closureValueClaimText.size() &&
          arena.textOf(*kind) == closureValueClaimText;
 }
-
-} // namespace
 
 void witnessClosureRoot(VortexCore &core, const CellRef root) {
   auto &arena     = core.arena();

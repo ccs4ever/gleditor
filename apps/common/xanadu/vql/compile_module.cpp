@@ -182,6 +182,11 @@ std::optional<abi::Signature> signatureOf(const DefDeclaration &definition) {
   for (const auto &parameter : definition.params) {
     if (!parameter.type || parameter.isVariadic || parameter.defaultValue)
       return std::nullopt;
+    // The def itself checks a lazy value, when it reads one.
+    if (parameter.isLazy) {
+      out.parameters.emplace_back();
+      continue;
+    }
     auto values = valuesOf(*parameter.type);
     out.parameters.push_back(
         {.type    = std::move(values.type),
@@ -272,6 +277,11 @@ VQLCompiler::recordModule(const CompilationOptions &options,
                        .frameSignature = true};
     if (const auto signature = signatureOf(definition))
       record.payloads.push_back(abi::signaturePayload(core_, *signature));
+    std::vector<bool> lazyFormals;
+    for (const auto &parameter : definition.params)
+      lazyFormals.push_back(parameter.isLazy);
+    if (std::ranges::contains(lazyFormals, true))
+      record.payloads.push_back(abi::lazyFormalsPayload(core_, lazyFormals));
     checked(builder.addExport(record));
   }
 

@@ -32,6 +32,7 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
@@ -190,13 +191,12 @@ inline constexpr std::array kFrameLimitRows{
 };
 
 /// Bounds on evaluating a lazy value fully (design "Lazy values across the
-/// Vortex frontends", ext.lazy). The VM holds them for the frontends that
-/// evaluate such values today and for its own ForceDeep later; it enforces
-/// none of them itself yet.
+/// Vortex frontends", ext.lazy). ForceDeep enforces them where it runs.
 struct LazyLimits {
-  /// How many parts (constructor values, list cells, scalars) one value may
-  /// have when it is evaluated fully, as a VLACE answer handed to another
-  /// language is. VLACE reads it when it builds a module.
+  /// How many parts (constructor values, list cells, scalars) of one value may
+  /// come out of lazy values when it is evaluated fully, as a VLACE answer
+  /// handed to another language is. A part that was already there is not
+  /// counted.
   std::size_t maxDeepNodes{10'000};
   bool operator==(const LazyLimits &) const = default;
 };
@@ -208,12 +208,37 @@ inline constexpr std::array kLazyLimitRows{
         "answer handed to another language is, before the call stops and "
         "says the value may be infinite",
         "each list element costs about 130 cells against "
-        "vortex.call.max_cells; "
-        "a VLACE module reads it when it is built"),
+        "vortex.call.max_cells"),
 };
 
 /// How ApplyClosure obtains positional actuals independently of context.
 enum class ClosureCallMode : std::uint8_t { Explicit, Contextual };
+
+/// What a call's mode operand may say beside its ClosureCallMode (ext.lazy):
+/// the form of answer the caller can take. A callee reads it through
+/// ClosureInputSource::AnswerMode; one that does not answers as it always has,
+/// fully evaluated. The answer is evaluated to its outermost layer, and its
+/// parts may be lazy values.
+inline constexpr std::int64_t callAnswerLazy = 2;
+/// With callAnswerLazy: an answer that is a list gives its elements one at a
+/// time, the next when the caller backtracks into the call, instead of itself.
+inline constexpr std::int64_t callAnswerEach = 4;
+
+/// The ClosureCallMode in a call's mode operand, or nullopt when it is not
+/// one.
+[[nodiscard]] constexpr std::optional<ClosureCallMode>
+callModeOf(const std::int64_t raw) noexcept {
+  constexpr std::int64_t answers = callAnswerLazy | callAnswerEach;
+  if ((raw & answers) == callAnswerEach) return std::nullopt;
+  switch (raw & ~answers) {
+  case static_cast<std::int64_t>(ClosureCallMode::Explicit):
+    return ClosureCallMode::Explicit;
+  case static_cast<std::int64_t>(ClosureCallMode::Contextual):
+    return ClosureCallMode::Contextual;
+  default:
+    return std::nullopt;
+  }
+}
 
 /// Descriptor mapping from the invocation inputs to native frame ports.
 /// Capture and Applied keep their original wire ordinals.
@@ -227,7 +252,10 @@ enum class ClosureInputSource : std::uint8_t {
   /// The closure being applied, as one cell: lets a body apply the closure it
   /// is the body of without any cell naming itself (a closure that stored its
   /// own root would be a cycle; this one is supplied by the call).
-  Self
+  Self,
+  /// The mode operand of the call, as one cell, for a body whose answer
+  /// depends on what the caller can take (callAnswerLazy).
+  AnswerMode
 };
 
 struct ClosureFrameInput {
@@ -651,6 +679,62 @@ struct Collection {
   CellRef op{noCell};
   std::string what;
 };
+/// One Force, ForceDeep or UnifyLazy that is waiting for the body of a lazy
+/// value to return (ext.lazy). The op runs again when it does, finds this,
+/// and goes on from here. A choice point keeps its own hold on it, as it does
+/// on the frames, so backtracking into or past a body restores it; a run that
+/// is held by a choice point is copied before it is changed.
+struct LazyRun {
+  LazyRun()                           = default;
+  LazyRun(const LazyRun &)            = default;
+  LazyRun &operator=(const LazyRun &) = delete;
+  /// Unlinks the outer runs one at a time: they nest as deep as frames do.
+  ~LazyRun() {
+    auto next = std::move(outer);
+    while (next && next.use_count() == 1) next = std::move(next->outer);
+  }
+
+  CellRef op{noCell};
+  /// The activation the op runs in, or none outside every frame.
+  std::optional<std::uint64_t> activation;
+  /// The choice depth when the op began: a finished body is cut back to it.
+  std::size_t base{0};
+  /// LazyMode::Trap: a body that fails is a fault, not a failure of the op.
+  bool trap{false};
+  /// lazyHeldOperand and lazyHeldResult, as the mode operand gave them.
+  bool heldOperand{false};
+  bool heldResult{false};
+  /// Whether the answer is a stream, because the operand was one.
+  bool stream{false};
+  /// The cursor's innermost name binding when the running body began. A body's
+  /// bindings are its own: the names of whoever forced it come back after it.
+  std::optional<CellRef> bindings;
+  /// The lazy cells whose one value the running body is to give, outermost
+  /// first: a body that answers another lazy value extends the chain.
+  std::vector<CellRef> chain;
+  /// Force and ForceDeep: the operand's cells, how many are evaluated, and
+  /// their values.
+  std::vector<CellRef> items;
+  std::size_t next{0};
+  std::vector<CellRef> values;
+  /// ForceDeep: the cells still to look at, the last one first, the values
+  /// already looked at, and how many parts there were.
+  /// @p lazy marks a part that a lazy value gave, which is what the limit
+  /// counts: only evaluation can go on for ever.
+  struct Part {
+    CellRef cell{noCell};
+    bool lazy{false};
+  };
+  std::vector<Part> parts;
+  std::unordered_set<CellRef> seen;
+  std::size_t partCount{0};
+  /// UnifyLazy: the pairs still to unify, the last one first.
+  std::vector<std::pair<CellRef, CellRef>> pairs;
+  /// The run this one's body is inside, if any.
+  std::shared_ptr<LazyRun> outer;
+};
+using LazyRunMap = std::unordered_map<CellRef, std::shared_ptr<LazyRun>>;
+
 using ImageCallMap =
     std::unordered_map<CellRef, std::shared_ptr<const ImageCallStack>>;
 /// The combinations of a call into image code still to run when an argument
@@ -684,7 +768,7 @@ struct ImageCallResume {
  *
  * The resume pair is one row in two entries (resumeTokenIds_, keyed by cell,
  * and resumeValues_, keyed by token id and naming cells in its value), so the
- * macro has 20 entries for 19 rows. Adding a table here adds it to every site
+ * macro has 21 entries for 20 rows. Adding a table here adds it to every site
  * the macro generates: the members, the ChoicePoint fields, the snapshot view,
  * the restore, the stream handover, forEachCellKeyedTable, pruneAssemblyState,
  * forgetCells and rekeyAfterReclaim.
@@ -729,6 +813,8 @@ struct ImageCallResume {
   X(resumeValues_, resumeValues, ResumeValueMap, Transient, Unrestored,        \
     NoStreamGroup, NotBackingKeyed)                                            \
   X(imageCalls_, imageCalls, ImageCallMap, Transient, Restored, NoStreamGroup, \
+    NotBackingKeyed)                                                           \
+  X(lazyRuns_, lazyRuns, LazyRunMap, Transient, Restored, NoStreamGroup,       \
     NotBackingKeyed)
 
 // Selectors the generated sites paste a flag onto: VORTEX_CELL_TABLE_<flag>(x)
@@ -801,7 +887,7 @@ inline constexpr std::size_t restoredCellTables =
 
 // ChoicePoint holds eleven fields of its own plus one per Restored table, so a
 // table field written into ChoicePoint by hand, outside the macro, fails here.
-static_assert(detail::restoredCellTables == 15);
+static_assert(detail::restoredCellTables == 16);
 static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
               11 + detail::restoredCellTables);
 
@@ -1231,11 +1317,13 @@ public:
   };
   /// The context checks a call into image code (the link, the calling
   /// instance's image, its sandbox), makes ready what @p arguments need, and
-  /// answers the plan. None installed makes such a call refuse
-  /// by name.
+  /// answers the plan. None installed makes such a call refuse by name.
+  /// @p lazyAnswer: the call takes an answer that is lazy, or holds lazy
+  /// parts, as it is (callAnswerLazy).
   using ImageLinkPlanner =
       std::function<std::expected<ImageCallPlan, ImageLinkFailure>(
-          CellRef binding, const std::vector<CellValue> &arguments)>;
+          CellRef binding, const std::vector<CellValue> &arguments,
+          bool lazyAnswer)>;
   VortexVM *setImageLinkPlanner(const ImageLinkPlanner &planner);
   /// A plain run has no instance whose image an image callee could run in:
   /// the context makes a scratch instance of @p module (and its closure)
@@ -1254,6 +1342,15 @@ public:
   VortexVM *setPlainValuePreparer(const PlainValuePreparer &preparer);
   [[nodiscard]] std::optional<std::string>
   preparePlainValue(CellRef binding, std::string_view payload);
+  /// ext.lazy: whether the code of a lazy value whose closure is made from
+  /// @p descriptor may run now. The context answers for code that belongs to a
+  /// module: one that was revoked or superseded since it handed the value over,
+  /// or that the running instance's sandbox does not cover, refuses. Asked each
+  /// time a body is about to run, and never for a value already evaluated. None
+  /// installed allows every body.
+  using LazyOwnerCheck =
+      std::function<std::optional<ImageLinkFailure>(CellRef descriptor)>;
+  VortexVM *setLazyOwnerCheck(const LazyOwnerCheck &check);
   /// Called when an outermost run() returns (one not nested in a step).
   using RunEndHook = std::function<void()>;
   VortexVM *setRunEndHook(const RunEndHook &hook);
@@ -1262,7 +1359,7 @@ public:
   /// values need.
   class RunGroup {
   public:
-    explicit RunGroup(VortexVM &vm) : vm_(vm) { ++vm_.runDepth_; }
+    explicit RunGroup(VortexVM &vm);
     RunGroup(const RunGroup &)            = delete;
     RunGroup &operator=(const RunGroup &) = delete;
     ~RunGroup();
@@ -1272,6 +1369,33 @@ public:
   };
   /// How many LinkedCallEach calls into image code are running on @p cursor.
   [[nodiscard]] std::size_t imageCallDepth(CellRef cursor) const noexcept;
+  /// The lazy value @p cell is, seen through the variables bound to it, or
+  /// nullopt when it is an ordinary value (lazy_value.hpp).
+  [[nodiscard]] std::optional<LazyCell> lazyCell(CellRef cell) const;
+  /// The cells a finished lazy value remembers: the memo its +d.thunk names.
+  [[nodiscard]] std::vector<CellRef> lazyMemo(const LazyCell &lazy) const;
+  /// The one value @p cell stands for when nothing has to run to read it: the
+  /// cell itself, or a finished lazy value's memo. nullopt for a lazy value
+  /// that has not been evaluated, and for one that holds no or many values.
+  [[nodiscard]] std::optional<CellRef> settledValue(CellRef cell) const;
+  /// What @p cell stands for in a language that holds a term, a function or a
+  /// lazy value as a reference in a cell of its own (lazyHeldOperand): the one
+  /// it names, or @p cell itself.
+  [[nodiscard]] CellRef heldValue(CellRef cell) const;
+  /// A fresh suspended lazy value whose body is the closure @p code, which
+  /// takes no argument: what Delay makes.
+  [[nodiscard]] CellRef makeLazy(CellRef code);
+  /// How many times a Force ran a body whose value it had already remembered
+  /// once, and backtracking had taken back; and how many bodies ran at all.
+  /// The measure of what undoing memos costs (design, rule 6).
+  struct LazyCounts {
+    std::uint64_t bodies{0};
+    std::uint64_t repeated{0};
+  };
+  [[nodiscard]] LazyCounts lazyCounts() const noexcept { return lazyCounts_; }
+  /// Counts repeats from here on, which keeps the cells it has seen
+  /// evaluated; off by default, when only bodies are counted.
+  VortexVM *countLazyRepeats(bool on);
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
 
@@ -1294,6 +1418,31 @@ private:
   /// an ApplyClosure for a closure descriptor.
   ExecutionResult executeLinkedCall(CellRef opcode, CellRef cursor,
                                     bool each = false);
+  /// Force, ForceDeep and UnifyLazy (ext.lazy); vortex_lazy.cpp.
+  ExecutionResult executeLazyOpcode(OpcodeKind kind, CellRef opcode,
+                                    CellRef cursor);
+  /// What asking for a value came to: its cells, or none yet, because its
+  /// body has been started and the op runs again when it returns.
+  struct LazyAnswer {
+    bool ready{false};
+    std::vector<CellRef> cells;
+  };
+  /// The value of @p cell for the op @p run is, starting its body when it has
+  /// one to run. @p slot is the op's result slot, which the body answers in.
+  std::expected<LazyAnswer, ExecutionResult>
+  demand(LazyRun &run, CellRef cell, CellRef slot, CellRef cursor);
+  /// Every lazy cell in @p chain becomes finished, with @p cells as its value.
+  void settleLazy(std::span<const CellRef> chain,
+                  std::span<const CellRef> cells);
+  /// ForceDeep's walk: whether it is finished, or a body has been started.
+  std::expected<bool, ExecutionResult> forceParts(LazyRun &run, CellRef slot,
+                                                  CellRef cursor);
+  [[nodiscard]] static std::int64_t nextLazyEpoch() noexcept;
+  /// The innermost lazy run on @p cursor, or nullptr.
+  [[nodiscard]] const LazyRun *lazyRun(CellRef cursor) const noexcept;
+  /// Throws LazyBodyFailed when backtracking on @p cursor would leave the
+  /// body of a Force in Trap mode.
+  void refuseTrappedFailure(CellRef cursor) const;
   ExecutionResult stepImpl(CellRef cursor);
   ExecutionResult invokeFramePrepared(
       CellRef descriptorCell, std::span<const PreparedFrameArgument> arguments,
@@ -1360,6 +1509,9 @@ private:
   [[nodiscard]] std::optional<std::uint64_t>
   currentActivationId(CellRef cursor) const;
   [[nodiscard]] CellRef runtimeSlot(CellRef slot) const;
+  /// The value of @p cell, a program cell an op reaches along a rank and not
+  /// as an operand: the running frame's own copy when it is one of its locals.
+  [[nodiscard]] std::optional<CellValue> renderFrameCell(CellRef cell) const;
   [[nodiscard]] bool isGroupsPort(CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
@@ -1502,6 +1654,9 @@ private:
     std::string_view who;
     CellRef handle{};
     ClosureCallMode mode{ClosureCallMode::Explicit};
+    /// The cell the mode was read from, for an AnswerMode input; none for a
+    /// call that takes a fully evaluated answer.
+    std::optional<CellRef> modeCell{std::nullopt};
     CellRef context{};
     std::span<const CellRef> arguments;
     /// One slot per argument holding its label; null when every argument is
@@ -1532,7 +1687,16 @@ private:
   ImageLinkPlanner imageLinkPlanner_;
   PlainImagePreparer plainImagePreparer_;
   PlainValuePreparer plainValuePreparer_;
+  LazyOwnerCheck lazyOwnerCheck_;
   RunEndHook runEndHook_;
+  /// The running state of a lazy value whose body this run started. A new
+  /// one for each outermost run, and never one another VM used, so a value
+  /// left running by a run that stopped reads as suspended.
+  std::int64_t lazyEpoch_{nextLazyEpoch()};
+  LazyCounts lazyCounts_;
+  std::optional<
+      std::unordered_map<CellRef, std::optional<ArenaManifold::ReleaseEpoch>>>
+      lazySeen_;
   /// How many run() calls are on the C++ stack.
   std::size_t runDepth_{0};
   /// Open collections (collecting image calls and Collects), per cursor,
@@ -1586,8 +1750,9 @@ private:
   /// The live image calls on @p cursor, or nullptr.
   [[nodiscard]] const ImageCallStack *liveImageCalls(CellRef cursor) const;
   /// The choice depth below which the code running on the active cursor may
-  /// not cut: the base of the image call live on top of it, if any.
-  [[nodiscard]] std::size_t imageCallFloor() const noexcept;
+  /// not cut: the base of the image call or the lazy body it is inside, if
+  /// any, whichever is innermost.
+  [[nodiscard]] std::size_t calleeCutFloor() const noexcept;
   friend class ContractContext;
   struct ResumeValue {
     CellRef tokenCell{noCell};

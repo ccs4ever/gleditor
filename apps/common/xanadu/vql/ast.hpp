@@ -555,6 +555,8 @@ struct LambdaParam {
   std::shared_ptr<TypeExpr> type{nullptr}; ///< "$p: Cell { ... }"
   std::shared_ptr<ValueExpr> defaultValue{nullptr};
   bool isVariadic{false};
+  /// `$x: lazy Int`: the actual is evaluated when the body first looks at it.
+  bool isLazy{false};
 };
 
 struct PathLambda {

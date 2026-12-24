@@ -66,6 +66,15 @@ length xs = case xs of
   [] => 0 ;
   (h : t) => 1 + length t ;
 
+fold f z xs = foldl f z xs ;
+
+any p xs = case xs of
+  [] => False ;
+  (h : t) => if p h then True else any p t ;
+
+head xs = case xs of
+  (h : t) => h ;
+
 append xs ys = case xs of
   [] => ys ;
   (h : t) => h : append t ys ;

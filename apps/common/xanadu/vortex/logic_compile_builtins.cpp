@@ -122,8 +122,10 @@ void emitRaise(CompileContext &ctx, Chain &chain, std::string message) {
 [[nodiscard]] CellRef emitVariableLeaf(CompileContext &ctx, FrameScope &scope,
                                        Chain &chain, CellRef variable,
                                        const std::string &site) {
-  const CellRef slot    = variableSlot(ctx, scope, chain, variable);
-  const CellRef bound   = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+  const CellRef slot = variableSlot(ctx, scope, chain, variable);
+  const CellRef bound =
+      emitForced(ctx, scope, chain,
+                 op1(ctx, scope, chain, OpcodeKind::Deref, slot), false);
   const CellRef numeric = emitNumericTest(ctx, scope, chain, bound);
 
   // The call goal is built over two fresh placeholder variables that are then
@@ -344,7 +346,9 @@ void emitTypeTest(CompileContext &ctx, FrameScope &scope, Chain &chain,
   }
   const CellRef term = emitTerm(ctx, scope, chain, argument);
   if (key.name == kNumberTest) {
-    const CellRef bound = op1(ctx, scope, chain, OpcodeKind::Deref, term);
+    const CellRef bound =
+        emitForced(ctx, scope, chain,
+                   op1(ctx, scope, chain, OpcodeKind::Deref, term), false);
     emitFailUnless(ctx, scope, chain,
                    emitNumericTest(ctx, scope, chain, bound));
     return;
@@ -389,7 +393,9 @@ void emitPrinting(CompileContext &ctx, FrameScope &scope, Chain &chain,
                   const std::span<const CellRef> args) {
   std::vector<CellRef> inputs{
       emitConstant(ctx, chain, std::string{kOutputService})};
-  if (!args.empty()) inputs.push_back(emitTerm(ctx, scope, chain, args[0]));
+  if (!args.empty())
+    inputs.push_back(emitForced(ctx, scope, chain,
+                                emitTerm(ctx, scope, chain, args[0]), true));
   if (key.name == kWriteLine || key.name == kNewLine)
     inputs.push_back(emitConstant(ctx, chain, std::string{"\n"}));
   appendOp(ctx, chain, OpcodeKind::HostRequest, inputs);
@@ -467,7 +473,11 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
                        .label        = std::move(label),
                        .binding      = std::nullopt,
                        .image        = link.image,
+                       .lazyAnswers  = link.lazyAnswers,
+                       .lazyFormals  = {},
                        .predicate    = link.predicate()};
+  for (std::size_t formal = 0; formal < link.maxFormals; ++formal)
+    out.lazyFormals.push_back(link.takesLazy(formal));
   if (!out.closure) {
     const auto frame = vm.frameDescriptor(link.descriptor);
     if (!frame) return std::nullopt;
@@ -503,7 +513,8 @@ namespace {
 /// when it is still unbound.
 [[nodiscard]] CellRef emitBoundVariable(CompileContext &ctx, FrameScope &scope,
                                         Chain &chain, const CellRef variable,
-                                        const std::string &site) {
+                                        const std::string &site,
+                                        const bool whole) {
   const CellRef slot  = variableSlot(ctx, scope, chain, variable);
   const CellRef bound = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
   const CellRef open  = op1(ctx, scope, chain, OpcodeKind::IsVar, bound);
@@ -513,7 +524,7 @@ namespace {
             "instantiation error: " + render(ctx, variable) +
                 " is unbound in " + site);
   placeLabel(ctx, chain, ready);
-  return bound;
+  return whole ? emitForced(ctx, scope, chain, bound, true) : bound;
 }
 
 constexpr std::string_view kTrueAtom  = "true";
@@ -611,8 +622,19 @@ constexpr std::string_view kFalseAtom = "false";
 } // namespace
 
 void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
-                     const CellRef target, const CellRef item) {
+                     const CellRef target, const CellRef item,
+                     const bool mayBeLazy) {
   const Label done = newLabel(ctx);
+  if (mayBeLazy) {
+    // One not evaluated is unified as it is: a Boolean it gives later unifies
+    // with the atom.
+    const Label known = newLabel(ctx);
+    emitBranchUnless(ctx, chain, emitIsUnevaluated(ctx, scope, chain, item),
+                     known);
+    emitUnifyOrFail(ctx, scope, chain, target, item);
+    emitJump(ctx, chain, done);
+    placeLabel(ctx, chain, known);
+  }
   for (const bool truth : {true, false}) {
     const Label other  = newLabel(ctx);
     const CellRef same = op2(ctx, scope, chain, OpcodeKind::Eq, item,
@@ -679,22 +701,52 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     const auto actual = ctx.stdlib.deref(args[i]);
     if (!actual) throw LogicRefusal("argument of " + site + " is not a cell");
     CellRef value{};
-    if (foreign.predicate)
+    if (foreign.predicate) {
       value = emitTerm(ctx, scope, chain, *actual);
-    else if (i < foreign.parameters.size() &&
-             foreign.parameters[i].kind == abi::SignatureType::Kind::Function)
+      // The frame of a signed call looks at an argument it has a type for.
+      if (i < foreign.lazyFormals.size() && !foreign.lazyFormals[i])
+        value = emitForced(ctx, scope, chain, value, true);
+    } else if (i < foreign.parameters.size() &&
+               foreign.parameters[i].kind ==
+                   abi::SignatureType::Kind::Function) {
       value =
           emitFunctionValue(ctx, scope, chain, *actual, foreign.parameters[i]);
-    else if (ctx.stdlib.isVar(*actual))
+    } else if (ctx.lazy && ctx.stdlib.isVar(*actual) &&
+               i < foreign.lazyFormals.size() && foreign.lazyFormals[i]) {
+      // A lazy value goes over as it is where the callee takes one.
+      value                = newLocal(ctx, scope);
+      const Label evaluate = newLabel(ctx);
+      const Label done     = newLabel(ctx);
+      const CellRef slot   = variableSlot(ctx, scope, chain, *actual);
+      const CellRef held   = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+      const std::array<CellRef, 1> out{value};
+      const auto give = [&](const CellRef from) {
+        const std::array<CellRef, 1> in{from};
+        appendOp(ctx, chain, OpcodeKind::CopyCellRefs, in, out);
+      };
+      emitBranchUnless(ctx, chain, emitIsUnevaluated(ctx, scope, chain, slot),
+                       evaluate);
+      give(held);
+      emitJump(ctx, chain, done);
+      placeLabel(ctx, chain, evaluate);
+      give(emitBooleanArgument(
+          ctx, scope, chain,
+          emitBoundVariable(ctx, scope, chain, *actual, site, false)));
+      placeLabel(ctx, chain, done);
+    } else if (ctx.stdlib.isVar(*actual)) {
       value = emitBooleanArgument(
           ctx, scope, chain,
-          emitBoundVariable(ctx, scope, chain, *actual, site));
-    else if (isArithmetic(ctx, *actual))
+          emitBoundVariable(ctx, scope, chain, *actual, site, true));
+    } else if (isArithmetic(ctx, *actual)) {
       value = emitEval(ctx, scope, chain, *actual, site);
-    else if (const auto truth = booleanAtom(ctx, *actual))
+    } else if (const auto truth = booleanAtom(ctx, *actual)) {
       value = emitConstant(ctx, chain, *truth);
-    else
-      value = emitTerm(ctx, scope, chain, *actual);
+    } else {
+      const bool lazily =
+          i < foreign.lazyFormals.size() && foreign.lazyFormals[i];
+      const CellRef term = emitTerm(ctx, scope, chain, *actual);
+      value = lazily ? term : emitForced(ctx, scope, chain, term, true);
+    }
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
     // A routine's stream port takes a list; a function's takes its values.
     const bool listPort = i < foreign.cellPorts.size() && !cellPort;
@@ -737,8 +789,12 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
       appendOp(ctx, chain, OpcodeKind::CreateClosure, descriptor, closureOut);
     }
     inputs.push_back(closure);
-    inputs.push_back(emitConstant(
-        ctx, chain, static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+    auto mode = static_cast<std::int64_t>(ClosureCallMode::Explicit);
+    if (ctx.lazy && foreign.lazyAnswers)
+      mode |= callAnswerLazy | callAnswerEach;
+    else if (ctx.lazy && foreign.predicate)
+      mode |= callAnswerLazy;
+    inputs.push_back(emitConstant(ctx, chain, mode));
     inputs.push_back(streamOf(std::nullopt));
     inputs.push_back(
         emitConstant(ctx, chain, static_cast<std::int64_t>(actuals.size())));
@@ -757,7 +813,8 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const CellRef item =
       foreign.streamAnswer ? emitEachItem(ctx, scope, chain, answer) : answer;
   const CellRef target = emitTerm(ctx, scope, chain, args.back());
-  emitUnifyAnswer(ctx, scope, chain, target, item);
+  emitUnifyAnswer(ctx, scope, chain, target, item,
+                  foreign.lazyAnswers && ctx.lazy);
 }
 
 } // namespace zigzag::vortex::logic

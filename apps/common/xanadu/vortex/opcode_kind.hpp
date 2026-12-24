@@ -475,6 +475,30 @@ enum class OpcodeKind : std::uint8_t {
   // VortexVM::answerRequest. Backtracking takes back the answer, never what
   // the host did. Appended to preserve persisted opcode-kind integers.
   HostRequest,
+  // ext.lazy: a fresh suspended lazy value. In: one closure handle that takes
+  // no argument. Out: a reference to a new cell whose scalar is the state
+  // (lazy_value.hpp) and whose +d.thunk names the closure. Appended to
+  // preserve persisted opcode-kind integers.
+  Delay,
+  // ext.lazy: the value of each cell operand 0 names, evaluated as far as its
+  // outermost layer. In: the value (a cell or a stream), then the mode, which
+  // says what a failure inside a lazy body means (LazyMode: Propagate fails
+  // the forcing expression, Trap is a LazyFailed fault). A cell that is not
+  // lazy is its own value. A lazy one runs its closure to the first answer,
+  // commits to it, and remembers it. Appended to preserve persisted
+  // opcode-kind integers.
+  Force,
+  // ext.lazy: Force, and then every part of the value, through the argument
+  // ranks of its terms, up to vortex.lazy.max_deep_nodes parts. A part whose
+  // value is a scalar becomes that scalar in place. Closures are left alone.
+  // Operands as Force's. Appended to preserve persisted opcode-kind integers.
+  ForceDeep,
+  // ext.lazy: Unify over terms whose parts may be lazy. In: the two terms.
+  // Out: whether they unify. A lazy part is forced only when it meets
+  // something that is not an unbound variable, one layer at a time; a failure
+  // inside a lazy body fails the goal. Appended to preserve persisted
+  // opcode-kind integers.
+  UnifyLazy,
 };
 
 } // namespace zigzag::vortex

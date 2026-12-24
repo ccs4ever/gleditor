@@ -1595,6 +1595,12 @@ std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
   }
   const std::size_t base = vm_.choiceDepth();
   const CellRef cursor   = vm_.spawnCursor(entryOp, name);
+  // A generator may walk streams (an import's answers, a lazy value's
+  // captures), and a cursor can take the stream tables only while no choice
+  // point stands: before the sentinel.
+  if (const auto owner = vm_.streamOwner();
+      base == 0 && (!owner || !vm_.getCursorOpcode(*owner)))
+    vm_.setStreamOwner(cursor);
   // The sentinel frame sits beneath the generator's own: when the sequence
   // runs dry the drain lands on it -- a Halt -- instead of consuming choice
   // points that are not this activation's.

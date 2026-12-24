@@ -22,6 +22,7 @@
  * binding row of the manifest. A plain compile has no manifest: the callee's
  * descriptor is on this core, so the call enters it directly.
  */
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <stdexcept>
@@ -559,11 +560,12 @@ const abi::ImportTarget &callee(LowerContext &ctx, const std::string &name,
 
 /// The call of @p target with a stream for each argument, its answers in a
 /// fresh stream. @p limit, where it is not zero, is how many answers the
-/// callee is asked for.
+/// callee is asked for. @p form adds to the call's mode what form of answer it
+/// takes (ext.lazy).
 CellRef answersOf(LowerContext &ctx, const std::string &name,
                   const abi::ImportTarget &target,
                   const std::span<const CellRef> actuals,
-                  const std::int64_t limit = 0) {
+                  const std::int64_t limit = 0, const std::int64_t form = 0) {
   const auto &link = target.link;
   auto &arena      = ctx.core().arena();
   // A plain run calls image code through a link site of its own, in a
@@ -648,8 +650,8 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
                                                  : OpcodeKind::LinkedCall,
                                  label);
     ctx.emitInput(call, entered);
-    ctx.emitInputConstant(call,
-                          static_cast<std::int64_t>(ClosureCallMode::Explicit));
+    ctx.emitInputConstant(
+        call, static_cast<std::int64_t>(ClosureCallMode::Explicit) | form);
     ctx.emitInput(call, context);
     ctx.emitInputConstant(call, static_cast<std::int64_t>(actuals.size()));
     for (const CellRef actual : actuals) {
@@ -752,15 +754,159 @@ CellRef inFreshCell(LowerContext &ctx, CellRef value) {
   return cell;
 }
 
+/// The one value in @p answers, whole and lazy: held in a cell, and read as far
+/// as a verb reaches.
+CellRef heldLazily(LowerContext &ctx, const std::string &name,
+                   const CellRef answers,
+                   const std::span<const CellRef> operands) {
+  const auto [item, present] = firstOf(ctx, answers);
+  assertCell(ctx, present, "#IMPORT_ANSWERED",
+             "VPL imported verb " + name + " gave no answer");
+  const auto held = ctx.core().arena().makeCell();
+  const auto hold = ctx.emitOp(OpcodeKind::Force, "#IMPORT_HOLD");
+  ctx.emitInput(hold, item);
+  ctx.emitInputConstant(
+      hold, static_cast<std::int64_t>(zigzag::vortex::LazyMode::Trap) |
+                zigzag::vortex::lazyHeldOperand |
+                zigzag::vortex::lazyHeldResult);
+  ctx.emitOutput(hold, held);
+  ctx.markLazyList(held, name);
+  emit::mergeRankInputDependencies(ctx, held, operands);
+  return held;
+}
+
 } // namespace
+
+CellRef readLazyList(LowerContext &ctx, const CellRef list,
+                     const std::optional<CellRef> count,
+                     const std::string_view tooFew) {
+  using zigzag::vortex::LazyMode;
+  // A VPL expression has no failure, so one inside a lazy value is a fault.
+  constexpr std::int64_t mode = static_cast<std::int64_t>(LazyMode::Trap) |
+                                zigzag::vortex::lazyHeldOperand;
+  auto &arena      = ctx.core().arena();
+  const auto grab  = ctx.core().dims().grab;
+  const auto step  = ctx.core().dims().step;
+  const auto force = [&](const OpcodeKind kind, const std::string_view label,
+                         const CellRef from, const CellRef to) {
+    const auto op = ctx.emitOp(kind, label);
+    ctx.emitInput(op, from);
+    ctx.emitInputConstant(op, mode);
+    ctx.emitOutput(op, to);
+  };
+  const auto follow = [&](const CellRef from, const zigzag::DimRef dim) {
+    const auto out = arena.makeCell();
+    const auto op  = ctx.emitOp(OpcodeKind::Link, "#LAZY_LIST_FIELD");
+    ctx.emitInput(op, from);
+    ctx.emitInput(op, dim);
+    ctx.emitInputConstant(op, std::int64_t{1});
+    ctx.emitOutput(op, out);
+    return out;
+  };
+
+  const std::string verb = ctx.lazyListVerb(list);
+  const auto result  = beginResult(ctx, ctx.resolveDimension(kResultDimension));
+  const auto current = arena.makeCell();
+  // All of a list is evaluated under the limit first, so one with no end says
+  // so instead of filling the arena.
+  force(count ? OpcodeKind::Force : OpcodeKind::ForceDeep, "#LAZY_LIST_OPEN",
+        list, current);
+  std::optional<CellRef> left;
+  if (count) {
+    const auto box = ctx.emitOp(OpcodeKind::BoxScalar, "#LAZY_LIST_LEFT");
+    left           = arena.makeCell();
+    ctx.emitInput(box, *count);
+    ctx.emitOutput(box, *left);
+  }
+  const auto took = [&] {
+    if (left)
+      emit::copyValue(ctx,
+                      emitBinaryOp(ctx, OpcodeKind::Sub, "#LAZY_LIST_TOOK",
+                                   *left, std::int64_t{1}),
+                      *left);
+  };
+  const auto top     = emit::mintLabel(ctx, "#LAZY_LIST_NEXT");
+  const auto scalar  = emit::mintLabel(ctx, "#LAZY_LIST_SCALAR");
+  const auto single  = emit::mintLabel(ctx, "#LAZY_LIST_SINGLE");
+  const auto end     = emit::mintLabel(ctx, "#LAZY_LIST_END");
+  const auto element = arena.makeCell();
+  emit::placeLabel(ctx, top);
+  if (left)
+    emit::branchIfFalse(ctx,
+                        emitBinaryOp(ctx, OpcodeKind::Gt, "#LAZY_LIST_MORE",
+                                     *left, std::int64_t{0}),
+                        end, "#LAZY_LIST_IF_MORE");
+  const auto head = follow(current, grab);
+  emit::branchIfFalse(
+      ctx,
+      emitBinaryOp(ctx, OpcodeKind::SameCell, "#LAZY_LIST_ANY", head, head),
+      scalar, "#LAZY_LIST_IF_ANY");
+  emit::branchIfFalse(ctx,
+                      emitBinaryOp(ctx, OpcodeKind::Eq, "#LAZY_LIST_IS_LIST",
+                                   current, ctx.emitConstant(std::string{"."})),
+                      single, "#LAZY_LIST_IF_LIST");
+  // An array holds what an element is, so all of it is evaluated.
+  force(OpcodeKind::ForceDeep, "#LAZY_LIST_ELEMENT", head, element);
+  std::ignore = mintValue(ctx, result, heldAs(ctx, verb, element));
+  took();
+  // The tail is evaluated only for another element.
+  if (left)
+    emit::branchIfFalse(ctx,
+                        emitBinaryOp(ctx, OpcodeKind::Gt, "#LAZY_LIST_MORE",
+                                     *left, std::int64_t{0}),
+                        end, "#LAZY_LIST_IF_MORE");
+  force(OpcodeKind::Force, "#LAZY_LIST_TAIL", follow(head, step), current);
+  emit::branchAlways(ctx, top, "#LAZY_LIST_LOOP");
+  // The end of a list, or an answer that is no list: one element, itself.
+  emit::placeLabel(ctx, scalar);
+  emit::branchIfFalse(ctx,
+                      emitBinaryOp(ctx, OpcodeKind::Eq, "#LAZY_LIST_IS_NIL",
+                                   current,
+                                   ctx.emitConstant(std::string{"[]"})),
+                      single, "#LAZY_LIST_IF_NIL");
+  emit::branchAlways(ctx, end, "#LAZY_LIST_NIL");
+  emit::placeLabel(ctx, single);
+  std::ignore = mintValue(ctx, result, heldAs(ctx, verb, current));
+  took();
+  emit::placeLabel(ctx, end);
+  if (left)
+    assertCell(ctx,
+               emitBinaryOp(ctx, OpcodeKind::Lte, "#LAZY_LIST_FITS", *left,
+                            std::int64_t{0}),
+               "#LAZY_LIST_FITS", tooFew);
+  std::vector<CellRef> inputs{list};
+  if (count) inputs.push_back(*count);
+  return finishRank(ctx, result, inputs);
+}
 
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         const std::span<const CellRef> operands,
                         const std::int64_t limit) {
   const auto &target = callee(ctx, name, operands.size());
+  const auto &link   = target.link;
+  const auto isOne   = [&](const CellRef operand) {
+    return !ctx.isRank(operand) && !ctx.isEnclosed(operand);
+  };
   std::vector<CellRef> actuals;
-  for (const CellRef operand : operands)
+  for (CellRef operand : operands) {
+    // A lazy answer may keep an argument after the call, when the cell it was
+    // computed into may hold another. An element of an array is a cell already.
+    if (link.lazyAnswers && isOne(operand)) {
+      const auto keep = ctx.emitOp(OpcodeKind::Force, "#IMPORT_KEEP");
+      ctx.emitInput(keep, operand);
+      ctx.emitInputConstant(keep, zigzag::vortex::lazyKeep);
+      operand = ctx.core().arena().makeCell();
+      ctx.emitOutput(keep, operand);
+    }
     actuals.push_back(argumentStream(ctx, name, operand));
+  }
+  // An operand of several values may mean several calls, each with an answer
+  // of its own, so all of them are asked for in full.
+  if (link.lazyAnswers && std::ranges::all_of(operands, isOne))
+    return heldLazily(ctx, name,
+                      answersOf(ctx, name, target, actuals, limit,
+                                zigzag::vortex::callAnswerLazy),
+                      operands);
   const auto answers = answersOf(ctx, name, target, actuals, limit);
   // Without a signature of its own the import keeps the shape the callee's
   // form gives: a stream is a rank, and a cell a scalar.

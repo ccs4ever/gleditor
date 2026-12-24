@@ -572,6 +572,15 @@ Result<SignedLink> assembleSigned(VortexCore &core, VortexVM &vm,
     link.variadic    = false;
     link.resultPorts = 1;
     link.image       = false;
+    link.lazyAnswers = false;
+    // An argument of a type is looked at here, so only one of any type goes on
+    // unevaluated.
+    link.lazyFormals.clear();
+    for (std::size_t i = 0; i < signature.parameters.size(); ++i)
+      link.lazyFormals.push_back(!signature.parameters[i].several &&
+                                 signature.parameters[i].type.kind ==
+                                     Kind::Any &&
+                                 callee.link.takesLazy(i));
     return SignedLink{.link         = link,
                       .signature    = std::move(signature),
                       .instructions = std::move(made->instructions)};

@@ -16,11 +16,18 @@
 
 namespace xanadu::vagent {
 
-// An export a module import names (OAF-23), as the checker types it: every
-// argument and the result an Int, the way the other frontends type a foreign
-// export they know only by arity.
+// An export a module import names (OAF-23), as the checker types it: by its
+// signature, or by what its module says of its types. What nothing says more
+// of is an Int, the way the other frontends type a foreign export they know
+// only by arity.
 struct ImportedExport {
-  std::size_t arity{0};
+  /// The type of each argument, and of the answer.
+  std::vector<Type> parameters;
+  Type result;
+  /// Its module gives it a type without an effect.
+  bool pure{false};
+  /// The argument whose type the answer has, where it can have any.
+  std::optional<std::size_t> sameAs{};
   // A Vprolog predicate: a call passes every argument, `_` for the one it
   // asks for, or none to ask whether the predicate holds.
   bool predicate{false};

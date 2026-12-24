@@ -476,7 +476,21 @@ private:
   struct FusedStage {
     std::function<std::vector<zigzag::CellRef>(zigzag::CellRef)> emit;
     bool backtracks{false};
+    /// What it answers may hold lazy values (ext.lazy): each later stage's
+    /// items are evaluated to their outermost layer before anything reads
+    /// them, and what is kept is evaluated in full.
+    bool lazy{false};
+    /// A step from an argument of a term to its neighbour or its term: that
+    /// link is the position's, the cell a lazy argument stands in, and not
+    /// its value's, so nothing is evaluated for it.
+    bool position{false};
+    /// Answers the item it was given or nothing, so what a later step starts
+    /// from is that item's own cell, not the value the stage looked at.
+    bool keepsItem{false};
   };
+  /// Evaluates the lazy value @p item may be, whole when @p deep; one whose
+  /// body fails goes on to the next answer, as an empty step does.
+  zigzag::CellRef emitForce(zigzag::CellRef item, bool deep);
   /// The stages run as one nest of loops over @p source: each item goes
   /// through every stage before the next is read, and what comes out of the
   /// last stage goes to @p sink. No stream between stages is materialized.
@@ -513,6 +527,8 @@ private:
                                                zigzag::CellRef current,
                                                bool hasContext);
   std::unordered_set<zigzag::CellRef> dynamicStreams_;
+  /// The streams that hold a lazy value no step has looked at.
+  std::unordered_set<zigzag::CellRef> lazyStreams_;
   /// Mounts in force while compiling: the session's, then the query's own.
   std::unordered_map<std::string, CompilationOptions::Mount> mounts_;
   /// The query's mount and unmount declarations as session events.
@@ -1009,6 +1025,14 @@ private:
 
   // AST compilation subroutines
   std::optional<zigzag::CellRef> compileQuery(const QueryExpression &query);
+  /// The same for a query whose lazy values lazy_syntax.hpp has marked.
+  std::optional<zigzag::CellRef>
+  compileMarkedQuery(const QueryExpression &query,
+                     const FrameEligibility &frameEligibility);
+  /// A variable bound to a lazy value lasts for its query. One that replaces
+  /// a variable the session already holds is evaluated in full instead, so the
+  /// next query never reads the old value.
+  void settleLazyBindings(const CompilationOptions &options);
   std::vector<zigzag::CellRef>
   compileCall(const DefDeclaration &definition,
               const std::vector<ValueExpr> &arguments,
@@ -1036,6 +1060,8 @@ private:
   /// a fused nest: an imported generator or routine in an instance's image,
   /// called by a module build.
   [[nodiscard]] bool isLinkedImageCall(const std::string &name) const;
+  /// Whether @p name is an import that gives lazy answers (ext.lazy).
+  [[nodiscard]] bool isLazyCall(const std::string &name) const;
   [[nodiscard]] bool isImported(const std::string &name) const {
     return importedFunctions_.contains(name);
   }
@@ -1090,6 +1116,8 @@ private:
                                         std::string_view label);
   [[nodiscard]] zigzag::CellRef
   normalizeFrameStream(std::span<const zigzag::CellRef> cells);
+  /// The same, known as a stream to what reads it next.
+  zigzag::CellRef streamOf(std::span<const zigzag::CellRef> cells);
   std::vector<zigzag::CellRef>
   compileArgument(const ValueExpr &argument,
                   std::optional<zigzag::CellRef> context);
@@ -1236,12 +1264,20 @@ private:
   compileCandidatePredicate(const BooleanExpr &expr, zigzag::CellRef candidate);
   std::optional<zigzag::CellRef> compileValueExpr(const ValueExpr &expr,
                                                   zigzag::CellRef ctxCell);
-  zigzag::CellRef compileClosureLambda(const PathLambda &lambda);
+  /// The closure value @p lambda is. With @p fixedContext its body always
+  /// reads that cell as `.`, whoever applies it.
+  zigzag::CellRef
+  compileClosureLambda(const PathLambda &lambda,
+                       std::optional<zigzag::CellRef> fixedContext = {});
   /// The closure of the import or def @p argument names, for a parameter of
   /// the function type @p type; nothing when it names none.
   std::optional<zigzag::CellRef>
   compileNamedFunction(const ValueExpr &argument,
                        const zigzag::vortex::abi::SignatureType &type);
+  /// The calls lazy_syntax.hpp marks: makes, passes on or looks at a lazy
+  /// value. The answer is a stream.
+  zigzag::CellRef compileLazyCall(const FunctionInvocation &call,
+                                  std::optional<zigzag::CellRef> context);
   std::optional<zigzag::CellRef> compileComparison(const ComparisonExpr &comp,
                                                    zigzag::CellRef ctxCell);
   zigzag::CellRef

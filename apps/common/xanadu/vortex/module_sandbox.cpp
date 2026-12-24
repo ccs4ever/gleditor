@@ -142,6 +142,12 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::Keep, true, "core"},
     {OpcodeKind::LinkedValue, true, "core"},
     {OpcodeKind::HostRequest, false, "host-state"},
+    // A lazy body from another module runs under that module's own checks
+    // (the lazy-code check the context installs).
+    {OpcodeKind::Delay, true, "core"},
+    {OpcodeKind::Force, true, "core"},
+    {OpcodeKind::ForceDeep, true, "core"},
+    {OpcodeKind::UnifyLazy, true, "core"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {
@@ -266,10 +272,10 @@ checkOpcodeProfile(const std::span<const OpRow> ops, const std::string &path,
     if (!op.service.empty() &&
         std::ranges::find(profile.services, op.service) ==
             profile.services.end())
-      return std::unexpected(
-          refused(RefusalReason::ServiceForbidden,
-                  where() + " asks for the host's service " + op.service +
-                      ", which the profile does not list"));
+      return std::unexpected(refused(RefusalReason::ServiceForbidden,
+                                     where() + " asks for the host's service " +
+                                         op.service +
+                                         ", which the profile does not list"));
     if (!op.service.empty() || !row->requiresService.empty()) {
       const std::string service{op.service.empty() ? row->requiresService
                                                    : op.service};
