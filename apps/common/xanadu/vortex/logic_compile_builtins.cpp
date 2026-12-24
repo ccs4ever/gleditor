@@ -483,6 +483,65 @@ namespace {
   return bound;
 }
 
+constexpr std::string_view kTrueAtom  = "true";
+constexpr std::string_view kFalseAtom = "false";
+
+/// The Boolean the atom @p term stands for, when it is `true` or `false`.
+[[nodiscard]] std::optional<bool> booleanAtom(CompileContext &ctx,
+                                              const CellRef term) {
+  if (!ctx.stdlib.argumentsOf(term).empty()) return std::nullopt;
+  const auto name = ctx.stdlib.functorOf(term);
+  if (name == kTrueAtom) return true;
+  if (name == kFalseAtom) return false;
+  return std::nullopt;
+}
+
+/// Vprolog has no Boolean: `true` and `false` are atoms. An argument that is
+/// one of them is passed as the Boolean the other languages mean by it, and
+/// anything else as it is.
+[[nodiscard]] CellRef emitBooleanArgument(CompileContext &ctx,
+                                          FrameScope &scope, Chain &chain,
+                                          const CellRef value) {
+  const CellRef passed = newLocal(ctx, scope);
+  const std::array<CellRef, 1> out{passed};
+  const Label done = newLabel(ctx);
+  for (const bool truth : {true, false}) {
+    const Label other  = newLabel(ctx);
+    const CellRef same = op2(
+        ctx, scope, chain, OpcodeKind::Eq, value,
+        emitConstant(ctx, chain, std::string{truth ? kTrueAtom : kFalseAtom}));
+    emitBranchUnless(ctx, chain, same, other);
+    const std::array<CellRef, 1> in{emitConstant(ctx, chain, truth)};
+    appendOp(ctx, chain, OpcodeKind::CopyCellRefs, in, out);
+    emitJump(ctx, chain, done);
+    placeLabel(ctx, chain, other);
+  }
+  const std::array<CellRef, 1> in{value};
+  appendOp(ctx, chain, OpcodeKind::CopyCellRefs, in, out);
+  placeLabel(ctx, chain, done);
+  return passed;
+}
+
+/// Unifies @p target with an answer from another language: a Boolean is the
+/// atom Vprolog writes it as.
+void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const CellRef target, const CellRef item) {
+  const Label done = newLabel(ctx);
+  for (const bool truth : {true, false}) {
+    const Label other  = newLabel(ctx);
+    const CellRef same = op2(ctx, scope, chain, OpcodeKind::Eq, item,
+                             emitConstant(ctx, chain, truth));
+    emitBranchUnless(ctx, chain, same, other);
+    emitUnifyOrFail(
+        ctx, scope, chain, target,
+        emitConstant(ctx, chain, std::string{truth ? kTrueAtom : kFalseAtom}));
+    emitJump(ctx, chain, done);
+    placeLabel(ctx, chain, other);
+  }
+  emitUnifyOrFail(ctx, scope, chain, target, item);
+  placeLabel(ctx, chain, done);
+}
+
 } // namespace
 
 void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
@@ -514,9 +573,13 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     if (foreign.predicate)
       value = emitTerm(ctx, scope, chain, *actual);
     else if (ctx.stdlib.isVar(*actual))
-      value = emitBoundVariable(ctx, scope, chain, *actual, site);
+      value = emitBooleanArgument(
+          ctx, scope, chain,
+          emitBoundVariable(ctx, scope, chain, *actual, site));
     else if (isArithmetic(ctx, *actual))
       value = emitEval(ctx, scope, chain, *actual, site);
+    else if (const auto truth = booleanAtom(ctx, *actual))
+      value = emitConstant(ctx, chain, *truth);
     else
       value = emitTerm(ctx, scope, chain, *actual);
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
@@ -591,7 +654,7 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     emitChoice(ctx, chain, next);
   }
   const CellRef target = emitTerm(ctx, scope, chain, args.back());
-  emitUnifyOrFail(ctx, scope, chain, target, item);
+  emitUnifyAnswer(ctx, scope, chain, target, item);
 }
 
 } // namespace zigzag::vortex::logic

@@ -82,6 +82,13 @@ public:
   /// a))`, where a lower-case name is a quantified variable. Absent for a name
   /// the program does not bind.
   [[nodiscard]] std::optional<std::string> schemeText(const std::string &name);
+  /// Whether the parameter @p index of the top-level function @p name is of a
+  /// list type after checkProgram; false for a name, a parameter or a type
+  /// that is not known.
+  [[nodiscard]] bool takesList(const std::string &name, std::size_t index);
+  /// Whether the top-level function @p name answers an IO action, once every
+  /// argument is given, after checkProgram.
+  [[nodiscard]] bool answersAction(const std::string &name);
   /// Binds @p name, as the importing program spells it, to the scheme @p text.
   std::expected<void, TypeError> declareImport(const std::string &name,
                                                std::string_view text,

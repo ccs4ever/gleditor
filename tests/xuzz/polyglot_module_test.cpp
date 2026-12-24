@@ -1328,4 +1328,93 @@ TEST(PolyglotModuleTest, AnEnclosedViewHasNoCellsToCall) {
             std::string::npos);
 }
 
+TEST(PolyglotModuleTest, AVlaceFunctionIsCalledForEachValueOfAnArgument) {
+  // As an image callee is: once for each combination, the last argument's
+  // values varying fastest, and not at all for an argument of no value.
+  Facts f;
+  std::ignore = f.fun("same x = x;\nbump x = x + 1;\nscale k x = 10 * k + x;\n"
+                      "pair x = [x, x + 100];\n",
+                      "vlace:each");
+  const std::string import = "import 'vlace:each' (same bump scale pair)\n";
+  EXPECT_EQ(f.vpl(import + "bump 1 2 3"), (Answers{2, 3, 4}));
+  EXPECT_EQ(f.vpl(import + "same 1 2 3"), (Answers{1, 2, 3}));
+  EXPECT_EQ(f.vpl(import + "1 2 scale 3 4"), (Answers{13, 14, 23, 24}));
+  EXPECT_EQ(f.vpl(import + "pair 1 2"), (Answers{1, 101, 2, 102}));
+  EXPECT_EQ(f.vpl(import + "≢ bump ⍳0"), Answers{0});
+  EXPECT_EQ(f.vpl(import + "bump 41"), Answers{42});
+  publishIcon(f, kSeq, "lib:seq");
+  EXPECT_EQ(f.viaVql("import \"vlace:each\" (bump); "
+                     "import \"lib:seq\" (seqn); "
+                     "def all() := bump(seqn(3)); def one() := bump(4);",
+                     {"all", "one"}),
+            (std::vector<Answers>{{2, 3, 4}, {5}}));
+}
+
+TEST(PolyglotModuleTest, AVlaceListParameterTakesEveryValueAsOneList) {
+  // Nothing but the parameter's type says that several values are one list.
+  Polyglot f;
+  std::ignore =
+      f.fun("total xs = case xs of [] => 0 ; (x : r) => x + total r;\n"
+            "over n xs = n * total xs;\n",
+            "vlace:total");
+  const std::string import = "import 'vlace:total' (total over)\n";
+  EXPECT_EQ(f.vpl(import + "total 1 2 3"), Answers{6});
+  EXPECT_EQ(f.vpl(import + "total 7"), Answers{7});
+  EXPECT_EQ(f.vpl(import + "total ⍳0"), Answers{0});
+  EXPECT_EQ(f.vpl(import + "2 3 over 1 2 3"), (Answers{12, 18}));
+  // A list that arrives whole is that list, not a list of it.
+  EXPECT_EQ(prolog(f, ":- import(\"vlace:total\", [total]).\nq(0).\n",
+                   "total([1, 2, 3], X)"),
+            Texts{"6"});
+}
+
+TEST(PolyglotModuleTest, ABooleanIsVprologsTrueOrFalse) {
+  Facts f;
+  std::ignore = publishVql(f,
+                           "def over($a) := $a > 2; "
+                           "def yes($b) := $b == (2 > 1); ##",
+                           "vql:truth", {"over", "yes"});
+  const std::string program =
+      ":- import(\"vql:truth\", [over, yes]).\nq(false).\n";
+  EXPECT_EQ(prolog(f, program, "over(3, true)"), Texts{"yes"});
+  EXPECT_EQ(prolog(f, program, "over(1, true)"), Texts{});
+  EXPECT_EQ(prolog(f, program, "over(1, false)"), Texts{"yes"});
+  EXPECT_EQ(prolog(f, program, "(over(3, X), X = true)"), Texts{"true"});
+  EXPECT_EQ(prolog(f, program, "yes(true, X)"), Texts{"true"});
+  EXPECT_EQ(prolog(f, program, "yes(false, X)"), Texts{"false"});
+  EXPECT_EQ(prolog(f, program, "(q(B), yes(B, true))"), Texts{});
+  EXPECT_EQ(prolog(f, program, "(q(B), yes(B, false))"), Texts{"yes"});
+
+  // And a predicate asked with a Boolean, or answering with one.
+  std::ignore = f.logic("lamp(1, true).\nlamp(2, false).\n", "lib:lamps");
+  EXPECT_EQ(f.viaVql("import \"lib:lamps\" (lamp); "
+                     "def lit() := lamp(_, 2 > 1); "
+                     "def unlit() := lamp(_, 1 > 2); "
+                     "def is() := lamp(2, _) == (1 > 2);",
+                     {"lit", "unlit", "is"}),
+            (std::vector<Answers>{{1}, {2}, {1}}));
+  EXPECT_EQ(f.vlace("import \"lib:lamps\" (lamp);\nlamp _ True"), "[1]");
+  EXPECT_EQ(f.vlace("import \"lib:lamps\" (lamp);\nlamp 2 _"), "[False]");
+}
+
+TEST(PolyglotModuleTest, AProcedureThatWritesIsRefusedWhereItIsImported) {
+  // `write` suspends a run the way an answer does, so a caller took the text
+  // for an answer. Until a call can hand the text to the host, it says so.
+  Polyglot f;
+  publishIcon(f,
+              "procedure say(n) (write(\"hi\") & n) end\n"
+              "procedure deep(n) say(n) end\n"
+              "procedure quiet(n) n end\nwrite(\"main\")",
+              "lib:say");
+  EXPECT_EQ(f.vpl("import 'lib:say' (quiet)\nquiet 7"), Answers{7});
+  for (const std::string name : {"say", "deep"}) {
+    xanadu::vpl::Executor executor(f.core, f.vm);
+    const auto result =
+        executor.execute("import 'lib:say' (" + name + ")\n" + name + " 7");
+    ASSERT_FALSE(result) << name;
+    EXPECT_NE(result.error().message.find("write"), std::string::npos)
+        << result.error().message;
+  }
+}
+
 } // namespace

@@ -12,6 +12,7 @@
 #ifndef COMMON_XANADU_VLACE_LOWER_CARDS_HPP
 #define COMMON_XANADU_VLACE_LOWER_CARDS_HPP
 
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <iosfwd>
@@ -23,6 +24,7 @@
 
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -103,12 +105,21 @@ lowerLiteral(LowerContext &ctx, const ELiteral &e, SourceLocation loc);
 evaluateExpressionOnVm(Compiler &compiler, const Expr &expr);
 [[nodiscard]] std::expected<ValuePtr, EvalError>
 evaluateProgramOnVm(Compiler &compiler, const Program &prog);
+/// The arena, core and VM of a run that was given none.
+struct RunMachine {
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core{arena};
+  zigzag::vortex::VortexVM vm{core};
+};
+
 /// Driver::run's evaluation half (after parse and type check): fills
-/// `partial.value` and returns it, or a "compile" / "eval" phase error. The VM
-/// it runs on is given @p limits.
+/// `partial.value` and returns it, or a "compile" / "eval" phase error. It runs
+/// on @p worker as the caller set it up, or, without one, on a machine of its
+/// own whose VM is given @p limits.
 [[nodiscard]] std::expected<DriverResult, DriverError>
 driverEvaluate(const Program &prog, DriverResult partial,
-               const EngineLimits &limits);
+               const EngineLimits &limits,
+               zigzag::vortex::WorkerContext *worker);
 
 /// Read the cell back into a host Value. Classifies by the cell: kernel cells
 /// (thunk or closure, L2) first, then scalars (L1), then data terms (L3); a
@@ -149,18 +160,25 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 /// NotExportable: its thunk is a live one its first force writes.
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// How a callable's parameter takes the values a call passes it.
+enum class ParameterShape : std::uint8_t {
+  /// One value: the function is called for each.
+  Value,
+  /// A list: every value is an element of one list, unless they are lists.
+  List,
+};
 /// The closure descriptor of a callable form of the top-level function
-/// @p name of @p arity, for another frontend's call (§11.6, amended
-/// 2026-12-23): it takes each argument as a stream of one evaluated value,
-/// applies the function to them, and answers a stream of the result
-/// evaluated to its weak head normal form, a list's elements each so
-/// evaluated in order, and any other value as one item.
+/// @p name, for another frontend's call (§11.6, amended 2026-12-23): it takes
+/// one argument per entry of @p shapes, each a stream of evaluated values,
+/// applies the function to each combination of them, the last argument's
+/// varying fastest, and answers a stream of the results in order: a list's
+/// elements, each evaluated fully, and any other value, evaluated fully, as
+/// one item. A parameter of a list type takes several values as one list.
 /// Each argument arrives through fromForeign and each answer leaves through
 /// toForeign's shape.
-[[nodiscard]] Lowered<zigzag::CellRef> exportCallable(LowerContext &ctx,
-                                                      std::string_view name,
-                                                      std::size_t arity,
-                                                      SourceLocation loc);
+[[nodiscard]] Lowered<zigzag::CellRef>
+exportCallable(LowerContext &ctx, std::string_view name,
+               std::span<const ParameterShape> shapes, SourceLocation loc);
 /// @p value as another frontend reads it: evaluated fully, then the logic term
 /// it is, in fresh cells. A constructor is its name with its fields as
 /// arguments, a list `.` and `[]`, a scalar itself.
@@ -308,7 +326,8 @@ runIoOnVm(Compiler &compiler, const ValuePtr &action, std::istream &in,
 /// Driver::runIO's evaluation half; same contract as driverEvaluate.
 [[nodiscard]] std::expected<DriverResult, DriverError>
 driverEvaluateIO(const Program &prog, DriverResult partial, std::istream &in,
-                 std::ostream &out, const EngineLimits &limits);
+                 std::ostream &out, const EngineLimits &limits,
+                 zigzag::vortex::WorkerContext *worker);
 
 // =============================================================================
 // L7: std:xanadu pure verbs (lower_xanadu.cpp)

@@ -706,8 +706,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::vector<CellRef> inputs{frame->second};
     for (const auto &arg : args) {
       const auto *reference = std::get_if<CellReference>(&arg);
+      // A Boolean is the atom Vprolog writes it as.
+      const auto *truth = std::get_if<bool>(&arg);
       const CellRef term =
-          reference != nullptr ? reference->cell : mintCellValue(arg);
+          reference != nullptr ? reference->cell
+          : truth != nullptr
+              ? mintCellValue(CellValue{std::string{*truth ? "true" : "false"}})
+              : mintCellValue(arg);
       inputs.push_back(term);
       if (reference != nullptr && holdsVariable(term))
         plan.open.push_back(term);
@@ -747,10 +752,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// it goes when the run that used it ends.
   std::unordered_map<CellRef, std::shared_ptr<InstanceBody>> scratch;
   std::unordered_set<CellRef> scratchUsed;
+  /// The grants each scratch instance holds, which go with it.
+  std::unordered_map<CellRef, std::vector<std::uint64_t>> scratchGrants;
+  /// ContextOptions::grantToPlainRun.
+  CapabilityDecision grantToPlainRun;
+  /// ContextOptions::hostUsesArena.
+  bool hostUsesArena{false};
 
   /// Makes the scratch instance of @p module for a plain run, unless one is
-  /// ready: unconfined, with no grants, its initializers run. Why it cannot,
-  /// or nothing.
+  /// ready: with the grants the host decides on and nothing else to confine
+  /// it, its initializers run. Why it cannot, or nothing.
   [[nodiscard]] std::optional<std::string>
   prepareScratch(const CellRef module) {
     if (scratch.contains(module)) return std::nullopt;
@@ -764,17 +775,22 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (found == set->byId.end())
       return "module " + id->hex() + " is not published here";
     if (auto refusal = linkRefusalOf(module)) return refusal->message;
+    std::vector<GrantSpec> specs;
     if (shared->extensions.has(kCapabilitiesExtension)) {
       auto info = readModuleInfo(vm(), *dims, module);
       if (!info) return info.error().message;
-      if (std::ranges::any_of(info->capabilityRequests,
-                              [](const CapabilityRequest &request) {
-                                return request.required;
-                              }))
-        return "module " + id->hex() +
-               " requires capabilities, which only an instance the host "
-               "makes is granted";
+      for (const auto &request : info->capabilityRequests) {
+        if (grantToPlainRun && grantToPlainRun(info->path, request))
+          specs.push_back(
+              {.scope = request.scope, .parent = {}, .expiresAt = {}});
+        else if (request.required)
+          return "module " + info->path + " requires " +
+                 describeScope(request.scope) +
+                 ", which this run was not granted";
+      }
     }
+    auto confined = confine(set, found->second, specs, std::nullopt);
+    if (!confined) return confined.error().message;
     auto armed = arm({}, nullptr);
     std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
     std::vector<ModuleId> visiting;
@@ -795,9 +811,12 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     restore(armed, used, nullptr);
     if (!body) return body.error().message;
     if (uncompiled) return uncompiled->message;
+    for (const auto &member : (*body)->closure)
+      member->sandbox = confined->sandbox;
     if (auto failed = runInitializers(*body, {}))
       return "an initializer of " + id->hex() + " failed: " + failed->message;
     scratch.emplace(module, std::move(*body));
+    scratchGrants.emplace(module, std::move(confined->grants));
     return std::nullopt;
   }
 
@@ -807,7 +826,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// across runs).
   void releaseScratch() {
     if (!activeRoots.empty() || vm().choiceDepth() != 0) return;
-    for (const CellRef module : scratchUsed) scratch.erase(module);
+    for (const CellRef module : scratchUsed) {
+      scratch.erase(module);
+      for (const std::uint64_t id : scratchGrants[module]) grants.erase(id);
+      scratchGrants.erase(module);
+    }
     scratchUsed.clear();
   }
 
@@ -1628,7 +1651,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// trigger, or always when @p force. A declined collection is counted and
   /// never an error to the caller. True when it collected.
   bool maybeCollect(const bool force) {
-    if (!stack.empty() || poisoned) return false;
+    if (!stack.empty() || poisoned || hostUsesArena) return false;
     popRegions();
     if (!force && arena().cellCount() < trigger()) return false;
     std::vector<CellRef> roots;
@@ -2732,6 +2755,17 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> &made,
       std::vector<ModuleId> &visiting);
 
+  /// What confines an instance: its sandbox, if it has one, and the grants it
+  /// was given.
+  struct Confinement {
+    std::shared_ptr<SandboxState> sandbox;
+    std::vector<std::uint64_t> grants;
+  };
+  [[nodiscard]] Result<Confinement>
+  confine(const SetRef &set, std::size_t index,
+          const std::vector<GrantSpec> &specs,
+          const std::optional<SandboxProfile> &requested);
+
   /// ext.sandbox (§4.2): checks every op of every module of the closure under
   /// @p index against the profile in @p state, before any image import or
   /// initializer; records the services their rows reach in @p state; and
@@ -2748,6 +2782,84 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   runInitializers(const std::shared_ptr<InstanceBody> &body,
                   const BudgetLimit &budget);
 };
+
+/// ext.capabilities (extensions §5, OAF-36) and ext.sandbox (§4.2) of an
+/// instance about to be made of the module at @p index: validates @p specs and
+/// reduces them, with the module's own requests, to a granted service list,
+/// then checks the closure against the profile, before any cell is created.
+Result<Context::Impl::Confinement>
+Context::Impl::confine(const SetRef &set, const std::size_t index,
+                       const std::vector<GrantSpec> &specs,
+                       const std::optional<SandboxProfile> &requested) {
+  std::vector<std::uint64_t> grantIds;
+  std::vector<std::string> grantedServices;
+  bool requiredServiceGate = false;
+  if (shared->extensions.has(kCapabilitiesExtension)) {
+    auto info = readModuleInfo(vm(), *dims, set->modules[index].module);
+    if (!info) return std::unexpected(std::move(info.error()));
+    for (const CapabilityRequest &request : info->capabilityRequests) {
+      if (abi::kindOf(request.scope) == ScopeKind::Service && request.required)
+        requiredServiceGate = true;
+      if (request.required && !shared->hasScope(abi::kindOf(request.scope)))
+        return std::unexpected(unsupportedExtension(
+            std::string{kCapabilitiesExtension} + ".scope." +
+                std::string{scopeKindName(abi::kindOf(request.scope))},
+            "a required capability request of " + set->modules[index].id.hex() +
+                " names a scope kind this runtime does not enforce"));
+    }
+    for (const GrantSpec &spec : specs) {
+      const ScopeKind kind = abi::kindOf(spec.scope);
+      if (!shared->hasScope(kind))
+        return std::unexpected(refused(
+            RefusalReason::ScopeNotEnforced,
+            "a grant of scope kind " + std::string{scopeKindName(kind)} +
+                " is refused: this runtime does not enforce it"));
+      if (spec.parent) {
+        const auto parent = grants.find(*spec.parent);
+        if (parent == grants.end() || !grantLive(parent->second) ||
+            !isContained(parent->second.scope, spec.scope))
+          return std::unexpected(refused(RefusalReason::NotAttenuated,
+                                         "a grant is not contained in grant " +
+                                             std::to_string(*spec.parent)));
+      }
+      const std::uint64_t id = nextGrant++;
+      grants.emplace(id, ScopeGrant{.id        = id,
+                                    .scope     = spec.scope,
+                                    .parent    = spec.parent,
+                                    .expiresAt = spec.expiresAt});
+      grantIds.push_back(id);
+      if (kind == ScopeKind::Service && grantLive(grants.at(id)))
+        grantedServices.push_back(std::get<ServiceScope>(spec.scope).service);
+    }
+    std::ranges::sort(grantedServices);
+    grantedServices.erase(std::ranges::unique(grantedServices).begin(),
+                          grantedServices.end());
+  }
+
+  std::shared_ptr<SandboxState> sandbox;
+  const bool needsCapabilityGate =
+      !grantedServices.empty() || requiredServiceGate;
+  if (requested || needsCapabilityGate) {
+    SandboxProfile profile = requested.value_or(SandboxProfile{
+        .opcodes = OpcodeProfile::Full, .services = {}, .lifetime = {}});
+    if (requested && needsCapabilityGate) {
+      std::vector<std::string> sortedServices = profile.services;
+      std::ranges::sort(sortedServices);
+      std::vector<std::string> intersected;
+      std::ranges::set_intersection(sortedServices, grantedServices,
+                                    std::back_inserter(intersected));
+      profile.services = std::move(intersected);
+    } else if (!requested) {
+      profile.services = grantedServices;
+    }
+    sandbox = std::make_shared<SandboxState>(SandboxState{
+        .profile = profile, .used = {}, .remainder = profile.lifetime});
+    if (auto refusal = checkSandboxClosure(set, index, *sandbox))
+      return std::unexpected(std::move(*refusal));
+  }
+  return Confinement{.sandbox = std::move(sandbox),
+                     .grants  = std::move(grantIds)};
+}
 
 // -- Context ------------------------------------------------------------------
 
@@ -2904,80 +3016,9 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
             impl.linkRefusalOf((*snapshot)->modules[found->second].module))
       return std::unexpected(std::move(*refusal));
 
-    // ext.capabilities (extensions §5, OAF-36): validate the host's grants
-    // and reduce them, with the module's own requests, to a granted service
-    // list, before any sandbox state or cell is created.
-    std::vector<std::uint64_t> newGrantIds;
-    std::vector<std::string> grantedServices;
-    bool requiredServiceGate = false;
-    if (impl.shared->extensions.has(kCapabilitiesExtension)) {
-      auto info = readModuleInfo(impl.vm(), *impl.dims,
-                                 (*snapshot)->modules[found->second].module);
-      if (!info) return std::unexpected(std::move(info.error()));
-      for (const CapabilityRequest &request : info->capabilityRequests) {
-        if (abi::kindOf(request.scope) == ScopeKind::Service &&
-            request.required)
-          requiredServiceGate = true;
-        if (request.required &&
-            !impl.shared->hasScope(abi::kindOf(request.scope)))
-          return std::unexpected(unsupportedExtension(
-              std::string{kCapabilitiesExtension} + ".scope." +
-                  std::string{scopeKindName(abi::kindOf(request.scope))},
-              "a required capability request of " + module.hex() +
-                  " names a scope kind this runtime does not enforce"));
-      }
-      for (const GrantSpec &spec : options.grants) {
-        const ScopeKind kind = abi::kindOf(spec.scope);
-        if (!impl.shared->hasScope(kind))
-          return std::unexpected(refused(
-              RefusalReason::ScopeNotEnforced,
-              "a grant of scope kind " + std::string{scopeKindName(kind)} +
-                  " is refused: this runtime does not enforce it"));
-        if (spec.parent) {
-          const auto parent = impl.grants.find(*spec.parent);
-          if (parent == impl.grants.end() || !impl.grantLive(parent->second) ||
-              !isContained(parent->second.scope, spec.scope))
-            return std::unexpected(
-                refused(RefusalReason::NotAttenuated,
-                        "a grant is not contained in grant " +
-                            std::to_string(*spec.parent)));
-        }
-        const std::uint64_t id = impl.nextGrant++;
-        impl.grants.emplace(id, ScopeGrant{.id        = id,
-                                           .scope     = spec.scope,
-                                           .parent    = spec.parent,
-                                           .expiresAt = spec.expiresAt});
-        newGrantIds.push_back(id);
-        if (kind == ScopeKind::Service && impl.grantLive(impl.grants.at(id)))
-          grantedServices.push_back(std::get<ServiceScope>(spec.scope).service);
-      }
-      std::ranges::sort(grantedServices);
-      grantedServices.erase(std::ranges::unique(grantedServices).begin(),
-                            grantedServices.end());
-    }
-
-    std::shared_ptr<SandboxState> sandbox;
-    const bool needsCapabilityGate =
-        !grantedServices.empty() || requiredServiceGate;
-    if (options.sandbox || needsCapabilityGate) {
-      SandboxProfile profile = options.sandbox.value_or(SandboxProfile{
-          .opcodes = OpcodeProfile::Full, .services = {}, .lifetime = {}});
-      if (options.sandbox && needsCapabilityGate) {
-        std::vector<std::string> sortedServices = profile.services;
-        std::ranges::sort(sortedServices);
-        std::vector<std::string> intersected;
-        std::ranges::set_intersection(sortedServices, grantedServices,
-                                      std::back_inserter(intersected));
-        profile.services = std::move(intersected);
-      } else if (!options.sandbox) {
-        profile.services = grantedServices;
-      }
-      sandbox = std::make_shared<SandboxState>(SandboxState{
-          .profile = profile, .used = {}, .remainder = profile.lifetime});
-      if (auto refusal =
-              impl.checkSandboxClosure(*snapshot, found->second, *sandbox))
-        return std::unexpected(std::move(*refusal));
-    }
+    auto confined =
+        impl.confine(*snapshot, found->second, options.grants, options.sandbox);
+    if (!confined) return std::unexpected(std::move(confined.error()));
     // Every image import and initializer of the closure shares one call
     // allowance (§6.7, §7.8).
     auto armed     = impl.arm(options.budget, nullptr);
@@ -2992,7 +3033,8 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     impl.restore(armed, used, nullptr);
     if (!body) return std::unexpected(std::move(body.error()));
     if (uncompiled) return std::unexpected(std::move(*uncompiled));
-    for (const auto &member : (*body)->closure) member->sandbox = sandbox;
+    for (const auto &member : (*body)->closure)
+      member->sandbox = confined->sandbox;
     if (auto failed = impl.runInitializers(*body, options.budget)) {
       // The images the import made are garbage now; nothing names them.
       (void)pin;
@@ -3009,7 +3051,7 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
                                           .body   = std::move(*body),
                                           .root   = {}});
     if (!bits) return std::unexpected(std::move(bits.error()));
-    for (const std::uint64_t id : newGrantIds) {
+    for (const std::uint64_t id : confined->grants) {
       impl.grantOwner[id] = *bits;
       impl.grantsOfInstance[*bits].push_back(id);
     }
@@ -5099,6 +5141,8 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     WorkerContext &w = *impl->worker;
     w.stdlib.setGoalIterationBound(limits_.goalMaxIterations)
         ->setModuleClosureBound(limits_.moduleMaxClosureCells);
+    impl->grantToPlainRun = options.grantToPlainRun;
+    impl->hostUsesArena   = options.hostUsesArena;
     if (options.base != nullptr && options.base->setup)
       impl->services = options.base->setup(w.vm);
     auto dims = ensureModuleDimensions(w.core);

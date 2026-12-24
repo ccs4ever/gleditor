@@ -160,6 +160,25 @@ recursiveProcedure(const Program &program) {
   return std::nullopt;
 }
 
+/// The procedures of @p program that write, or call one that does. A call of
+/// a procedure that calls itself has been refused by now.
+std::unordered_set<std::string> writingProcedures(const Program &program) {
+  std::unordered_set<std::string> writing;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto &decl : program.procedures) {
+      if (!decl.body || writing.contains(decl.name)) continue;
+      std::vector<std::string> calls;
+      collectProcedureCalls(*decl.body, calls);
+      if (std::ranges::any_of(calls, [&](const std::string &name) {
+            return name == "write" || writing.contains(name);
+          }))
+        grew = writing.insert(decl.name).second;
+    }
+  }
+  return writing;
+}
+
 } // namespace
 
 Compiler::Compiler(zigzag::vortex::VortexCore &core,
@@ -970,6 +989,10 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
                   "imported " + c.name + ": " + site.error().message, {});
     holder = *site;
   } else {
+    if (!exports_)
+      if (auto ready = abi::preparePlainCall(vm_, target); !ready)
+        return fail(CompileError::UnsupportedConstruct,
+                    "imported " + c.name + ": " + ready.error().message, {});
     holder = core_.arena().makeCell();
   }
   const auto label =
@@ -1161,11 +1184,18 @@ Compiler::moduleOf(const CompiledProgram &program, std::string path,
         .captures     = {},
         .namedActuals = abi::NamedActuals::Refuse,
         .yield        = abi::YieldPoint{.haltOp = *halt, .outCell = *out}};
-    if (auto added = made->addExport({.key        = stub.name,
-                                      .kind       = abi::SymbolKind::Generator,
-                                      .definition = *def,
-                                      .routine    = std::move(routine)});
-        !added)
+    abi::Export exported{.key        = stub.name,
+                         .kind       = abi::SymbolKind::Generator,
+                         .definition = *def,
+                         .routine    = std::move(routine)};
+    if (stub.writes)
+      exported.payloads.push_back(
+          abi::PayloadBlock{.namespaceId = std::string{abi::kOutputPayload},
+                            .version     = abi::kOutputPayloadVersion,
+                            .required    = false,
+                            .root = core_.arena().makeCell(abi::kOutputPayload),
+                            .opaque = std::nullopt});
+    if (auto added = made->addExport(exported); !added)
       return std::unexpected(std::move(added.error()));
   }
   // std:goal is an ordinary dependency (§11.4): the generation this
@@ -1287,6 +1317,7 @@ Compiler::compile(const Program &program) {
                       .haltOp     = plumbing().haltOp,
                       .failOp     = plumbing().failOp,
                       .procedures = {},
+                      .importing  = !imports_.empty(),
                       .exports    = {},
                       .ops        = {}};
   for (const auto &decl : program.procedures) {
@@ -1298,10 +1329,12 @@ Compiler::compile(const Program &program) {
     const CellRef mainShell = mintOp(OpcodeKind::Nop, "VICON_EXPORT");
     spin(mainShell, *entry);
     out.exports.push_back({.name = "main", .entry = mainShell, .arity = 0});
+    const auto writing = writingProcedures(program);
     for (const auto &decl : program.procedures)
-      out.exports.push_back({.name  = decl.name,
-                             .entry = emitExportStub(decl),
-                             .arity = decl.params.size()});
+      out.exports.push_back({.name   = decl.name,
+                             .entry  = emitExportStub(decl),
+                             .arity  = decl.params.size(),
+                             .writes = writing.contains(decl.name)});
     out.ops   = minted_;
     out.links = links_;
   }

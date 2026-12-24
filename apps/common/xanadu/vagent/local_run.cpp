@@ -21,6 +21,8 @@
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vagent {
@@ -93,16 +95,33 @@ std::unexpected<std::vector<LocalRunError>> refused(std::string detail) {
       {.detail = std::move(detail), .diagnostic = false}});
 }
 
+/// A module context over an actor's lineage, alive as long as the actor's
+/// worker is: what lets the actor's code call into the modules it imports.
+struct ActorModuleContext {
+  zigzag::vortex::abi::ContextBase base;
+  std::unique_ptr<zigzag::vortex::abi::Context> context;
+};
+
+std::shared_ptr<WorkerContext>
+moduleContext(zigzag::vortex::abi::Runtime &runtime,
+              const LocalRunOptions &options, const zigzag::Manifold *base,
+              const xanadu::SpanReader *reader) {
+  auto held  = std::make_shared<ActorModuleContext>();
+  held->base = {.manifold = base, .reader = reader, .setup = options.vmSetup};
+  auto made  = runtime.createContext({.base            = &held->base,
+                                      .grantToPlainRun = options.imports.grant,
+                                      .hostUsesArena   = true});
+  if (!made) return nullptr;
+  held->context = std::move(*made);
+  auto &worker  = zigzag::vortex::abi::workerOf(*held->context);
+  if (!options.imports.provide(worker.core)) return nullptr;
+  return {held, &worker};
+}
+
 } // namespace
 
 std::expected<LocalRun, std::vector<LocalRunError>>
 runLocally(std::string_view source, const LocalRunOptions &options) {
-  // compileArtifacts — not plain compile — because a code"…" literal
-  // inside a body emits through the expansion's fragment table, and
-  // runFile lowers what check only reads.
-  auto artifacts = compileArtifacts(source);
-  if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
-
   // mint/file → fold → pin/inject → first-resolution: the program lowers
   // into a scratch context over the filed vocabulary so dimension names
   // resolve to filed cells. The module it builds is finished, published and
@@ -115,12 +134,24 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   if (!filed) return refused(filed.error());
   WorkerContext compile{&filed->fold, &lineage};
   if (options.compileSetup) options.compileSetup(compile);
+  const bool importing = static_cast<bool>(options.imports.provide);
+  if (importing)
+    if (auto provided = options.imports.provide(compile.core); !provided)
+      return refused(provided.error());
+  // compileArtifacts — not plain compile — because a code"…" literal
+  // inside a body emits through the expansion's fragment table, and
+  // runFile lowers what check only reads.
+  const auto resolver = moduleImports(compile.vm);
+  auto artifacts =
+      compileArtifacts(source, {}, importing ? &resolver : nullptr);
+  if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
+
   const auto &vmSetup = options.vmSetup;
   auto image = lowerProgram(artifacts->program, compile.core, compile.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return std::unexpected(diagnostics(image.error()));
-  auto loaded =
-      loadAgentImage(&filed->fold, &lineage, compile.core, *image, vmSetup);
+  auto loaded = loadAgentImage(&filed->fold, &lineage, compile.core, *image,
+                               vmSetup, options.imports);
   if (!loaded) return refused(loaded.error());
   auto &host     = *loaded;
   auto &arena    = host.vm->core().arena();
@@ -136,7 +167,14 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   const std::string node{"vagent-local"};
   // An actor may be handed any sealed program, VQL contracts included; the
   // runtime itself names no frontend (module ABI §7.9).
-  MeshActorRuntime runtime{node, 1, {.vmSetup = vmSetup}};
+  zigzag::vortex::mesh::ActorOptions actorOptions{.vmSetup = vmSetup};
+  if (importing)
+    actorOptions.makeContext = [&host,
+                                &options](const zigzag::Manifold *base,
+                                          const xanadu::SpanReader *reader) {
+      return moduleContext(*host.runtime, options, base, reader);
+    };
+  MeshActorRuntime runtime{node, 1, actorOptions};
   // The adapter reads its `vagent.*` rows through the executor's setting
   // channel; the runner's channel is the effective limits.
   VagentAdapter adapter{VagentExecutor{
@@ -184,8 +222,20 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
             adapter.spawnOutcome(ctx, request, result);
           outcomes.erase(pending);
         }
+        // A turn is a plain run: the modules it may call into are made ready
+        // before it, outside its marks.
+        if (importing)
+          for (const auto &import : artifacts->program.imports) {
+            const auto module =
+                zigzag::vortex::abi::findModuleByPath(ctx.core, import.path);
+            if (!module) continue;
+            if (const auto refused = ctx.vm.preparePlainImage(*module)) {
+              if (options.turnFailed) options.turnFailed(*refused);
+              return std::unexpected(ActorError::ExecutionFailed);
+            }
+          }
         auto result = adapter(exec, ctx);
-        if (!result && options.turnFailed) options.turnFailed();
+        if (!result && options.turnFailed) options.turnFailed({});
         return result;
       });
   runtime.setGenesisHook(

@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -101,6 +102,17 @@ registerAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
 void unregisterAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
                           const AgentRegistration &registration);
 
+/// The modules a program imports from outside the std: catalogs, as the host
+/// that built them hands them to a run (module_host.hpp).
+struct ImportedModules {
+  /// Enables the extensions and payload schemas they need.
+  std::function<void(zigzag::vortex::abi::Runtime &)> enable;
+  /// Publishes each on a core, with the modules it depends on.
+  std::function<std::expected<void, std::string>(VortexCore &)> provide;
+  /// Decides on the capabilities they request of the agent's turns.
+  zigzag::vortex::abi::CapabilityDecision grant;
+};
+
 /// The ABI side of a run: the runtime and context the module lives in, its
 /// published id, its instance, and what the registration of the instance
 /// image wrote. Move-only; the context must outlive nothing it holds.
@@ -120,11 +132,13 @@ struct AgentHost {
 /// finishes, publishes and instantiates it in a fresh ABI context over
 /// @p fold (read through @p reader), then registers the instance image's
 /// agent on that context's home. @p setup runs on the context's VM as its
-/// own setup hook does; the payload schema is registered here.
+/// own setup hook does; the payload schema is registered here. The program's
+/// @p imports, if it has any, are enabled and provided first.
 [[nodiscard]] std::expected<AgentHost, std::string>
 loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
                VortexCore &compile, const LoweredImage &image,
-               zigzag::vortex::abi::VmSetup setup = {});
+               zigzag::vortex::abi::VmSetup setup = {},
+               const ImportedModules &imports     = {});
 
 /// Teardown before unload: unlinks the registration, which roots the agent
 /// from home, a base-region cell, then unloads the instance.

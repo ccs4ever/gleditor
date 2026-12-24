@@ -1468,11 +1468,15 @@ cell of its own (no manifest), and the VM's `preparePlainImage` asks the context
 for a scratch instance of the callee's module, unconfined and with no grants, its initializers run.
 The planner, finding no running instance, uses the scratch instance whose closure holds the callee,
 and when the outermost run that used it ends (`setRunEndHook`) the context drops it, so the next run
-gets a fresh one, unless a choice point is left that could resume into it (a Vicon program
-answers one result per run, resumed across runs), in which case it waits for a run that leaves
-none. A module that requires capabilities is refused there, since only an instance the host makes
-is granted any, and so is a VM no context runs. The Vicon and Vprolog compilers make a VM of their
-own unless they are given one; given the context's, their plain programs call image code too.
+gets a fresh one, unless a choice point is left that could resume into it (a Vicon program answers
+one result per run, resumed across runs), in which case it waits for a run that leaves none. The
+context asks the host about each capability the module requests (`ContextOptions::grantToPlainRun`,
+amended 2026-12-24): a granted one confines the scratch instance as a grant at `instantiate` would,
+and a required one that is refused refuses the call. A host that answers nothing grants nothing. A
+VM no context runs is refused. A frame callee whose own code reaches image code, in a module it
+imports or one further on, gets a scratch instance of its module too (`preparePlainCall`), so a
+plain run calls through a chain of modules. The Vicon and Vprolog compilers make a VM of their own
+unless they are given one; given the context's, their plain programs call image code too.
 
 **Predicates** (amended 2026-12-24, owner's choice of open arguments). A `PredicateSet` export is an
 image callee of its arity, keyed by name and arity (`+d.module.arity` on the binding row). Its
@@ -1520,6 +1524,56 @@ a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.
 
 A compound answer that a collecting call or `Keep` holds is copied out of the arena and made again
 after the sentinel undoes the callee, with a variable that occurs twice staying one variable.
+
+**Arguments of several values, for every callee** (amended 2026-12-24). A VLACE function is a frame
+callee, so its own code keeps the rule the planner keeps for image callees: it is called once for
+each combination of its arguments' values, the last argument's varying fastest, and an argument with
+no value calls nothing. A parameter whose type is a list takes its argument whole instead: the
+values become one list, and an argument that is one list already is that list.
+
+**Booleans** (amended 2026-12-24). Vprolog writes truth as the atoms `true` and `false`; the other
+five have a Boolean scalar. A Boolean that reaches a clause is its atom, `true` or `false` passed to
+another language's export is a Boolean, and a predicate's one open argument that is bound to either
+atom answers a Boolean. A Boolean inside a term is left as it is, and unifies with the atom.
+
+**Text a callee writes** (amended 2026-12-24). A linked call has no channel for output, so what a
+callee wrote would be lost. An export that can write (a Vicon procedure that reaches `write` or
+`writes`, a VLACE value of an `IO` type) carries the payload `abi.output` version 1, and a link to
+it is refused as `Unsupported`, naming the write. The host's own call of such an export is not a
+link and still sees each write as a yield. An output channel (design step 5 of the cross-language
+limits) takes this refusal away.
+
+**Where a program's modules come from** (added 2026-12-24). `ModuleHost`
+(`apps/common/xanadu/module_host.hpp`) gives each standalone program (`vquery`, `vpl`, `vlace`,
+`vicon`, `vprolog`, `vagent`) one runtime with `ext.linked-calls` enabled, one context whose VM the
+program runs on, and the sources of its imports:
+
+- `--with PATH=FILE` (repeatable) names the source file of the module at `PATH`.
+- `--library DIR` (repeatable) finds `lib:a/b` as `DIR/a/b` with the extension of one of the six
+  languages (`.vql`, `.vpl`, `.vlace`, `.icn` or `.vicon`, `.pl` or `.vlog`, `.vagent`). The part up
+  to the colon says whose module it is and is not looked up. A path never leaves its folder, and two
+  files that answer to one path are refused, naming both.
+- `--grant PATH=SERVICE` (repeatable) grants the module at `PATH` a host service it requests; every
+  other request is refused.
+
+Before a program compiles, the modules it imports are built, each after the modules it imports
+itself; a circle is refused with its whole path. A module compiles in a context of its own over
+copies of its dependencies and is finished into the program's, so neither shares a compiler's
+tables. A VQL file exports every `def` that can be exported, a VPL file its value as `main`, and a
+VAgent file's `module` line has to agree with the path. `vagent run` gives each actor a module
+context over its lineage (`ActorOptions::makeContext`) with the same modules, and makes their
+scratch instances ready before each turn. The context never reclaims cells
+(`ContextOptions::hostUsesArena`), because the compilers and plain runs that share its arena keep
+cells that no handle names. A program given neither option runs on a bare core and VM as before, and
+an import then says which options there are. The desktop app's Vortex host (`VortexHost`) is not one
+of these programs yet: it still needs a setting for the folder and a way to ask for a grant.
+
+**Calls from under a guard** (found 2026-12-24, not lifted). A VQL `def` with a typed parameter
+keeps a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an
+atomic mutation group. A callee whose own code writes cells, as Vicon and VLACE code does, therefore
+fails when such a `def` calls it, with "guarded source mutation requires an atomic mutation group".
+The same `def` with an untyped parameter calls it. The rule is the VM's and is older than linked
+calls.
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`, `Data`, a
 `View` with no cells to call, a routine that takes captures, and an image routine with an

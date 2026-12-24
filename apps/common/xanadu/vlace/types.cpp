@@ -1186,6 +1186,26 @@ TypeChecker::checkProgram(const Program &prog) {
 // -- Imports (OAF-23 step 3)
 // ---------------------------------------------------
 
+bool TypeChecker::takesList(const std::string &name, const std::size_t index) {
+  const auto found = globals_->vars.find(name);
+  if (found == globals_->vars.end()) return false;
+  TyPtr type = prune(found->second.body);
+  for (std::size_t skipped = 0;; ++skipped) {
+    if (type->con != "->" || type->args.size() != 2) return false;
+    if (skipped == index) return prune(type->args.front())->con == "List";
+    type = prune(type->args.back());
+  }
+}
+
+bool TypeChecker::answersAction(const std::string &name) {
+  const auto found = globals_->vars.find(name);
+  if (found == globals_->vars.end()) return false;
+  TyPtr type = prune(found->second.body);
+  while (type->con == "->" && type->args.size() == 2)
+    type = prune(type->args.back());
+  return type->con == "IO";
+}
+
 std::optional<std::string> TypeChecker::schemeText(const std::string &name) {
   const Scheme *scheme = nullptr;
   if (const auto it = globals_->vars.find(name); it != globals_->vars.end())

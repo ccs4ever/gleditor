@@ -335,6 +335,9 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
     if (!site) refuseImport(name, site.error().message);
     holder = *site;
   } else {
+    if (!ctx.buildingModule())
+      if (auto ready = abi::preparePlainCall(ctx.vm(), *target); !ready)
+        refuseImport(name, ready.error().message);
     holder = arena.makeCell();
   }
   const auto label  = std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +

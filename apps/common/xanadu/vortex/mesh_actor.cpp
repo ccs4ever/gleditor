@@ -40,7 +40,7 @@ struct MeshActorRuntime::Actor {
   ActorMessage spawnRequest;
   std::shared_ptr<const xanadu::ContentSource> sourceLease;
   std::unique_ptr<ReceivedValue> checkpoint;
-  std::unique_ptr<WorkerContext> context;
+  std::shared_ptr<WorkerContext> context;
   CellRef cursor;
   std::optional<CellRef> stateRoot;
   std::deque<std::pair<ActorMessage, std::size_t>> mailbox;
@@ -137,6 +137,20 @@ MeshActorRuntime::find(const ActorPid &pid) const {
   return found == actors_.end() ? nullptr : found->second.get();
 }
 
+namespace {
+
+/// The context of an actor over @p base, its VM set up.
+std::shared_ptr<WorkerContext> contextOver(const ActorOptions &options,
+                                           const Manifold *base,
+                                           const xanadu::SpanReader *reader) {
+  if (options.makeContext) return options.makeContext(base, reader);
+  auto context = std::make_shared<WorkerContext>(base, reader);
+  if (options.vmSetup) (void)options.vmSetup(context->vm);
+  return context;
+}
+
+} // namespace
+
 std::expected<ActorPid, ActorError>
 MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
                         const ActorMessage &request,
@@ -183,9 +197,9 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   // manifold as the arena's base, the lineage Store as its span reader,
   // both through the two-argument WorkerContext ctor before initGenesis's
   // first-resolution ran inside VortexCore's construction.
-  actor->context = std::make_unique<WorkerContext>(
-      lineage ? lineage->base : nullptr, lineage ? lineage->reader : nullptr);
-  if (options_.vmSetup) (void)options_.vmSetup(actor->context->vm);
+  actor->context = contextOver(options_, lineage ? lineage->base : nullptr,
+                               lineage ? lineage->reader : nullptr);
+  if (!actor->context) return std::unexpected(ActorError::ExecutionFailed);
   // The opaque handle is derived from immutable spawn identity, never from
   // an arena address. Restart epoch and monotonic sequence prevent ABA reuse.
   actor->pid         = ActorPid{node_, content, epoch_, nextSpawn_++};
@@ -317,9 +331,9 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     // Same pin shape as the spawn lineage (phase-6 (ii)): the rebuilt fold
     // as base, the rebuilt Store as the default span reader — both through
     // the two-argument ctor rather than a post-construction bind.
-    actor->context = std::make_unique<WorkerContext>(
-        actor->checkpoint->manifold.get(), actor->checkpoint->store.get());
-    if (options_.vmSetup) (void)options_.vmSetup(actor->context->vm);
+    actor->context = contextOver(options_, actor->checkpoint->manifold.get(),
+                                 actor->checkpoint->store.get());
+    if (!actor->context) return std::unexpected(ActorError::ExecutionFailed);
     auto &context      = *actor->context;
     const auto initial = context.arena.cellCount();
     if (grant->maxCells >= ephemeralBit - initial) {

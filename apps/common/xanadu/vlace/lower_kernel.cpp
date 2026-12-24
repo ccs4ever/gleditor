@@ -1682,11 +1682,93 @@ Lowered<Operand> openArgument(LowerContext &ctx) {
   return Operand(open.cell, Evaluation::Whnf);
 }
 
+namespace {
+
+/// The values @p port brings a parameter of a list type, as a stream to call
+/// the function for: the port itself when its first item is a list, else one
+/// list of every item it holds. Only the parameter's type tells a list from
+/// several values, so a VPL vector or a VQL sequence of three numbers is one
+/// list of three, and one of no value is the empty list.
+Operand listArgument(LowerContext &ctx, const CellRef port) {
+  const auto values   = ctx.newRegister();
+  const auto iterator = ctx.newRegister();
+  const auto first    = ctx.newRegister();
+  const auto present  = ctx.newRegister();
+  const auto text     = [&](const std::string_view value) {
+    return ctx.emitConstant(CellValue{std::string{value}}).cell;
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emit(ctx, kind, "#vlace_list_argument_test", {left, right}, {out.cell});
+    return out;
+  };
+  const CellRef pack    = ctx.mintLabel("#vlace_list_argument_pack");
+  const CellRef notCons = ctx.mintLabel("#vlace_list_argument_not_cons");
+  const CellRef whole   = ctx.mintLabel("#vlace_list_argument_whole");
+  const CellRef loop    = ctx.mintLabel("#vlace_list_argument_loop");
+  const CellRef packed  = ctx.mintLabel("#vlace_list_argument_packed");
+  const CellRef done    = ctx.mintLabel("#vlace_list_argument_done");
+
+  emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument", {port},
+       {iterator.cell});
+  emit(ctx, OpcodeKind::IteratorNext, "#vlace_list_argument_first",
+       {iterator.cell}, {first.cell, present.cell});
+  ctx.branchIfFalse(present, pack);
+  const auto value = ctx.newRegister();
+  emit(ctx, OpcodeKind::Deref, "#vlace_list_argument_value", {first.cell},
+       {value.cell});
+  const auto fields = emitLinkRead(ctx, value.cell, ctx.core().dims().grab);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(termConsName)),
+                    notCons);
+  // Whether there is a field, not whether what it holds is true.
+  ctx.branchIfFalse(test(OpcodeKind::SameCell, fields.cell, fields.cell), pack);
+  ctx.jumpTo(whole);
+  ctx.placeLabel(notCons);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(termNilName)), pack);
+  ctx.placeLabel(whole);
+  emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument_lists", {port},
+       {values.cell});
+  ctx.jumpTo(done);
+
+  // Walked from the end, each item consed onto the list built so far, in the
+  // form every other language writes a list.
+  ctx.placeLabel(pack);
+  const auto list = ctx.newRegister();
+  emitScalarCopy(ctx, text(termNilName), list);
+  const auto items = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamReverseBegin, "#vlace_list_argument_items",
+       {port}, {items.cell});
+  ctx.placeLabel(loop);
+  const auto item = ctx.newRegister();
+  const auto more = ctx.newRegister();
+  emit(ctx, OpcodeKind::IteratorNext, "#vlace_list_argument_item", {items.cell},
+       {item.cell, more.cell});
+  ctx.branchIfFalse(more, packed);
+  const auto cons = ctx.newRegister();
+  emit(ctx, OpcodeKind::MakeTerm, "#vlace_list_argument_cons",
+       {text(termConsName), item.cell, list.cell}, {cons.cell});
+  emitCopyReference(ctx, cons, list);
+  ctx.jumpTo(loop);
+  ctx.placeLabel(packed);
+  const auto one = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_list_argument_one", {},
+       {one.cell});
+  emit(ctx, OpcodeKind::StreamAppend, "#vlace_list_argument_list", {list.cell},
+       {one.cell});
+  emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument_walk", {one.cell},
+       {values.cell});
+  ctx.placeLabel(done);
+  return values;
+}
+
+} // namespace
+
 Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
-                                const std::size_t arity,
+                                const std::span<const ParameterShape> shapes,
                                 const SourceLocation loc) {
   const DepthGuard depth;
-  if (arity == 0)
+  if (shapes.empty())
     return fail(CompileError::NotExportable,
                 "'" + std::string(name) + "' takes no argument to call", loc);
   auto function = topLevelOperand(ctx, name);
@@ -1701,13 +1783,36 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   FrameScope frame(ctx);
   std::vector<FramePort> ports;
   std::vector<ClosureFrameInput> inputs;
-  Operand callee = **function;
-  for (std::size_t index = 0; index < arity; ++index) {
-    const auto port = ctx.newRegister();
-    const auto item = ctx.newRegister();
-    emitUnpackFirst(ctx, port.cell, item.cell);
-    ports.emplace_back(port.cell, FramePortKind::Stream);
+  for (std::size_t index = 0; index < shapes.size(); ++index) {
+    ports.emplace_back(ctx.newRegister().cell, FramePortKind::Stream);
     inputs.push_back({.source = ClosureInputSource::Applied, .index = index});
+  }
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_callable_answer", {}, {out.cell});
+  const CellRef finished = ctx.mintLabel("#vlace_callable_finished");
+
+  // An argument may bring several values, or none: the function is called for
+  // each combination, the last argument's varying fastest, as a call into
+  // image code is (module ABI, extensions §9.3). One loop per argument, each
+  // inside the one before; a loop that runs out goes on with the next value
+  // of the argument before it.
+  CellRef next   = finished;
+  Operand callee = **function;
+  for (std::size_t index = 0; index < shapes.size(); ++index) {
+    auto values = ctx.newRegister();
+    if (shapes[index] == ParameterShape::List)
+      values = listArgument(ctx, ports[index].slot);
+    else
+      emit(ctx, OpcodeKind::StreamBegin, "#vlace_callable_values",
+           {ports[index].slot}, {values.cell});
+    const CellRef each = ctx.mintLabel("#vlace_callable_each");
+    ctx.placeLabel(each);
+    const auto item    = ctx.newRegister();
+    const auto present = ctx.newRegister();
+    emit(ctx, OpcodeKind::IteratorNext, "#vlace_callable_value", {values.cell},
+         {item.cell, present.cell});
+    ctx.branchIfFalse(present, next);
+    next = each;
     const auto actual =
         fromForeign(ctx, Operand(item.cell, Evaluation::Whnf), loc);
     if (!actual) return std::unexpected(actual.error());
@@ -1754,8 +1859,6 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
     emit(ctx, OpcodeKind::Add, "#vlace_callable_budget_left", {left.cell},
          {budget.cell});
   };
-  const auto out = ctx.newRegister();
-  emit(ctx, OpcodeKind::StreamClear, "#vlace_callable_answer", {}, {out.cell});
   const auto current = ctx.newRegister();
   emitCopyReference(ctx, *result, current);
   const auto equals = [&](const CellRef cell, const CellValue &value) {
@@ -1815,6 +1918,8 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   deepen(current.cell);
   answer(out.cell, current.cell);
   ctx.placeLabel(end);
+  ctx.jumpTo(next);
+  ctx.placeLabel(finished);
   emit(ctx, OpcodeKind::ReturnFrame, "#vlace_callable_return", {*reserved});
 
   if (!frame.captures().empty())
@@ -1829,8 +1934,8 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   const auto made = ctx.vm().makeClosureDescriptor(
       ClosureDescriptorSpec{.frameDescriptor    = *reserved,
                             .captureStreamCount = 0,
-                            .minFormalCount     = arity,
-                            .maxFormalCount     = arity,
+                            .minFormalCount     = shapes.size(),
+                            .maxFormalCount     = shapes.size(),
                             .frameInputs        = std::move(inputs)});
   if (!made)
     return internalError("closure descriptor: " + made.error().message, loc);

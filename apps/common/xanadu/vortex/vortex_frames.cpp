@@ -1346,7 +1346,12 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
     // that the predicate has bound them.
     auto vlog = core_.vlog();
     if (call.open.size() == 1) {
-      values.push_back(argumentValue(core_, call.open.front()));
+      // The atoms `true` and `false` are Vprolog's Booleans.
+      auto value       = argumentValue(core_, call.open.front());
+      const auto *atom = std::get_if<std::string>(&value);
+      if (atom != nullptr && (*atom == "true" || *atom == "false"))
+        value = CellValue{*atom == "true"};
+      values.push_back(std::move(value));
     } else {
       std::vector<CellRef> parts;
       for (const CellRef open : call.open) parts.push_back(vlog.deref(open));

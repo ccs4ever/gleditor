@@ -252,6 +252,17 @@ std::vector<CellRef> Vlog::variablesOf(const CellRef term) const {
   return out;
 }
 
+std::optional<bool> Vlog::truthOf(const CellRef cell) const {
+  if (xanadu::ValueKind::Bool == m.valueKindOf(cell)) return m.asBool(cell);
+  if (xanadu::ValueKind::None != m.valueKindOf(cell) ||
+      !argumentsOf(cell).empty())
+    return std::nullopt;
+  const auto name = m.textOf(cell);
+  if ("true" == name) return true;
+  if ("false" == name) return false;
+  return std::nullopt;
+}
+
 UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
   const auto x = deref(a);
   const auto y = deref(b);
@@ -282,6 +293,9 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
         m.slot(x)->valueBits == m.slot(y)->valueBits) {
       return {};
     }
+    // A Boolean another language put inside a term is the atom a clause
+    // writes it as; without this the two would quietly never match.
+    if (const auto truth = truthOf(x); truth && truth == truthOf(y)) return {};
     return std::unexpected{UnifyFailure::ValueMismatch};
   }
 

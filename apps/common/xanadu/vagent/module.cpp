@@ -291,7 +291,7 @@ registerInPlace(VortexCore &core, const LoweredImage &image) {
 std::expected<AgentHost, std::string>
 loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
                VortexCore &compile, const LoweredImage &image,
-               abi::VmSetup setup) {
+               abi::VmSetup setup, const ImportedModules &imports) {
   const auto describe = [](const std::string_view step,
                            const abi::Fault &fault) {
     return std::format("{}: {}", step, fault.message);
@@ -300,6 +300,7 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   if (!runtime) return std::unexpected(describe("runtime", runtime.error()));
   (*runtime)->registerPayloadSchema(std::string{kDeclarationsPayload},
                                     kDeclarationsPayloadVersion);
+  if (imports.enable) imports.enable(**runtime);
   // The hook stays in the base after this call, so it writes through a slot
   // it shares rather than a local.
   auto vmSlot  = std::make_shared<VortexVM *>(nullptr);
@@ -313,6 +314,9 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   auto context = (*runtime)->createContext({.base = base.get()});
   if (!context) return std::unexpected(describe("context", context.error()));
   auto *const vm = *vmSlot;
+  if (imports.provide)
+    if (auto provided = imports.provide(vm->core()); !provided)
+      return std::unexpected("imports: " + provided.error());
   auto builder   = agentModule(compile, image);
   if (!builder) return std::unexpected(describe("module", builder.error()));
   auto module = builder->finish(**context, {});

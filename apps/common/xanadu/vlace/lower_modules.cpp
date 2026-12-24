@@ -279,6 +279,11 @@ lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
                          loc);
     holder = *site;
   } else {
+    if (!state.building)
+      if (auto ready = abi::preparePlainCall(ctx.vm(), foreign.target); !ready)
+        return lower::fail(
+            CompileError::NotExportable,
+            "vlace: import: " + name + ": " + ready.error().message, loc);
     holder = ctx.arena().makeCell();
   }
   const std::string label =
@@ -582,7 +587,12 @@ Compiler::lowerModule(const Program &prog, std::string path,
       // Another frontend calls a function through its callable form.
       if (const auto arity = arities.find(name);
           arity != arities.end() && arity->second > 0) {
-        auto callable = lower::exportCallable(ctx, name, arity->second, {});
+        std::vector<lower::ParameterShape> shapes(arity->second,
+                                                  lower::ParameterShape::Value);
+        for (std::size_t index = 0; typed && index < shapes.size(); ++index)
+          if (checker.takesList(name, index))
+            shapes[index] = lower::ParameterShape::List;
+        auto callable = lower::exportCallable(ctx, name, shapes, {});
         if (!callable) return std::unexpected(callable.error());
         callables.emplace(name, *callable);
       }
@@ -625,6 +635,15 @@ Compiler::lowerModule(const Program &prog, std::string path,
                               .required    = false,
                               .root        = cell,
                               .opaque      = std::nullopt});
+        // An action only a VLACE run performs would reach another frontend
+        // as a description nobody runs.
+        if (typed && checker.answersAction(name))
+          exported.payloads.push_back(abi::PayloadBlock{
+              .namespaceId = std::string{abi::kOutputPayload},
+              .version     = abi::kOutputPayloadVersion,
+              .required    = false,
+              .root        = core_.arena().makeCell(abi::kOutputPayload),
+              .opaque      = std::nullopt});
       }
       withTypes(exported, name);
       if (auto added = made->addExport(exported); !added)

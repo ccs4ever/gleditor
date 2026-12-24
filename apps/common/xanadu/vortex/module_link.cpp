@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <ranges>
+#include <unordered_set>
+#include <vector>
 
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
@@ -171,6 +173,10 @@ Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
     return unsupported("a " + std::string(symbolKindName(exported->kind)) +
                        "; a linked call enters a Routine, a Generator, a "
                        "Fragment or a PredicateSet");
+  if (std::ranges::contains(exported->payloads, kOutputPayload,
+                            &PayloadInfo::namespaceId))
+    return unsupported("which writes text; a call from another module cannot "
+                       "pass the text on yet");
   const auto entry = exportEntry(core, *symbol);
   if (!entry) return unsupported("which names no entry");
   // A predicate's clauses are data, compiled for the instance that calls it;
@@ -308,6 +314,41 @@ ImportTarget::forArguments(const std::size_t arguments) const noexcept {
 
 std::string viewCellsKey(const std::string_view name) {
   return std::string{name} + ".cells";
+}
+
+namespace {
+
+/// Whether a linked call of @p module's code, or of a module such a call
+/// enters, runs image code. A link that does not resolve is left to the call
+/// that meets it.
+bool reachesImageCode(const VortexVM &vm, const ModuleDimensions &dims,
+                      const CellRef module) {
+  std::vector<CellRef> pending{module};
+  std::unordered_set<CellRef> seen;
+  while (!pending.empty()) {
+    const CellRef next = pending.back();
+    pending.pop_back();
+    if (!seen.insert(next).second) continue;
+    for (const CellRef site : linkSitesOf(vm.core(), dims, next)) {
+      const auto link = resolveLink(vm, dims, site, nullptr);
+      if (!link) continue;
+      if (link->image) return true;
+      pending.push_back(link->module);
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+Result<void> preparePlainCall(VortexVM &vm, const ImportTarget &target) {
+  const auto dims = findModuleDimensions(vm.core());
+  if (!dims || !reachesImageCode(vm, *dims, target.link.module)) return {};
+  if (auto refused = vm.preparePlainImage(target.link.module))
+    return std::unexpected(
+        fault(FaultKind::Unsupported,
+              target.path + " " + keyName(target.key) + ": " + *refused));
+  return {};
 }
 
 Result<CellRef> plainImageLink(VortexVM &vm, const ImportTarget &target) {

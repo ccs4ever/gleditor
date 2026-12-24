@@ -14,12 +14,20 @@
 
 namespace xanadu::vicon {
 
-Driver::Driver() : core_(arena_), vm_(core_), compiler_(core_, vm_) {}
+Driver::Driver()
+    : own_(std::make_unique<Machine>()), core_(own_->core), vm_(own_->vm),
+      compiler_(core_, vm_) {}
+
+Driver::Driver(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm)
+    : core_(core), vm_(vm), compiler_(core_, vm_) {}
 
 std::expected<void, DriverError> Driver::start(std::string_view source) {
-  compiler_.vm().clearChoicePoints();
-  if (cursor_) compiler_.vm().setCursorOpcode(*cursor_, std::nullopt);
+  auto &vm = compiler_.vm();
+  vm.clearChoicePoints();
+  if (cursor_) vm.setCursorOpcode(*cursor_, std::nullopt);
+  if (program_.importing) vm.setStreamOwner(std::nullopt);
   cursor_.reset();
+  failure_.reset();
   started_     = false;
   exhausted_   = false;
   auto program = compiler_.compileSource(source);
@@ -36,27 +44,36 @@ std::expected<void, DriverError> Driver::start(std::string_view source) {
 }
 
 std::optional<zigzag::CellRef> Driver::resume() {
-  if (!started_ || exhausted_) {
-    return std::nullopt;
-  }
+  if (!started_ || exhausted_) return std::nullopt;
+  // std:goal's resume loop (goalProduce, goalResume), run by hand: a program
+  // that calls an import owns the VM's streams before any choice point is
+  // there, and why a run of it stopped is kept.
+  auto &vm = compiler_.vm();
   if (!cursor_) {
-    auto cur = compiler_.stdlib().goalProduce(program_.entry, program_.haltOp,
-                                              "vicon");
-    if (!cur) {
-      exhausted_ = true;
-      return std::nullopt;
-    }
-    cursor_ = *cur;
+    cursor_ = vm.spawnCursor(program_.entry, "vicon");
+    if (program_.importing) vm.setStreamOwner(cursor_);
+    vm.pushChoicePoint(*cursor_, compiler_.stdlib().goalSentinelOp());
+  } else {
+    vm.setCursorOpcode(*cursor_, program_.failOp);
+  }
+  const auto run = vm.run(*cursor_);
+  if (run.success && vm.getCursorOpcode(*cursor_) == program_.haltOp)
     return program_.resultCell;
+  // Dry when the drain lands on the sentinel. A program of Vicon alone takes a
+  // fault for Icon's failure; one that called another language does not, or
+  // the answers it lost would look like none.
+  if (!run.success && program_.importing)
+    failure_ = DriverError{.code   = CompileError::UnsupportedConstruct,
+                           .detail = run.errorMessage,
+                           .loc    = {},
+                           .phase  = "run"};
+  while (vm.choiceDepth() > 0 && vm.backtrack(*cursor_)) {
   }
-  if (!compiler_.stdlib().goalResume(*cursor_, program_.failOp,
-                                     program_.haltOp)) {
-    compiler_.vm().clearChoicePoints();
-    compiler_.vm().setCursorOpcode(*cursor_, std::nullopt);
-    exhausted_ = true;
-    return std::nullopt;
-  }
-  return program_.resultCell;
+  vm.clearChoicePoints();
+  vm.setCursorOpcode(*cursor_, std::nullopt);
+  if (program_.importing) vm.setStreamOwner(std::nullopt);
+  exhausted_ = true;
+  return std::nullopt;
 }
 
 Driver &
@@ -71,6 +88,7 @@ Driver::runAll(std::string_view source) {
   if (!started) return std::unexpected(started.error());
   std::vector<std::string> out;
   every([&out](std::string_view text) { out.emplace_back(text); });
+  if (failure_) return std::unexpected(*failure_);
   return out;
 }
 
@@ -98,6 +116,7 @@ std::string Driver::render(zigzag::CellRef cell) const {
 }
 
 std::string Driver::formatError(const DriverError &e) {
+  if (e.phase == "run") return "vicon: run: " + e.detail;
   return "vicon: " + e.phase + ": " + std::to_string(e.loc.line) + ":" +
          std::to_string(e.loc.column) + ": " + e.detail;
 }

@@ -475,7 +475,7 @@ public:
             .maxCells        = budget.maxCells,
             .maxOutputBytes  = budget.maxOutputBytes,
             .maxSolutions    = budget.maxSolutions,
-            .turnFailed      = [&downed] { downed = true; }});
+            .turnFailed      = [&downed](std::string_view) { downed = true; }});
     if (!run) {
       std::string detail;
       for (const auto &error : run.error())

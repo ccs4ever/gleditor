@@ -83,6 +83,14 @@ struct ResolvedLink {
 /// The argument that leaves a predicate's position open, in every frontend.
 inline constexpr std::string_view kOpenArgument{"_"};
 
+/// The payload of an export whose code hands text to the host while it runs: a
+/// Vicon procedure that writes, a VLACE function that answers an IO action. A
+/// call from another module's code has no way to pass the text on, and would
+/// take a Vicon write for an answer, so linking to one is refused. Optional: a
+/// host that calls the export itself reads the text as it always has.
+inline constexpr std::string_view kOutputPayload     = "abi.output";
+inline constexpr std::uint32_t kOutputPayloadVersion = 1;
+
 /// The key of the Generator a View export is called through: a frontend that
 /// exports a view under `name` exports its cells, in the order the view
 /// presents them, as this Generator of no arguments.
@@ -139,6 +147,14 @@ struct ImportTarget {
 /// LinkedCallEach as its first operand.
 [[nodiscard]] Result<CellRef> plainImageLink(VortexVM &vm,
                                              const ImportTarget &target);
+
+/// Makes a plain run ready to call @p target, whose code the run enters
+/// directly. That code may itself call image code, in a module it imports or
+/// one further on, and then needs an instance as plainImageLink's callee
+/// does: the context makes the scratch instance of @p target's module, whose
+/// closure holds every module it reaches.
+[[nodiscard]] Result<void> preparePlainCall(VortexVM &vm,
+                                            const ImportTarget &target);
 
 /// Every binding row of @p module's dependency records, in record order.
 [[nodiscard]] std::vector<CellRef> bindingRowsOf(const VortexCore &core,

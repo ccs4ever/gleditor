@@ -144,6 +144,10 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
                          "imported " + name + ": " + site.error().message);
     holder = *site;
   } else {
+    if (!buildingModule_)
+      if (auto ready = abi::preparePlainCall(vm_, target); !ready)
+        throw QueryRefusal(QueryErrorCategory::Unsupported,
+                           "imported " + name + ": " + ready.error().message);
     holder = core_.arena().makeCell();
   }
   const auto label = std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
