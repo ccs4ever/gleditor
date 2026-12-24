@@ -473,6 +473,73 @@ TEST_P(HandleExportRunTest, AHandleTheProgramComputesRefusesExportByName) {
                          HasSubstr("its handle is computed"))));
 }
 
+// CopyCellRefs carries the reference its input held, so a handle that reaches
+// the opcode through copies of a CellOfInt's output still names a cell only in
+// the session that ran it. The copies are minted last first, so the walk can
+// meet a copy before the one that feeds it.
+TEST_P(HandleExportRunTest,
+       AComputedHandleCopiedThroughCopyCellRefsRefusesExportByName) {
+  const auto kind = GetParam();
+  for (const std::size_t hops : {1U, 3U}) {
+    SCOPED_TRACE(std::to_string(hops) + " CopyCellRefs");
+    ArenaManifold arena;
+    VortexCore core{arena};
+    VortexVM vm{core};
+    const Env env{arena, core, vm};
+    const auto built  = build(env, kind, Form::Plain);
+    const auto number = arena.makeScalarCell(std::int64_t{3});
+    const auto summed = arena.makeCell();
+    const auto add    = vm.mintOpcode(OpcodeKind::Add);
+    core.bindInput(add, number);
+    core.bindInput(add, number);
+    core.bindOutput(add, summed);
+    const auto toCell = vm.mintOpcode(OpcodeKind::CellOfInt);
+    const auto fresh  = arena.makeCell();
+    core.bindInput(toCell, summed);
+    core.bindOutput(toCell, fresh);
+    std::vector<CellRef> copies(hops);
+    for (std::size_t at = hops; at-- > 0;)
+      copies[at] = vm.mintOpcode(OpcodeKind::CopyCellRefs);
+    CellRef carried  = fresh;
+    CellRef previous = toCell;
+    for (const auto copy : copies) {
+      const auto target = arena.makeCell();
+      core.bindInput(copy, carried);
+      core.bindOutput(copy, target);
+      zigzag::expectWritten(
+          arena.link(previous, core.dims().spin, false, copy));
+      carried  = target;
+      previous = copy;
+    }
+    const auto inputs = core.inputsOf(built.op);
+    ASSERT_GE(inputs.size(), 2U);
+    const auto op = vm.mintOpcode(kind);
+    core.bindInput(op, inputs[0]);
+    core.bindInput(op, carried);
+    for (std::size_t at = 2; at < inputs.size(); ++at)
+      core.bindInput(op, inputs[at]);
+    core.bindOutput(op, arena.makeCell());
+    zigzag::expectWritten(arena.link(add, core.dims().spin, false, toCell));
+    zigzag::expectWritten(arena.link(previous, core.dims().spin, false, op));
+
+    TempDir temporary;
+    auto scroll = std::make_shared<xanadu::UserPermascroll>(
+        xanadu::UserPermascroll::Config{.storageDir =
+                                            temporary.path / "scroll"});
+    xanadu::Store store(scroll);
+    EXPECT_THAT(
+        [&] {
+          static_cast<void>(
+              exportProgram(core, vm, std::vector<CellRef>{add}, store));
+        },
+        testing::ThrowsMessage<std::runtime_error>(testing::AllOf(
+            HasSubstr("cannot export " +
+                      std::string{opcodeInfo(kind).identifier}),
+            HasSubstr("its handle is computed"))));
+  }
+}
+
+
 // A dimension is a cell on the d.dims rank, named once. Two programs promoted
 // into one store (each built over the store as it was before the other, as two
 // sessions would) both carry the shape dimensions; the second finds them on the

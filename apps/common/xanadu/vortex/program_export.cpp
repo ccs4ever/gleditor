@@ -434,11 +434,31 @@ ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
       !dimensionCandidates.empty()) {
     std::set<CellRef> computed;
     std::set<CellRef> numbered;
-    for (const auto opcode : visitedInstructions)
+    std::vector<CellRef> carriers;
+    for (const auto opcode : visitedInstructions) {
+      const auto kind = vm.getOpcodeKind(opcode);
       for (const auto output : core.outputsOf(opcode)) {
         computed.insert(output);
-        if (vm.getOpcodeKind(opcode) == OpcodeKind::CellOfInt) numbered.insert(output);
+        if (kind == OpcodeKind::CellOfInt) numbered.insert(output);
       }
+      if (kind == OpcodeKind::CopyCellRefs) carriers.push_back(opcode);
+    }
+    // A CopyCellRefs output holds the reference its paired input held, so a
+    // copy of a cell found by its number is still one. Copies may chain, and
+    // the walk's order is not the run's, so the carried set grows until no copy
+    // adds to it.
+    for (bool grew = !numbered.empty(); grew;) {
+      grew = false;
+      for (const auto copy : carriers) {
+        const auto inputs  = core.inputsOf(copy);
+        const auto outputs = core.outputsOf(copy);
+        for (std::size_t at = 0; at < inputs.size() && at < outputs.size();
+             ++at)
+          if (numbered.contains(inputs[at]) &&
+              numbered.insert(outputs[at]).second)
+            grew = true;
+      }
+    }
     for (const auto &[operand, refusal] : numberOperands)
       if (!computed.contains(operand))
         throw std::runtime_error(std::string{refusal});
