@@ -935,8 +935,11 @@ Compiler::resolveImports(const Program &program) {
 }
 
 std::expected<CellRef, CompileFailure>
-Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
-  const auto &link = target.link;
+Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
+  // Only a predicate has several arities under one name, and a call of one
+  // passes every argument, so the call's own count picks it.
+  const auto &target = imported.forArguments(c.args.size());
+  const auto &link   = target.link;
   if (c.args.size() < link.minFormals ||
       (!link.variadic && c.args.size() > link.maxFormals))
     return fail(CompileError::UnsupportedConstruct,
@@ -1048,7 +1051,7 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
     chain.push_back(call);
   }
   if (linked && !plainImage)
-    links_.push_back({.holder = holder, .id = target.id, .key = c.name});
+    links_.push_back({.holder = holder, .id = target.id, .key = target.key});
 
   if (streamPort) {
     // The retry idiom over the answer: each item is produced under a choice
@@ -1081,6 +1084,15 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
   // Arguments evaluate left to right, the last landing on the call's ops.
   auto entry = std::expected<CellRef, CompileFailure>{chain.front()};
   for (std::size_t i = c.args.size(); i-- > 0;) {
+    if (const auto *name = std::get_if<EIdent>(&c.args[i]->node);
+        link.predicate() && name != nullptr &&
+        name->name == abi::kOpenArgument) {
+      const CellRef open = mintOp(OpcodeKind::MakeVar, "VICON_OPEN_ARGUMENT");
+      core_.bindOutput(open, argCells[i]);
+      spin(open, *entry);
+      entry = open;
+      continue;
+    }
     entry = emitBounded(*c.args[i], argCells[i], *entry);
     if (!entry) return entry;
   }

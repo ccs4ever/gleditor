@@ -115,7 +115,7 @@ abi::Result<abi::ModuleBuilder> agentModule(VortexCore &core,
       for (const auto &site : image.linkSites)
         if (site.id == id &&
             std::ranges::none_of(bindings, [&](const abi::ImportBinding &b) {
-              return abi::keyName(b.remote) == site.key;
+              return b.remote == site.key;
             }))
           bindings.push_back(
               {.remote = abi::ExportKey{site.key}, .localAlias = {}});

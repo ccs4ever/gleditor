@@ -147,6 +147,12 @@ struct InstanceBody {
   /// The predicate cells of the PredicateSet exports of this module and its
   /// dependencies, collected once here: a query's custom predicates (§7.6).
   std::vector<CellRef> predicates;
+  /// The frames of this module's predicates that a linked call or another
+  /// logic module enters, compiled once when the instance is made, and the
+  /// compile's relations when those frames read any.
+  std::unordered_map<PredicateKey, CellRef, logic::PredicateKeyHash>
+      predicateFrames;
+  std::shared_ptr<logic::CompileContext> relations;
   /// ext.sandbox: shared by every body of the root's closure, so a call that
   /// enters through any of them runs under the root's profile and spends the
   /// root's quota (§4.4). Null for an instance with no sandbox.
@@ -564,17 +570,175 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (candidate->module == link.module) member = candidate;
     if (!member)
       return refusal(what + ": the calling instance holds no image of it");
+    SymbolRef blame{.module = member->id,
+                    .key = ExportKey{std::string{arena().textOf(link.symbol)}}};
+    if (link.predicate())
+      blame.key = PredicateKey{.name = std::string{arena().textOf(link.symbol)},
+                               .arity = link.minFormals};
+    if (auto refused = sandboxRefusal(member->sandbox.get(), blame))
+      return refusal(refused->message, refused->kind);
+    if (link.predicate())
+      return ImageTarget{.member = member,
+                         .image  = ImageExport{.kind    = link.kind,
+                                               .entry   = noCell,
+                                               .yield   = {},
+                                               .outputs = {}},
+                         .blame  = std::move(blame),
+                         .what   = std::move(what)};
     const auto exported = member->exports.find(link.symbol);
     if (exported == member->exports.end())
       return refusal(what + ": the calling instance's image lacks it");
-    SymbolRef blame{.module = member->id,
-                    .key = ExportKey{std::string{arena().textOf(link.symbol)}}};
-    if (auto refused = sandboxRefusal(member->sandbox.get(), blame))
-      return refusal(refused->message, refused->kind);
     return ImageTarget{.member = member,
                        .image  = exported->second,
                        .blame  = std::move(blame),
                        .what   = std::move(what)};
+  }
+
+  /// The candidate predicates of a goal of @p body's module: its own, and
+  /// those of its closure that no member reaches by an imported predicate's
+  /// key. An imported predicate runs among its own module's, so the two
+  /// modules' other predicates never answer each other's goals.
+  [[nodiscard]] std::vector<std::shared_ptr<InstanceBody>>
+  logicMembers(const InstanceBody &body) {
+    std::unordered_set<ModuleId> imported;
+    for (const auto &member : body.closure)
+      for (const CellRef binding : bindingRowsOf(core(), *dims, member->module))
+        if (const auto site = readLinkSite(core(), *dims, binding);
+            site && std::holds_alternative<PredicateKey>(site->key))
+          imported.insert(site->target);
+    std::vector<std::shared_ptr<InstanceBody>> out;
+    for (const auto &member : body.closure)
+      if (member.get() == &body || !imported.contains(member->id))
+        out.push_back(member);
+    return out;
+  }
+
+  /// A compile context over @p body's predicates, its imports linked.
+  [[nodiscard]] Result<std::shared_ptr<logic::CompileContext>>
+  logicContextOf(const InstanceBody &body) {
+    const auto members = logicMembers(body);
+    std::vector<CellRef> predicates;
+    for (const auto &member : members)
+      predicates.insert(predicates.end(), member->predicates.begin(),
+                        member->predicates.end());
+    auto context =
+        std::make_shared<logic::CompileContext>(logic::makeCompileContext(
+            core(), vm(), stdlib(), predicates, stdlib().logicCycleBudget()));
+    if (auto refused = linkForeignPredicates(*context, members))
+      return std::unexpected(std::move(*refused));
+    return context;
+  }
+
+  /// Compiles @p key of @p member's module, unless it is compiled: its frame
+  /// and what it calls stay with the instance. Why it cannot, or nothing.
+  [[nodiscard]] std::optional<Fault>
+  compilePredicate(const std::shared_ptr<InstanceBody> &member,
+                   const PredicateKey &key) {
+    if (member->predicateFrames.contains(key)) return std::nullopt;
+    const auto refused = [&](Fault error) {
+      error.blame = SymbolRef{.module = member->id, .key = key};
+      return std::optional<Fault>{std::move(error)};
+    };
+    const auto first = static_cast<CellRef>(arena().cellCount());
+    auto context     = logicContextOf(*member);
+    if (!context) return refused(std::move(context.error()));
+    std::optional<CellRef> frame;
+    try {
+      const logic::FrameLimitScope raised(vm());
+      frame = logic::compilePredicateFrame(**context, key);
+    } catch (const logic::LogicRefusal &error) {
+      return refused(fault(FaultKind::Unsupported, error.what()));
+    }
+    if (!frame)
+      return refused(fault(FaultKind::Unsupported,
+                           key.display() + " has no clauses to call"));
+    bool relations = false;
+    for (CellRef cell = first; cell < arena().cellCount(); ++cell) {
+      member->imageCells.push_back(cell);
+      relations =
+          relations || vm().getOpcodeKind(cell) == OpcodeKind::RelationNext;
+    }
+    if (relations && !member->relations) member->relations = *context;
+    member->predicateFrames.emplace(key, *frame);
+    return std::nullopt;
+  }
+
+  /// Compiles every predicate a member of @p root's closure imports, so a
+  /// call finds its frame. Dependencies come first in the closure, so an
+  /// imported predicate's own imports are ready before it.
+  [[nodiscard]] std::optional<Fault>
+  compileImportedPredicates(const std::shared_ptr<InstanceBody> &root) {
+    for (const auto &member : root->closure)
+      for (const CellRef binding :
+           bindingRowsOf(core(), *dims, member->module)) {
+        const auto site = readLinkSite(core(), *dims, binding);
+        if (!site) return std::move(site.error());
+        const auto *key = std::get_if<PredicateKey>(&site->key);
+        if (key == nullptr) continue;
+        const auto callee =
+            std::ranges::find(member->closure, site->target, &InstanceBody::id);
+        if (callee == member->closure.end())
+          return fault(FaultKind::MissingModule,
+                       site->callerPath + " imports " + key->display() +
+                           " of a module its instance lacks");
+        if (auto refused = compilePredicate(*callee, *key)) return refused;
+      }
+    return std::nullopt;
+  }
+
+  /// A call of the predicate @p binding links to: its goal entered in the
+  /// callee's own frame, one answer per solution.
+  std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
+  planPredicate(const ImageTarget &target, const std::vector<CellValue> &args) {
+    const auto &key  = std::get<PredicateKey>(target.blame.key);
+    const auto frame = target.member->predicateFrames.find(key);
+    if (frame == target.member->predicateFrames.end())
+      return std::unexpected(VortexVM::ImageLinkFailure{
+          .message = target.what + ": the calling instance holds no code for " +
+                     key.display(),
+          .kind  = FaultKind::Unsupported,
+          .steps = 0});
+    if (target.member->relations) {
+      logic::installRelationProvider(*target.member->relations);
+      installedLogic = target.member->relations;
+    }
+    VortexVM::ImageCallPlan plan;
+    std::vector<CellRef> inputs{frame->second};
+    for (const auto &arg : args) {
+      const auto *reference = std::get_if<CellReference>(&arg);
+      const CellRef term =
+          reference != nullptr ? reference->cell : mintCellValue(arg);
+      inputs.push_back(term);
+      if (reference != nullptr && holdsVariable(term))
+        plan.open.push_back(term);
+    }
+    Trampoline t;
+    append(t, OpcodeKind::InvokeFrame, inputs, {});
+    plan.entry    = t.entry;
+    plan.stop     = ImageCallStop::Yield;
+    plan.stopOp   = append(t, OpcodeKind::Halt, {}, {});
+    plan.endOp    = stdlib().goalSentinelOp();
+    plan.image    = frame->second;
+    plan.what     = target.what;
+    plan.solution = true;
+    return plan;
+  }
+
+  /// Whether @p term is an unbound variable or holds one.
+  [[nodiscard]] bool holdsVariable(const CellRef term) {
+    const auto vlog = core().vlog();
+    std::vector<CellRef> pending{vlog.deref(term)};
+    std::unordered_set<CellRef> seen;
+    while (!pending.empty()) {
+      const CellRef cell = pending.back();
+      pending.pop_back();
+      if (!seen.insert(cell).second) continue;
+      arena().consumeWork();
+      if (vlog.isUnbound(cell)) return true;
+      for (const CellRef arg : vlog.argumentsOf(cell))
+        pending.push_back(vlog.deref(arg));
+    }
+    return false;
   }
 
   /// A plain run's scratch instances (§9.3, amended 2026-12-23), by the
@@ -615,10 +779,22 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
     std::vector<ModuleId> visiting;
     const Unwind unwind{*this, armed, nullptr};
-    auto body       = instantiateBody(set, found->second, made, visiting);
+    auto body = instantiateBody(set, found->second, made, visiting);
+    std::optional<Fault> uncompiled;
+    if (body) uncompiled = compileImportedPredicates(*body);
+    if (body && !uncompiled) {
+      // A plain run names no binding of this module, so each of its
+      // predicates is made ready.
+      if (auto info = readModuleInfo(vm(), *dims, module))
+        for (const auto &exported : info->exports)
+          if (const auto *key = std::get_if<PredicateKey>(&exported.key);
+              key != nullptr && !uncompiled)
+            uncompiled = compilePredicate(*body, *key);
+    }
     const auto used = sample(armed, 0);
     restore(armed, used, nullptr);
     if (!body) return body.error().message;
+    if (uncompiled) return uncompiled->message;
     if (auto failed = runInitializers(*body, {}))
       return "an initializer of " + id->hex() + " failed: " + failed->message;
     scratch.emplace(module, std::move(*body));
@@ -648,6 +824,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     auto target   = imageTarget(binding, args.size());
     if (!target) return std::unexpected(std::move(target.error()));
     const ImageExport &image = target->image;
+    if (image.kind == SymbolKind::PredicateSet)
+      return planPredicate(*target, args);
     VortexVM::ImageCallPlan plan;
     plan.endOp = stdlib().goalSentinelOp();
     plan.image = target->member->image.value_or(target->member->module);
@@ -717,21 +895,19 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
            bindingRowsOf(core(), *dims, member->module)) {
         const auto site = readLinkSite(core(), *dims, binding);
         if (!site) return std::move(site.error());
-        const auto *name = std::get_if<std::string>(&site->key);
-        if (name == nullptr) continue;
         auto resolved = resolveLink(vm(), *dims, binding, snapshot.get());
         if (!resolved) return std::move(resolved.error());
-        auto predicate = logic::foreignPredicateOf(
-            vm(), *resolved, site->callerPath + " imports " + *name);
+        const std::string &name = keyName(site->key);
+        auto predicate          = logic::foreignPredicateOf(
+            vm(), *resolved, site->callerPath + " imports " + name);
         if (!predicate)
           return fault(FaultKind::Unsupported,
-                       site->callerPath + " imports " + *name +
+                       site->callerPath + " imports " + name +
                            ", which takes a varying argument list or answers "
                            "on more than one port");
         predicate->binding = binding;
-        context.foreign.insert_or_assign(
-            logic::PredicateKey{*name, resolved->minFormals + 1},
-            std::move(*predicate));
+        context.foreign.insert_or_assign(logic::foreignKey(name, *resolved),
+                                         std::move(*predicate));
       }
     }
     return std::nullopt;
@@ -1421,6 +1597,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         }
         for (auto &cell : member->imageCells) visit(cell);
         for (auto &cell : member->predicates) visit(cell);
+        for (auto &[key, frame] : member->predicateFrames) visit(frame);
       }
     };
     const auto callable = [&](CallableRecord &record) {
@@ -2809,9 +2986,12 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     std::vector<ModuleId> visiting;
     const Impl::Unwind unwind{impl, armed, nullptr};
     auto body = impl.instantiateBody(*snapshot, found->second, made, visiting);
+    std::optional<Fault> uncompiled;
+    if (body) uncompiled = impl.compileImportedPredicates(*body);
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
     if (!body) return std::unexpected(std::move(body.error()));
+    if (uncompiled) return std::unexpected(std::move(*uncompiled));
     for (const auto &member : (*body)->closure) member->sandbox = sandbox;
     if (auto failed = impl.runInitializers(*body, options.budget)) {
       // The images the import made are garbage now; nothing names them.
@@ -4065,11 +4245,6 @@ Result<StreamHandle> Context::query(CallScope &scope,
       if (!converted) return std::unexpected(std::move(converted.error()));
       arguments.emplace_back(std::move(*converted));
     }
-    std::vector<CellRef> predicates;
-    for (const auto &member : body->closure)
-      predicates.insert(predicates.end(), member->predicates.begin(),
-                        member->predicates.end());
-
     Entry &owner         = impl.stack.back();
     const CellRef cursor = impl.pool[impl.stack.size()];
     auto armed =
@@ -4100,15 +4275,16 @@ Result<StreamHandle> Context::query(CallScope &scope,
         }
       }
       const CellRef goal = vlog.makeTerm(key->name, terms);
-      logicContext =
-          std::make_shared<logic::CompileContext>(logic::makeCompileContext(
-              impl.core(), impl.vm(), impl.stdlib(), predicates,
-              impl.stdlib().logicCycleBudget()));
-      // A logic module's imports (OAF-23): each named binding of a member
-      // with predicates resolves now, by this context's revocations, and
-      // its callee answers as the predicate of its arity plus one.
-      refusal = impl.linkForeignPredicates(*logicContext, body->closure);
-      if (refusal) throw ForeignLinkRefused{};
+      // A logic module's imports (OAF-23): each binding of a member with
+      // predicates resolves now, by this context's revocations. A callable
+      // answers as the predicate of its arity plus one, and another logic
+      // module's predicate as itself.
+      auto made = impl.logicContextOf(*body);
+      if (!made) {
+        refusal = std::move(made.error());
+        throw ForeignLinkRefused{};
+      }
+      logicContext = std::move(*made);
       {
         const logic::FrameLimitScope raised(impl.vm());
         const std::array<CellRef, 1> goals{goal};

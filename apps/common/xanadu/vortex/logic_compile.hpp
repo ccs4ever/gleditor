@@ -214,6 +214,10 @@ struct ForeignPredicate {
   std::optional<CellRef> binding;
   /// The callee runs from an instance's image, so only a binding reaches it.
   bool image{false};
+  /// Another logic module's predicate: the goal passes every argument as the
+  /// term it is and has no answer argument, since the callee unifies with
+  /// the goal's own variables. The goal succeeds once per solution.
+  bool predicate{false};
 };
 
 struct CompileContext {
@@ -484,10 +488,17 @@ void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
 foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
                    std::string label);
 
+/// The goal that calls @p link as @p name: a predicate's own arity, or one
+/// more than a callable's, for its answer.
+[[nodiscard]] PredicateKey foreignKey(std::string name,
+                                      const abi::ResolvedLink &link);
+
 /// Emits the call of @p goal's foreign predicate (ctx.foreign) and the
 /// retry over its answer: each item unified with the goal's last argument
-/// under a `Choice` that takes the next. A number or variable argument
-/// passes its arithmetic value, any other ground term itself.
+/// under a `Choice` that takes the next. An arithmetic expression passes its
+/// value and any other argument the term it is; a variable must be bound by
+/// then. Another logic module's predicate takes every argument as it is and
+/// binds the goal's own variables.
 void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const PredicateKey &key, CellRef goal);
 

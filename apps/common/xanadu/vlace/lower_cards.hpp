@@ -155,10 +155,23 @@ exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 /// applies the function to them, and answers a stream of the result
 /// evaluated to its weak head normal form, a list's elements each so
 /// evaluated in order, and any other value as one item.
+/// Each argument arrives through fromForeign and each answer leaves through
+/// toForeign's shape.
 [[nodiscard]] Lowered<zigzag::CellRef> exportCallable(LowerContext &ctx,
                                                       std::string_view name,
                                                       std::size_t arity,
                                                       SourceLocation loc);
+/// @p value as another frontend reads it: evaluated fully, then the logic term
+/// it is, in fresh cells. A constructor is its name with its fields as
+/// arguments, a list `.` and `[]`, a scalar itself.
+[[nodiscard]] Lowered<Operand> toForeign(LowerContext &ctx, Operand value,
+                                         SourceLocation loc);
+/// The VLACE value of a cell another frontend handed over, toForeign's
+/// inverse: a term with arguments is the constructor of its name.
+[[nodiscard]] Lowered<Operand> fromForeign(LowerContext &ctx, Operand value,
+                                           SourceLocation loc);
+/// A fresh unbound variable, what `_` passes to an imported predicate.
+[[nodiscard]] Lowered<Operand> openArgument(LowerContext &ctx);
 /// Binds @p name to @p thunk, an exported global of another module, as a
 /// built top-level: a use forces it like any global.
 void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
@@ -235,6 +248,9 @@ void installBuiltinCtors(LowerState &state);
 [[nodiscard]] Lowered<Operand> makeTerm(LowerContext &ctx, std::string_view tag,
                                         std::span<const Operand> fields,
                                         SourceLocation loc);
+/// A field slot for @p value, a cell something else also holds: a new cell
+/// that evaluates to it.
+[[nodiscard]] Lowered<Operand> forwardSlot(LowerContext &ctx, Operand value);
 /// A curried builder closure for (tag, arity) over makeTerm.
 [[nodiscard]] Lowered<Operand> termBuilder(LowerContext &ctx,
                                            std::string_view tag,
@@ -356,6 +372,18 @@ inline constexpr std::string_view preludePath = "std:fun";
 /// build. nullopt for a name no import bound so.
 [[nodiscard]] std::optional<Lowered<Operand>>
 lowerForeignVerb(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// Whether an `import` bound under @p name a Vprolog predicate of @p arity.
+[[nodiscard]] bool isImportedPredicate(LowerContext &ctx, std::string_view name,
+                                       std::size_t arity);
+/// Whether an `import` bound under @p name a VPL view, which is a value: the
+/// list of the cells it presents, read by a linked call when it is used.
+[[nodiscard]] bool isImportedView(LowerContext &ctx, std::string_view name);
+/// The linked call of the imported predicate @p name with every argument in
+/// @p args, an open one as an unbound variable: the list of its answers.
+[[nodiscard]] Lowered<Operand> lowerPredicate(LowerContext &ctx,
+                                              std::string_view name,
+                                              std::span<const Operand> args,
+                                              SourceLocation loc);
 
 } // namespace xanadu::vlace::lower
 

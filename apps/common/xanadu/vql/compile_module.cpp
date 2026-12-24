@@ -258,7 +258,7 @@ VQLCompiler::recordModule(const CompilationOptions &options,
   // distinct key, then a link site per call.
   if (!pendingLinkSites_.empty()) {
     std::vector<abi::ModuleId> order;
-    std::map<abi::ModuleId, std::vector<std::string>> keys;
+    std::map<abi::ModuleId, std::vector<abi::ExportKey>> keys;
     for (const auto &site : pendingLinkSites_) {
       auto [it, fresh] = keys.try_emplace(site.id);
       if (fresh) order.push_back(site.id);

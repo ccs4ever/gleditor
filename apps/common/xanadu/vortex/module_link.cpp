@@ -5,6 +5,7 @@
 #include "common/xanadu/vortex/module_link.hpp"
 
 #include <algorithm>
+#include <ranges>
 
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
@@ -165,12 +166,26 @@ Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
   };
   if (exported->kind != SymbolKind::Routine &&
       exported->kind != SymbolKind::Generator &&
-      exported->kind != SymbolKind::Fragment)
+      exported->kind != SymbolKind::Fragment &&
+      exported->kind != SymbolKind::PredicateSet)
     return unsupported("a " + std::string(symbolKindName(exported->kind)) +
-                       "; a linked call enters a Routine, a Generator or a "
-                       "Fragment");
+                       "; a linked call enters a Routine, a Generator, a "
+                       "Fragment or a PredicateSet");
   const auto entry = exportEntry(core, *symbol);
   if (!entry) return unsupported("which names no entry");
+  // A predicate's clauses are data, compiled for the instance that calls it;
+  // every argument is passed, an open one as an unbound variable.
+  if (const auto *predicate = std::get_if<PredicateKey>(&key))
+    return ResolvedLink{.module      = module,
+                        .symbol      = *symbol,
+                        .descriptor  = *entry,
+                        .kind        = exported->kind,
+                        .form        = CallForm::Closure,
+                        .minFormals  = predicate->arity,
+                        .maxFormals  = predicate->arity,
+                        .variadic    = false,
+                        .resultPorts = 1,
+                        .image       = true};
   // Image code: a fragment, or a wing-bound routine or generator, runs from
   // the calling instance's image of the module (§6.4).
   const auto imageCall =
@@ -247,9 +262,52 @@ Result<ImportTarget> findImportTarget(const VortexVM &vm,
     return std::unexpected(
         fault(FaultKind::Malformed,
               "the module at \"" + path + "\" records no module id"));
-  auto link = resolveCallTarget(vm, *dims, *module, key, caller);
-  if (!link) return std::unexpected(std::move(link.error()));
-  return ImportTarget{.link = *link, .id = *id, .path = path, .key = key};
+  const auto targetOf = [&](const ExportKey &named) -> Result<ImportTarget> {
+    auto link = resolveCallTarget(vm, *dims, *module, named, caller);
+    if (!link) return std::unexpected(std::move(link.error()));
+    return ImportTarget{
+        .link = *link, .id = *id, .path = path, .key = named, .overloads = {}};
+  };
+  const auto *name = std::get_if<std::string>(&key);
+  if (name == nullptr) return targetOf(key);
+  const auto info = readModuleInfo(vm, *dims, *module);
+  if (!info) return std::unexpected(info.error());
+  const auto same = std::ranges::find(info->exports, key, &ExportInfo::key);
+  if (same != info->exports.end()) {
+    const ExportKey cells{viewCellsKey(*name)};
+    if (same->kind == SymbolKind::View &&
+        std::ranges::contains(info->exports, cells, &ExportInfo::key))
+      return targetOf(cells);
+    return targetOf(key);
+  }
+  std::vector<PredicateKey> predicates;
+  for (const auto &exported : info->exports)
+    if (const auto *predicate = std::get_if<PredicateKey>(&exported.key);
+        predicate != nullptr && predicate->name == *name)
+      predicates.push_back(*predicate);
+  if (predicates.empty()) return targetOf(key);
+  std::ranges::sort(predicates, {}, &PredicateKey::arity);
+  auto first = targetOf(predicates.front());
+  if (!first) return first;
+  for (const auto &predicate : predicates | std::views::drop(1)) {
+    auto other = targetOf(predicate);
+    if (!other) return other;
+    first->overloads.push_back(std::move(*other));
+  }
+  return first;
+}
+
+const ImportTarget &
+ImportTarget::forArguments(const std::size_t arguments) const noexcept {
+  if (link.minFormals == arguments) return *this;
+  const auto found = std::ranges::find_if(overloads, [&](const auto &other) {
+    return other.link.minFormals == arguments;
+  });
+  return found == overloads.end() ? *this : *found;
+}
+
+std::string viewCellsKey(const std::string_view name) {
+  return std::string{name} + ".cells";
 }
 
 Result<CellRef> plainImageLink(VortexVM &vm, const ImportTarget &target) {
@@ -263,17 +321,17 @@ Result<CellRef> plainImageLink(VortexVM &vm, const ImportTarget &target) {
   if (!module)
     return std::unexpected(fault(FaultKind::MissingModule,
                                  target.path + " is not published here"));
-  const auto *name = std::get_if<std::string>(&target.key);
-  if (name == nullptr)
-    return std::unexpected(fault(FaultKind::Unsupported,
-                                 target.path + " " + keyName(target.key) +
-                                     ": a plain run calls image code by name"));
+  const std::string &name = keyName(target.key);
   if (auto refused = vm.preparePlainImage(*module))
     return std::unexpected(fault(FaultKind::Unsupported,
-                                 target.path + " " + *name + ": " + *refused));
+                                 target.path + " " + name + ": " + *refused));
   const CellRef caller  = arena.makeCell("a plain run");
   const CellRef record  = arena.makeCell(target.id.hex());
-  const CellRef binding = arena.makeCell(*name);
+  const CellRef binding = arena.makeCell(name);
+  if (const auto *predicate = std::get_if<PredicateKey>(&target.key))
+    zigzag::expectWritten(arena.link(
+        binding, (*dims)[ModuleDim::Arity], DimVector::POS,
+        arena.makeScalarCell(static_cast<std::int64_t>(predicate->arity))));
   zigzag::expectWritten(arena.link(caller, (*dims)[ModuleDim::Dependency],
                                    DimVector::POS, record));
   zigzag::expectWritten(

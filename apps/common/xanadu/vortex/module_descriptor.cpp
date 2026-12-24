@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "common/xanadu/foreign_op_handle.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_capability.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
@@ -1239,6 +1240,14 @@ Result<BuiltModule> ModuleBuilder::build() {
       arena, nullptr,
       {.module = module, .home = source_->home(), .dimensions = dimensions});
   if (!closure) return std::unexpected(closure.error());
+  // A closure value among the cells is the module's from here on, and the
+  // digest reads its witness.
+  if (settleModuleWitnesses(*source_, closure->copySet)) {
+    closure = walkModuleClosure(
+        arena, nullptr,
+        {.module = module, .home = source_->home(), .dimensions = dimensions});
+    if (!closure) return std::unexpected(closure.error());
+  }
   // The id row is written after the digest it records, and the digest does
   // not read it, so nothing is circular.
   write.link(module, ModuleDim::Id, write.text(closure->id.hex()));

@@ -433,7 +433,8 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
                        .streamAnswer = true,
                        .label        = std::move(label),
                        .binding      = std::nullopt,
-                       .image        = link.image};
+                       .image        = link.image,
+                       .predicate    = link.predicate()};
   if (!out.closure) {
     const auto frame = vm.frameDescriptor(link.descriptor);
     if (!frame) return std::nullopt;
@@ -445,15 +446,53 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
   return out;
 }
 
+PredicateKey foreignKey(std::string name, const abi::ResolvedLink &link) {
+  return PredicateKey{.name  = std::move(name),
+                      .arity = link.minFormals + (link.predicate() ? 0 : 1)};
+}
+
+namespace {
+
+/// Whether @p term is an expression an argument passes the value of: a
+/// compound that emitEval evaluates.
+[[nodiscard]] bool isArithmetic(CompileContext &ctx, const CellRef term) {
+  const auto functor = ctx.stdlib.functorOf(term);
+  const auto arity   = ctx.stdlib.argumentsOf(term).size();
+  if (!functor) return false;
+  const std::string_view name = *functor;
+  if (arity == kUnary) return name == "-" || name == "+";
+  return arity == kBinary &&
+         (name == "+" || name == "-" || name == "*" || name == "/" ||
+          name == "//" || name == "mod" || name == "rem");
+}
+
+/// The value a goal's variable is bound to when the goal runs, or a raise
+/// when it is still unbound.
+[[nodiscard]] CellRef emitBoundVariable(CompileContext &ctx, FrameScope &scope,
+                                        Chain &chain, const CellRef variable,
+                                        const std::string &site) {
+  const CellRef slot  = variableSlot(ctx, scope, chain, variable);
+  const CellRef bound = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+  const CellRef open  = op1(ctx, scope, chain, OpcodeKind::IsVar, bound);
+  const Label ready   = newLabel(ctx);
+  emitBranchUnless(ctx, chain, open, ready);
+  emitRaise(ctx, chain,
+            "instantiation error: " + render(ctx, variable) +
+                " is unbound in " + site);
+  placeLabel(ctx, chain, ready);
+  return bound;
+}
+
+} // namespace
+
 void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const PredicateKey &key, const CellRef goal) {
   const ForeignPredicate &foreign = ctx.foreign.at(key);
   const auto args                 = ctx.stdlib.argumentsOf(goal);
-  if (args.empty())
+  if (args.empty() && !foreign.predicate)
     throw LogicRefusal("foreign predicate " + key.display() +
                        " has no argument for its answer");
   const std::string site = render(ctx, goal);
-  auto &arena            = ctx.core.arena();
   const auto streamOf    = [&](const std::optional<CellRef> value) {
     const CellRef stream = newLocal(ctx, scope);
     const std::array<CellRef, 1> out{stream};
@@ -466,16 +505,20 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   };
 
   std::vector<CellRef> actuals;
-  for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+  const std::size_t passed =
+      foreign.predicate ? args.size() : args.size() - std::size_t{1};
+  for (std::size_t i = 0; i < passed; ++i) {
     const auto actual = ctx.stdlib.deref(args[i]);
     if (!actual) throw LogicRefusal("argument of " + site + " is not a cell");
-    const auto kind    = arena.valueKindOf(*actual);
-    const bool numeric = ctx.stdlib.isVar(*actual) ||
-                         kind == xanadu::ValueKind::Int64 ||
-                         kind == xanadu::ValueKind::Double ||
-                         !ctx.stdlib.argumentsOf(*actual).empty();
-    const CellRef value = numeric ? emitEval(ctx, scope, chain, *actual, site)
-                                  : emitTerm(ctx, scope, chain, *actual);
+    CellRef value{};
+    if (foreign.predicate)
+      value = emitTerm(ctx, scope, chain, *actual);
+    else if (ctx.stdlib.isVar(*actual))
+      value = emitBoundVariable(ctx, scope, chain, *actual, site);
+    else if (isArithmetic(ctx, *actual))
+      value = emitEval(ctx, scope, chain, *actual, site);
+    else
+      value = emitTerm(ctx, scope, chain, *actual);
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
     actuals.push_back(cellPort ? value : streamOf(value));
   }
@@ -526,6 +569,9 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
              holder ? OpcodeKind::LinkedCallEach : OpcodeKind::ApplyClosure,
              inputs, answerOut);
   }
+
+  // A predicate has bound the goal's variables itself.
+  if (foreign.predicate) return;
 
   CellRef item = answer;
   if (foreign.streamAnswer) {

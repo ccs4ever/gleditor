@@ -294,7 +294,11 @@ Lowered<Operand> emitForwarder(LowerContext &ctx, Operand target) {
   if (!descriptor) return std::unexpected(descriptor.error());
   const auto cell =
       emitFreshScalar(ctx, ctx.emitConstant(CellValue{thunkSuspended}));
+  // Cleared first: in a loop the register still holds the last round's
+  // capture, and the closure would read that one.
   const auto stream = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_data_capture_clear", {},
+       {stream.cell});
   emit(ctx, OpcodeKind::StreamAppend, "#vlace_data_capture", {target.cell},
        {stream.cell});
   const auto code = ctx.newRegister();
@@ -574,6 +578,10 @@ Lowered<Operand> lowerCons(LowerContext &ctx, const EBinOp &e, SourceLocation) {
     }
   }
   return buildCons(ctx, heads, tail);
+}
+
+Lowered<Operand> forwardSlot(LowerContext &ctx, const Operand value) {
+  return emitForwarder(ctx, value);
 }
 
 Lowered<Operand> makeTerm(LowerContext &ctx, std::string_view tag,

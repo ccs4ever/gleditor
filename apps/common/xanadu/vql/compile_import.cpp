@@ -58,10 +58,37 @@ bool VQLCompiler::isLinkedImageCall(const std::string &name) const {
   return found != importedFunctions_.end() && found->second.link.image;
 }
 
+namespace {
+
+/// `_` alone, which an argument of an imported predicate leaves open: it
+/// parses as a path over a dimension of that name.
+bool isOpenArgument(const ValueExpr &argument) {
+  const auto *path =
+      std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
+  if (path == nullptr || *path == nullptr || (*path)->steps.size() != 1 ||
+      !(*path)->anchorPredicates.empty() || (*path)->anchorProjection ||
+      (*path)->shapeProjection)
+    return false;
+  const auto *step =
+      std::get_if<SignedDimensionStep>(&(*path)->steps.front().selector);
+  return step != nullptr && step->dimName == abi::kOpenArgument &&
+         !step->isBidir && step->direction == zigzag::DimVector::POS;
+}
+
+} // namespace
+
 std::vector<CellRef> VQLCompiler::compileImportedCall(
     const std::string &name, const FunctionInvocation &invocation,
     const std::optional<CellRef> context, const bool ufcs, const bool each) {
-  const auto &target = importedFunctions_.at(name);
+  const auto &imported = importedFunctions_.at(name);
+  // Only a predicate has several arities under one name, and a call of one
+  // passes every argument, so the call's own count picks it; a path step may
+  // pass the cell it stands on as the first.
+  const auto written = invocation.args.size();
+  const auto &exact  = imported.forArguments(written);
+  const auto &target = exact.link.maxFormals == written || !ufcs || !context
+                           ? exact
+                           : imported.forArguments(written + 1);
   const auto &link   = target.link;
   if (invocation.isSliceRead)
     throw QueryRefusal(QueryErrorCategory::Unsupported,
@@ -80,6 +107,13 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
   if (ufcs && context && link.maxFormals > invocation.args.size())
     actuals.push_back(normalizeFrameStream(std::vector{*context}));
   for (const auto &argument : invocation.args) {
+    if (link.predicate() && isOpenArgument(argument)) {
+      const CellRef make = emitOp(OpcodeKind::MakeVar, "#OPEN_ARGUMENT");
+      const CellRef open = core_.arena().makeCell();
+      emitOutput(make, open);
+      actuals.push_back(normalizeFrameStream(std::vector{open}));
+      continue;
+    }
     const auto argumentContext =
         context.has_value() ? context : ambientContext_;
     actuals.push_back(
@@ -134,7 +168,7 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
     }
     if (linked && !plainImage)
       pendingLinkSites_.push_back(
-          {.holder = holder, .id = target.id, .key = name});
+          {.holder = holder, .id = target.id, .key = target.key});
     lastResultCells_ = results;
     return results;
   }
@@ -164,7 +198,7 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
   dynamicStreams_.insert(result);
   if (linked && !plainImage)
     pendingLinkSites_.push_back(
-        {.holder = holder, .id = target.id, .key = name});
+        {.holder = holder, .id = target.id, .key = target.key});
   lastResultCells_ = {result};
   return lastResultCells_;
 }

@@ -460,6 +460,7 @@ VortexVM::currentActivationId(const CellRef cursor) const {
 CellRef VortexVM::mintOpcode(OpcodeKind op, std::string_view label) {
   CellRef opCell = core_.arena().makeScalarCell(static_cast<std::int64_t>(op));
   opcodeMap_[opCell] = op;
+  if (!choiceStack_.empty()) opsUnderChoice_.push_back(opCell);
   if (!label.empty()) {
     auto span = core_.arena().intern(label);
     zigzag::expectWritten(core_.arena().setContent(
@@ -2069,6 +2070,15 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
   currentDeweyPath_ = std::move(nextDewey);
 }
 
+void VortexVM::forgetReleasedOps() {
+  // A release takes the newest cells, so the released ops are the last ones.
+  while (!opsUnderChoice_.empty() &&
+         !core_.arena().contains(opsUnderChoice_.back())) {
+    opcodeMap_.erase(opsUnderChoice_.back());
+    opsUnderChoice_.pop_back();
+  }
+}
+
 bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
   if (cursor && *cursor == noCell) {
     throw std::invalid_argument("backtrack cursor must be a cell or nullopt");
@@ -2099,6 +2109,7 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       lastBacktrackedChoice_ = cp.choiceId;
       zigzag::expectMarkOrder(core_.arena().release(cp.mark));
+      forgetReleasedOps();
       // Only the tables are swapped out; the Dewey path, alternative and stack
       // frame are read from cp below.
       restoreFrom(std::move(cp));

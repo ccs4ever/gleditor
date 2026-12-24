@@ -2017,7 +2017,11 @@ ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
                       "export of one arity",
                       key, link.minFormals, link.maxFormals,
                       link.variadic ? " or more" : ""));
-    return ImportedExport{.arity = link.maxFormals};
+    ImportedExport exported{.arity     = link.maxFormals,
+                            .predicate = link.predicate()};
+    for (const auto &overload : target->overloads)
+      exported.otherArities.push_back(overload.link.maxFormals);
+    return exported;
   };
 }
 

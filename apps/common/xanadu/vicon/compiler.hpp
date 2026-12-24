@@ -66,7 +66,7 @@ struct CompiledProgram {
   struct LinkSite {
     zigzag::CellRef holder;
     zigzag::vortex::abi::ModuleId id;
-    std::string key;
+    zigzag::vortex::abi::ExportKey key;
   };
   std::vector<LinkSite> links;
 };

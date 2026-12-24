@@ -535,8 +535,29 @@ struct ImageCall {
   /// The LinkedCallEach op, and the callee's name for messages.
   CellRef op{noCell};
   std::string what;
+  /// A predicate's: at each solution (its stop is a Yield without an item)
+  /// the call answers from these, the arguments that held an unbound
+  /// variable, in order.
+  bool solution{false};
+  std::vector<CellRef> open{};
 };
 using ImageCallStack = std::vector<ImageCall>;
+/// The functor of the term that answers several open arguments together,
+/// which is also VLACE's tuple.
+inline constexpr std::string_view kTupleTermFunctor{"Tuple"};
+/// A compound term copied out of the arena, so that it can be made again
+/// after backtracking has released it: the root first, every argument after
+/// the term it belongs to. An unbound variable holds no value and is named by
+/// the cell it was, so one that occurs twice stays one variable.
+struct KeptTerm {
+  struct Node {
+    std::optional<CellValue> value;
+    CellRef variable{noCell};
+    std::optional<std::string> field;
+    std::vector<std::size_t> args;
+  };
+  std::vector<Node> nodes;
+};
 /// What a collection keeps: a LinkedCall's image callee's answers, or the
 /// cells a Collect's Keep ops add, or only how many they add.
 enum class CollectionKind : std::uint8_t { Image, Cells, Count };
@@ -564,6 +585,9 @@ struct Collection {
   /// Keep's: the value a kept cell held, minted again if backtracking
   /// released the cell, when it held a value that is not a reference.
   std::vector<std::optional<CellValue>> fallbacks;
+  /// The compound term an answer or a kept cell named, copied, by its
+  /// position; made again when backtracking released the cell.
+  std::unordered_map<std::size_t, std::shared_ptr<const KeptTerm>> terms{};
   /// How many were kept (Count), and how many end the collection early
   /// (0: no limit).
   std::uint64_t count{0};
@@ -1100,6 +1124,9 @@ public:
     std::vector<CellRef> outputs;
     CellRef image{noCell};
     std::string what;
+    /// A predicate call: see ImageCall::solution and ImageCall::open.
+    bool solution{false};
+    std::vector<CellRef> open{};
   };
   /// The context checks a call into image code (the link, the calling
   /// instance's image, its sandbox), writes @p arguments to the callee's
@@ -1391,6 +1418,12 @@ private:
   /// Image calls' combinations still to run, by their choice point's
   /// identity; kept outside the choice snapshots, as collections are.
   std::unordered_map<std::uint64_t, ImageCallResume> imageCallResumes_;
+  /// The ops minted while a choice point was open, in mint order: a run mints
+  /// the trampolines its calls enter through. Backtracking that releases one
+  /// drops its registration (forgetReleasedOps), or the number would refuse
+  /// writes as an instruction once something else is minted at it.
+  std::vector<CellRef> opsUnderChoice_;
+  void forgetReleasedOps();
   /// A call into image code: checks and plans it, makes it live on
   /// @p cursor and starts the callee there. A collecting call first pushes
   /// the sentinel its callee's exhaustion lands on.

@@ -713,6 +713,32 @@ TypeChecker::inferRecordUpdate(const ERecordUpdate &ru, const EnvPtr &env,
   return resultTy;
 }
 
+std::optional<std::expected<TyPtr, TypeError>>
+TypeChecker::inferPredicate(const EApp &call, const EnvPtr &env) {
+  if (predicates_.empty()) return std::nullopt;
+  std::vector<const ExprNode *> args{call.arg.get()};
+  const ExprNode *head = call.fn.get();
+  while (const auto *inner = std::get_if<EApp>(&head->node)) {
+    args.push_back(inner->arg.get());
+    head = inner->fn.get();
+  }
+  const auto *var = std::get_if<EVar>(&head->node);
+  if (var == nullptr) return std::nullopt;
+  const auto found = predicates_.find(var->name);
+  if (found == predicates_.end() ||
+      std::ranges::find(found->second, args.size()) == found->second.end())
+    return std::nullopt;
+  // A name bound closer than the import is not the predicate.
+  for (const TypeEnv *x = env.get(); x != nullptr; x = x->parent.get())
+    if (x != globals_.get() && x->vars.contains(var->name)) return std::nullopt;
+  for (const auto *arg : args) {
+    const auto *open = std::get_if<EVar>(&arg->node);
+    if (open != nullptr && open->name == openArgumentName) continue;
+    if (auto type = infer(*arg, env); !type) return type;
+  }
+  return tyList(freshVar());
+}
+
 std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
                                                    const EnvPtr &env) {
   // The parser bounds nesting, but a checker can be handed a tree directly.
@@ -747,6 +773,9 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           }
           return tyInt();
         } else if constexpr (std::is_same_v<T, EVar>) {
+          if (node.name == openArgumentName)
+            return terr(CompileError::UnexpectedToken,
+                        std::string{openArgumentRefusal}, e.loc);
           if (const Scheme *s = lookup(node.name)) {
             return instantiate(*s);
           }
@@ -790,6 +819,7 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           }
           return ty;
         } else if constexpr (std::is_same_v<T, EApp>) {
+          if (auto answers = inferPredicate(node, env)) return *answers;
           auto fnTy = infer(*node.fn, env);
           if (!fnTy) return fnTy;
           auto argTy = infer(*node.arg, env);
@@ -1297,6 +1327,13 @@ void TypeChecker::declareForeign(const std::string &name,
   for (std::size_t i = 0; i < arity; ++i) body = tyFun(var(), body);
   scheme.body          = std::move(body);
   globals_->vars[name] = std::move(scheme);
+}
+
+void TypeChecker::declarePredicate(const std::string &name,
+                                   const std::size_t arity) {
+  auto &arities = predicates_[name];
+  if (arities.empty()) declareForeign(name, arity, true);
+  arities.push_back(arity);
 }
 
 } // namespace xanadu::vlace
