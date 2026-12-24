@@ -3,6 +3,7 @@
  * @brief Implementation of the Xanadu ZigZag visualizer on gleditor.
  */
 #include "zigzag_visualizer.hpp"
+#include "common/ui/slice/hud_layout.hpp"
 #include "common/xanadu/format_resolver.hpp"
 #include "common/xanadu/overlay.hpp"
 #include "common/xanadu/published_vocabulary.hpp"
@@ -2188,12 +2189,15 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
         hudCanvas_->popClip();
         hudInputArea_ = ui::toInputArea(box, ctx.screenHeight);
       } else {
-        const auto &fit =
-            shaping_.fitted(value, hudFont_,
-                            {.maxWidthPx  = boundedTextWidth(box.width),
-                             .maxHeightPx = boundedTextWidth(box.height),
-                             .maxLines    = 1});
-        hudCanvas_->addText(state, box, fit, colour, background);
+        // Drawn into a box exactly as wide as the text: addText(box, fitted)
+        // centres the text in whatever box it is given, which put every label
+        // wherever the window's spare width said rather than where it was
+        // measured and placed.
+        const auto &fit = shaping_.fitted(
+            value, hudFont_, zz_hud::labelFit(box.width, box.height));
+        ui::Rect tight = box;
+        tight.width    = std::min(box.width, std::ceil(fit.widthPx));
+        hudCanvas_->addText(state, tight, fit, colour, background);
       }
     };
     hudInputArea_.reset();
@@ -2267,18 +2271,19 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
     const float leftLimit = presentation_config_.hudHorizontalPaddingPx +
                             structureMetrics.width +
                             presentation_config_.hudColumnGapPx;
-    float rightEdge = width - presentation_config_.hudHorizontalPaddingPx;
-    for (const auto &[label, colour] :
-         {std::pair{std::cref(dimsInfo), 0x70B0FFFFU},
-          std::pair{std::cref(modeLabel), 0xF59E0BFFU},
-          std::pair{std::cref(bundleLabel), 0x38BDF8FFU}}) {
-      const float labelWidth = hudMeasure(label.get()).width;
-      if (rightEdge - labelWidth < leftLimit) {
-        break;
-      }
-      hudText(ctx.state, rightEdge - labelWidth, structureTop, label.get(),
-              colour, 0x0D0D12DDU);
-      rightEdge -= labelWidth + presentation_config_.hudColumnGapPx;
+    const std::array labels{std::pair{std::cref(dimsInfo), 0x70B0FFFFU},
+                            std::pair{std::cref(modeLabel), 0xF59E0BFFU},
+                            std::pair{std::cref(bundleLabel), 0x38BDF8FFU}};
+    std::array<float, labels.size()> labelWidths{};
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+      labelWidths[i] = hudMeasure(labels[i].first.get()).width;
+    }
+    for (const auto &place : zz_hud::placeRightAligned(
+             labelWidths, width - presentation_config_.hudHorizontalPaddingPx,
+             presentation_config_.hudColumnGapPx, leftLimit)) {
+      const auto &[label, colour] = labels[place.index];
+      hudText(ctx.state, place.left, structureTop, label.get(), colour,
+              0x0D0D12DDU);
     }
 
     // Bottom Command Key Hints
