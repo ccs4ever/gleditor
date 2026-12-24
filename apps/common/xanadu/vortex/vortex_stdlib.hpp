@@ -11,6 +11,7 @@
  * - std:math       (abs, min, max, clamp, add, sub, mul, div, mod, neg)
  * - std:string     (to_upper, to_lower, trim, clean)
  * - std:logic      (unification, terms, variables, choice points, resolution)
+ * - std:term       (making and taking apart a term, as Vortex code)
  * - std:goal       (vicon's goal-directed evaluation: generators, outcomes,
  *   alternation, limitation, and the d.scan string-scanning environment)
  * - sys:array, std:nav (ranks and the cursor, as Vortex code; see
@@ -451,7 +452,8 @@ private:
   /// A frame that answers the standard order of two terms, as std:logic's
   /// compare; each module that calls it holds its own.
   CellRef termOrder();
-  void buildTermRoutines(abi::ModuleInstaller &mod, CellRef compare);
+  void buildKeyOrder(abi::ModuleInstaller &mod, CellRef compare);
+  void buildTermModule(abi::ModuleInstaller &mod);
   void buildQueryModule(abi::ModuleInstaller &mod);
   void buildZigzagModule(abi::ModuleInstaller &mod);
   void buildGCModule(abi::ModuleInstaller &mod);

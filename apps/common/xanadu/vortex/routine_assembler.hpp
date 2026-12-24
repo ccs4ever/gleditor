@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,11 +64,18 @@ public:
   CellRef constant(std::int64_t value);
   CellRef constant(double value);
   CellRef constant(std::string_view text);
+  /// A constant true or false. Named apart: a text literal would convert.
+  CellRef truth(bool value);
 
   // -- instructions ---------------------------------------------------------
   /// Appends one instruction to the chain.
   CellRef op(OpcodeKind kind, std::initializer_list<CellRef> inputs,
-             std::initializer_list<CellRef> outputs = {});
+             std::initializer_list<CellRef> outputs = {}) {
+    return op(kind, std::span<const CellRef>{inputs},
+              std::span<const CellRef>{outputs});
+  }
+  CellRef op(OpcodeKind kind, std::span<const CellRef> inputs,
+             std::span<const CellRef> outputs);
   [[nodiscard]] Label label();
   RoutineAssembler &placeLabel(Label label);
   RoutineAssembler &jump(Label target);
@@ -138,13 +146,24 @@ public:
   /// cell a library module exports.
   CellRef finish();
 
+  /// Every instruction minted so far: what a module that holds the routine
+  /// lists among its own.
+  [[nodiscard]] const std::vector<CellRef> &instructions() const noexcept {
+    return instructions_;
+  }
+
   [[nodiscard]] CellRef one() const noexcept { return one_; }
   [[nodiscard]] CellRef zero() const noexcept { return zero_; }
   [[nodiscard]] CellRef minusOne() const noexcept { return minusOne_; }
 
 private:
+  CellRef emit(OpcodeKind kind, std::span<const CellRef> inputs,
+               std::span<const CellRef> outputs);
   CellRef emit(OpcodeKind kind, std::initializer_list<CellRef> inputs,
-               std::initializer_list<CellRef> outputs);
+               std::initializer_list<CellRef> outputs) {
+    return emit(kind, std::span<const CellRef>{inputs},
+                std::span<const CellRef>{outputs});
+  }
   void chain(CellRef instruction);
 
   VortexCore &core_;
@@ -158,6 +177,7 @@ private:
   std::optional<CellRef> tail_;
   std::optional<CellRef> emptyContext_;
   std::vector<CellRef> locals_;
+  std::vector<CellRef> instructions_;
   std::vector<FramePort> arguments_;
   std::vector<FramePort> results_;
   std::size_t captures_{0};
