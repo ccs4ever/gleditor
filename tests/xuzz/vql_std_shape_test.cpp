@@ -287,6 +287,26 @@ TEST_F(StdShapeTest, EachMakerWritesTheRuleVqlWrites) {
        "{ !*, +d.tag, !d.sub }");
 }
 
+TEST_F(StdShapeTest, OpenAndExactReplaceTheWildcardOfTheShapeTheyAreGiven) {
+  const auto tagged = made(
+      "combine", {made("has", {text("d.tag")}), made("lacks", {text("d.sub")})});
+  const auto exactOfOpen = made("exact", {made("open", {tagged})});
+  const auto openOfExact = made("open", {made("exact", {tagged})});
+  const auto written     = [&](const std::string &shape) {
+    return rulesOf(handleOf("let $s := " + shape + " return $s"));
+  };
+  EXPECT_EQ(rulesOf(cellOf(exactOfOpen)), written("{ !*, +d.tag, !d.sub }"));
+  EXPECT_EQ(rulesOf(cellOf(openOfExact)), written("{ *, +d.tag, !d.sub }"));
+  // a has links on d.items besides its tag; lone has only its tag.
+  const CellRef lone = arena.makeCell("lone");
+  ASSERT_TRUE(arena.link(lone, tag, DimVector::POS, arena.makeCell("red")));
+  EXPECT_EQ(holds(a, exactOfOpen), false);
+  EXPECT_EQ(holds(lone, exactOfOpen), true);
+  EXPECT_EQ(holds(a, openOfExact), true);
+  EXPECT_EQ(holds(lone, openOfExact), true);
+}
+
+
 TEST_F(StdShapeTest, CombiningLeavesEachShapeAsItWas) {
   const auto inner  = made("has", {text("d.sub")});
   const auto tagged = made("has_value", {text("d.tag"), inner});

@@ -341,18 +341,36 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     write.only(rule.cell, as.falsity(), out);
   });
   // Copies of the rules of the shape @p each after the cell @p tail names,
-  // which then names the last of them.
+  // which then names the last of them. Without @p wildcards a wildcard rule
+  // is left out, so that one the caller wrote first is the one that counts.
   const auto addRules = [&](RoutineAssembler &as, ShapeWriter &write,
-                            const CellRef each, const CellRef tail) {
+                            const CellRef each, const CellRef tail,
+                            const bool wildcards = true) {
     const CellRef given = write.value(each);
     write.requireHandle(given, shape.marker, notShape);
-    as.forEachFrom(write.neighbour(given, shape.rule), shape.rule, as.one(),
-                   [&](const CellRef rule) {
-                     const CellRef copy = as.local();
-                     as.op(OpcodeKind::InvokeFrame, {copyRule, rule}, {copy});
-                     write.link(tail, shape.rule, copy);
-                     as.copyRef(copy, tail);
-                   });
+    as.forEachFrom(
+        write.neighbour(given, shape.rule), shape.rule, as.one(),
+        [&](const CellRef rule) {
+          const auto copy = [&] {
+            const CellRef made = as.local();
+            as.op(OpcodeKind::InvokeFrame, {copyRule, rule}, {made});
+            write.link(tail, shape.rule, made);
+            as.copyRef(made, tail);
+          };
+          if (wildcards) {
+            copy();
+            return;
+          }
+          const auto skip     = as.label();
+          const CellRef other = as.local();
+          as.op(OpcodeKind::Neq,
+                {write.neighbour(rule, shape.kind),
+                 as.constant(shapeKindWildcard)},
+                {other});
+          as.branchUnless(other, skip);
+          copy();
+          as.placeLabel(skip);
+        });
   };
   // combine: shape, shape -> the shape with the rules of both, in order
   routine("combine", [&](RoutineAssembler &as, ShapeWriter &write) {
@@ -366,6 +384,8 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
   });
   // open: shape -> the shape, any other link kept
   // exact: shape -> the shape, no other link allowed
+  // Either says so in place of any wildcard the shape has, and keeps its
+  // other rules.
   for (const bool keeps : {true, false})
     routine(keeps ? "open" : "exact", [&](RoutineAssembler &as,
                                           ShapeWriter &write) {
@@ -377,7 +397,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
       write.only(rule, keeps ? as.falsity() : as.truth(), out);
       const CellRef tail = as.local();
       as.copyRef(rule, tail);
-      addRules(as, write, given, tail);
+      addRules(as, write, given, tail, /*wildcards=*/false);
     });
 
   // step: dimension -> the path of that step
