@@ -126,10 +126,6 @@ struct BencodeLimits {
 namespace detail {
 inline constexpr LimitBounds kSwarmDurationMs{.max = kDurationCeilingMs};
 inline constexpr LimitBounds kSwarmDurationSeconds{.max = kSwarmSecondsCeiling};
-/// Recursion costs stack, not memory: four times the default, as for the
-/// other native-recursion rows.
-inline constexpr std::int64_t kRecursionFactor     = 4;
-inline constexpr std::int64_t kBencodeDepthDefault = 128;
 inline constexpr std::string_view kSessionRule =
     "read when a session starts; an edit reaches a session started after it";
 inline constexpr std::string_view kLiveRule =
@@ -219,14 +215,13 @@ inline constexpr std::array kSwarmWaitLimitRows{
 };
 
 inline constexpr std::array kBencodeLimitRows{
-    limitRow<&BencodeLimits::maxDepth>(
-        swarm_key::bencodeDepth, "levels",
+    limitRow<&BencodeLimits::maxDepth>(swarm_key::bencodeDepth,
+        "levels",
         "nesting levels the bencode decoder follows in bytes from a peer; "
         "deeper input is refused",
-        "read at each decode; a setting cannot exceed four times the default "
-        "because each level is native recursion",
-        {.min = 1,
-         .max = detail::kBencodeDepthDefault * detail::kRecursionFactor}),
+        "read at each decode; each level is native recursion, so the most a "
+        "setting may name is what the native-stack budget holds",
+        nativeDepthBounds(1024)),
 };
 
 /// Every swarm limit in force for the process.

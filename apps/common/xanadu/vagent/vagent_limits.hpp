@@ -183,8 +183,11 @@ struct ParseBounds {
 inline constexpr std::array kParseLimitRows{
     limitRow<&ParseBounds::maxTokens>(limit::kParseMaxTokens, "tokens",
                                       "tokens in one source the parser reads"),
-    limitRow<&ParseBounds::maxDepth>(limit::kParseMaxDepth, "levels",
-                                     "syntax nesting the parser accepts"),
+    limitRow<&ParseBounds::maxDepth>(limit::kParseMaxDepth,
+        "levels",
+        "syntax nesting the parser accepts",
+        "",
+        nativeDepthBounds(5120)),
 };
 
 /// The checker's bounds (`CheckLimits`) and the resolver's, which are the same
@@ -215,23 +218,32 @@ inline constexpr std::array kCheckLimitRows{
         limit::kCheckMaxResolutionWork, "lookups",
         "symbol lookups, uncached scans and copied scope entries (checker and "
         "resolver)"),
-    limitRow<&CheckBounds::maxExpressionDepth>(
-        limit::kCheckMaxExpressionDepth, "levels",
-        "expression nesting the checker and resolver accept"),
+    limitRow<&CheckBounds::maxExpressionDepth>(limit::kCheckMaxExpressionDepth,
+        "levels",
+        "expression nesting the checker and resolver accept",
+        "",
+        nativeDepthBounds(22528, CheckBounds{}.maxExpressionDepth)),
     limitRow<&CheckBounds::maxExpressionNodes>(
         limit::kCheckMaxExpressionNodes, "nodes",
         "expression nodes in one program"),
-    limitRow<&CheckBounds::maxDeclarationDepth>(
-        limit::kCheckMaxDeclarationDepth, "levels",
-        "declaration nesting the checker and resolver accept"),
-    limitRow<&CheckBounds::maxTypeDepth>(limit::kCheckMaxTypeDepth, "levels",
-                                         "type nesting the checker accepts"),
+    limitRow<&CheckBounds::maxDeclarationDepth>(limit::kCheckMaxDeclarationDepth,
+        "levels",
+        "declaration nesting the checker and resolver accept",
+        "",
+        nativeDepthBounds(6144)),
+    limitRow<&CheckBounds::maxTypeDepth>(limit::kCheckMaxTypeDepth,
+        "levels",
+        "type nesting the checker accepts",
+        "",
+        nativeDepthBounds(2048)),
     limitRow<&CheckBounds::maxAstNodes>(
         limit::kCheckMaxAstNodes, "nodes",
         "declaration, expression and type nodes in one program"),
-    limitRow<&CheckBounds::maxExpansionDepth>(
-        limit::kCheckMaxExpansionDepth, "levels",
-        "nested code literals and splice levels in one compile"),
+    limitRow<&CheckBounds::maxExpansionDepth>(limit::kCheckMaxExpansionDepth,
+        "levels",
+        "nested code literals and splice levels in one compile",
+        "",
+        nativeDepthBounds(24576)),
     limitRow<&CheckBounds::maxSplices>(limit::kCheckMaxSplices, "splices",
                                        "substitutions in one compile"),
 };
@@ -248,9 +260,11 @@ inline constexpr std::array kCompileLimitRows{
     limitRow<&CompileBounds::maxNodes>(
         limit::kCompileMaxNodes, "nodes",
         "syntax nodes the scalar compiler lowers"),
-    limitRow<&CompileBounds::maxDepth>(
-        limit::kCompileMaxDepth, "levels",
-        "syntax nesting the scalar compiler lowers"),
+    limitRow<&CompileBounds::maxDepth>(limit::kCompileMaxDepth,
+        "levels",
+        "syntax nesting the scalar compiler lowers",
+        "",
+        nativeDepthBounds(5120)),
     limitRow<&CompileBounds::staticFuel>(
         limit::kCompileStaticFuel, "VM steps",
         "VM steps one `static` operand may spend at compile time"),
@@ -351,10 +365,12 @@ struct RuntimeBounds {
 };
 
 inline constexpr std::array kRuntimeLimitRows{
-    limitRow<&RuntimeBounds::parseMaxNesting>(
-        limit::kRuntimeParseMaxNesting, "levels",
+    limitRow<&RuntimeBounds::parseMaxNesting>(limit::kRuntimeParseMaxNesting,
+        "levels",
         "syntax nesting the runtime parser accepts (bounds the native stack "
-        "on hostile input)"),
+        "on hostile input)",
+        "",
+        nativeDepthBounds(2304)),
     limitRow<&RuntimeBounds::maxHostEventRounds>(
         "vagent.runtime.max_host_event_rounds", "rounds",
         "host-event rounds one turn drains before it yields"),

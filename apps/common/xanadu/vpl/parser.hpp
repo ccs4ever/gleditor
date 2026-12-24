@@ -47,6 +47,7 @@ private:
 
   std::vector<Token> tokens_;
   std::size_t current_{0};
+  std::size_t nesting_{0}; ///< open `parseSubExpr` levels
 };
 
 } // namespace xanadu::vpl

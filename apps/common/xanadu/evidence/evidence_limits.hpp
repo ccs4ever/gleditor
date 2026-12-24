@@ -337,8 +337,8 @@ inline constexpr std::array kCommunicationLimitRows{
     xanadu::limitRow<&CommunicationBounds::maxPartDepth>(
         evidence_key::communication_maxPartDepth, "levels",
         "nesting of MIME parts one retained message may hold; "
-        "bounds native recursion, so a setting cannot exceed four "
-        "times the default",
+        "each level is native recursion, so the most a setting may name is what "
+        "the native-stack budget holds",
         kJobRule, xanadu::LimitBounds{.min = 1, .max = (24) * 4}),
 };
 
@@ -362,12 +362,13 @@ inline constexpr std::array kMimeLimitRows{
         evidence_key::mime_maxParts, "parts",
         "MIME parts one parsed message may hold", kJobRule,
         xanadu::hostileBounds(256)),
-    xanadu::limitRow<&MimeParseLimits::maxDepth>(
-        evidence_key::mime_maxDepth, "levels",
+    xanadu::limitRow<&MimeParseLimits::maxDepth>(evidence_key::mime_maxDepth,
+        "levels",
         "nesting of MIME parts one parsed message may hold; "
-        "bounds native recursion, so a setting cannot exceed four "
-        "times the default",
-        kJobRule, xanadu::LimitBounds{.min = 1, .max = (24) * 4}),
+        "each level is native recursion, so the most a setting may name is what "
+        "the native-stack budget holds",
+        kJobRule,
+        xanadu::nativeDepthBounds(8192)),
     xanadu::limitRow<&MimeParseLimits::maxDecodedBytes>(
         evidence_key::mime_maxDecodedBytes, "bytes",
         "bytes one message may decode to across all its parts", kJobRule,

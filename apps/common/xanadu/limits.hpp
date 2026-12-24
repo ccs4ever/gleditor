@@ -42,6 +42,8 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/vagent_limits.hpp"
+#include "common/xanadu/nesting_limits.hpp"
+#include "common/xanadu/vicon/parse_limits.hpp"
 #include "common/xanadu/vlace/run_limits.hpp"
 #include "common/xanadu/vortex/logic_limits.hpp"
 #include "common/xanadu/vortex/mesh_limits.hpp"
@@ -51,6 +53,7 @@
 #include "common/xanadu/vortex/stdlib_limits.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vprolog/parse_limits.hpp"
 #include "common/xanadu/vpl/run_limits.hpp"
 #include "common/xanadu/vql/compile_limits.hpp"
 #include "common/xanadu/vql/run_limits.hpp"
@@ -111,6 +114,10 @@ struct EngineLimits {
   zigzag::vortex::StdLibLimits stdlib{};
   vql::VqlRunLimits vql{};
   vpl::VplRunLimits vpl{};
+  vpl::VplParseLimits vplParse{};
+  vprolog::VprologParseLimits vprologParse{};
+  vicon::ViconParseLimits viconParse{};
+  NestingLimits nesting{};
   vlace::VlaceLimits vlace{};
   // L3: the VQL compile and static ceilings.
   vql::VqlCompileLimits vqlCompile{};

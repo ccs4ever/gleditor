@@ -14,7 +14,7 @@ VortexWorkerPool::VortexWorkerPool(const std::uint32_t threads) {
   const auto spawn = threads > 1 ? threads - 1 : 0;
   workers.reserve(spawn);
   for (std::uint32_t i = 0; i < spawn; i++) {
-    workers.emplace_back([this] { workerLoop(); });
+    workers.emplace_back([this](std::stop_token) { workerLoop(); });
   }
 }
 

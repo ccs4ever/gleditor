@@ -20,6 +20,7 @@
 #define COMMON_XANADU_PROGRAM_LIMITS_HPP
 
 #include <array>
+#include <exception>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -164,6 +165,12 @@ inline constexpr int kLimitsRefusedExit = 2;
 /// the message is never read, so rewording it cannot change the row named.
 [[nodiscard]] std::string namingTheRow(std::string message,
                                        std::optional<std::string_view> key,
+                                       const EngineLimits &limits);
+
+/// The text of @p error with the row that caused it named: the row is the one
+/// the exception carries as data (`LimitKeyHolder`), never one read out of its
+/// message. An exception that carries none reads as its own text.
+[[nodiscard]] std::string namingTheRow(const std::exception &error,
                                        const EngineLimits &limits);
 
 } // namespace xanadu

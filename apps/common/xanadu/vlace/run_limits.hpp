@@ -45,8 +45,9 @@ struct VlaceLimits {
   std::size_t maxDepth{512};
   /// How deeply one expression may nest before the type checker and lowering
   /// refuse it: both recurse on the host stack, one frame set per level. The
-  /// parser's own bound is twice this, because a parse level costs far less
-  /// stack. A long flat list literal is not limited by it.
+  /// parser's own bound is this row too (it was twice this until card L4
+  /// measured a parse level at 2.8 KiB, so twice the row overran the
+  /// native-stack budget). A long flat list literal is not limited by it.
   std::size_t maxExprNesting{1000};
   /// Closure values a run may create: the ceiling a run raises the VM's own
   /// (65'536) to, because a lazy program makes two per thunk.
@@ -74,11 +75,13 @@ inline constexpr std::array kVlaceLimitRows{
         "depth budget error; it replaces vortex.frame.max_depth for a vlace "
         "run",
         "a recursion that is not a tail call needs one per level"),
-    limitRow<&VlaceLimits::maxExprNesting>(
-        kVlaceExprMaxNestingKey, "levels",
+    limitRow<&VlaceLimits::maxExprNesting>(kVlaceExprMaxNestingKey,
+        "levels",
         "how deeply one vlace expression may nest before the checker and "
         "lowering refuse it",
-        "both recurse on the host stack; parsing allows twice this"),
+        "the parser, the checker and lowering each recurse once per level on "
+        "the host stack",
+        nativeDepthBounds(4096)),
     limitRow<&VlaceLimits::maxClosureValues>(
         kVlaceClosureValuesKey, "values",
         "closure values one vlace run may create"),
@@ -97,9 +100,10 @@ inline constexpr std::array kVlaceLimitRows{
 [[nodiscard]] inline std::size_t exprNestingLimit() {
   return vlaceSnapshot().get()->maxExprNesting;
 }
-/// The parser's own bound, larger because a parse level costs far less stack.
+/// The parser's own bound: the same row, so a bracket, a pattern or a type
+/// nests no deeper than an expression does.
 [[nodiscard]] inline std::size_t parseNestingLimit() {
-  return 2 * exprNestingLimit();
+  return exprNestingLimit();
 }
 using ScopedVlaceLimits = ScopedLimitSnapshot<VlaceLimits>;
 

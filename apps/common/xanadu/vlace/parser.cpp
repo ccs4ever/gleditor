@@ -529,6 +529,9 @@ std::expected<ValueDecl, ParseError> Parser::parseValueDecl() {
 // -- Types -------------------------------------------------------------------
 
 std::expected<Type, ParseError> Parser::parseType() {
+  // Every cycle of the type grammar (an arrow, a bracket, a list) passes here.
+  const xanadu::NestingLevel level(depth_);
+  if (const auto stop = tooDeep(level)) return std::unexpected(*stop);
   // atype ("->" type)?   (right-assoc function arrow)
   auto left = parseAtomType();
   if (!left) return std::unexpected(left.error());
@@ -588,23 +591,15 @@ std::expected<Type, ParseError> Parser::parseAtomType() {
 
 // -- Expressions -------------------------------------------------------------
 
-namespace {
-// Bounds the recursion of a production that can nest without limit. Counted in
-// the parser so the refusal is a named error at the offending token.
-class NestingScope {
-public:
-  explicit NestingScope(std::size_t &depth) : depth_(depth) { ++depth_; }
-  NestingScope(const NestingScope &)            = delete;
-  NestingScope &operator=(const NestingScope &) = delete;
-  ~NestingScope() { --depth_; }
-  [[nodiscard]] bool exceeded() const noexcept {
-    return depth_ > maxParseNesting();
-  }
-
-private:
-  std::size_t &depth_;
-};
-} // namespace
+std::optional<ParseError>
+Parser::tooDeep(const xanadu::NestingLevel &level) const {
+  if (!level.exceeds(maxParseNesting())) return std::nullopt;
+  return ParseError{.code   = CompileError::BudgetExhausted,
+                    .detail = "expression nesting exceeds " +
+                              std::to_string(maxParseNesting()) + " levels",
+                    .loc    = cur_.loc,
+                    .limitKey = kVlaceExprMaxNestingKey};
+}
 
 std::expected<Expr, ParseError> Parser::parseExpr() {
   switch (cur_.kind) {
@@ -613,15 +608,8 @@ std::expected<Expr, ParseError> Parser::parseExpr() {
   case TokenKind::KwIf:
   case TokenKind::KwCase:
   case TokenKind::KwFn: {
-    const NestingScope scope(depth_);
-    if (scope.exceeded()) {
-      auto stop             = err(CompileError::BudgetExhausted,
-                                  "expression nesting exceeds " +
-                                      std::to_string(maxParseNesting()) + " levels",
-                                  cur_.loc);
-      stop.error().limitKey = kVlaceExprMaxNestingKey;
-      return stop;
-    }
+    const xanadu::NestingLevel level(depth_);
+    if (const auto stop = tooDeep(level)) return std::unexpected(*stop);
     switch (cur_.kind) {
     case TokenKind::KwLet:
       return parseLet(false);
@@ -643,15 +631,8 @@ std::expected<Expr, ParseError> Parser::parseExpr() {
 // Precedence climbing over the fixity table (§5.1). Application binds tighter
 // than every operator, so the operand of an operator is a full application.
 std::expected<Expr, ParseError> Parser::parseOpExpr(int minLevel) {
-  const NestingScope scope(depth_);
-  if (scope.exceeded()) {
-    auto stop             = err(CompileError::BudgetExhausted,
-                                "expression nesting exceeds " +
-                                    std::to_string(maxParseNesting()) + " levels",
-                                cur_.loc);
-    stop.error().limitKey = kVlaceExprMaxNestingKey;
-    return stop;
-  }
+  const xanadu::NestingLevel level(depth_);
+  if (const auto stop = tooDeep(level)) return std::unexpected(*stop);
   auto left = parseApp();
   if (!left) return std::unexpected(left.error());
 
@@ -929,6 +910,10 @@ std::expected<Expr, ParseError> Parser::parseLambda() {
 // -- Patterns ----------------------------------------------------------------
 
 std::expected<Pattern, ParseError> Parser::parsePattern() {
+  // Every cycle of the pattern grammar (a bracket, a cons, an argument) passes
+  // here.
+  const xanadu::NestingLevel level(depth_);
+  if (const auto stop = tooDeep(level)) return std::unexpected(*stop);
   // cons pattern: appPattern (":" pattern)?  (right-assoc)
   auto left = parseAppPattern();
   if (!left) return std::unexpected(left.error());

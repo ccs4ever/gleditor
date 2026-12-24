@@ -61,7 +61,7 @@ void printREPLHelp() {
 }
 
 bool consultFile(Compiler &compiler, std::vector<Clause> &clauses,
-                 const std::string &path) {
+                 const std::string &path, const xanadu::EngineLimits &limits) {
   std::ifstream f(path);
   if (!f.is_open()) {
     std::cerr << "Error: could not open file '" << path << "'\n";
@@ -81,7 +81,8 @@ bool consultFile(Compiler &compiler, std::vector<Clause> &clauses,
               << " clauses)\n";
     return true;
   } catch (const std::exception &ex) {
-    std::cerr << "Error parsing '" << path << "': " << ex.what() << "\n";
+    std::cerr << "Error parsing '" << path
+              << "': " << xanadu::namingTheRow(ex, limits) << "\n";
     return false;
   }
 }
@@ -358,7 +359,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
       }
       if (line.starts_with(":consult ")) {
         std::string path = line.substr(9);
-        consultFile(compiler, clauses, path);
+        consultFile(compiler, clauses, path, limits.get());
         continue;
       }
       if (line.starts_with("consult(") && line.ends_with(").")) {
@@ -368,7 +369,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
              (path.front() == '"' && path.back() == '"'))) {
           path = path.substr(1, path.size() - 2);
         }
-        consultFile(compiler, clauses, path);
+        consultFile(compiler, clauses, path, limits.get());
         continue;
       }
       if ((line.starts_with("assert(") || line.starts_with("assertz(")) &&
@@ -383,7 +384,8 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
           clauses.push_back(cl);
           std::cout << "true.\n";
         } catch (const std::exception &ex) {
-          std::cerr << "Error: " << ex.what() << "\n";
+          std::cerr << "Error: " << xanadu::namingTheRow(ex, limits.get())
+                    << "\n";
         }
         continue;
       }
@@ -455,8 +457,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
         }
       } catch (const std::exception &ex) {
         std::cerr << "Error: "
-                  << xanadu::namingTheRow(ex.what(), zigzag::limitKeyOf(ex),
-                                          limits.get())
+                  << xanadu::namingTheRow(ex, limits.get())
                   << "\n";
       }
     }
@@ -634,7 +635,7 @@ int main(int argc, char *argv[]) {
         if (std::filesystem::is_directory(path)) {
           inputProvenance = openFactStore(compiler, opened, loadedClauses, path,
                                           permascroll, file == "-");
-        } else if (!consultFile(compiler, loadedClauses, path)) {
+        } else if (!consultFile(compiler, loadedClauses, path, limits.get())) {
           return 1;
         }
       } catch (const std::exception &error) {
@@ -741,8 +742,7 @@ int main(int argc, char *argv[]) {
       if (solutions.empty() && !enterRepl) return 1;
     } catch (const std::exception &ex) {
       std::cerr << "Error: "
-                << xanadu::namingTheRow(ex.what(), zigzag::limitKeyOf(ex),
-                                        limits.get())
+                << xanadu::namingTheRow(ex, limits.get())
                 << "\n";
       return 1;
     }

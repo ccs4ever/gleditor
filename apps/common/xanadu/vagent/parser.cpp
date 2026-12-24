@@ -987,6 +987,7 @@ ExprPtr Parser::namedCall(bool required) {
 }
 
 ExprPtr Parser::pattern() {
+  Depth depth(*this);
   layout();
   const auto token = peek();
   if (token.text == "_") {
@@ -1662,6 +1663,7 @@ ExprPtr Parser::primary() {
 }
 
 ExprPtr Parser::action(Token keyword) {
+  Depth depth(*this);
   const auto &name = keyword.text;
   if (name == "terminate") return make(ExprKind::Terminate, keyword.loc);
   if (name == "yield") return make(ExprKind::Yield, keyword.loc);

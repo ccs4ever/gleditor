@@ -9,6 +9,8 @@
 #include <cctype>
 #include <filesystem>
 
+#include "common/xanadu/limit_stop.hpp"
+#include "common/xanadu/nesting_limits.hpp"
 #include "common/xanadu/zigzag/config_lens.hpp"
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
 #include "common/xanadu/zigzag/git_lens.hpp"
@@ -20,8 +22,14 @@
 
 namespace zigzag {
 
+namespace {
+
+/// `openLensUri` with the levels of `union:` it is already inside. Only a
+/// union opens another URI, so only a union adds a level; the bound is the
+/// `lens.union.max_nesting` row, and a refusal names it in its text because
+/// this entry reports by string.
 std::expected<std::unique_ptr<ProjectionLens>, std::string>
-openLensUri(const std::string_view uri) {
+openLensUriWithin(const std::string_view uri, const std::size_t unions) {
   // Refuse any unrecognized `scheme:` prefix (ALPHA *(ALPHA / DIGIT /
   // '+' / '.' / '-') ':') before the dispatch below. `meta:` and
   // friends used to fall through to FilesystemLens and read a file
@@ -52,6 +60,11 @@ openLensUri(const std::string_view uri) {
   // the delimiter (URIs/paths that legitimately carry one would
   // percent-encode it anyway).
   if (uri.starts_with("union:")) {
+    if (const auto limit = xanadu::nestingSnapshot().get()->lensUnion;
+        unions >= limit)
+      return std::unexpected(xanadu::limitStopText(
+          "lens URI nests unions too deeply", xanadu::nesting_key::lensUnion,
+          static_cast<std::int64_t>(limit)));
     auto u   = std::make_unique<UnionLens>();
     auto rem = uri.substr(6);
     while (!rem.empty()) {
@@ -61,7 +74,7 @@ openLensUri(const std::string_view uri) {
       if (part.empty()) {
         continue;
       }
-      auto child = openLensUri(part);
+      auto child = openLensUriWithin(part, unions + 1);
       if (!child) {
         return std::unexpected(child.error());
       }
@@ -122,6 +135,13 @@ openLensUri(const std::string_view uri) {
   }
   return std::unique_ptr<ProjectionLens>{
       std::make_unique<FilesystemLens>(std::string{uri})};
+}
+
+} // namespace
+
+std::expected<std::unique_ptr<ProjectionLens>, std::string>
+openLensUri(const std::string_view uri) {
+  return openLensUriWithin(uri, 0);
 }
 
 } // namespace zigzag

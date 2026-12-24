@@ -488,7 +488,8 @@ int main(int argc, char *argv[]) {
         return 1;
       }
     } catch (const std::exception &err) {
-      std::cerr << "Parse error: " << err.what() << "\n";
+      std::cerr << "Parse error: " << xanadu::namingTheRow(err, limits.get())
+                << "\n";
       return 1;
     }
 
@@ -766,7 +767,8 @@ int main(int argc, char *argv[]) {
           std::cout << VPLCompiler::renderAST(*pAst) << "\n";
         }
       } catch (const std::exception &err) {
-        std::cerr << "Parse error: " << err.what() << "\n";
+        std::cerr << "Parse error: " << xanadu::namingTheRow(err, limits.get())
+                  << "\n";
       }
       continue;
     }
@@ -783,7 +785,8 @@ int main(int argc, char *argv[]) {
           std::cout << cRes.disassembly << "\n";
         }
       } catch (const std::exception &err) {
-        std::cerr << "Compilation error: " << err.what() << "\n";
+        std::cerr << "Compilation error: "
+                  << xanadu::namingTheRow(err, limits.get()) << "\n";
       }
       continue;
     }
@@ -817,7 +820,8 @@ int main(int argc, char *argv[]) {
       std::cout << formatView(lastView, arena) << "\n";
     } catch (const std::exception &err) {
       hasView = false;
-      std::cerr << "Error: " << err.what() << "\n";
+      std::cerr << "Error: " << xanadu::namingTheRow(err, limits.get())
+                << "\n";
     }
   }
 

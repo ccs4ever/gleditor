@@ -26,6 +26,8 @@
 
 #include <gleditor/cpp26.hpp>
 
+#include "common/xanadu/stack_thread.hpp"
+
 namespace zigzag::vortex {
 
 /**
@@ -87,7 +89,7 @@ private:
   /// Called with the mutex released.
   void runOne(Work work, std::uint32_t index);
 
-  std::vector<std::thread> workers;
+  std::vector<xanadu::StackThread> workers;
 
   std::mutex mutex;
   std::condition_variable wake;

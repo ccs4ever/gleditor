@@ -89,7 +89,7 @@ void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
     auto started = driver.start(line);
     if (!started) {
       std::cerr << xanadu::namingTheRow(Driver::formatError(started.error()),
-                                        std::nullopt, limits.get())
+                                        started.error().limitKey, limits.get())
                 << "\n";
       continue;
     }
@@ -162,7 +162,7 @@ int main(int argc, char *argv[]) {
     auto results = driver.runAll(source);
     if (!results) {
       std::cerr << xanadu::namingTheRow(Driver::formatError(results.error()),
-                                        std::nullopt, limits.get())
+                                        results.error().limitKey, limits.get())
                 << "\n";
       return 1;
     }
@@ -173,7 +173,7 @@ int main(int argc, char *argv[]) {
     auto results = driver.runAll(eval);
     if (!results) {
       std::cerr << xanadu::namingTheRow(Driver::formatError(results.error()),
-                                        std::nullopt, limits.get())
+                                        results.error().limitKey, limits.get())
                 << "\n";
       return 1;
     }

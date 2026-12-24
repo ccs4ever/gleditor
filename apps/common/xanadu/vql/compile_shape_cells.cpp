@@ -5,6 +5,7 @@
 // and compile_projection.cpp), so a program built from a known shape is the
 // one it always was. The cells are written beside it, for a reader that has
 // only the handle: a stored shape, a result, a value that crossed a query.
+#include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/shape_apply.hpp"
 #include "common/xanadu/vortex/shape_project.hpp"
 #include "common/xanadu/vql/compiler.hpp"
@@ -24,6 +25,13 @@ namespace {
 
 [[noreturn]] void refuseTarget(const std::string &message) {
   throw QueryRefusal(QueryErrorCategory::Unsupported, message);
+}
+
+/// The same refusal for a bound that is a settings row: it names the row as
+/// data.
+[[noreturn]] void refuseTarget(const std::string &message,
+                               const std::string_view key) {
+  throw QueryRefusal(QueryErrorCategory::Unsupported, message, key);
 }
 
 std::string bareName(const std::string &spelled) {
@@ -316,14 +324,16 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
                                  std::size_t &rulesLeft) {
   if (depth > shapeLimits_.maxDepth)
     refuseTarget(std::format("VQL shape value exceeds maximum nesting depth {}",
-                             shapeLimits_.maxDepth));
+                             shapeLimits_.maxDepth),
+                 settings::kVqlShapeMaxDepth);
   auto &arena = core_.arena();
   const std::string none{viewNoDimensionName};
   CellRef previous = shape;
   for (const ShapeRule &entry : expanded.rules) {
     if (rulesLeft == 0)
       refuseTarget(std::format("VQL shape value exceeds maximum size {} rules",
-                               shapeLimits_.maxRules));
+                               shapeLimits_.maxRules),
+                   settings::kVqlShapeMaxRules);
     --rulesLeft;
     CellRef rule{};
     if (const auto *wildcard = std::get_if<ShapeWildcard>(&entry.rule)) {
@@ -548,11 +558,13 @@ void VQLCompiler::shareHeldShape(const CellRef rule, const CellRef handle,
   // refused when it is shared: what changes is the cells, not what is allowed.
   if (depth + 1 + nestingLevels(inner) > shapeLimits_.maxDepth)
     refuseTarget(std::format("VQL shape value exceeds maximum nesting depth {}",
-                             shapeLimits_.maxDepth));
+                             shapeLimits_.maxDepth),
+                 settings::kVqlShapeMaxDepth);
   const std::size_t rules = ruleCount(inner);
   if (rules > rulesLeft)
     refuseTarget(std::format("VQL shape value exceeds maximum size {} rules",
-                             shapeLimits_.maxRules));
+                             shapeLimits_.maxRules),
+                 settings::kVqlShapeMaxRules);
   rulesLeft -= rules;
   linkSharedShape(core_.arena(), dims, rule, handle);
 }

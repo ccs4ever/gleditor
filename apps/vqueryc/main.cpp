@@ -126,7 +126,8 @@ int main(int argc, char *argv[]) {
     xanadu::vql::Parser parser(queryText);
     ast = parser.parseQuery();
   } catch (const xanadu::vql::ParseError &err) {
-    std::cerr << "Parse error: " << err.what() << "\n";
+    std::cerr << "Parse error: "
+                << xanadu::namingTheRow(err, limits.get()) << "\n";
     return 1;
   }
 

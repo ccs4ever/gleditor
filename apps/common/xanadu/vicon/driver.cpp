@@ -27,7 +27,8 @@ std::expected<void, DriverError> Driver::start(std::string_view source) {
     return std::unexpected(DriverError{.code   = program.error().code,
                                        .detail = program.error().detail,
                                        .loc    = program.error().loc,
-                                       .phase  = "compile"});
+                                       .phase  = "compile",
+                                       .limitKey = program.error().limitKey});
   }
   program_   = *program;
   started_   = true;

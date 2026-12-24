@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "common/xanadu/parse_nesting.hpp"
 #include "common/xanadu/vlace/ast.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 
@@ -76,6 +77,10 @@ private:
 
   std::expected<Type, ParseError> parseType();
   std::expected<Type, ParseError> parseAtomType();
+
+  /// The refusal to return when @p level is past the nesting bound.
+  [[nodiscard]] std::optional<ParseError>
+  tooDeep(const xanadu::NestingLevel &level) const;
 
   [[nodiscard]] std::optional<OpInfo> opInfo(std::string_view op) const;
   [[nodiscard]] bool atExprStart() const;

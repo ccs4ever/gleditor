@@ -62,6 +62,23 @@ public:
         LimitKeyHolder(key) {}
 };
 
+/// A refusal that carries its row's key as data when the site that made it
+/// only has a message and a key (an error value an evaluator returned and a
+/// route rethrows). Same base as `LimitStop`, without the value in the text.
+class LimitRefusal : public std::runtime_error, public LimitKeyHolder {
+public:
+  LimitRefusal(const std::string &what, const std::string_view key)
+      : std::runtime_error(what), LimitKeyHolder(key) {}
+};
+
+/// Throws @p what as a `LimitRefusal` when @p key names a row, as a plain
+/// `std::runtime_error` when it does not.
+[[noreturn]] inline void
+refuse(const std::string &what, const std::optional<std::string_view> key) {
+  if (key) throw LimitRefusal(what, *key);
+  throw std::runtime_error(what);
+}
+
 /// The row key a caught exception stands for, or nothing when its site did not
 /// name one. Dispatches on the type, never on the message.
 [[nodiscard]] inline std::optional<std::string_view>
