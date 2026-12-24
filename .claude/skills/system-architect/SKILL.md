@@ -31,8 +31,8 @@ ______________________________________________________________________
     `apps/xuzz`, `apps/common/ui`, and the engine in `apps/common/xanadu`.
   - Locate hardcoded literals (physics spring stiffness, rendering margins, packet timeouts, font
     sizes) that belong in user configuration.
-  - Audit system configuration structures for compliance with the supplemental metadata invariant
-    (Schema page/cell and User Notes page/cell).
+  - Audit system configuration structures for compliance with the metadata invariant: a system store
+    is a slice only, every setting a cell with its `d.schemas` shape and `d.notes` Notes, no page.
 
 ### 1.2 The Architectural Synthesizer (`arch_synthesizer`)
 
@@ -43,8 +43,8 @@ ______________________________________________________________________
     `include/gleditor/`.
   - Enforce clean interface boundaries: keep domain logic cleanly separated from rendering backends
     (OpenGL, Vulkan).
-  - Design system xanadoc and system slice schemas with native Xanadu format links (`Bold`,
-    `AlignCentre`, font scale) rather than markdown syntax.
+  - Design system slice schemas as cells on the standard dimensions, never as a page, and never with
+    markdown syntax.
 
 ### 1.3 The Systems Profiler (`systems_profiler`)
 
@@ -67,10 +67,9 @@ ______________________________________________________________________
 Magic numbers and arbitrary parameters must never be left hardcoded in application logic:
 
 - **Xanadocs & ZigZag slices in `xuzz`:** Read user-configurable values **live dynamically** from
-  `system://*` xanadocs or sovereign `xanadu::Store`-backed system slices (zero markdown syntax;
-  Schema & `Notes` pages styled via `LinkType::Format`, or `d.schemas` and `d.notes` ranks). See
-  [`xanadu-engine`](../xanadu-engine/SKILL.md) for the canonical `system://*` schema, `d.*`
-  dimension, and `LinkType::Format` specification.
+  `system://*` stores, each a sovereign `xanadu::Store` slice (zero markdown syntax; shape and Notes
+  are the `d.schemas` and `d.notes` ranks). See [`xanadu-engine`](../xanadu-engine/SKILL.md) for the
+  canonical `system://*` schema, `d.*` dimension, and `LinkType::Format` specification.
 - **`apps/gleditor` (Plain Editor):** Load parameters from a **plain TSV configuration file**
   (`apps/gleditor/editor_config.cpp`) with a `user_notes.notes` entry.
 - **Core Library (`src/` and `include/gleditor/`):** Define immutable physical invariants (e.g.,

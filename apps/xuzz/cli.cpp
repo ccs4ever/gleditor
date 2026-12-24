@@ -337,8 +337,8 @@ void CliParser::buildParser(argparse::ArgumentParser &parser,
       .help("create a link between open document spans; repeatable")
       .append();
   hiddenUnlessDetailed(parser.add_argument("--system-doc"))
-      .help("open a sovereign system xanadoc (keymap, settings, layout, ui, "
-            "pouches); repeatable")
+      .help("open a sovereign system store (keymap, settings, layout, ui, "
+            "pouches) on its slice; repeatable")
       .append();
 
   hiddenUnlessDetailed(parser.add_argument("--session-export"))

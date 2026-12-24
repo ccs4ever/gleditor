@@ -929,7 +929,7 @@ TEST(E2EBinaryOrchestrationTest, newDocumentTakesTypingInView) {
 
   const auto ppmPath = screenshotDir / "new_document_typed.ppm";
   // Bounded: the failure this guards against is a run that never settles.
-  // Its own configuration, since the system xanadocs (the key bindings among
+  // Its own configuration, since the system stores (the key bindings among
   // them) are read through this run's permascroll.
   const auto res = executeProcess(
       "XDG_CONFIG_HOME=" + (testRoot / "config").string() +
@@ -1074,7 +1074,7 @@ TEST(E2EBinaryOrchestrationTest,
   // The clasp forge is the pouch drawer's bench, not a separately opened
   // dialog. It goes through the same scope and isolation contract.
   const std::vector<ModalCase> cases{
-      {"open-doc", "Open Document or System Xanadoc"},
+      {"open-doc", "Open Document or System Store"},
       {"telescope-toggle", "Swarm Telescope"},
       {"store-manager-toggle", "Store Object Manager"},
       {"pouch-toggle", "Pouch drawer"},

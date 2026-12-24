@@ -145,11 +145,14 @@ format 2 distinguishes documents and packages; old development catalogs must be 
 
 ## Configuration and computation
 
-Xuzz keeps keymaps, settings, layout, UI state, and pouches in five sovereign system xanadocs
-(`system://keymap|settings|layout|ui|pouches`). They are validated structure, with defaults, rather
-than hardcoded application keymaps. Its cell views use sovereign-store-backed system slices.
-`gleditor` remains separate and uses its own TSV configuration. See the
-[system xanadocs design](../design/system-xanadocs-customization-and-metasystem.md).
+Xuzz keeps keymaps, settings, layout, UI state, and pouches in five sovereign system stores
+(`system://keymap|settings|layout|ui|pouches`). Each is a ZigZag slice and nothing else: every
+setting is a cell with its value, default, range, group and Notes, and the store's purpose is the
+note on its home cell. There is no page of text beside the slice; opening a system store, by
+command, key, `--system-doc` or a saved session, shows its slice. They are validated structure, with
+defaults, rather than hardcoded application keymaps. `gleditor` remains separate and uses its own
+TSV configuration. See the
+[system stores design](../design/system-xanadocs-customization-and-metasystem.md).
 
 The pouch drawer can be widened by dragging its inner divider. Focus the divider and use Left or
 Right to resize with the keyboard, or activate it to widen by one step. A completed resize saves

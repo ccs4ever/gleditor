@@ -2630,6 +2630,42 @@ int XuzzApp::run(const int argc, char **argv) {
     return false;
   });
 
+  // The reader asked for a store that is a slice and nothing else: put the
+  // keyboard and the camera on it, as Alt+Home would.
+  const auto enterSlice = [&views, &state, &keyboardPane, zigzagPresentation] {
+    keyboardPane.enterZigzag();
+    views.placeCameraWhenReady(
+        [&views, &state, zigzagPresentation, placedFrames = 0]() mutable {
+          if (!views.presentationTransform() || ++placedFrames < 2) {
+            return false;
+          }
+          if (const auto centre = zigzagPresentation->focusCentre()) {
+            std::scoped_lock locker(state->view);
+            state->view.pos.x = centre->x;
+            state->view.pos.y = centre->y;
+          }
+          return true;
+        });
+  };
+  const auto showSliceOf = [&session, &views, &bindZigzag, &renderer,
+                            enterSlice](const std::size_t storeIndex) {
+    renderer->runWithState([&session, &views, &bindZigzag, enterSlice,
+                            storeIndex](RenderState &rState) {
+      const auto &opened = session->store(storeIndex);
+      if (!opened.homeCell()) return;
+      const auto &open = session->views();
+      for (std::size_t i = 0; i < open.size() && i < rState.docs.size(); ++i) {
+        if (open[i].storeIndex == storeIndex) {
+          views.activateDocument(rState, static_cast<std::uint32_t>(i));
+          break;
+        }
+      }
+      bindZigzag(rState, storeIndex, opened.primaryCurrentVersion());
+      enterSlice();
+    });
+  };
+  views.systemSliceOpened = showSliceOf;
+
   std::optional<xanadu::ReadingPlace> resuming;
   if (!opts.hasExplicitStore && opts.askedVersion.empty() &&
       opts.read.empty() && opts.alongside.empty() && extraImports.empty() &&
@@ -2638,13 +2674,27 @@ int XuzzApp::run(const int argc, char **argv) {
   }
   std::vector<std::optional<std::uint32_t>> resumedAt;
   std::vector<std::uint32_t> resumedLengths;
+  std::optional<std::size_t> resumedSystemStore;
   if (resuming) {
     namespace fs       = std::filesystem;
     std::uint32_t next = 0;
     for (const auto &document : resuming->documents) {
       std::optional<std::size_t> storeIndex;
+      std::optional<xanadu::SystemDocKind> systemKind;
+      for (std::uint8_t k = 0;
+           k < static_cast<std::uint8_t>(xanadu::SystemDocKind::Count); ++k) {
+        const auto kind = static_cast<xanadu::SystemDocKind>(k);
+        if (document.storePath == xanadu::systemDocDirectory(kind).string()) {
+          systemKind = kind;
+        }
+      }
       try {
-        if (document.storePath == session->path(0)) {
+        if (systemKind) {
+          // A system store is read through the session's own loader, which
+          // brings it up to date; what the tab held was its page, and the
+          // store has the slice to show instead.
+          storeIndex = session->systemStoreIndex(*systemKind);
+        } else if (document.storePath == session->path(0)) {
           storeIndex = 0;
         } else if (fs::exists(fs::path(document.storePath) / "ops.nodes")) {
           storeIndex = session->loadAuxiliaryStore(document.storePath);
@@ -2660,9 +2710,10 @@ int XuzzApp::run(const int argc, char **argv) {
       }
       const auto &store = session->store(*storeIndex);
       auto version      = xanadu::MicroversionId::parse(document.version);
-      if (!version.isZero() && !store.getOp(version).has_value()) {
+      if (systemKind || (!version.isZero() && !store.getOp(version))) {
         version = store.primaryCurrentVersion();
       }
+      if (systemKind) resumedSystemStore = *storeIndex;
       views.showAlongside(version, 0.0F, *storeIndex);
       resumedAt.emplace_back(next++);
       resumedLengths.push_back(
@@ -2698,6 +2749,10 @@ int XuzzApp::run(const int argc, char **argv) {
         }
       });
     }
+    if (resumedSystemStore &&
+        session->path(*resumedSystemStore) != resuming->zigzagStore) {
+      showSliceOf(*resumedSystemStore);
+    }
     renderer->runWithState(
         [&linkContext, saved = resuming->link](RenderState &) {
           if (saved)
@@ -2717,30 +2772,18 @@ int XuzzApp::run(const int argc, char **argv) {
             0) {
       // Queued, as a resumed session's is: the pane's change handler, which
       // tells the presentation it has the keyboard, is set below.
-      renderer->runWithState(
-          [&views, &state, &keyboardPane, zigzagPresentation](RenderState &) {
-            keyboardPane.enterZigzag();
-            views.placeCameraWhenReady([&views, &state, zigzagPresentation,
-                                        placedFrames = 0]() mutable {
-              if (!views.presentationTransform() || ++placedFrames < 2) {
-                return false;
-              }
-              if (const auto centre = zigzagPresentation->focusCentre()) {
-                std::scoped_lock locker(state->view);
-                state->view.pos.x = centre->x;
-                state->view.pos.y = centre->y;
-              }
-              return true;
-            });
-          });
+      renderer->runWithState([enterSlice](RenderState &) { enterSlice(); });
     }
   } else {
     views.showAlongside(opening, 0.0F, openingStore);
   }
 
+  std::optional<std::size_t> openedSystemStore;
   for (const auto &[extraVer, sIdx] : extraImports) {
     views.showAlongside(extraVer, 0.0F, sIdx);
+    if (session->store(sIdx).isSystem()) openedSystemStore = sIdx;
   }
+  if (openedSystemStore) showSliceOf(*openedSystemStore);
   if (!opts.alongside.empty()) {
     views.showAlongside(xanadu::MicroversionId::parse(opts.alongside), 0.0F, 0);
   }

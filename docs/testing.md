@@ -8,8 +8,8 @@ Commands and source paths below are relative to the repository or worktree root.
 ## Headless execution
 
 `make` exports offscreen SDL video, dummy audio, software GL, and XDG data/config/cache directories
-under `build/xdg/`. This keeps tests headless and keeps their primedia, system xanadocs, and cache
-out of your personal directories. For a binary run outside Make, set these explicitly:
+under `build/xdg/`. This keeps tests headless and keeps their primedia, system stores, and cache out
+of your personal directories. For a binary run outside Make, set these explicitly:
 
 ```sh
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 \
