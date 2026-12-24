@@ -1911,7 +1911,7 @@ void Views::openDocumentPalette() {
 
   Field choiceField;
   choiceField.label = "Document";
-  choiceField.hint  = "select a store, cached publication, or system xanadoc";
+  choiceField.hint  = "select a store, cached publication, or system store";
   choiceField.kind  = Kind::Choice;
 
   for (std::uint8_t k = 0;
@@ -1995,9 +1995,9 @@ void Views::openDocumentPalette() {
   fields.push_back(std::move(customPathField));
 
   form.open(
-      "Open Document or System Xanadoc",
+      "Open Document or System Store",
       downloadError.empty()
-          ? "Select a system xanadoc, local store, or file to open alongside"
+          ? "Select a system store, local store, or file to open alongside"
           : downloadError,
       std::move(fields), [this](const std::vector<Field> &answers) {
         std::string chosen           = answers[0].answer();
@@ -2042,8 +2042,9 @@ void Views::openDocumentFromPath(const std::string &chosen) {
     const auto head = sysStore.primaryCurrentVersion();
     showAlongside(head, 0.0F, sIdx);
     activateNewest();
-    std::cout << "xuzz: opened system document " << chosen << " (store " << sIdx
+    std::cout << "xuzz: opened system store " << chosen << " (store " << sIdx
               << ")\n";
+    if (systemSliceOpened) systemSliceOpened(sIdx);
     return;
   }
 

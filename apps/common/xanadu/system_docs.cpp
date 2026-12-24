@@ -1,6 +1,6 @@
 /**
  * @file system_docs.cpp
- * @brief Sovereign system xanadocs managing runtime parameters.
+ * @brief Sovereign system stores managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/limits.hpp"
@@ -48,331 +48,52 @@ std::string settings::uiFontPointsKey(gleditor::ui::FontRole role) {
          ".points";
 }
 
-std::string defaultSystemDocSchema(const SystemDocKind kind) {
+std::string systemStorePurpose(const SystemDocKind kind) {
   switch (kind) {
   case SystemDocKind::Keymap:
-    return "Schema and Purpose\n\n"
-           "Purpose:\n"
-           "The sovereign Keymap system xanadoc manages interactive keyboard "
-           "shortcuts and hotkey bindings across Xuzz sessions. Each entry "
-           "maps an application action identifier to a key combination "
-           "string.\n\n"
-           "Schema:\n"
-           "A binding is a setting named for its action, whose value is the "
-           "key combination. An action that takes arguments (view takes the "
-           "three axis names) keeps them as one cell each along d.args from "
-           "the setting; no argument is ever written into the name. User "
-           "macros are the members of the macro group, whose value is the "
-           "macro's query; they are bound by a setting of the macro's name. "
-           "input.modalGlobalCommands holds one allowed command per d.args "
-           "cell; an empty rank disables global commands in modal scopes.\n"
-           "new-doc: Action shortcut to create a new sovereign document. "
-           "Default is Ctrl+N.\n"
-           "open-doc: Action shortcut to open an existing xanadoc from "
-           "storage. Default is Ctrl+O.\n"
-           "close-doc: Action shortcut to close the active document. Default "
-           "is Ctrl+W.\n"
-           "forward: Action shortcut to advance document head. Default is "
-           "Ctrl+Shift+N.\n"
-           "scrub-forward: Action shortcut to scrub forward along hypertime "
-           "branch. Default is Ctrl+].\n"
-           "scrub-backward: Action shortcut to scrub backward along hypertime "
-           "branch. Default is Ctrl+[.\n"
-           "hypertime-map: Action shortcut to toggle visual hypertime tree "
-           "display. Default is Ctrl+H.\n"
-           "radial-menu: Action shortcut to open context-sensitive radial "
-           "menu. Default is Ctrl+M.\n"
-           "Selected-link navigation, all on Alt+Shift: link next and "
-           "previous N and P; member next and previous J and K; place next "
-           "and previous L and H; cross X; enter Return; return to origin O; "
-           "docked controls/read I; dismiss D; activity back B, which steps "
-           "back through visits "
-           "rather than document versions. overview-toggle: show or hide the "
-           "overview of every open page, Alt+Shift+V.\n";
+    return "Sovereign system store managing keymap configuration: the "
+           "keyboard shortcuts of xuzz and zigzag. A binding is a setting "
+           "named for its action, whose value is the key combination. An "
+           "action that takes arguments keeps them as one cell each along "
+           "d.args from the setting; no argument is ever written into the "
+           "name. User macros are the members of the macro group, whose "
+           "value is the macro's query; they are bound by a setting of the "
+           "macro's name. input.modalGlobalCommands holds one allowed command "
+           "per d.args cell; an empty rank disables global commands in modal "
+           "scopes.";
   case SystemDocKind::Settings:
-    return "Schema and Purpose\n\n"
-           "Purpose:\n"
-           "The sovereign Settings system xanadoc controls global text layout "
-           "metrics, typography parameters, visual themes, and automatic "
-           "persistence intervals.\n\n"
-           "Schema:\n"
-           "fontSize: Base font size in device-independent points (pt). "
-           "Default is 16.\n"
-           "fontFamily: Font family name resolved via Fontconfig. Default is "
-           "Monospace.\n"
-           "lineHeight: Proportional line spacing multiplier relative to font "
-           "height. Default is 1.4.\n"
-           "autoSaveSeconds: Inactivity interval in seconds before changes are "
-           "committed. Default is 5.\n"
-           "theme: Color scheme palette identifier (system, light, dark). "
-           "Default is system.\n"
-           "vagent.maintain_backoff: Seconds before a maintain intention is "
-           "re-adopted after its restorer failed or was dropped. Default is "
-           "30.\n"
-           "vagent.maintain_backoff_ms: Milliseconds before a maintain "
-           "intention is re-adopted. Default is 30000.\n"
-           "vagent.send_retry_interval: Seconds between redeliveries. Default "
-           "is 1.\n"
-           "vagent.send_retry_interval_ms: Milliseconds between redeliveries. "
-           "Default is 1000.\n"
-           "vagent.renew_fraction: Fraction of a lease elapsed before renewal "
-           "starts, in (0, 1). Default is 0.8.\n"
-           "vagent.spawn_stamp: Fixed hashcash stamp for host-issued spawns. "
-           "Default is vagent-local-spawn.\n";
+    return "Sovereign system store managing settings configuration: text "
+           "layout metrics, typography, visual themes, automatic persistence "
+           "intervals and the limits every program reads, grouped by their "
+           "dotted prefix. Each setting's notes say what it is for, its unit "
+           "and its range.";
   case SystemDocKind::Layout:
-    return "Schema and Purpose\n\n"
-           "Purpose:\n"
-           "The sovereign Layout system xanadoc defines multi-column page "
-           "dimensions, notification toast anchors, pouch dock orientation, "
-           "and optic ribbon rendering flags.\n\n"
-           "Schema:\n"
-           "columns: Number of parallel document columns displayed "
-           "simultaneously. Default is 2.\n"
-           "pageWidthPx: Logical page rendering width in pixels. Default is "
-           "800.\n"
-           "pageHeightPx: Logical page rendering height in pixels. Default is "
-           "1000.\n"
-           "toastAnchor: Notification anchor position (top-right, top-left, "
-           "bottom-right, bottom-left, top-center). Default is top-right.\n"
-           "toastOffsetX: Horizontal offset in pixels for toast notification "
-           "window. Default is 24.\n"
-           "toastOffsetY: Vertical offset in pixels for toast notification "
-           "window. Default is 48.\n"
-           "pouchDock: Edge alignment for span drop pouches (left or right). "
-           "Default is right.\n"
-           "documentSpacingX: Horizontal gap between parallel document columns "
-           "in pixels. Default is 70.\n"
-           "readableTextPx: On-screen height, in screen pixels, of a line of "
-           "document text at the default zoom and wherever the camera frames "
-           "a passage for reading, including bringing a linked document "
-           "alongside; the overview panel shows the whole scene instead. Zero "
-           "frames whole pages. Default is 16.\n"
-           "transclusionPrisms: Enable Identity Gold volumetric prisms for "
-           "transcluded spans. Default is true.\n"
-           "transclusionLoom: Bundle adjacent rank transclusions into "
-           "continuous "
-           "golden looms. Default is true.\n"
-           "xanalinkRibbons: Enable cyan and magenta 3D optical link ribbons. "
-           "Default is true.\n"
-           "physics:\n"
-           "  kRepel: Soft-body Coulomb repulsion constant between documents. "
-           "Default is 4500.0.\n"
-           "  kPlane: Spring constant pulling active documents to Z = 0 "
-           "reading plane. Default is 14.0.\n"
-           "  kAlign: Collinear link alignment spring constant. Default is "
-           "28.0.\n"
-           "  kTier: Depth holding spring constant for background corpora. "
-           "Default is 12.0.\n"
-           "  kDamping: Linear velocity damping coefficient. Default is 7.5.\n"
-           "  backgroundDepthZ: Resting background depth coordinate. Default "
-           "is -40.0.\n"
-           "  defaultGap: Minimum comfortable horizontal reading gap. Default "
-           "is 8.0.\n"
-           "  maxForce: Maximum instantaneous physical force magnitude. "
-           "Default is 10000.0.\n"
-           "  maxVelocity: Maximum linear velocity magnitude for physical "
-           "stability. Default is 1000.0.\n"
-           "  timeStep: Default simulation time step in seconds. Default is "
-           "0.016.\n"
-           "beams:\n"
-           "  bandStrandLimit: Maximum number of ribbon strands per link band. "
-           "Default is 7.\n"
-           "  bandStrandPitch: Spacing between strands in beam widths. Default "
-           "is 2.2.\n"
-           "  bandFillAlpha: Alpha multiplier for inner band fill strands. "
-           "Default is 0.85.\n"
-           "  stubWidthOfBeam: Width multiplier for margin anchor spine "
-           "relative to beam width. Default is 1.35.\n"
-           "  stubMinOfLine: Shortest margin anchor bracket as fraction of "
-           "line height. Default is 0.9.\n"
-           "  marginKerf: Gap between margin anchors sharing a lane. Default "
-           "is 0.04.\n"
-           "  bypassDepthPerDoc: Z offset per document passed when routing "
-           "behind. Default is -20.0.\n"
-           "  bypassDepthLimit: Deepest Z offset for bypass routing. Default "
-           "is -120.0.\n"
-           "  curveSegments: Curve subdivision segment count for NURBS "
-           "routing. Default is 32, bounded 8 to 256.\n"
-           "  curveHandleShare: Endpoint tangent reach as a share of the gap. "
-           "Default 0.3.\n"
-           "  inactiveLinkAlpha: Other links recede while one is selected. "
-           "Default 0.35.\n"
-           "  curveWeight: Rational weight of the inner controls. Default "
-           "1.0.\n"
-           "  gatheringShare: Endset hubs gather at this fraction of the gap. "
-           "Default 0.32.\n"
-           "  loomBundlingEnabled: Group contiguous rank transclusion strands "
-           "into unified laminar looms. Default is true.\n"
-           "  loomAlpha: Semi-transparent resting alpha for golden "
-           "transclusion "
-           "looms. Default is 0.35.\n"
-           "  loomHoverAlpha: Active or hovered alpha for brightened "
-           "transclusion "
-           "strands. Default is 1.0.\n"
-           "  zFightJitterAmplitude: Deterministic small Z nudge (+/-), "
-           "derived from each beam's own link or tag id, so beams that "
-           "cross in screen space rarely land at exactly the same depth. "
-           "Default is 0.6.\n"
-           "  activeZBoost: Z boost added to the active or selected link's "
-           "beam, kept well clear of zFightJitterAmplitude so the selected "
-           "beam always renders in front of a crossing one. Default is "
-           "4.0.\n"
-           "zigzag: System-slice presentation policy for cell card padding, "
-           "content width limits, rank clearance, HUD spacing, and "
-           "connection beam width. All lengths are logical pixels.\n"
-           "zigzag.minReadableTextPx: Smallest on-screen height, in screen "
-           "pixels, of a line of card text when the presentation sits beside "
-           "a page; below it the presentation is scaled up, never down. Zero "
-           "keeps the page's own scale. Default is 14.\n";
+    return "Sovereign system store managing layout configuration: "
+           "multi-column page dimensions, pouch dock orientation, optic "
+           "ribbon and beam rendering flags, the physics springs that place "
+           "documents, and the zigzag presentation policy. Lengths are "
+           "logical pixels.";
   case SystemDocKind::UI:
-    return "Schema and Purpose\n\n"
-           "Purpose:\n"
-           "The sovereign UI system xanadoc configures visibility of chrome "
-           "bars, status indicators, hypertime navigation overlays, and "
-           "interactive radial action wheels.\n\n"
-           "Schema:\n"
-           "notificationPosition: Screen location for system notifications. "
-           "Default is top-right.\n"
-           "notificationDurationMs: Duration in milliseconds before "
-           "notifications dismiss. Default is 3000.\n"
-           "tabBarVisible: Flag indicating whether top document tab bar is "
-           "visible. Default is true.\n"
-           "statusBarVisible: Flag indicating whether bottom status bar is "
-           "visible. Default is true.\n"
-           "hypertimeMapVisible: Flag indicating whether hypertime graph "
-           "overlay is open. Default is false.\n"
-           "ui.scale and ui.fontScale: Positive finite geometry and typography "
-           "multipliers; both default to 1. ui.safeMarginShare: Safe-area "
-           "margin fraction, 0 to 0.5, default 0.05. ui.minFontPx and "
-           "ui.minTouchPx: Positive finite minimum font and touch sizes in "
-           "pixels, defaults 9 and 44.\n"
-           "ui.font.caption, ui.font.label, ui.font.body, ui.font.title and "
-           "ui.font.mono: Each role has family and points settings. Defaults "
-           "are Sans 10, Sans 12, Sans 12, Sans Bold 18 and Monospace 12. "
-           "Family must be nonempty; point size must be positive and finite. "
-           "Document fonts remain in system://settings.\n"
-           "Input and text presentation: FocusManager owns scope registration, "
-           "activation order and modal isolation. Each modal blocks background "
-           "input and permits only configured global commands. Labels use "
-           "typed typography roles and TextFit boxes; full accessible names "
-           "remain available when visual labels are ellipsized or hidden.\n"
-           "radialMenu: Nested configuration dictionary defining action items, "
-           "icons, and radial radius.\n"
-           "overview.visible, overview.widthPx, overview.heightPx, "
-           "overview.leftPx, overview.bottomPx: Whether the overview panel "
-           "is shown -- every open page condensed into the lower left, with "
-           "the camera's view outlined -- its size, and its distance from the "
-           "window's left and bottom edges, in logical pixels. Defaults are "
-           "true, 220, 160, 16 and 56.\n"
-           "overview.backgroundColour, overview.pageColour, "
-           "overview.viewportColour, overview.markColour: Its colours as RGBA "
-           "integers; marks show the selected link's chosen places and the "
-           "focused ZigZag card.\n"
-           "tether: A temporary quotation tendril. rootWidthPx and tipWidthPx "
-           "default to 4.5 and 1 logical pixels. sagPx and sagShare bound "
-           "the curve (40 and 0.18). pointerRadiusPx and pointerGapPx keep "
-           "the target clear (6 and 2). texturePeriodPx and textureStrength "
-           "control stationary fibres (24 and 0.25). colour is packed RGBA "
-           "(0xDDB441DC). reducedMotion follows input directly and cancels "
-           "without a spring transition (false).\n"
-           "satelloidCard, tetherCard and hullCard: Preferred widthPx and "
-           "heightPx in logical pixels, defaults 200 by 180, 190 by 88 and "
-           "260 by 46. Positive finite lengths grow for typography within "
-           "maxWidthShare and maxHeightShare (0.1 to 1, default 0.9). "
-           "maxLines bounds preview lines (1 to 10, default 3). World labels "
-           "hide below the typography minimum projected font size; full "
-           "names and card selection remain available.\n"
-           "quotationModal, telescopeModal and hypertimeModal: Preferred "
-           "widthPx and heightPx in logical pixels, defaults 840 by 560, "
-           "860 by 560 and 640 by 460. Positive finite values are required. "
-           "Their maxWidthShare and maxHeightShare bound the modal to "
-           "safe-area shares, range 0.1 to 1, default 0.95.\n"
-           "pouchPanel.widthPx and storePanel.widthPx: Preferred panel widths "
-           "in logical pixels, defaults 320 and 340. Positive finite values "
-           "are required. The panels grow for readable controls within their "
-           "safe-area limits.\n"
-           "pouchPanel.maxWidthShare, pouchPanel.maxHeightShare, "
-           "storePanel.maxWidthShare and storePanel.maxHeightShare: Maximum "
-           "shares of safe width and height, range 0.1 to 1. Width defaults "
-           "are 0.9 and height defaults are 1.\n"
-           "linkPanel.font: Caption, label, body, title or mono role name "
-           "(lowercase); default is label. Empty also follows label. Legacy "
-           "explicit font descriptions remain accepted and follow "
-           "display and font scales.\n"
-           "linkPanel.maxLines: Maximum wrapped description lines; default 3, "
-           "range 1 to 20. linkPanel.maxWidthShare and "
-           "linkPanel.maxHeightShare: "
-           "Maximum shares of the safe area; width default 0.9, height default "
-           "1, "
-           "range 0.1 to 1.\n"
-           "linkPanel.marginPx, linkPanel.topPx, linkPanel.paddingPx, "
-           "linkPanel.lineGapPx: The panel's distance from the window's right "
-           "and top edges, its inner space and its line spacing, in logical "
-           "pixels. Defaults are 16, 44, 10 and 4.\n"
-           "linkPanel.backgroundColour, linkPanel.textColour, "
-           "linkPanel.mutedColour, linkPanel.buttonColour: Panel colours as "
-           "RGBA integers, the muted one for unset choices, members not in "
-           "view and buttons that would be refused.\n"
-           "linkPanel.chosenEdgeWidthPx, linkPanel.memberEdgeWidthPx: "
-           "Same-hue edge widths for the active chosen occurrence and "
-           "secondary occurrences, in device pixels. Defaults are 2.5 and 1.\n";
+    return "Sovereign system store managing ui configuration: chrome bars, "
+           "status indicators, overview and panels, modals, cards, the "
+           "quotation tether, link panel and radial menu. Edit ui.scale or "
+           "ui.fontScale to resize chrome independently of documents; set "
+           "ui.font.<role>.family and ui.font.<role>.points to customize "
+           "caption, label, body, title or mono. Labels grow with the UI and "
+           "font scales; raise pouchPanel.widthPx or drag the pouch drawer "
+           "edge to give labels more room. World cards keep their full "
+           "accessible names when their projected labels hide. Tab follows "
+           "layout order inside the active scope and Escape closes it. "
+           "FocusManager owns scope registration, activation order and modal "
+           "isolation: each modal blocks background input and permits only "
+           "the global commands on the keymap allow list. Labels use typed "
+           "typography roles and TextFit boxes. Document fonts remain in "
+           "system://settings.";
   case SystemDocKind::Pouches:
-    return "Schema and Purpose\n\n"
-           "Purpose:\n"
-           "The sovereign Pouches system xanadoc specifies persistent staging "
-           "zones for ghost spanables, link targets, and scratchpad passages "
-           "awaiting hyperlinking.\n\n"
-           "Schema:\n"
-           "zone: List of named staging pouches available in the UI for "
-           "dragging and collecting spans. Default zones are To Link, Notes "
-           "for Later, and Scratch.\n";
-  case SystemDocKind::Count:
-    return "";
-  }
-  return "";
-}
-
-std::string defaultSystemDocNotes(const SystemDocKind kind) {
-  switch (kind) {
-  case SystemDocKind::Keymap:
-    return "Notes\n\n"
-           "User Annotations and Customization Record:\n"
-           "This page is reserved for author notes, keybinding rationale, and "
-           "custom shortcut modifications.\n";
-  case SystemDocKind::Settings:
-    return "Notes\n\n"
-           "User Annotations and Customization Record:\n"
-           "This page is reserved for author notes, typographic preferences, "
-           "and display calibration details.\n";
-  case SystemDocKind::Layout:
-    return "Notes\n\n"
-           "User Annotations and Customization Record:\n"
-           "This page is reserved for author notes, screen dimension notes, "
-           "and optical rendering customizations.\n";
-  case SystemDocKind::UI:
-    return "Notes\n\n"
-           "User Annotations and Customization Record:\n"
-           "Edit ui.scale or ui.fontScale to resize chrome independently of "
-           "documents. Set ui.font.<role>.family and ui.font.<role>.points "
-           "to customize caption, label, body, title or mono. Each setting's "
-           "native d.schemas and d.notes ranks describe its value and "
-           "defaults. "
-           "Choose a role in linkPanel.font to keep that panel following live "
-           "typography; existing explicit font descriptions still work.\n\n"
-           "Labels grow with UI and font scales. Increase pouchPanel.widthPx "
-           "or "
-           "drag the pouch drawer edge to give labels more room. World cards "
-           "retain full accessible names when their projected labels hide. "
-           "Tab follows layout order inside the active scope; Escape closes "
-           "it. Modal global commands remain subject to the keymap allow "
-           "list.\n\n"
-           "This page is reserved for author notes, workflow preferences, and "
-           "custom radial action mappings.\n";
-  case SystemDocKind::Pouches:
-    return "Notes\n\n"
-           "User Annotations and Customization Record:\n"
-           "This page is reserved for author notes, research taxonomy, and "
-           "span drop zone organization notes.\n";
+    return "Sovereign system store managing pouches configuration: the "
+           "persistent staging zones for spans awaiting hyperlinking, one "
+           "setting per zone holding its label, aura colour and height "
+           "weight.";
   case SystemDocKind::Count:
     return "";
   }
@@ -2399,12 +2120,10 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   const auto storeNoteCell =
       manifold.linked(home, notesDim, zigzag::DimVector::POS);
   if (!storeNoteCell) {
-    const std::string storeNoteText = "Sovereign system store managing " +
-                                      std::string(systemDocName(kind)) +
-                                      " configuration.";
-    cur                = store.makeCell(cur, storeNoteText);
-    const auto noteRef = store.cellRefOf(cur).value();
-    manifold           = store.rebuildManifold(cur);
+    const std::string storeNoteText = systemStorePurpose(kind);
+    cur                             = store.makeCell(cur, storeNoteText);
+    const auto noteRef              = store.cellRefOf(cur).value();
+    manifold                        = store.rebuildManifold(cur);
     cur = store.setLink(cur, home, notesDim, zigzag::DimVector::POS, noteRef);
     manifold = store.rebuildManifold(cur);
   }
@@ -2461,18 +2180,58 @@ CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
 
 namespace {
 
-/// How a setting's notes end for a bounded integer row: `; range: <min> to
-/// <max>`. The part before it is the row's role and is left alone.
+/// How the system's own range text reads inside a setting's notes: `; range:
+/// <min> to <max>`, two integers. Only text of exactly this form is the
+/// system's to rewrite; every other character of a note is the user's.
 constexpr std::string_view kRangeNotesMarker = "; range: ";
 
-std::string_view withoutRangeNotes(const std::string_view notes) {
-  const auto at = notes.rfind(kRangeNotesMarker);
-  return at == std::string_view::npos ? notes : notes.substr(0, at);
+struct TextSpan {
+  std::size_t at{};
+  std::size_t length{};
+};
+
+/// The last place in @p notes that reads `; range: <int> to <int>` exactly, so
+/// that a note a user has added to, before or after the range, or has written a
+/// sentence about ranges in, is told apart from the text the system generated.
+std::optional<TextSpan> generatedRangeIn(const std::string_view notes) {
+  const auto integerEnd = [&](std::size_t from) -> std::size_t {
+    auto at = from;
+    if (at < notes.size() && notes[at] == '-') ++at;
+    const auto digits = at;
+    while (at < notes.size() && notes[at] >= '0' && notes[at] <= '9') ++at;
+    return at == digits ? from : at;
+  };
+  constexpr std::string_view kTo = " to ";
+  for (auto at = notes.rfind(kRangeNotesMarker); at != std::string_view::npos;
+       at      = at == 0 ? std::string_view::npos
+                         : notes.rfind(kRangeNotesMarker, at - 1)) {
+    const auto minStart = at + kRangeNotesMarker.size();
+    const auto minEnd   = integerEnd(minStart);
+    if (minEnd == minStart || notes.substr(minEnd, kTo.size()) != kTo) continue;
+    const auto maxStart = minEnd + kTo.size();
+    const auto maxEnd   = integerEnd(maxStart);
+    if (maxEnd == maxStart) continue;
+    return TextSpan{.at = at, .length = maxEnd - at};
+  }
+  return std::nullopt;
 }
 
+/// The generated range text of the registry's own notes: its last `; range:`
+/// clause, which the registry writes at the very end.
 std::string_view rangeNotesOf(const std::string_view notes) {
-  const auto at = notes.rfind(kRangeNotesMarker);
-  return at == std::string_view::npos ? std::string_view{} : notes.substr(at);
+  const auto found = generatedRangeIn(notes);
+  return found ? notes.substr(found->at, found->length) : std::string_view{};
+}
+
+/// @p have with its generated range text replaced by @p range, and every other
+/// character kept. Where @p have has none -- an older store, or a user who
+/// deleted it -- the range is added at the end, which changes nothing before.
+std::string withRangeNotes(const std::string_view have,
+                           const std::string_view range) {
+  const auto found = generatedRangeIn(have);
+  if (!found) return std::string{have} + std::string{range};
+  return std::string{have.substr(0, found->at)} + std::string{range} +
+         std::string{have.substr(found->at + found->length)};
 }
 
 struct BoundDims {
@@ -2519,12 +2278,10 @@ MicroversionId refreshBounds(Store &store, MicroversionId cur,
 
   folded = fold();
   if (const auto notesCell = zigzag::step(folded, master, dims.notes)) {
-    const auto have   = folded.textOf(*notesCell, reader);
-    const auto suffix = rangeNotesOf(spec.notes);
-    if (!suffix.empty() && rangeNotesOf(have) != suffix) {
-      cur = store.setCellText(cur, *notesCell,
-                              std::string{withoutRangeNotes(have)} +
-                                  std::string{suffix});
+    const auto have  = folded.textOf(*notesCell, reader);
+    const auto range = rangeNotesOf(spec.notes);
+    if (!range.empty() && rangeNotesOf(have) != range) {
+      cur = store.setCellText(cur, *notesCell, withRangeNotes(have, range));
     }
   }
 
@@ -2851,84 +2608,73 @@ MicroversionId ensureAllSettings(Store &store, const SystemDocKind kind) {
   return ensureAllSettings(store, std::nullopt, kind);
 }
 
+bool systemStoreIsRefreshed(const SystemDocKind kind) noexcept {
+  // A pouches store's rows are the user's own zones, not a fixed registry:
+  // writing the defaults again would bring back a zone that was removed.
+  return kind != SystemDocKind::Pouches;
+}
+
+std::optional<MicroversionId> refreshSystemStore(Store &store,
+                                                 const SystemDocKind kind) {
+  if (!systemStoreIsRefreshed(kind)) return std::nullopt;
+  const auto before   = store.primaryCurrentVersion();
+  const auto manifold = store.rebuildManifold(before);
+  // An explicit document permascroll may differ from the one that wrote
+  // these settings. Never mint replacements for names we cannot resolve.
+  const auto groups = manifold.dimensionNamed(kDimGroups, store);
+  const auto home   = store.homeCell();
+  const bool readable =
+      groups && home && manifold.linked(*home, *groups).has_value() &&
+      std::ranges::all_of(
+          std::array{kDimVars, kDimValues, kDimSubgroups, kDimClone, kDimNotes,
+                     kDimSchemas, kDimAlternates, kDimDefault},
+          [&](const std::string_view name) {
+            return manifold.dimensionNamed(name, store).has_value();
+          });
+  if (!readable) {
+    GLEDITOR_LOG_WARN("xuzz.settings",
+                      "the {} store's structure cannot be resolved with the "
+                      "active permascroll; leaving the store unchanged",
+                      systemDocName(kind));
+    return std::nullopt;
+  }
+  const auto updated = ensureAllSettings(store, before, kind);
+  if (updated == before) return std::nullopt;
+  store.repointCurrentVersion(updated);
+  return updated;
+}
+
+bool retiredSystemPageEdited(const Store &store) {
+  std::size_t inserts = 0;
+  std::size_t breaks  = 0;
+  for (std::uint32_t i = 1; i <= store.opCount(); ++i) {
+    const auto *const node = store.getCompactOp(i);
+    if (node == nullptr) continue;
+    switch (node->kind) {
+    case OpKind::Insert:
+      ++inserts;
+      break;
+    case OpKind::PageBreak:
+      ++breaks;
+      break;
+    case OpKind::Delete:
+    case OpKind::Rearrange:
+    case OpKind::Transclude:
+      return true;
+    default:
+      break;
+    }
+  }
+  // Two inserts (schema, notes) and the break between them is the page as it
+  // was generated; no page at all is a store that never had one.
+  return inserts != 0 && (inserts != 2 || breaks != 1);
+}
+
 void initializeSystemStore(Store &store, const SystemDocKind kind) {
-  const std::string p1 = defaultSystemDocSchema(kind);
-  const std::string p2 = defaultSystemDocNotes(kind);
-
-  MicroversionId cur{};
-  cur = store.makeXanadoc(cur, systemDocName(kind));
-  cur = store.insert(cur, 0, p1);
-
-  const auto p1Size = static_cast<std::uint32_t>(p1.size());
-  cur               = store.insertBreak(cur, p1Size);
-  cur               = store.insert(cur, p1Size, p2);
-
-  const Version doc = store.rebuild(cur);
-
-  // Format links for Page 1 header
-  constexpr std::string_view schemaHeader = "Schema and Purpose";
-  const auto schemaHeaderSpans =
-      doc.spansFor(0, static_cast<std::uint32_t>(schemaHeader.size()));
-  if (!schemaHeaderSpans.empty()) {
-    Link boldLink;
-    boldLink.type  = LinkType::Format;
-    boldLink.tier  = ProminenceTier::Author;
-    boldLink.owner = "system";
-    boldLink.left  = schemaHeaderSpans;
-    boldLink.right = {vocabularySpanFor(FormatAttribute::Bold)};
-    cur            = store.addLink(cur, std::move(boldLink));
-
-    Link centreLink;
-    centreLink.type  = LinkType::Format;
-    centreLink.tier  = ProminenceTier::Author;
-    centreLink.owner = "system";
-    centreLink.left  = schemaHeaderSpans;
-    centreLink.right = {vocabularySpanFor(FormatAttribute::AlignCentre)};
-    cur              = store.addLink(cur, std::move(centreLink));
-  }
-
-  // Format links for Page 2 header
-  constexpr std::string_view notesHeader = "Notes";
-  const auto notesHeaderSpans =
-      doc.spansFor(p1Size, static_cast<std::uint32_t>(notesHeader.size()));
-  if (!notesHeaderSpans.empty()) {
-    Link boldLink;
-    boldLink.type  = LinkType::Format;
-    boldLink.tier  = ProminenceTier::Author;
-    boldLink.owner = "system";
-    boldLink.left  = notesHeaderSpans;
-    boldLink.right = {vocabularySpanFor(FormatAttribute::Bold)};
-    cur            = store.addLink(cur, std::move(boldLink));
-
-    Link centreLink;
-    centreLink.type  = LinkType::Format;
-    centreLink.tier  = ProminenceTier::Author;
-    centreLink.owner = "system";
-    centreLink.left  = notesHeaderSpans;
-    centreLink.right = {vocabularySpanFor(FormatAttribute::AlignCentre)};
-    cur              = store.addLink(cur, std::move(centreLink));
-  }
-
-  // Bidirectional xanalink between the schema and notes pages, per this
-  // repo's system-xanadoc governance: every system xanadoc is xanalinked to
-  // both its schema/purpose page and its notes page.
-  const auto p1Spans = doc.spansFor(0, p1Size);
-  const auto p2Spans =
-      doc.spansFor(p1Size, static_cast<std::uint32_t>(p2.size()));
-
-  if (!p1Spans.empty() && !p2Spans.empty()) {
-    Link schemaNotesLink;
-    schemaNotesLink.type  = LinkType::Comment;
-    schemaNotesLink.tier  = ProminenceTier::Author;
-    schemaNotesLink.owner = "system";
-    schemaNotesLink.left  = p1Spans;
-    schemaNotesLink.right = p2Spans;
-    cur                   = store.addLink(cur, std::move(schemaNotesLink));
-  }
-
-  // Slice genesis and populate standardized settings
-  cur = initializeSystemStoreGenesis(store, kind, cur);
-  cur = ensureAllSettings(store, cur, kind);
+  // A system store is a slice and nothing else: its settings, values, ranges
+  // and notes are cells, and there is no page beside them.
+  auto cur = initializeSystemStoreGenesis(store, kind, MicroversionId{});
+  cur      = ensureAllSettings(store, cur, kind);
 
   store.repointCurrentVersion(cur);
   store.setVersionAnnotation(

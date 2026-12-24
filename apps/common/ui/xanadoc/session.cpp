@@ -1518,8 +1518,14 @@ Session::versionShowing(const std::vector<PrimediaSpan> &ends,
 
 void Session::viewOpened(const MicroversionId &version,
                          const std::size_t storeIndex,
-                         const XanadocSelection selection) {
+                         XanadocSelection selection) {
   const auto &st = store(storeIndex);
+  // A system store is its slice. A store of an earlier build also holds a page
+  // that is retired, so a view of it is the slice's own text -- none -- and
+  // never that page.
+  if (selection.isAutomatic() && st.isSystem() && st.sliceBirth()) {
+    selection = XanadocSelection::birth(*st.sliceBirth());
+  }
   std::optional<std::uint32_t> targetBirth;
   if (selection.isAutomatic()) {
     targetBirth = st.activeXanadocOnBranch(version);
@@ -1697,7 +1703,7 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
       std::error_code moved;
       std::filesystem::rename(dir, aside, moved);
       std::cerr << std::format(
-          "xuzz [warning]: the system {} xanadoc could not be read ({}). It "
+          "xuzz [warning]: the system {} store could not be read ({}). It "
           "has been moved to {} and a default one written in its place.\n",
           systemDocName(kind), refusal, aside.string());
       std::filesystem::create_directories(dir);
@@ -1709,37 +1715,19 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
     if (sysStore->currentVersions().empty() && !sysStore->latest().isZero()) {
       sysStore->repointCurrentVersion(sysStore->latest());
     }
-    if (kind == SystemDocKind::UI || kind == SystemDocKind::Settings) {
-      const auto before   = sysStore->primaryCurrentVersion();
-      const auto manifold = sysStore->rebuildManifold(before);
-      // An explicit document permascroll may differ from the one that wrote
-      // these settings. Never mint replacements for names we cannot resolve.
-      const auto groups = manifold.dimensionNamed(kDimGroups, *sysStore);
-      const auto home   = sysStore->homeCell();
-      const bool readable =
-          groups && home && manifold.linked(*home, *groups).has_value() &&
-          std::ranges::all_of(
-              std::array{kDimVars, kDimValues, kDimSubgroups, kDimClone,
-                         kDimNotes, kDimSchemas, kDimAlternates, kDimDefault},
-              [&](std::string_view name) {
-                return manifold.dimensionNamed(name, *sysStore).has_value();
-              });
-      if (readable) {
-        const auto updated = ensureAllSettings(*sysStore, before, kind);
-        if (updated != before) {
-          sysStore->repointCurrentVersion(updated);
-          sysStore->save(dir.string());
-          retainForOffline(*sysStore, dir);
-        }
-      } else {
-        GLEDITOR_LOG_WARN("xuzz.settings",
-                          "UI settings structure cannot be resolved with the "
-                          "active permascroll; leaving the store unchanged");
-      }
+    if (const auto updated = refreshSystemStore(*sysStore, kind)) {
+      sysStore->save(dir.string());
+      retainForOffline(*sysStore, dir);
+    }
+    if (retiredSystemPageEdited(*sysStore)) {
+      GLEDITOR_LOG_WARN("xuzz.system",
+                        "the {} system store holds a retired page that was "
+                        "edited after it was generated; it is no longer "
+                        "shown or read, and is left in the store",
+                        systemDocName(kind));
     }
   } else {
-    // Fresh system store: initialize 3-page store with schema, notes, and
-    // format links
+    // Fresh system store: a slice of settings, values, ranges and notes.
     initializeSystemStore(*sysStore, kind);
     sysStore->save(dir.string());
   }
