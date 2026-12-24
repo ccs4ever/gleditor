@@ -79,6 +79,9 @@ std::string Driver::render(zigzag::CellRef cell) const {
   if (!value)
     throw std::invalid_argument("cannot render absent cell " +
                                 std::to_string(cell));
+  // A term is held as a reference to it; any other reference names a cell.
+  if (compiler_.vm().heldValue(cell) != cell)
+    return zigzag::vortex::termText(core_, cell);
   return std::visit(
       [](const auto &v) -> std::string {
         using T = std::decay_t<decltype(v)>;

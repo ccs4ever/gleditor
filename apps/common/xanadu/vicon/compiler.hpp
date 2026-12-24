@@ -25,10 +25,12 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -69,6 +71,8 @@ struct CompiledProgram {
     std::string key;
   };
   std::vector<LinkSite> links;
+  /// The program handles lazy values, so its procedures take one as it is.
+  bool takesLazy{false};
 };
 
 /// Why a source expression could not be compiled — named, so a REPL can say
@@ -132,6 +136,9 @@ public:
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
+  [[nodiscard]] const zigzag::vortex::VortexVM &vm() const noexcept {
+    return vm_;
+  }
   [[nodiscard]] zigzag::vortex::VortexStdLib &stdlib() noexcept {
     return stdlib_;
   }
@@ -184,7 +191,8 @@ private:
   std::expected<zigzag::CellRef, CompileFailure> emitEvery(const EEvery &e);
   std::expected<zigzag::CellRef, CompileFailure> emitWhile(const EWhile &e);
   std::expected<zigzag::CellRef, CompileFailure> emitUntil(const EUntil &e);
-  std::expected<zigzag::CellRef, CompileFailure> emitCall(const ECall &c);
+  std::expected<zigzag::CellRef, CompileFailure> emitCall(const ECall &c,
+                                                          SourceLocation loc);
   /// A call of an imported export: the callee's descriptor entered directly,
   /// or a LinkedCall withExports(); a stream answer generates its items.
   std::expected<zigzag::CellRef, CompileFailure>
@@ -196,6 +204,55 @@ private:
   std::expected<zigzag::CellRef, CompileFailure>
   emitBounded(const Expr &e, zigzag::CellRef resultCell,
               zigzag::CellRef contOp);
+
+  // Lazy values (compile_lazy.cpp). A variable holds one, and a term, as a
+  // reference in its cell; what looks at a value evaluates it first, and only
+  // a program that can meet one pays for that.
+  /// The mode operand of a Force whose operand and result are both held so.
+  static constexpr std::int64_t kHeld =
+      zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyHeldResult;
+  static constexpr std::string_view kNoEffects =
+      "a delayed expression runs when its value is first used, and again after "
+      "backtracking, so it may not write";
+  /// Whether @p program can meet a lazy value or a term at all.
+  [[nodiscard]] bool holdsLazyValues(const Program &program) const;
+  /// Whether @p e can give one: false for what always gives a scalar.
+  [[nodiscard]] bool mayHold(const Expr &e) const;
+  /// Before the op @p next looks at the value @p e left in @p cell: the cell
+  /// to read it from, and the entry that evaluates it on the way to @p next.
+  std::pair<zigzag::CellRef, zigzag::CellRef>
+  emitLook(const Expr &e, zigzag::CellRef cell, zigzag::CellRef next);
+  /// Puts the value held in @p in, evaluated to its last part, into @p out,
+  /// then goes to @p next. Returns the entry.
+  zigzag::CellRef emitWhole(zigzag::CellRef in, zigzag::CellRef out,
+                            zigzag::CellRef next);
+  /// emitProduce of a value that may be lazy: one that leaves the program is
+  /// evaluated in full first.
+  zigzag::CellRef emitDeliver(zigzag::CellRef srcCell);
+  /// `delay e`.
+  std::expected<zigzag::CellRef, CompileFailure> emitDelay(const Expr &e,
+                                                           SourceLocation loc);
+  /// `!x`: the elements of a list, or the fields of another term.
+  std::expected<zigzag::CellRef, CompileFailure> emitElements(const EUnary &e);
+  /// Inside a delayed expression, the cell its name @p name is held in.
+  [[nodiscard]] std::optional<zigzag::CellRef>
+  delayedName(const std::string &name) const;
+  /// Closes the frames of every `delay` once each procedure is emitted: a
+  /// frame saves the cells of the procedures its expression can reach.
+  std::expected<void, CompileFailure> finishDelays();
+  template <typename Emit>
+  std::expected<zigzag::CellRef, CompileFailure>
+  withProduce(const zigzag::CellRef out, const zigzag::CellRef cont,
+              const Emit &emit) {
+    const zigzag::CellRef saveOut  = plumbing().produceOut;
+    const zigzag::CellRef saveCont = plumbing().produceCont;
+    plumbing().produceOut          = out;
+    plumbing().produceCont         = cont;
+    auto made                      = emit();
+    plumbing().produceOut          = saveOut;
+    plumbing().produceCont         = saveCont;
+    return made;
+  }
 
   zigzag::CellRef mintOp(zigzag::vortex::OpcodeKind kind,
                          std::string_view label = {});
@@ -220,6 +277,16 @@ private:
   /// @p next, preceded by an op that claims stream ownership for the
   /// cursor when the program calls an import; @p next alone otherwise.
   zigzag::CellRef primeStreams(zigzag::CellRef next);
+  /// Where a bounded expression begins, when the program has imports: the op to
+  /// enter by, and the cell with the depth of the choice stack there.
+  struct Barrier {
+    zigzag::CellRef entry{zigzag::noCell};
+    std::optional<zigzag::CellRef> depth;
+  };
+  Barrier openBarrier(zigzag::CellRef next);
+  /// Gives up every choice made since @p barrier, then goes on at @p next. An
+  /// imported generator makes choices of its own, which no kill flag guards.
+  zigzag::CellRef closeBarrier(const Barrier &barrier, zigzag::CellRef next);
   /// Guard @p alt with every active `e \ n` kill flag: returns @p alt when
   /// no limit is being emitted, else the head of a `Branch kill -> KILL`
   /// chain falling through to @p alt (design's poisoned-resume idiom).
@@ -246,6 +313,37 @@ private:
   std::unordered_map<std::string, zigzag::CellRef> procEntries_;
   /// name -> declared parameter names, bound at each call site.
   std::unordered_map<std::string, std::vector<std::string>> procParams_;
+  /// name -> each parameter's default, or null; the program owns them.
+  std::unordered_map<std::string, std::vector<const Expr *>> procDefaults_;
+  /// name -> the ops of the body, as a range of minted_.
+  std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> procOps_;
+  /// name -> the procedures it calls.
+  std::unordered_map<std::string, std::vector<std::string>> procCalls_;
+  /// The procedures that write.
+  std::unordered_set<std::string> procWrites_;
+  /// Whether the program being compiled can meet a lazy value.
+  bool lazy_{false};
+  /// One `delay e`: the frame its expression runs in, still to be closed.
+  struct Delay {
+    zigzag::CellRef frame;
+    zigzag::CellRef entry;
+    zigzag::CellRef out;
+    /// The CreateClosure whose operands finishDelays() binds: the closure's
+    /// descriptor, then the streams in `held`.
+    zigzag::CellRef create{zigzag::noCell};
+    /// The op that gives the body cells to write, which finishDelays() names.
+    zigzag::CellRef open{zigzag::noCell};
+    std::vector<zigzag::CellRef> held;
+    std::vector<zigzag::CellRef> captures;
+    /// The names in the expression, each in a cell of the frame.
+    std::unordered_map<std::string, zigzag::CellRef> names;
+    std::vector<std::string> calls;
+    std::pair<std::size_t, std::size_t> ops;
+    SourceLocation loc;
+  };
+  std::vector<std::unique_ptr<Delay>> delays_;
+  /// The one being emitted, if any.
+  Delay *delay_{nullptr};
   /// name -> the cell the body's produce writes before returning.
   std::unordered_map<std::string, zigzag::CellRef> procResultCells_;
   /// name -> the export an `import` binds it to.

@@ -50,6 +50,7 @@ ______________________________________________________________________
   - [5.2 Alternation `|` and generation `to`/`!`](#52-alternation--and-generation-to)
   - [5.3 Limitation `\`, `every`, and iterating a generator to exhaustion][toc-05]
   - [5.4 `break`, `next`, and goal-directed loops](#54-break-next-and-goal-directed-loops)
+  - [5.5 `delay`](#55-delay)
 - [6. String scanning](#6-string-scanning)
   - [6.1 `?` is a cursor on a `d.scan` rank](#61--is-a-cursor-on-a-dscan-rank)
   - [6.2 Matching functions move the cursor and backtrack with it][toc-06]
@@ -320,6 +321,32 @@ bindings), landing after the loop; `next` prunes only the current iteration's in
 and resumes the loop generator. Both are the barrier comparison Vlog's cut already is; neither
 touches a cell. `break e` additionally carries `e`'s result out as the loop's value, which is a
 write to the loop's result cell before the barrier prune.
+
+### 5.5 `delay`
+
+`delay e` is a value like any other whose expression has not been evaluated. The first operation
+that looks at it evaluates `e` and remembers the result; copying it, assigning it or passing it on
+does not look. An operand, a comparison, a `\` count, `write` and the program's own result all look.
+
+```icon
+procedure pick(c, a, b) if c > 0 then a else b end
+pick(1, delay 6 * 7, delay slow(9))
+```
+
+gives 42, and `slow` never runs. Only the first result counts, so `delay (1 to 3)` is just 1 and
+leaves nothing to backtrack into. When `e` fails, whatever looked at the value fails. When Vicon
+backtracks past the point where the value was looked at, the remembered result is undone, and the
+next look evaluates `e` again. `e` sees the values its names have where `delay` is written, and its
+own assignments stay inside it. It can't `write`, since no program could say when that would happen.
+
+A default for a parameter, `procedure p(x, y := x * 2)`, is a delayed expression: it is evaluated
+when `y` is first looked at, and never when the caller gives `y`.
+
+`delay` stays usable as a name wherever no expression follows it. An argument may be delayed for
+another language's export too, when that export reads the parameter lazily; elsewhere it is
+evaluated before the call. A VLACE list comes to Vicon as a generator of its elements, each computed
+when Vicon asks for it, and `!x` gives the elements of a list, or the fields of a term, one at a
+time.
 
 ______________________________________________________________________
 
