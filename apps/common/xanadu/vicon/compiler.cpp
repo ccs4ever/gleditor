@@ -162,10 +162,6 @@ recursiveProcedure(const Program &program) {
 
 } // namespace
 
-Compiler::Compiler(zigzag::vortex::VortexCore &core)
-    : core_(core), ownedVm_(std::in_place, core), vm_(*ownedVm_),
-      stdlib_(core, vm_) {}
-
 Compiler::Compiler(zigzag::vortex::VortexCore &core,
                    zigzag::vortex::VortexVM &vm)
     : core_(core), vm_(vm), stdlib_(core, vm_) {

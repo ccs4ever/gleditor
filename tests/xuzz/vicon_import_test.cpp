@@ -45,9 +45,7 @@ struct Imports : AbiFixture {
         std::string{zigzag::vortex::kLinkedCallsExtension});
   }
 
-  /// Made once lib:geo is published, and dropped once lib:vicon is: a
-  /// publish may reuse cells a VM made before it, so the compiler's VM lives
-  /// only while it compiles.
+  /// Made once lib:geo is published, on the context's VM.
   std::optional<Compiler> compiler;
   std::optional<abi::ModuleSetHandle> set;
   std::optional<abi::InstanceHandle> instance;
@@ -62,7 +60,7 @@ struct Imports : AbiFixture {
     auto compiled = vql.compile(std::string{kGeo}, options);
     EXPECT_TRUE(compiled.success) << compiled.errorMessage;
     const auto id = publish(*compiled.module).first;
-    compiler.emplace(core);
+    compiler.emplace(core, vm);
     return id;
   }
 
@@ -89,10 +87,7 @@ struct Imports : AbiFixture {
     if (!module) return module.error().message;
     const auto [id, published] = publish(*module);
     set.emplace(published);
-    // The compiler's VM took the core's write guard; the context's VM runs
-    // the module, so it takes the guard back.
     compiler.reset();
-    vm.installWriteGuard();
     auto made = context->instantiate(*set, id, {});
     if (!made) return made.error().message;
     instance.emplace(*made);

@@ -379,8 +379,8 @@ TEST(ModuleLoaderTest, BootstrapIsIdempotent) {
 TEST(ModuleLoaderTest, LogicRelationsFollowAnExportsReferenceCell) {
   ArenaManifold arena;
   VortexCore core(arena);
-  xanadu::vprolog::Compiler compiler(core);
   VortexVM vm(core);
+  xanadu::vprolog::Compiler compiler(core, vm);
   const CellRef add  = vm.mintOpcode(OpcodeKind::Add, "#SHARED_ADD");
   const CellRef halt = vm.mintOpcode(OpcodeKind::Halt, "#SHARED_HALT");
   ASSERT_TRUE(arena.link(add, core.dims().spin, DimVector::POS, halt));

@@ -58,9 +58,7 @@ public:
   [[nodiscard]] static std::string formatError(const DriverError &e);
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
-  [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept {
-    return compiler_.vm();
-  }
+  [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
   [[nodiscard]] zigzag::vortex::VortexStdLib &stdlib() noexcept {
     return compiler_.stdlib();
   }
@@ -68,6 +66,7 @@ public:
 private:
   zigzag::ArenaManifold arena_;
   zigzag::vortex::VortexCore core_;
+  zigzag::vortex::VortexVM vm_;
   Compiler compiler_;
   CompiledProgram program_{};
   std::optional<zigzag::CellRef> cursor_;

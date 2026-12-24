@@ -39,7 +39,8 @@ using namespace zigzag::vortex::logic;
 struct PrologHarness {
   ArenaManifold arena;
   VortexCore core{arena};
-  xanadu::vprolog::Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  xanadu::vprolog::Compiler compiler{core, vm};
 
   void consult(const std::string &source) {
     xanadu::vprolog::Parser parser(source);

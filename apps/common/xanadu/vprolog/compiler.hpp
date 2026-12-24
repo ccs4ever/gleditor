@@ -33,10 +33,9 @@ struct CompiledQuery {
 
 class Compiler {
 public:
-  explicit Compiler(zigzag::vortex::VortexCore &core);
-  /// Compiles and solves on @p vm, a VM over @p core that a module context
-  /// may run, so a plain program's call into image code gets a scratch
-  /// instance there.
+  /// Compiles and solves on @p vm, the caller's VM over @p core. A module
+  /// context may run it, so a plain program's call into image code gets a
+  /// scratch instance there.
   Compiler(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm);
 
   /// Compiles all clauses in a Prolog program into the Vortex logic database.
@@ -96,8 +95,6 @@ private:
   void importDirective(const Clause &directive);
   [[nodiscard]] zigzag::vortex::logic::CompileContext logicContext();
   zigzag::vortex::VortexCore &core_;
-  /// The compiler's own VM, unless it was given one.
-  std::optional<zigzag::vortex::VortexVM> ownedVm_;
   zigzag::vortex::VortexVM &vm_;
   zigzag::Vlog vlog_;
   zigzag::vortex::VortexStdLib stdlib_;
