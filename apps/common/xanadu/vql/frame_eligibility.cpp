@@ -1,5 +1,6 @@
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/closed_functor_syntax.hpp"
+#include "common/xanadu/vql/lazy_syntax.hpp"
 #include "common/xanadu/vql/projection_syntax.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 
@@ -529,7 +530,7 @@ private:
   }
 
   bool parameterAcceptsStaticFunctor(const LambdaParam &parameter) const {
-    return !parameter.type && !parameter.isVariadic &&
+    return !parameter.type && !parameter.isLazy && !parameter.isVariadic &&
            std::holds_alternative<std::string>(parameter.target);
   }
 
@@ -669,6 +670,12 @@ private:
         }))
       refuse("named function arguments are not reusable frame calls");
     const auto target = definitions_.find(call.name);
+    if (target == definitions_.end() && isLazyFunction(call.name)) {
+      if (call.args.empty()) return;
+      // A look's second argument is only its declared type.
+      value(call.args.front(), scope, depth + 1);
+      return;
+    }
     if (target == definitions_.end() && call.name != "string" &&
         call.name != "now")
       readOnlyCandidate_ = false;

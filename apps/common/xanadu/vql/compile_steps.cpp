@@ -159,10 +159,10 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     // stage reads it. A first step that may run with no receiver keeps the
     // collecting call.
     const auto *callStep = std::get_if<FunctionInvocation>(&written.selector);
-    const bool generatorStage = plainStep && callStep &&
-                                !definitions_.contains(callStep->name) &&
-                                isLinkedImageCall(callStep->name) &&
-                                !(allowInitialEmptyCall && stepIndex == 0);
+    const bool generatorStage =
+        plainStep && callStep && !definitions_.contains(callStep->name) &&
+        (isLinkedImageCall(callStep->name) || isLazyCall(callStep->name)) &&
+        !(allowInitialEmptyCall && stepIndex == 0);
     const auto *countStep = callStep;
     const bool fusedCount =
         !pending.empty() && !viewDims && countStep &&
@@ -178,7 +178,8 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
                                                       : std::nullopt,
                                               true, true);
                  },
-             .backtracks = true});
+             .backtracks = true,
+             .lazy       = isLazyCall(callStep->name)});
       else
         pending.push_back(
             {.emit = [this, &written, context = hasContext](CellRef item) {
@@ -197,6 +198,15 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
           return shapeFilter(shape, candidate);
         }});
       if (written.rangeClamp) {
+        // A range from the front reads no further than its end, so a
+        // generator before it runs no further either.
+        const auto &range = *written.rangeClamp;
+        const auto last   = range.end.value_or(range.start);
+        if (range.start > 0 && last >= range.start &&
+            fusedBacktracks(pending)) {
+          stream = emitFusedStream(stream, pending, last);
+          pending.clear();
+        }
         flush();
         stream = emitClamp(stream, *written.rangeClamp);
       }

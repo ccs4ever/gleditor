@@ -184,10 +184,24 @@ std::vector<CellRef> VQLCompiler::emitMap(
   return {result};
 }
 
+CellRef VQLCompiler::emitForce(const CellRef item, const bool deep) {
+  const auto force = emitOp(deep ? OpcodeKind::ForceDeep : OpcodeKind::Force,
+                            deep ? "#LAZY_WHOLE" : "#LAZY_LOOK");
+  emitInput(force, item);
+  emitInputConstant(
+      force, static_cast<std::int64_t>(zigzag::vortex::LazyMode::Propagate));
+  const auto value = core_.arena().makeCell();
+  emitOutput(force, value);
+  return value;
+}
+
 void VQLCompiler::emitFused(
     const std::span<const CellRef> source,
     const std::span<const FusedStage> stages,
     const gleditor::cpp26::function_ref<void(CellRef)> sink) {
+  const auto lazyBefore = [&](const std::size_t stage) {
+    return std::ranges::any_of(stages.first(stage), &FusedStage::lazy);
+  };
   // Depth first, so items leave in the order a stage-by-stage walk would put
   // them in: everything from the first item, then from the second.
   const auto run = [&](const auto &self, const std::size_t stage,
@@ -223,8 +237,9 @@ void VQLCompiler::emitFused(
     for (const auto output : outputs) emitInput(begin, output);
     const auto iterator = core_.arena().makeCell();
     emitOutput(begin, iterator);
-    emitIteratorLoop(iterator,
-                     [&](const CellRef next) { self(self, stage + 1, next); });
+    emitIteratorLoop(iterator, [&](const CellRef next) {
+      self(self, stage + 1, lazyBefore(stage) ? emitForce(next, false) : next);
+    });
     if (resume) {
       emitOp(OpcodeKind::Fail, "#FUSED_NEXT_ANSWER");
       appendOpcode(*resume);
@@ -257,9 +272,13 @@ CellRef VQLCompiler::emitFusedCollect(const std::span<const CellRef> source,
   emitInputConstant(collect, mode);
   emitInputConstant(collect, limit);
   emitOutput(collect, result);
+  // A count keeps no value, so it evaluates none.
+  const bool whole =
+      mode == 0 && std::ranges::any_of(stages, &FusedStage::lazy);
   emitFused(source, stages, [&](const CellRef item) {
-    const auto keep = emitOp(OpcodeKind::Keep, "#FUSED_KEEP");
-    emitInput(keep, item);
+    const auto value = whole ? emitForce(item, true) : item;
+    const auto keep  = emitOp(OpcodeKind::Keep, "#FUSED_KEEP");
+    emitInput(keep, value);
   });
   emitOp(OpcodeKind::Fail, "#COLLECT_DONE");
   appendOpcode(end);
