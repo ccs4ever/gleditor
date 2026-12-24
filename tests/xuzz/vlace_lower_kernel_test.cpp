@@ -30,8 +30,15 @@ struct Rig {
   std::expected<ValuePtr, EvalError> eval(std::string_view src) {
     Parser parser(src);
     auto prog = parser.parseProgram();
-    EXPECT_TRUE(prog.has_value()) << src;
-    if (!prog) return std::unexpected(EvalError{});
+    // The parser's nesting bound is the row the lowering guard shares, so a
+    // program nested past it is refused as the same budget before lowering.
+    if (!prog) {
+      EXPECT_EQ(prog.error().code, CompileError::BudgetExhausted) << src;
+      return std::unexpected(EvalError{.code     = prog.error().code,
+                                       .detail   = prog.error().detail,
+                                       .loc      = prog.error().loc,
+                                       .limitKey = prog.error().limitKey});
+    }
     return compiler.evaluateProgram(*prog);
   }
   std::string show(std::string_view src) {
