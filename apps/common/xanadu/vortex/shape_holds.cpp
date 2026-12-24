@@ -26,16 +26,14 @@ public:
   std::expected<bool, std::string>
   holds(const CellRef candidate, const CellRef shape, const std::size_t depth) {
     if (depth > limits_.maxDepth)
-      return refuse(
-          std::format("VQL shape value exceeds maximum nesting depth {}",
-                      limits_.maxDepth));
+      return refuse(std::format("shape value exceeds maximum nesting depth {}",
+                                limits_.maxDepth));
     std::vector<Rule> rules;
     if (const auto first = arena_.linked(shape, dims_.rule, DimVector::POS))
       for (const CellRef cell : zigzag::rank(arena_, *first, dims_.rule)) {
         if (rulesRead_ >= limits_.maxRules)
-          return refuse(
-              std::format("VQL shape value exceeds maximum size {} rules",
-                          limits_.maxRules));
+          return refuse(std::format("shape value exceeds maximum size {} rules",
+                                    limits_.maxRules));
         ++rulesRead_;
         if (!charge_()) return refuse(std::string{outOfCycles});
         arena_.consumeWork();
@@ -78,7 +76,7 @@ public:
 
 private:
   static constexpr std::string_view outOfCycles =
-      "VQL ShapeHolds ran out of cycles";
+      "ShapeHolds ran out of cycles";
 
   static std::unexpected<std::string> refuse(std::string message) {
     return std::unexpected{std::move(message)};
@@ -90,8 +88,8 @@ private:
     // no reading as a test that is not another rule's spelling.
     if (rule && rule->kind == shapeKindDefault)
       return refuse(std::format(
-          "VQL a default rule '{}' cannot be tested by ShapeHolds: a predicate "
-          "is read-only (spec 4.8.2); use {{ +d.x: v }} to compare",
+          "a default rule '{}' cannot be tested by ShapeHolds: a predicate "
+          "is read-only; a rule with a value (+d.x: v) compares",
           rule->dimension));
     return rule;
   }
@@ -130,7 +128,7 @@ private:
     if (via) {
       if (!isPathCell(arena_, pathDims_, *via))
         return refuse(std::format(
-            "VQL shape rule '{}' names a path target that is not a rootless "
+            "shape rule '{}' names a path target that is not a rootless "
             "path (cell {})",
             rule.dimension, *via));
       if (const auto stale = stalePathReason(arena_, pathDims_, *via))
@@ -189,10 +187,10 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
   auto &arena = core.arena();
   if (!arena.contains(candidate))
     return std::unexpected{
-        std::string{"VQL ShapeHolds was given a candidate that is not a cell"}};
+        std::string{"ShapeHolds was given a candidate that is not a cell"}};
   if (!carriesShapeMarker(arena, handle))
     return std::unexpected{std::format(
-        "VQL cell {} is not a shape handle: it names no shape, for it carries "
+        "cell {} is not a shape handle: it names no shape, for it carries "
         "no shape marker (a number is never read as a plain value here)",
         handle)};
   // One walk of the handle and everything nested in it, so a nested shape

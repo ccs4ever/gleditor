@@ -206,6 +206,17 @@ CellRef Compiler::emitProduce(CellRef srcCell) {
   return prod;
 }
 
+CellRef Compiler::emitHandOver(const CellRef srcCell) {
+  // As emitProduce, but the slot comes to name the cell itself.
+  const CellRef give = mintOp(OpcodeKind::CopyCellRefs, "VICON_HAND_OVER");
+  const CellRef susp = mintOp(OpcodeKind::Jump, "VICON_SUSPEND");
+  spin(give, susp);
+  core_.bindInput(give, srcCell);
+  core_.bindOutput(give, plumbing().produceOut);
+  core_.bindInput(susp, opref(plumbing().produceCont));
+  return give;
+}
+
 std::expected<CellRef, CompileFailure>
 Compiler::emitInto(const Expr &e, CellRef out, CellRef cont) {
   const CellRef saveOut  = plumbing().produceOut;
@@ -922,6 +933,13 @@ Compiler::resolveImports(const Program &program) {
 
 std::expected<CellRef, CompileFailure>
 Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
+  // Vicon's values are content, which a produce copies. What one imported
+  // routine answers straight to another goes as the cell it is, so a rank, a
+  // term or a shape reaches it whole.
+  const bool handOver = std::exchange(handOver_, false);
+  const auto produce  = [&](const CellRef value) {
+    return handOver ? emitHandOver(value) : emitProduce(value);
+  };
   // Only a predicate has several arities under one name, and a call of one
   // passes every argument, so the call's own count picks it.
   const auto &target = imported.forArguments(c.args.size());
@@ -1063,10 +1081,10 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
     core_.bindInput(push, opref(guardedAlt(head)));
     spin(head, more);
     spin(more, done);
-    spin(push, emitProduce(item));
+    spin(push, produce(item));
     chain.push_back(head);
   } else {
-    chain.push_back(emitProduce(answer));
+    chain.push_back(produce(answer));
   }
   for (std::size_t i = 0; i + 1 < chain.size(); ++i)
     spin(chain[i], chain[i + 1]);
@@ -1083,7 +1101,11 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
       entry = open;
       continue;
     }
-    entry = emitBounded(*c.args[i], argCells[i], *entry);
+    const auto *inner = std::get_if<ECall>(&c.args[i]->node);
+    handOver_         = inner != nullptr && inner->name != "write" &&
+                imports_.contains(inner->name);
+    entry     = emitBounded(*c.args[i], argCells[i], *entry);
+    handOver_ = false;
     if (!entry) return entry;
   }
   return entry;

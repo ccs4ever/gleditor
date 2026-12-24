@@ -81,7 +81,7 @@ struct VQLApplyShapeOpcodeTest : testing::Test {
   zigzag::DimRef sub  = stat.resolveDimension("d.sub");
 
   void SetUp() override {
-    // The first shape of a session names the d.vql.* dimensions and keeps that
+    // The first shape of a session names the shape dimensions and keeps that
     // query's program, which no test of "no effect" may mistake for an effect.
     (void)stat.execute("let $warm := { +d.warm } return $warm");
   }
@@ -409,7 +409,7 @@ TEST_F(VQLApplyShapeOpcodeTest, ALateRuleIsRefusedByName) {
   const auto before  = describe(set, {0});
   const auto outcome = applyRuntime(set, {0}, made->front());
   EXPECT_FALSE(outcome.ok);
-  EXPECT_THAT(outcome.message, HasSubstr("d.vql.late"));
+  EXPECT_THAT(outcome.message, HasSubstr("d.vortex.late"));
   EXPECT_EQ(outcome.links, before);
 }
 
@@ -610,10 +610,12 @@ TEST_F(VQLApplyShapeRunTimeTest,
   const auto op = vm.mintOpcode(OpcodeKind::ApplyShape);
   core.bindInput(op, set.cells[0]);
   core.bindInput(op, handle);
+  core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindOutput(op, arena.makeCell());
   const auto short_ = stepOp(op);
   EXPECT_FALSE(short_.result.success);
-  EXPECT_THAT(short_.result.errorMessage, HasSubstr("expects subjects"));
+  EXPECT_THAT(short_.result.errorMessage,
+              HasSubstr("rejects 3 input operand(s)"));
 }
 
 // -- the reciprocal claims

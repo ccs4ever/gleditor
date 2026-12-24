@@ -485,7 +485,7 @@ private:
   }
 
   // A closure value root's freshness witness (closure_witness.hpp): the box
-  // its `+d.vql.epoch` names, holding the epoch the root was minted in. That
+  // its `+d.vortex.epoch` names, holding the epoch the root was minted in. That
   // epoch belongs to the arena the module stands in, not to its code, and an
   // import records it afresh (importCells), so the digest spells it by role:
   // the same module in two arenas, or before and after an import into the

@@ -210,6 +210,8 @@ private:
   /// The produce contract: `Value produceOut_ := src; Jump produceCont_`.
   /// Emits the two-op fragment and returns its entry.
   zigzag::CellRef emitProduce(zigzag::CellRef srcCell);
+  /// The produce of an imported call that is itself an argument of one.
+  zigzag::CellRef emitHandOver(zigzag::CellRef srcCell);
   /// emitExpr under a produce context ({out, cont}) that differs from the
   /// enclosing one; the previous context is restored on return.
   std::expected<zigzag::CellRef, CompileFailure>
@@ -254,6 +256,8 @@ private:
   std::unordered_map<std::string, zigzag::CellRef> procResultCells_;
   /// name -> the export an `import` binds it to.
   std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget> imports_;
+  /// The next imported call hands its answer over instead of copying it.
+  bool handOver_{false};
   /// The link sites of the program being compiled withExports().
   std::vector<CompiledProgram::LinkSite> links_;
   /// Active `e \ n` sites: every resume path emitted inside an `e` checks

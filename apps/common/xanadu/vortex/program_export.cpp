@@ -313,8 +313,9 @@ ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
     }
     // A shape or path opcode's handle is a cell in the operand wing, which the
     // wing relocation below rewrites, so the handle travels like any operand.
-    // What cannot is a handle that is computed, a reference only a run
-    // resolves; that is checked once every output is known.
+    // What cannot is a handle found by a number, which names a cell only in
+    // this session; that is checked once every output is known. A shape the
+    // program makes when it runs is made again wherever it runs.
     if (const auto at = handleOperandOf(*kind)) {
       // An op with no such operand is a malformed program the VM refuses when
       // it runs; there is no handle here to relocate or to find computed.
@@ -432,17 +433,21 @@ ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
   if (!numberOperands.empty() || !handleOperands.empty() ||
       !dimensionCandidates.empty()) {
     std::set<CellRef> computed;
+    std::set<CellRef> numbered;
     for (const auto opcode : visitedInstructions)
-      for (const auto output : core.outputsOf(opcode)) computed.insert(output);
+      for (const auto output : core.outputsOf(opcode)) {
+        computed.insert(output);
+        if (vm.getOpcodeKind(opcode) == OpcodeKind::CellOfInt) numbered.insert(output);
+      }
     for (const auto &[operand, refusal] : numberOperands)
       if (!computed.contains(operand))
         throw std::runtime_error(std::string{refusal});
     for (const auto &[operand, name] : handleOperands)
-      if (computed.contains(operand))
+      if (numbered.contains(operand))
         throw std::runtime_error(
             "cannot export " + std::string{name} +
-            ": its handle is computed by the program, so it names a cell only "
-            "in the session that ran it");
+            ": its handle is computed from a cell's number, so it names a "
+            "cell only in the session that ran it");
     // A dimension operand an instruction of the program computes is that
     // instruction's output, already in the program; one that is constant is
     // the dimension cell itself, which travels as the reference to it does and

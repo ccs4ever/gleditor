@@ -492,7 +492,7 @@ the promoted variables at the end of the store's rank, which is all `Vlog::isUnb
 variable. The change moved one installer id, `std:logic`'s, which `ModuleInstallerTest` recomputes.
 
 *Closure freshness witnesses (amended 2026-12-24, owner's choice).* A closure value's root links
-`+d.vql.epoch` to an Int64 box of the epoch of the arena that made it, which `ApplyClosure` checks
+`+d.vortex.epoch` to an Int64 box of the epoch of the arena that made it, which `ApplyClosure` checks
 so a closure from a released arena is refused (`V/closure_witness.hpp`). The epoch says when a cell
 was made, not what the code is, so the digest spells such a box as the leaf `["witness"]` in place
 of its value, and `importCells` refreshes every copied witness to the destination's epoch. Two
@@ -2238,7 +2238,7 @@ read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on it.
 
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
 price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant
-except as that key's default. The keys follow the existing style (`vql.shape.max_rules`,
+except as that key's default. The keys follow the existing style (`vortex.shape.max_rules`,
 `vortex.worker_threads`, `X/system_docs.hpp:277-287`).
 
 | Limit                      | Key                                    | Unit         |   Default | Price of the default                                                                            | Inherits                                                                                                                                        |

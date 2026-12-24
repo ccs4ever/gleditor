@@ -942,7 +942,19 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                     if (const auto named =
                             shapePredicateOfCell(*value, ctxCell))
                       return named;
-                  return value ? *value : emitConstant(false);
+                  if (!value) return emitConstant(false);
+                  if (const auto *name = std::get_if<std::string>(&t->kind)) {
+                    // Every cell the variable holds, not only the first.
+                    const auto cells = cellsHeldBy(
+                        name->starts_with('$') ? name->substr(1) : *name);
+                    return emitValueTest(cells.size() == 1 ? cells.front()
+                                                           : *value,
+                                         *value, ctxCell);
+                  }
+                  return std::holds_alternative<
+                             std::shared_ptr<FunctionInvocation>>(t->kind)
+                             ? emitValueTest(*value, *value, ctxCell)
+                             : *value;
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<
@@ -961,7 +973,9 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                     if (const auto named =
                             shapePredicateOfCell(*value, ctxCell))
                       return named;
-                  return value;
+                  return value ? std::optional{emitValueTest(*value, *value,
+                                                             ctxCell)}
+                               : value;
                 }
                 return emitConstant(false);
               } else {

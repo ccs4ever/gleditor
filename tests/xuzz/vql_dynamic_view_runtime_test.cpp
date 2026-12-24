@@ -322,10 +322,11 @@ TEST_F(VQLDynamicViewRuntimeTest, SteppingAStoredViewWritesNoOlderCell) {
   // so the source gained no handles rank, no marker and no link of any kind.
   EXPECT_FALSE(executor.programRetainedBecause());
   EXPECT_EQ(footprint(), before);
-  EXPECT_FALSE(arena.linkedMinting(
-      source, engine.resolveDimension("d.vql.view"), zigzag::DimVector::POS));
-  EXPECT_FALSE(arena.linkedMinting(source, engine.resolveDimension("d.vql.of"),
+  EXPECT_FALSE(arena.linkedMinting(source,
+                                   engine.resolveDimension("d.vortex.view"),
                                    zigzag::DimVector::POS));
+  EXPECT_FALSE(arena.linkedMinting(
+      source, engine.resolveDimension("d.vortex.of"), zigzag::DimVector::POS));
   EXPECT_FALSE(arena.linkedMinting(source,
                                    engine.resolveDimension("d.vql.handles"),
                                    zigzag::DimVector::POS));
@@ -519,7 +520,7 @@ TEST_F(VQLDynamicViewRuntimeTest, AStaleHandleNamedByIdRefuses) {
   const auto freed = static_cast<std::int64_t>(arena.makeCell("short lived"));
   ASSERT_TRUE(arena.release(mark).has_value());
   ASSERT_EQ(static_cast<std::int64_t>(arena.makeCell("reused")), freed);
-  repoint(arena, engine, view.front(), "d.vql.view", freed);
+  repoint(arena, engine, view.front(), "d.vortex.view", freed);
   EXPECT_THAT(refusalOf("#" + std::to_string(view.front()) + "/+d.1/value()"),
               testing::HasSubstr("number reused"));
 }
@@ -545,7 +546,7 @@ TEST_F(VQLDynamicViewRuntimeTest, ANumberNamingNoCellSaysSo) {
   // released number would be handed out again by the query's own cells.
   const auto freed =
       static_cast<std::int64_t>(zigzag::ArenaManifold::refOf(1U << 20));
-  repoint(arena, engine, view.front(), "d.vql.view", freed);
+  repoint(arena, engine, view.front(), "d.vortex.view", freed);
   engine.setVariable("v", view);
   const auto message = refusalOf("$v/+d.1/value()");
   EXPECT_THAT(message, testing::HasSubstr("no longer a cell"));
@@ -557,23 +558,23 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleWithoutAValidWitnessRefuses) {
   const auto view = engine.execute("$task{ d.1 <=> d.priority }");
   ASSERT_EQ(view.size(), 1u);
   const auto box =
-      arena.linked(view.front(), engine.resolveDimension("d.vql.of"),
+      arena.linked(view.front(), engine.resolveDimension("d.vortex.of"),
                    zigzag::DimVector::POS);
   ASSERT_TRUE(box.has_value());
   // A forged handle: both boxes, no witness.
   const auto forged = arena.makeCell("forged");
   zigzag::expectWritten(arena.link(forged,
-                                   engine.resolveDimension("d.vql.view"), false,
-                                   arena.makeReference(source).value()));
+                                   engine.resolveDimension("d.vortex.view"),
+                                   false, arena.makeReference(source).value()));
   zigzag::expectWritten(
-      arena.link(forged, engine.resolveDimension("d.vql.of"), false,
+      arena.link(forged, engine.resolveDimension("d.vortex.of"), false,
                  arena.makeReference(*arena.handleTarget(*box)).value()));
   engine.setVariable("f", forged);
   EXPECT_THAT(refusalOf("$f/+d.1/value()"),
               testing::HasSubstr("epoch witness"));
   // A real handle whose witness was overwritten with text.
   const auto witness =
-      arena.linked(view.front(), engine.resolveDimension("d.vql.epoch"),
+      arena.linked(view.front(), engine.resolveDimension("d.vortex.epoch"),
                    zigzag::DimVector::POS);
   ASSERT_TRUE(witness.has_value());
   ASSERT_TRUE(engine.core()
@@ -598,7 +599,7 @@ TEST_F(VQLDynamicViewRuntimeTest, AReusedSourceNumberRefusesByName) {
   ASSERT_TRUE(arena.release(mark).has_value());
   const auto reused = arena.makeCell("reused");
   ASSERT_EQ(static_cast<std::int64_t>(reused), freed);
-  repoint(arena, engine, view.front(), "d.vql.view", freed);
+  repoint(arena, engine, view.front(), "d.vortex.view", freed);
   engine.setVariable("v", view);
   EXPECT_THAT(refusalOf("$v/+d.1/value()"),
               testing::HasSubstr("source cell was released and its number "
@@ -614,7 +615,7 @@ TEST_F(VQLDynamicViewRuntimeTest, AReusedViewNumberRefusesByName) {
   const auto freed = static_cast<std::int64_t>(gone);
   ASSERT_TRUE(arena.release(mark).has_value());
   ASSERT_EQ(static_cast<std::int64_t>(arena.makeCell("reused")), freed);
-  repoint(arena, engine, view.front(), "d.vql.of", freed);
+  repoint(arena, engine, view.front(), "d.vortex.of", freed);
   engine.setVariable("v", view);
   EXPECT_THAT(refusalOf("$v/+d.1/value()"),
               testing::HasSubstr("view cell was released and its number "

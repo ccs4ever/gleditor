@@ -215,10 +215,10 @@ TEST_F(VQLPathValueTest, TheStepCeilingIsHonouredByTheOpcodeAsWellAsTheMint) {
   ShapeLimits lowered  = engine.shapeLimits();
   lowered.maxPathSteps = 2;
   engine.setShapeLimits(lowered);
-  EXPECT_THAT(refusal("$c0/$three"), HasSubstr("vql.path.max_steps"));
+  EXPECT_THAT(refusal("$c0/$three"), HasSubstr("vortex.path.max_steps"));
   // And the mint under the lowered ceiling refuses before any cell.
   EXPECT_THAT(refusal("let $p := /+d.fwd/+d.fwd/+d.fwd; return $p"),
-              HasSubstr("vql.path.max_steps"));
+              HasSubstr("vortex.path.max_steps"));
 }
 
 TEST_F(VQLPathValueTest, AnExhaustedWorkBudgetRefusesTheWalkByName) {

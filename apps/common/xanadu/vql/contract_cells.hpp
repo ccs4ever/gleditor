@@ -8,18 +8,19 @@
  * as cells, in the vocabulary shape_cells.hpp uses for a shape's rules:
  *
  *  - a type root carries a one-cell closed rank on d.vql.contract (the same
- *    marker idiom as d.vql.shape), so a type is told from a plain cell by the
- *    cell itself. Text that spells a contract is not one;
+ *    marker idiom as d.vortex.shape), so a type is told from a plain cell by
+ *    the cell itself. Text that spells a contract is not one;
  *  - its union members are a rank on d.vql.member. A member's own text is the
  *    basic type's spelling, a contextual or generic type's name, and its
- *    d.vql.kind cell says which: basic, contextual, generic, shape or nested;
+ *    d.vortex.kind cell says which: basic, contextual, generic, shape or
+ *    nested;
  *  - a generic type's arguments are type roots chained on d.vql.arg; a nested
- *    (parenthesised) type is one root on d.vql.nested;
- *  - a shape member heads its fields on d.vql.rule, as a shape does. A
+ *    (parenthesised) type is one root on d.vortex.nested;
+ *  - a shape member heads its fields on d.vortex.rule, as a shape does. A
  *    refinement (`Cell { ... }`) is a cell on d.vql.refine heading the same
- *    rank. A field's text is its dimension; its d.vql.kind is `dim` or
- *    `context`; d.vql.dir and d.vql.bidir are scalar cells; d.vql.to holds the
- *    variable it binds; d.vql.type is the root of its type;
+ *    rank. A field's text is its dimension; its d.vortex.kind is `dim` or
+ *    `context`; d.vortex.dir and d.vortex.bidir are scalar cells; d.vortex.to
+ *    holds the variable it binds; d.vql.type is the root of its type;
  *  - a field default is exactly one of d.vql.default (a typed scalar cell) or
  *    d.vql.alias (the name of a variable the compiler captured);
  *  - d.vql.optional on a member, linked to the member itself, is `?`.

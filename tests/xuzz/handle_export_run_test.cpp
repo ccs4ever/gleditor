@@ -70,8 +70,8 @@ struct Env {
 };
 
 /// What a handle's shape is made of: a plain rule, a shape composed of another
-/// (a d.vql.nested reference), and a rule whose target is a path (path steps,
-/// each with a d.vql.dim reference).
+/// (a d.vortex.nested reference), and a rule whose target is a path (path
+/// steps, each with a d.vortex.dim reference).
 enum class Form { Plain, Nested, PathStep };
 
 /// ShapeProject takes masks only (assignments belong to ApplyShape), so its
