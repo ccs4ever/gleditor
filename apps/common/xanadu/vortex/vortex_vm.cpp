@@ -1262,13 +1262,15 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
                            .errorMessage  = std::move(message)};
   };
   try {
-    // The candidate, the shape handle's number and the three ceilings.
+    // The candidate, the shape handle and, unless the VM's own hold, three
+    // ceilings.
     const auto inputs = inputsOf(opcode);
     const auto slots  = outputsOf(opcode);
     if (!acceptsOperands(OpcodeKind::ShapeHolds, inputs.size(), slots.size()) ||
         !outputs.empty())
       return fail("ShapeHolds expects a candidate, a shape handle, the rule, "
-                  "depth and path-step ceilings, and one output");
+                  "depth and path-step ceilings or none of them, and one "
+                  "output");
     if (std::ranges::find(inputs, slots.front()) != inputs.end())
       return fail("ShapeHolds output must not alias an input");
     if (isMemoized(opcode)) return fail("ShapeHolds cannot be memoized");
@@ -1294,37 +1296,20 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
 
     const auto candidate = resolveCell(inputs, {}, cellReferences_, 0, arena);
     if (!candidate) return fail("ShapeHolds candidate is not a cell reference");
-    const auto integerAt =
-        [&](const std::size_t at) -> std::optional<std::int64_t> {
-      if (cellReferences_.contains(inputs[at])) return std::nullopt;
-      const auto value = inputValue(inputs[at]);
-      if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
-      return std::nullopt;
-    };
     const auto handle = handleCellOf(OpcodeKind::ShapeHolds, inputs);
-    const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
-      const auto value = integerAt(at);
-      if (!value || *value < 0) return std::nullopt;
-      return static_cast<std::size_t>(*value);
-    };
-    const auto maxRules = count(2);
-    const auto maxDepth = count(3);
-    const auto maxSteps = count(4);
+    const auto limits = shapeCeilings(inputs);
     if (!handle)
-      return fail("VQL a handle operand that is not a shape handle: it names "
+      return fail("a handle operand that is not a shape handle: it names "
                   "no cell of this arena (ShapeHolds takes the shape's own "
                   "cell)");
-    if (!maxRules || !maxDepth || !maxSteps)
+    if (!limits)
       return fail("ShapeHolds's ceilings must be non-negative Int64 values");
     const auto shapeDims = zigzag::vortex::findShapeDimensions(core_);
     const auto pathDims  = zigzag::vortex::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
-      return fail("VQL a shape handle was tested but no shape was ever made "
+      return fail("a shape handle was tested but no shape was ever made "
                   "here");
 
-    const zigzag::vortex::ShapeLimits limits{.maxRules     = *maxRules,
-                                             .maxDepth     = *maxDepth,
-                                             .maxPathSteps = *maxSteps};
     // The same planner MaskProbe uses, so a wildcard or exact test cannot
     // disagree with the compiled predicate about which links a mask removes.
     const auto probe =
@@ -1349,7 +1334,7 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
     };
     const auto answer =
         zigzag::vortex::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
-                                   *handle, limits, probe, charge);
+                                   *handle, *limits, probe, charge);
     if (spent)
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
                                             BudgetDimension::Cycles);

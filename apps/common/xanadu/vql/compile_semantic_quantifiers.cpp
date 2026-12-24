@@ -215,6 +215,17 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
         return std::nullopt;
       return shapePredicateOfCell(results.front(), item);
     };
+    // What the predicate's compiled values say of the item.
+    const auto truthOf = [&](const std::vector<CellRef> &results) -> CellRef {
+      if (results.empty()) return emitConstant(false);
+      if (const auto named = singleShapePredicate(results)) return *named;
+      const bool streamed =
+          results.size() > 1 || dynamicStreams_.contains(results.front());
+      const CellRef truth =
+          streamed ? emitStreamPresence(results) : results.front();
+      return mayBeUnseenShape(fn.args[1]) ? emitValueTest(results, truth, item)
+                                          : truth;
+    };
     const auto compilePredicate = [&]() -> CellRef {
       std::optional<CellRef> matchCell;
       const auto &predArg = fn.args[1];
@@ -306,18 +317,7 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
           // The predicate is the one place a quantifier consumes a shape.
           const ShapeUseScope consumed{*this, true, "a quantifier predicate"};
           const auto results = compileArgument(predArg, item);
-          if (results.empty()) {
-            matchCell = emitConstant(false);
-          } else if (const auto named = singleShapePredicate(results)) {
-            matchCell = *named;
-          } else if (results.size() > 1 ||
-                     std::ranges::any_of(results, [&](CellRef result) {
-                       return dynamicStreams_.contains(result);
-                     })) {
-            matchCell = emitStreamPresence(results);
-          } else {
-            matchCell = results.front();
-          }
+          matchCell          = truthOf(results);
         }
       } else if (const auto *boolean =
                      std::get_if<std::shared_ptr<BooleanExpr>>(&predArg.kind);
@@ -332,18 +332,7 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
                         : compileShapePredicate(**shape, item);
       } else {
         const auto results = compileArgument(predArg, item);
-        if (results.empty()) {
-          matchCell = emitConstant(false);
-        } else if (const auto named = singleShapePredicate(results)) {
-          matchCell = *named;
-        } else if (results.size() > 1 ||
-                   std::ranges::any_of(results, [&](CellRef result) {
-                     return dynamicStreams_.contains(result);
-                   })) {
-          matchCell = emitStreamPresence(results);
-        } else {
-          matchCell = results.front();
-        }
+        matchCell          = truthOf(results);
       }
       return matchCell.value();
     };

@@ -14,8 +14,8 @@ std::expected<ShapeRuleCell, std::string>
 readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
               const CellRef cell, const std::string_view consumer) {
   const auto damaged = [&](const std::string_view what) {
-    return std::unexpected{std::format(
-        "VQL a shape rule is damaged: {} (rule cell {})", what, cell)};
+    return std::unexpected{
+        std::format("a shape rule is damaged: {} (rule cell {})", what, cell)};
   };
   ShapeRuleCell rule{.cell = cell};
   const auto kindCell = arena.linked(cell, dims.kind, DimVector::POS);
@@ -24,7 +24,7 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
   rule.dimension = arena.textOf(cell);
   if (rule.kind == viewKindComputed)
     return std::unexpected{std::format(
-        "VQL a shape with a computed rule '{}' cannot be {}: the rule is "
+        "a shape with a computed rule '{}' cannot be {}: the rule is "
         "evaluated for each candidate (or was made in a loop or function "
         "body), and a shape holds only values captured once where it is made. "
         "Per-candidate computed rules need route (b), closure re-entry, which "
@@ -32,7 +32,7 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
         rule.dimension, consumer)};
   if (rule.kind == viewKindPivot)
     return std::unexpected{std::format(
-        "VQL a shape with a {} rule cannot be {}: the rule is read where the "
+        "a shape with a {} rule cannot be {}: the rule is read where the "
         "shape is used, as compiled shape predicates do not support pivot or "
         "virtual rules",
         rule.kind, consumer)};
@@ -41,8 +41,9 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
     return damaged("it has an unknown kind");
   if (arena.linked(cell, dims.late, DimVector::POS) == cell)
     return std::unexpected{std::format(
-        "VQL shape rule '{}' was made where its target is read at each use "
-        "(d.vql.late): the cells hold no value for it, so a reader with only "
+        "shape rule '{}' was made where its target is read at each use "
+        "(d.vortex.late): the cells hold no value for it, so a reader with "
+        "only "
         "the cells refuses it",
         rule.dimension)};
   const auto flag = [&](const DimRef dimension) {
@@ -91,7 +92,7 @@ readHandleRules(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
   auto &arena = core.arena();
   if (!carriesShapeMarker(arena, handle))
     return std::unexpected{std::format(
-        "VQL cell {} is not a shape handle: it names no shape, for it carries "
+        "cell {} is not a shape handle: it names no shape, for it carries "
         "no shape marker (a number is never read as a plain value here)",
         handle)};
   if (const auto stale =
@@ -109,7 +110,7 @@ readHandleRules(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
     for (const CellRef cell : zigzag::rank(arena, *first, shape.rule)) {
       if (rules.size() >= limits.maxRules)
         return std::unexpected{std::format(
-            "VQL shape value exceeds maximum size {} rules", limits.maxRules)};
+            "shape value exceeds maximum size {} rules", limits.maxRules)};
       // The host replaces this message with its usual exhaustion, as it does
       // for every charge the readers make.
       if (!charge()) return std::unexpected{std::string{"out of cycles"}};

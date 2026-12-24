@@ -206,7 +206,7 @@ TEST_F(HandleOpcodeTest, ANumberHoldingARealHandlesCellNumberIsNotAHandle) {
 // -- export ------------------------------------------------------------------
 
 TEST_F(HandleOpcodeTest, ExportRefusesAHandleOnlyARunWouldResolveByName) {
-  // A handle computed by the program names a cell only in the session that ran
+  // A handle computed from a number names a cell only in the session that ran
   // it. It is refused by its own name, so lifting the row exposes no path that
   // silently writes a number.
   const auto number = arena.makeScalarCell(std::int64_t{3});

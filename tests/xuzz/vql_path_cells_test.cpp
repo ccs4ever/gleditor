@@ -259,7 +259,7 @@ TEST_F(VQLPathCellsTest, ResultsAreZeroOneOrMany) {
   EXPECT_EQ(walk(chain[0], mint("/+d.fwd[1]")).size(), 1u);
   EXPECT_EQ(walk(chain[0], mint("/+d.fwd")).size(), 3u);
   // A dimension no one has named is named by the mint, which writes its cell
-  // on the step's d.vql.dim edge; the walk then reaches nothing and mints
+  // on the step's d.vortex.dim edge; the walk then reaches nothing and mints
   // nothing, so a link written along it later is seen as it would have been by
   // a search by text.
   const auto unnamed = mint("/+d.never_named");
@@ -382,7 +382,7 @@ TEST(VQLPathSettings, TheCeilingIsASettingSeededWithItsDefault) {
       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
   std::optional<std::int64_t> seeded;
   for (const auto &spec : specs)
-    if (spec.name == "vql.path.max_steps" && !spec.schemas.empty() &&
+    if (spec.name == "vortex.path.max_steps" && !spec.schemas.empty() &&
         !spec.schemas.front().defaultValues.empty()) {
       EXPECT_FALSE(spec.notes.empty());
       EXPECT_EQ(spec.schemas.front().expectedTypes,
@@ -402,7 +402,8 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
             defaultPathMaxSteps);
 
   auto head = store.primaryCurrentVersion();
-  head = xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{3});
+  head =
+      xanadu::setSetting(store, head, "vortex.path.max_steps", std::int64_t{3});
   store.repointCurrentVersion(head);
   const auto config = zigzag::vortex::VortexHostConfig::fromStore(store);
   ASSERT_EQ(config.limits.shape.maxPathSteps, 3u);
@@ -429,7 +430,7 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
   // A ceiling of zero would refuse every path, so the editor refuses it (the
   // reader's refusal of a hand-edited zero is in limits_registry_test).
   EXPECT_THROW(
-      xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{0}),
+      xanadu::setSetting(store, head, "vortex.path.max_steps", std::int64_t{0}),
       std::invalid_argument);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
                 .limits.shape.maxPathSteps,

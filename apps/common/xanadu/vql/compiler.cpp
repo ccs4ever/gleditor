@@ -934,15 +934,8 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                       shape && *shape) {
                     return compileShapePredicate(**shape, ctxCell);
                   }
-                  if (const auto named =
-                          compileShapePredicateValue(*t, ctxCell))
-                    return named;
-                  const auto value = compileValueExpr(*t, ctxCell);
-                  if (value)
-                    if (const auto named =
-                            shapePredicateOfCell(*value, ctxCell))
-                      return named;
-                  return value ? *value : emitConstant(false);
+                  return compileBareTest(*t, ctxCell)
+                      .value_or(emitConstant(false));
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<
@@ -952,16 +945,7 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
               } else if constexpr (std::is_same_v<T, std::shared_ptr<
                                                                FunctionInvocation>>) {
                 if (t) {
-                  const ValueExpr call{.kind = t};
-                  if (const auto named =
-                          compileShapePredicateValue(call, ctxCell))
-                    return named;
-                  const auto value = compileValueExpr(call, ctxCell);
-                  if (value)
-                    if (const auto named =
-                            shapePredicateOfCell(*value, ctxCell))
-                      return named;
-                  return value;
+                  return compileBareTest(ValueExpr{.kind = t}, ctxCell);
                 }
                 return emitConstant(false);
               } else {

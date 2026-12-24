@@ -80,7 +80,7 @@ TEST_F(VQLReclaimTest, DistinctShapesHaveAFootprintTheLiveSetDecides) {
     peak = std::max(peak, arena.cellCount());
   }
   // One rule with a literal target is a handle, its witness, six cells for
-  // the rule (its text, three flags, its kind and its d.vql.dim box) and one
+  // the rule (its text, three flags, its kind and its d.vortex.dim box) and one
   // for the target; the live set is one of those, and a collection runs once
   // the arena has grown by the trigger.
   constexpr std::size_t cellsOfOneShape = 1 + 1 + 6 + 1;
@@ -243,14 +243,14 @@ TEST_F(VQLReclaimTest, ANestedShapeKeepsItsWitnessesAfterASwap) {
               testing::Eq(std::expected<bool, std::string>{false}));
 }
 
-// P1 (ShapeHolds) gives a rule a copy of its path steps, linked on d.vql.via.
-// The collection reaches it by following links like any cell, and the path's
-// witness is refreshed because the walk names every reached path cell; nothing
-// shape-specific is needed. Written here by hand so it holds before P1 lands
-// and after.
+// P1 (ShapeHolds) gives a rule a copy of its path steps, linked on
+// d.vortex.via. The collection reaches it by following links like any cell, and
+// the path's witness is refreshed because the walk names every reached path
+// cell; nothing shape-specific is needed. Written here by hand so it holds
+// before P1 lands and after.
 TEST_F(VQLReclaimTest, ARulesOwnPathCellIsReachedAndItsWitnessRefreshed) {
   // Named first: a dimension minted after the garbage would pin it.
-  const auto via = engine.resolveDimension("d.vql.via");
+  const auto via = engine.resolveDimension("d.vortex.via");
   engine.setShapeLimits({.reclaimTriggerCells = 1u << 20});
   for (int round = 1; round <= 15; ++round) distinctShape(round, "t");
   const auto made = engine.tryExecute("let $p := /+d.keep[1]; return $p");

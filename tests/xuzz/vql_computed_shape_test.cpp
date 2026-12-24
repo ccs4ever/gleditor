@@ -12,7 +12,7 @@
 //    does an expression that reads the candidate, which needs route (b);
 //  - a cell-valued result is copied: the stored target is a fresh cell, never
 //    the source cell, and the handle's witness still guards the whole;
-//  - composed and shared handles (d.vql.nested) read the stored value;
+//  - composed and shared handles (d.vortex.nested) read the stored value;
 //  - the cycles: what the mint costs, and that a reader pays a literal's price.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -77,7 +77,7 @@ struct VQLComputedShapeTest : testing::Test {
                            arena.makeScalarCell(std::int64_t{7})));
     ASSERT_TRUE(arena.link(c, num, DimVector::POS,
                            arena.makeScalarCell(std::int64_t{6})));
-    // The first shape of a session names the d.vql.* dimensions.
+    // The first shape of a session names the shape dimensions.
     (void)stat.execute("let $warm := { +d.warm } return $warm");
     stat.setVariable("n", arena.makeScalarCell(std::int64_t{5}));
     runtime.setVariable("n", arena.makeScalarCell(std::int64_t{5}));

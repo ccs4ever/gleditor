@@ -1112,6 +1112,51 @@ section specifies:
 
 1. **`std:vql`**: `compare`, VQL's compare rule.
 
+1. **`std:shape`**: Shapes and paths. A shape says which links a cell has and what they lead to; it
+   is a value, a cell whose rules are cells on `d.vortex.*` dimensions (`shape_cells.hpp`). VQL
+   writes `{ +d.tag: "red" }` and another language calls `has_value("d.tag", "red")`: the cells are
+   the same, so each uses a shape the other made. A dimension is written as VQL writes it, its name
+   with `+` (which may be left out), `-` or `~` before it, or is the dimension's own cell. Every
+   routine takes a fixed number of arguments.
+
+   | Routine                                                   | What it answers                                                       | In VQL                    |
+   | --------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------- |
+   | `has(dim)`                                                | the shape of a cell with that link                                    | `{ +d.x }`                |
+   | `has_value(dim, value)`                                   | ... that leads to this value, to a cell of this shape or by this path | `{ +d.x: v }`             |
+   | `lacks(dim)`                                              | the shape of a cell with no such link either way                      | `{ !d.x }`                |
+   | `fallback(dim, value)`                                    | a link that `apply` makes only where there is none                    | `{ +d.x ?: v }`           |
+   | `combine(shape, shape)`                                   | the shape with the rules of both, in order                            | `{ $a, $b }`              |
+   | `open(shape)`, `exact(shape)`                             | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
+   | `step(dim)`                                               | a path of one step                                                    | `/+d.x`                   |
+   | `step_at(dim, place)`, `step_between(dim, first, last)`   | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
+   | `join(path, path)`                                        | the path of the steps of both                                         | `/+d.x/+d.y`              |
+   | `holds(cell, shape)`                                      | whether the cell has the shape                                        | `[$s]`                    |
+   | `select(cells, shape)`                                    | those of the cells that have it                                       | `$cells[$s]`              |
+   | `first(cell, shape, dim)`                                 | the first cell after it along `dim` that has it                       |                           |
+   | `apply(cells, shape)`                                     | the cells, given the links the shape names                            | `apply_shape`             |
+   | `project(cells, shape)`                                   | copies of the cells with the links the shape keeps                    | `project`                 |
+   | `reach(cells, path)`                                      | the cells the path leads to from them                                 | `$cells/$p`               |
+
+   A shape or path never changes once made: `combine` and `join` copy what they are given. What a
+   shape says of a cell is decided by the opcodes `ShapeHolds`, `ApplyShape`, `ShapeProject` and
+   `ApplyPath`, which the library calls and does not repeat. An opcode that names no ceilings of its
+   own is held to the VM's (`VortexVM::setShapeLimits`, from the settings `vortex.shape.max_rules`,
+   `vortex.shape.max_depth` and `vortex.path.max_steps`).
+
+   A language can use them once it passes a cell on whole. VQL, Vprolog and Vicon do (Vicon where
+   one imported routine's answer is another's argument). VLACE and VPL still copy the value out of
+   the cell they are answered, and VAgent passes an imported routine whole numbers only, so a shape
+   is refused by name there.
+
+   VQL writes out the rules of a shape it saw being made. Any other, such as one the library or
+   another language made, is tested by its cells when the query runs: `[$s]`, `[f(x)]` and the
+   predicate of `any`, `all` and `none` take either. `{ $a, $b }` needs shapes VQL saw made, and a
+   function that a VQL module exports cannot write `{ ... }` in its body; `combine` and `has_value`
+   serve there.
+
+   A shape, path or view stored under the older `d.vql.*` names is not read: a shape or a path is
+   refused by name where it is used, and has to be made again.
+
 1. **`std:zigzag`**: Edits of the cells themselves: `step`, `insert`, `unlink`, `link`, `delete`,
    `clone_to_chain` and `duplicate`.
 

@@ -65,7 +65,7 @@ struct VQLShapeDefaultTest : testing::Test {
   void SetUp() override {
     ASSERT_TRUE(arena.link(held, x, DimVector::POS, old));
     ASSERT_TRUE(arena.link(held, y, DimVector::NEG, back));
-    // The first shape of a session names the d.vql.* dimensions.
+    // The first shape of a session names the shape dimensions.
     (void)stat.execute("let $warm := { +d.warm } return $warm");
   }
 

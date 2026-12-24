@@ -134,9 +134,9 @@ Thirteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_lim
 
 | name                         | where                              | value                                                                                                                                            | bounds                                         | setting?                              |
 | ---------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- | ------------------------------------- |
-| shape rules                  | `shape_limits.hpp:25`              | 4096 (`maxCompiledShapeProjectionRules`, design P3)                                                                                              | expanded rules of one shape                    | **yes** (`vql.shape.max_rules`)       |
-| shape depth                  | `shape_limits.hpp:28`              | 128                                                                                                                                              | nest of shapes; one native recursion per level | **yes** (`vql.shape.max_depth`)       |
-| path steps                   | `shape_limits.hpp:34`              | 64                                                                                                                                               | functor-tier path                              | **yes** (`vql.path.max_steps`)        |
+| shape rules                  | `shape_limits.hpp:25`              | 4096 (`maxCompiledShapeProjectionRules`, design P3)                                                                                              | expanded rules of one shape                    | **yes** (`vortex.shape.max_rules`)    |
+| shape depth                  | `shape_limits.hpp:28`              | 128                                                                                                                                              | nest of shapes; one native recursion per level | **yes** (`vortex.shape.max_depth`)    |
+| path steps                   | `shape_limits.hpp:34`              | 64                                                                                                                                               | functor-tier path                              | **yes** (`vortex.path.max_steps`)     |
 | reclaim trigger              | `shape_limits.hpp:46-52`           | 16'384 cells                                                                                                                                     | cells grown before a collection                | **yes** (`vql.reclaim.trigger_cells`) |
 | `CompilationOptions::Limits` | `vql/compiler.hpp:131-145`         | named frame variants 1024, generated opcodes 100'000, frame descriptor records 100'000, closed-functor template work 1M, closure capture work 1M | one compile request                            | no (N=5)                              |
 | `ContractLimits`             | `contract_cells.hpp:66-69`         | nodes 65'536, nesting 128                                                                                                                        | one contract's cells                           | no (N=2)                              |
@@ -273,7 +273,7 @@ spot, not a ceiling.
 ## 2. Naming, types, validation, schema and notes
 
 **Keys.** `<subsystem>.<noun>.max_<thing>` for counts, `...<noun>.<thing>_ms` for durations, as the
-existing rows do (`vortex.call.max_fuel`, `vql.shape.max_rules`, `vql.reclaim.trigger_cells`). The
+existing rows do (`vortex.call.max_fuel`, `vortex.shape.max_rules`, `vql.reclaim.trigger_cells`). The
 noun is the struct the field sits in, so a reader finds the key from the C++ name: `FrameLimits` ->
 `vortex.frame.*`, `GuardLimits` -> `vortex.guard.*`, `LogicalClosureLimits` -> `vortex.closure.*`,
 `ScopedChoiceLimits` -> `vortex.choice.*`, `LogicalBindingsLimits` -> `vortex.bindings.*`,
@@ -468,7 +468,7 @@ to a setting, so the flag rule is not engaged.
 
 ### 3.5 Limits that protect the native stack
 
-The shape depth row (`vql.shape.max_depth`, 128) and the parse nesting rows (vlace 1000/2000, vagent
+The shape depth row (`vortex.shape.max_depth`, 128) and the parse nesting rows (vlace 1000/2000, vagent
 256\) bound **native** recursion, unlike `vortex.frame.max_depth` (a heap record,
 `vortex-closure-recursion.md` §8.2). Raising one past the stack's capacity is a crash, not a
 refusal. Each such row carries a `max` from a measured native-stack budget (card measures at -O2 and

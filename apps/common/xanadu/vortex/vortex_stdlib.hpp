@@ -16,7 +16,7 @@
  * - sys:array, std:nav (ranks and the cursor, as Vortex code; see
  *   vortex_stdlib_routines.cpp, which holds std:functional too)
  * - std:zigzag, std:gc (host routines over cells and the arena)
- * - std:shape      (the run-time shape predicate, wrapped)
+ * - std:shape      (shapes and paths: made, combined, tested and applied)
  */
 #ifndef COMMON_XANADU_VORTEX_STDLIB_HPP
 #define COMMON_XANADU_VORTEX_STDLIB_HPP

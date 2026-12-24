@@ -433,7 +433,7 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
           target.kind))
     refuseTarget("VQL shape rule '" + spec.dimName +
                  "' has a closure as its target: a shape value holds data, and "
-                 "a closure is code (only a closed functor path, d.vql.via, "
+                 "a closure is code (only a closed functor path, d.vortex.via, "
                  "is data)");
   if (const auto *path =
           std::get_if<std::shared_ptr<PathExpression>>(&target.kind);
@@ -463,8 +463,8 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
         varBindings_.contains(name) || streamBindings_.contains(name);
     if (!bound) {
       // Not a read: the rule binds what it matches to this name.
-      // The name is kept as `$name` text on d.vql.to, which a pivot rule uses
-      // for its dimension; the kind tells them apart. That is enough for a
+      // The name is kept as `$name` text on d.vortex.to, which a pivot rule
+      // uses for its dimension; the kind tells them apart. That is enough for a
       // plain binder and deliberately no more: a binder that needs a pattern,
       // a type or a scope would want cells of its own, so this is the place a
       // richer representation would grow from.
@@ -506,7 +506,7 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
         "VQL shape rule '" + spec.dimName +
         "' has a target relative to the subject: a shape value has no subject "
         "to read it from when it is made. Write the shape where it is "
-        "applied, or use a rootless path (d.vql.via)");
+        "applied, or use a rootless path (d.vortex.via)");
   if (mint == ShapeMint::Binding) return false;
   emitShapeTargetCapture(rule, spec, dims);
   return false;
@@ -615,9 +615,14 @@ std::vector<CellRef> VQLCompiler::cellsHeldBy(const std::string &name) const {
 std::optional<CellRef>
 VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
                                 const std::string &name) {
-  if (held.empty() || std::ranges::any_of(held, [&](const CellRef cell) {
+  // A shape this compiler has no record of (std:shape made it, or another
+  // language) has its cells to speak for it, which the reader tests.
+  const bool unrecorded = held.size() == 1 && handleKindOf(held.front()) ==
+                                                  HandleKind::UnrecordedShape;
+  if (held.empty() ||
+      (!unrecorded && std::ranges::any_of(held, [&](const CellRef cell) {
         return handleKindOf(cell) != HandleKind::Shape;
-      }))
+      })))
     return std::nullopt;
   const auto dims = findShapeDimensions(core_);
   if (!dims) return std::nullopt;
@@ -640,7 +645,8 @@ VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
     if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
     shares = shares || !boxes->empty();
   }
-  if (paths.empty() && !computed && (!shares || held.size() != 1) &&
+  if (!unrecorded && paths.empty() && !computed &&
+      (!shares || held.size() != 1) &&
       !(held.size() == 1 && boundAsLambdaHandle(name, held.front())))
     return std::nullopt;
   if (held.size() != 1)
@@ -747,6 +753,66 @@ CellRef VQLCompiler::emitShapeHolds(const CellRef candidate,
   const CellRef result = core_.arena().makeCell();
   emitOutput(op, result);
   return result;
+}
+
+bool VQLCompiler::mayBeUnseenShape(const ValueExpr &expression) const {
+  if (std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+          expression.kind))
+    return true;
+  return (std::holds_alternative<std::string>(expression.kind) ||
+          std::holds_alternative<std::shared_ptr<FunctionInvocation>>(
+              expression.kind)) &&
+         (!importedFunctions_.empty() || compilingFrameDefinition_);
+}
+
+CellRef VQLCompiler::emitValueTest(const std::span<const CellRef> value,
+                                   const CellRef truth,
+                                   const CellRef candidate) {
+  const auto dims      = ensureShapeDimensions(core_);
+  const CellRef answer = core_.arena().makeCell();
+  const auto give      = [&](const CellRef from) {
+    const auto copy = emitOp(OpcodeKind::CopyCellRefs, "#VALUE_TEST_ANSWER");
+    emitInput(copy, from);
+    emitOutput(copy, answer);
+  };
+  // Whether no shape has been met yet: several are refused by name, as they
+  // are where the compiler sees them made.
+  const CellRef first = core_.arena().makeCell();
+  const auto setFirst = [&](const bool to) {
+    const auto op = emitOp(OpcodeKind::And, "#VALUE_FIRST_SHAPE");
+    emitInputConstant(op, to);
+    emitInputConstant(op, true);
+    emitOutput(op, first);
+  };
+  const auto askWhenShape = [&](const CellRef cell) {
+    const CellRef end = mintOpcode(OpcodeKind::Nop, "#VALUE_TESTED");
+    const auto probe  = emitOp(OpcodeKind::ProbeLink, "#VALUE_SHAPE_MARKER");
+    emitInput(probe, cell);
+    emitInput(probe, dims.marker);
+    emitInputConstant(probe, std::int64_t{1});
+    const CellRef marker = core_.arena().makeCell();
+    emitOutput(probe, marker);
+    const CellRef marked = emitCellPresence(marker);
+    const auto skip = emitOp(OpcodeKind::BranchFalseCell, "#VALUE_NO_SHAPE");
+    emitInput(skip, marked);
+    emitInput(skip, end);
+    const auto one = emitOp(OpcodeKind::Assert, "#VALUE_ONE_SHAPE");
+    emitInput(one, first);
+    emitInputConstant(one, std::string{"a condition names several shapes; "
+                                       "expected one"});
+    setFirst(false);
+    give(emitShapeHolds(candidate, cell));
+    appendOpcode(end);
+  };
+  give(truth);
+  setFirst(true);
+  // A call's answer is a stream, which a link is not read from.
+  const auto begin = emitOp(OpcodeKind::StreamBegin, "#VALUE_CELLS");
+  for (const CellRef cell : value) emitInput(begin, cell);
+  const CellRef iterator = core_.arena().makeCell();
+  emitOutput(begin, iterator);
+  emitIteratorLoop(iterator, askWhenShape);
+  return answer;
 }
 
 std::optional<CellRef>
@@ -907,7 +973,7 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
   // written there: the consumers in this query (apply_shape, a predicate,
   // project, a returned handle) read the expression from the compile-time
   // table and evaluate it where they are, as they did before shapes were
-  // cells, and the rule says so (d.vql.late) so a reader of the cells alone
+  // cells, and the rule says so (d.vortex.late) so a reader of the cells alone
   // refuses it by name instead of taking it for a presence-only rule.
   if (!computed &&
       (compilingFrameDefinition_ || !activeCalls_.empty() || loopDepth_ > 0)) {
