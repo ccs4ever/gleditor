@@ -638,6 +638,35 @@ void emitUnknownPredicate(CompileContext &ctx, FrameScope &scope, Chain &chain,
   emitJumpToOp(ctx, chain, scope.failOp);
 }
 
+namespace {
+
+/// Appends the goals of @p clause's body to @p goals.
+void appendGoals(const CompileContext &ctx, const CellRef clause,
+                 std::vector<CellRef> &goals) {
+  auto &arena = arenaOf(ctx);
+  auto goal   = arena.linked(clause, ctx.core.dims().spin, DimVector::POS);
+  std::size_t limit = arena.cellCount() + 1;
+  while (goal && limit-- > 0) {
+    arena.consumeWork();
+    goals.push_back(*goal);
+    goal = arena.linked(*goal, ctx.core.dims().spin, DimVector::POS);
+  }
+}
+
+} // namespace
+
+std::vector<CellRef> goalsOfClauses(const CompileContext &ctx,
+                                    const PredicateKey &key,
+                                    const PredicateOrigin origin) {
+  const bool library = origin == PredicateOrigin::Library;
+  std::vector<CellRef> goals;
+  for (const CellRef clause :
+       clausesOf(ctx, library ? ctx.libraryPredicates : ctx.candidatePredicates,
+                 key, library))
+    appendGoals(ctx, clause, goals);
+  return goals;
+}
+
 void emitClause(CompileContext &ctx, FrameScope &scope, Chain &chain,
                 CellRef clause, bool last) {
   // scratchOk survives (a frame property); the free list restarts with the
@@ -681,13 +710,7 @@ void emitClause(CompileContext &ctx, FrameScope &scope, Chain &chain,
   }
 
   std::vector<CellRef> goals;
-  auto goal = arena.linked(clause, ctx.core.dims().spin, DimVector::POS);
-  std::size_t limit = arena.cellCount() + 1;
-  while (goal && limit-- > 0) {
-    arena.consumeWork();
-    goals.push_back(*goal);
-    goal = arena.linked(*goal, ctx.core.dims().spin, DimVector::POS);
-  }
+  appendGoals(ctx, clause, goals);
 
   // Mint every body variable before the first goal. A first occurrence inside
   // a branch (a negation, a retry loop) would otherwise leave its slot unset

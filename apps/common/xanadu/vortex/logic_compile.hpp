@@ -608,6 +608,11 @@ enum class PredicateOrigin : std::uint8_t { Program, Library };
 predicateOrigin(const CompileContext &ctx, const PredicateKey &key,
                 bool fromLibrary);
 
+/// The goals in the clauses of @p key in @p origin, clause by clause.
+[[nodiscard]] std::vector<CellRef> goalsOfClauses(const CompileContext &ctx,
+                                                  const PredicateKey &key,
+                                                  PredicateOrigin origin);
+
 /// Emits `InvokeFrame descriptor, args...` for @p goal, compiling the
 /// predicate's frame first if it is not in ctx.frames.
 void emitUserCall(CompileContext &ctx, FrameScope &scope, Chain &chain,

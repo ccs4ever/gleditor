@@ -196,6 +196,15 @@ TEST(VprologLazyTest, AnEffectIsFoundInsideAGoalOfGoals) {
     EXPECT_NE(said.front().find("which has an effect"), std::string::npos)
         << goal << ": " << said.front();
   }
+  // Nor may a predicate it calls have one, however far away.
+  const std::string clauses = "loud(X) :- write(X).\n"
+                              "far(0, X) :- once(loud(X)).\n"
+                              "far(N, X) :- N > 0, M is N - 1, far(M, X).\n";
+  const auto said = s.ask(clauses, "lazy(_Y, (far(3, a), _Y = 1)), X = 1");
+  ASSERT_EQ(said.size(), 1U);
+  EXPECT_NE(said.front().find("write/1, called in loud/1, which has an effect"),
+            std::string::npos)
+      << said.front();
   // A term that only looks like one is no goal.
   EXPECT_EQ(s.ask("", "lazy(_Y, findall(_Z, _Z = write(a), _Y)), X = 1"),
             Answers{"1"});

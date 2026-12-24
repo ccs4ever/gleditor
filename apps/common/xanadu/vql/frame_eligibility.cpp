@@ -672,8 +672,15 @@ private:
     const auto target = definitions_.find(call.name);
     if (target == definitions_.end() && isLazyFunction(call.name)) {
       if (call.args.empty()) return;
-      // A look's second argument is only its declared type.
       value(call.args.front(), scope, depth + 1);
+      // A look's second argument stands for its declared type: a lambda whose
+      // one parameter has it (lazy_syntax.cpp). The check runs here.
+      if (call.args.size() > 1)
+        if (const auto *typed =
+                std::get_if<std::shared_ptr<PathLambda>>(&call.args[1].kind);
+            typed && *typed && !(*typed)->params.empty() &&
+            (*typed)->params.front().type)
+          type(*(*typed)->params.front().type, scope, depth + 1);
       return;
     }
     if (target == definitions_.end() && call.name != "string" &&

@@ -2430,10 +2430,11 @@ An argument that is never read is never computed, and one that is read three tim
 Reading is any use but passing the variable on, bare, to another lazy parameter or to another
 language's export that reads it lazily. `force(expr)` evaluates a value completely.
 
-A lazy value belongs to the query that made it. A `let` that stays in the session after the query is
-evaluated in full when the query ends. The expression uses the values its variables have where it is
-written, and it can have no effect: a creation, a weave or a call that may write is refused by name.
-An expression that gives several cells keeps all of them.
+A lazy value belongs to the query that made it, so a name that a lazy `let` introduces ends with the
+query. One that the session already had is evaluated in full when the query ends, and keeps that
+value. The expression uses the values its variables have where it is written, and it can have no
+effect: a creation, a weave or a call that may write is refused by name. An expression that gives
+several cells keeps all of them.
 
 A VLACE list is evaluated as far as the path over it reads, so `##/nats(1)[1,20]` asks an endless
 list for twenty elements.

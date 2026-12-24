@@ -148,6 +148,35 @@ TEST(VqlLazyValuesTest, AClosureTakesALazyArgument) {
   EXPECT_EQ(s.bodies, 1);
 }
 
+TEST(VqlLazyValuesTest, AnArmsOwnBindingDoesNotReachTheNext) {
+  Session s;
+  const std::string pick = "def weave pick($c, $x: lazy Int) := { "
+                           "if ($c = 1) weave { let $x := 5 } "
+                           "else return ($x + 1) }; ";
+  EXPECT_THAT(s.numbers(pick + "pick(2, 3 + 4)"), ElementsAre(8)) << s.error;
+}
+
+TEST(VqlLazyValuesTest, AClosureHasTheVariablesOfALazyParametersType) {
+  Session s;
+  // The type is checked where $x is read, which is inside the closure.
+  EXPECT_THAT(
+      s.numbers("def g($y: Int, $x: lazy Cell { +d.none: Int := $y }) := { "
+                "let $h := \\($z: Int) { return ($x + $z) }; "
+                "return $h(1) }; g(5, 3 + 4)"),
+      ElementsAre(8))
+      << s.error;
+}
+
+TEST(VqlLazyValuesTest, ADefaultsEffectIsRefusedWhereTheCallLeavesItOut) {
+  Session s;
+  const std::string make = "def make($a, $b := %\"made\") := $a; ";
+  EXPECT_THAT(s.numbers(make + "let $y := lazy(make(1)) return $y"), IsEmpty());
+  EXPECT_THAT(s.error, HasSubstr("cannot have an effect"));
+  EXPECT_THAT(s.numbers(make + "let $y := lazy(make(1, 2)) return $y"),
+              ElementsAre(1))
+      << s.error;
+}
+
 TEST(VqlLazyValuesTest, AnEffectIsRefusedInALazyExpression) {
   Session s;
   EXPECT_THAT(s.numbers("let $y := lazy(%\"new\") return 1"), IsEmpty());

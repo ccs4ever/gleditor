@@ -718,8 +718,10 @@ private:
         local.init = expression.children.front().get();
         const bool keepsLazy =
             !expression.annotation || isLazy(*expression.annotation);
-        local.lazy = (expression.annotation && keepsLazy) ||
-                     (keepsLazy && passesLazy(*local.init));
+        // Marked whether or not the annotation says so already: the mark is
+        // what leaves the initializer unevaluated here.
+        const bool given = keepsLazy && passesLazy(*local.init);
+        local.lazy       = given || (expression.annotation && keepsLazy);
         if (const auto rich =
                 resultTypes_.find(expression.children.front().get());
             rich != resultTypes_.end())
@@ -983,11 +985,8 @@ private:
             refuse(argument, DiagnosticCode::TypeMismatch,
                    "a list is not passed to another module yet; pass its "
                    "elements");
-          // Written `lazy e`, it goes unevaluated to an export that takes it
-          // so.
-          if (argument.kind == ExprKind::Unary && argument.text == "lazy" &&
-              target.link.takesLazy(i - 1))
-            (void)passesLazy(argument);
+          // A lazy value goes unevaluated to an export that takes it so.
+          if (target.link.takesLazy(i - 1)) (void)passesLazy(argument);
         }
         // With no argument left open a predicate answers whether it holds.
         const auto result         = predicate && !open

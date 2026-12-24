@@ -61,6 +61,7 @@ std::optional<Scheme> readScheme(std::string_view &text, const int depth) {
 Type typeOf(const Scheme &scheme) {
   if (scheme.name == "Float") return Type{"Float", {}};
   if (scheme.name == "String") return Type{"Str", {}};
+  if (scheme.name == "Bool") return Type{"Bool", {}};
   if (scheme.name == "List" && scheme.arguments.size() == 1)
     return Type{"List", {typeOf(scheme.arguments.front())}};
   return Type{"Int", {}};

@@ -815,7 +815,8 @@ ExprPtr Parser::expression(int minimum) {
 
 namespace {
 
-/// Whether @p token can only begin an operand, never carry on an expression.
+/// Whether an operand of `lazy` or `force` starts at @p token. Neither word
+/// names a value, so a `-` or a `[` after one is its operand's too.
 bool startsOperand(const Token &token) {
   switch (token.kind) {
   case TokenKind::Identifier:
@@ -825,6 +826,8 @@ bool startsOperand(const Token &token) {
   case TokenKind::PrefixedStringLiteral:
   case TokenKind::OpenParen:
   case TokenKind::OpenBrace:
+  case TokenKind::OpenBracket:
+  case TokenKind::Minus:
     return true;
   case TokenKind::Keyword:
     return token.text == "if" || token.text == "true" || token.text == "false";

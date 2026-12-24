@@ -462,7 +462,7 @@ constexpr std::array boundedNames{
 /// the name itself where the program gives it no meaning of its own.
 const BoundedName *boundedForm(lower::LowerContext &ctx,
                                const std::string &name) {
-  if (ctx.lookup(name)) return nullptr;
+  if (ctx.lookup(name) || modules(ctx).foreign.contains(name)) return nullptr;
   const auto &prelude = modules(ctx).prelude;
   const auto imported = prelude.find(name);
   const bool declared = lower::isDeclaredHere(ctx, name);
@@ -499,14 +499,13 @@ std::optional<Lowered<Operand>> lowerBoundedForm(LowerContext &ctx,
   const auto callee     = found->second;
   const std::string key = abi::keyName(callee.target.key);
 
-  // What does not depend on an answer is evaluated before the first one, so
-  // backtracking for the next does not undo it.
+  // The count of a take is evaluated before the first answer. A function, and
+  // the start of a fold, stay unevaluated: with no answers nothing asks for
+  // the one, and the other is what the fold comes to.
   std::vector<Operand> before;
   for (std::size_t index = 0; index + 1 < outer->args.size(); ++index) {
     auto operand = lowerLazy(ctx, *outer->args[index]);
-    // The start of a fold is its answer when there is nothing to fold: it
-    // stays unevaluated.
-    if (operand && !(form->form == BoundedForm::Fold && index == 1))
+    if (operand && form->form == BoundedForm::Take)
       operand = forceOperand(ctx, *operand, e.loc);
     if (!operand) return operand;
     before.push_back(*operand);

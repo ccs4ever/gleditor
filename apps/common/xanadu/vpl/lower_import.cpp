@@ -483,12 +483,13 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
   std::vector<CellRef> actuals;
   for (CellRef operand : operands) {
     // A lazy answer may keep an argument after the call, when the cell it was
-    // computed into may hold another.
+    // computed into may hold another. An element of an array is a cell already.
     if (link.lazyAnswers && !ctx.isRank(operand)) {
-      const auto box = ctx.emitOp(OpcodeKind::BoxScalar, "#IMPORT_KEEP");
-      ctx.emitInput(box, operand);
+      const auto keep = ctx.emitOp(OpcodeKind::Force, "#IMPORT_KEEP");
+      ctx.emitInput(keep, operand);
+      ctx.emitInputConstant(keep, zigzag::vortex::lazyKeep);
       operand = arena.makeCell();
-      ctx.emitOutput(box, operand);
+      ctx.emitOutput(keep, operand);
     }
     actuals.push_back(argumentStream(ctx, operand));
   }

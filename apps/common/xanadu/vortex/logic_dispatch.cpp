@@ -75,7 +75,7 @@ void emitGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const bool imported = ctx.foreign.contains(key) && !scope.library;
   if (origin && !(imported && origin == PredicateOrigin::Library)) {
     emitUserCall(ctx, scope, chain, key, goal);
-  } else if (isLazyGoal(key)) {
+  } else if (isLazyGoal(key) && !imported) {
     emitLazyGoal(ctx, scope, chain, key, goal);
   } else if (imported) {
     emitForeignGoal(ctx, scope, chain, key, goal);

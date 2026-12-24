@@ -2431,10 +2431,11 @@ registers that name no cell.
 
 A lazy value may be forced by a language that did not make it, long after the call it came from
 returned. Before a body runs, the VM asks the context about the closure's descriptor
-(`VortexVM::setLazyOwnerCheck`), which finds the published module the code belongs to and applies
-the rules a linked call to that module follows, as they stand now and not when the value was handed
-over:
+(`VortexVM::setLazyOwnerCheck`), which finds the module the code belongs to and applies the rules a
+linked call to that module follows, as they stand now and not when the value was handed over:
 
+- the code of an instance's image, or of a predicate compiled for it, belongs to the instance's
+  module, also after the instance is unloaded;
 - code of no module, and code of the running instance's own module, always runs;
 - a module that was revoked, or has no version that may run, is the fault a call to it would be;
 - a sandboxed instance runs a body only of a module in its own closure, under the profile checked
@@ -2484,7 +2485,7 @@ whether that is a list only when it reads the parameter.
 | VPL      | none                 | none                         |
 
 A delayed expression captures the values its names have where it is written. An effect in one is
-refused where the compiler can see it.
+refused where the compiler can see it: in the expression, and in Vprolog and VQL in what it calls.
 
 Vprolog's library reads as much as it needs: a type test evaluates the outermost layer, and a
 comparison, `sort`, `findall`'s template and printing evaluate all of the term, since the shared

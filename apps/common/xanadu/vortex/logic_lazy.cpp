@@ -13,9 +13,11 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vortex/logic_compile.hpp"
@@ -55,26 +57,58 @@ constexpr std::array<GoalOfGoals, 9> kGoalsOfGoals{{
     {.name = "findall", .arity = 3, .goalAt = 1},
 }};
 
-/// Refuses the first goal in @p goal that has an effect, looking into the
-/// goals that take goals. A predicate the program defines is its own.
-void refuseEffects(const CompileContext &ctx, const CellRef goal,
-                   const bool library) {
-  const auto functor = ctx.stdlib.functorOf(goal);
-  if (!functor || ctx.stdlib.isVar(goal)) return;
-  const auto args = ctx.stdlib.argumentsOf(goal);
-  if (predicateOrigin(ctx, PredicateKey{*functor, args.size()}, library))
-    return;
-  if (std::ranges::contains(kEffects, std::string_view{*functor}))
-    throw LogicRefusal("lazy/2 cannot run " + *functor + "/" +
-                       std::to_string(args.size()) +
-                       ", which has an effect: a lazy goal runs when its value "
-                       "is first read, and again after backtracking");
-  for (const auto &[name, arity, goalAt] : kGoalsOfGoals) {
-    if (name != *functor || arity != args.size()) continue;
-    for (std::size_t at = 0; at < args.size(); ++at)
-      if (!goalAt || *goalAt == at) refuseEffects(ctx, args[at], library);
+/// Refuses the first goal in reach of a lazy goal that has an effect.
+class EffectSearch {
+public:
+  explicit EffectSearch(const CompileContext &ctx) : ctx_(ctx) {}
+
+  /// Looks at @p goal, the goals it takes, and, once each, the clauses of the
+  /// predicates it calls. A goal known only when it runs is not seen, nor is
+  /// what another language's export does.
+  void refuse(const CellRef goal, const bool library) {
+    look(goal, library, {});
+    while (!called_.empty()) {
+      const auto [key, origin] = std::move(called_.back());
+      called_.pop_back();
+      for (const CellRef each : goalsOfClauses(ctx_, key, origin))
+        look(each, origin == PredicateOrigin::Library, key.display());
+    }
   }
-}
+
+private:
+  void look(const CellRef goal, const bool library, const std::string &in) {
+    const auto functor = ctx_.stdlib.functorOf(goal);
+    if (!functor || ctx_.stdlib.isVar(goal)) return;
+    const auto args = ctx_.stdlib.argumentsOf(goal);
+    const PredicateKey key{*functor, args.size()};
+    const auto origin = predicateOrigin(ctx_, key, library);
+    if (origin != PredicateOrigin::Program && !library &&
+        ctx_.foreign.contains(key))
+      return;
+    // The library's own `print` prints; a program's may do anything.
+    if (origin != PredicateOrigin::Program &&
+        std::ranges::contains(kEffects, std::string_view{*functor}))
+      throw LogicRefusal(
+          "lazy/2 cannot run " + key.display() +
+          (in.empty() ? std::string{} : ", called in " + in) +
+          ", which has an effect: a lazy goal runs when its value is first "
+          "read, and again after backtracking");
+    if (origin) {
+      if (seen_.insert({key, *origin}).second)
+        called_.emplace_back(key, *origin);
+      return;
+    }
+    for (const auto &[name, arity, goalAt] : kGoalsOfGoals) {
+      if (name != *functor || arity != args.size()) continue;
+      for (std::size_t at = 0; at < args.size(); ++at)
+        if (!goalAt || *goalAt == at) look(args[at], library, in);
+    }
+  }
+
+  const CompileContext &ctx_;
+  std::set<std::pair<PredicateKey, PredicateOrigin>> seen_;
+  std::vector<std::pair<PredicateKey, PredicateOrigin>> called_;
+};
 
 /// The variables of @p goal other than @p answer, dereferenced, each once.
 std::vector<CellRef> capturesOf(CompileContext &ctx, const CellRef goal,
@@ -198,7 +232,7 @@ void emitLazyGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                        "gives a value");
   if (!ctx.stdlib.functorOf(args[1]) || ctx.stdlib.isVar(args[1]))
     throw LogicRefusal("the second argument of lazy/2 is a goal, written out");
-  refuseEffects(ctx, args[1], scope.library);
+  EffectSearch{ctx}.refuse(args[1], scope.library);
 
   const auto captures = capturesOf(ctx, args[1], *answer);
   const CellRef descriptor =

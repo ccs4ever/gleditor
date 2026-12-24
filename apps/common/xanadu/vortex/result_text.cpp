@@ -55,7 +55,9 @@ std::optional<CellRef> readThrough(const VortexCore &core, CellRef cell,
     if (const auto memo =
             dim ? arena.linked(cell, *dim, DimVector::POS) : std::nullopt) {
       if (arena.asInt64(cell) != lazyDone) return std::nullopt;
-      const auto value = core.referenceTarget(*memo);
+      // A function's memo is the closure itself, not a reference to it.
+      const auto value =
+          isClosureValueRoot(core, *memo) ? memo : core.referenceTarget(*memo);
       if (!value || !arena.contains(*value)) return std::nullopt;
       cell      = *value;
       heldTerms = true;

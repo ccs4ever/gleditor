@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "../support/vortex_abi_fixture.hpp"
+#include "common/xanadu/identity/standard_crypto_engine.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/module.hpp"
@@ -36,6 +38,7 @@
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/module_revocation.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
@@ -1588,6 +1591,14 @@ TEST(PolyglotModuleTest, AVlaceListParameterTakesEveryValueAsOneList) {
             Texts{"6"});
 }
 
+TEST(PolyglotModuleTest, AnImportedPredicateNamedLazyIsCalled) {
+  Facts f;
+  std::ignore =
+      publishVql(f, "def lazy($x) := $x + 1; ##", "vql:named", {"lazy"});
+  EXPECT_EQ(prolog(f, ":- import(\"vql:named\", [lazy]).\n", "lazy(1, X)"),
+            Texts{"2"});
+}
+
 TEST(PolyglotModuleTest, ABooleanIsVprologsTrueOrFalse) {
   Facts f;
   std::ignore = publishVql(f,
@@ -1887,12 +1898,46 @@ TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
               "agent A {\n"
               "  def unused(i: Int): Int { pick(0, i, lazy 1 / (i - i)) }\n"
               "  def used(i: Int): Int { pick(1, i, lazy i + 8) }\n"
+              "  def boom(i: Int): Int { 1 / (i - i) }\n"
+              "  def local(i: Int): Int { let x := lazy boom(i)\n"
+              "    pick(0, i, x) }\n"
+              "  def through(i: Int, x: Lazy<Int>): Int { pick(0, i, x) }\n"
+              "  def param(i: Int): Int { through(i, lazy boom(i)) }\n"
               "  on Boot { }\n}\n");
   const auto there = f.instantiate(agent);
   EXPECT_EQ(f.call(agent, there, "lib:picker", "unused", one),
             std::vector<std::int64_t>{1});
   EXPECT_EQ(f.call(agent, there, "lib:picker", "used", one),
             std::vector<std::int64_t>{9});
+  // A lazy local or parameter goes on unevaluated too.
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "local", one),
+            std::vector<std::int64_t>{1});
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "param", one),
+            std::vector<std::int64_t>{1});
+}
+
+TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
+  LazyPolyglot f;
+  std::ignore =
+      publishFun(f, "big n = n > 3;\nflip b = if b then False else True;\n",
+                 "vlace:truth");
+  std::ignore = publishFun(
+      f.source, "big n = n > 3;\nflip b = if b then False else True;\n",
+      "vlace:truth");
+  const auto agent =
+      f.agent("module lib:truth\nimport vlace:truth (big, flip)\nevent Boot\n"
+              "agent A {\n"
+              "  def is_big(i: Int): Bool { big(i) }\n"
+              "  def small(i: Int): Bool { flip(big(i)) }\n"
+              "  on Boot { }\n}\n");
+  const auto at  = f.instantiate(agent);
+  const auto run = [&](const std::string &name, const std::int64_t i) {
+    return f.call(agent, at, "lib:truth", name, {abi::Value{i}});
+  };
+  EXPECT_EQ(run("is_big", 5), Answers{1});
+  EXPECT_EQ(run("is_big", 2), Answers{0});
+  EXPECT_EQ(run("small", 5), Answers{0});
+  EXPECT_EQ(run("small", 2), Answers{1});
 }
 
 TEST(PolyglotLazyTest, VlaceLeavesAnArgumentALazyFormalMayNotUse) {
@@ -1948,6 +1993,8 @@ TEST(PolyglotLazyTest, VagentHasLazyLocalsAndParameters) {
       "    if n == 0 then x else down(n - 1, lazy x + n) }\n"
       "  def sum(i: Int): Int { down(i, lazy down(2, lazy 10)) }\n"
       "  def whole(i: Int): Int { force (i + 1) }\n"
+      "  def typed(i: Int): Int { let x: Lazy<Int> := lazy boom(i)\n i }\n"
+      "  def minus(i: Int): Int { let x := lazy -i\n x + force -i }\n"
       "  on Boot { }\n}\n");
   const auto at  = f.instantiate(agent);
   const auto run = [&](const std::string &name) {
@@ -1962,6 +2009,8 @@ TEST(PolyglotLazyTest, VagentHasLazyLocalsAndParameters) {
   EXPECT_EQ(run("give"), Results{12});
   EXPECT_EQ(run("sum"), Results{19});
   EXPECT_EQ(run("whole"), Results{4});
+  EXPECT_EQ(run("typed"), Results{3});
+  EXPECT_EQ(run("minus"), Results{-6});
 }
 
 // -- VLACE over another language's generator ----------------------------------
@@ -2003,6 +2052,37 @@ TEST(PolyglotLazyTest, VlaceReadsOnlyTheAnswersItNeeds) {
   EXPECT_EQ(run("nothing", huge), Results{});
   EXPECT_EQ(run("all", 10), (Results{1, 2, 3}));
   EXPECT_EQ(run("empty", 1), Results{5});
+}
+
+TEST(PolyglotLazyTest, VlacesBoundedFormsAskForNoFunctionTheyDoNotUse) {
+  LazyPolyglot f;
+  std::ignore = publishIcon(
+      f, "procedure none(n) n > n end\nprocedure one(n) n end\none(1)",
+      "lib:seq");
+  std::ignore =
+      publishIcon(f, "procedure length(n) 101 end\nlength(1)", "lib:own");
+  const auto main =
+      publishFun(f,
+                 "import \"lib:seq\" (none, one);\n"
+                 "bad n = bad n;\n"
+                 "noany n = if any (bad n) (none n) then 1 else 0;\n"
+                 "nofold n = fold (bad n) 42 (none n);\n",
+                 "vlace:unused");
+  const auto at = f.instantiate(main);
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  EXPECT_EQ(f.call(main, at, "vlace:unused", "noany", one), Answers{0});
+  EXPECT_EQ(f.call(main, at, "vlace:unused", "nofold", one), Answers{42});
+
+  // An imported `length` is no form of VLACE's.
+  EXPECT_EQ(f.vlace("import \"lib:seq\" (one);\n"
+                    "import \"lib:own\" (length);\nlength (one 1)"),
+            "[101]");
+}
+
+TEST(PolyglotLazyTest, VplPassesAnElementToALazyAnswer) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\nxs ← 4 5 6\n2 ↑ nats xs[1]"),
+            (Answers{5, 6}));
 }
 
 // -- Lazy values and Vprolog's predicates
@@ -2143,6 +2223,36 @@ TEST(PolyglotLazyTest, AVprologProgramGetsAPredicatesLazyAnswerAsItIs) {
   EXPECT_EQ(f.ask("held(3, box(_, X))"), Texts{"6"});
   EXPECT_EQ(f.ask("more(X)"), (Texts{"10", "20", "30"}));
   EXPECT_EQ(f.ask("from(1, [_, _, X | _])"), Texts{"3"});
+}
+
+TEST(PolyglotLazyTest, ALazyGoalOfAPredicateIsItsModules) {
+  LazyPredicates f;
+  auto signer = xanadu::identity::StandardCryptoEngine::generate();
+  ASSERT_TRUE(signer);
+  auto list =
+      std::make_shared<abi::RevocationList>(std::vector{signer->publicKey()});
+  f.runtime->setRevocations(list);
+  // The host revokes the module between the answer and its first reading.
+  bool revoke = false;
+  std::ignore = f.vm.setHostService(
+      std::string{zigzag::vortex::kOutputService},
+      [&](const zigzag::vortex::HostRequest &) -> zigzag::vortex::HostAnswer {
+        if (!revoke) return std::nullopt;
+        const auto made = abi::signRevocation(
+            *signer, {.id           = f.lazily.id,
+                      .reason       = abi::ModuleRevocationReason::Vulnerable,
+                      .supersededBy = std::nullopt,
+                      .sequence     = 1,
+                      .signer       = {},
+                      .signature    = {}});
+        EXPECT_TRUE(made && list->add(*made));
+        return std::nullopt;
+      });
+  const std::string query = "later(_Y), nl, X is _Y + 0";
+  EXPECT_EQ(f.ask(query), Texts{"42"});
+  revoke          = true;
+  const auto said = thrown([&] { std::ignore = f.ask(query); });
+  EXPECT_NE(said.find("revoked (vulnerable)"), std::string::npos) << said;
 }
 
 TEST(PolyglotLazyTest, AVlaceFunctionReadsALazyTermAsItNeedsIt) {

@@ -125,7 +125,9 @@ private:
     if (effect_.empty()) effect_ = what;
   }
 
-  void noteEffectsOf(const std::string &name) {
+  /// Notes the effects of a call of @p name that gives its first @p given
+  /// parameters.
+  void noteEffectsOf(const std::string &name, const std::size_t given) {
     if (!findingEffects_) return;
     const auto found = definitions_.find(name);
     if (found == definitions_.end()) {
@@ -134,7 +136,13 @@ private:
     }
     if (found->second->effect == DefDeclaration::Effect::Weave)
       effect("the weave def " + name);
-    if (!entered_.insert(name).second) return;
+    if (!entered_.insert(name + "/" + std::to_string(given)).second) return;
+    // A default runs in the call that leaves its argument out.
+    for (const auto &param : found->second->params | std::views::drop(given))
+      if (param.defaultValue && !param.isLazy) {
+        ValueExpr left = *param.defaultValue;
+        this->value(left);
+      }
     auto body = found->second->body;
     this->body(body);
   }
@@ -221,8 +229,13 @@ private:
   }
 
   void call(FunctionInvocation &call, const bool mayInjectContext) {
-    noteEffectsOf(call.name);
     const auto definition = definitions_.find(call.name);
+    const std::size_t shift =
+        definition != definitions_.end() && mayInjectContext &&
+                definition->second->params.size() > call.args.size()
+            ? 1
+            : 0;
+    noteEffectsOf(call.name, call.args.size() + shift);
     if (definition == definitions_.end() &&
         (call.name == "lazy" || call.name == "force")) {
       requireOne(call);
@@ -248,8 +261,6 @@ private:
       return;
     }
     const auto &params = definition->second->params;
-    const std::size_t shift =
-        mayInjectContext && params.size() > call.args.size() ? 1 : 0;
     for (std::size_t index = 0; index < call.args.size(); ++index) {
       const LambdaParam *formal = nullptr;
       if (index + shift < params.size())
@@ -613,10 +624,14 @@ private:
             effects(clause);
           } else {
             boolean(clause.condition);
+            // What an arm binds is its own, as compileAction has it.
+            const Names saved = names_;
             own(clause.thenClause,
                 [this](ActionClause &node) { this->action(node); });
+            names_ = saved;
             own(clause.elseClause,
                 [this](ActionClause &node) { this->action(node); });
+            names_ = saved;
           }
         },
         action.clause);

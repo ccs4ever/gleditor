@@ -487,6 +487,70 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   };
   std::unordered_map<CellRef, LazyOwner> lazyOwners;
 
+  /// The code cells of an instance that is gone, whose module a lazy value that
+  /// outlives the instance still belongs to. A collection drops the cells it
+  /// frees. The module is noCell once its publication is gone.
+  struct LeftCode {
+    CellRef module{noCell};
+    ModuleId id;
+    std::vector<CellRef> cells;
+  };
+  std::vector<LeftCode> leftCode;
+
+  /// The module whose code @p descriptor is: a published cell of it, or a cell
+  /// of the image an instance of it runs, or ran, from.
+  [[nodiscard]] std::optional<std::pair<CellRef, ModuleId>>
+  codeOwner(const CellRef descriptor) {
+    if (auto published = publishedOwner(descriptor)) return published;
+    const auto among = [&](const InstanceBody &root)
+        -> std::optional<std::pair<CellRef, ModuleId>> {
+      for (const auto &member : root.closure)
+        if (std::ranges::contains(member->imageCells, descriptor))
+          return std::pair{member->module, member->id};
+      return std::nullopt;
+    };
+    for (const Slot &slot : slots)
+      if (const auto *instance = std::get_if<InstanceRecord>(&slot.payload);
+          slot.live && instance != nullptr && instance->body)
+        if (auto owner = among(*instance->body)) return owner;
+    for (const auto &[module, body] : scratch)
+      if (auto owner = among(*body)) return owner;
+    for (const LeftCode &left : leftCode)
+      if (std::ranges::contains(left.cells, descriptor))
+        return std::pair{left.module, left.id};
+    return std::nullopt;
+  }
+
+  /// Remembers whose the image code of @p root's closure is, where it can
+  /// have made a lazy value, as the instance goes.
+  void leaveCode(const InstanceBody &root) {
+    for (const auto &member : root.closure)
+      if (std::ranges::any_of(member->imageCells, [this](const CellRef cell) {
+            return vm().getOpcodeKind(cell) == OpcodeKind::Delay;
+          }))
+        leftCode.push_back({.module = member->module,
+                            .id     = member->id,
+                            .cells  = member->imageCells});
+  }
+
+  /// Follows the cells of leftCode through a collection.
+  void moveLeftCode(const ReclaimRootsResult &done) {
+    if (leftCode.empty()) return;
+    std::unordered_set<CellRef> taken;
+    for (const auto &[from, to] : done.reclaimed.moved) taken.insert(to);
+    for (LeftCode &left : leftCode) {
+      std::vector<CellRef> kept;
+      for (const CellRef cell : left.cells)
+        if (done.renamed(cell))
+          kept.push_back(done.to(cell));
+        else if (arena().contains(cell) && !taken.contains(cell))
+          kept.push_back(cell);
+      left.cells = std::move(kept);
+    }
+    std::erase_if(leftCode,
+                  [](const LeftCode &left) { return left.cells.empty(); });
+  }
+
   /// Why the code of a lazy value made from @p descriptor may not run now, or
   /// nothing. The code of the running instance's own module always may, as a
   /// call to it may; another module's follows the rules a linked call to it
@@ -498,7 +562,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     auto found        = lazyOwners.find(descriptor);
     if (found == lazyOwners.end() || found->second.revocations != marked) {
       LazyOwner owner{.revocations = marked,
-                      .module      = publishedOwner(descriptor),
+                      .module      = codeOwner(descriptor),
                       .refusal     = {}};
       if (owner.module) {
         const auto snapshot = list ? list->snapshot() : nullptr;
@@ -720,8 +784,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       error.blame = SymbolRef{.module = member->id, .key = key};
       return std::optional<Fault>{std::move(error)};
     };
-    const auto first = static_cast<CellRef>(arena().cellCount());
-    auto context     = logicContextOf(*member);
+    const std::size_t first = arena().cellCount();
+    auto context            = logicContextOf(*member);
     if (!context) return refused(std::move(context.error()));
     std::optional<CellRef> frame;
     try {
@@ -738,13 +802,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       return refused(fault(FaultKind::Unsupported,
                            key.display() + " has no clauses to call"));
     bool relations = false;
-    for (CellRef cell = first; cell < arena().cellCount(); ++cell) {
+    for (std::size_t dense = first; dense < arena().cellCount(); ++dense) {
+      const CellRef cell =
+          ArenaManifold::refOf(static_cast<std::uint32_t>(dense));
       member->imageCells.push_back(cell);
       relations =
           relations || vm().getOpcodeKind(cell) == OpcodeKind::RelationNext;
     }
     if (relations && !member->relations) member->relations = *context;
     member->predicateFrames.emplace(key, *frame);
+    lazyOwners.clear();
     return std::nullopt;
   }
 
@@ -1032,6 +1099,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void releaseScratch() {
     if (!activeRoots.empty() || vm().choiceDepth() != 0) return;
     for (const CellRef module : scratchUsed) {
+      leaveCode(*scratch.at(module));
       scratch.erase(module);
       for (const std::uint64_t id : scratchGrants[module]) grants.erase(id);
       scratchGrants.erase(module);
@@ -1811,10 +1879,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                !named(module);
       });
       if (!free) break;
-      for (const CellRef module : top.modules)
+      for (const CellRef module : top.modules) {
         std::erase_if(generations, [&](const Generation &generation) {
           return generation.module == module;
         });
+        for (LeftCode &left : leftCode)
+          if (left.module == module) left.module = noCell;
+      }
       regions.pop_back();
       popped = true;
     }
@@ -1920,6 +1991,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         cell.epoch = arena().epochOfCell(cell.cell).value_or(cell.epoch);
       }
       forEachRegistryCell([&](CellRef &cell) { cell = done->to(cell); });
+      moveLeftCode(*done);
       for (auto &slot : slots)
         if (auto *module = std::get_if<ModuleRecord>(&slot.payload);
             module != nullptr && slot.live && !module->published)
@@ -3353,6 +3425,7 @@ Result<void> Context::unload(const InstanceHandle instance) noexcept {
                                    "root"));
     const auto body = (*record)->body;
     for (const auto &member : body->closure) member->unloaded = true;
+    impl.leaveCode(*body);
     // The root's dependency handles end with it, and the images are garbage.
     const auto rootBits = bitsOf(instance);
     for (std::uint32_t index = 0; index < impl.slots.size(); ++index)
@@ -4056,6 +4129,7 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
     const auto &map = imported->cellMap;
     body->image     = map.at(entry.module);
     for (const auto &[from, to] : map) body->imageCells.push_back(to);
+    lazyOwners.clear();
     // The image's symbol rank holds exactly its image-class symbols, in rank
     // order, so graft and learn find them (§11.3).
     CellRef previous = *body->image;

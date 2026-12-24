@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common/xanadu/vortex/lazy_value.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
@@ -484,6 +485,18 @@ TEST(VortexLazyTest, ForceDeepOfAnInfiniteValueStopsAtTheSetting) {
   EXPECT_FALSE(done.success);
   EXPECT_THAT(done.errorMessage, HasSubstr("more than 25 parts"));
   EXPECT_THAT(done.errorMessage, HasSubstr("vortex.lazy.max_deep_nodes"));
+}
+
+TEST(VortexLazyTest, AFinishedFunctionDoesNotReadAsUnevaluated) {
+  Rig r;
+  const auto code = r.closure([&](Code &body, const CellRef result) {
+    body.add(OpcodeKind::Add, {r.num(1), r.num(2)}, result);
+  });
+  // An exported function is made finished, its memo the closure itself.
+  const auto made = r.vm.makeLazy(code);
+  EXPECT_EQ(heldText(r.core, made), "_lazy");
+  r.core.writeValue(made, 0, std::nullopt, CellValue{lazyDone});
+  EXPECT_NE(heldText(r.core, made), "_lazy");
 }
 
 TEST(VortexLazyTest, UnifyLazyForcesOnlyWhatMeetsAValue) {
