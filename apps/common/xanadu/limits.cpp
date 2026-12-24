@@ -177,8 +177,7 @@ void EngineLimits::apply(zigzag::vortex::VortexVM &vm) const {
 }
 
 void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
-  stdlib.setGoalIterationBound(abi.goalMaxIterations)
-      ->setModuleClosureBound(abi.moduleMaxClosureCells)
+  stdlib.setModuleClosureBound(abi.moduleMaxClosureCells)
       ->setLogicCycleBudget(logic.maxCycles);
 }
 

@@ -275,6 +275,8 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
   auto iteratorSlots      = renamedSet(iteratorSlots_, rename);
   auto groupIteratorSlots = renamedSet(groupIteratorSlots_, rename);
 
+  // A quiescent VM has no choice point whose release these would answer.
+  opsUnderChoice_.clear();
   opcodeMap_.swap(opcodeMap);
   memoizedOps_.swap(memoizedOps);
   cursorPC_.swap(cursorPC);

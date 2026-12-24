@@ -6,9 +6,11 @@
 #ifndef COMMON_XANADU_VORTEX_RESULT_TEXT_HPP
 #define COMMON_XANADU_VORTEX_RESULT_TEXT_HPP
 
+#include <optional>
 #include <string>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace zigzag::vortex {
 
@@ -21,10 +23,21 @@ namespace zigzag::vortex {
 /// by its shortest round-trip spelling, a reference by referenceText.
 [[nodiscard]] std::string resultText(const CellValue &value);
 
-/// A term as Prolog writes one: `[1, 2]`, `pair(1, x)`. @p cell is its root, a
-/// scalar or a reference to either; lazy values already evaluated are read
-/// through, and one that is not is written `_lazy`. Never runs anything.
-[[nodiscard]] std::string termText(const VortexCore &core, CellRef cell);
+/// The logic term @p term with its bindings, as Prolog writes one: `f(X, [a])`.
+/// Absence means an invalid term or child reference. A lazy value already
+/// evaluated reads as its value, and one that is not as `_lazy`; a reference
+/// to any other cell names that cell. Never runs anything.
+[[nodiscard]] std::optional<std::string> termText(VortexCore &core,
+                                                  CellRef term);
+
+/// The value @p cell holds: a term with arguments or an unbound variable by
+/// termText, also where the cell holds the term by a reference, and any other
+/// value by resultText. A lazy value reads as it does in a term.
+[[nodiscard]] std::string heldText(VortexCore &core, CellRef cell);
+
+/// The arguments of a request of the output service (kOutputService) as the
+/// one text it asks to print: each by heldText, in order.
+[[nodiscard]] std::string hostText(const HostRequest &request);
 
 } // namespace zigzag::vortex
 

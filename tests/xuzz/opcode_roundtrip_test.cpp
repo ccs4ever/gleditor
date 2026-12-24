@@ -1119,6 +1119,23 @@ std::vector<Recipe> recipes() {
                               std::string_view) { return target; });
        }});
 
+  // A host request: the service answers with the cell it was passed.
+  add({OpcodeKind::HostRequest,
+       [](Asm &a) {
+         const auto request = a.op(OpcodeKind::HostRequest);
+         const auto answer  = a.blank();
+         a.in(request, a.text("echo"));
+         a.in(request, a.text("value"));
+         a.out(request, answer);
+         a.place(request);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setHostService("echo", [](const HostRequest &request) {
+           return HostAnswer{std::optional{request.arguments.front()}};
+         });
+       }});
   // ext.lazy: a closure of no argument that adds 3 and 4, delayed, then
   // demanded by each of the ways to demand it.
   const auto lazily = [](const OpcodeKind demand) {

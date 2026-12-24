@@ -11,7 +11,9 @@
  */
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,6 +31,10 @@ constexpr std::string_view kIs             = "is";
 constexpr std::string_view kConjunction    = ",";
 constexpr std::string_view kCut            = "!";
 constexpr std::string_view kTrue           = "true";
+constexpr std::string_view kWrite          = "write";
+constexpr std::string_view kPrint          = "print";
+constexpr std::string_view kWriteLine      = "writeln";
+constexpr std::string_view kNewLine        = "nl";
 constexpr std::string_view kFail           = "fail";
 constexpr std::string_view kLess           = "<";
 constexpr std::string_view kGreater        = ">";
@@ -354,13 +360,14 @@ void emitTypeTest(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      : unbound);
 }
 
+} // namespace
+
 // `\+ G` and `\=` share the shape: push a CONT choice, run a test that FAILS
 // when the goal does not hold (backtracking into CONT, which rolls the test's
 // bindings back and continues), and when the test succeeds cut CONT away and
 // fail. The caller supplies the test, emitted inside the negation scope.
-template <typename Test>
-void emitNegated(CompileContext &ctx, FrameScope &scope, Chain &chain,
-                 Test &&test) {
+void emitNegation(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const std::function<void()> &test) {
   const NegationScope negation = openNegationScope(ctx, scope, chain);
   const Label cont             = newLabel(ctx);
   emitChoice(ctx, chain, cont);
@@ -371,9 +378,33 @@ void emitNegated(CompileContext &ctx, FrameScope &scope, Chain &chain,
   placeLabel(ctx, chain, cont);
 }
 
+namespace {
+
+[[nodiscard]] bool isPrinting(const PredicateKey &key) {
+  if (key.arity == kNoArguments) return key.name == kNewLine;
+  return key.arity == kUnary &&
+         (key.name == kWrite || key.name == kPrint || key.name == kWriteLine);
+}
+
+/// Asks the host to print the goal's term, if it has one, and the end of the
+/// line where the goal writes one. Backtracking does not take it back.
+void emitPrinting(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const PredicateKey &key,
+                  const std::span<const CellRef> args) {
+  std::vector<CellRef> inputs{
+      emitConstant(ctx, chain, std::string{kOutputService})};
+  if (!args.empty())
+    inputs.push_back(emitForced(ctx, scope, chain,
+                                emitTerm(ctx, scope, chain, args[0]), true));
+  if (key.name == kWriteLine || key.name == kNewLine)
+    inputs.push_back(emitConstant(ctx, chain, std::string{"\n"}));
+  appendOp(ctx, chain, OpcodeKind::HostRequest, inputs);
+}
+
 } // namespace
 
 bool isControlBuiltin(const PredicateKey &key) {
+  if (isPrinting(key)) return true;
   if (key.arity == kNoArguments)
     return key.name == kTrue || key.name == kFail || key.name == kCut;
   if (key.arity == kUnary)
@@ -399,6 +430,10 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     return;
   }
   const auto args = ctx.stdlib.argumentsOf(goal);
+  if (isPrinting(key)) {
+    emitPrinting(ctx, scope, chain, key, args);
+    return;
+  }
   if (key.arity == kUnary && key.name != kNegation) {
     emitTypeTest(ctx, scope, chain, key, args[0]);
     return;
@@ -412,10 +447,10 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     emitGoal(ctx, scope, chain, args[0]);
     emitGoal(ctx, scope, chain, args[1]);
   } else if (key.name == kNegation) {
-    emitNegated(ctx, scope, chain,
-                [&] { emitGoal(ctx, scope, chain, args[0]); });
+    emitNegation(ctx, scope, chain,
+                 [&] { emitGoal(ctx, scope, chain, args[0]); });
   } else if (key.name == kNotUnifiable) {
-    emitNegated(ctx, scope, chain, [&] {
+    emitNegation(ctx, scope, chain, [&] {
       const CellRef left  = emitTerm(ctx, scope, chain, args[0]);
       const CellRef right = emitTerm(ctx, scope, chain, args[1]);
       emitUnifyOrFail(ctx, scope, chain, left, right);
@@ -439,7 +474,8 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
                        .binding      = std::nullopt,
                        .image        = link.image,
                        .lazyAnswers  = link.lazyAnswers,
-                       .lazyFormals  = {}};
+                       .lazyFormals  = {},
+                       .predicate    = link.predicate()};
   for (std::size_t formal = 0; formal < link.maxFormals; ++formal)
     out.lazyFormals.push_back(link.takesLazy(formal));
   if (!out.closure) {
@@ -453,15 +489,177 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
   return out;
 }
 
+PredicateKey foreignKey(std::string name, const abi::ResolvedLink &link) {
+  return PredicateKey{.name  = std::move(name),
+                      .arity = link.minFormals + (link.predicate() ? 0 : 1)};
+}
+
+namespace {
+
+/// Whether @p term is an expression an argument passes the value of: a
+/// compound that emitEval evaluates.
+[[nodiscard]] bool isArithmetic(CompileContext &ctx, const CellRef term) {
+  const auto functor = ctx.stdlib.functorOf(term);
+  const auto arity   = ctx.stdlib.argumentsOf(term).size();
+  if (!functor) return false;
+  const std::string_view name = *functor;
+  if (arity == kUnary) return name == "-" || name == "+";
+  return arity == kBinary &&
+         (name == "+" || name == "-" || name == "*" || name == "/" ||
+          name == "//" || name == "mod" || name == "rem");
+}
+
+/// The value a goal's variable is bound to when the goal runs, or a raise
+/// when it is still unbound.
+[[nodiscard]] CellRef emitBoundVariable(CompileContext &ctx, FrameScope &scope,
+                                        Chain &chain, const CellRef variable,
+                                        const std::string &site,
+                                        const bool whole) {
+  const CellRef slot  = variableSlot(ctx, scope, chain, variable);
+  const CellRef bound = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+  const CellRef open  = op1(ctx, scope, chain, OpcodeKind::IsVar, bound);
+  const Label ready   = newLabel(ctx);
+  emitBranchUnless(ctx, chain, open, ready);
+  emitRaise(ctx, chain,
+            "instantiation error: " + render(ctx, variable) +
+                " is unbound in " + site);
+  placeLabel(ctx, chain, ready);
+  return whole ? emitForced(ctx, scope, chain, bound, true) : bound;
+}
+
+constexpr std::string_view kTrueAtom  = "true";
+constexpr std::string_view kFalseAtom = "false";
+
+/// The Boolean the atom @p term stands for, when it is `true` or `false`.
+[[nodiscard]] std::optional<bool> booleanAtom(CompileContext &ctx,
+                                              const CellRef term) {
+  if (!ctx.stdlib.argumentsOf(term).empty()) return std::nullopt;
+  const auto name = ctx.stdlib.functorOf(term);
+  if (name == kTrueAtom) return true;
+  if (name == kFalseAtom) return false;
+  return std::nullopt;
+}
+
+/// Vprolog has no Boolean: `true` and `false` are atoms. An argument that is
+/// one of them is passed as the Boolean the other languages mean by it, and
+/// anything else as it is.
+[[nodiscard]] CellRef emitBooleanArgument(CompileContext &ctx,
+                                          FrameScope &scope, Chain &chain,
+                                          const CellRef value) {
+  const CellRef passed = newLocal(ctx, scope);
+  const std::array<CellRef, 1> out{passed};
+  const Label done = newLabel(ctx);
+  for (const bool truth : {true, false}) {
+    const Label other  = newLabel(ctx);
+    const CellRef same = op2(
+        ctx, scope, chain, OpcodeKind::Eq, value,
+        emitConstant(ctx, chain, std::string{truth ? kTrueAtom : kFalseAtom}));
+    emitBranchUnless(ctx, chain, same, other);
+    const std::array<CellRef, 1> in{emitConstant(ctx, chain, truth)};
+    appendOp(ctx, chain, OpcodeKind::CopyCellRefs, in, out);
+    emitJump(ctx, chain, done);
+    placeLabel(ctx, chain, other);
+  }
+  const std::array<CellRef, 1> in{value};
+  appendOp(ctx, chain, OpcodeKind::CopyCellRefs, in, out);
+  placeLabel(ctx, chain, done);
+  return passed;
+}
+
+/// A stream of the values of @p value where a routine takes a list: the
+/// elements of a Prolog list, or the one value anything else is.
+[[nodiscard]] CellRef emitListItems(CompileContext &ctx, FrameScope &scope,
+                                    Chain &chain, const CellRef value) {
+  const auto &dims     = ctx.core.dims();
+  const CellRef one    = emitConstant(ctx, chain, std::int64_t{1});
+  const CellRef stream = newLocal(ctx, scope);
+  const CellRef at     = newLocal(ctx, scope);
+  const std::array<CellRef, 1> streamOut{stream};
+  const std::array<CellRef, 1> atOut{at};
+  const auto follow = [&](const CellRef from, const CellRef dimension,
+                          const CellRef to) {
+    const std::array<CellRef, 3> in{from, dimension, one};
+    const std::array<CellRef, 1> out{to};
+    appendOp(ctx, chain, OpcodeKind::Link, in, out);
+  };
+  const auto append = [&](const CellRef item) {
+    const std::array<CellRef, 1> in{item};
+    appendOp(ctx, chain, OpcodeKind::StreamAppend, in, streamOut);
+  };
+  const Label again    = newLabel(ctx);
+  const Label noFields = newLabel(ctx);
+  const Label single   = newLabel(ctx);
+  const Label done     = newLabel(ctx);
+  appendOp(ctx, chain, OpcodeKind::StreamClear, {}, streamOut);
+  const std::array<CellRef, 1> given{value};
+  appendOp(ctx, chain, OpcodeKind::CopyCellRefs, given, atOut);
+  placeLabel(ctx, chain, again);
+  const CellRef cell = op1(ctx, scope, chain, OpcodeKind::Deref, at);
+  const CellRef head = newLocal(ctx, scope);
+  follow(cell, dims.grab, head);
+  emitBranchUnless(ctx, chain,
+                   op2(ctx, scope, chain, OpcodeKind::SameCell, head, head),
+                   noFields);
+  emitBranchUnless(ctx, chain,
+                   op2(ctx, scope, chain, OpcodeKind::Eq, cell,
+                       emitConstant(ctx, chain, std::string{"."})),
+                   single);
+  append(op1(ctx, scope, chain, OpcodeKind::Deref, head));
+  follow(head, dims.step, at);
+  emitJump(ctx, chain, again);
+  placeLabel(ctx, chain, noFields);
+  emitBranchUnless(ctx, chain,
+                   op2(ctx, scope, chain, OpcodeKind::Eq, cell,
+                       emitConstant(ctx, chain, std::string{"[]"})),
+                   single);
+  emitJump(ctx, chain, done);
+  placeLabel(ctx, chain, single);
+  append(cell);
+  placeLabel(ctx, chain, done);
+  return stream;
+}
+
+/// Unifies @p target with an answer from another language: a Boolean is the
+/// atom Vprolog writes it as.
+void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const CellRef target, const CellRef item,
+                     const bool mayBeLazy) {
+  const Label done = newLabel(ctx);
+  if (mayBeLazy) {
+    // One not evaluated is unified as it is: a Boolean it gives later unifies
+    // with the atom.
+    const Label known = newLabel(ctx);
+    emitBranchUnless(ctx, chain, emitIsUnevaluated(ctx, scope, chain, item),
+                     known);
+    emitUnifyOrFail(ctx, scope, chain, target, item);
+    emitJump(ctx, chain, done);
+    placeLabel(ctx, chain, known);
+  }
+  for (const bool truth : {true, false}) {
+    const Label other  = newLabel(ctx);
+    const CellRef same = op2(ctx, scope, chain, OpcodeKind::Eq, item,
+                             emitConstant(ctx, chain, truth));
+    emitBranchUnless(ctx, chain, same, other);
+    emitUnifyOrFail(
+        ctx, scope, chain, target,
+        emitConstant(ctx, chain, std::string{truth ? kTrueAtom : kFalseAtom}));
+    emitJump(ctx, chain, done);
+    placeLabel(ctx, chain, other);
+  }
+  emitUnifyOrFail(ctx, scope, chain, target, item);
+  placeLabel(ctx, chain, done);
+}
+
+} // namespace
+
 void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const PredicateKey &key, const CellRef goal) {
   const ForeignPredicate &foreign = ctx.foreign.at(key);
   const auto args                 = ctx.stdlib.argumentsOf(goal);
-  if (args.empty())
+  if (args.empty() && !foreign.predicate)
     throw LogicRefusal("foreign predicate " + key.display() +
                        " has no argument for its answer");
   const std::string site = render(ctx, goal);
-  auto &arena            = ctx.core.arena();
   const auto streamOf    = [&](const std::optional<CellRef> value) {
     const CellRef stream = newLocal(ctx, scope);
     const std::array<CellRef, 1> out{stream};
@@ -474,17 +672,16 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   };
 
   std::vector<CellRef> actuals;
-  for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+  const std::size_t passed =
+      foreign.predicate ? args.size() : args.size() - std::size_t{1};
+  for (std::size_t i = 0; i < passed; ++i) {
     const auto actual = ctx.stdlib.deref(args[i]);
     if (!actual) throw LogicRefusal("argument of " + site + " is not a cell");
-    const auto kind    = arena.valueKindOf(*actual);
-    const bool numeric = ctx.stdlib.isVar(*actual) ||
-                         kind == xanadu::ValueKind::Int64 ||
-                         kind == xanadu::ValueKind::Double ||
-                         !ctx.stdlib.argumentsOf(*actual).empty();
     CellRef value{};
-    if (ctx.lazy && ctx.stdlib.isVar(*actual) &&
-        i < foreign.lazyFormals.size() && foreign.lazyFormals[i]) {
+    if (foreign.predicate) {
+      value = emitTerm(ctx, scope, chain, *actual);
+    } else if (ctx.lazy && ctx.stdlib.isVar(*actual) &&
+               i < foreign.lazyFormals.size() && foreign.lazyFormals[i]) {
       // A lazy value goes over as it is where the callee takes one.
       value                = newLocal(ctx, scope);
       const Label evaluate = newLabel(ctx);
@@ -501,14 +698,30 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
       give(held);
       emitJump(ctx, chain, done);
       placeLabel(ctx, chain, evaluate);
-      give(emitEval(ctx, scope, chain, *actual, site));
+      give(emitBooleanArgument(
+          ctx, scope, chain,
+          emitBoundVariable(ctx, scope, chain, *actual, site, false)));
       placeLabel(ctx, chain, done);
+    } else if (ctx.stdlib.isVar(*actual)) {
+      value = emitBooleanArgument(
+          ctx, scope, chain,
+          emitBoundVariable(ctx, scope, chain, *actual, site, true));
+    } else if (isArithmetic(ctx, *actual)) {
+      value = emitEval(ctx, scope, chain, *actual, site);
+    } else if (const auto truth = booleanAtom(ctx, *actual)) {
+      value = emitConstant(ctx, chain, *truth);
     } else {
-      value = numeric ? emitEval(ctx, scope, chain, *actual, site)
-                      : emitTerm(ctx, scope, chain, *actual);
+      const bool lazily =
+          i < foreign.lazyFormals.size() && foreign.lazyFormals[i];
+      const CellRef term = emitTerm(ctx, scope, chain, *actual);
+      value = lazily ? term : emitForced(ctx, scope, chain, term, true);
     }
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
-    actuals.push_back(cellPort ? value : streamOf(value));
+    // A routine's stream port takes a list; a function's takes its values.
+    const bool listPort = i < foreign.cellPorts.size() && !cellPort;
+    actuals.push_back(cellPort   ? value
+                      : listPort ? emitListItems(ctx, scope, chain, value)
+                                 : streamOf(value));
   }
 
   const CellRef answer =
@@ -544,11 +757,12 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
       appendOp(ctx, chain, OpcodeKind::CreateClosure, descriptor, closureOut);
     }
     inputs.push_back(closure);
-    const auto mode = static_cast<std::int64_t>(ClosureCallMode::Explicit);
-    inputs.push_back(emitConstant(ctx, chain,
-                                  foreign.lazyAnswers && ctx.lazy
-                                      ? mode | callAnswerLazy | callAnswerEach
-                                      : mode));
+    auto mode = static_cast<std::int64_t>(ClosureCallMode::Explicit);
+    if (ctx.lazy && foreign.lazyAnswers)
+      mode |= callAnswerLazy | callAnswerEach;
+    else if (ctx.lazy && foreign.predicate)
+      mode |= callAnswerLazy;
+    inputs.push_back(emitConstant(ctx, chain, mode));
     inputs.push_back(streamOf(std::nullopt));
     inputs.push_back(
         emitConstant(ctx, chain, static_cast<std::int64_t>(actuals.size())));
@@ -560,6 +774,9 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
              holder ? OpcodeKind::LinkedCallEach : OpcodeKind::ApplyClosure,
              inputs, answerOut);
   }
+
+  // A predicate has bound the goal's variables itself.
+  if (foreign.predicate) return;
 
   CellRef item = answer;
   if (foreign.streamAnswer) {
@@ -579,7 +796,8 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     emitChoice(ctx, chain, next);
   }
   const CellRef target = emitTerm(ctx, scope, chain, args.back());
-  emitUnifyOrFail(ctx, scope, chain, target, item);
+  emitUnifyAnswer(ctx, scope, chain, target, item,
+                  foreign.lazyAnswers && ctx.lazy);
 }
 
 } // namespace zigzag::vortex::logic

@@ -116,7 +116,8 @@
 115 Collect not-mesh-runnable
 116 Keep not-mesh-runnable
 117 LinkedValue not-mesh-runnable
-118 Delay not-mesh-runnable
-119 Force not-mesh-runnable
-120 ForceDeep not-mesh-runnable
-121 UnifyLazy not-mesh-runnable
+118 HostRequest not-mesh-runnable
+119 Delay not-mesh-runnable
+120 Force not-mesh-runnable
+121 ForceDeep not-mesh-runnable
+122 UnifyLazy not-mesh-runnable

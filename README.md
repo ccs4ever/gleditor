@@ -95,6 +95,16 @@ the cell view. For batch and diagnostic options hidden from everyday help, run
 example `./build/xuzz --lens docs --raster`. The query and language tools also offer `--help` and
 headless execution.
 
+`vquery`, `vpl`, `vprolog`, `vlace`, `vicon` and `vagent` programs can call code written in any of
+the six languages. `--library DIR` finds the module `lib:geo` as `geo` with a language's extension
+in that folder, and `--with lib:geo=FILE` names its file:
+
+```sh
+printf 'def pure inc($a: Int): Int := $a + 1;' > geo.vql
+./build/vicon --with lib:geo=geo.vql -e 'import "lib:geo" (inc)
+inc(41)'
+```
+
 The [vagent user guide](docs/vagent-user-guide.md) introduces its typed agent language and explains
 which commands are implemented. Build, check, and run a program with:
 

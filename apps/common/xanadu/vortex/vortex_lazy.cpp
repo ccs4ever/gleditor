@@ -96,59 +96,6 @@ CellRef VortexVM::heldValue(const CellRef cell) const {
   return term || lazyCell(*named) ? *named : cell;
 }
 
-std::optional<KeptTerm> VortexVM::keepTerm(const CellRef cell) const {
-  const auto &arena = core_.arena();
-  const auto &dims  = core_.dims();
-  const auto rootOf = [&](const CellRef part) {
-    const CellRef master = arena.cloneMaster(part, dims.clone).value_or(part);
-    const CellRef value  = settledValue(master).value_or(master);
-    return arena.cloneMaster(value, dims.clone).value_or(value);
-  };
-  const auto isTerm = [&](const CellRef root) {
-    return arena.linked(root, dims.grab, DimVector::POS) &&
-           !getOpcodeKind(root) && !isClosureValueRoot(core_, root);
-  };
-  const CellRef first = rootOf(cell);
-  if (!isTerm(first)) return std::nullopt;
-  KeptTerm kept;
-  std::vector<CellRef> roots{first};
-  kept.parts.push_back({.value = core_.render(first), .parent = 0});
-  for (std::size_t index = 0; index < roots.size(); ++index) {
-    if (!isTerm(roots[index])) continue;
-    for (auto field   = arena.linked(roots[index], dims.grab, DimVector::POS);
-         field; field = arena.linked(*field, dims.step, DimVector::POS)) {
-      // The work budget ends a walk of a term linked into itself.
-      arena.consumeWork();
-      roots.push_back(rootOf(*field));
-      kept.parts.push_back(
-          {.value = core_.render(roots.back()), .parent = index});
-    }
-  }
-  return kept;
-}
-
-CellRef VortexVM::remintTerm(const KeptTerm &kept) {
-  auto &arena      = core_.arena();
-  const auto &dims = core_.dims();
-  std::vector<CellRef> cells;
-  cells.reserve(kept.parts.size());
-  for (std::size_t index = 0; index < kept.parts.size(); ++index) {
-    const auto &part = kept.parts[index];
-    cells.push_back(arena.makeCell());
-    if (part.value)
-      core_.writeValue(cells.back(), 0, std::nullopt, *part.value);
-    if (index == 0) continue;
-    // A term's fields stand next to each other, so the one before is either
-    // the field before this one or part of another term.
-    const bool next = index > 1 && kept.parts[index - 1].parent == part.parent;
-    zigzag::expectWritten(next ? arena.link(cells[index - 1], dims.step,
-                                            DimVector::POS, cells[index])
-                               : arena.link(cells[part.parent], dims.grab,
-                                            DimVector::POS, cells[index]));
-  }
-  return cells.front();
-}
-
 CellRef VortexVM::makeLazy(const CellRef code) {
   auto &arena        = core_.arena();
   const DimRef dim   = core_.mintThunkDimension();

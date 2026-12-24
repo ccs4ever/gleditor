@@ -206,10 +206,14 @@ void VQLCompiler::emitFused(
   // them in: everything from the first item, then from the second.
   const auto run = [&](const auto &self, const std::size_t stage,
                        const CellRef item) -> void {
+    // Each answer of a lazy stage comes evaluated to its outermost layer.
+    const bool lazy = stage != 0 && lazyBefore(stage - 1);
     if (stage == stages.size()) {
-      sink(item);
+      sink(lazy ? emitForce(item, false) : item);
       return;
     }
+    const auto looked =
+        lazy && !stages[stage].position ? emitForce(item, false) : item;
     // A backtracking stage's answers come one per success: the choice point
     // here is where its exhaustion goes on, past the Fail that asks it for
     // the next answer once this one's items are through.
@@ -227,8 +231,8 @@ void VQLCompiler::emitFused(
         ~RestoreContext() { context = saved; }
       };
       const RestoreContext restore{ambientContext_, ambientContext_};
-      ambientContext_ = item;
-      outputs         = stages[stage].emit(item);
+      ambientContext_ = looked;
+      outputs         = stages[stage].emit(looked);
     }
     // A stage answers cells, streams or a cell left empty (a predicate that
     // dropped its item); each is read as a stream of what it holds, as an
@@ -238,7 +242,7 @@ void VQLCompiler::emitFused(
     const auto iterator = core_.arena().makeCell();
     emitOutput(begin, iterator);
     emitIteratorLoop(iterator, [&](const CellRef next) {
-      self(self, stage + 1, lazyBefore(stage) ? emitForce(next, false) : next);
+      self(self, stage + 1, stages[stage].keepsItem ? item : next);
     });
     if (resume) {
       emitOp(OpcodeKind::Fail, "#FUSED_NEXT_ANSWER");

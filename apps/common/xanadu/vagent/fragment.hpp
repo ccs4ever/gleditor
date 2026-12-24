@@ -127,7 +127,7 @@ struct PendingStatic {
 struct ImportLinkSite {
   zigzag::CellRef holder{};
   zigzag::vortex::abi::ModuleId id;
-  std::string key;
+  zigzag::vortex::abi::ExportKey key;
 };
 
 struct FragmentContext {

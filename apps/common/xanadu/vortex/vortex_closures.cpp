@@ -104,7 +104,8 @@ std::optional<std::string> claimedTag(const VortexCore &core,
                                ? SIZE_MAX
                                : std::max<std::size_t>(4096, byteLimit * 4)});
   if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
-    throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted");
+    throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted",
+                                  BudgetDimension::Fuel);
   if (claim != zigzag::RuntimeObjectClaimResult::Claimed) return std::nullopt;
   const auto kindCell = arena.linked(root, *dimension, DimVector::POS);
   if (!kindCell) return std::nullopt;
@@ -479,8 +480,8 @@ readClosureActualNames(ArenaManifold &arena,
           arena, slot, *runtimeObjectClaim,
           {.maxRootRelations = relationLimit, .maxMappingWork = mappingWork});
       if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
-        throw zigzag::BudgetExhausted(
-            "Vortex evaluation work budget exhausted");
+        throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted",
+                                      BudgetDimension::Fuel);
       if (claim != zigzag::RuntimeObjectClaimResult::NoClaim)
         return std::unexpected(closureError(
             "closure actual name must be an unclaimed plain String cell"));
@@ -628,9 +629,13 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
     savepoint.commit();
     return root;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return std::unexpected(closureError(error.what()));
   }
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -815,6 +820,8 @@ VortexVM::closureDescriptor(const CellRef root) const try {
     return fail(valid.error().message);
   return parsed;
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -1018,6 +1025,8 @@ VortexVM::closureValue(const CellRef root) const try {
                       .captures   = std::move(environment)};
   return result;
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -1175,6 +1184,8 @@ VortexVM::closureReferences(const CellRef root) const try {
   if (!descriptorWalk) return std::unexpected(descriptorWalk.error());
   return references;
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 

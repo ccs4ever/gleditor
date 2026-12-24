@@ -594,8 +594,7 @@ VPL's array operations are the most natural fit: an operation over disjoint inde
 embarrassingly parallel with no cross-element arena writes. VPL (`vpl/compiler.cpp:1121` spawns
 `"main"`) exposes parallelism *implicitly* through its existing array verbs — `map`/`filter`/`fold`
 over a lattice grid simply fan disjoint chunks across workers when the array exceeds a configured
-threshold (`vortex.parallel_threshold` in `system://settings`), each chunk on a worker arena over
-the shared base. The language gains no new surface syntax in the first instance; the array verbs it
+threshold, each chunk on a worker arena over the shared base. The language gains no new surface syntax in the first instance; the array verbs it
 already has become parallel. This is the right default for an APL/J-style language where the
 programmer thinks in whole-array operations and expects the runtime to find the parallelism. An
 explicit opt-out (force-serial) is the only new knob a VPL author needs, for debugging determinism.
@@ -776,7 +775,7 @@ a shared arena faster but by never sharing a mutable arena.
    negation) under TSan.
 
 Every stage keeps `make -j$(nproc) check` and `make -j$(nproc) test` green, routes every tunable
-(`vortex.worker_threads`, `vortex.parallel_threshold`, the vprolog parallel-search flag) through
+(`vortex.worker_threads`, the vprolog parallel-search flag) through
 `defaultSettingSpecs()`/`getSetting` in `system://settings`, and leaves the on-disk invariants
 untouched. Determinism and thread safety are tests in CI-runnable form, not claims.
 

@@ -1238,6 +1238,14 @@ capacities and goals. A capacity method can be qualified when used capacities ha
 name. Native skill bindings use qualified names too, so host and source must agree on the artifact's
 module identity.
 
+`vagent check` and `vagent run` find the source of an imported module by `--with PATH=FILE` or
+`--library DIR`, both repeatable: `--with lib:geo=geo.vql` names one file, and `--library modules`
+finds `lib:geo` as `modules/geo` with the extension of whichever of the six Vortex languages it is
+written in. An agent calls such a module's exports by name, wherever they are written, and a module
+written in VAgent has to open with the `module` line that its importers use. What such an export
+writes is printed once the turn that called it has finished, and a turn that fails prints nothing.
+An export that reads input fails the turn, since an agent is told things by events.
+
 `vagent run` builds the program's module and loads it in process: it finishes, publishes and
 instantiates the module in a module-ABI context, then registers the instance's agent. It does not
 publish the module to a store or a package, and it provides no artifact loading or native binding
@@ -1948,9 +1956,10 @@ Use the implementation's tests and progress record to determine which stage has 
 not infer that a feature executes because its syntax is accepted. In particular, static checking
 neither sends messages nor starts agents, devices, timers or a network listener.
 
-The checker currently handles standalone source units. Cross-file imports are refused; standard
-module aliases/selectors and global goal/plan templates checked in an adopting agent's scope still
-have known checking gaps. Acceptance of those forms is not yet a complete conformance check. See the
+The checker currently handles one source unit at a time. An import of another file needs `--with` or
+`--library` to say where it is, and gives callable exports, not declarations; standard module
+aliases/selectors and global goal/plan templates checked in an adopting agent's scope still have
+known checking gaps. Acceptance of those forms is not yet a complete conformance check. See the
 [implementation progress record](../design/vagent-implementation.md) for the remaining work and
 verified test results.
 

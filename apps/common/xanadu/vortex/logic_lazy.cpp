@@ -11,6 +11,8 @@
  */
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -29,26 +31,49 @@ constexpr std::string_view kLazyFrame = "$lazy";
 
 /// Goals with an effect. A lazy goal runs at a time the program does not say,
 /// and again after backtracking, so it may have none.
-constexpr std::array<std::string_view, 16> kEffects{
-    "assert", "asserta", "assertz", "retract",  "retractall", "write",
-    "print",  "nl",      "format",  "writeq",   "read",       "consult",
-    "halt",   "put",     "tab",     "write_ln",
+constexpr std::array<std::string_view, 17> kEffects{
+    "assert", "asserta", "assertz", "retract", "retractall", "write",
+    "print",  "nl",      "format",  "writeq",  "read",       "consult",
+    "halt",   "put",     "tab",     "writeln", "put_char",
 };
 
-/// Refuses the first goal in @p goal that has an effect, looking through
-/// conjunction and negation. A predicate the program defines is its own.
-void refuseEffects(const CompileContext &ctx, const CellRef goal) {
+/// The goals whose arguments, or the one at @p goalAt, are goals too.
+struct GoalOfGoals {
+  std::string_view name;
+  std::size_t arity;
+  std::optional<std::size_t> goalAt{};
+};
+constexpr std::array<GoalOfGoals, 9> kGoalsOfGoals{{
+    {.name = ",", .arity = 2},
+    {.name = ";", .arity = 2},
+    {.name = "->", .arity = 2},
+    {.name = "\\+", .arity = 1},
+    {.name = "once", .arity = 1},
+    {.name = "ignore", .arity = 1},
+    {.name = "forall", .arity = 2},
+    {.name = "call", .arity = 1},
+    {.name = "findall", .arity = 3, .goalAt = 1},
+}};
+
+/// Refuses the first goal in @p goal that has an effect, looking into the
+/// goals that take goals. A predicate the program defines is its own.
+void refuseEffects(const CompileContext &ctx, const CellRef goal,
+                   const bool library) {
   const auto functor = ctx.stdlib.functorOf(goal);
-  if (!functor) return;
+  if (!functor || ctx.stdlib.isVar(goal)) return;
   const auto args = ctx.stdlib.argumentsOf(goal);
-  if (hasUserClauses(ctx, PredicateKey{*functor, args.size()})) return;
+  if (predicateOrigin(ctx, PredicateKey{*functor, args.size()}, library))
+    return;
   if (std::ranges::contains(kEffects, std::string_view{*functor}))
     throw LogicRefusal("lazy/2 cannot run " + *functor + "/" +
                        std::to_string(args.size()) +
                        ", which has an effect: a lazy goal runs when its value "
                        "is first read, and again after backtracking");
-  if (*functor == "," || *functor == "\\+")
-    for (const CellRef arg : args) refuseEffects(ctx, arg);
+  for (const auto &[name, arity, goalAt] : kGoalsOfGoals) {
+    if (name != *functor || arity != args.size()) continue;
+    for (std::size_t at = 0; at < args.size(); ++at)
+      if (!goalAt || *goalAt == at) refuseEffects(ctx, args[at], library);
+  }
 }
 
 /// The variables of @p goal other than @p answer, dereferenced, each once.
@@ -67,14 +92,17 @@ std::vector<CellRef> capturesOf(CompileContext &ctx, const CellRef goal,
 /// @p answer out.
 CellRef lazyGoalClosure(CompileContext &ctx, const CellRef goal,
                         const CellRef answer,
-                        const std::vector<CellRef> &captures) {
+                        const std::vector<CellRef> &captures,
+                        const bool library) {
   const auto reserved = ctx.vm.reserveFrameDescriptor();
   if (!reserved)
     throw LogicRefusal("cannot reserve a frame for a lazy goal: " +
                        reserved.error().message);
   FrameScope scope;
-  scope.predicate = PredicateKey{std::string(kLazyFrame), captures.size()};
-  scope.failOp    = makeFailOp(ctx);
+  scope.descriptor = *reserved;
+  scope.library    = library;
+  scope.predicate  = PredicateKey{std::string(kLazyFrame), captures.size()};
+  scope.failOp     = makeFailOp(ctx);
   for (const CellRef variable : captures)
     scope.variableSlots.emplace(variable, newLocal(ctx, scope));
   scope.barrier = newLocal(ctx, scope);
@@ -170,10 +198,11 @@ void emitLazyGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                        "gives a value");
   if (!ctx.stdlib.functorOf(args[1]) || ctx.stdlib.isVar(args[1]))
     throw LogicRefusal("the second argument of lazy/2 is a goal, written out");
-  refuseEffects(ctx, args[1]);
+  refuseEffects(ctx, args[1], scope.library);
 
-  const auto captures      = capturesOf(ctx, args[1], *answer);
-  const CellRef descriptor = lazyGoalClosure(ctx, args[1], *answer, captures);
+  const auto captures = capturesOf(ctx, args[1], *answer);
+  const CellRef descriptor =
+      lazyGoalClosure(ctx, args[1], *answer, captures, scope.library);
   std::vector<CellRef> inputs{descriptor};
   for (const CellRef variable : captures) {
     const CellRef slot   = variableSlot(ctx, scope, chain, variable);

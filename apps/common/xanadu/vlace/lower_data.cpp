@@ -578,6 +578,10 @@ Lowered<Operand> lowerCons(LowerContext &ctx, const EBinOp &e, SourceLocation) {
   return buildCons(ctx, heads, tail);
 }
 
+Lowered<Operand> forwardSlot(LowerContext &ctx, const Operand value) {
+  return emitForwarder(ctx, value);
+}
+
 Lowered<Operand> makeTerm(LowerContext &ctx, std::string_view tag,
                           std::span<const Operand> fields, SourceLocation) {
   if (fields.empty()) return atomFor(ctx, tag);

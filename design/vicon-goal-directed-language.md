@@ -271,10 +271,11 @@ ______________________________________________________________________
 
 ### 5.1 `if`/`then`/`else`, `while`, `until`, `every`
 
-Each is a `std:goal` routine taking its sub-expressions as **operand cells on the Inputs Wing**
-(`+d.grab`, chained on `+d.step`) — Vortex's ordinary dual-wing calling convention, which is why a
-control structure needs no special opcode. The routine resumes an operand's generator and reacts to
-whether a result came back:
+The compiler emits each one inline: it resumes a sub-expression's generator and reacts to whether a
+result came back. The `std:goal` exports of the same names are the forms another language calls: each
+takes its sub-expressions as **functions of no arguments**, which succeed by answering a cell and fail
+by answering none, and answers when the whole structure has run (`if` with the chosen arm's first
+result, `while` and `until` with how often the body ran, `every` with a list of all the results):
 
 - **`if e1 then e2 else e3`**: resume `e1` once. If it produced a result, run `e2`; else run `e3`.
   The result of the `if` is the result of whichever arm ran. With no `else`, a failing `e1` makes
@@ -417,7 +418,7 @@ metacircular construction in an `ArenaManifold`). The package exports:
   `limit` (`e \ n`), `repeat` (produce one value forever — the unbounded `|repeat`), `seq` (the
   integer sequence from `i` by `k`, unbounded).
 - **Control**: `if`, `while`, `until`, `every`, `case` (Icon's `case … of`, which is sugar over `|`
-  and `cmp`). Each takes its arms on the Inputs Wing (§5.1).
+  and `cmp`). Each takes its arms as functions (§5.1).
 - **String scanning**: `scan` (establish `s ? e`), `subject`, `pos`, `tab`, `move`, `find`, `match`,
   `many`, `upto`, `any`, `bal`. All produce ephemeral quoting cells via `value()` and backtrack
   `&pos` via the trail (§6.2).

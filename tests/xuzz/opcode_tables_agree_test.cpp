@@ -152,6 +152,7 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
   case OpcodeKind::LinkedValue:
+  case OpcodeKind::HostRequest:
   case OpcodeKind::Delay:
     return OutputPublication::Reference;
   case OpcodeKind::BoxScalar:
@@ -202,6 +203,7 @@ constexpr bool expectedRawOperandSnapshot(const OpcodeKind kind) {
   case OpcodeKind::ScopedChoice:
   case OpcodeKind::RelationNext:
   case OpcodeKind::Keep:
+  case OpcodeKind::HostRequest:
   case OpcodeKind::Delay:
     return true;
   default:
@@ -273,7 +275,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
   }
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
-      15U);
+      16U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::AtomicReference)],
             2U);
@@ -284,7 +286,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
                 OutputPublication::Structural)],
             3U);
   EXPECT_EQ(typedCarriers, 5U);
-  EXPECT_EQ(rawSnapshots, 12U);
+  EXPECT_EQ(rawSnapshots, 13U);
   EXPECT_EQ(frameRows, 10U);
   EXPECT_EQ(probeRows, 2U);
 }

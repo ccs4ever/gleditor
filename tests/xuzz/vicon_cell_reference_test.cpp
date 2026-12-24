@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/goal_results.hpp"
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
@@ -93,7 +94,7 @@ TEST(ViconCellReferenceTest,
   const auto gen      = h.yieldsCells(alpha, beta);
 
   const auto values =
-      h.stdlib.goalResults(gen.entry, gen.out, h.stdlib.goalHaltOp());
+      test_support::goalResults(h.core, h.stdlib, gen.entry, gen.out);
   ASSERT_EQ(values.size(), 2U);
   EXPECT_EQ(values[0], h.reference(alpha));
   EXPECT_EQ(values[1], h.reference(beta));
@@ -144,18 +145,14 @@ TEST(ViconCellReferenceTest, AnIntegerEqualToACellNumberNamesNoCell) {
   const CellRef b = h.arena.makeCell("b");
   ASSERT_TRUE(h.arena.link(a, h.core.dims().step, DimVector::POS, b));
 
-  EXPECT_TRUE(
-      h.abi.call("std:goal", "bang", {static_cast<std::int64_t>(a)}).empty());
-  const auto gen = h.yieldsCells(a, b);
-  EXPECT_TRUE(
-      h.abi
-          .call("std:goal", "every",
-                {static_cast<std::int64_t>(gen.entry), h.reference(gen.out)})
-          .empty());
-  const auto every = h.abi.call("std:goal", "every",
-                                {h.reference(gen.entry), h.reference(gen.out)});
-  ASSERT_EQ(every.size(), 1U);
-  ASSERT_TRUE(std::holds_alternative<CellReference>(every.front()));
+  // bang reads the number as the cell that holds it: a rank of one.
+  const auto bang =
+      h.abi.call("std:goal", "bang", {static_cast<std::int64_t>(a)});
+  ASSERT_EQ(bang.size(), 1U);
+  const auto items = test_support::rankValues(
+      h.core, std::get<CellReference>(bang.front()).cell, h.core.dims().step);
+  ASSERT_EQ(items.size(), 1U);
+  EXPECT_NE(items.front(), h.reference(a));
 }
 
 // The driver spells a reference result with the one shared spelling and a
@@ -191,7 +188,7 @@ TEST(ViconCellReferenceTest, AYieldedReferenceRelocatesWhenPromoted) {
   const CellRef other = h.arena.makeCell("other");
   const auto gen      = h.yieldsCells(named, other);
   const auto values =
-      h.stdlib.goalResults(gen.entry, gen.out, h.stdlib.goalHaltOp());
+      test_support::goalResults(h.core, h.stdlib, gen.entry, gen.out);
   ASSERT_EQ(values.size(), 2U);
   const auto *yielded = std::get_if<CellReference>(&values.front());
   ASSERT_NE(yielded, nullptr);

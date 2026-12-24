@@ -439,7 +439,9 @@ enum class OpcodeKind : std::uint8_t {
   // ext.linked-calls, the caller's side of the hand-back (115): opens a
   // collection that outlives backtracking. In: the alternative op (the
   // collection's end, as Choice's), the mode (0: the kept cells as a stream,
-  // 1: how many were kept) and a limit (0: none). Out: the result. It pushes
+  // 1: how many were kept, 2: each kept cell copied as the term it was then,
+  // its unbound variables fresh) and a limit (0: none). Out: the result. It
+  // pushes
   // a sentinel choice point whose alternative is the end; Keep adds to the
   // collection, and when backtracking reaches the sentinel (every answer
   // read, or the limit met) the result is written and the run goes on at the
@@ -464,6 +466,15 @@ enum class OpcodeKind : std::uint8_t {
   // integers.
   LinkedValue,
 
+  // What a program asks its host to do: print a text, read a line, or
+  // anything else the host offers by name. In: the service's name, a constant
+  // text of the program, so what a module may ask is known before it runs;
+  // then the cells the request passes. Out: a reference to the host's answer,
+  // absent when it gives none, or nothing. A host that must answer later stops
+  // the run here (ExecutionResult::waiting) and continues it with
+  // VortexVM::answerRequest. Backtracking takes back the answer, never what
+  // the host did. Appended to preserve persisted opcode-kind integers.
+  HostRequest,
   // ext.lazy: a fresh suspended lazy value. In: one closure handle that takes
   // no argument. Out: a reference to a new cell whose scalar is the state
   // (lazy_value.hpp) and whose +d.thunk names the closure. Appended to

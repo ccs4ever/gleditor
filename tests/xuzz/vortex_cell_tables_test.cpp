@@ -67,6 +67,22 @@ TEST(VortexCellTablesTest, TheMacroDeclaresTwentyRowsInTwentyOneMembers) {
   EXPECT_EQ(backingKeyed.size(), 8U);
 }
 
+TEST(VortexCellTablesTest, AReleasedOpsNumberIsNoInstructionAgain) {
+  // A run mints the trampolines its calls enter through. Backtracking past one
+  // gives its number back, and what is minted there next is a plain cell.
+  Rig rig;
+  const auto kept   = rig.vm.mintOpcode(OpcodeKind::Halt);
+  const auto cursor = rig.vm.spawnCursor(kept, "released op");
+  rig.vm.pushChoicePoint(cursor, kept);
+  const auto released = rig.vm.mintOpcode(OpcodeKind::Halt);
+  ASSERT_TRUE(rig.vm.hasOpcodeKind(released));
+  ASSERT_TRUE(rig.vm.backtrack(cursor));
+  EXPECT_TRUE(rig.vm.hasOpcodeKind(kept));
+  EXPECT_FALSE(rig.vm.hasOpcodeKind(released));
+  ASSERT_EQ(rig.arena.makeScalarCell(std::int64_t{7}), released);
+  EXPECT_FALSE(rig.vm.hasOpcodeKind(released));
+}
+
 TEST(VortexCellTablesTest, ForgetCellsErasesAKeyFromEveryTable) {
   Rig rig;
   const auto key   = rig.arena.makeCell("trampoline cell");

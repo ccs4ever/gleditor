@@ -147,4 +147,58 @@ TEST(VprologLazyTest, AnOrdinaryListIsNotLimited) {
             Answers{"200"});
 }
 
+TEST(VprologLazyTest, TheLibraryReadsAsMuchAsItNeeds) {
+  Session s;
+  // A comparison and a sort read all of it.
+  EXPECT_EQ(s.ask("", "lazy(_A, _A is 1 + 1), compare(X, _A, 3)"),
+            Answers{"<"});
+  EXPECT_EQ(s.ask("", "lazy(_A, _A is 1 + 1), _A == 2, X = yes"),
+            Answers{"yes"});
+  EXPECT_EQ(s.ask("", "lazy(_A, _A = f(_B)), lazy(_B, _B is 2 * 2), "
+                      "_A @> f(3), X = yes"),
+            Answers{"yes"});
+  EXPECT_EQ(s.ask("", "lazy(_A, _A is 1 + 1), msort([3, _A, 1], X)"),
+            Answers{"[1, 2, 3]"});
+  EXPECT_EQ(s.ask("", "lazy(_A, _A is 1 + 1), sort([3, _A, 2, 1], X)"),
+            Answers{"[1, 2, 3]"});
+  EXPECT_EQ(s.ask("by(O, A, B) :- compare(O, B, A).\n",
+                  "lazy(_A, _A is 1 + 1), predsort(by, [3, _A, 1], X)"),
+            Answers{"[3, 2, 1]"});
+  // A type test reads its outermost layer only.
+  EXPECT_EQ(s.ask("", "lazy(_A, _A is 1 + 1), integer(_A), X = yes"),
+            Answers{"yes"});
+  EXPECT_EQ(s.ask("", "lazy(_B, _B is 1 // 0), lazy(_A, _A = f(_B)), "
+                      "compound(_A), callable(_A), X = yes"),
+            Answers{"yes"});
+  EXPECT_EQ(s.ask("", "lazy(_B, _B is 1 // 0), lazy(_A, _A = f(_B)), "
+                      "functor(_A, X, _)"),
+            Answers{"f"});
+  EXPECT_EQ(s.ask("", "lazy(_A, _A = f(7, b)), _A =.. [_, X | _]"),
+            Answers{"7"});
+  // findall's copy outlives the backtracking that takes the value back.
+  EXPECT_EQ(s.ask("", "findall(_Y, (member(_N, [1, 2, 3]), "
+                      "lazy(_Y, _Y is _N * 10)), X)"),
+            Answers{"[10, 20, 30]"});
+  // A goal that is itself lazy is evaluated to be called.
+  EXPECT_EQ(s.ask("one(1).\n", "lazy(_G, _G = one(X)), call(_G)"),
+            Answers{"1"});
+  EXPECT_EQ(s.ask("", "lazy(_L, _L = [4, 5]), last(_L, X)"), Answers{"5"});
+}
+
+TEST(VprologLazyTest, AnEffectIsFoundInsideAGoalOfGoals) {
+  Session s;
+  for (const std::string goal :
+       {"(true ; write(a))", "(true -> write(a) ; true)", "once(write(a))",
+        "ignore(nl)", "forall(true, write(a))", "call(write(a))",
+        "findall(_Z, write(a), _)", "\\+ write(a)"}) {
+    const auto said = s.ask("", "lazy(_Y, " + goal + "), X = 1");
+    ASSERT_EQ(said.size(), 1U) << goal;
+    EXPECT_NE(said.front().find("which has an effect"), std::string::npos)
+        << goal << ": " << said.front();
+  }
+  // A term that only looks like one is no goal.
+  EXPECT_EQ(s.ask("", "lazy(_Y, findall(_Z, _Z = write(a), _Y)), X = 1"),
+            Answers{"1"});
+}
+
 } // namespace

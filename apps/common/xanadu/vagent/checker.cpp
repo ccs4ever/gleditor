@@ -156,6 +156,8 @@ struct Function {
   bool pure{false};
   bool variadic{false};
   const Decl *declaration{};
+  // An imported predicate, whose call predicateArguments() checks.
+  const ImportedExport *predicate{};
 };
 
 class Checker {
@@ -276,6 +278,11 @@ private:
                 bool required);
   Type recover(const Expr &expression, Type value, Environment &env,
                Context context);
+  // The arguments of a call of an imported predicate, and its answer: whether
+  // it holds, or the one argument the call leaves open.
+  Type predicateArguments(const Expr &expression,
+                          const ImportedExport &predicate, Environment &env,
+                          Context context);
   void actionAllowed(const Expr &expression, Context context);
   // std:meta's checker-level special forms (§6.1, phase 3): `run` and
   // `reify` are not signature rows — run's second operand is the
@@ -938,9 +945,12 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
   // A module import's export (OAF-23), opaque-impure like a member call
   // unless its module says that it has no effect.
   if (!qualifier)
-    if (const auto found = foreign_.find(name); found != foreign_.end())
-      return builtin(found->second.parameters, found->second.result,
-                     found->second.pure);
+    if (const auto found = foreign_.find(name); found != foreign_.end()) {
+      auto exported = builtin(found->second.parameters, found->second.result,
+                              found->second.pure);
+      if (found->second.predicate) exported->predicate = &found->second;
+      return exported;
+    }
   if (!qualifier || *qualifier == "std:agent") {
     if (name == "text") return builtin({any}, named("Str"));
     if (name == "intentions") return builtin({}, list(named("Intention")));
@@ -1177,6 +1187,35 @@ void Checker::arguments(const Expr &expression, const std::vector<Type> &types,
       expectType(actual, types[i], expression.children[i + 1]->loc);
   }
 }
+Type Checker::predicateArguments(const Expr &expression,
+                                 const ImportedExport &predicate,
+                                 Environment &env, Context context) {
+  const auto count = expression.children.size() - 1;
+  require(count == predicate.parameters.size() ||
+              std::ranges::contains(predicate.otherArities, count),
+          DiagnosticCode::TypeMismatch,
+          "no predicate of this name takes this many arguments",
+          expression.loc);
+  std::size_t open = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto &argument = *expression.children[i + 1];
+    if (isOpenArgument(argument)) {
+      ++open;
+      continue;
+    }
+    const auto actual = infer(argument, env, operand(context));
+    require(actual.arguments.empty() &&
+                (actual.name == "Int" || actual.name == "Float" ||
+                 actual.name == "Bool" || actual.name == "Str" ||
+                 actual == unknown),
+            DiagnosticCode::TypeMismatch,
+            "a predicate takes an Int, a Float, a Bool or a Str", argument.loc);
+  }
+  require(open <= 1, DiagnosticCode::TypeMismatch,
+          "an agent leaves at most one argument of a predicate open",
+          expression.loc);
+  return named(open == 0 ? "Bool" : "Int");
+}
 Checker::MetaForm Checker::metaForm(const Expr &callee) const {
   std::string_view name;
   std::optional<std::string_view> qualifier;
@@ -1310,7 +1349,11 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
       infer(*expression.children[i], env, operand(context));
     return unknown;
   }
-  arguments(expression, signature->parameters, env, context);
+  if (signature->predicate)
+    signature->result =
+        predicateArguments(expression, *signature->predicate, env, context);
+  else
+    arguments(expression, signature->parameters, env, context);
   if ((context.pure || context.readonly) && !signature->pure)
     report(DiagnosticCode::ImpureCondition,
            "called method is not transitively pure", expression.loc);

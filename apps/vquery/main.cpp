@@ -23,6 +23,7 @@
 
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
@@ -136,7 +137,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
       pastDoubleDash = true;
       continue;
     }
-    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg);
+    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg) ||
+                      std::ranges::contains(xanadu::kModuleValueOptions, arg);
     for (const auto &opt : valueOptions) {
       if (arg == opt) {
         isValueOpt = true;
@@ -264,6 +266,7 @@ int main(int argc, char *argv[]) {
       .help("Paths to input xanadoc/slice stores (primary store first)")
       .remaining();
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     auto args = reorderArgs(argc, argv);
@@ -349,7 +352,13 @@ int main(int argc, char *argv[]) {
               << " holds no text, so results will have none; pass "
                  "--permascroll with the one the store was written against\n";
   }
-  xanadu::MultiStoreCoordinator coordinator;
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vquery: " << modules.error() << "\n";
+    return 1;
+  }
+  xanadu::MultiStoreCoordinator coordinator(modules->core());
 
   std::string primaryPath;
   if (!storePaths.empty()) {
@@ -442,8 +451,15 @@ int main(int argc, char *argv[]) {
     // query; a one-shot run finds them unchanged.
     (void)limits.refresh();
     limits.get().apply(engine);
-    zigzag::vortex::VortexVM vm(coordinator.core());
-    limits.get().apply(vm);
+    modules->apply(limits.get());
+    if (const auto provided =
+            modules->provide(xanadu::ModuleLanguage::Vql, qStr);
+        !provided) {
+      std::cerr << "Query failed: " << provided.error() << "\n";
+      return false;
+    }
+    // Only the VM of the modules' context can call into them.
+    auto &vm = modules->vm();
     xanadu::vql::QueryExecutionOptions executionOptions;
     executionOptions.mode = xanadu::vql::QueryExecutionMode::Vortex;
     xanadu::vql::QueryExecutor executor(engine, vm, executionOptions);
@@ -734,8 +750,11 @@ int main(int argc, char *argv[]) {
     } else if (line.starts_with(":asm ")) {
       std::string q = line.substr(5);
       try {
-        zigzag::vortex::VortexVM vm(coordinator.core());
-        xanadu::vql::VQLCompiler comp(coordinator.core(), vm);
+        if (const auto provided =
+                modules->provide(xanadu::ModuleLanguage::Vql, q);
+            !provided)
+          throw std::runtime_error(provided.error());
+        xanadu::vql::VQLCompiler comp(coordinator.core(), modules->vm());
         auto res = comp.compile(q);
         if (res.success) {
           std::cout << res.disassembly << "\n";

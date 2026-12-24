@@ -895,17 +895,13 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                      {.expectedTypes = {"integer", "integer", "integer"},
                       .defaultValues = {std::int64_t{26}, std::int64_t{26},
                                         std::int64_t{26}}}}},
-        {.name    = std::string(settings::kVortexWorkerThreads),
-         .notes   = "Vortex worker thread count for data-parallel execution; 0 "
-                    "probes hardware_concurrency, 1 is caller-only",
+        {.name = std::string(settings::kVortexWorkerThreads),
+         .notes =
+             "Vortex worker thread count for query batches and parallel logic "
+             "search; 0 "
+             "probes hardware_concurrency, 1 is caller-only",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{0}}}}},
-        {.name    = std::string(settings::kVortexParallelThreshold),
-         .notes   = "Minimum element count before Vortex data-parallel "
-                    "map/filter/fold fans across workers; smaller arrays run "
-                    "serially",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{1024}}}}},
         {.name  = std::string(settings::kVortexOrParallelSearch),
          .notes = "Opt-in: run vprolog OR-parallel logic search across worker "
                   "contexts (independent goals on private arenas, merged by "

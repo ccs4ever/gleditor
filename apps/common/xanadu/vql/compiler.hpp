@@ -479,6 +479,13 @@ private:
     /// items are evaluated to their outermost layer before anything reads
     /// them, and what is kept is evaluated in full.
     bool lazy{false};
+    /// A step from an argument of a term to its neighbour or its term: that
+    /// link is the position's, the cell a lazy argument stands in, and not
+    /// its value's, so nothing is evaluated for it.
+    bool position{false};
+    /// Answers the item it was given or nothing, so what a later step starts
+    /// from is that item's own cell, not the value the stage looked at.
+    bool keepsItem{false};
   };
   /// Evaluates the lazy value @p item may be, whole when @p deep; one whose
   /// body fails goes on to the next answer, as an empty step does.
@@ -1347,7 +1354,7 @@ private:
   struct PendingLinkSite {
     zigzag::CellRef holder;
     zigzag::vortex::abi::ModuleId id;
-    std::string key;
+    zigzag::vortex::abi::ExportKey key;
   };
   std::vector<PendingLinkSite> pendingLinkSites_;
   /// Whether the frame being compiled may be replaced by a call. A guard it

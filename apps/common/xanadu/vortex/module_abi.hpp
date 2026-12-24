@@ -737,9 +737,20 @@ struct RuntimeOptions {
   RuntimeLimits limits; ///< §7.8: read from system://settings by the host
 };
 struct ContextBase; ///< module_builder.hpp: a Manifold, its reader, a hook
+/// Whether the host grants what the module at a path requests to a plain run
+/// that calls into it (extensions §9.3). A plain run has no instantiate to
+/// carry grants, so the context asks, once for each request.
+using CapabilityDecision =
+    std::function<bool(const ModulePath &, const CapabilityRequest &)>;
 /// One base, fixed for the context; none for a base-less arena.
 struct ContextOptions {
   const ContextBase *base{nullptr};
+  /// None: every request is refused, and with a required one the call.
+  CapabilityDecision grantToPlainRun;
+  /// The host works in this context's arena itself, as a program's compiler
+  /// and plain runs do: a cell no handle names may be in use, so the context
+  /// never reclaims one.
+  bool hostUsesArena{false};
 };
 /// Which opcodes an instance may run (ext.sandbox, extensions §4.3). The
 /// predicate is one function (module_sandbox.hpp), shared with ext.targets.

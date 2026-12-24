@@ -1590,7 +1590,21 @@ describe(const OpcodeKind kind) noexcept {
                       .publishesReference = true,
                       .meshRefusal = "a linked value needs a module registry",
                       .extension   = kLinkedCallsExtension};
-  case OpcodeKind::Delay: // 118
+  case OpcodeKind::HostRequest: // 118
+    // Its operands are read as cells, never as values: what a cell means to
+    // the service is the host's to say.
+    return OpcodeInfo{.kind               = OpcodeKind::HostRequest,
+                      .identifier         = "HostRequest",
+                      .name               = "HOST_REQUEST",
+                      .in                 = atLeast(1),
+                      .out                = atLeast(0),
+                      .acceptedForms      = {form(atLeast(1), between(0, 1))},
+                      .readsHostState     = true,
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .rawOperandSnapshot = true,
+                      .meshRefusal = "a sealed program has no host to ask"};
+  case OpcodeKind::Delay: // 119
     return OpcodeInfo{.kind               = OpcodeKind::Delay,
                       .identifier         = "Delay",
                       .name               = "DELAY",
@@ -1601,7 +1615,7 @@ describe(const OpcodeKind kind) noexcept {
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshLazy,
                       .extension          = kLazyExtension};
-  case OpcodeKind::Force: // 119
+  case OpcodeKind::Force: // 120
     // The lazy rows below run a closure in an activation frame and finish
     // when it returns, so they are the frame dispatcher's.
     return OpcodeInfo{.kind           = OpcodeKind::Force,
@@ -1613,7 +1627,7 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = kMeshLazy,
                       .extension      = kLazyExtension};
-  case OpcodeKind::ForceDeep: // 120
+  case OpcodeKind::ForceDeep: // 121
     return OpcodeInfo{.kind           = OpcodeKind::ForceDeep,
                       .identifier     = "ForceDeep",
                       .name           = "FORCE_DEEP",
@@ -1623,7 +1637,7 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = kMeshLazy,
                       .extension      = kLazyExtension};
-  case OpcodeKind::UnifyLazy: // 121
+  case OpcodeKind::UnifyLazy: // 122
     return OpcodeInfo{.kind           = OpcodeKind::UnifyLazy,
                       .identifier     = "UnifyLazy",
                       .name           = "UNIFY_LAZY",

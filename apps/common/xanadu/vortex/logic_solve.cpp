@@ -9,6 +9,7 @@
  * LogicSolution::formatted outlives it.
  */
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 
 namespace zigzag::vortex {
@@ -31,8 +32,13 @@ std::vector<CellRef> VortexStdLib::stdlibPredicates() const {
 
 logic::CompileContext
 VortexStdLib::makeLogicContext(std::span<const CellRef> customPredicates) {
-  return logic::makeCompileContext(core_, vm_, *this, customPredicates,
-                                   logicMaxCycles_);
+  auto context = logic::makeCompileContext(core_, vm_, *this, customPredicates,
+                                           logicMaxCycles_);
+  // Prolog's library, once a compiler of this core has published it. A module's
+  // query reads it from the module's own dependencies instead.
+  if (const auto library = abi::findModuleByPath(core_, "std:prolog"))
+    context.addLibraryModule(*library);
+  return context;
 }
 
 bool VortexStdLib::solveOnce(CellRef goal,

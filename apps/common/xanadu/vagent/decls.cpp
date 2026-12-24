@@ -2022,9 +2022,13 @@ ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
                       key, link.minFormals, link.maxFormals,
                       link.variadic ? " or more" : ""));
     auto signature = foreignSignature(vm.core(), *target);
-    return ImportedExport{.parameters = std::move(signature.parameters),
-                          .result     = std::move(signature.result),
-                          .pure       = signature.pure};
+    ImportedExport exported{.parameters = std::move(signature.parameters),
+                            .result     = std::move(signature.result),
+                            .pure       = signature.pure,
+                            .predicate  = link.predicate()};
+    for (const auto &overload : target->overloads)
+      exported.otherArities.push_back(overload.link.maxFormals);
+    return exported;
   };
 }
 

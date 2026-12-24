@@ -92,6 +92,14 @@ struct ActorOptions {
   /// its services are ignored. The composition root passes what the
   /// programs it admits need (a VQL program's contract executor, §7.9).
   abi::VmSetup vmSetup;
+  /// Makes the context of an actor over its lineage (both null for one with
+  /// none) instead of a bare WorkerContext, its VM set up already, so
+  /// `vmSetup` is not run on it. A composition root whose programs call into
+  /// modules hands out the worker of a module context this way. Null refuses
+  /// the actor.
+  std::function<std::shared_ptr<WorkerContext>(
+      const Manifold *base, const xanadu::SpanReader *reader)>
+      makeContext;
 };
 
 enum class ActorLiveness { Alive, Suspect, Gone };

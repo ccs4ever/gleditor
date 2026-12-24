@@ -147,10 +147,19 @@ struct InstanceBody {
   /// The predicate cells of the PredicateSet exports of this module and its
   /// dependencies, collected once here: a query's custom predicates (§7.6).
   std::vector<CellRef> predicates;
+  /// A module of the platform (`std:`): its predicates are the library's, so
+  /// a query of a program that defines one of the same name finds its own.
+  bool library{false};
   /// ext.linked-calls, LinkedValue: the root's own cell for each value cell
   /// that a LinkedValue op of the closure asks an instance's copy of, made
   /// blank when the root was, shared by every body of the root's closure.
   std::shared_ptr<std::unordered_map<CellRef, CellRef>> values;
+  /// The frames of this module's predicates that a linked call or another
+  /// logic module enters, compiled once when the instance is made, and the
+  /// compile's relations when those frames read any.
+  std::unordered_map<PredicateKey, CellRef, logic::PredicateKeyHash>
+      predicateFrames;
+  std::shared_ptr<logic::CompileContext> relations;
   /// ext.sandbox: shared by every body of the root's closure, so a call that
   /// enters through any of them runs under the root's profile and spends the
   /// root's quota (§4.4). Null for an instance with no sandbox.
@@ -637,17 +646,201 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (candidate->module == link.module) member = candidate;
     if (!member)
       return refusal(what + ": the calling instance holds no image of it");
+    SymbolRef blame{.module = member->id,
+                    .key = ExportKey{std::string{arena().textOf(link.symbol)}}};
+    if (link.predicate())
+      blame.key = PredicateKey{.name = std::string{arena().textOf(link.symbol)},
+                               .arity = link.minFormals};
+    if (auto refused = sandboxRefusal(member->sandbox.get(), blame))
+      return refusal(refused->message, refused->kind);
+    if (link.predicate())
+      return ImageTarget{.member = member,
+                         .image  = ImageExport{.kind    = link.kind,
+                                               .entry   = noCell,
+                                               .yield   = {},
+                                               .outputs = {}},
+                         .blame  = std::move(blame),
+                         .what   = std::move(what)};
     const auto exported = member->exports.find(link.symbol);
     if (exported == member->exports.end())
       return refusal(what + ": the calling instance's image lacks it");
-    SymbolRef blame{.module = member->id,
-                    .key = ExportKey{std::string{arena().textOf(link.symbol)}}};
-    if (auto refused = sandboxRefusal(member->sandbox.get(), blame))
-      return refusal(refused->message, refused->kind);
     return ImageTarget{.member = member,
                        .image  = exported->second,
                        .blame  = std::move(blame),
                        .what   = std::move(what)};
+  }
+
+  /// The candidate predicates of a goal of @p body's module: its own, and
+  /// those of its closure that no member reaches by an imported predicate's
+  /// key. An imported predicate runs among its own module's, so the two
+  /// modules' other predicates never answer each other's goals.
+  [[nodiscard]] std::vector<std::shared_ptr<InstanceBody>>
+  logicMembers(const InstanceBody &body) {
+    std::unordered_set<ModuleId> imported;
+    for (const auto &member : body.closure)
+      for (const CellRef binding : bindingRowsOf(core(), *dims, member->module))
+        if (const auto site = readLinkSite(core(), *dims, binding);
+            site && std::holds_alternative<PredicateKey>(site->key))
+          imported.insert(site->target);
+    std::vector<std::shared_ptr<InstanceBody>> out;
+    for (const auto &member : body.closure)
+      if (member.get() == &body || !imported.contains(member->id))
+        out.push_back(member);
+    return out;
+  }
+
+  /// A compile context over @p body's predicates, its imports linked.
+  [[nodiscard]] Result<std::shared_ptr<logic::CompileContext>>
+  logicContextOf(const InstanceBody &body) {
+    const auto members = logicMembers(body);
+    std::vector<CellRef> predicates;
+    std::vector<CellRef> library;
+    for (const auto &member : members) {
+      auto &into = member->library ? library : predicates;
+      into.insert(into.end(), member->predicates.begin(),
+                  member->predicates.end());
+    }
+    auto context =
+        std::make_shared<logic::CompileContext>(logic::makeCompileContext(
+            core(), vm(), stdlib(), predicates, stdlib().logicCycleBudget()));
+    context->libraryPredicates.insert(context->libraryPredicates.begin(),
+                                      library.begin(), library.end());
+    if (auto refused = linkForeignPredicates(*context, members))
+      return std::unexpected(std::move(*refused));
+    return context;
+  }
+
+  /// Compiles @p key of @p member's module, unless it is compiled: its frame
+  /// and what it calls stay with the instance. Why it cannot, or nothing.
+  [[nodiscard]] std::optional<Fault>
+  compilePredicate(const std::shared_ptr<InstanceBody> &member,
+                   const PredicateKey &key) {
+    if (member->predicateFrames.contains(key)) return std::nullopt;
+    const auto refused = [&](Fault error) {
+      error.blame = SymbolRef{.module = member->id, .key = key};
+      return std::optional<Fault>{std::move(error)};
+    };
+    const auto first = static_cast<CellRef>(arena().cellCount());
+    auto context     = logicContextOf(*member);
+    if (!context) return refused(std::move(context.error()));
+    std::optional<CellRef> frame;
+    try {
+      const logic::FrameLimitScope raised(vm());
+      // Any language may call it, now or later, and pass a lazy value.
+      (*context)->lazy = true;
+      if (const auto origin =
+              logic::predicateOrigin(**context, key, member->library))
+        frame = logic::compilePredicateFrame(**context, key, *origin);
+    } catch (const logic::LogicRefusal &error) {
+      return refused(fault(FaultKind::Unsupported, error.what()));
+    }
+    if (!frame)
+      return refused(fault(FaultKind::Unsupported,
+                           key.display() + " has no clauses to call"));
+    bool relations = false;
+    for (CellRef cell = first; cell < arena().cellCount(); ++cell) {
+      member->imageCells.push_back(cell);
+      relations =
+          relations || vm().getOpcodeKind(cell) == OpcodeKind::RelationNext;
+    }
+    if (relations && !member->relations) member->relations = *context;
+    member->predicateFrames.emplace(key, *frame);
+    return std::nullopt;
+  }
+
+  /// Compiles every predicate a member of @p root's closure imports, so a
+  /// call finds its frame. Dependencies come first in the closure, so an
+  /// imported predicate's own imports are ready before it.
+  [[nodiscard]] std::optional<Fault>
+  compileImportedPredicates(const std::shared_ptr<InstanceBody> &root) {
+    for (const auto &member : root->closure)
+      for (const CellRef binding :
+           bindingRowsOf(core(), *dims, member->module)) {
+        const auto site = readLinkSite(core(), *dims, binding);
+        if (!site) return std::move(site.error());
+        const auto *key = std::get_if<PredicateKey>(&site->key);
+        if (key == nullptr) continue;
+        const auto callee =
+            std::ranges::find(member->closure, site->target, &InstanceBody::id);
+        if (callee == member->closure.end())
+          return fault(FaultKind::MissingModule,
+                       site->callerPath + " imports " + key->display() +
+                           " of a module its instance lacks");
+        if (auto refused = compilePredicate(*callee, *key)) return refused;
+      }
+    return std::nullopt;
+  }
+
+  /// A call of the predicate @p binding links to: its goal entered in the
+  /// callee's own frame, one answer per solution. What a solution gave an open
+  /// argument may be lazy: it is evaluated whole for a caller that did not ask
+  /// for a lazy answer, and the solution fails when that does.
+  std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
+  planPredicate(const ImageTarget &target, const std::vector<CellValue> &args,
+                const bool lazyAnswer) {
+    const auto &key  = std::get<PredicateKey>(target.blame.key);
+    const auto frame = target.member->predicateFrames.find(key);
+    if (frame == target.member->predicateFrames.end())
+      return std::unexpected(VortexVM::ImageLinkFailure{
+          .message = target.what + ": the calling instance holds no code for " +
+                     key.display(),
+          .kind  = FaultKind::Unsupported,
+          .steps = 0});
+    if (target.member->relations) {
+      logic::installRelationProvider(*target.member->relations);
+      installedLogic = target.member->relations;
+    }
+    VortexVM::ImageCallPlan plan;
+    std::vector<CellRef> inputs{frame->second};
+    for (const auto &arg : args) {
+      const auto *reference = std::get_if<CellReference>(&arg);
+      // A Boolean is the atom Vprolog writes it as.
+      const auto *truth = std::get_if<bool>(&arg);
+      const CellRef term =
+          reference != nullptr ? reference->cell
+          : truth != nullptr
+              ? mintCellValue(CellValue{std::string{*truth ? "true" : "false"}})
+              : mintCellValue(arg);
+      inputs.push_back(term);
+      if (reference != nullptr && holdsVariable(term))
+        plan.open.push_back(term);
+    }
+    Trampoline t;
+    append(t, OpcodeKind::InvokeFrame, inputs, {});
+    if (!lazyAnswer)
+      for (CellRef &open : plan.open) {
+        const CellRef whole = arena().makeCell();
+        append(t, OpcodeKind::ForceDeep,
+               {open, arena().makeScalarCell(
+                          static_cast<std::int64_t>(LazyMode::Propagate))},
+               {whole});
+        open = whole;
+      }
+    plan.entry    = t.entry;
+    plan.stop     = ImageCallStop::Yield;
+    plan.stopOp   = append(t, OpcodeKind::Halt, {}, {});
+    plan.endOp    = stdlib().goalSentinelOp();
+    plan.image    = frame->second;
+    plan.what     = target.what;
+    plan.solution = true;
+    return plan;
+  }
+
+  /// Whether @p term is an unbound variable or holds one.
+  [[nodiscard]] bool holdsVariable(const CellRef term) {
+    const auto vlog = core().vlog();
+    std::vector<CellRef> pending{vlog.deref(term)};
+    std::unordered_set<CellRef> seen;
+    while (!pending.empty()) {
+      const CellRef cell = pending.back();
+      pending.pop_back();
+      if (!seen.insert(cell).second) continue;
+      arena().consumeWork();
+      if (vlog.isUnbound(cell)) return true;
+      for (const CellRef arg : vlog.argumentsOf(cell))
+        pending.push_back(vlog.deref(arg));
+    }
+    return false;
   }
 
   /// A plain run's scratch instances (§9.3, amended 2026-12-23), by the
@@ -656,10 +849,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// it goes when the run that used it ends.
   std::unordered_map<CellRef, std::shared_ptr<InstanceBody>> scratch;
   std::unordered_set<CellRef> scratchUsed;
+  /// The grants each scratch instance holds, which go with it.
+  std::unordered_map<CellRef, std::vector<std::uint64_t>> scratchGrants;
+  /// ContextOptions::grantToPlainRun.
+  CapabilityDecision grantToPlainRun;
+  /// ContextOptions::hostUsesArena.
+  bool hostUsesArena{false};
 
   /// Makes the scratch instance of @p module for a plain run, unless one is
-  /// ready: unconfined, with no grants, its initializers run. Why it cannot,
-  /// or nothing.
+  /// ready: with the grants the host decides on and nothing else to confine
+  /// it, its initializers run. Why it cannot, or nothing.
   [[nodiscard]] std::optional<std::string>
   prepareScratch(const CellRef module) {
     if (scratch.contains(module)) return std::nullopt;
@@ -673,17 +872,22 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (found == set->byId.end())
       return "module " + id->hex() + " is not published here";
     if (auto refusal = linkRefusalOf(module)) return refusal->message;
+    std::vector<GrantSpec> specs;
     if (shared->extensions.has(kCapabilitiesExtension)) {
       auto info = readModuleInfo(vm(), *dims, module);
       if (!info) return info.error().message;
-      if (std::ranges::any_of(info->capabilityRequests,
-                              [](const CapabilityRequest &request) {
-                                return request.required;
-                              }))
-        return "module " + id->hex() +
-               " requires capabilities, which only an instance the host "
-               "makes is granted";
+      for (const auto &request : info->capabilityRequests) {
+        if (grantToPlainRun && grantToPlainRun(info->path, request))
+          specs.push_back(
+              {.scope = request.scope, .parent = {}, .expiresAt = {}});
+        else if (request.required)
+          return "module " + info->path + " requires " +
+                 describeScope(request.scope) +
+                 ", which this run was not granted";
+      }
     }
+    auto confined = confine(set, found->second, specs, std::nullopt);
+    if (!confined) return confined.error().message;
     auto armed = arm({}, nullptr);
     std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
     std::vector<ModuleId> visiting;
@@ -692,12 +896,27 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (body)
       if (auto refused = makeValueCells(**body))
         body = std::unexpected(std::move(*refused));
+    std::optional<Fault> uncompiled;
+    if (body) uncompiled = compileImportedPredicates(*body);
+    if (body && !uncompiled) {
+      // A plain run names no binding of this module, so each of its
+      // predicates is made ready.
+      if (auto info = readModuleInfo(vm(), *dims, module))
+        for (const auto &exported : info->exports)
+          if (const auto *key = std::get_if<PredicateKey>(&exported.key);
+              key != nullptr && !uncompiled)
+            uncompiled = compilePredicate(*body, *key);
+    }
     const auto used = sample(armed, 0);
     restore(armed, used, nullptr);
     if (!body) return body.error().message;
+    if (uncompiled) return uncompiled->message;
+    for (const auto &member : (*body)->closure)
+      member->sandbox = confined->sandbox;
     if (auto failed = runInitializers(*body, {}))
       return "an initializer of " + id->hex() + " failed: " + failed->message;
     scratch.emplace(module, std::move(*body));
+    scratchGrants.emplace(module, std::move(confined->grants));
     return std::nullopt;
   }
 
@@ -812,7 +1031,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// across runs).
   void releaseScratch() {
     if (!activeRoots.empty() || vm().choiceDepth() != 0) return;
-    for (const CellRef module : scratchUsed) scratch.erase(module);
+    for (const CellRef module : scratchUsed) {
+      scratch.erase(module);
+      for (const std::uint64_t id : scratchGrants[module]) grants.erase(id);
+      scratchGrants.erase(module);
+    }
     scratchUsed.clear();
   }
 
@@ -824,11 +1047,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// standing until the caller backtracks past the call; a LinkedCall
   /// collects every answer, and its sentinel undoes the callee's writes.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planImageLink(const CellRef binding, const std::vector<CellValue> &args) {
+  planImageLink(const CellRef binding, const std::vector<CellValue> &args,
+                const bool lazyAnswer) {
     using Failure = VortexVM::ImageLinkFailure;
     auto target   = imageTarget(binding, args.size());
     if (!target) return std::unexpected(std::move(target.error()));
     const ImageExport &image = target->image;
+    if (image.kind == SymbolKind::PredicateSet)
+      return planPredicate(*target, args, lazyAnswer);
     VortexVM::ImageCallPlan plan;
     plan.endOp = stdlib().goalSentinelOp();
     plan.image = target->member->image.value_or(target->member->module);
@@ -898,21 +1124,19 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
            bindingRowsOf(core(), *dims, member->module)) {
         const auto site = readLinkSite(core(), *dims, binding);
         if (!site) return std::move(site.error());
-        const auto *name = std::get_if<std::string>(&site->key);
-        if (name == nullptr) continue;
         auto resolved = resolveLink(vm(), *dims, binding, snapshot.get());
         if (!resolved) return std::move(resolved.error());
-        auto predicate = logic::foreignPredicateOf(
-            vm(), *resolved, site->callerPath + " imports " + *name);
+        const std::string &name = keyName(site->key);
+        auto predicate          = logic::foreignPredicateOf(
+            vm(), *resolved, site->callerPath + " imports " + name);
         if (!predicate)
           return fault(FaultKind::Unsupported,
-                       site->callerPath + " imports " + *name +
+                       site->callerPath + " imports " + name +
                            ", which takes a varying argument list or answers "
                            "on more than one port");
         predicate->binding = binding;
-        context.foreign.insert_or_assign(
-            logic::PredicateKey{*name, resolved->minFormals + 1},
-            std::move(*predicate));
+        context.foreign.insert_or_assign(logic::foreignKey(name, *resolved),
+                                         std::move(*predicate));
       }
     }
     return std::nullopt;
@@ -1241,6 +1465,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     /// was already on, and which dimensions the instance quota bound.
     SandboxState *sandbox{nullptr};
     bool strictOpcodes{false};
+    std::optional<std::span<const std::string>> hostServices;
     QuotaBound quota;
   };
 
@@ -1277,6 +1502,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                 .scratchAtEntry = arena().scratchBytes(),
                 .sandbox        = sandbox,
                 .strictOpcodes  = vm().strictOpcodes(),
+                .hostServices   = {},
                 .quota          = {}};
     const BudgetLimit inherited =
         scope != nullptr ? scope->remainder : BudgetLimit{};
@@ -1331,6 +1557,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (sandbox != nullptr) {
       armed.quota = quotaBound(quota, without);
       vm().setStrictOpcodes(true);
+      armed.hostServices =
+          vm().setAllowedHostServices(effectiveServices(*sandbox));
     }
     return armed;
   }
@@ -1383,7 +1611,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     vm().setClosureLimits(armed.closureLimits);
     vm().restoreClosureSpend(armed.spend);
     vm().setStrictOpcodes(armed.strictOpcodes);
-    if (armed.sandbox != nullptr) spendQuota(armed.sandbox->remainder, usage);
+    if (armed.sandbox != nullptr) {
+      vm().setAllowedHostServices(armed.hostServices);
+      spendQuota(armed.sandbox->remainder, usage);
+    }
     if (scope == nullptr) return;
     const auto spend = [](std::optional<std::uint64_t> &left,
                           const std::uint64_t used) {
@@ -1609,6 +1840,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         }
         for (auto &cell : member->imageCells) visit(cell);
         for (auto &cell : member->predicates) visit(cell);
+        for (auto &[key, frame] : member->predicateFrames) visit(frame);
       }
     };
     const auto callable = [&](CallableRecord &record) {
@@ -1639,7 +1871,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// trigger, or always when @p force. A declined collection is counted and
   /// never an error to the caller. True when it collected.
   bool maybeCollect(const bool force) {
-    if (!stack.empty() || poisoned) return false;
+    if (!stack.empty() || poisoned || hostUsesArena) return false;
     popRegions();
     if (!force && arena().cellCount() < trigger()) return false;
     std::vector<CellRef> roots;
@@ -1880,7 +2112,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       vm().setCutFloor(vm().choiceDepth());
       vm().setStreamOwner(cursor);
       if (callee.convention == Convention::Host) {
-        auto ran = stdlib().runHostRoutine(callee.entry, args);
+        auto ran = stdlib().runHostRoutine(callee.entry);
         steps    = vm().totalCycles() - cyclesAtEntry;
         if (ran) {
           results = std::move(*ran);
@@ -2743,6 +2975,17 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> &made,
       std::vector<ModuleId> &visiting);
 
+  /// What confines an instance: its sandbox, if it has one, and the grants it
+  /// was given.
+  struct Confinement {
+    std::shared_ptr<SandboxState> sandbox;
+    std::vector<std::uint64_t> grants;
+  };
+  [[nodiscard]] Result<Confinement>
+  confine(const SetRef &set, std::size_t index,
+          const std::vector<GrantSpec> &specs,
+          const std::optional<SandboxProfile> &requested);
+
   /// ext.sandbox (§4.2): checks every op of every module of the closure under
   /// @p index against the profile in @p state, before any image import or
   /// initializer; records the services their rows reach in @p state; and
@@ -2759,6 +3002,84 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   runInitializers(const std::shared_ptr<InstanceBody> &body,
                   const BudgetLimit &budget);
 };
+
+/// ext.capabilities (extensions §5, OAF-36) and ext.sandbox (§4.2) of an
+/// instance about to be made of the module at @p index: validates @p specs and
+/// reduces them, with the module's own requests, to a granted service list,
+/// then checks the closure against the profile, before any cell is created.
+Result<Context::Impl::Confinement>
+Context::Impl::confine(const SetRef &set, const std::size_t index,
+                       const std::vector<GrantSpec> &specs,
+                       const std::optional<SandboxProfile> &requested) {
+  std::vector<std::uint64_t> grantIds;
+  std::vector<std::string> grantedServices;
+  bool requiredServiceGate = false;
+  if (shared->extensions.has(kCapabilitiesExtension)) {
+    auto info = readModuleInfo(vm(), *dims, set->modules[index].module);
+    if (!info) return std::unexpected(std::move(info.error()));
+    for (const CapabilityRequest &request : info->capabilityRequests) {
+      if (abi::kindOf(request.scope) == ScopeKind::Service && request.required)
+        requiredServiceGate = true;
+      if (request.required && !shared->hasScope(abi::kindOf(request.scope)))
+        return std::unexpected(unsupportedExtension(
+            std::string{kCapabilitiesExtension} + ".scope." +
+                std::string{scopeKindName(abi::kindOf(request.scope))},
+            "a required capability request of " + set->modules[index].id.hex() +
+                " names a scope kind this runtime does not enforce"));
+    }
+    for (const GrantSpec &spec : specs) {
+      const ScopeKind kind = abi::kindOf(spec.scope);
+      if (!shared->hasScope(kind))
+        return std::unexpected(refused(
+            RefusalReason::ScopeNotEnforced,
+            "a grant of scope kind " + std::string{scopeKindName(kind)} +
+                " is refused: this runtime does not enforce it"));
+      if (spec.parent) {
+        const auto parent = grants.find(*spec.parent);
+        if (parent == grants.end() || !grantLive(parent->second) ||
+            !isContained(parent->second.scope, spec.scope))
+          return std::unexpected(refused(RefusalReason::NotAttenuated,
+                                         "a grant is not contained in grant " +
+                                             std::to_string(*spec.parent)));
+      }
+      const std::uint64_t id = nextGrant++;
+      grants.emplace(id, ScopeGrant{.id        = id,
+                                    .scope     = spec.scope,
+                                    .parent    = spec.parent,
+                                    .expiresAt = spec.expiresAt});
+      grantIds.push_back(id);
+      if (kind == ScopeKind::Service && grantLive(grants.at(id)))
+        grantedServices.push_back(std::get<ServiceScope>(spec.scope).service);
+    }
+    std::ranges::sort(grantedServices);
+    grantedServices.erase(std::ranges::unique(grantedServices).begin(),
+                          grantedServices.end());
+  }
+
+  std::shared_ptr<SandboxState> sandbox;
+  const bool needsCapabilityGate =
+      !grantedServices.empty() || requiredServiceGate;
+  if (requested || needsCapabilityGate) {
+    SandboxProfile profile = requested.value_or(SandboxProfile{
+        .opcodes = OpcodeProfile::Full, .services = {}, .lifetime = {}});
+    if (requested && needsCapabilityGate) {
+      std::vector<std::string> sortedServices = profile.services;
+      std::ranges::sort(sortedServices);
+      std::vector<std::string> intersected;
+      std::ranges::set_intersection(sortedServices, grantedServices,
+                                    std::back_inserter(intersected));
+      profile.services = std::move(intersected);
+    } else if (!requested) {
+      profile.services = grantedServices;
+    }
+    sandbox = std::make_shared<SandboxState>(SandboxState{
+        .profile = profile, .used = {}, .remainder = profile.lifetime});
+    if (auto refusal = checkSandboxClosure(set, index, *sandbox))
+      return std::unexpected(std::move(*refusal));
+  }
+  return Confinement{.sandbox = std::move(sandbox),
+                     .grants  = std::move(grantIds)};
+}
 
 // -- Context ------------------------------------------------------------------
 
@@ -2915,80 +3236,9 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
             impl.linkRefusalOf((*snapshot)->modules[found->second].module))
       return std::unexpected(std::move(*refusal));
 
-    // ext.capabilities (extensions §5, OAF-36): validate the host's grants
-    // and reduce them, with the module's own requests, to a granted service
-    // list, before any sandbox state or cell is created.
-    std::vector<std::uint64_t> newGrantIds;
-    std::vector<std::string> grantedServices;
-    bool requiredServiceGate = false;
-    if (impl.shared->extensions.has(kCapabilitiesExtension)) {
-      auto info = readModuleInfo(impl.vm(), *impl.dims,
-                                 (*snapshot)->modules[found->second].module);
-      if (!info) return std::unexpected(std::move(info.error()));
-      for (const CapabilityRequest &request : info->capabilityRequests) {
-        if (abi::kindOf(request.scope) == ScopeKind::Service &&
-            request.required)
-          requiredServiceGate = true;
-        if (request.required &&
-            !impl.shared->hasScope(abi::kindOf(request.scope)))
-          return std::unexpected(unsupportedExtension(
-              std::string{kCapabilitiesExtension} + ".scope." +
-                  std::string{scopeKindName(abi::kindOf(request.scope))},
-              "a required capability request of " + module.hex() +
-                  " names a scope kind this runtime does not enforce"));
-      }
-      for (const GrantSpec &spec : options.grants) {
-        const ScopeKind kind = abi::kindOf(spec.scope);
-        if (!impl.shared->hasScope(kind))
-          return std::unexpected(refused(
-              RefusalReason::ScopeNotEnforced,
-              "a grant of scope kind " + std::string{scopeKindName(kind)} +
-                  " is refused: this runtime does not enforce it"));
-        if (spec.parent) {
-          const auto parent = impl.grants.find(*spec.parent);
-          if (parent == impl.grants.end() || !impl.grantLive(parent->second) ||
-              !isContained(parent->second.scope, spec.scope))
-            return std::unexpected(
-                refused(RefusalReason::NotAttenuated,
-                        "a grant is not contained in grant " +
-                            std::to_string(*spec.parent)));
-        }
-        const std::uint64_t id = impl.nextGrant++;
-        impl.grants.emplace(id, ScopeGrant{.id        = id,
-                                           .scope     = spec.scope,
-                                           .parent    = spec.parent,
-                                           .expiresAt = spec.expiresAt});
-        newGrantIds.push_back(id);
-        if (kind == ScopeKind::Service && impl.grantLive(impl.grants.at(id)))
-          grantedServices.push_back(std::get<ServiceScope>(spec.scope).service);
-      }
-      std::ranges::sort(grantedServices);
-      grantedServices.erase(std::ranges::unique(grantedServices).begin(),
-                            grantedServices.end());
-    }
-
-    std::shared_ptr<SandboxState> sandbox;
-    const bool needsCapabilityGate =
-        !grantedServices.empty() || requiredServiceGate;
-    if (options.sandbox || needsCapabilityGate) {
-      SandboxProfile profile = options.sandbox.value_or(SandboxProfile{
-          .opcodes = OpcodeProfile::Full, .services = {}, .lifetime = {}});
-      if (options.sandbox && needsCapabilityGate) {
-        std::vector<std::string> sortedServices = profile.services;
-        std::ranges::sort(sortedServices);
-        std::vector<std::string> intersected;
-        std::ranges::set_intersection(sortedServices, grantedServices,
-                                      std::back_inserter(intersected));
-        profile.services = std::move(intersected);
-      } else if (!options.sandbox) {
-        profile.services = grantedServices;
-      }
-      sandbox = std::make_shared<SandboxState>(SandboxState{
-          .profile = profile, .used = {}, .remainder = profile.lifetime});
-      if (auto refusal =
-              impl.checkSandboxClosure(*snapshot, found->second, *sandbox))
-        return std::unexpected(std::move(*refusal));
-    }
+    auto confined =
+        impl.confine(*snapshot, found->second, options.grants, options.sandbox);
+    if (!confined) return std::unexpected(std::move(confined.error()));
     // Every image import and initializer of the closure shares one call
     // allowance (§6.7, §7.8).
     auto armed     = impl.arm(options.budget, nullptr);
@@ -3000,10 +3250,14 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     if (body)
       if (auto refused = impl.makeValueCells(**body))
         body = std::unexpected(std::move(*refused));
+    std::optional<Fault> uncompiled;
+    if (body) uncompiled = impl.compileImportedPredicates(*body);
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
     if (!body) return std::unexpected(std::move(body.error()));
-    for (const auto &member : (*body)->closure) member->sandbox = sandbox;
+    if (uncompiled) return std::unexpected(std::move(*uncompiled));
+    for (const auto &member : (*body)->closure)
+      member->sandbox = confined->sandbox;
     if (auto failed = impl.runInitializers(*body, options.budget)) {
       // The images the import made are garbage now; nothing names them.
       (void)pin;
@@ -3020,7 +3274,7 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
                                           .body   = std::move(*body),
                                           .root   = {}});
     if (!bits) return std::unexpected(std::move(bits.error()));
-    for (const std::uint64_t id : newGrantIds) {
+    for (const std::uint64_t id : confined->grants) {
       impl.grantOwner[id] = *bits;
       impl.grantsOfInstance[*bits].push_back(id);
     }
@@ -3209,6 +3463,24 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
         .yield      = {},
         .body       = {}};
     callable.sandbox = (*inst)->body->sandbox;
+    // Shared code: a frame or closure runs from the published cells, its
+    // locals per activation, so it needs no image (§6.4).
+    const auto bindShared = [&]() -> std::optional<Fault> {
+      auto shared =
+          impl.sharedCallable((*sym)->set, (*sym)->module, (*sym)->symbol,
+                              (*sym)->key, (*sym)->entry);
+      if (!shared) return std::move(shared.error());
+      if (shared->kind == SymbolKind::ClosureTemplate ||
+          !shared->routine.captures.empty())
+        return fault(FaultKind::Unsupported,
+                     "export " + keyName((*sym)->key) +
+                         " captures cells; it is called through "
+                         "createCallable");
+      callable.convention = shared->convention;
+      callable.entry      = shared->entry;
+      callable.routine    = std::move(shared->routine);
+      return std::nullopt;
+    };
     if (!symModule.installer) {
       // A published generation's image-class export runs in the instance's
       // image; the published cells are its template and never execute.
@@ -3240,22 +3512,8 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
         callable.yield   = exported->second.yield;
         callable.body    = body;
       } else {
-        // Shared code: a frame or closure runs from the published cells, its
-        // locals per activation, so it needs no image (§6.4).
-        auto shared =
-            impl.sharedCallable((*sym)->set, (*sym)->module, (*sym)->symbol,
-                                (*sym)->key, (*sym)->entry);
-        if (!shared) return std::unexpected(std::move(shared.error()));
-        if (shared->kind == SymbolKind::ClosureTemplate ||
-            !shared->routine.captures.empty())
-          return std::unexpected(
-              fault(FaultKind::Unsupported,
-                    "export " + keyName((*sym)->key) +
-                        " captures cells; it is called through "
-                        "createCallable"));
-        callable.convention = shared->convention;
-        callable.entry      = shared->entry;
-        callable.routine    = std::move(shared->routine);
+        if (auto refused = bindShared())
+          return std::unexpected(std::move(*refused));
       }
     } else if (impl.stdlib().routineOf((*sym)->entry)) {
       callable.convention = Convention::Host;
@@ -3263,6 +3521,9 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
                    impl.stdlib().wingParameters((*sym)->entry)) {
       callable.inputs.assign(params->inputs.begin(), params->inputs.end());
       callable.outputs.assign(params->outputs.begin(), params->outputs.end());
+    } else if (signatureDescriptor(impl.core(), *impl.dims, (*sym)->symbol)) {
+      if (auto refused = bindShared())
+        return std::unexpected(std::move(*refused));
     } else {
       // No fallback to an opcode's compiler-internal operand slots (§13.1).
       return std::unexpected(
@@ -3655,7 +3916,7 @@ std::optional<Fault> Context::Impl::checkSandboxClosure(const SetRef &set,
     std::vector<OpRow> rows;
     rows.reserve(ops.size());
     for (const CellRef op : ops)
-      rows.push_back({.op = op, .ordinal = arena().asInt64(op)});
+      rows.push_back(opRowOf(core(), op));
     auto reached =
         checkOpcodeProfile(rows, entry.path, state.profile, shared->extensions);
     if (!reached) return std::move(reached.error());
@@ -3738,6 +3999,7 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                                        std::to_string(service.minVersion)));
   }
 
+  body->library = entry.path.starts_with("std:");
   // A query's custom predicates: the clause-carrying cells of the
   // PredicateSet exports, collected once here (§7.6).
   {
@@ -4256,11 +4518,6 @@ Result<StreamHandle> Context::query(CallScope &scope,
       if (!converted) return std::unexpected(std::move(converted.error()));
       arguments.emplace_back(std::move(*converted));
     }
-    std::vector<CellRef> predicates;
-    for (const auto &member : body->closure)
-      predicates.insert(predicates.end(), member->predicates.begin(),
-                        member->predicates.end());
-
     Entry &owner         = impl.stack.back();
     const CellRef cursor = impl.pool[impl.stack.size()];
     auto armed =
@@ -4291,15 +4548,16 @@ Result<StreamHandle> Context::query(CallScope &scope,
         }
       }
       const CellRef goal = vlog.makeTerm(key->name, terms);
-      logicContext =
-          std::make_shared<logic::CompileContext>(logic::makeCompileContext(
-              impl.core(), impl.vm(), impl.stdlib(), predicates,
-              impl.stdlib().logicCycleBudget()));
-      // A logic module's imports (OAF-23): each named binding of a member
-      // with predicates resolves now, by this context's revocations, and
-      // its callee answers as the predicate of its arity plus one.
-      refusal = impl.linkForeignPredicates(*logicContext, body->closure);
-      if (refusal) throw ForeignLinkRefused{};
+      // A logic module's imports (OAF-23): each binding of a member with
+      // predicates resolves now, by this context's revocations. A callable
+      // answers as the predicate of its arity plus one, and another logic
+      // module's predicate as itself.
+      auto made = impl.logicContextOf(*body);
+      if (!made) {
+        refusal = std::move(made.error());
+        throw ForeignLinkRefused{};
+      }
+      logicContext = std::move(*made);
       {
         const logic::FrameLimitScope raised(impl.vm());
         const std::array<CellRef, 1> goals{goal};
@@ -4624,7 +4882,7 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
       std::vector<OpRow> rows;
       rows.reserve(ops_.size());
       for (const CellRef op : ops_)
-        rows.push_back({.op = op, .ordinal = source_->arena().asInt64(op)});
+        rows.push_back(opRowOf(*source_, op));
       if (auto refusal = checkOpcodeRows(rows, path_, extensions_, services_))
         return std::unexpected(std::move(*refusal));
       // ext.targets: the declaration is read from the builder's own cells.
@@ -4853,7 +5111,7 @@ Context::verifyAndLink(const PackageView &package,
       std::vector<OpRow> rows;
       rows.reserve(ops.size());
       for (const CellRef op : ops)
-        rows.push_back({.op = op, .ordinal = impl.arena().asInt64(op)});
+        rows.push_back(opRowOf(impl.core(), op));
       if (auto refusal =
               checkOpcodeRows(rows, path, info->extensions, info->services))
         return std::unexpected(std::move(*refusal));
@@ -5085,7 +5343,6 @@ Runtime::create(const RuntimeOptions &options) noexcept {
         {"vortex.call.max_scratch_bytes", l.callMaxScratchBytes},
         {"vortex.call.max_depth", l.callMaxDepth},
         {"vortex.call.max_cycles", l.callMaxCycles},
-        {"vortex.goal.max_iterations", l.goalMaxIterations},
         {"vortex.mesh.max_artifact_nodes", l.meshMaxArtifactNodes},
     };
     for (const auto &[key, value] : fields)
@@ -5112,8 +5369,9 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     auto impl = std::make_shared<Context::Impl>(limits_, tag, options.base,
                                                 shared_.get());
     WorkerContext &w = *impl->worker;
-    w.stdlib.setGoalIterationBound(limits_.goalMaxIterations)
-        ->setModuleClosureBound(limits_.moduleMaxClosureCells);
+    w.stdlib.setModuleClosureBound(limits_.moduleMaxClosureCells);
+    impl->grantToPlainRun = options.grantToPlainRun;
+    impl->hostUsesArena   = options.hostUsesArena;
     if (options.base != nullptr && options.base->setup)
       impl->services = options.base->setup(w.vm);
     auto dims = ensureModuleDimensions(w.core);
@@ -5138,14 +5396,15 @@ Runtime::createContext(const ContextOptions &options) noexcept {
         });
     w.vm.setImageLinkPlanner([weak = std::weak_ptr<Context::Impl>(impl)](
                                  const CellRef binding,
-                                 const std::vector<CellValue> &arguments)
+                                 const std::vector<CellValue> &arguments,
+                                 const bool lazyAnswer)
                                  -> std::expected<VortexVM::ImageCallPlan,
                                                   VortexVM::ImageLinkFailure> {
       const auto owner = weak.lock();
       if (!owner)
         return std::unexpected(VortexVM::ImageLinkFailure{
             .message = "the context is gone", .kind = {}, .steps = 0});
-      return owner->planImageLink(binding, arguments);
+      return owner->planImageLink(binding, arguments, lazyAnswer);
     });
     w.vm.setPlainImagePreparer(
         [weak = std::weak_ptr<Context::Impl>(impl)](

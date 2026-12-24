@@ -16,6 +16,7 @@
 #include <string_view>
 
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
@@ -39,6 +40,14 @@ std::string readFile(const std::string &path) {
   return ss.str();
 }
 
+/// Builds the modules @p source imports, or says why one cannot be.
+bool provideModules(const xanadu::ProgramModules &modules,
+                    const std::string &source, std::ostream &errors) {
+  const auto provided = modules.provide(xanadu::ModuleLanguage::Vlace, source);
+  if (!provided) errors << "vlace: " << provided.error() << "\n";
+  return provided.has_value();
+}
+
 // Runs a single source string once. A program whose type is an IO action is
 // PERFORMED at the boundary (console wired to stdin/stdout), not rendered: the
 // pure run would force every operand of the description and could fault before
@@ -46,7 +55,9 @@ std::string readFile(const std::string &path) {
 // REPL of a typed IO language does, except `()` (Unit), which every
 // putStrLn-style program ends in and which carries nothing. Any other program
 // is evaluated and its value rendered. Returns the process exit code.
-int runOnce(Driver &driver, const std::string &source) {
+int runOnce(Driver &driver, const xanadu::ProgramModules &modules,
+            const std::string &source) {
+  if (!provideModules(modules, source, std::cerr)) return 1;
   const auto report = [&driver](const xanadu::vlace::DriverError &error) {
     std::cerr << xanadu::namingTheRow(Driver::formatError(error),
                                       driver.limitsInForce())
@@ -91,7 +102,16 @@ int runOnce(Driver &driver, const std::string &source) {
   return 0;
 }
 
-void runREPL(Driver &driver, xanadu::ProgramLimits &limits) {
+/// Takes a changed settings store's limits, for the runs to come.
+void refreshLimits(Driver &driver, const xanadu::ProgramModules &modules,
+                   xanadu::ProgramLimits &limits) {
+  if (!limits.refresh()) return;
+  driver.withLimits(limits.get());
+  modules.apply(limits.get());
+}
+
+void runREPL(Driver &driver, const xanadu::ProgramModules &modules,
+             xanadu::ProgramLimits &limits) {
   std::cout << "vlace 0.1.0 (functional language on Vortex)\n"
             << "Type an expression; :limits shows the limits; :quit, :q, "
                ":exit or EOF to leave.\n\n";
@@ -116,7 +136,7 @@ void runREPL(Driver &driver, xanadu::ProgramLimits &limits) {
       break;
     }
     if (xanadu::isLimitsCommand(trimmed)) {
-      if (limits.refresh()) driver.withLimits(limits.get());
+      refreshLimits(driver, modules, limits);
       std::cout << limits.table();
       continue;
     }
@@ -127,7 +147,8 @@ void runREPL(Driver &driver, xanadu::ProgramLimits &limits) {
       continue;
     }
 
-    if (limits.refresh()) driver.withLimits(limits.get());
+    refreshLimits(driver, modules, limits);
+    if (!provideModules(modules, trimmed, std::cout)) continue;
     auto result = driver.run(trimmed);
     if (!result) {
       std::cout << xanadu::namingTheRow(Driver::formatError(result.error()),
@@ -176,6 +197,7 @@ int main(int argc, char *argv[]) {
       .implicit_value(true);
 
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     program.parse_args(argc, argv);
@@ -196,20 +218,28 @@ int main(int argc, char *argv[]) {
   if (started.exitCode) return *started.exitCode;
   auto &limits = *started.limits;
 
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vlace: " << modules.error() << "\n";
+    return 1;
+  }
+
   Driver driver;
   driver.withTypeChecking(!program.get<bool>("--no-typecheck"))
-      ->withLimits(limits.get());
+      ->withLimits(limits.get())
+      ->onWorker(modules->worker());
 
   const auto evalExpr = program.get<std::string>("-e");
   const auto file     = program.get<std::string>("file");
 
   if (!evalExpr.empty()) {
-    return runOnce(driver, evalExpr);
+    return runOnce(driver, *modules, evalExpr);
   }
 
   if (!file.empty()) {
     try {
-      return runOnce(driver, readFile(file));
+      return runOnce(driver, *modules, readFile(file));
     } catch (const std::exception &err) {
       std::cerr << "Error: " << err.what() << "\n";
       return 1;
@@ -222,6 +252,6 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
-  runREPL(driver, limits);
+  runREPL(driver, *modules, limits);
   return 0;
 }

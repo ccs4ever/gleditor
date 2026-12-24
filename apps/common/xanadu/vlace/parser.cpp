@@ -759,11 +759,10 @@ std::expected<Expr, ParseError> Parser::parseAtom() {
     return makeExpr(ELiteral{.lit = std::move(lit)}, loc);
   }
   case TokenKind::Underscore:
-    // A bare underscore is only valid in patterns; in an expression it is an
-    // error, but we accept it as a hole-named variable to keep parsing robust.
+    // Outside a pattern `_` is an argument a call of an imported predicate
+    // leaves open; the type checker and lowering refuse it anywhere else.
     advance();
-    return err(CompileError::UnexpectedToken,
-               "'_' is a pattern wildcard, not an expression", loc);
+    return makeExpr(EVar{.name = "_"}, loc);
   case TokenKind::OpenParen: {
     advance();
     // "(op)" operator section as a function value.

@@ -968,8 +968,17 @@ private:
                  "'" + std::string(callee.text) +
                      "()' is opaque-impure — it cannot appear in a "
                      "condition");
+        // Only a predicate leaves an argument open, or has several arities.
+        const auto &target =
+            importOf(callee.text)->forArguments(expression.children.size() - 1);
+        const bool predicate = target.link.predicate();
+        bool open            = false;
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
           const auto &argument = *expression.children[i];
+          if (predicate && isOpenArgument(argument)) {
+            open = true;
+            continue;
+          }
           if (preflight(argument, false, depth + 1, pure) == Scalar::List)
             refuse(argument, DiagnosticCode::TypeMismatch,
                    "a list is not passed to another module yet; pass its "
@@ -977,11 +986,13 @@ private:
           // Written `lazy e`, it goes unevaluated to an export that takes it
           // so.
           if (argument.kind == ExprKind::Unary && argument.text == "lazy" &&
-              importOf(callee.text)->link.takesLazy(i - 1))
+              target.link.takesLazy(i - 1))
             (void)passesLazy(argument);
         }
-        const auto result =
-            foreignSignature(core_, *importOf(callee.text)).result;
+        // With no argument left open a predicate answers whether it holds.
+        const auto result         = predicate && !open
+                                        ? Type{"Bool", {}}
+                                        : foreignSignature(core_, target).result;
         resultTypes_[&expression] = result;
         type                      = scalarType(result).value_or(Scalar::Int);
         break;
@@ -2498,9 +2509,11 @@ private:
                            CellRef continuation) {
     namespace abi       = zigzag::vortex::abi;
     const auto &callee  = *expression.children.front();
-    const auto &target  = *importOf(callee.text);
-    const auto &link    = target.link;
     const auto argCount = expression.children.size() - 1;
+    // Only a predicate has several arities under one name, and a call of one
+    // passes every argument, so the call's own count picks it.
+    const auto &target = importOf(callee.text)->forArguments(argCount);
+    const auto &link   = target.link;
     if (!fragments_->linkSites)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a call of the import '" + std::string(callee.text) +
@@ -2528,7 +2541,7 @@ private:
     }
     const auto holder = temporary();
     fragments_->linkSites->push_back(
-        {.holder = holder, .id = target.id, .key = std::string{callee.text}});
+        {.holder = holder, .id = target.id, .key = target.key});
 
     // Backwards from the continuation: the cut back to the depth before the
     // call, the answer, the call, the depth, the actuals' streams, then the
@@ -2612,8 +2625,13 @@ private:
     for (std::size_t i = argCount; i-- > 0;) {
       if (cellPorts[i]) continue;
       // A lazy answer may keep an argument after the call, when the cell it
-      // was evaluated into may hold another.
-      const auto kept   = lazy || link.takesLazy(i) ? temporary() : argTemps[i];
+      // was evaluated into may hold another. A predicate keeps terms, so only
+      // one passed unevaluated needs a cell of its own.
+      const bool own =
+          lazy || (link.takesLazy(i) &&
+                   (!link.predicate() ||
+                    passed_.contains(expression.children[i + 1].get())));
+      const auto kept   = own ? temporary() : argTemps[i];
       const auto append = mint(OpcodeKind::StreamAppend);
       bindIn(append, kept);
       bindOut(append, actuals[i]);
@@ -2625,8 +2643,17 @@ private:
                      tail);
       clear(actuals[i]);
     }
-    for (std::size_t i = argCount; i-- > 0;)
-      tail = emit(*expression.children[i + 1], argTemps[i], tail);
+    for (std::size_t i = argCount; i-- > 0;) {
+      const auto &argument = *expression.children[i + 1];
+      if (!link.predicate() || !isOpenArgument(argument)) {
+        tail = emit(argument, argTemps[i], tail);
+        continue;
+      }
+      const auto open = mint(OpcodeKind::MakeVar);
+      bindOut(open, argTemps[i]);
+      spin(open, tail);
+      tail = open;
+    }
     return tail;
   }
 

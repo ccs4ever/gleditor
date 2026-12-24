@@ -20,6 +20,7 @@
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vicon {
@@ -172,11 +173,20 @@ TEST(ViconModuleTest, AProcedureOfThreeValuesYieldsThreeItemsThenEnd) {
   EXPECT_EQ(pick.items, (std::vector<std::int64_t>{8, 9}));
 }
 
-TEST(ViconModuleTest, AWriteInABodyYieldsInProgramOrder) {
+TEST(ViconModuleTest, AWriteInABodyGoesToTheHostAndIsNoResult) {
   Vicon f;
+  std::string written;
+  std::ignore =
+      f.vm.setHostService(std::string{zigzag::vortex::kOutputService},
+                          [&](const zigzag::vortex::HostRequest &request)
+                              -> zigzag::vortex::HostAnswer {
+                            written += zigzag::vortex::hostText(request);
+                            return std::nullopt;
+                          });
   const auto chatty = f.drain("chatty", {std::int64_t{4}});
-  EXPECT_EQ(chatty.items, (std::vector<std::int64_t>{4, 5}));
+  EXPECT_EQ(chatty.items, (std::vector<std::int64_t>{5}));
   EXPECT_TRUE(chatty.ended);
+  EXPECT_EQ(written, "4\n");
 }
 
 TEST(ViconModuleTest, TwoResultsOfAnUnboundedProcedureLeaveBoundedState) {

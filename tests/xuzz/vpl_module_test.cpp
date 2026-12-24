@@ -6,6 +6,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
@@ -186,8 +188,17 @@ TEST(VPLModuleTest, TheViewReadsThroughTheAbiAsACopyOfItsRecord) {
   ASSERT_TRUE(made) << made.error().message;
   const auto info = f.context->inspect(*made);
   ASSERT_TRUE(info);
-  ASSERT_EQ(info->exports.size(), 1U);
-  EXPECT_EQ(info->exports[0].kind, abi::SymbolKind::View);
+  // The view, and the Generator another frontend reads its cells through.
+  ASSERT_EQ(info->exports.size(), 2U);
+  const auto kindOf = [&](const std::string &name) {
+    const auto found = std::ranges::find(info->exports, abi::ExportKey{name},
+                                         &abi::ExportInfo::key);
+    return found == info->exports.end()
+               ? std::nullopt
+               : std::optional<abi::SymbolKind>{found->kind};
+  };
+  EXPECT_EQ(kindOf("main"), abi::SymbolKind::View);
+  EXPECT_EQ(kindOf(abi::viewCellsKey("main")), abi::SymbolKind::Generator);
   auto done = f.context->publish(std::nullopt, std::array{*made}, {});
   ASSERT_TRUE(done) << done.error().message;
   auto instance = f.context->instantiate(done->set, *info->id, {});

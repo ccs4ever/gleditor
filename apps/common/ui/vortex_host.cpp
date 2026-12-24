@@ -13,6 +13,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -83,14 +84,6 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
       std::holds_alternative<std::int64_t>(workerVals[0])) {
     cfg.workerThreads =
         static_cast<std::size_t>(std::get<std::int64_t>(workerVals[0]));
-  }
-
-  const auto thresholdVals =
-      model.getValues(xanadu::settings::kVortexParallelThreshold);
-  if (!thresholdVals.empty() &&
-      std::holds_alternative<std::int64_t>(thresholdVals[0])) {
-    cfg.parallelThreshold =
-        static_cast<std::size_t>(std::get<std::int64_t>(thresholdVals[0]));
   }
 
   const auto orParVals =
@@ -164,10 +157,6 @@ void VortexHost::initHostServices() {
   regPair("bundle-contract", "std:ui", "bundle_contract");
   regPair("bundle-logic", "std:ui", "bundle_logic");
   regPair("bundle-stdlib", "std:ui", "bundle_stdlib");
-  regPair("hop-head", "std:nav", "hop_head");
-  regPair("hop-tail", "std:nav", "hop_tail");
-  regPair("jump-home", "std:nav", "jump_home");
-  regPair("duplicate-focus-cell", "std:zigzag", "duplicate");
 
   // Stage 2: build the data-parallel worker pool from config (defaults until a
   // store is bound) and attach it to the primary stdlib.
@@ -205,8 +194,7 @@ void VortexHost::loadConfigFromStore(const xanadu::Store &store) {
 
 void VortexHost::applyParallelConfig() {
   // Resolve the worker count: 0 => probe hardware_concurrency, else the
-  // configured value; a pool of 1 starts no threads (caller-only). Build the
-  // pool and attach it to the primary stdlib with the configured threshold.
+  // configured value; a pool of 1 starts no threads (caller-only).
   std::size_t threads = config_.workerThreads;
   if (threads == 0) {
     const unsigned hw = std::thread::hardware_concurrency();
@@ -214,7 +202,6 @@ void VortexHost::applyParallelConfig() {
   }
   workerPool_ =
       std::make_unique<VortexWorkerPool>(static_cast<std::uint32_t>(threads));
-  primary_.stdlib.setWorkerPool(workerPool_.get(), config_.parallelThreshold);
 }
 
 std::size_t VortexHost::stepScheduler(std::optional<std::size_t> cycleBudget) {
@@ -323,7 +310,7 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   }
 
   if (actionName == "jump-home" || canonical == "std:nav/jump_home") {
-    newFocusOut = gleditor::fromSentinel<noCell>(primary_.stdlib.jumpHome());
+    newFocusOut = gleditor::fromSentinel<noCell>(primary_.core.home());
     return true;
   }
 
@@ -331,96 +318,101 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     return false;
   }
   const CellRef focusedCell = *focusCell;
+  // The end of the focused cell's rank on the X axis, where it is one.
+  const auto rankEnd = [&](const DimVector way) -> std::optional<CellRef> {
+    const DimRef dim = resolveDimRef(axes.x_dimension);
+    if (dim == noCell || !primary_.core.arena().contains(focusedCell))
+      return std::nullopt;
+    return zigzag::rankTail(primary_.core.arena(), focusedCell, dim, way);
+  };
 
   // Navigation actions
   if (actionName == "step-x-pos" || canonical == "std:nav/step_x_pos") {
-    newFocusOut = primary_.stdlib.zzStep(
+    newFocusOut = primary_.core.readLink(
         focusedCell, resolveDimRef(axes.x_dimension), DimVector::POS);
     return true;
   }
   if (actionName == "step-x-neg" || canonical == "std:nav/step_x_neg") {
-    newFocusOut = primary_.stdlib.zzStep(
+    newFocusOut = primary_.core.readLink(
         focusedCell, resolveDimRef(axes.x_dimension), DimVector::NEG);
     return true;
   }
   if (actionName == "step-y-pos" || canonical == "std:nav/step_y_pos") {
-    newFocusOut = primary_.stdlib.zzStep(
+    newFocusOut = primary_.core.readLink(
         focusedCell, resolveDimRef(axes.y_dimension), DimVector::POS);
     return true;
   }
   if (actionName == "step-y-neg" || canonical == "std:nav/step_y_neg") {
-    newFocusOut = primary_.stdlib.zzStep(
+    newFocusOut = primary_.core.readLink(
         focusedCell, resolveDimRef(axes.y_dimension), DimVector::NEG);
     return true;
   }
   if (actionName == "step-z-pos" || canonical == "std:nav/step_z_pos") {
-    newFocusOut = primary_.stdlib.zzStep(
+    newFocusOut = primary_.core.readLink(
         focusedCell, resolveDimRef(axes.z_dimension), DimVector::POS);
     return true;
   }
   if (actionName == "step-z-neg" || canonical == "std:nav/step_z_neg") {
-    newFocusOut = primary_.stdlib.zzStep(
+    newFocusOut = primary_.core.readLink(
         focusedCell, resolveDimRef(axes.z_dimension), DimVector::NEG);
     return true;
   }
   if (actionName == "hop-head" || canonical == "std:nav/hop_head") {
-    newFocusOut =
-        primary_.stdlib.hopHead(focusedCell, resolveDimRef(axes.x_dimension));
+    newFocusOut = rankEnd(DimVector::NEG);
     return true;
   }
   if (actionName == "hop-tail" || canonical == "std:nav/hop_tail") {
-    newFocusOut =
-        primary_.stdlib.hopTail(focusedCell, resolveDimRef(axes.x_dimension));
+    newFocusOut = rankEnd(DimVector::POS);
     return true;
   }
   // Editing actions
   if (actionName == "insert-cell-x-pos" ||
       canonical == "std:zigzag/insert_cell_x_pos") {
     newFocusOut =
-        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.x_dimension),
-                                 DimVector::POS, "New Cell");
+        primary_.core.newCell(focusedCell, resolveDimRef(axes.x_dimension),
+                              DimVector::POS, std::string{"New Cell"});
     return true;
   }
   if (actionName == "insert-cell-x-neg" ||
       canonical == "std:zigzag/insert_cell_x_neg") {
     newFocusOut =
-        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.x_dimension),
-                                 DimVector::NEG, "New Cell");
+        primary_.core.newCell(focusedCell, resolveDimRef(axes.x_dimension),
+                              DimVector::NEG, std::string{"New Cell"});
     return true;
   }
   if (actionName == "insert-cell-y-pos" ||
       canonical == "std:zigzag/insert_cell_y_pos") {
     newFocusOut =
-        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.y_dimension),
-                                 DimVector::POS, "New Cell");
+        primary_.core.newCell(focusedCell, resolveDimRef(axes.y_dimension),
+                              DimVector::POS, std::string{"New Cell"});
     return true;
   }
   if (actionName == "insert-cell-y-neg" ||
       canonical == "std:zigzag/insert_cell_y_neg") {
     newFocusOut =
-        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.y_dimension),
-                                 DimVector::NEG, "New Cell");
+        primary_.core.newCell(focusedCell, resolveDimRef(axes.y_dimension),
+                              DimVector::NEG, std::string{"New Cell"});
     return true;
   }
   if (actionName == "unlink-x-pos" || canonical == "std:zigzag/unlink_x_pos") {
-    primary_.stdlib.zzUnlink(focusedCell, resolveDimRef(axes.x_dimension),
-                             DimVector::POS);
+    primary_.core.breakLink(focusedCell, resolveDimRef(axes.x_dimension),
+                            DimVector::POS);
     return true;
   }
   if (actionName == "unlink-x-neg" || canonical == "std:zigzag/unlink_x_neg") {
-    primary_.stdlib.zzUnlink(focusedCell, resolveDimRef(axes.x_dimension),
-                             DimVector::NEG);
+    primary_.core.breakLink(focusedCell, resolveDimRef(axes.x_dimension),
+                            DimVector::NEG);
     return true;
   }
   if (actionName == "delete-focus-cell" ||
       canonical == "std:zigzag/delete_focus_cell" ||
       canonical == "std:zigzag/delete_focus_cell_bksp") {
-    primary_.stdlib.zzDelete(focusedCell);
+    runCellEdit("delete", {focusedCell});
     return true;
   }
   if (actionName == "duplicate-focus-cell" ||
       canonical == "std:zigzag/duplicate") {
-    newFocusOut = primary_.stdlib.zzDuplicate(focusedCell);
+    newFocusOut = runCellEdit("duplicate", {focusedCell});
     if (boundStore_ && newFocusOut && zigzag::isEphemeral(*newFocusOut)) {
       zigzag::PromotionBudget budget{.maxOps = 1000};
       auto promoted =
@@ -535,16 +527,19 @@ VortexHost::callRoutine(const std::string_view action,
   // reports it instead.
   std::expected<std::vector<CellValue>, HostRoutineRefusal> ran;
   try {
-    ran = primary_.stdlib.runHostRoutine(*entry, args);
+    ran = primary_.stdlib.runHostRoutine(*entry);
   } catch (const std::exception &error) {
     return std::unexpected(std::string{action} + ": " + error.what());
   }
   if (ran) return std::move(*ran);
   if (ran.error() == HostRoutineRefusal::NoResult)
     return std::unexpected(std::string{action} + " produced no result");
-  return std::unexpected(std::string{action} +
-                         " is not a native routine; run it through a module "
-                         "context");
+  const auto answer = runLibraryRoutine(*entry, args);
+  if (!answer)
+    return std::unexpected(std::string{action} + ": " + answer.error());
+  return *answer | std::views::transform([](const CellRef cell) {
+    return CellValue{CellReference{.cell = cell}};
+  }) | std::ranges::to<std::vector>();
 }
 
 void VortexHost::setView(ViewAxisBinding &axes, std::string_view dimX,
@@ -758,6 +753,97 @@ VortexHost::symbolsInModule(std::string_view modulePath) const {
   return primary_.stdlib.symbolsInModule(modulePath);
 }
 
+std::expected<std::vector<CellRef>, std::string>
+VortexHost::runLibraryRoutine(const CellRef descriptor,
+                              const std::span<const CellValue> args) {
+  auto &core = primary_.core;
+  auto &vm   = primary_.vm;
+  std::vector<CellRef> actuals;
+  for (const CellValue &arg : args) {
+    // A reference is the cell it names; any other value is boxed.
+    if (const auto *ref = std::get_if<CellReference>(&arg)) {
+      if (!primary_.arena.contains(ref->cell))
+        return std::unexpected("an argument names no cell");
+      actuals.push_back(ref->cell);
+      continue;
+    }
+    actuals.push_back(primary_.arena.makeCell());
+    core.writeValue(actuals.back(), 0, std::nullopt, arg);
+  }
+  const CellRef out = primary_.arena.makeCell();
+  std::vector<CellRef> chain;
+  const auto emit = [&](const OpcodeKind kind,
+                        const std::span<const CellRef> inputs,
+                        const std::optional<CellRef> output) {
+    const CellRef op = vm.mintOpcode(kind);
+    for (const CellRef input : inputs) core.bindInput(op, input);
+    if (output) core.bindOutput(op, *output);
+    if (!chain.empty())
+      core.setLink(chain.back(), core.dims().spin, DimVector::POS, op);
+    chain.push_back(op);
+  };
+  if (vm.frameDescriptor(descriptor)) {
+    actuals.insert(actuals.begin(), descriptor);
+    emit(OpcodeKind::InvokeFrame, actuals, out);
+  } else if (vm.closureDescriptor(descriptor)) {
+    const CellRef handle  = primary_.arena.makeCell();
+    const CellRef context = primary_.arena.makeCell();
+    emit(OpcodeKind::CreateClosure, std::array{descriptor}, handle);
+    emit(OpcodeKind::StreamClear, {}, context);
+    std::vector<CellRef> inputs{
+        handle,
+        primary_.arena.makeScalarCell(
+            static_cast<std::int64_t>(ClosureCallMode::Explicit)),
+        context,
+        primary_.arena.makeScalarCell(
+            static_cast<std::int64_t>(actuals.size()))};
+    for (const CellRef actual : actuals) {
+      inputs.push_back(primary_.arena.makeCell(std::string_view{}));
+      inputs.push_back(actual);
+    }
+    emit(OpcodeKind::ApplyClosure, inputs, out);
+  } else {
+    return std::unexpected("not a library routine; run it through a module "
+                           "context");
+  }
+  emit(OpcodeKind::Halt, {}, std::nullopt);
+  const CellRef cursor = vm.spawnCursor(chain.front(), "library");
+  // A run that stopped short leaves choice points and open activation frames,
+  // which would refuse every later call; an idle cursor holds neither.
+  const std::size_t base = vm.choiceDepth();
+  const auto abandon     = [&](std::string why) {
+    while (vm.choiceDepth() > base && vm.backtrack(cursor)) {
+    }
+    vm.setCursorOpcode(cursor, std::nullopt);
+    return std::unexpected(std::move(why));
+  };
+  if (const auto ran = vm.run(cursor); !ran.success)
+    return abandon(ran.errorMessage);
+  if (vm.getCursorOpcode(cursor) != chain.back())
+    return abandon("the routine has no answer");
+  auto answer = vm.resultCells(cursor, out);
+  if (vm.choiceDepth() > base) vm.cut(base);
+  return answer;
+}
+
+std::optional<CellRef>
+VortexHost::runCellEdit(const std::string_view name,
+                        const std::initializer_list<CellRef> cells) {
+  const auto routine = exportedEntry("std:zigzag", name);
+  if (!routine) return std::nullopt;
+  const auto args = cells | std::views::transform([](const CellRef cell) {
+                      return CellValue{CellReference{.cell = cell}};
+                    }) |
+                    std::ranges::to<std::vector>();
+  const auto answer = runLibraryRoutine(*routine, args);
+  if (!answer) {
+    GLEDITOR_LOG_WARN("vortex.host", "cell edit {} failed: {}", name,
+                      answer.error());
+    return std::nullopt;
+  }
+  return answer->empty() ? std::nullopt : std::optional{answer->front()};
+}
+
 std::optional<CellRef>
 VortexHost::cloneSymbolToChain(std::string_view symbolPath,
                                CellRef targetCell) {
@@ -772,7 +858,7 @@ VortexHost::cloneSymbolToChain(std::string_view symbolPath,
     return op;
   }
   return actionEntry(symbolPath).and_then([&](const CellRef sym) {
-    return primary_.stdlib.zzCloneToChain(sym, targetCell);
+    return runCellEdit("clone_to_chain", {sym, targetCell});
   });
 }
 

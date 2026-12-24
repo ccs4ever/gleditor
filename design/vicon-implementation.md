@@ -175,8 +175,9 @@ Exports (entry opcodes, dual-wing operand cells, `routineBindings_` registered):
 | `limit`                                                                      | in: eEntry,n,out,cont — kill-flag counter            |
 | `cmp`                                                                        | in: op,left,right,out,cont — produce right or fail   |
 | `fail`                                                                       | `#Fail` alone; `succeed` produces `&null` once       |
-| `if`                                                                         | in: condEntry,thenEntry,elseEntry                    |
-| `while`/`until`/`every`                                                      | in: condEntry,bodyEntry                              |
+| `if`                                                                         | in: condition,then,[else], functions of no arguments |
+| `while`/`until`                                                              | in: condition,body functions — how often body ran    |
+| `every`                                                                      | in: a function — a list of all its answers           |
 | `case`                                                                       | sugar over `alt`+`cmp`                               |
 | `repeat`/`seq`                                                               | unbounded produce / unbounded integer sequence       |
 | `scan`,`subject`,`pos`,`tab`,`move`,`find`,`match`,`many`,`upto`,`any`,`bal` | scanning family (I3)                                 |

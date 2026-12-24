@@ -281,6 +281,11 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   }
 
   auto right = parseSubExpr();
+  // An imported name with nothing on either side is a call with no argument,
+  // as another program's view is.
+  if (!right && !leftNoun && isImportedVerb(verbTok)) {
+    return std::make_shared<MonadicExpr>(loc, customVerb, nullptr);
+  }
   if (!right) {
     throw std::runtime_error("Missing right operand for " +
                              std::string(verbTok.text));
