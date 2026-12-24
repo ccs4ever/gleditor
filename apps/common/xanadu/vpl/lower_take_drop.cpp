@@ -164,6 +164,9 @@ struct Operands {
   CellRef operand;
   zigzag::DirectedDim axis;
   bool reversed;
+  /// A list another module gave, unread (LowerContext::isLazyList): it has no
+  /// axis yet. Only a take is handed one.
+  bool lazy{false};
 };
 
 /// The checks both verbs share, and the compiled operands.
@@ -184,7 +187,16 @@ Operands compileOperands(LowerContext &ctx, const DyadicExpr &expr,
     refuse(name.text(" with a rank as its count is unsupported by the VM"));
   }
 
-  const auto operand = requireCompiledCell(ctx.compileNode(*expr.right()));
+  auto operand = requireCompiledCell(ctx.compileReached(*expr.right()));
+  if (ctx.isLazyList(operand)) {
+    if (!negativeAllowed)
+      return {.count    = count,
+              .operand  = operand,
+              .axis     = {ctx.core().dims().step, DimVector::POS},
+              .reversed = false,
+              .lazy     = true};
+    operand = readLazyList(ctx, operand, std::nullopt);
+  }
   if (ctx.dimensionValuesOf(operand) != nullptr) {
     refuse(name.text(" of a dimension value is unsupported by the VM"));
   }
@@ -225,6 +237,8 @@ CellRef lowerTakeDyadic(LowerContext &ctx, const DyadicExpr &expr) {
   const auto notNegative =
       emitBinaryOp(ctx, OpcodeKind::Gte, "#TAKE_NONNEGATIVE", whole, kNoneYet);
   assertCell(ctx, notNegative, "#TAKE_NONNEGATIVE", kTakeNegative);
+  if (operands.lazy)
+    return readLazyList(ctx, operands.operand, whole, kTakePads);
 
   const auto natural = naturalWalk(ctx, operands.operand, operands.axis);
   const auto length  = emit::extentOf(ctx, natural.anchor, natural.dimension,

@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -35,6 +36,7 @@
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -92,6 +94,7 @@ void enable(AbiFixture &f) {
   f.runtime->enableExtension(
       std::string{zigzag::vortex::kLinkedCallsExtension});
   f.runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+  f.runtime->enableExtension(std::string{zigzag::vortex::kLazyExtension});
   f.runtime->registerPayloadSchema(
       std::string{xanadu::vagent::kDeclarationsPayload},
       xanadu::vagent::kDeclarationsPayloadVersion);
@@ -730,6 +733,125 @@ TEST(PolyglotModuleTest, OtherFrontendsCallVlaceFunctions) {
   EXPECT_EQ(f.vlace("import \"vlace:pairs\" (pair);\npair 3"), "[3, 4]");
 }
 
+TEST(PolyglotModuleTest, AVlaceAnswerComesBackFullyEvaluated) {
+  // A tuple's fields are lazy inside VLACE. Handed to another language, each
+  // field is evaluated and its slot holds the value itself, not a thunk.
+  zigzag::vortex::RuntimeLimits limits;
+  limits.callMaxCycles = 100'000'000;
+  Polyglot f{limits};
+  const auto fun =
+      f.sourceFun("both x = (x + 1, x * 2);\n"
+                  "nats n = n : nats (n + 1);\n"
+                  "upto n = if n == 0 then [] else n : upto (n - 1);\n",
+                  "vlace:deep");
+  const auto at     = f.instantiate(fun);
+  const auto answer = [&](const std::string &name, const std::int64_t arg) {
+    auto symbol =
+        f.context->resolve(fun.set, "vlace:deep", abi::ExportKey{name});
+    EXPECT_TRUE(symbol) << symbol.error().message;
+    auto callee = f.context->bind(*symbol, at);
+    std::ignore = f.context->release(*symbol);
+    EXPECT_TRUE(callee) << callee.error().message;
+    const std::array<abi::Value, 1> args{abi::Value{arg}};
+    auto scope = f.context->beginScope({});
+    auto done  = f.context->invoke(*scope, {.callee       = *callee,
+                                            .positional   = args,
+                                            .named        = {},
+                                            .budget       = {},
+                                            .cancellation = {}});
+    return std::pair{std::move(scope), std::move(done)};
+  };
+
+  auto [scope, done]  = answer("both", 20);
+  const auto *yielded = std::get_if<abi::Yielded>(&done.outcome);
+  ASSERT_NE(yielded, nullptr);
+  const auto pulled = f.context->pull(yielded->stream, {});
+  const auto *item  = std::get_if<abi::Item>(&pulled.outcome);
+  ASSERT_NE(item, nullptr);
+  const auto *ref = std::get_if<abi::Reference>(&item->values.at(0).view());
+  ASSERT_NE(ref, nullptr);
+  const auto root = abi::cellOf(*f.context, ref->target);
+  ASSERT_TRUE(root);
+  auto &core          = f.core;
+  const auto thunkDim = core.findOrMintDimension("d.thunk");
+  const auto header = f.arena.linked(*root, core.dims().grab, zigzag::Posward);
+  ASSERT_TRUE(header);
+  const auto first = f.arena.linked(*header, core.dims().step, zigzag::Posward);
+  ASSERT_TRUE(first);
+  const auto second = f.arena.linked(*first, core.dims().step, zigzag::Posward);
+  ASSERT_TRUE(second);
+  const std::array<std::pair<CellRef, std::int64_t>, 2> fields{
+      {{*first, 21}, {*second, 40}}};
+  for (const auto &[slot, want] : fields) {
+    EXPECT_FALSE(f.arena.linked(slot, thunkDim, zigzag::Posward));
+    const auto value = f.arena.asInt64(slot);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(*value, want);
+  }
+  EXPECT_TRUE(f.context->close(yielded->stream, abi::CloseMode::Abandon));
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+
+  // A long finite list comes back whole.
+  {
+    auto [scope1, done1] = answer("upto", 2000);
+    const auto *list     = std::get_if<abi::Yielded>(&done1.outcome);
+    if (const auto *bad = std::get_if<abi::Failed>(&done1.outcome))
+      ADD_FAILURE() << bad->fault.message;
+    ASSERT_NE(list, nullptr);
+    EXPECT_TRUE(f.context->close(list->stream, abi::CloseMode::Abandon));
+    EXPECT_TRUE(scope1->end(abi::ScopeEnd::Rollback));
+  }
+
+  // An infinite list stops at the part limit, with a message that says so,
+  // well before the raised cycle budget.
+  auto [scope2, done2] = answer("nats", 0);
+  const auto *failed   = std::get_if<abi::Failed>(&done2.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_NE(failed->fault.message.find("vortex.lazy.max_deep_nodes"),
+            std::string::npos)
+      << failed->fault.message;
+  EXPECT_TRUE(scope2->end(abi::ScopeEnd::Rollback));
+}
+
+TEST(PolyglotModuleTest, TheDeepNodeSettingBoundsAVlaceAnswer) {
+  // vortex.lazy.max_deep_nodes, as the running VM holds it, bounds how many
+  // parts an answer may have: here 50, so 20 elements (40 parts) come back
+  // and 100 do not.
+  Polyglot f;
+  f.vm.setLazyLimits({.maxDeepNodes = 50});
+  const auto fun = f.sourceFun(
+      "upto n = if n == 0 then [] else n : upto (n - 1);\n", "vlace:bounded");
+  const auto at = f.instantiate(fun);
+  EXPECT_EQ(
+      f.call(fun, at, "vlace:bounded", "upto", {abi::Value{std::int64_t{3}}}),
+      (std::vector<std::int64_t>{3, 2, 1}));
+  EXPECT_EQ(
+      f.call(fun, at, "vlace:bounded", "upto", {abi::Value{std::int64_t{20}}})
+          .size(),
+      20U);
+  auto symbol =
+      f.context->resolve(fun.set, "vlace:bounded", abi::ExportKey{"upto"});
+  ASSERT_TRUE(symbol) << symbol.error().message;
+  auto callee = f.context->bind(*symbol, at);
+  std::ignore = f.context->release(*symbol);
+  ASSERT_TRUE(callee) << callee.error().message;
+  const std::array<abi::Value, 1> args{abi::Value{std::int64_t{100}}};
+  auto scope         = f.context->beginScope({});
+  const auto done    = f.context->invoke(*scope, {.callee       = *callee,
+                                                  .positional   = args,
+                                                  .named        = {},
+                                                  .budget       = {},
+                                                  .cancellation = {}});
+  const auto *failed = std::get_if<abi::Failed>(&done.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_NE(failed->fault.message.find("more than 50 parts"), std::string::npos)
+      << failed->fault.message;
+  EXPECT_NE(failed->fault.message.find("vortex.lazy.max_deep_nodes"),
+            std::string::npos)
+      << failed->fault.message;
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+}
+
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   // Each module's procedure calls the one below it, twelve deep; the calls
   // run on the calling cursor, bounded by the frame depth budget.
@@ -753,6 +875,321 @@ TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   EXPECT_EQ(f.call(*top, at, "lib:n" + std::to_string(kDepth),
                    "f" + std::to_string(kDepth), {abi::Value{std::int64_t{0}}}),
             std::vector<std::int64_t>{kDepth + 1});
+}
+
+// -- Lazy answers (ext.lazy) --------------------------------------------------
+
+/// vlace:lazy: lists with no end, whole and inside a value, and an answer with
+/// a part nobody may look at.
+constexpr std::string_view kLazyFun = "nats n = n : nats (n + 1);\n"
+                                      "nested n = [nats n];\n"
+                                      "partly n = (n, 1 / 0);\n"
+                                      "pick c a b = if c == 0 then a else b;\n";
+
+/// 1 to @p count, as the text a front end prints.
+std::vector<std::string> countTo(const int count) {
+  std::vector<std::string> out;
+  for (int i = 1; i <= count; ++i) out.push_back(std::to_string(i));
+  return out;
+}
+
+/// Publishes the VLACE module @p program at @p path in @p f.
+Published publishFun(AbiFixture &f, const std::string_view program,
+                     const std::string &path) {
+  xanadu::vlace::Compiler compiler{f.core, f.vm};
+  xanadu::vlace::Parser parser(program);
+  const auto prog = parser.parseProgram();
+  if (!prog) throw std::runtime_error(prog.error().detail);
+  auto module = compiler.moduleOf(*prog, path, "1");
+  if (!module) throw std::runtime_error(module.error().detail);
+  return publish(f, *module);
+}
+
+struct LazyPolyglot : Polyglot {
+  LazyPolyglot() {
+    std::ignore = publishFun(*this, kLazyFun, "vlace:lazy");
+    std::ignore = publishFun(source, kLazyFun, "vlace:lazy");
+    vm.installWriteGuard();
+  }
+
+  /// What a plain Vicon program over the module gives, @p most results.
+  std::vector<std::string> icon(const std::string &source,
+                                const std::size_t most = 30) {
+    xanadu::vicon::Compiler compiler(core, vm);
+    auto program = compiler.compileSource(
+        "import \"vlace:lazy\" (nats, nested, partly, pick)\n" + source);
+    if (!program) return {program.error().detail};
+    std::vector<std::string> out;
+    const CellRef cursor = vm.spawnCursor(program->entry, "vicon:lazy");
+    while (out.size() < most) {
+      const auto run = vm.run(cursor, 2'000'000);
+      if (!run.success) {
+        if (!run.errorMessage.contains("no remaining choice points"))
+          out.push_back(run.errorMessage);
+        break;
+      }
+      if (vm.getCursorOpcode(cursor) != program->haltOp) break;
+      out.push_back(zigzag::vortex::termText(core, program->resultCell));
+      vm.setCursorOpcode(cursor, program->failOp);
+    }
+    vm.clearChoicePoints();
+    vm.setCursorOpcode(cursor, std::nullopt);
+    vm.setStreamOwner(std::nullopt);
+    return out;
+  }
+
+  /// X of each solution of a plain Vprolog query over the module.
+  std::vector<std::string> prolog(const std::string &clauses,
+                                  const std::string &goal,
+                                  const std::size_t most = 30) {
+    xanadu::vprolog::Compiler compiler(core, vm);
+    const std::string program =
+        ":- import(\"vlace:lazy\", [nats, nested, partly, pick]).\n" + clauses;
+    xanadu::vprolog::Parser parser(program);
+    compiler.compileProgram(parser.parseProgram());
+    std::vector<std::string> out;
+    for (const auto &solution :
+         compiler.solve(compiler.compileQuery(goal), most))
+      if (const auto x = solution.formatted.find("X");
+          x != solution.formatted.end())
+        out.push_back(x->second);
+    return out;
+  }
+};
+
+TEST(PolyglotLazyTest, ViconReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.icon("nats(1) \\ 20"), countTo(20));
+  // A list inside an answer is one value, and `!` gives its elements.
+  EXPECT_EQ(f.icon("(!nested(1)) \\ 20"), countTo(20));
+  EXPECT_EQ(f.icon("xs := nested(5)\n((!xs) + (!xs)) \\ 3"),
+            (std::vector<std::string>{"10", "11", "12"}));
+  // A part nothing looks at is never computed.
+  EXPECT_EQ(f.icon("(!partly(7)) \\ 1"), std::vector<std::string>{"7"});
+}
+
+TEST(PolyglotLazyTest, VprologReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.prolog("", "nats(1, X)", 20), countTo(20));
+  EXPECT_EQ(f.prolog("", "nested(1, _Xs), member(X, _Xs)", 20), countTo(20));
+  EXPECT_EQ(f.prolog("from(N, X) :- nested(N, Xs), member(X, Xs).\n",
+                     "from(1, X)", 20),
+            countTo(20));
+  EXPECT_EQ(
+      f.prolog("first(N, X) :- partly(N, 'Tuple'(X, _)).\n", "first(7, X)"),
+      std::vector<std::string>{"7"});
+  EXPECT_EQ(f.prolog("", "nested(3, [A, B | _]), X is A * B"),
+            std::vector<std::string>{"12"});
+}
+
+TEST(PolyglotLazyTest, VqlReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  const auto lib = publishVql(f,
+                              "import \"vlace:lazy\" (nats, partly); "
+                              "def head($a) := first(##/nats($a)); "
+                              "def twenty($a) := ##/nats($a)[1,20]; "
+                              "def late($a) := ##/nats($a)[. > 4][1,3]; "
+                              "##",
+                              "lib:lazy", {"head", "twenty", "late"});
+  const auto at  = f.instantiate(lib);
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  EXPECT_EQ(f.call(lib, at, "lib:lazy", "head", one),
+            std::vector<std::int64_t>{1});
+  std::vector<std::int64_t> twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(f.call(lib, at, "lib:lazy", "twenty", one), twenty);
+  EXPECT_EQ(f.call(lib, at, "lib:lazy", "late", one),
+            (std::vector<std::int64_t>{5, 6, 7}));
+}
+
+TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  const auto agent =
+      f.agent("module lib:agent\nimport vlace:lazy (nats)\nevent Boot\n"
+              "agent A {\n"
+              "  def nth(i: Int): Int { let xs := nats(1)\n xs[i] }\n"
+              "  def sum(i: Int): Int { let xs := nats(1)\n"
+              "    xs[i] + xs[i + 1] }\n"
+              "  on Boot { }\n}\n");
+  const auto at = f.instantiate(agent);
+  std::vector<std::int64_t> read;
+  for (std::int64_t i = 0; i < 20; ++i)
+    for (const auto value :
+         f.call(agent, at, "lib:agent", "nth", {abi::Value{i}}))
+      read.push_back(value);
+  std::vector<std::int64_t> twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(read, twenty);
+  EXPECT_EQ(
+      f.call(agent, at, "lib:agent", "sum", {abi::Value{std::int64_t{2}}}),
+      std::vector<std::int64_t>{7});
+}
+
+TEST(PolyglotLazyTest, VplReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  std::vector<std::int64_t> twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\n20 ↑ nats 1"), twenty);
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\nxs ← nats 1\n3 ↑ xs"),
+            (std::vector<std::int64_t>{1, 2, 3}));
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\nxs ← nats 5\nxs[4]"),
+            std::vector<std::int64_t>{9});
+  // Whatever needs all of it says that there may be no end.
+  xanadu::vpl::Executor executor(f.core, f.vm);
+  f.vm.setLazyLimits({.maxDeepNodes = 500});
+  const auto all =
+      executor.execute("import 'vlace:lazy' (nats)\n+/ nats 1", 5'000'000);
+  ASSERT_FALSE(all);
+  EXPECT_NE(all.error().message.find("may be infinite"), std::string::npos)
+      << all.error().message;
+}
+
+// -- Lazy arguments (ext.lazy) ------------------------------------------------
+
+TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.icon("pick(0, 5, delay 1 / 0)"), std::vector<std::string>{"5"});
+  EXPECT_EQ(f.icon("pick(1, delay 1 / 0, delay 2 + 4)"),
+            std::vector<std::string>{"6"});
+  EXPECT_EQ(f.prolog("", "lazy(_B, _B is 1 // 0), pick(0, 5, _B, X)"),
+            std::vector<std::string>{"5"});
+  EXPECT_EQ(f.prolog("", "lazy(_B, _B is 3 * 3), pick(1, 5, _B, X)"),
+            std::vector<std::string>{"9"});
+
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  const auto lib = publishVql(f,
+                              "import \"vlace:lazy\" (pick); "
+                              "def spin($n) := spin($n + 1); "
+                              "def unused($a) := pick(0, $a, lazy(spin($a))); "
+                              "def used($a) := pick(1, $a, lazy($a + 8)); ##",
+                              "lib:args", {"unused", "used"});
+  const auto at  = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "lib:args", "unused", one),
+            std::vector<std::int64_t>{1});
+  EXPECT_EQ(f.call(lib, at, "lib:args", "used", one),
+            std::vector<std::int64_t>{9});
+
+  const auto agent =
+      f.agent("module lib:picker\nimport vlace:lazy (pick)\nevent Boot\n"
+              "agent A {\n"
+              "  def unused(i: Int): Int { pick(0, i, lazy 1 / (i - i)) }\n"
+              "  def used(i: Int): Int { pick(1, i, lazy i + 8) }\n"
+              "  on Boot { }\n}\n");
+  const auto there = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "unused", one),
+            std::vector<std::int64_t>{1});
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "used", one),
+            std::vector<std::int64_t>{9});
+}
+
+TEST(PolyglotLazyTest, VlaceLeavesAnArgumentALazyFormalMayNotUse) {
+  LazyPolyglot f;
+  const auto lib = publishVql(
+      f,
+      "def choose($c, $x: lazy Int) := { if ($c = 1) return ($x + $x) "
+      "else return (7) }; ##",
+      "lib:choose", {"choose"});
+  const auto icon = publishIcon(
+      f,
+      "procedure choice(c, x, y := delay 1) if c = 1 then x + x else 7 end\n"
+      "choice(0, 1)",
+      "lib:choice");
+  std::ignore     = lib;
+  std::ignore     = icon;
+  const auto main = publishFun(
+      f,
+      "import \"lib:choose\" (choose);\nimport \"lib:choice\" (choice);\n"
+      "vql c = choose c (12 / c);\n"
+      "icon c = choice c (12 / c) 0;\n",
+      "vlace:caller");
+  const auto at = f.instantiate(main);
+  for (const std::string name : {"vql", "icon"}) {
+    EXPECT_EQ(
+        f.call(main, at, "vlace:caller", name, {abi::Value{std::int64_t{0}}}),
+        std::vector<std::int64_t>{7})
+        << name;
+    EXPECT_EQ(
+        f.call(main, at, "vlace:caller", name, {abi::Value{std::int64_t{1}}}),
+        std::vector<std::int64_t>{24})
+        << name;
+  }
+}
+
+TEST(PolyglotLazyTest, VagentHasLazyLocalsAndParameters) {
+  LazyPolyglot f;
+  const auto agent = f.agent(
+      "module lib:own\nevent Boot\n"
+      "agent A {\n"
+      "  def boom(i: Int): Int { 1 / (i - i) }\n"
+      "  def unused(i: Int): Int { let x := lazy boom(i)\n i }\n"
+      "  def used(i: Int): Int { let x := lazy boom(i)\n"
+      "    if x > 0 then 1 else 8 }\n"
+      "  def twice(i: Int): Int { let x: Lazy<Int> := lazy i + 1\n"
+      "    let y: Int := x\n x * y }\n"
+      "  def before(i: Int): Int { let y := i\n let x := lazy y + 1\n"
+      "    y := 50\n x + y }\n"
+      "  def take(n: Int, x: Lazy<Int>): Int { if n > 0 then x else 7 }\n"
+      "  def skip(i: Int): Int { take(0, lazy boom(i)) }\n"
+      "  def give(i: Int): Int { take(1, lazy i * 3) + take(1, i) }\n"
+      "  def down(n: Int, x: Lazy<Int>): Int {\n"
+      "    if n == 0 then x else down(n - 1, lazy x + n) }\n"
+      "  def sum(i: Int): Int { down(i, lazy down(2, lazy 10)) }\n"
+      "  def whole(i: Int): Int { force (i + 1) }\n"
+      "  on Boot { }\n}\n");
+  const auto at  = f.instantiate(agent);
+  const auto run = [&](const std::string &name) {
+    return f.call(agent, at, "lib:own", name, {abi::Value{std::int64_t{3}}});
+  };
+  using Results = std::vector<std::int64_t>;
+  EXPECT_EQ(run("unused"), Results{3});
+  EXPECT_EQ(run("used"), Results{8});
+  EXPECT_EQ(run("twice"), Results{16});
+  EXPECT_EQ(run("before"), Results{54});
+  EXPECT_EQ(run("skip"), Results{7});
+  EXPECT_EQ(run("give"), Results{12});
+  EXPECT_EQ(run("sum"), Results{19});
+  EXPECT_EQ(run("whole"), Results{4});
+}
+
+// -- VLACE over another language's generator ----------------------------------
+
+TEST(PolyglotLazyTest, VlaceReadsOnlyTheAnswersItNeeds) {
+  LazyPolyglot f;
+  const auto icon = publishIcon(
+      f, "procedure seqn(n) 1 to n end\nprocedure none(n) n > n end\nseqn(1)",
+      "lib:seq");
+  std::ignore     = icon;
+  const auto main = publishFun(
+      f,
+      "import \"lib:seq\" (seqn, none);\n"
+      "start n = take 20 (seqn n);\n"
+      "first n = head (seqn n);\n"
+      "past n = if any (fn x => x > 40) (seqn n) then 1 else 0;\n"
+      "never n = if any (fn x => x > n) (seqn 9) then 1 else 0;\n"
+      "total n = fold (fn a x => a + x) 0 (seqn n);\n"
+      "many n = length (seqn n);\n"
+      "nothing n = take 0 (seqn n);\n"
+      "all n = take n $ seqn 3;\n"
+      "empty n = fold (fn a x => a + x) 5 (none n) + length (none n);\n",
+      "vlace:bounded");
+  const auto at  = f.instantiate(main);
+  const auto run = [&](const std::string &name, const std::int64_t n) {
+    return f.call(main, at, "vlace:bounded", name, {abi::Value{n}});
+  };
+  using Results               = std::vector<std::int64_t>;
+  constexpr std::int64_t huge = 100'000'000;
+  Results twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(run("start", huge), twenty);
+  EXPECT_EQ(run("start", 2), (Results{1, 2}));
+  EXPECT_EQ(run("first", huge), Results{1});
+  EXPECT_EQ(run("past", huge), Results{1});
+  EXPECT_EQ(run("never", 9), Results{0});
+  EXPECT_EQ(run("total", 100), Results{5050});
+  EXPECT_EQ(run("many", 1000), Results{1000});
+  EXPECT_EQ(run("nothing", huge), Results{});
+  EXPECT_EQ(run("all", 10), (Results{1, 2, 3}));
+  EXPECT_EQ(run("empty", 1), Results{5});
 }
 
 } // namespace
