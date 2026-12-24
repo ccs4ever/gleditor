@@ -9,10 +9,12 @@
 #ifndef COMMON_XANADU_VPL_PARSER_HPP
 #define COMMON_XANADU_VPL_PARSER_HPP
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vpl/ast.hpp"
@@ -23,7 +25,12 @@ namespace xanadu::vpl {
 
 class Parser {
 public:
-  explicit Parser(std::string_view source);
+  /// Whether the export of a name in the module at a path takes no argument,
+  /// so the name is a value and no verb: another program's view. Without one,
+  /// every imported name is a verb.
+  using IsValue =
+      std::function<bool(const std::string &path, const std::string &name)>;
+  explicit Parser(std::string_view source, IsValue isValue = {});
   explicit Parser(std::vector<Token> tokens);
 
   /// Parse entire source into a Program containing statements/expressions.
@@ -50,11 +57,17 @@ private:
   /// A verb token, or a name an `import` bound as a verb.
   [[nodiscard]] bool isVerbAt(std::size_t offset = 0) const;
   [[nodiscard]] bool isImportedVerb(const Token &token) const;
+  /// An imported verb at the cursor that is applied to its left or right, not
+  /// called as `f[a; b]`, which is a noun.
+  [[nodiscard]] bool isImportedVerbAt(std::size_t offset = 0) const;
+  [[nodiscard]] bool isImportedValue(const Token &token) const;
 
   std::vector<Token> tokens_;
   std::size_t current_{0};
   std::vector<ImportDeclaration> imports_;
   std::unordered_set<std::string> importedVerbs_;
+  std::unordered_set<std::string> importedValues_;
+  IsValue isValue_;
 };
 
 } // namespace xanadu::vpl

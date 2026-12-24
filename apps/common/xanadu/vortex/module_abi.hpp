@@ -307,6 +307,9 @@ struct ExportInfo {
 struct ImportBinding {
   ExportKey remote;
   std::optional<std::string> localAlias;
+  /// The signature the import wrote, for a module whose calls are compiled
+  /// where it runs (Vprolog's): others hold the call's frame itself.
+  std::optional<std::string> signature{};
   friend bool operator==(const ImportBinding &,
                          const ImportBinding &) = default;
 };

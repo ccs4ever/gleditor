@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/token.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 
 namespace xanadu::vagent {
 
@@ -233,7 +234,9 @@ struct Decl {
 struct Import {
   std::string path;
   std::optional<std::string> alias;
-  std::vector<std::string> symbols;
+  /// The names it lists, each perhaps `add as plus "Int Int -> Int"`
+  /// (vortex/module_signature.hpp).
+  std::vector<zigzag::vortex::abi::ImportedName> symbols;
   SourceLocation loc{};
 };
 

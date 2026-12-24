@@ -18,6 +18,10 @@
 
 namespace xanadu::vpl {
 
+/// The names of a function's arguments, as APL writes them.
+inline constexpr std::string_view kLeftArgument{"⍺"};
+inline constexpr std::string_view kRightArgument{"⍵"};
+
 enum class TokenKind : std::uint16_t {
   // Literals & Names
   Number,     ///< Numeric scalar (e.g. 42, 3.14, _5, ¯5)

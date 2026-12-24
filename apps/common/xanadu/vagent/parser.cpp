@@ -263,7 +263,13 @@ std::expected<Program, Diagnostic> Parser::parseProgram() {
       imported.path = modulePath();
       if (acceptWord("as")) imported.alias = identifier().text;
       if (accept(TokenKind::OpenParen)) {
-        if (!at(TokenKind::CloseParen)) imported.symbols = identifierList();
+        for (bool more = !at(TokenKind::CloseParen); more;
+             more      = accept(TokenKind::Comma)) {
+          auto &symbol = imported.symbols.emplace_back(identifier().text);
+          if (acceptWord("as")) symbol.local = identifier().text;
+          if (at(TokenKind::StringLiteral))
+            symbol.signature = take().stringValue;
+        }
         expect(TokenKind::CloseParen, "')' after imported symbols");
       }
       program.imports.push_back(std::move(imported));

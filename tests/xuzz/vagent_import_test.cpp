@@ -183,8 +183,9 @@ TEST(VagentImportTest, TheDependencyBindsEachCalledExport) {
     keys.push_back(std::get<std::string>(site->key));
   }
   EXPECT_EQ(keys, (std::vector<std::string>{"add", "inc"}));
-  // Three call sites: two of add, one of inc.
-  EXPECT_EQ(abi::linkSitesOf(f.core, *dims, *module).size(), 3U);
+  // One call site each, in the frame that checks the export's signature; the
+  // program calls add twice.
+  EXPECT_EQ(abi::linkSitesOf(f.core, *dims, *module).size(), 2U);
 }
 
 TEST(VagentImportTest, ARevokedImportRefusesTheCall) {

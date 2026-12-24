@@ -1,15 +1,22 @@
 /**
  * @file lower_import.cpp
- * @brief `import 'path' (name ...)` in VPL (OAF-23 step 2): a Routine or
- *        Generator export of another module used as a verb.
+ * @brief `import 'path' (name ...)` in VPL (OAF-23 step 2): an export of
+ *        another module used as a verb, `f x`, `x f y` or `f[a; b; c]`.
  *
- * `f x` passes one argument and `x f y` two, the left first. An argument
- * passes as a stream of its cells in the order the view presents them (a
- * scalar is a stream of one), or as the cell itself where the callee's port
- * takes a Cell. `f` alone passes none, which is how another program's view is
- * read: a view is called through the Generator that yields the cells it
- * presents (emitViewCells). A stream result becomes a fresh rank on d.1 whose
- * cells hold copies of the result's values; a Cell result is a scalar.
+ * An argument passes as a stream of its cells in the order the view presents
+ * them (a scalar is a stream of one), or as the cell itself where the callee's
+ * port takes a Cell. A matrix passes as one list of its rows, and an enclosed
+ * value as one list of its cells. `f` alone passes none, which is how another
+ * program's view is read: a view is called through the Generator that yields
+ * the cells it presents (emitViewCells).
+ *
+ * Several answers become a fresh rank on d.1 whose cells hold copies of them,
+ * and one becomes a scalar, a rank for a list, or a matrix for a list of equal
+ * rows, where a signature says so. A tuple, a constructor and a list inside a
+ * list stand in a rank as one cell that names the term (a box): VPL passes it
+ * on whole and `std:term` takes it apart.
+ *
+ * `f¨ v`, `f/ v`, `f\ v` and `a ∘.f b` call the verb once per cell or pair.
  *
  * A module build lowers the call to a LinkedCall whose holder becomes a
  * binding row of the manifest. A plain compile has no manifest: the callee's
@@ -19,10 +26,14 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
-#include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
+#include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/graph_emit.hpp"
 #include "common/xanadu/vpl/lower_decls.hpp"
 #include "common/xanadu/vpl/lower_support.hpp"
@@ -31,20 +42,74 @@ namespace xanadu::vpl {
 
 namespace abi = zigzag::vortex::abi;
 
+namespace {
+
+/// Several answers are collected by the call itself (lowerImportedCall), which
+/// can stop the callee after the first few.
+abi::AnswerMode modeOf(const std::string &signature) {
+  const auto written = abi::parseSignature(signature);
+  return written && written->count == abi::AnswerCount::Any
+             ? abi::AnswerMode::Each
+             : abi::AnswerMode::Keep;
+}
+
+} // namespace
+
+Parser::IsValue importedValues(const zigzag::vortex::VortexVM &vm) {
+  return [&vm](const std::string &path, const std::string &name) {
+    const auto target =
+        abi::findImportTarget(vm, path, abi::ExportKey{name}, "this program");
+    return target && target->link.maxFormals == 0 && !target->link.variadic;
+  };
+}
+
 void VPLCompiler::resolveImports(const Program &program) {
   importedVerbs_.clear();
+  importRequests_.clear();
   for (const auto &declaration : program.imports()) {
-    for (const auto &name : declaration.names) {
-      auto target = abi::findImportTarget(vm_, declaration.modulePath,
-                                          abi::ExportKey{name}, "this program");
+    for (const auto &imported : declaration.names) {
+      const auto &name = imported.local;
+      const abi::CalleeRequest request{.path     = declaration.modulePath,
+                                       .imported = imported,
+                                       .building = buildingModule_,
+                                       .mode     = modeOf(imported.signature),
+                                       .caller   = "this program"};
+      auto target = abi::bindImport(core_, vm_, request);
       if (!target)
         throw std::invalid_argument("VPL import of " + name + " from '" +
                                     declaration.modulePath +
                                     "': " + target.error().message);
-      if (!importedVerbs_.emplace(name, std::move(*target)).second)
+      if (!importedVerbs_.emplace(name, std::move(target->target)).second)
         throw std::invalid_argument("VPL duplicate import of " + name);
+      importRequests_.insert_or_assign(name, request);
+      allOps_.insert(allOps_.end(), target->instructions.begin(),
+                     target->instructions.end());
+      if (target->holder)
+        pendingLinkSites_.push_back(
+            {.holder = *target->holder, .id = target->id, .key = target->key});
     }
   }
+}
+
+zigzag::CellRef
+VPLCompiler::compileNamedFunction(const std::string &name,
+                                  const abi::SignatureType &type) {
+  auto made =
+      abi::importedFunction(core_, vm_, importRequests_.at(name), &type);
+  if (!made)
+    throw std::invalid_argument("VPL: " + name +
+                                " as a function: " + made.error().message);
+  allOps_.insert(allOps_.end(), made->instructions.begin(),
+                 made->instructions.end());
+  if (made->holder)
+    pendingLinkSites_.push_back(
+        {.holder = *made->holder, .id = made->id, .key = made->key});
+  const zigzag::CellRef function = core_.arena().makeCell();
+  const zigzag::CellRef create =
+      emitOp(zigzag::vortex::OpcodeKind::CreateClosure, "#IMPORT_AS_FUNCTION");
+  emitInput(create, made->descriptor);
+  emitOutput(create, function);
+  return function;
 }
 
 namespace lower {
@@ -58,19 +123,13 @@ using zigzag::vortex::FramePortKind;
 using zigzag::vortex::OpcodeKind;
 
 constexpr std::string_view kResultDimension = "d.1";
+/// The functors every language shares for a list.
+constexpr std::string_view kPair      = ".";
+constexpr std::string_view kEmptyList = "[]";
 
 [[noreturn]] void refuseImport(const std::string &name,
                                const std::string &why) {
   refuse("VPL imported verb " + name + " " + why);
-}
-
-void refuseOperand(LowerContext &ctx, const std::string &name, CellRef cell) {
-  if (ctx.dimensionValuesOf(cell) != nullptr)
-    refuseImport(name, "takes no dimension value");
-  if (ctx.isEnclosed(cell)) refuseImport(name, "takes no enclosed value");
-  if (ctx.valenceOf(cell) > 1)
-    refuseImport(name, "takes a scalar or a vector, not a rank of valence " +
-                           std::to_string(ctx.valenceOf(cell)));
 }
 
 CellRef freshStream(LowerContext &ctx, std::string_view label) {
@@ -86,16 +145,23 @@ void append(LowerContext &ctx, CellRef item, CellRef stream) {
   ctx.emitOutput(op, stream);
 }
 
-// The cells of `operand` as a stream: a vector in the order its view presents
-// them, a scalar as itself.
-CellRef argumentStream(LowerContext &ctx, CellRef operand) {
-  const auto stream = freshStream(ctx, "#IMPORT_ARGUMENTS");
-  if (const auto *axes = ctx.axesOf(operand); axes != nullptr && !axes->empty())
-    walkView(ctx, operand, axes->front(),
-             [&](CellRef item) { append(ctx, item, stream); });
-  else
-    append(ctx, operand, stream);
-  return stream;
+/// append() of what a cell of an array is to another language: the term it
+/// stands for, or itself.
+void appendCell(LowerContext &ctx, CellRef cell, CellRef stream) {
+  if (!ctx.mayHoldTerms()) {
+    append(ctx, cell, stream);
+    return;
+  }
+  const auto term  = emit::heldTerm(ctx, cell);
+  const auto plain = emit::mintLabel(ctx, "#IMPORT_PASS_PLAIN");
+  const auto done  = emit::mintLabel(ctx, "#IMPORT_PASSED");
+  emit::branchIfFalse(ctx, emit::namesCell(ctx, term), plain,
+                      "#IMPORT_PASS_IF_TERM");
+  append(ctx, term, stream);
+  emit::branchAlways(ctx, done, "#IMPORT_PASS_DONE");
+  emit::placeLabel(ctx, plain);
+  append(ctx, cell, stream);
+  emit::placeLabel(ctx, done);
 }
 
 // The one output of the op `kind` over `in`, in a fresh register.
@@ -108,128 +174,233 @@ CellRef computed(LowerContext &ctx, OpcodeKind kind, std::string_view label,
   return out;
 }
 
-// Copies one answer into `result`: a value as itself, and a list (the logic
-// term `.` and `[]` every frontend shares) as its elements, since a rank has
-// no nesting. Any other compound answer, a list inside a list and an unbound
-// variable have no place in a rank: the run stops and says so, where a copy
-// would leave a constructor's name behind in place of its fields.
-void mintAnswer(LowerContext &ctx, const Minting &result, CellRef item) {
-  const auto &dims    = ctx.core().dims();
-  const auto constant = [&](const char *text) {
-    return ctx.emitConstant(std::string{text});
-  };
-  const auto at = emit::aliasRegister(
-      ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_ANSWER", {item}));
-  const auto below = [&](CellRef cell, zigzag::DimRef dimension) {
-    const auto op = ctx.emitOp(OpcodeKind::Link, "#IMPORT_ANSWER_LINK");
-    ctx.emitInput(op, cell);
-    ctx.emitInput(op, dimension);
-    ctx.emitInputConstant(op, std::int64_t{1});
-    const auto out = ctx.core().arena().makeCell();
-    ctx.emitOutput(op, out);
-    return out;
-  };
-  // Whether a register names a cell, not whether what that holds is true.
-  const auto present = [&](CellRef cell) {
-    return computed(ctx, OpcodeKind::SameCell, "#IMPORT_IS_CELL", {cell, cell});
-  };
-  const auto top      = emit::mintLabel(ctx, "#IMPORT_LIST");
-  const auto value    = emit::mintLabel(ctx, "#IMPORT_VALUE");
-  const auto bound    = emit::mintLabel(ctx, "#IMPORT_BOUND");
-  const auto notEmpty = emit::mintLabel(ctx, "#IMPORT_NOT_EMPTY");
-  const auto element  = emit::mintLabel(ctx, "#IMPORT_ELEMENT");
-  const auto refused  = emit::mintLabel(ctx, "#IMPORT_REFUSED");
-  const auto done     = emit::mintLabel(ctx, "#IMPORT_ANSWERED");
-  const auto inList   = ctx.core().arena().makeCell();
-  zero(ctx, inList, "#IMPORT_IN_LIST");
-
-  emit::placeLabel(ctx, top);
-  const auto fields = below(at, dims.grab);
-  emit::branchIfFalse(ctx, present(fields), value, "#IMPORT_IF_TERM");
-  emit::branchIfFalse(
-      ctx,
-      computed(ctx, OpcodeKind::Eq, "#IMPORT_IS_LIST", {at, constant(".")}),
-      refused, "#IMPORT_IF_LIST");
-  const auto head = computed(ctx, OpcodeKind::Deref, "#IMPORT_HEAD", {fields});
-  emit::branchIfFalse(ctx, present(below(head, dims.grab)), element,
-                      "#IMPORT_IF_NESTED");
-  emit::branchAlways(ctx, refused, "#IMPORT_NESTED");
-  emit::placeLabel(ctx, element);
-  std::ignore = mintValue(ctx, result, head);
-  increment(ctx, inList, "#IMPORT_IN_LIST");
-  copyRegister(ctx,
-               computed(ctx, OpcodeKind::Deref, "#IMPORT_TAIL",
-                        {below(fields, dims.step)}),
-               at, "#IMPORT_NEXT");
-  emit::branchAlways(ctx, top, "#IMPORT_AGAIN");
-
-  emit::placeLabel(ctx, value);
-  emit::branchIfFalse(ctx,
-                      computed(ctx, OpcodeKind::IsVar, "#IMPORT_IS_OPEN", {at}),
-                      bound, "#IMPORT_IF_OPEN");
-  emit::branchAlways(ctx, refused, "#IMPORT_OPEN");
-  emit::placeLabel(ctx, bound);
-  emit::branchIfFalse(
-      ctx,
-      computed(ctx, OpcodeKind::Eq, "#IMPORT_IS_EMPTY", {at, constant("[]")}),
-      notEmpty, "#IMPORT_IF_EMPTY");
-  emit::branchAlways(ctx, done, "#IMPORT_LIST_END");
-  emit::placeLabel(ctx, notEmpty);
-  // A list whose tail is no list is no rank either.
-  emit::branchIfFalse(
-      ctx, computed(ctx, OpcodeKind::Not, "#IMPORT_IS_VALUE", {inList}),
-      refused, "#IMPORT_IF_VALUE");
-  std::ignore = mintValue(ctx, result, at);
-  emit::branchAlways(ctx, done, "#IMPORT_VALUE_END");
-
-  emit::placeLabel(ctx, refused);
-  const auto stop = ctx.emitOp(OpcodeKind::Assert, "#IMPORT_REFUSE");
-  ctx.emitInputConstant(stop, false);
-  ctx.emitInputConstant(
-      stop, std::string{"VPL: an imported verb answered a compound value or an "
-                        "unbound variable, which a rank cannot hold; it "
-                        "takes values and lists of values"});
-  emit::placeLabel(ctx, done);
+CellRef textConstant(LowerContext &ctx, const std::string_view text) {
+  return ctx.emitConstant(std::string{text});
 }
 
-// A stream result as a fresh rank on d.1 holding copies of its values.
-CellRef rankOfStream(LowerContext &ctx, CellRef stream,
-                     std::span<const CellRef> inputs) {
-  const auto dimension = ctx.resolveDimension(kResultDimension);
-  const auto result    = beginResult(ctx, dimension);
-  const auto begin     = ctx.emitOp(OpcodeKind::StreamBegin, "#IMPORT_RESULT");
+CellRef linked(LowerContext &ctx, CellRef cell, zigzag::DimRef dimension) {
+  const auto op = ctx.emitOp(OpcodeKind::Link, "#IMPORT_LINK");
+  ctx.emitInput(op, cell);
+  ctx.emitInput(op, dimension);
+  ctx.emitInputConstant(op, kOneStep);
+  const auto out = ctx.core().arena().makeCell();
+  ctx.emitOutput(op, out);
+  return out;
+}
+
+/// Stops the run with @p message.
+void stopRun(LowerContext &ctx, const std::string &message) {
+  const auto stop = ctx.emitOp(OpcodeKind::Assert, "#IMPORT_REFUSE");
+  ctx.emitInputConstant(stop, false);
+  ctx.emitInputConstant(stop, message);
+}
+
+/// Calls `body` for each item of `stream`, in order or from its end.
+void forEachIn(LowerContext &ctx, CellRef stream,
+               gleditor::cpp26::function_ref<void(CellRef item)> body,
+               const bool reversed = false) {
+  const auto begin = ctx.emitOp(reversed ? OpcodeKind::StreamReverseBegin
+                                         : OpcodeKind::StreamBegin,
+                                "#IMPORT_WALK");
   ctx.emitInput(begin, stream);
   const auto iterator = ctx.core().arena().makeCell();
   ctx.emitOutput(begin, iterator);
-  emit::iteratorLoop(ctx, iterator,
-                     [&](CellRef item) { mintAnswer(ctx, result, item); });
+  emit::iteratorLoop(ctx, iterator, body);
+}
+
+/// The first item of `stream`, and whether it has one.
+std::pair<CellRef, CellRef> firstOf(LowerContext &ctx, CellRef stream) {
+  auto &arena      = ctx.core().arena();
+  const auto begin = ctx.emitOp(OpcodeKind::StreamBegin, "#IMPORT_FIRST");
+  ctx.emitInput(begin, stream);
+  const auto iterator = arena.makeCell();
+  ctx.emitOutput(begin, iterator);
+  const auto item = arena.makeCell();
+  const auto held = arena.makeCell();
+  const auto next = ctx.emitOp(OpcodeKind::IteratorNext, "#IMPORT_FIRST_ITEM");
+  ctx.emitInput(next, iterator);
+  ctx.emitOutput(next, item);
+  ctx.emitOutput(next, held);
+  return {item, held};
+}
+
+/// The items of `stream` as one list term.
+CellRef listOf(LowerContext &ctx, CellRef stream) {
+  const auto list = ctx.core().arena().makeCell();
+  copyRegister(ctx, textConstant(ctx, kEmptyList), list, "#IMPORT_LIST_END");
+  forEachIn(
+      ctx, stream,
+      [&](CellRef item) {
+        copyRegister(ctx,
+                     computed(ctx, OpcodeKind::MakeTerm, "#IMPORT_PAIR",
+                              {textConstant(ctx, kPair), item, list}),
+                     list, "#IMPORT_LIST_GROWS");
+      },
+      true);
+  return list;
+}
+
+/// Calls `body` for each element of the list term `term`, dereferenced, and
+/// goes on after it; what is no list goes to `otherwise`.
+void forEachElement(LowerContext &ctx, CellRef term, CellRef otherwise,
+                    gleditor::cpp26::function_ref<void(CellRef item)> body) {
+  const auto &dims = ctx.core().dims();
+  const auto at    = emit::aliasRegister(
+      ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_LIST", {term}));
+  const auto top  = emit::mintLabel(ctx, "#IMPORT_LIST_NEXT");
+  const auto pair = emit::mintLabel(ctx, "#IMPORT_LIST_PAIR");
+  const auto done = emit::mintLabel(ctx, "#IMPORT_LIST_DONE");
+  emit::placeLabel(ctx, top);
+  const auto fields = linked(ctx, at, dims.grab);
+  emit::branchIfFalse(ctx,
+                      computed(ctx, OpcodeKind::Not, "#IMPORT_LIST_ENDS",
+                               {emit::namesCell(ctx, fields)}),
+                      pair, "#IMPORT_LIST_IF_END");
+  emit::branchIfFalse(ctx,
+                      computed(ctx, OpcodeKind::Eq, "#IMPORT_LIST_IS_EMPTY",
+                               {at, textConstant(ctx, kEmptyList)}),
+                      otherwise, "#IMPORT_LIST_IF_EMPTY");
+  emit::branchAlways(ctx, done, "#IMPORT_LIST_FINISHED");
+  emit::placeLabel(ctx, pair);
+  emit::branchIfFalse(ctx,
+                      computed(ctx, OpcodeKind::Eq, "#IMPORT_LIST_IS_PAIR",
+                               {at, textConstant(ctx, kPair)}),
+                      otherwise, "#IMPORT_LIST_IF_PAIR");
+  const auto next = emit::aliasRegister(ctx, linked(ctx, fields, dims.step));
+  body(computed(ctx, OpcodeKind::Deref, "#IMPORT_ELEMENT", {fields}));
+  copyRegister(ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_TAIL", {next}),
+               at, "#IMPORT_LIST_STEP");
+  emit::branchAlways(ctx, top, "#IMPORT_LIST_AGAIN");
+  emit::placeLabel(ctx, done);
+}
+
+/// The cell an array holds for the answer `item`: its value, or for a term
+/// with arguments a cell that stands for it (emit::holdTerm). An unbound
+/// variable has no meaning in an array, so the run stops and says so.
+CellRef heldAs(LowerContext &ctx, const std::string &name, CellRef item) {
+  const auto held  = ctx.core().arena().makeCell();
+  const auto cell  = computed(ctx, OpcodeKind::Deref, "#IMPORT_ANSWER", {item});
+  const auto plain = emit::mintLabel(ctx, "#IMPORT_PLAIN");
+  const auto bound = emit::mintLabel(ctx, "#IMPORT_BOUND");
+  const auto done  = emit::mintLabel(ctx, "#IMPORT_HELD");
+  emit::branchIfFalse(
+      ctx, emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
+      plain, "#IMPORT_IF_TERM");
+  const auto box = computed(ctx, OpcodeKind::BoxScalar, "#IMPORT_BOX",
+                            {textConstant(ctx, "")});
+  emit::holdTerm(ctx, box, cell);
+  copyRegister(ctx, box, held, "#IMPORT_BOXED");
+  emit::branchAlways(ctx, done, "#IMPORT_BOX_DONE");
+  emit::placeLabel(ctx, plain);
+  emit::branchIfFalse(
+      ctx, computed(ctx, OpcodeKind::IsVar, "#IMPORT_IS_OPEN", {cell}), bound,
+      "#IMPORT_IF_OPEN");
+  stopRun(ctx, "VPL: the imported verb " + name +
+                   " answered an unbound variable, which has no value an "
+                   "array could hold");
+  emit::placeLabel(ctx, bound);
+  copyRegister(ctx, cell, held, "#IMPORT_VALUE");
+  emit::placeLabel(ctx, done);
+  return held;
+}
+
+/// Adds one answer to `result`: a value or a box as one cell, and a list as
+/// its elements.
+void mintAnswer(LowerContext &ctx, const std::string &name,
+                const Minting &result, CellRef item) {
+  const auto single = emit::mintLabel(ctx, "#IMPORT_SINGLE");
+  const auto done   = emit::mintLabel(ctx, "#IMPORT_ANSWERED");
+  // A list that turns out to have no end after some elements is a term of its
+  // own; no language makes one, so its elements stand before it.
+  forEachElement(ctx, item, single, [&](CellRef element) {
+    std::ignore = mintValue(ctx, result, heldAs(ctx, name, element));
+  });
+  emit::branchAlways(ctx, done, "#IMPORT_LIST_SPREAD");
+  emit::placeLabel(ctx, single);
+  std::ignore = mintValue(ctx, result, heldAs(ctx, name, item));
+  emit::placeLabel(ctx, done);
+}
+
+CellRef finishRank(LowerContext &ctx, const Minting &result,
+                   std::span<const CellRef> inputs) {
   const auto first      = endResult(ctx, result);
-  ctx.rankAxes()[first] = {DirectedDim{dimension, DimVector::POS}};
+  ctx.rankAxes()[first] = {DirectedDim{result.dimension, DimVector::POS}};
   emit::mergeRankInputDependencies(ctx, first, inputs);
   return first;
 }
 
-// Calls `body` for each cell that axis `index` and the ones after it present
-// from `row`. The first axis is walked from the view's origin, whose bound and
-// flag it holds. A later one starts again at each cell of the axis before it:
-// its bound names the end of the first row, so a bounded one is read by the
-// count of cells the first row has.
-void walkAxes(LowerContext &ctx, CellRef view, CellRef row, std::size_t index,
+// A stream result as a fresh rank on d.1 holding copies of its values.
+CellRef rankOfStream(LowerContext &ctx, const std::string &name, CellRef stream,
+                     std::span<const CellRef> inputs) {
+  const auto result = beginResult(ctx, ctx.resolveDimension(kResultDimension));
+  forEachIn(ctx, stream,
+            [&](CellRef item) { mintAnswer(ctx, name, result, item); });
+  return finishRank(ctx, result, inputs);
+}
+
+/// The matrix of the list of rows that `stream`'s one item is.
+CellRef matrixOfStream(LowerContext &ctx, const std::string &name,
+                       CellRef stream, std::span<const CellRef> inputs) {
+  auto lattice            = beginLattice(ctx);
+  const auto width        = ctx.core().arena().makeCell();
+  const auto broken       = emit::mintLabel(ctx, "#IMPORT_MATRIX_BROKEN");
+  const auto done         = emit::mintLabel(ctx, "#IMPORT_MATRIX_DONE");
+  const auto [rows, held] = firstOf(ctx, stream);
+  std::ignore             = held;
+  forEachElement(ctx, rows, broken, [&](CellRef row) {
+    beginRow(ctx, lattice);
+    forEachElement(ctx, row, broken, [&](CellRef item) {
+      mintInRow(ctx, lattice, heldAs(ctx, name, item));
+    });
+    const auto later = emit::mintLabel(ctx, "#IMPORT_LATER_ROW");
+    const auto known = emit::mintLabel(ctx, "#IMPORT_WIDTH_KNOWN");
+    emit::branchIfFalse(ctx,
+                        emitBinaryOp(ctx, OpcodeKind::Eq, "#IMPORT_FIRST_ROW",
+                                     lattice.rowIndex, kNoneYet),
+                        later, "#IMPORT_IF_FIRST_ROW");
+    copyNumber(ctx, lattice.columnIndex, width, "#IMPORT_WIDTH");
+    emit::branchAlways(ctx, known, "#IMPORT_WIDTH_SET");
+    emit::placeLabel(ctx, later);
+    assertCell(ctx,
+               emitBinaryOp(ctx, OpcodeKind::Eq, "#IMPORT_EVEN",
+                            lattice.columnIndex, width),
+               "#IMPORT_EVEN_ROWS",
+               "VPL: the imported verb " + name +
+                   " answered rows of different lengths, which make no "
+                   "matrix");
+    emit::placeLabel(ctx, known);
+    assertCell(ctx,
+               emitBinaryOp(ctx, OpcodeKind::Gt, "#IMPORT_ROW_FILLED",
+                            lattice.columnIndex, kNoneYet),
+               "#IMPORT_ROW_NOT_EMPTY",
+               "VPL: the imported verb " + name +
+                   " answered an empty row, and a matrix keeps no extent "
+                   "without cells");
+    endRow(ctx, lattice);
+  });
+  emit::branchAlways(ctx, done, "#IMPORT_MATRIX_MADE");
+  emit::placeLabel(ctx, broken);
+  stopRun(ctx, "VPL: the imported verb " + name +
+                   " answered something else than a list of rows");
+  emit::placeLabel(ctx, done);
+  const auto root = endLattice(ctx, lattice);
+  emit::mergeRankInputDependencies(ctx, root, inputs);
+  return root;
+}
+
+// Calls `body` for each cell of axis `index` of `view` from `row`. The first
+// axis is walked from the view's origin, whose bound and flag it holds. A
+// later one starts again at each cell of the axis before it: its bound names
+// the end of the first row, so a bounded one is read by the count of cells the
+// first row has.
+void walkAxis(LowerContext &ctx, CellRef view, CellRef row, std::size_t index,
               const std::vector<std::optional<CellRef>> &extents,
               gleditor::cpp26::function_ref<void(CellRef item)> body) {
-  const auto &axes = *ctx.axesOf(view);
-  if (index == axes.size()) {
-    body(row);
-    return;
-  }
-  const auto axis = axes[index];
-  const auto next = [&](CellRef item) {
-    walkAxes(ctx, view, item, index + 1, extents, body);
-  };
+  const auto axis = (*ctx.axesOf(view))[index];
   if (index == 0) {
-    walkView(ctx, view, axis, next);
+    walkView(ctx, view, axis, body);
   } else if (!extents[index]) {
-    emit::walkRank(ctx, row, axis.dim, axis.dir, next, std::nullopt);
+    emit::walkRank(ctx, row, axis.dim, axis.dir, body, std::nullopt);
   } else {
     emit::countedLoop(ctx, *extents[index], [&](CellRef step) {
       auto at = step;
@@ -245,9 +416,94 @@ void walkAxes(LowerContext &ctx, CellRef view, CellRef row, std::size_t index,
         ctx.emitInputConstant(last, kOneStep);
         ctx.emitOutput(last, at);
       }
-      next(hop(ctx, row, at, axis.dim, axis.dir));
+      body(hop(ctx, row, at, axis.dim, axis.dir));
     });
   }
+}
+
+/// How many cells the later axes of `view` have, where a bound or a reversal
+/// needs it (walkAxis).
+std::vector<std::optional<CellRef>> extentsOf(LowerContext &ctx, CellRef view) {
+  const auto &axes = *ctx.axesOf(view);
+  std::vector<std::optional<CellRef>> extents(axes.size());
+  for (std::size_t index = 1; index < axes.size(); ++index)
+    if (const auto bound = ctx.boundOf(view, index);
+        bound || ctx.isReversed(view, index))
+      extents[index] =
+          emit::extentOf(ctx, view, axes[index].dim, axes[index].dir, bound);
+  return extents;
+}
+
+/// The cells of axis `index` of `view` from `row` as a stream, and where axes
+/// follow, a list of each.
+CellRef axisStream(LowerContext &ctx, CellRef view, CellRef row,
+                   std::size_t index,
+                   const std::vector<std::optional<CellRef>> &extents) {
+  const auto stream = freshStream(ctx, "#IMPORT_ARGUMENTS");
+  walkAxis(ctx, view, row, index, extents, [&](CellRef item) {
+    if (index + 1 == ctx.axesOf(view)->size())
+      appendCell(ctx, item, stream);
+    else
+      append(ctx, listOf(ctx, axisStream(ctx, view, item, index + 1, extents)),
+             stream);
+  });
+  return stream;
+}
+
+/// The cells of `view` as a stream: a vector in the order it presents them, a
+/// matrix as the lists of its rows, a scalar as itself.
+CellRef cellsOf(LowerContext &ctx, CellRef view) {
+  if (const auto *axes = ctx.axesOf(view); axes != nullptr && !axes->empty())
+    return axisStream(ctx, view, view, 0, extentsOf(ctx, view));
+  const auto stream = freshStream(ctx, "#IMPORT_ARGUMENTS");
+  appendCell(ctx, view, stream);
+  return stream;
+}
+
+/// The one item `term`, as the term it is.
+CellRef termStream(LowerContext &ctx, CellRef term) {
+  const auto stream = freshStream(ctx, "#IMPORT_ARGUMENTS");
+  append(ctx, term, stream);
+  return stream;
+}
+
+CellRef streamOfOne(LowerContext &ctx, CellRef item) {
+  const auto stream = freshStream(ctx, "#IMPORT_ARGUMENTS");
+  appendCell(ctx, item, stream);
+  return stream;
+}
+
+/// The operand as a call passes it: the cells of a vector, a scalar, one list
+/// of a matrix's rows or of an enclosed value's cells.
+CellRef argumentStream(LowerContext &ctx, const std::string &name,
+                       CellRef operand) {
+  if (ctx.dimensionValuesOf(operand) != nullptr)
+    refuseImport(name, "takes no dimension value");
+  if (!ctx.isEnclosed(operand))
+    return ctx.valenceOf(operand) > 1
+               ? streamOfOne(ctx, listOf(ctx, cellsOf(ctx, operand)))
+               : cellsOf(ctx, operand);
+  // What the box holds, a scalar as a list of one.
+  const auto inner = linked(
+      ctx, operand, ctx.core().findOrMintDimension(enclosureDimensionName));
+  if (const auto *axes = ctx.axesOf(operand)) ctx.rankAxes()[inner] = *axes;
+  if (const auto *reversed = ctx.reversedOf(operand))
+    ctx.rankReversed()[inner] = *reversed;
+  return streamOfOne(ctx, listOf(ctx, cellsOf(ctx, inner)));
+}
+
+// Calls `body` for each cell that axis `index` and the ones after it present
+// from `row`.
+void walkAxes(LowerContext &ctx, CellRef view, CellRef row, std::size_t index,
+              const std::vector<std::optional<CellRef>> &extents,
+              gleditor::cpp26::function_ref<void(CellRef item)> body) {
+  if (index == ctx.axesOf(view)->size()) {
+    body(row);
+    return;
+  }
+  walkAxis(ctx, view, row, index, extents, [&](CellRef item) {
+    walkAxes(ctx, view, item, index + 1, extents, body);
+  });
 }
 
 std::string arity(const abi::ResolvedLink &link) {
@@ -260,151 +516,501 @@ std::string arity(const abi::ResolvedLink &link) {
 
 } // namespace
 
-ViewCells emitViewCells(LowerContext &ctx, const CellRef view) {
-  auto &arena = ctx.core().arena();
-  // The program's own run finds the flag unset and goes on to its Halt; the
-  // export's entry sets it, then runs the program.
-  const CellRef wanted = arena.makeScalarCell(false);
-  const auto end       = emit::mintLabel(ctx, "#VIEW_CELLS_END");
-  emit::branchIfFalse(ctx, wanted, end, "#VIEW_CELLS_IF_WANTED");
+namespace {
 
-  const auto cells = freshStream(ctx, "#VIEW_CELLS");
-  if (const auto *axes = ctx.axesOf(view); axes != nullptr && !axes->empty()) {
-    std::vector<std::optional<CellRef>> extents(axes->size());
-    for (std::size_t index = 1; index < axes->size(); ++index)
-      if (const auto bound = ctx.boundOf(view, index);
-          bound || ctx.isReversed(view, index))
-        extents[index] = emit::extentOf(ctx, view, (*axes)[index].dim,
-                                        (*axes)[index].dir, bound);
-    walkAxes(ctx, view, view, 0, extents,
-             [&](CellRef item) { append(ctx, item, cells); });
-  } else {
-    append(ctx, view, cells);
-  }
-
-  const CellRef out   = arena.makeCell();
-  const auto begin    = ctx.emitOp(OpcodeKind::StreamBegin, "#VIEW_CELLS_WALK");
-  const auto iterator = arena.makeCell();
-  ctx.emitInput(begin, cells);
-  ctx.emitOutput(begin, iterator);
-  CellRef halt = zigzag::noCell;
-  emit::iteratorLoop(ctx, iterator, [&](CellRef item) {
-    const auto next   = emit::mintLabel(ctx, "#VIEW_CELLS_NEXT");
-    const auto choice = ctx.emitOp(OpcodeKind::Choice, "#VIEW_CELLS_CHOICE");
-    ctx.emitInput(choice, next);
-    emit::copyValue(ctx, item, out);
-    halt = ctx.emitOp(OpcodeKind::Halt, "#VIEW_CELLS_YIELD");
-    emit::placeLabel(ctx, next);
-  });
-  ctx.emitOp(OpcodeKind::Fail, "#VIEW_CELLS_DONE");
-  emit::placeLabel(ctx, end);
-
-  const auto entry = ctx.mintOpcode(OpcodeKind::Eq, "#VIEW_CELLS_ENTRY");
-  ctx.emitInputConstant(entry, std::int64_t{0});
-  ctx.emitInputConstant(entry, std::int64_t{0});
-  ctx.emitOutput(entry, wanted);
-  zigzag::expectWritten(arena.link(entry, ctx.core().dims().spin,
-                                   DimVector::POS, ctx.entryOpcode()));
-  return {.entry = entry, .halt = halt, .out = out};
+/// What a call of @p target answers, as far as its form and its signature say.
+struct AnswerShape {
+  /// Each call answers exactly one value.
+  bool one{false};
+  /// The type of that value.
+  abi::SignatureType type;
+};
+bool answersCell(LowerContext &ctx, const abi::ImportTarget &target) {
+  if (target.link.form != abi::CallForm::Frame) return false;
+  const auto frame = ctx.vm().frameDescriptor(target.link.descriptor);
+  return frame && frame->resultPorts.size() == 1 &&
+         frame->resultPorts.front().kind == FramePortKind::Cell;
+}
+AnswerShape shapeOf(LowerContext &ctx, const abi::ImportTarget &target) {
+  if (target.signature)
+    return {.one  = target.signature->count == abi::AnswerCount::One,
+            .type = target.signature->answer};
+  return {.one = answersCell(ctx, target), .type = {}};
 }
 
-Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
-                        const std::span<const CellRef> operands) {
+const abi::ImportTarget &callee(LowerContext &ctx, const std::string &name,
+                                const std::size_t arguments) {
   const auto *imported = ctx.importedVerb(name);
   if (imported == nullptr) refuse("VPL verb " + name + " is not imported");
   // Only a predicate has several arities under one name, and a call of one
   // passes every argument, so the call's own count picks it.
-  const auto *target = &imported->forArguments(operands.size());
-  const auto &link   = target->link;
-
-  for (const CellRef operand : operands) refuseOperand(ctx, name, operand);
-  if (operands.size() < link.minFormals ||
-      (!link.variadic && operands.size() > link.maxFormals))
-    refuseImport(name, "from '" + target->path + "' takes " + arity(link) +
+  const auto &target = imported->forArguments(arguments);
+  const auto &link   = target.link;
+  if (arguments < link.minFormals ||
+      (!link.variadic && arguments > link.maxFormals))
+    refuseImport(name, "from '" + target.path + "' takes " + arity(link) +
                            " arguments; the call passes " +
-                           std::to_string(operands.size()));
+                           std::to_string(arguments));
+  if (link.resultPorts != 1)
+    refuseImport(name, "returns " + std::to_string(link.resultPorts) +
+                           " results; a verb returns one");
+  return target;
+}
 
+/// The call of @p target with a stream for each argument, its answers in a
+/// fresh stream. @p limit, where it is not zero, is how many answers the
+/// callee is asked for.
+CellRef answersOf(LowerContext &ctx, const std::string &name,
+                  const abi::ImportTarget &target,
+                  const std::span<const CellRef> actuals,
+                  const std::int64_t limit = 0) {
+  const auto &link = target.link;
+  auto &arena      = ctx.core().arena();
   // A plain run calls image code through a link site of its own, in a
   // scratch instance made for the run.
   const bool plainImage = link.image && !ctx.buildingModule();
-  const bool linked     = ctx.buildingModule() || plainImage;
-  auto &arena           = ctx.core().arena();
+  const bool isLinked   = (ctx.buildingModule() && !target.local) || plainImage;
   CellRef holder        = zigzag::noCell;
   if (plainImage) {
-    auto site = abi::plainImageLink(ctx.vm(), *target);
+    auto site = abi::plainImageLink(ctx.vm(), target);
     if (!site) refuseImport(name, site.error().message);
     holder = *site;
   } else {
-    if (!ctx.buildingModule())
-      if (auto ready = abi::preparePlainCall(ctx.vm(), *target); !ready)
+    if (!ctx.buildingModule() && !target.local)
+      if (auto ready = abi::preparePlainCall(ctx.vm(), target); !ready)
         refuseImport(name, ready.error().message);
     holder = arena.makeCell();
   }
-  const auto label  = std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
-                     target->path + " " + name;
+  const auto label = std::string{isLinked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
+                     target.path + " " + name;
 
+  // Answers taken one at a time: a signed call of a callee with several, and
+  // image code that is asked for only the first few.
+  const bool oneAtATime =
+      (target.local && target.signature->count == abi::AnswerCount::Any) ||
+      (link.image && limit != 0);
+  const auto kept = arena.makeCell();
+  const auto end  = emit::mintLabel(ctx, "#IMPORT_COLLECTED");
+  if (oneAtATime) {
+    // A run's first stream op has to come before any choice point.
+    std::ignore        = freshStream(ctx, "#IMPORT_STREAMS");
+    const auto collect = ctx.emitOp(OpcodeKind::Collect, "#IMPORT_COLLECT");
+    ctx.emitInput(collect, end);
+    ctx.emitInputConstant(collect, zigzag::vortex::kCollectTerms);
+    ctx.emitInputConstant(collect, limit);
+    ctx.emitOutput(collect, kept);
+  }
+
+  auto result = arena.makeCell();
   if (link.form == abi::CallForm::Frame) {
     const auto frame = ctx.vm().frameDescriptor(link.descriptor);
     if (!frame) refuseImport(name, frame.error().message);
-    if (frame->resultPorts.size() != 1)
-      refuseImport(name, "returns " +
-                             std::to_string(frame->resultPorts.size()) +
-                             " results; a verb returns one");
-    std::vector<CellRef> actuals;
-    for (std::size_t index = 0; index < operands.size(); ++index) {
-      const CellRef operand = operands[index];
+    std::vector<CellRef> inputs;
+    for (std::size_t index = 0; index < actuals.size(); ++index) {
       const bool cellPort =
           index < frame->argumentPorts.size() &&
           frame->argumentPorts[index].kind == FramePortKind::Cell;
-      if (cellPort && ctx.isRank(operand))
-        refuseImport(name, "takes a single cell as argument " +
-                               std::to_string(index + 1));
-      actuals.push_back(cellPort ? operand : argumentStream(ctx, operand));
+      if (!cellPort) {
+        inputs.push_back(actuals[index]);
+        continue;
+      }
+      const auto [item, held] = firstOf(ctx, actuals[index]);
+      assertCell(ctx, held, "#IMPORT_ARGUMENT_THERE",
+                 "VPL imported verb " + name + " takes a value as argument " +
+                     std::to_string(index + 1));
+      inputs.push_back(item);
     }
     // Cleared before the call, which fills it.
-    const bool streamResult =
-        frame->resultPorts.front().kind == FramePortKind::Stream;
-    const auto result =
-        streamResult ? freshStream(ctx, "#IMPORT_RESULTS") : arena.makeCell();
-    const auto call = ctx.emitOp(
-        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
-    ctx.emitInput(call, linked ? holder : link.descriptor);
-    for (const CellRef actual : actuals) ctx.emitInput(call, actual);
+    if (frame->resultPorts.front().kind == FramePortKind::Stream)
+      result = freshStream(ctx, "#IMPORT_RESULTS");
+    const auto call = ctx.emitOp(!isLinked    ? OpcodeKind::InvokeFrame
+                                 : oneAtATime ? OpcodeKind::LinkedCallEach
+                                              : OpcodeKind::LinkedCall,
+                                 label);
+    ctx.emitInput(call, isLinked ? holder : link.descriptor);
+    for (const CellRef input : inputs) ctx.emitInput(call, input);
     ctx.emitOutput(call, result);
-    if (linked && !plainImage) ctx.addLinkSite(holder, target->id, target->key);
-    return streamResult ? rankOfStream(ctx, result, operands) : result;
+  } else {
+    CellRef entered = holder;
+    if (!isLinked) {
+      const auto create =
+          ctx.emitOp(OpcodeKind::CreateClosure, "#IMPORT_CLOSURE");
+      ctx.emitInput(create, link.descriptor);
+      entered = arena.makeCell();
+      ctx.emitOutput(create, entered);
+    }
+    // The hidden context is empty. Its op comes before the call: the first
+    // stream op of a run clears what an earlier run left, and would clear the
+    // answer of a call with no argument.
+    const auto context = freshStream(ctx, "#IMPORT_NO_CONTEXT");
+    const auto call    = ctx.emitOp(!isLinked    ? OpcodeKind::ApplyClosure
+                                    : oneAtATime ? OpcodeKind::LinkedCallEach
+                                                 : OpcodeKind::LinkedCall,
+                                 label);
+    ctx.emitInput(call, entered);
+    ctx.emitInputConstant(call,
+                          static_cast<std::int64_t>(ClosureCallMode::Explicit));
+    ctx.emitInput(call, context);
+    ctx.emitInputConstant(call, static_cast<std::int64_t>(actuals.size()));
+    for (const CellRef actual : actuals) {
+      ctx.emitInput(call, ctx.emitConstant(std::string{}));
+      ctx.emitInput(call, actual);
+    }
+    ctx.emitOutput(call, result);
   }
+  if (isLinked && !plainImage) ctx.addLinkSite(holder, target.id, target.key);
+  if (oneAtATime) {
+    ctx.emitInput(ctx.emitOp(OpcodeKind::Keep, "#IMPORT_KEEP"), result);
+    ctx.emitOp(OpcodeKind::Fail, "#IMPORT_NEXT");
+    emit::placeLabel(ctx, end);
+    return kept;
+  }
+  // One reading of a cell and of a stream.
+  const auto answers = freshStream(ctx, "#IMPORT_ANSWERS");
+  append(ctx, result, answers);
+  return answers;
+}
 
+/// The answer to a call for one cell or pair, as the cell of a result holds
+/// it: the value, or one list of the answers of a callee that may have
+/// several.
+CellRef elementAnswer(LowerContext &ctx, const std::string &name,
+                      const abi::ImportTarget &target,
+                      const std::span<const CellRef> items) {
+  std::vector<CellRef> actuals;
+  for (const CellRef item : items) actuals.push_back(streamOfOne(ctx, item));
+  const auto answers = answersOf(ctx, name, target, actuals);
+  const auto shape   = shapeOf(ctx, target);
+  // An unsigned callee that answers a list gives its elements one by one.
+  if (!shape.one ||
+      (!target.local && shape.type.kind == abi::SignatureType::Kind::List))
+    return heldAs(ctx, name, listOf(ctx, answers));
+  const auto [item, held] = firstOf(ctx, answers);
+  assertCell(ctx, held, "#IMPORT_ANSWER_THERE",
+             "VPL imported verb " + name + " answered nothing");
+  return heldAs(ctx, name, item);
+}
+
+/// The one answer a fold goes on with.
+CellRef foldAnswer(LowerContext &ctx, const std::string &name,
+                   const abi::ImportTarget &target, CellRef left,
+                   CellRef right) {
+  const std::array actuals{streamOfOne(ctx, left), streamOfOne(ctx, right)};
+  constexpr std::int64_t kOneAndASecond = 2;
+  const auto answers = answersOf(ctx, name, target, actuals, kOneAndASecond);
+  const auto count   = ctx.core().arena().makeCell();
+  const auto result  = ctx.core().arena().makeCell();
+  zero(ctx, count, "#IMPORT_FOLD_COUNT");
+  forEachIn(ctx, answers, [&](CellRef item) {
+    copyRegister(ctx, item, result, "#IMPORT_FOLD_ANSWER");
+    increment(ctx, count, "#IMPORT_FOLD_COUNT");
+  });
+  assertCell(
+      ctx,
+      emitBinaryOp(ctx, OpcodeKind::Eq, "#IMPORT_FOLD_ONE", count, kOneStep),
+      "#IMPORT_FOLD_ONE_ANSWER",
+      "VPL reduction with the imported verb " + name +
+          " needs one answer from each call");
+  return result;
+}
+
+/// The right fold of the items of `stream`, as APL reads `f/ v`.
+CellRef foldStream(LowerContext &ctx, const std::string &name,
+                   const abi::ImportTarget &target, CellRef stream) {
+  auto &arena      = ctx.core().arena();
+  const auto acc   = arena.makeCell();
+  const auto begun = arena.makeCell();
+  zero(ctx, begun, "#IMPORT_FOLD_BEGUN");
+  forEachIn(
+      ctx, stream,
+      [&](CellRef item) {
+        const auto first = emit::mintLabel(ctx, "#IMPORT_FOLD_FIRST");
+        const auto next  = emit::mintLabel(ctx, "#IMPORT_FOLD_NEXT");
+        emit::branchIfFalse(ctx, begun, first, "#IMPORT_FOLD_IF_FIRST");
+        copyRegister(ctx, foldAnswer(ctx, name, target, item, acc), acc,
+                     "#IMPORT_FOLDED");
+        emit::branchAlways(ctx, next, "#IMPORT_FOLD_ON");
+        emit::placeLabel(ctx, first);
+        copyRegister(ctx, item, acc, "#IMPORT_FOLD_LAST");
+        increment(ctx, begun, "#IMPORT_FOLD_BEGUN");
+        emit::placeLabel(ctx, next);
+      },
+      true);
+  assertCell(
+      ctx,
+      emitBinaryOp(ctx, OpcodeKind::Eq, "#IMPORT_FOLD_ANY", begun, kOneStep),
+      "#IMPORT_FOLD_NOT_EMPTY",
+      "VPL reduce of an empty rank has no identity for " + name);
+  return acc;
+}
+
+/// `value`, which heldAs gave, in a cell of its own.
+CellRef inFreshCell(LowerContext &ctx, CellRef value) {
+  const auto cell = computed(ctx, OpcodeKind::BoxScalar, "#IMPORT_CELL",
+                             {textConstant(ctx, "")});
+  emit::copyValue(ctx, value, cell);
+  return cell;
+}
+
+} // namespace
+
+Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
+                        const std::span<const CellRef> operands,
+                        const std::int64_t limit) {
+  const auto &target = callee(ctx, name, operands.size());
   std::vector<CellRef> actuals;
   for (const CellRef operand : operands)
-    actuals.push_back(argumentStream(ctx, operand));
-  CellRef callee = holder;
-  if (!linked) {
-    const auto create =
-        ctx.emitOp(OpcodeKind::CreateClosure, "#IMPORT_CLOSURE");
-    ctx.emitInput(create, link.descriptor);
-    callee = arena.makeCell();
-    ctx.emitOutput(create, callee);
+    actuals.push_back(argumentStream(ctx, name, operand));
+  const auto answers = answersOf(ctx, name, target, actuals, limit);
+  // Without a signature of its own the import keeps the shape the callee's
+  // form gives: a stream is a rank, and a cell a scalar.
+  const auto shape = target.local
+                         ? shapeOf(ctx, target)
+                         : AnswerShape{.one = answersCell(ctx, target)};
+  using Kind       = abi::SignatureType::Kind;
+  if (!shape.one) return rankOfStream(ctx, name, answers, operands);
+  if (shape.type.kind == Kind::List)
+    return shape.type.parts.front().kind == Kind::List
+               ? matrixOfStream(ctx, name, answers, operands)
+               : rankOfStream(ctx, name, answers, operands);
+  const auto [item, held] = firstOf(ctx, answers);
+  assertCell(ctx, held, "#IMPORT_ANSWER_THERE",
+             "VPL imported verb " + name + " answered nothing");
+  return inFreshCell(ctx, heldAs(ctx, name, item));
+}
+
+Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
+                        const CellRef operand) {
+  const auto &target = callee(ctx, name, 1);
+  const auto items   = argumentStream(ctx, name, operand);
+  if (!ctx.isRank(operand))
+    return inFreshCell(ctx,
+                       elementAnswer(ctx, name, target, std::array{operand}));
+  const auto result = beginResult(ctx, ctx.resolveDimension(kResultDimension));
+  forEachIn(ctx, items, [&](CellRef item) {
+    std::ignore = mintValue(ctx, result,
+                            elementAnswer(ctx, name, target, std::array{item}));
+  });
+  return finishRank(ctx, result, std::array{operand});
+}
+
+Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
+                        const CellRef operand, const bool scan) {
+  const auto &target = callee(ctx, name, 2);
+  const auto items   = argumentStream(ctx, name, operand);
+  if (!scan)
+    return inFreshCell(ctx,
+                       heldAs(ctx, name, foldStream(ctx, name, target, items)));
+  // Each prefix folded from its end, as APL reads `f\ v`.
+  const auto prefix = freshStream(ctx, "#IMPORT_SCAN_PREFIX");
+  const auto result = beginResult(ctx, ctx.core().dims().step);
+  forEachIn(ctx, items, [&](CellRef item) {
+    append(ctx, item, prefix);
+    std::ignore = mintValue(
+        ctx, result, heldAs(ctx, name, foldStream(ctx, name, target, prefix)));
+  });
+  return finishRank(ctx, result, std::array{operand});
+}
+
+CellRef importedPairAnswer(LowerContext &ctx, const std::string &name,
+                           const CellRef left, const CellRef right) {
+  return elementAnswer(ctx, name, callee(ctx, name, 2),
+                       std::array{left, right});
+}
+
+namespace {
+
+/// What a call entered the program for: nothing for the program's own run,
+/// its cells one by one, or the one list they make.
+constexpr std::int64_t kNothingWanted = 0;
+constexpr std::int64_t kCellsWanted   = 1;
+constexpr std::int64_t kListWanted    = 2;
+
+/// Fills @p answers with what @p result answers a call that asks for
+/// @p wanted.
+void answerCall(LowerContext &ctx, const CellRef result, const CellRef wanted,
+                const CellRef answers) {
+  const std::string name{"main"};
+  const auto cells = argumentStream(ctx, name, result);
+  // A matrix or an enclosed value passes as a list already.
+  const bool isList = ctx.isEnclosed(result) || ctx.valenceOf(result) > 1;
+  const auto single = emit::mintLabel(ctx, "#VIEW_ONE_BY_ONE");
+  const auto done   = emit::mintLabel(ctx, "#VIEW_ANSWERED");
+  if (!ctx.isRank(result) || ctx.isEnclosed(result)) {
+    append(ctx, cells, answers);
+    return;
   }
-  // The hidden context is empty. Its op comes before the call: the first
-  // stream op of a run clears what an earlier run left, and would clear the
-  // answer of a call with no argument.
-  const auto context = freshStream(ctx, "#IMPORT_NO_CONTEXT");
-  const auto call    = ctx.emitOp(
-      linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
-  ctx.emitInput(call, callee);
-  ctx.emitInputConstant(call,
-                        static_cast<std::int64_t>(ClosureCallMode::Explicit));
-  ctx.emitInput(call, context);
-  ctx.emitInputConstant(call, static_cast<std::int64_t>(actuals.size()));
-  for (const CellRef actual : actuals) {
-    ctx.emitInput(call, ctx.emitConstant(std::string{}));
-    ctx.emitInput(call, actual);
-  }
-  const auto result = arena.makeCell();
-  ctx.emitOutput(call, result);
-  if (linked && !plainImage) ctx.addLinkSite(holder, target->id, target->key);
-  return rankOfStream(ctx, result, operands);
+  emit::branchIfFalse(
+      ctx,
+      emitBinaryOp(ctx, OpcodeKind::Eq, "#VIEW_IS_LIST", wanted, kListWanted),
+      single, "#VIEW_IF_LIST");
+  append(ctx, isList ? cells : listOf(ctx, cells), answers);
+  emit::branchAlways(ctx, done, "#VIEW_LIST_DONE");
+  emit::placeLabel(ctx, single);
+  if (isList)
+    walkAxes(ctx, result, result, 0, extentsOf(ctx, result),
+             [&](CellRef item) { appendCell(ctx, item, answers); });
+  else
+    append(ctx, cells, answers);
+  emit::placeLabel(ctx, done);
+}
+
+/// What the view's one answer cell holds for @p item: its value, or for a term
+/// with arguments a reference to it, since a value alone is only its name.
+CellRef yieldedAs(LowerContext &ctx, const CellRef item) {
+  const auto held  = ctx.core().arena().makeCell();
+  const auto cell  = computed(ctx, OpcodeKind::Deref, "#VIEW_ITEM", {item});
+  const auto plain = emit::mintLabel(ctx, "#VIEW_ITEM_PLAIN");
+  const auto done  = emit::mintLabel(ctx, "#VIEW_ITEM_HELD");
+  emit::branchIfFalse(
+      ctx, emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
+      plain, "#VIEW_IF_TERM");
+  copyRegister(ctx,
+               computed(ctx, OpcodeKind::MakeReference, "#VIEW_TERM", {cell}),
+               held, "#VIEW_TERM_HELD");
+  emit::branchAlways(ctx, done, "#VIEW_TERM_DONE");
+  emit::placeLabel(ctx, plain);
+  copyRegister(ctx, cell, held, "#VIEW_VALUE");
+  emit::placeLabel(ctx, done);
+  return held;
+}
+
+/// Yields the items of @p answers one by one, and the entries that ask for
+/// them: each writes the @p arguments of its call to its first op's inputs.
+ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
+                       const CellRef answers,
+                       const std::span<const CellRef> arguments) {
+  auto &arena         = ctx.core().arena();
+  const CellRef out   = arena.makeCell();
+  const auto begin    = ctx.emitOp(OpcodeKind::StreamBegin, "#VIEW_CELLS_WALK");
+  const auto iterator = arena.makeCell();
+  ctx.emitInput(begin, answers);
+  ctx.emitOutput(begin, iterator);
+  ViewCells cells{.entry     = zigzag::noCell,
+                  .listEntry = zigzag::noCell,
+                  .halt      = zigzag::noCell,
+                  .out       = out,
+                  .ops       = {}};
+  emit::iteratorLoop(ctx, iterator, [&](CellRef item) {
+    const auto next   = emit::mintLabel(ctx, "#VIEW_CELLS_NEXT");
+    const auto choice = ctx.emitOp(OpcodeKind::Choice, "#VIEW_CELLS_CHOICE");
+    ctx.emitInput(choice, next);
+    emit::copyValue(ctx, yieldedAs(ctx, item), out);
+    cells.halt = ctx.emitOp(OpcodeKind::Halt, "#VIEW_CELLS_YIELD");
+    emit::placeLabel(ctx, next);
+  });
+  ctx.emitOp(OpcodeKind::Fail, "#VIEW_CELLS_DONE");
+
+  // An entry takes the arguments, says what is wanted, then runs the program.
+  constexpr std::size_t kEntryInputs = 2;
+  const auto entryFor                = [&](const std::int64_t what) {
+    const auto entry = ctx.mintOpcode(OpcodeKind::Eq, "#VIEW_CELLS_ENTRY");
+    for (std::size_t index = 0; index < kEntryInputs; ++index)
+      if (index < arguments.size())
+        ctx.emitInput(entry, arguments[index]);
+      else
+        ctx.emitInputConstant(entry, std::int64_t{0});
+    ctx.emitOutput(entry, arena.makeCell());
+    const auto want = ctx.mintOpcode(OpcodeKind::Add, "#VIEW_CELLS_WANTED");
+    ctx.emitInputConstant(want, what);
+    ctx.emitInputConstant(want, std::int64_t{0});
+    ctx.emitOutput(want, wanted);
+    const auto start = ctx.mintOpcode(OpcodeKind::Jump, "#VIEW_CELLS_START");
+    ctx.emitInput(start, ctx.entryOpcode());
+    CellRef before = zigzag::noCell;
+    for (const CellRef op : {entry, want, start}) {
+      if (before != zigzag::noCell)
+        zigzag::expectWritten(
+            arena.link(before, ctx.core().dims().spin, DimVector::POS, op));
+      cells.ops.push_back(op);
+      before = op;
+    }
+    return entry;
+  };
+  cells.entry     = entryFor(kCellsWanted);
+  cells.listEntry = entryFor(kListWanted);
+  return cells;
+}
+
+/// Goes to @p otherwise unless @p cell holds a list, or, with @p list unset,
+/// unless it holds anything else.
+void requireShape(LowerContext &ctx, const CellRef cell, const bool list,
+                  const CellRef otherwise) {
+  const auto at     = computed(ctx, OpcodeKind::Deref, "#ARGUMENT", {cell});
+  const auto pair   = emit::mintLabel(ctx, "#ARGUMENT_PAIR");
+  const auto fits   = emit::mintLabel(ctx, "#ARGUMENT_FITS");
+  const auto fields = linked(ctx, at, ctx.core().dims().grab);
+  const auto check  = [&](const std::string_view functor) {
+    const auto same = computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
+                                {at, textConstant(ctx, functor)});
+    emit::branchIfFalse(
+        ctx,
+        list ? same
+              : computed(ctx, OpcodeKind::Not, "#ARGUMENT_IS_VALUE", {same}),
+        otherwise, "#ARGUMENT_IF_FITS");
+  };
+  emit::branchIfFalse(ctx,
+                      computed(ctx, OpcodeKind::Not, "#ARGUMENT_IS_ATOM",
+                               {emit::namesCell(ctx, fields)}),
+                      pair, "#ARGUMENT_IF_PAIR");
+  check(kEmptyList);
+  emit::branchAlways(ctx, fits, "#ARGUMENT_CHECKED");
+  emit::placeLabel(ctx, pair);
+  check(kPair);
+  emit::placeLabel(ctx, fits);
+}
+
+} // namespace
+
+ViewCells emitViewCells(LowerContext &ctx, const CellRef view) {
+  // The program's own run finds nothing wanted and goes on to its Halt; an
+  // export's entry says what is, then runs the program.
+  const CellRef wanted = ctx.core().arena().makeScalarCell(kNothingWanted);
+  const auto end       = emit::mintLabel(ctx, "#VIEW_CELLS_END");
+  emit::branchIfFalse(ctx,
+                      emitBinaryOp(ctx, OpcodeKind::Gt, "#VIEW_CELLS_ASKED",
+                                   wanted, kNothingWanted),
+                      end, "#VIEW_CELLS_IF_WANTED");
+  const auto answers = freshStream(ctx, "#VIEW_CELLS");
+  answerCall(ctx, view, wanted, answers);
+  auto cells = yieldAnswers(ctx, wanted, answers, {});
+  emit::placeLabel(ctx, end);
+  return cells;
+}
+
+FunctionBody::FunctionBody(LowerContext &ctx, const std::size_t arguments)
+    : ctx_(ctx), wanted_(ctx.core().arena().makeScalarCell(kNothingWanted)),
+      answers_(freshStream(ctx, "#VIEW_CELLS")),
+      yield_(emit::mintLabel(ctx, "#FUNCTION_ANSWERS")), next_(zigzag::noCell) {
+  for (std::size_t index = 0; index < arguments; ++index)
+    arguments_.push_back(ctx.core().arena().makeCell());
+}
+
+std::vector<CellRef> FunctionBody::begin(const std::vector<std::string> &names,
+                                         const std::vector<bool> &ranks) {
+  next_ = emit::mintLabel(ctx_, "#FUNCTION_NEXT_VERSION");
+  for (std::size_t index = 0; index < arguments_.size(); ++index)
+    requireShape(ctx_, arguments_[index], ranks[index], next_);
+  std::vector<CellRef> values;
+  for (std::size_t index = 0; index < arguments_.size(); ++index)
+    values.push_back(
+        ranks[index]
+            ? rankOfStream(ctx_, names[index],
+                           termStream(ctx_, arguments_[index]), {})
+            : inFreshCell(ctx_, heldAs(ctx_, names[index], arguments_[index])));
+  return values;
+}
+
+void FunctionBody::end(const CellRef result) {
+  answerCall(ctx_, result, wanted_, answers_);
+  emit::branchAlways(ctx_, yield_, "#FUNCTION_ANSWERED");
+  emit::placeLabel(ctx_, next_);
+}
+
+ViewCells FunctionBody::finish() {
+  stopRun(ctx_, "VPL: this function takes no arguments of these shapes");
+  emit::placeLabel(ctx_, yield_);
+  return yieldAnswers(ctx_, wanted_, answers_, arguments_);
 }
 
 } // namespace lower

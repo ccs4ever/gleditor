@@ -9,15 +9,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <sys/wait.h>
-
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
 
-#include "../support/scratch_dir.hpp"
+#include "../support/polyglot_callees.hpp"
+#include "../support/program_run.hpp"
 #include "common/xanadu/module_host.hpp"
 
 namespace {
@@ -30,112 +28,13 @@ using testing::Not;
 using xanadu::ModuleHost;
 using xanadu::ModuleLanguage;
 
-struct Ran {
-  int exitCode{-1};
-  std::string output; ///< stdout and stderr, interleaved
-};
+using namespace test_support::polyglot;
 
-/// One module of a library folder and how its export is asked for 42.
-struct Callee {
-  std::string_view name; ///< its path is `lib:<name>`
-  std::string_view file;
-  std::string_view source;
-  enum class Form { Function, Predicate, View } form;
-};
-
-constexpr Callee kCallees[]{
-    {"geo", "geo.vql", "def pure inc($a: Int): Int := $a + 1;",
-     Callee::Form::Function},
-    {"icon", "icon.icn", "procedure inc(n) n + 1 end\ninc(1)\n",
-     Callee::Form::Function},
-    {"fun", "fun.vlace", "inc x = x + 1;\n", Callee::Form::Function},
-    {"logic", "logic.pl", "inc(X, Y) :- Y is X + 1.\n",
-     Callee::Form::Predicate},
-    {"agent", "agent.vagent",
-     "module lib:agent\nevent Boot\nagent A {\n"
-     "  def inc(x: Int): Int { x + 1 }\n  on Boot { }\n}\n",
-     Callee::Form::Function},
-    {"view", "view.vpl", "20 + 22\n", Callee::Form::View},
-};
-
-/// What each program writes to import @p callee and ask it for 42.
-std::string importOf(const Callee &callee, const std::string_view before,
-                     const std::string_view after) {
-  return std::string{before} + "lib:" + std::string{callee.name} +
-         std::string{after};
-}
-std::string exportOf(const Callee &callee) {
-  return callee.form == Callee::Form::View ? "main" : "inc";
-}
-/// The call as C-like languages write it: `inc(41)`, `inc(41, _)`, `main()`.
-std::string callOf(const Callee &callee) {
-  switch (callee.form) {
-  case Callee::Form::Function:
-    return "inc(41)";
-  case Callee::Form::Predicate:
-    return "inc(41, _)";
-  case Callee::Form::View:
-    return "main()";
-  }
-  return {};
-}
-
-class ModuleHostTest : public ::testing::Test {
+class ModuleHostTest : public test_support::ProgramTest {
 protected:
-  void SetUp() override {
-    root_ = test_support::scratchDir("module-host");
-    fs::create_directories(root_ / "data");
-    fs::create_directories(library());
-  }
-
-  [[nodiscard]] fs::path library() const { return root_ / "library"; }
-
-  /// Writes @p source to @p name under the library folder.
-  fs::path add(const std::string_view name, const std::string_view source) {
-    const auto file = library() / name;
-    fs::create_directories(file.parent_path());
-    std::ofstream(file) << source;
-    return file;
-  }
   void addCallees() {
     for (const auto &callee : kCallees) add(callee.file, callee.source);
   }
-
-  /// Runs build/@p program over @p source as a file, with @p options before
-  /// it and @p rest after it.
-  [[nodiscard]] Ran run(const std::string_view program,
-                        const std::string &options, const std::string &source,
-                        const std::string &rest = "") const {
-    const auto binary = fs::current_path() / "build" / std::string{program};
-    if (!fs::exists(binary)) return {-1, binary.string() + " not found"};
-    const auto file = root_ / "program";
-    std::ofstream(file) << source;
-    const auto script = root_ / "run.sh";
-    {
-      std::ofstream out(script);
-      out << "export XUZZ_CONFIG='" << (root_ / "config.tsv").string()
-          << "' XDG_DATA_HOME='" << (root_ / "data").string()
-          << "' XDG_CONFIG_HOME='" << (root_ / "xdg-config").string()
-          << "' XDG_CACHE_HOME='" << (root_ / "xdg-cache").string()
-          << "' SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy "
-             "LIBGL_ALWAYS_SOFTWARE=1\nunset XUDU_CONFIG\n"
-          << "exec '" << binary.string() << "' " << options << " '"
-          << file.string() << "' " << rest << " </dev/null\n";
-    }
-    FILE *pipe = popen(("sh '" + script.string() + "' 2>&1").c_str(), "r");
-    if (pipe == nullptr) return {-1, "popen failed"};
-    std::string out;
-    char buffer[512];
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) out += buffer;
-    const int status = pclose(pipe);
-    return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, out};
-  }
-
-  [[nodiscard]] std::string fromLibrary() const {
-    return "--library '" + library().string() + "'";
-  }
-
-  fs::path root_;
 };
 
 TEST_F(ModuleHostTest, VqueryCallsEveryLanguage) {

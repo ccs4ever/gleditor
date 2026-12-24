@@ -112,6 +112,8 @@ std::string Driver::render(zigzag::CellRef cell) const {
   if (!value)
     throw std::invalid_argument("cannot render absent cell " +
                                 std::to_string(cell));
+  // A term another language answered is written as a term.
+  if (const auto term = zigzag::vortex::compoundText(core_, cell)) return *term;
   return zigzag::vortex::resultText(*value);
 }
 

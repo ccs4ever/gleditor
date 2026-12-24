@@ -10,6 +10,7 @@
 #include <functional>
 #include <initializer_list>
 #include <ranges>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -731,12 +732,25 @@ TypeChecker::inferPredicate(const EApp &call, const EnvPtr &env) {
   // A name bound closer than the import is not the predicate.
   for (const TypeEnv *x = env.get(); x != nullptr; x = x->parent.get())
     if (x != globals_.get() && x->vars.contains(var->name)) return std::nullopt;
-  for (const auto *arg : args) {
+  // Its import's signature types the call, where one was written; otherwise
+  // every argument and answer is of any type.
+  const auto scheme = globals_->vars.find(var->name);
+  TyPtr type        = scheme == globals_->vars.end() || found->second.size() > 1
+                          ? nullptr
+                          : prune(instantiate(scheme->second));
+  for (const auto *arg : args | std::views::reverse) {
+    const bool typed = type && type->con == "->" && type->args.size() == 2;
     const auto *open = std::get_if<EVar>(&arg->node);
-    if (open != nullptr && open->name == openArgumentName) continue;
-    if (auto type = infer(*arg, env); !type) return type;
+    if (open == nullptr || open->name != openArgumentName) {
+      auto actual = infer(*arg, env);
+      if (!actual) return actual;
+      if (typed)
+        if (auto same = unify(type->args.front(), *actual, arg->loc); !same)
+          return std::unexpected(same.error());
+    }
+    if (typed) type = prune(type->args.back());
   }
-  return tyList(freshVar());
+  return type ? type : tyList(freshVar());
 }
 
 std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
@@ -1186,15 +1200,56 @@ TypeChecker::checkProgram(const Program &prog) {
 // -- Imports (OAF-23 step 3)
 // ---------------------------------------------------
 
-bool TypeChecker::takesList(const std::string &name, const std::size_t index) {
+std::optional<zigzag::vortex::abi::Signature>
+TypeChecker::signatureOf(const std::string &name, const std::size_t arity) {
+  using zigzag::vortex::abi::SignatureType;
+  using Kind       = SignatureType::Kind;
   const auto found = globals_->vars.find(name);
-  if (found == globals_->vars.end()) return false;
+  if (found == globals_->vars.end()) return std::nullopt;
+  std::function<SignatureType(const TyPtr &)> typeOf =
+      [&](const TyPtr &in) -> SignatureType {
+    const TyPtr type = prune(in);
+    // A type with no value of its own in another language is any value.
+    static const std::set<std::string, std::less<>> kUnnamed{
+        "Cell", "Char", "Dim", "IO", "Scalar", "Unit"};
+    if (type->kind == Ty::Kind::Var || kUnnamed.contains(type->con)) return {};
+    SignatureType out;
+    if (type->con == "Int")
+      out.kind = Kind::Int;
+    else if (type->con == "Float")
+      out.kind = Kind::Float;
+    else if (type->con == "Bool")
+      out.kind = Kind::Bool;
+    else if (type->con == "String")
+      out.kind = Kind::Str;
+    else if (type->con == "->") {
+      // Curried here, called with every argument at once by another language.
+      out.kind   = Kind::Function;
+      TyPtr rest = type;
+      for (; rest->con == "->"; rest = prune(rest->args.back()))
+        out.parts.push_back(typeOf(rest->args.front()));
+      out.parts.push_back(typeOf(rest));
+    } else if (type->con == "List" || type->con == "Tuple") {
+      out.kind = type->con == "List" ? Kind::List : Kind::Tuple;
+      for (const auto &part : type->args) out.parts.push_back(typeOf(part));
+    } else {
+      out.kind = Kind::Named;
+      out.name = type->con;
+    }
+    return out;
+  };
+  zigzag::vortex::abi::Signature out;
   TyPtr type = prune(found->second.body);
-  for (std::size_t skipped = 0;; ++skipped) {
-    if (type->con != "->" || type->args.size() != 2) return false;
-    if (skipped == index) return prune(type->args.front())->con == "List";
+  for (std::size_t i = 0; i < arity; ++i) {
+    if (type->con != "->" || type->args.size() != 2) return std::nullopt;
+    out.parameters.push_back(
+        {.type = typeOf(type->args.front()), .several = false});
     type = prune(type->args.back());
   }
+  // The call performs an action and answers what it answers.
+  if (type->con == "IO" && type->args.size() == 1) type = type->args.front();
+  out.answer = typeOf(type);
+  return out;
 }
 
 bool TypeChecker::answersAction(const std::string &name) {
@@ -1354,6 +1409,14 @@ void TypeChecker::declarePredicate(const std::string &name,
   auto &arities = predicates_[name];
   if (arities.empty()) declareForeign(name, arity, true);
   arities.push_back(arity);
+}
+
+std::expected<void, TypeError>
+TypeChecker::declareSignedPredicate(const std::string &name,
+                                    const std::size_t arity,
+                                    const std::string_view text) {
+  predicates_[name] = {arity};
+  return declareImport(name, text);
 }
 
 } // namespace xanadu::vlace

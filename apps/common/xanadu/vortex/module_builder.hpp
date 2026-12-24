@@ -26,6 +26,7 @@
 
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu {
@@ -112,6 +113,10 @@ struct PayloadBlock {
   CellRef root{noCell}; ///< becomes a reference cell
   std::optional<std::variant<std::string, double, std::int64_t, bool>> opaque;
 };
+
+/// The block by which an export publishes @p signature (kSignaturePayload).
+[[nodiscard]] PayloadBlock signaturePayload(VortexCore &core,
+                                            const Signature &signature);
 
 /// The producer's export record (§9.1). The consumer sees ExportInfo.
 struct Export {

@@ -29,6 +29,25 @@ const Type unknown = named("<unknown>");
 const Type any     = named("<any>");
 const Type absent  = named("<none>");
 
+/// The type of a value another language's signature calls @p type. A tuple or
+/// a constructor, and a list, is a value an agent holds in a Cell and passes
+/// on.
+Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
+  using Kind = zigzag::vortex::abi::SignatureType::Kind;
+  switch (type.kind) {
+  case Kind::Int:
+    return named("Int");
+  case Kind::Float:
+    return named("Float");
+  case Kind::Bool:
+    return named("Bool");
+  case Kind::Str:
+    return named("Str");
+  default:
+    return any;
+  }
+}
+
 bool snake(std::string_view name) {
   return !name.empty() &&
          (name.front() == '_' ||
@@ -138,6 +157,8 @@ struct Context {
   bool suspend{false};
   bool stageEffect{false};
   bool pure{false};
+  // An `if` or `while` test, which may call another module.
+  bool test{false};
   bool readonly{false};
   bool beliefLoop{false};
   bool discard{false};
@@ -151,8 +172,9 @@ struct Function {
   bool pure{false};
   bool variadic{false};
   const Decl *declaration{};
-  // An imported predicate, whose call predicateArguments() checks.
-  const ImportedExport *predicate{};
+  // Another module's export: a condition may call it, and a predicate's
+  // arguments are predicateArguments()'s to check.
+  const ImportedExport *imported{};
 };
 
 class Checker {
@@ -262,16 +284,16 @@ private:
   Type construct(const Expr &expression, Environment &env, Context context,
                  DeclKind kind, Type result);
   void arguments(const Expr &call, const std::vector<Type> &types,
-                 Environment &env, Context context);
+                 Environment &env, Context context,
+                 const ImportedExport *imported = nullptr);
   void deadline(const Expr *expression, Environment &env, Context context,
                 bool required);
   Type recover(const Expr &expression, Type value, Environment &env,
                Context context);
   // The arguments of a call of an imported predicate, and its answer: whether
   // it holds, or the one argument the call leaves open.
-  Type predicateArguments(const Expr &expression,
-                          const ImportedExport &predicate, Environment &env,
-                          Context context);
+  Type predicateArguments(const Expr &expression, const Function &callee,
+                          Environment &env, Context context);
   void actionAllowed(const Expr &expression, Context context);
   // std:meta's checker-level special forms (§6.1, phase 3): `run` and
   // `reify` are not signature rows — run's second operand is the
@@ -915,14 +937,29 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     return Function{std::move(args), std::move(result), false, pure, variadic,
                     nullptr};
   };
-  // A module import's export: n Int arguments to an Int, opaque-impure
-  // like a member call (OAF-23).
+  // A module import's export: the types of its signature, or without one n
+  // Int arguments to an Int; opaque-impure like a member call (OAF-23).
   if (!qualifier)
     if (const auto found = foreign_.find(name); found != foreign_.end()) {
+      if (const auto &written = found->second.signature) {
+        std::vector<Type> parameters;
+        for (const auto &parameter : written->parameters)
+          parameters.push_back(
+              parameter.several ? any : signatureType(parameter.type));
+        // Several answers are kept as one list.
+        auto call =
+            builtin(std::move(parameters),
+                    written->count == zigzag::vortex::abi::AnswerCount::Any
+                        ? any
+                        : signatureType(written->answer),
+                    false);
+        call->imported = &found->second;
+        return call;
+      }
       auto exported =
           builtin(std::vector<Type>(found->second.arity, named("Int")),
                   named("Int"), false);
-      if (found->second.predicate) exported->predicate = &found->second;
+      exported->imported = &found->second;
       return exported;
     }
   if (!qualifier || *qualifier == "std:agent") {
@@ -954,7 +991,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (imported.path != "std:goal") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::find(imported.symbols, name,
+                          &zigzag::vortex::abi::ImportedName::name) !=
+            imported.symbols.end();
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:goal");
     goalImported = goalImported || (selected && qualified);
@@ -979,7 +1018,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (imported.path != "std:meta") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::find(imported.symbols, name,
+                          &zigzag::vortex::abi::ImportedName::name) !=
+            imported.symbols.end();
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:meta");
     metaCallable = metaCallable || (selected && qualified);
@@ -1147,21 +1188,34 @@ void Checker::actionAllowed(const Expr &expression, Context context) {
            expression.loc);
 }
 void Checker::arguments(const Expr &expression, const std::vector<Type> &types,
-                        Environment &env, Context context) {
+                        Environment &env, Context context,
+                        const ImportedExport *imported) {
   const auto count =
       expression.children.empty() ? 0U : expression.children.size() - 1;
   require(count == types.size(), DiagnosticCode::TypeMismatch,
           "wrong number of call arguments", expression.loc);
   for (std::size_t i = 0; i < count; ++i) {
+    // A function goes to another language by the name it is imported by; an
+    // agent holds none in a variable.
+    if (const auto &argument = *expression.children[i + 1];
+        imported && imported->signature &&
+        takesFunction(*imported->signature, i)) {
+      require(argument.kind == ExprKind::Identifier &&
+                  foreign_.contains(argument.text),
+              DiagnosticCode::TypeMismatch,
+              "this argument is a function: give the name of an import",
+              argument.loc);
+      continue;
+    }
     auto actual = infer(*expression.children[i + 1], env, operand(context));
     if (i < types.size())
       expectType(actual, types[i], expression.children[i + 1]->loc);
   }
 }
-Type Checker::predicateArguments(const Expr &expression,
-                                 const ImportedExport &predicate,
+Type Checker::predicateArguments(const Expr &expression, const Function &callee,
                                  Environment &env, Context context) {
-  const auto count = expression.children.size() - 1;
+  const auto &predicate = *callee.imported;
+  const auto count      = expression.children.size() - 1;
   require(count == predicate.arity ||
               std::ranges::contains(predicate.otherArities, count),
           DiagnosticCode::TypeMismatch,
@@ -1175,17 +1229,23 @@ Type Checker::predicateArguments(const Expr &expression,
       continue;
     }
     const auto actual = infer(argument, env, operand(context));
+    if (predicate.signature) {
+      if (i < callee.parameters.size())
+        expectType(actual, callee.parameters[i], argument.loc);
+      continue;
+    }
     require(actual.arguments.empty() &&
                 (actual.name == "Int" || actual.name == "Float" ||
                  actual.name == "Bool" || actual.name == "Str" ||
-                 actual == unknown),
+                 actual.name == "Cell" || actual == unknown || actual == any),
             DiagnosticCode::TypeMismatch,
-            "a predicate takes an Int, a Float, a Bool or a Str", argument.loc);
+            "a predicate takes an Int, a Float, a Bool, a Str or a Cell",
+            argument.loc);
   }
-  require(open <= 1, DiagnosticCode::TypeMismatch,
-          "an agent leaves at most one argument of a predicate open",
-          expression.loc);
-  return named(open == 0 ? "Bool" : "Int");
+  if (open == 0) return named("Bool");
+  if (predicate.signature) return callee.result;
+  // Several open arguments are answered together, by a tuple.
+  return open == 1 ? named("Int") : any;
 }
 Checker::MetaForm Checker::metaForm(const Expr &callee) const {
   std::string_view name;
@@ -1206,7 +1266,9 @@ Checker::MetaForm Checker::metaForm(const Expr &callee) const {
     if (imported.path != "std:meta") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::find(imported.symbols, name,
+                          &zigzag::vortex::abi::ImportedName::name) !=
+            imported.symbols.end();
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:meta");
     if (selected && qualified) return run ? MetaForm::Run : MetaForm::Reify;
@@ -1320,12 +1382,15 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
       infer(*expression.children[i], env, operand(context));
     return unknown;
   }
-  if (signature->predicate)
+  if (signature->imported && signature->imported->predicate)
     signature->result =
-        predicateArguments(expression, *signature->predicate, env, context);
+        predicateArguments(expression, *signature, env, context);
   else
-    arguments(expression, signature->parameters, env, context);
-  if ((context.pure || context.readonly) && !signature->pure)
+    arguments(expression, signature->parameters, env, context,
+              signature->imported);
+  // A condition may ask another module: the call is undone once it answers.
+  if ((context.pure || context.readonly) && !signature->pure &&
+      !(signature->imported && context.test))
     report(DiagnosticCode::ImpureCondition,
            "called method is not transitively pure", expression.loc);
   if (signature->effect) {
@@ -1337,6 +1402,14 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
             "effect calls must be a plan suspension statement or a bare "
             "bounded handler action",
             expression.loc);
+  }
+  if (expression.recovery && signature->imported) {
+    // What a call that answers nothing is worth.
+    auto otherwise   = copyEnvironment(env, expression.loc);
+    const auto value = infer(*expression.recovery, otherwise, context);
+    if (!context.discard)
+      expectType(value, signature->result, expression.recovery->loc);
+    return signature->result;
   }
   if (expression.recovery) {
     require(
@@ -1479,6 +1552,7 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
 Type Checker::condition(const Expr &expression, Environment &env,
                         Context context) {
   context.pure        = true;
+  context.test        = true;
   context.stageEffect = false;
   context.suspend     = false;
   auto value          = infer(expression, env, context);
@@ -2866,9 +2940,10 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
             "import '" + imported.path +
                 "' names its exports bare; it takes no alias",
             imported.loc);
-    for (const auto &key : imported.symbols) {
+    for (const auto &symbol : imported.symbols) {
+      const auto &key = symbol.local;
       resolutionWork(imported.loc);
-      auto found = (*imports_)(imported.path, key);
+      auto found = (*imports_)(imported.path, symbol);
       if (!found) {
         report(DiagnosticCode::InvalidDeclaration,
                "import of '" + key + "' from '" + imported.path +
@@ -2905,10 +2980,11 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
       if (method.kind == DeclKind::Method) methodOwners_[&method] = &decl;
   }
   for (const auto &imported : program_.imports)
-    for (const auto &key : imported.symbols)
-      require(!foreign_.contains(key) || !globals_.contains(key),
+    for (const auto &symbol : imported.symbols)
+      require(!foreign_.contains(symbol.local) ||
+                  !globals_.contains(symbol.local),
               DiagnosticCode::DuplicateName,
-              "import of '" + key + "' from '" + imported.path +
+              "import of '" + symbol.local + "' from '" + imported.path +
                   "' clashes with the declaration of that name",
               imported.loc);
   buildInheritance();

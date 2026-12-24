@@ -42,6 +42,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/predicate_key.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -224,6 +225,13 @@ struct ForeignPredicate {
   /// term it is and has no answer argument, since the callee unifies with
   /// the goal's own variables. The goal succeeds once per solution.
   bool predicate{false};
+  /// A signed call's frame (signed_call.hpp): each argument passes as the one
+  /// value it is, a list whole, and the frame makes of it what its signature
+  /// says.
+  bool whole{false};
+  /// The type of each parameter, where the call's signature says: an argument
+  /// for a function names the predicate to call (emitFunctionValue).
+  std::vector<abi::SignatureType> parameters{};
 };
 
 struct CompileContext {
@@ -555,6 +563,26 @@ foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
 /// value and any other argument the term it is; a variable must be bound by
 /// then. Another logic module's predicate takes every argument as it is and
 /// binds the goal's own variables.
+/// The items of the stream @p answer one at a time: a register naming the
+/// first, and the next on each retry; no item fails.
+[[nodiscard]] CellRef emitEachItem(CompileContext &ctx, FrameScope &scope,
+                                   Chain &chain, CellRef answer);
+/// Unifies @p target with an answer from another language: a Boolean is the
+/// atom Vprolog writes it as.
+void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     CellRef target, CellRef item);
+/// A stream of @p value, or an empty one.
+[[nodiscard]] CellRef emitStreamOf(CompileContext &ctx, FrameScope &scope,
+                                   Chain &chain, std::optional<CellRef> value);
+/// The goal @p goal, a predicate's name or a goal that lacks its last
+/// arguments, as a function of type @p type another language can call: a
+/// register naming a closure that calls it as call/N does, with one argument
+/// more for the answer. Where a predicate of that name takes no such argument
+/// and the function answers a Boolean, it answers whether the goal holds.
+[[nodiscard]] CellRef emitFunctionValue(CompileContext &ctx, FrameScope &scope,
+                                        Chain &chain, CellRef goal,
+                                        const abi::SignatureType &type);
+
 void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const PredicateKey &key, CellRef goal);
 

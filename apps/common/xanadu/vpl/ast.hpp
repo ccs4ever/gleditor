@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "common/xanadu/scanner_base.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vpl/token.hpp"
 
 namespace xanadu::vpl {
@@ -284,19 +285,21 @@ private:
 };
 
 /// `import 'path' (name ...)`: each name is a Routine or Generator export of
-/// the module at `path`, used as a verb (OAF-23 step 2).
+/// the module at `path`, used as a verb (OAF-23 step 2). A name may be
+/// written `add as plus 'Int Int -> Int'` (vortex/module_signature.hpp).
 struct ImportDeclaration {
   std::string modulePath;
-  std::vector<std::string> names;
+  std::vector<zigzag::vortex::abi::ImportedName> names;
   SourceLocation location{};
 };
 
 class Program final : public AstNode {
 public:
   Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions,
-          std::vector<ImportDeclaration> imports = {})
+          std::vector<ImportDeclaration> imports = {},
+          std::vector<std::string> arguments     = {})
       : AstNode(loc), expressions_(std::move(expressions)),
-        imports_(std::move(imports)) {}
+        imports_(std::move(imports)), arguments_(std::move(arguments)) {}
 
   [[nodiscard]] const std::vector<std::shared_ptr<AstNode>> &
   expressions() const noexcept {
@@ -305,12 +308,18 @@ public:
   [[nodiscard]] const std::vector<ImportDeclaration> &imports() const noexcept {
     return imports_;
   }
+  /// Those of `⍺` and `⍵` the program reads, in that order: as a module it is
+  /// a function of them.
+  [[nodiscard]] const std::vector<std::string> &arguments() const noexcept {
+    return arguments_;
+  }
 
   void accept(AstVisitor &visitor) const override;
 
 private:
   std::vector<std::shared_ptr<AstNode>> expressions_;
   std::vector<ImportDeclaration> imports_;
+  std::vector<std::string> arguments_;
 };
 
 class AstVisitor {

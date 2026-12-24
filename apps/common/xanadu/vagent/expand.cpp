@@ -1489,7 +1489,8 @@ private:
       if (imported.path != "std:meta") continue;
       const bool selected =
           imported.symbols.empty() ||
-          std::ranges::find(imported.symbols, name) != imported.symbols.end();
+          std::ranges::contains(imported.symbols, name,
+                                &zigzag::vortex::abi::ImportedName::name);
       const bool qualified =
           !qualifier || *qualifier == imported.alias.value_or("std:meta");
       if (selected && qualified) return true;

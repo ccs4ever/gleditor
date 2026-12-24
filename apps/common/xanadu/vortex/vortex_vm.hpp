@@ -1226,10 +1226,12 @@ public:
     /// A predicate call: see ImageCall::solution and ImageCall::open.
     bool solution{false};
     std::vector<CellRef> open{};
+    /// The arguments are the entry's inputs, which the VM writes.
+    bool takesInputs{false};
   };
   /// The context checks a call into image code (the link, the calling
-  /// instance's image, its sandbox), writes @p arguments to the callee's
-  /// inputs, and answers the plan. None installed makes such a call refuse
+  /// instance's image, its sandbox), makes ready what @p arguments need, and
+  /// answers the plan. None installed makes such a call refuse
   /// by name.
   using ImageLinkPlanner =
       std::function<std::expected<ImageCallPlan, ImageLinkFailure>(
@@ -1255,6 +1257,19 @@ public:
   /// Called when an outermost run() returns (one not nested in a step).
   using RunEndHook = std::function<void()>;
   VortexVM *setRunEndHook(const RunEndHook &hook);
+  /// While one stands, the runs made under it end together, when it goes: for
+  /// a caller that reads a run's answer by running more code, as VLACE's lazy
+  /// values need.
+  class RunGroup {
+  public:
+    explicit RunGroup(VortexVM &vm) : vm_(vm) { ++vm_.runDepth_; }
+    RunGroup(const RunGroup &)            = delete;
+    RunGroup &operator=(const RunGroup &) = delete;
+    ~RunGroup();
+
+  private:
+    VortexVM &vm_;
+  };
   /// How many LinkedCallEach calls into image code are running on @p cursor.
   [[nodiscard]] std::size_t imageCallDepth(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;

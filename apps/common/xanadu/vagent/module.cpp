@@ -79,10 +79,12 @@ abi::Result<abi::ModuleBuilder> agentModule(VortexCore &core,
   for (const auto &[name, head] : image.methods) {
     auto def = builder.addDefinition(head);
     if (!def) return std::unexpected(std::move(def.error()));
-    if (auto added = builder.addExport({.key        = name,
-                                        .kind       = abi::SymbolKind::Fragment,
-                                        .definition = *def});
-        !added)
+    abi::Export method{
+        .key = name, .kind = abi::SymbolKind::Fragment, .definition = *def};
+    if (const auto signature = image.signatures.find(name);
+        signature != image.signatures.end())
+      method.payloads.push_back(abi::signaturePayload(core, signature->second));
+    if (auto added = builder.addExport(method); !added)
       return std::unexpected(std::move(added.error()));
     methods.insert(name);
   }
@@ -317,7 +319,7 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   if (imports.provide)
     if (auto provided = imports.provide(vm->core()); !provided)
       return std::unexpected("imports: " + provided.error());
-  auto builder   = agentModule(compile, image);
+  auto builder = agentModule(compile, image);
   if (!builder) return std::unexpected(describe("module", builder.error()));
   auto module = builder->finish(**context, {});
   if (!module) return std::unexpected(describe("finish", module.error()));

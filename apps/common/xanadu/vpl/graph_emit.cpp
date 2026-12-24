@@ -422,6 +422,69 @@ void copyValue(LowerContext &ctx, CellRef from, CellRef to) {
   // Length -1 is the Value opcode's "replace the whole content".
   ctx.emitInputConstant(write, kReplaceWholeValue);
   ctx.emitInput(write, from);
+  if (!ctx.mayHoldTerms()) return;
+  // A cell that stands for another language's term keeps standing for it.
+  const auto term  = heldTerm(ctx, from);
+  const auto plain = mintLabel(ctx, "#COPY_PLAIN");
+  branchIfFalse(ctx, namesCell(ctx, term), plain, "#COPY_IF_TERM");
+  holdTerm(ctx, to, term);
+  placeLabel(ctx, plain);
+}
+
+CellRef namesCell(LowerContext &ctx, const CellRef slot) {
+  const auto held = freshRegister(ctx);
+  const auto test = ctx.emitOp(OpcodeKind::SameCell, "#NAMES_CELL");
+  ctx.emitInput(test, slot);
+  ctx.emitInput(test, slot);
+  ctx.emitOutput(test, held);
+  return held;
+}
+
+namespace {
+
+CellRef linkRead(LowerContext &ctx, const CellRef from, const DimRef dimension,
+                 const std::string_view label) {
+  const auto op = ctx.emitOp(OpcodeKind::Link, label);
+  ctx.emitInput(op, from);
+  ctx.emitInput(op, dimension);
+  ctx.emitInputConstant(op, std::int64_t{1});
+  const auto out = freshRegister(ctx);
+  ctx.emitOutput(op, out);
+  return out;
+}
+
+} // namespace
+
+CellRef heldTerm(LowerContext &ctx, const CellRef cell) {
+  const auto wrapper = linkRead(
+      ctx, cell, ctx.core().findOrMintDimension(kTermDimension), "#TERM_HELD");
+  const auto term  = freshRegister(ctx);
+  const auto clear = ctx.emitOp(OpcodeKind::ClearCellRefs, "#TERM_NONE");
+  ctx.emitOutput(clear, term);
+  const auto none = mintLabel(ctx, "#TERM_ABSENT");
+  branchIfFalse(ctx, namesCell(ctx, wrapper), none, "#TERM_IF_HELD");
+  const auto inside =
+      linkRead(ctx, wrapper, ctx.core().dims().grab, "#TERM_INSIDE");
+  const auto deref = ctx.emitOp(OpcodeKind::Deref, "#TERM_OF");
+  ctx.emitInput(deref, inside);
+  ctx.emitOutput(deref, term);
+  placeLabel(ctx, none);
+  return term;
+}
+
+void holdTerm(LowerContext &ctx, const CellRef cell, const CellRef term) {
+  // A term's cell has one place along a dimension and any number of cells may
+  // hold it, so each links to a wrapper of its own.
+  const auto wrap = ctx.emitOp(OpcodeKind::MakeTerm, "#TERM_WRAP");
+  ctx.emitInputConstant(wrap, std::string{kTermDimension});
+  ctx.emitInput(wrap, term);
+  const auto wrapper = freshRegister(ctx);
+  ctx.emitOutput(wrap, wrapper);
+  const auto link = ctx.emitOp(OpcodeKind::Link, "#TERM_HOLD");
+  ctx.emitInput(link, cell);
+  ctx.emitInput(link, ctx.core().findOrMintDimension(kTermDimension));
+  ctx.emitInputConstant(link, std::int64_t{1});
+  ctx.emitInput(link, wrapper);
 }
 
 CellRef aliasRegister(LowerContext &ctx, CellRef source) {

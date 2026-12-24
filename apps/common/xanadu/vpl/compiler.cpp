@@ -712,9 +712,34 @@ std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
   return valCell;
 }
 
+namespace {
+
+/// The name @p node is when it is an imported one with nothing to call it with.
+const IdentifierExpr *nameAlone(const AstNode &node) {
+  const auto *call = dynamic_cast<const MonadicExpr *>(&node);
+  return call != nullptr && !call->right()
+             ? dynamic_cast<const IdentifierExpr *>(call->customVerb().get())
+             : dynamic_cast<const IdentifierExpr *>(&node);
+}
+
+} // namespace
+
 CellRef VPLCompiler::compileImportedArgument(const std::string &verb,
+                                             const std::size_t index,
+                                             const std::size_t count,
                                              const AstNode &argument) {
   const auto found = importedVerbs_.find(verb);
+  // A signature says which argument is a function to call, and an import's
+  // name stands for one there.
+  if (found != importedVerbs_.end())
+    if (const auto &signature = found->second.forArguments(count).signature;
+        signature && index < signature->parameters.size() &&
+        signature->parameters[index].type.kind ==
+            zigzag::vortex::abi::SignatureType::Kind::Function)
+      if (const auto *name = nameAlone(argument);
+          name != nullptr && importRequests_.contains(name->name()))
+        return compileNamedFunction(name->name(),
+                                    signature->parameters[index].type);
   if (found != importedVerbs_.end() && found->second.link.predicate())
     if (const auto *name = dynamic_cast<const IdentifierExpr *>(&argument);
         name != nullptr && name->name() == zigzag::vortex::abi::kOpenArgument) {
@@ -725,17 +750,57 @@ CellRef VPLCompiler::compileImportedArgument(const std::string &verb,
   return requireCompiledCell(compileNode(argument));
 }
 
+std::optional<CellRef>
+VPLCompiler::compileImportedCall(const AstNode &node,
+                                 const std::int64_t limit) {
+  const AstNode *verb = nullptr;
+  std::vector<const AstNode *> arguments;
+  if (const auto *monadic = dynamic_cast<const MonadicExpr *>(&node)) {
+    verb = monadic->customVerb().get();
+    if (monadic->right()) arguments = {monadic->right().get()};
+  } else if (const auto *dyadic = dynamic_cast<const DyadicExpr *>(&node)) {
+    verb      = dyadic->customVerb().get();
+    arguments = {dyadic->left().get(), dyadic->right().get()};
+  } else if (const auto *bracketed =
+                 dynamic_cast<const IndexingExpr *>(&node)) {
+    verb = bracketed->target().get();
+    for (const auto &argument : bracketed->indices())
+      arguments.push_back(argument.get());
+  }
+  const auto *name = dynamic_cast<const IdentifierExpr *>(verb);
+  if (name == nullptr || !importedVerbs_.contains(name->name()))
+    return std::nullopt;
+  if (std::ranges::contains(arguments, nullptr))
+    throw std::invalid_argument("VPL imported verb " + name->name() +
+                                " is called with an argument missing");
+  std::vector<CellRef> operands;
+  for (std::size_t index = 0; index < arguments.size(); ++index)
+    operands.push_back(compileImportedArgument(
+        name->name(), index, arguments.size(), *arguments[index]));
+  LowerContext ctx(*this);
+  return lower::lowerImportedCall(ctx, name->name(), operands, limit);
+}
+
+std::optional<CellRef> VPLCompiler::compileFirst(const AstNode &node,
+                                                 const std::int64_t limit) {
+  if (const auto called = compileImportedCall(node, limit)) return called;
+  return compileNode(node);
+}
+
 std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
   if (expr.hasCustomVerb()) {
     LowerContext ctx(*this);
-    if (const auto *imported =
-            dynamic_cast<const IdentifierExpr *>(expr.customVerb().get())) {
-      std::vector<CellRef> operands;
-      if (expr.right())
-        operands.push_back(
-            compileImportedArgument(imported->name(), *expr.right()));
-      return lower::lowerImportedCall(ctx, imported->name(), operands);
-    }
+    if (const auto called = compileImportedCall(expr, 0)) return called;
+    if (const auto *adv =
+            dynamic_cast<const AdverbExpr *>(expr.customVerb().get()))
+      if (const auto *imported =
+              dynamic_cast<const IdentifierExpr *>(adv->operand().get())) {
+        const auto operand = requireCompiledCell(compileNode(*expr.right()));
+        return adv->adverb() == TokenKind::Each
+                   ? lower::lowerImportedEach(ctx, imported->name(), operand)
+                   : lower::lowerImportedFold(ctx, imported->name(), operand,
+                                              adv->adverb() == TokenKind::Scan);
+      }
     if (const auto *adv =
             dynamic_cast<const AdverbExpr *>(expr.customVerb().get());
         adv != nullptr && adv->adverb() == TokenKind::Each) {
@@ -904,15 +969,7 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
 
   if (!expr.left() || !expr.right())
     throw std::invalid_argument("VPL dyadic verb requires two operands");
-  if (expr.hasCustomVerb())
-    if (const auto *imported =
-            dynamic_cast<const IdentifierExpr *>(expr.customVerb().get())) {
-      const std::array operands{
-          compileImportedArgument(imported->name(), *expr.left()),
-          compileImportedArgument(imported->name(), *expr.right())};
-      return requireCompiledCell(
-          lower::lowerImportedCall(ctx, imported->name(), operands));
-    }
+  if (const auto called = compileImportedCall(expr, 0)) return *called;
   const auto lCell = compileNode(*expr.left());
   const auto rCell = compileNode(*expr.right());
   if (!lCell || !rCell)
@@ -1010,6 +1067,7 @@ CellRef VPLCompiler::compileConjunction(const ConjunctionExpr &expr) {
 }
 
 std::optional<CellRef> VPLCompiler::compileIndexing(const IndexingExpr &expr) {
+  if (const auto called = compileImportedCall(expr, 0)) return called;
   LowerContext ctx(*this);
   return lower::lowerIndexing(ctx, expr);
 }
@@ -1029,6 +1087,20 @@ CellRef VPLCompiler::linkAsExecutable(CellRef entryOp) {
 
 CompilationResult VPLCompiler::compile(const Program &program,
                                        const CompilationOptions &options) {
+  skippedVersions_.clear();
+  auto result = compileOnce(program, options);
+  // A function that has no meaning for one shape of its arguments, as an index
+  // into a single value has none, is one for the other shapes.
+  while (!result.success && version_ &&
+         skippedVersions_.insert(*version_).second &&
+         skippedVersions_.size() <
+             (std::size_t{1} << program.arguments().size()))
+    result = compileOnce(program, options);
+  return result;
+}
+
+CompilationResult VPLCompiler::compileOnce(const Program &program,
+                                           const CompilationOptions &options) {
   // The module and payload dimensions are minted before the compilation's
   // mark, which a refusal releases and so would un-name them (§6.2).
   std::optional<ViewPayloadDimensions> viewFields;
@@ -1074,6 +1146,10 @@ CompilationResult VPLCompiler::compile(const Program &program,
   buildingModule_ = options.module.has_value();
   pendingLinkSites_.clear();
   importedVerbs_.clear();
+  version_.reset();
+  const bool isFunction = options.module && !program.arguments().empty();
+  mayHoldTerms_         = !options.initialBindings.empty() ||
+                  !program.imports().empty() || isFunction;
 
   for (const auto &[name, binding] : options.initialBindings) {
     std::optional<CellRef> cell = binding.origin();
@@ -1132,7 +1208,9 @@ CompilationResult VPLCompiler::compile(const Program &program,
 
   try {
     resolveImports(program);
-    const auto resultCell = compileProgram(program);
+    std::optional<ViewCells> cells;
+    if (isFunction) cells = compileFunction(program);
+    const auto resultCell = isFunction ? std::nullopt : compileProgram(program);
     if (lastResultCells_.empty() && resultCell) {
       lastResultCells_.push_back(*resultCell);
       if (const auto axes = rankAxes_.find(*resultCell);
@@ -1153,9 +1231,8 @@ CompilationResult VPLCompiler::compile(const Program &program,
 
     // A module's view is called through the cells it presents, which its
     // program yields one by one when it is entered for them.
-    std::optional<ViewCells> cells;
-    if (options.module && lastResultCells_.size() == 1 &&
-        !lastResultEnclosed_ && !lastResultDimensionValues_) {
+    if (options.module && !isFunction && lastResultCells_.size() == 1 &&
+        !lastResultDimensionValues_) {
       LowerContext ctx(*this);
       cells = lower::emitViewCells(ctx, lastResultCells_.front());
     }
@@ -1169,7 +1246,8 @@ CompilationResult VPLCompiler::compile(const Program &program,
     // home: a link to home would put home in its closure (§6.4).
     std::optional<zigzag::vortex::abi::ModuleBuilder> module;
     if (options.module)
-      module = recordModule(*options.module, viewFields.value(), cells);
+      module = recordModule(*options.module, viewFields.value(), cells,
+                            program.arguments().size());
     else
       cursor = linkAsExecutable(entryOp_.value());
 
@@ -1237,7 +1315,7 @@ CompilationResult VPLCompiler::compile(const AstNode &ast,
 CompilationResult VPLCompiler::compile(std::string_view source,
                                        const CompilationOptions &options) {
   try {
-    Parser parser(source);
+    Parser parser(source, importedValues(vm_));
     auto program = parser.parseProgram();
     if (!program) {
       return CompilationResult{

@@ -31,6 +31,7 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
@@ -1236,6 +1237,11 @@ private:
   std::optional<zigzag::CellRef> compileValueExpr(const ValueExpr &expr,
                                                   zigzag::CellRef ctxCell);
   zigzag::CellRef compileClosureLambda(const PathLambda &lambda);
+  /// The closure of the import or def @p argument names, for a parameter of
+  /// the function type @p type; nothing when it names none.
+  std::optional<zigzag::CellRef>
+  compileNamedFunction(const ValueExpr &argument,
+                       const zigzag::vortex::abi::SignatureType &type);
   std::optional<zigzag::CellRef> compileComparison(const ComparisonExpr &comp,
                                                    zigzag::CellRef ctxCell);
   zigzag::CellRef
@@ -1311,6 +1317,9 @@ private:
   /// The imported exports by local name, resolved at the start of a compile.
   std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget>
       importedFunctions_;
+  /// How each import was asked for, to bind it again as a function value.
+  std::unordered_map<std::string, zigzag::vortex::abi::CalleeRequest>
+      importRequests_;
   /// Whether this compile records a module, so an import is a LinkedCall.
   bool buildingModule_{false};
   /// Each LinkedCall's holder and the import it links, in emission order;

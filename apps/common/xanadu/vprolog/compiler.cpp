@@ -16,6 +16,7 @@
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/vprolog/library.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 
@@ -98,7 +99,13 @@ Compiler::moduleOf(std::string path, std::string versionLabel) {
       found = std::prev(deps.end());
     }
     found->second.push_back(
-        {.remote = imported.target.key, .localAlias = std::nullopt});
+        {.remote     = imported.target.key,
+         .localAlias = imported.written.local == imported.written.name
+                           ? std::nullopt
+                           : std::optional{imported.written.local},
+         .signature  = imported.written.signature.empty()
+                           ? std::nullopt
+                           : std::optional{imported.written.signature}});
   }
   for (const auto &[module, bindings] : deps)
     if (auto added = made->addDependency(module, bindings); !added)
@@ -275,7 +282,9 @@ void Compiler::importDirective(const Clause &directive) {
   const auto refuse = [](const std::string &why) {
     throw logic::LogicRefusal("import: " + why);
   };
-  if (goal.args.size() != 2) refuse("write :- import(\"path\", [name, ...]).");
+  if (goal.args.size() != 2)
+    refuse("write :- import(\"path\", [name, ...]). or as(name, local, "
+           "\"Int -> Int\") for a name");
   std::string path;
   if (const auto *text = goal.args[0].asString())
     path = text->value;
@@ -283,22 +292,40 @@ void Compiler::importDirective(const Clause &directive) {
     path = atom->name;
   else
     refuse("the module path is a string or an atom");
-  std::vector<std::string> names;
+  std::vector<abi::ImportedName> names;
+  const auto nameOf = [&](const Term &term) {
+    if (const auto *atom = term.asAtom()) return abi::ImportedName{atom->name};
+    const auto *as = term.asCompound();
+    if (as == nullptr || as->functor != "as" || as->args.size() < 2 ||
+        as->args.size() > 3)
+      refuse("each imported name is an atom, or as(name, local) or "
+             "as(name, local, \"Int -> Int\")");
+    const auto *exported = as->args[0].asAtom();
+    const auto *local    = as->args[1].asAtom();
+    const auto *signature =
+        as->args.size() == 3 ? as->args[2].asString() : nullptr;
+    if (exported == nullptr || local == nullptr ||
+        (as->args.size() == 3 && signature == nullptr))
+      refuse("as(name, local, \"Int -> Int\") takes two atoms and a string");
+    abi::ImportedName out{exported->name};
+    out.local = local->name;
+    if (signature != nullptr) out.signature = signature->value;
+    return out;
+  };
   const Term list =
       goal.args[1].isList() ? goal.args[1].canonicalizeList() : goal.args[1];
   if (const auto *one = list.asAtom(); one != nullptr && one->name != "[]")
-    names.push_back(one->name);
+    names.emplace_back(one->name);
   for (const Term *cell = &list; const auto *pair = cell->asCompound();) {
     if (pair->functor != "." || pair->args.size() != 2) break;
-    const auto *name = pair->args[0].asAtom();
-    if (name == nullptr) refuse("each imported name is an atom");
-    names.push_back(name->name);
+    names.push_back(nameOf(pair->args[0]));
     cell = &pair->args[1];
   }
   if (names.empty()) refuse("name at least one export of \"" + path + "\"");
-  for (const auto &name : names) {
-    auto target =
-        abi::findImportTarget(vm_, path, abi::ExportKey{name}, "this program");
+  for (const auto &written : names) {
+    const auto &name = written.local;
+    auto target = abi::findImportTarget(vm_, path, abi::ExportKey{written.name},
+                                        "this program");
     if (!target)
       refuse(name + " from \"" + path + "\": " + target.error().message);
     if (std::ranges::any_of(imports_, [&](const Import &imported) {
@@ -308,16 +335,49 @@ void Compiler::importDirective(const Clause &directive) {
     // A predicate's name brings each arity it is exported at.
     std::vector<abi::ImportTarget> targets{*target};
     std::ranges::copy(target->overloads, std::back_inserter(targets));
+    if (!written.signature.empty()) {
+      const auto signature = abi::parseSignature(written.signature);
+      if (!signature) refuse(name + ": " + signature.error());
+      auto one = abi::findSignedTarget(vm_, path, written.name, *signature,
+                                       "this program");
+      if (!one) refuse(name + " from \"" + path + "\": " + one.error().message);
+      targets = {*std::move(one)};
+    }
     for (auto &each : targets) {
-      auto predicate =
-          logic::foreignPredicateOf(vm_, each.link, path + " " + name);
+      auto link = each.link;
+      if (!written.signature.empty()) {
+        // Image code needs a link of the solve's own (logicContext); this
+        // frame is made for its shape and its refusals.
+        const auto made = abi::signLink(
+            core_, vm_,
+            {.link   = each.link,
+             .holder = each.link.image ? std::optional{core_.arena().makeCell()}
+                                       : std::nullopt,
+             .exported = each.signature,
+             .name     = name + " from \"" + path + "\""},
+            written.signature);
+        if (!made)
+          refuse(name + " from \"" + path + "\": " + made.error().message);
+        link = made->link;
+      }
+      auto predicate = logic::foreignPredicateOf(vm_, link, path + " " + name);
       if (!predicate)
         refuse(name + " from \"" + path +
                "\" takes a varying argument list or answers on more than one "
                "port; an import calls one of a fixed arity");
-      imports_.push_back({.key       = logic::foreignKey(name, each.link),
+      predicate->whole = !written.signature.empty();
+      auto signature   = each.signature;
+      if (auto own = abi::parseSignature(written.signature);
+          own && predicate->whole)
+        signature = std::move(*own);
+
+      if (signature)
+        for (const auto &parameter : signature->parameters)
+          predicate->parameters.push_back(parameter.type);
+      imports_.push_back({.key       = logic::foreignKey(name, link),
                           .target    = std::move(each),
-                          .predicate = std::move(*predicate)});
+                          .predicate = std::move(*predicate),
+                          .written   = written});
     }
   }
 }
@@ -329,13 +389,13 @@ zigzag::vortex::logic::CompileContext Compiler::logicContext() {
     // A plain run calls image code through a link site of its own, in a
     // scratch instance made for each solve (a module's goals are linked by
     // the context, through its manifest).
-    auto predicate = imported.predicate;
+    auto predicate    = imported.predicate;
     const auto refuse = [&](const std::string &why) {
       throw zigzag::vortex::logic::LogicRefusal(
           "import: " + imported.key.name + " from \"" + imported.target.path +
           "\": " + why);
     };
-    if (!predicate.image) {
+    if (!imported.target.link.image) {
       if (auto ready =
               zigzag::vortex::abi::preparePlainCall(vm_, imported.target);
           !ready)
@@ -343,7 +403,20 @@ zigzag::vortex::logic::CompileContext Compiler::logicContext() {
     } else if (!predicate.binding) {
       auto site = zigzag::vortex::abi::plainImageLink(vm_, imported.target);
       if (!site) refuse(site.error().message);
-      predicate.binding = vm_.core().referenceTarget(*site);
+      if (predicate.whole) {
+        const auto made = zigzag::vortex::abi::signLink(
+            core_, vm_,
+            {.link     = imported.target.link,
+             .holder   = *site,
+             .exported = imported.target.signature,
+             .name =
+                 imported.key.name + " from \"" + imported.target.path + "\""},
+            imported.written.signature);
+        if (!made) refuse(made.error().message);
+        predicate.descriptor = made->link.descriptor;
+      } else {
+        predicate.binding = vm_.core().referenceTarget(*site);
+      }
     }
     context.foreign.insert_or_assign(imported.key, std::move(predicate));
   }
@@ -437,9 +510,8 @@ CompiledQuery Compiler::compileQuery(std::string_view queryString) {
 std::vector<zigzag::vortex::LogicSolution>
 Compiler::solve(const CompiledQuery &query, std::size_t maxSolutions) {
   std::vector<zigzag::vortex::LogicSolution> solutions;
-  auto context = logicContext();
-  zigzag::vortex::logic::compileAndRunQuery(
-      context, query.goals,
+  eachSolution(
+      query,
       [&](const zigzag::vortex::LogicSolution &solution) {
         solutions.push_back(solution);
         return true;
@@ -448,11 +520,20 @@ Compiler::solve(const CompiledQuery &query, std::size_t maxSolutions) {
   return solutions;
 }
 
-bool Compiler::solveOnce(const CompiledQuery &query) {
+void Compiler::eachSolution(
+    const CompiledQuery &query,
+    const std::function<bool(const zigzag::vortex::LogicSolution &)>
+        &onSolution,
+    const std::size_t maxSolutions) {
   auto context = logicContext();
-  bool found   = false;
-  zigzag::vortex::logic::compileAndRunQuery(
-      context, query.goals,
+  zigzag::vortex::logic::compileAndRunQuery(context, query.goals, onSolution,
+                                            maxSolutions);
+}
+
+bool Compiler::solveOnce(const CompiledQuery &query) {
+  bool found = false;
+  eachSolution(
+      query,
       [&](const zigzag::vortex::LogicSolution &) {
         found = true;
         return false;

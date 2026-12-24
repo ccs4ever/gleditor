@@ -366,7 +366,12 @@ ImportDeclaration Parser::parseImportDeclaration() {
   do {
     const Token name =
         consume(TokenKind::Identifier, "Expected an export name to import");
-    declaration.names.emplace_back(name.text);
+    auto &imported = declaration.names.emplace_back(std::string{name.text});
+    if (match(TokenKind::KwAs))
+      imported.local =
+          consume(TokenKind::Identifier, "Expected a name after 'as'").text;
+    if (check(TokenKind::StringLiteral))
+      imported.signature = advance().stringValue;
   } while (match(TokenKind::Comma));
   consume(TokenKind::CloseParen, "Expected ')' to close the import list");
   return declaration;

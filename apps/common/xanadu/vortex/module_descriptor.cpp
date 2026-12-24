@@ -347,6 +347,8 @@ public:
         ImportBinding row{.remote = std::move(*key), .localAlias = {}};
         if (const auto alias = field(binding, ModuleDim::Alias))
           row.localAlias = arena_.textOf(*alias);
+        if (const auto signature = field(binding, ModuleDim::Signature))
+          row.signature = arena_.textOf(*signature);
         dependency.bindings.push_back(std::move(row));
       }
       info.dependencies.push_back(std::move(dependency));
@@ -1145,6 +1147,8 @@ Result<BuiltModule> ModuleBuilder::build() {
       const CellRef row = write.keyRecord(binding.remote);
       if (binding.localAlias)
         write.link(row, ModuleDim::Alias, write.text(*binding.localAlias));
+      if (binding.signature)
+        write.link(row, ModuleDim::Signature, write.text(*binding.signature));
       bindings.push_back(row);
       // A link site names its binding row before the id is computed, so
       // the call site's target is part of the module's identity.

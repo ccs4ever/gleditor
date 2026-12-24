@@ -17,6 +17,7 @@
 #define COMMON_XANADU_VAGENT_DECLS_HPP
 
 #include <expected>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -94,6 +95,8 @@ struct LoweredImage {
   std::vector<CellRef> ops;
   /// The agent's `def` heads by name: the module's Fragment exports.
   std::vector<std::pair<std::string, CellRef>> methods;
+  /// The signature each `def` publishes, by name.
+  std::map<std::string, zigzag::vortex::abi::Signature, std::less<>> signatures;
   std::vector<CellRef> symbols;
   std::vector<CellRef> clauses;
   std::vector<CellRef> heads;

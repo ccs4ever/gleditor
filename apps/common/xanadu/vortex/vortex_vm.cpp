@@ -775,7 +775,7 @@ VortexVM::requestOf(const CellRef opcode) const {
   if (operands.empty()) return std::nullopt;
   // A register names a cell or holds a computed value; a constant is neither.
   if (cellReferences_.contains(operands.front())) return std::nullopt;
-  const auto name = core_.render(operands.front());
+  const auto name  = core_.render(operands.front());
   const auto *text = name ? std::get_if<std::string>(&*name) : nullptr;
   if (text == nullptr) return std::nullopt;
   PendingRequest out{.service = *text, .arguments = {}};
@@ -4747,11 +4747,15 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .fault              = FaultCause{FaultKind::Refused},
             .unregisteredOpcode = *op};
 
+  // A frame's body goes on until it returns. Fail and Return go elsewhere
+  // without an operand that says where, as the code of a language that
+  // answers by backtracking does when a frame calls it.
   const auto *imageCalls = liveImageCalls(cursor);
   const bool inImageCall =
       imageCalls && imageCalls->back().frameDepth == activationDepth(cursor);
   if (activationDepth(cursor) != 0 && !inImageCall &&
-      kind != OpcodeKind::ReturnFrame && !isTailCall(kind) &&
+      kind != OpcodeKind::ReturnFrame && kind != OpcodeKind::Return &&
+      kind != OpcodeKind::Fail && !isTailCall(kind) &&
       !transferTargetOperand(kind) &&
       !core_.arena().linked(*op, core_.dims().spin, DimVector::POS)) {
     return {.success      = false,
@@ -5624,6 +5628,15 @@ VortexVM::haltOperandRefusal(const CellRef halt) const {
           row.identifier, inputs.size(), outputs.size())};
 }
 
+VortexVM::RunGroup::~RunGroup() {
+  if (--vm_.runDepth_ != 0 || !vm_.runEndHook_) return;
+  try {
+    vm_.runEndHook_();
+  } catch (...) { // NOLINT(bugprone-empty-catch): a destructor must not
+                  // throw, and the hook only drops what it owns.
+  }
+}
+
 ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                               std::stop_token stopToken) {
   if (hasScopedChoices() && !scopedChoicesOwnedBy(cursor)) {
@@ -5644,20 +5657,7 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
   } const restoreRoom{*this, cycleRoom_, cycleSurcharge_};
   // The outermost run's end tells the context (a plain run's scratch
   // instances go then).
-  struct RunDepth {
-    VortexVM &vm;
-    explicit RunDepth(VortexVM &owner) : vm(owner) { ++vm.runDepth_; }
-    RunDepth(const RunDepth &)            = delete;
-    RunDepth &operator=(const RunDepth &) = delete;
-    ~RunDepth() {
-      if (--vm.runDepth_ != 0 || !vm.runEndHook_) return;
-      try {
-        vm.runEndHook_();
-      } catch (...) { // NOLINT(bugprone-empty-catch): a destructor must not
-                      // throw, and the hook only drops what it owns.
-      }
-    }
-  } const runDepth{*this};
+  const RunGroup group{*this};
   // Every return says how many steps it charged, so a caller can report the
   // cycles a call used without differencing totalCycles_.
   std::size_t i      = 0;

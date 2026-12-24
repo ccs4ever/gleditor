@@ -45,6 +45,7 @@ using zigzag::vortex::FrameDescriptorSpec;
 using zigzag::vortex::FramePort;
 using zigzag::vortex::FramePortKind;
 using zigzag::vortex::OpcodeKind;
+using zigzag::vortex::abi::SignatureType;
 
 /// A thunk cell's scalar content. Zero first so a freshly boxed cell, whose
 /// content is the constant 0, is a suspended thunk without a write. While a
@@ -897,7 +898,8 @@ Lowered<CellRef> toTermFrameDescriptor(LowerContext &ctx) {
 /// frontend handed over. Result: the VLACE value of the logic term it is, in
 /// fresh cells: `.` with two arguments and `[]` as a list, any other term as
 /// the constructor of its name and arity, a scalar or a closure as itself. An
-/// unbound variable has no VLACE value: a run-time failure that says so.
+/// unbound variable is itself too: a value a program can hold and pass on, and
+/// that no pattern but a name matches.
 Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   auto &k = kernel(ctx);
   if (k.fromTermFrame) return *k.fromTermFrame;
@@ -930,8 +932,8 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   const auto text = [&](const std::string_view value) {
     return ctx.emitConstant(CellValue{std::string{value}}).cell;
   };
-  const auto top       = ctx.mintLabel("#vlace_from_term_top");
-  const auto bound     = ctx.mintLabel("#vlace_from_term_bound");
+  const auto top = ctx.mintLabel("#vlace_from_term_top");
+
   const auto notCode   = ctx.mintLabel("#vlace_from_term_not_closure");
   const auto direct    = ctx.mintLabel("#vlace_from_term_direct");
   const auto counting  = ctx.mintLabel("#vlace_from_term_count");
@@ -955,17 +957,8 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   const auto value = ctx.newRegister();
   emit(ctx, OpcodeKind::Deref, "#vlace_from_term_deref", {current.cell},
        {value.cell});
-  const auto isVariable = ctx.newRegister();
-  emit(ctx, OpcodeKind::IsVar, "#vlace_from_term_is_variable", {value.cell},
-       {isVariable.cell});
-  ctx.branchIfFalse(isVariable, bound);
-  ctx.emitRuntimeFailure(CompileError::NotExportable, {},
-                         "a value from another language still holds an unbound "
-                         "variable, which has no value in vlace");
-  ctx.placeLabel(bound);
   set(count, zero);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(closureValueText)),
-                    notCode);
+  ctx.branchIfFalse(emitCrossesAsIs(ctx, value.cell), notCode);
   ctx.branchIfFalse(attached, direct);
   auto held = forwardSlot(ctx, Operand(value.cell, Evaluation::Whnf));
   if (!held) return std::unexpected(held.error());
@@ -1043,8 +1036,7 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
        {*reserved, slot.cell}, {field.cell});
   const auto position = ctx.newRegister();
   emitCopyReference(ctx, field, position);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, field.cell, text(closureValueText)),
-                    freshSlot);
+  ctx.branchIfFalse(emitCrossesAsIs(ctx, field.cell), freshSlot);
   auto forwarded = forwardSlot(ctx, Operand(field.cell, Evaluation::Whnf));
   if (!forwarded) return std::unexpected(forwarded.error());
   emitCopyReference(ctx, *forwarded, position);
@@ -1799,6 +1791,34 @@ Lowered<Operand> fromForeign(LowerContext &ctx, const Operand value,
   return Operand(out.cell, Evaluation::Whnf);
 }
 
+Lowered<Operand> listOfStream(LowerContext &ctx, const Operand stream,
+                              const SourceLocation loc) {
+  auto nil = makeTerm(ctx, "Nil", {}, loc);
+  if (!nil) return nil;
+  const auto acc = ctx.newRegister();
+  emitCopyReference(ctx, *nil, acc);
+  const auto iterator = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamReverseBegin, "#vlace_foreign_result",
+       {stream.cell}, {iterator.cell});
+  const CellRef loop = ctx.mintLabel("#vlace_foreign_result_loop");
+  const CellRef done = ctx.mintLabel("#vlace_foreign_result_done");
+  ctx.placeLabel(loop);
+  const auto item    = ctx.newRegister();
+  const auto present = ctx.newRegister();
+  emit(ctx, OpcodeKind::IteratorNext, "#vlace_foreign_result_item",
+       {iterator.cell}, {item.cell, present.cell});
+  ctx.branchIfFalse(present, done);
+  auto value = fromForeign(ctx, Operand(item.cell, Evaluation::Whnf), loc);
+  if (!value) return value;
+  const std::array fields{*value, Operand(acc.cell, Evaluation::Whnf)};
+  auto cons = makeTerm(ctx, "Cons", fields, loc);
+  if (!cons) return cons;
+  emitCopyReference(ctx, *cons, acc);
+  ctx.jumpTo(loop);
+  ctx.placeLabel(done);
+  return Operand(acc.cell, Evaluation::Whnf);
+}
+
 Lowered<Operand> openArgument(LowerContext &ctx) {
   const auto open = ctx.newRegister();
   emit(ctx, OpcodeKind::MakeVar, "#vlace_open_argument", {}, {open.cell});
@@ -2066,20 +2086,45 @@ Lowered<CellRef> performFrameDescriptor(LowerContext &ctx) {
   return *reserved;
 }
 
-} // namespace
+/// A stream of the one cell @p cell.
+Operand singleStream(LowerContext &ctx, const CellRef cell) {
+  const auto stream = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_single", {}, {stream.cell});
+  emit(ctx, OpcodeKind::StreamAppend, "#vlace_single_item", {cell},
+       {stream.cell});
+  return stream;
+}
 
-Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
-                                const std::span<const ParameterShape> shapes,
-                                const bool performs, const SourceLocation loc) {
+/// fromForeign of a value of @p type, which a function takes a form of its own
+/// for.
+Lowered<Operand> receive(LowerContext &ctx, const Operand value,
+                         const SignatureType &type, const SourceLocation loc) {
+  return type.kind == SignatureType::Kind::Function
+             ? receiveFunction(ctx, value, type, loc)
+             : fromForeign(ctx, value, loc);
+}
+
+/// What buildCallable makes callable, and how a call of it goes.
+struct CallableSpec {
+  std::string name;
+  std::span<const SignatureType> parameters;
+  /// Emits the function, inside the callable's frame; without one it is the
+  /// value the closure captures.
+  std::function<Lowered<Operand>(LowerContext &)> function;
+  /// An IO action the function answers is performed in the call.
+  bool performs{false};
+  /// A list is one answer, not its elements.
+  bool wholeList{false};
+};
+
+/// The closure descriptor of @p spec: see exportCallable.
+Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
+                               const SourceLocation loc) {
   const DepthGuard depth;
-  if (shapes.empty())
-    return fail(CompileError::NotExportable,
-                "'" + std::string(name) + "' takes no argument to call", loc);
-  auto function = topLevelOperand(ctx, name);
-  if (!function)
-    return fail(CompileError::UnboundIdentifier,
-                "no top-level declaration '" + std::string(name) + "'", loc);
-  if (!*function) return std::unexpected(function->error());
+  const auto &name    = spec.name;
+  const auto &shapes  = spec.parameters;
+  const bool performs = spec.performs;
+  const bool captures = !spec.function;
   const auto reserved = ctx.vm().reserveFrameDescriptor();
   if (!reserved)
     return internalError("frame descriptor: " + reserved.error().message, loc);
@@ -2087,6 +2132,20 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   FrameScope frame(ctx);
   std::vector<FramePort> ports;
   std::vector<ClosureFrameInput> inputs;
+  Lowered<Operand> function = ctx.newRegister();
+  if (captures) {
+    const auto held     = ctx.newRegister();
+    const auto iterator = ctx.newRegister();
+    ports.emplace_back(held.cell, FramePortKind::Stream);
+    inputs.push_back({.source = ClosureInputSource::Capture, .index = 0});
+    emit(ctx, OpcodeKind::StreamBegin, "#vlace_callable_captured", {held.cell},
+         {iterator.cell});
+    emit(ctx, OpcodeKind::IteratorNext, "#vlace_callable_function",
+         {iterator.cell}, {function->cell, ctx.newRegister().cell});
+  } else {
+    function = spec.function(ctx);
+    if (!function) return std::unexpected(function.error());
+  }
   for (std::size_t index = 0; index < shapes.size(); ++index) {
     ports.emplace_back(ctx.newRegister().cell, FramePortKind::Stream);
     inputs.push_back({.source = ClosureInputSource::Applied, .index = index});
@@ -2100,15 +2159,17 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   // image code is (module ABI, extensions §9.3). One loop per argument, each
   // inside the one before; a loop that runs out goes on with the next value
   // of the argument before it.
-  CellRef next   = finished;
-  Operand callee = **function;
+  CellRef next                = finished;
+  Operand callee              = *function;
+  const std::size_t firstPort = captures ? 1 : 0;
   for (std::size_t index = 0; index < shapes.size(); ++index) {
-    auto values = ctx.newRegister();
-    if (shapes[index] == ParameterShape::List)
-      values = listArgument(ctx, ports[index].slot);
+    auto values        = ctx.newRegister();
+    const CellRef port = ports[firstPort + index].slot;
+    if (shapes[index].kind == SignatureType::Kind::List)
+      values = listArgument(ctx, port);
     else
-      emit(ctx, OpcodeKind::StreamBegin, "#vlace_callable_values",
-           {ports[index].slot}, {values.cell});
+      emit(ctx, OpcodeKind::StreamBegin, "#vlace_callable_values", {port},
+           {values.cell});
     const CellRef each = ctx.mintLabel("#vlace_callable_each");
     ctx.placeLabel(each);
     const auto item    = ctx.newRegister();
@@ -2118,7 +2179,7 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
     ctx.branchIfFalse(present, next);
     next = each;
     const auto actual =
-        fromForeign(ctx, Operand(item.cell, Evaluation::Whnf), loc);
+        receive(ctx, Operand(item.cell, Evaluation::Whnf), shapes[index], loc);
     if (!actual) return std::unexpected(actual.error());
     auto applied = applyOperand(ctx, callee, *actual, loc);
     if (!applied) return std::unexpected(applied.error());
@@ -2185,6 +2246,7 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   const CellRef nil = ctx.mintLabel("#vlace_callable_nil");
   const CellRef one = ctx.mintLabel("#vlace_callable_one");
   const CellRef end = ctx.mintLabel("#vlace_callable_end");
+  if (spec.wholeList) ctx.jumpTo(one);
   ctx.placeLabel(top);
   ctx.branchIfFalse(equals(current.cell, CellValue{std::string{"Cons"}}), nil);
   const auto consHeader = emitLinkRead(ctx, current.cell, grab);
@@ -2235,9 +2297,8 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   emit(ctx, OpcodeKind::ReturnFrame, "#vlace_callable_return", {*reserved});
 
   if (!frame.captures().empty())
-    return internalError("the callable form of '" + std::string(name) +
-                             "' would capture a variable",
-                         loc);
+    return internalError(
+        "the callable form of '" + name + "' would capture a variable", loc);
   const Block body = frame.take();
   if (auto done = finalizeFrame(ctx, *reserved, body, std::move(ports),
                                 FramePort{out.cell, FramePortKind::Stream});
@@ -2245,13 +2306,123 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
     return std::unexpected(done.error());
   const auto made = ctx.vm().makeClosureDescriptor(
       ClosureDescriptorSpec{.frameDescriptor    = *reserved,
-                            .captureStreamCount = 0,
+                            .captureStreamCount = captures ? 1U : 0U,
                             .minFormalCount     = shapes.size(),
                             .maxFormalCount     = shapes.size(),
                             .frameInputs        = std::move(inputs)});
   if (!made)
     return internalError("closure descriptor: " + made.error().message, loc);
   return *made;
+}
+
+} // namespace
+
+Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
+                                const std::span<const SignatureType> parameters,
+                                const bool performs, const SourceLocation loc) {
+  const auto function = topLevelOperand(ctx, name);
+  if (!function)
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  if (!*function) return std::unexpected(function->error());
+  return buildCallable(
+      ctx,
+      {.name       = std::string(name),
+       .parameters = parameters,
+       .function   = [&](LowerContext &inner) -> Lowered<Operand> {
+         // A constant is read where it is asked for, from the running
+         // instance.
+         return parameters.empty() ? *topLevelOperand(inner, name) : *function;
+       },
+       .performs  = performs,
+       .wholeList = false},
+      loc);
+}
+
+Lowered<Operand> receiveFunction(LowerContext &ctx, const Operand function,
+                                 const SignatureType &type,
+                                 const SourceLocation loc) {
+  // Its first argument is the function received, applied at once.
+  const std::size_t arity = type.parts.size() - 1;
+  const auto apply        = buildNativeClosure(
+      ctx, arity + 1,
+      [type, arity, loc](LowerContext &c, const std::span<const Operand> args)
+          -> Lowered<Operand> {
+        std::vector<CellRef> actuals;
+        for (std::size_t i = 0; i < arity; ++i) {
+          auto value = type.parts[i].kind == SignatureType::Kind::Function
+                                  ? passFunction(c, args[i + 1], type.parts[i], loc)
+                                  : toForeign(c, args[i + 1], loc);
+          if (!value) return value;
+          actuals.push_back(singleStream(c, value->cell).cell);
+        }
+        const auto context = c.newRegister();
+        emit(c, OpcodeKind::StreamClear, "#vlace_received_no_context", {},
+                    {context.cell});
+        const auto answer = c.newRegister();
+        const CellRef call =
+            c.emitOp(OpcodeKind::ApplyClosure, "#vlace_received_function_call");
+        c.emitInput(call, args.front().cell);
+        c.emitInput(call, intConstant(c, static_cast<std::int64_t>(
+                                             ClosureCallMode::Explicit)));
+        c.emitInput(call, context.cell);
+        c.emitInput(call, intConstant(c, static_cast<std::int64_t>(arity)));
+        for (const CellRef actual : actuals) {
+          c.emitInput(call, c.emitConstant(CellValue{std::string{}}).cell);
+          c.emitInput(call, actual);
+        }
+        c.emitOutput(call, answer.cell);
+        // One reading for a function that answers a cell and one that answers
+        // a stream.
+        const auto answers = singleStream(c, answer.cell);
+        if (type.count != zigzag::vortex::abi::AnswerCount::One)
+          return listOfStream(c, answers, loc);
+        auto values = c.newRegister();
+        if (type.parts.back().kind == SignatureType::Kind::List)
+          values = listArgument(c, answers.cell);
+        else
+          emit(c, OpcodeKind::StreamBegin, "#vlace_received_answers",
+                      {answers.cell}, {values.cell});
+        const auto item    = c.newRegister();
+        const auto present = c.newRegister();
+        emit(c, OpcodeKind::IteratorNext, "#vlace_received_answer",
+                    {values.cell}, {item.cell, present.cell});
+        const CellRef none = c.mintLabel("#vlace_received_nothing");
+        const CellRef done = c.mintLabel("#vlace_received");
+        c.branchIfFalse(present, none);
+        c.jumpTo(done);
+        c.placeLabel(none);
+        c.emitRuntimeFailure(CompileError::NotExportable, loc,
+                                    "a function from another language answered "
+                                           "nothing; its type says it answers");
+        c.placeLabel(done);
+        return receive(c, Operand(item.cell, Evaluation::Whnf),
+                              type.parts.back(), loc);
+      },
+      loc);
+  if (!apply) return apply;
+  return applyOperand(ctx, *apply, function, loc);
+}
+
+Lowered<Operand> passFunction(LowerContext &ctx, const Operand function,
+                              const SignatureType &type,
+                              const SourceLocation loc) {
+  const auto &answer = type.parts.back();
+  const auto made    = buildCallable(
+      ctx,
+      {.name       = "a function passed to another language",
+          .parameters = std::span{type.parts}.first(type.parts.size() - 1),
+          .function   = {},
+          .performs   = false,
+          .wholeList  = answer.kind == SignatureType::Kind::List &&
+                       type.count == zigzag::vortex::abi::AnswerCount::One},
+      loc);
+  if (!made) return std::unexpected(made.error());
+  const auto captured = singleStream(ctx, function.cell);
+  const auto closure  = ctx.newRegister();
+  emit(ctx, OpcodeKind::CreateClosure, "#vlace_passed_function",
+       {*made, captured.cell}, {closure.cell});
+  return Operand(closure.cell, Evaluation::Whnf);
 }
 
 void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {

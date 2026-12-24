@@ -3,6 +3,7 @@
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 #include <algorithm>
@@ -54,6 +55,24 @@ std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "()") return Scalar::Unit;
   if (type.name == "Cell") return Scalar::Cell;
   return std::nullopt;
+}
+
+/// How an agent holds a value another language's signature calls @p type: a
+/// tuple, a constructor or a list is a cell it can pass on.
+Scalar signatureScalar(const zigzag::vortex::abi::SignatureType &type) {
+  using Kind = zigzag::vortex::abi::SignatureType::Kind;
+  switch (type.kind) {
+  case Kind::Int:
+    return Scalar::Int;
+  case Kind::Float:
+    return Scalar::Float;
+  case Kind::Str:
+    return Scalar::Str;
+  case Kind::Bool:
+    return Scalar::Bool;
+  default:
+    return Scalar::Cell;
+  }
 }
 
 std::optional<Type> resultType(Scalar type) {
@@ -422,7 +441,9 @@ private:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar compiler syntax budget exceeded");
     if (expression.scope || expression.recipients || expression.deadline ||
-        expression.guard || expression.recovery || expression.binding ||
+        expression.guard ||
+        (expression.recovery && !isImportedCall(expression)) ||
+        expression.binding ||
         (expression.annotation && expression.kind != ExprKind::Let) ||
         (!expression.names.empty() && expression.kind != ExprKind::Record))
       refuse(expression, DiagnosticCode::InvalidDeclaration,
@@ -852,25 +873,33 @@ private:
       const auto &callee = *expression.children.front();
       if (callee.kind == ExprKind::Identifier && callee.text != "run" &&
           importOf(callee.text)) {
-        // A module import's export (OAF-23): Int actuals to an Int, made
-        // through a LinkedCall, so opaque-impure like a member call.
-        if (pure)
-          refuse(expression, DiagnosticCode::InvalidPosition,
-                 "'" + std::string(callee.text) +
-                     "()' is opaque-impure — it cannot appear in a "
-                     "condition");
-        const bool predicate = importOf(callee.text)->link.predicate();
-        bool open            = false;
+        // A module import's export (OAF-23): typed by its signature, or
+        // without one Int actuals to an Int, made through a LinkedCall. In a
+        // condition the call is undone once it has answered.
+        if (pure) testedCalls_.insert(&expression);
+        const auto &target =
+            importOf(callee.text)->forArguments(expression.children.size() - 1);
+        const bool predicate = target.link.predicate();
+        std::size_t open     = 0;
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
           if (predicate && isOpenArgument(*expression.children[i]))
-            open = true;
-          else
+            ++open;
+          else if (!target.signature ||
+                   !takesFunction(*target.signature, i - 1))
             preflight(*expression.children[i], false, depth + 1, pure);
         }
-        // With no argument left open a predicate answers whether it holds.
-        const bool holds          = predicate && !open;
-        resultTypes_[&expression] = Type{holds ? "Bool" : "Int", {}};
-        type                      = holds ? Scalar::Bool : Scalar::Int;
+        // With no argument left open a predicate answers whether it holds,
+        // and with several a tuple of them.
+        if (predicate && open == 0)
+          type = Scalar::Bool;
+        else if (target.signature)
+          type = signatureScalar(target.signature->answer);
+        else
+          type = open > 1 ? Scalar::Cell : Scalar::Int;
+        resultTypes_[&expression] = *resultType(type);
+        if (expression.recovery)
+          requireSame(expression, type,
+                      preflight(*expression.recovery, false, depth + 1, pure));
         break;
       }
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
@@ -1573,8 +1602,20 @@ private:
     case ExprKind::Call: {
       const auto &callee = *expression.children.front();
       if (callee.kind == ExprKind::Identifier && callee.text != "run" &&
-          importOf(callee.text))
-        return emitImportedCall(expression, output, continuation);
+          importOf(callee.text)) {
+        if (!expression.recovery)
+          return emitImportedCall(expression, output, continuation);
+        // `f(x) else y`: a call that fails backtracks to its default.
+        const auto depth  = scalar(std::int64_t{0});
+        const auto choice = mint(OpcodeKind::Choice);
+        bindIn(choice, emit(*expression.recovery, output, continuation));
+        spin(choice,
+             emitImportedCall(expression, output, cut(depth, continuation)));
+        const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+        bindOut(readDepth, depth);
+        spin(readDepth, choice);
+        return readDepth;
+      }
       if (callee.kind == ExprKind::Identifier && callee.text != "run")
         return emitMemberCall(expression, output, continuation);
       return emitRun(expression, output, continuation);
@@ -2093,13 +2134,58 @@ private:
     return found != fragments_->imports->end() ? &found->second : nullptr;
   }
 
+  /// Puts the import @p name names, as a function of type @p type another
+  /// language can call, in @p output.
+  CellRef emitFunctionValue(const Expr &name,
+                            const zigzag::vortex::abi::SignatureType &type,
+                            const CellRef output, const CellRef continuation) {
+    namespace abi = zigzag::vortex::abi;
+    const auto *target =
+        name.kind == ExprKind::Identifier ? importOf(name.text) : nullptr;
+    if (target == nullptr)
+      refuse(name, DiagnosticCode::TypeMismatch,
+             "this argument is a function: give the name of an import");
+    abi::ImportedName imported{abi::keyName(target->key)};
+    imported.local = std::string{name.text};
+    auto made      = abi::importedFunction(core_, vm_,
+                                           {.path       = target->path,
+                                            .imported   = std::move(imported),
+                                            .building   = true,
+                                            .mode       = abi::AnswerMode::Collect,
+                                            .cellForOne = false,
+                                            .listForSeveral = false,
+                                            .caller         = "this agent"},
+                                           &type);
+    if (!made) refuse(name, DiagnosticCode::TypeMismatch, made.error().message);
+    if (recordOps_ && compiler_)
+      for (const CellRef op : made->instructions)
+        compiler_->recordProgramOp(op);
+    if (made->holder)
+      fragments_->linkSites->push_back(
+          {.holder = *made->holder, .id = made->id, .key = made->key});
+    const auto create = mint(OpcodeKind::CreateClosure);
+    bindIn(create, made->descriptor);
+    bindOut(create, output);
+    spin(create, continuation);
+    return create;
+  }
+
+  [[nodiscard]] bool isImportedCall(const Expr &expression) const {
+    return expression.kind == ExprKind::Call && !expression.children.empty() &&
+           expression.children.front()->kind == ExprKind::Identifier &&
+           expression.children.front()->text != "run" &&
+           importOf(expression.children.front()->text) != nullptr;
+  }
+
   // A call of a module import's export (OAF-23): a LinkedCall whose holder
   // agentModule links to the binding of the export under the module's
   // dependency, so the call reaches the callee's instance and obeys
   // revocation. Each actual is a cell, or a one-item stream where the port
   // takes a stream; a stream answer gives its first item, and an empty one
   // fails the body. The call is a LinkedCallEach, so a generator runs only
-  // as far as its first answer, and the cut after it drops the rest.
+  // as far as its first answer, and the cut after it drops the rest. In a
+  // condition that answer is kept out of a Collect limited to one, which
+  // undoes whatever the callee changed.
   CellRef emitImportedCall(const Expr &expression, CellRef output,
                            CellRef continuation) {
     namespace abi       = zigzag::vortex::abi;
@@ -2134,25 +2220,66 @@ private:
                      frame->resultPorts.front().kind ==
                          zigzag::vortex::FramePortKind::Stream;
     }
-    const auto holder = temporary();
-    fragments_->linkSites->push_back(
-        {.holder = holder, .id = target.id, .key = target.key});
+    // A signed import's callee is a frame of this module, which holds the
+    // link itself.
+    const auto holder = target.local ? link.descriptor : temporary();
+    if (!target.local)
+      fragments_->linkSites->push_back(
+          {.holder = holder, .id = target.id, .key = target.key});
 
     // Backwards from the continuation: the cut back to the depth before the
     // call, the answer, the call, the depth, the actuals' streams, then the
     // arguments left to right.
+    const bool tested = testedCalls_.contains(&expression);
     const auto depth  = scalar(std::int64_t{0});
-    const auto onward = cut(depth, continuation);
+    const auto onward = tested ? continuation : cut(depth, continuation);
     const auto answer = temporary();
     CellRef after{};
-    if (!streamAnswer) {
-      after = copy(output, answer, onward);
+    std::optional<CellRef> collect;
+    // A Cell holds a reference to the value, whatever the value is.
+    const auto received = [&](const CellRef value, const CellRef next) {
+      if (types_.at(&expression) != Scalar::Cell)
+        return copy(output, value, next);
+      const auto reference = temporary();
+      const auto refer     = mint(OpcodeKind::MakeReference);
+      bindIn(refer, value);
+      bindOut(refer, reference);
+      spin(refer, copy(output, reference, next));
+      return refer;
+    };
+    if (tested) {
+      const auto kept     = temporary();
+      const auto iterator = temporary();
+      const auto item     = temporary();
+      const auto present  = temporary();
+      const bool holds =
+          types_.at(&expression) == Scalar::Bool && link.predicate();
+      const auto next = mint(OpcodeKind::IteratorNext);
+      bindIn(next, iterator);
+      bindOut(next, item);
+      bindOut(next, present);
+      spin(next, holds ? copy(output, present, onward)
+                       : gate(present, received(item, onward), cells_->fail));
+      const auto begin = mint(OpcodeKind::StreamBegin);
+      bindIn(begin, kept);
+      bindOut(begin, iterator);
+      spin(begin, next);
+      collect = mint(OpcodeKind::Collect);
+      bindIn(*collect, begin);
+      bindIn(*collect, scalar(zigzag::vortex::kCollectTerms));
+      bindIn(*collect, scalar(std::int64_t{1}));
+      bindOut(*collect, kept);
+      after = mint(OpcodeKind::Keep);
+      bindIn(after, answer);
+      spin(after, jump(cells_->fail));
+    } else if (!streamAnswer) {
+      after = received(answer, onward);
     } else {
       const auto iterator = temporary();
       const auto item     = temporary();
       const auto present  = temporary();
-      const auto take = gate(present, copy(output, item, onward), cells_->fail);
-      const auto next = mint(OpcodeKind::IteratorNext);
+      const auto take     = gate(present, received(item, onward), cells_->fail);
+      const auto next     = mint(OpcodeKind::IteratorNext);
       bindIn(next, iterator);
       bindOut(next, item);
       bindOut(next, present);
@@ -2168,7 +2295,8 @@ private:
       argTemps.push_back(temporary());
       actuals.push_back(cellPorts[i] ? argTemps.back() : temporary());
     }
-    const auto call = mint(OpcodeKind::LinkedCallEach);
+    const auto call = mint(target.local ? OpcodeKind::InvokeFrame
+                                        : OpcodeKind::LinkedCallEach);
     bindIn(call, holder);
     std::optional<CellRef> context;
     if (link.form == abi::CallForm::Frame) {
@@ -2210,10 +2338,28 @@ private:
       tail = append;
       clear(actuals[i]);
     }
+    if (collect) {
+      spin(*collect, tail);
+      tail = *collect;
+    }
     for (std::size_t i = argCount; i-- > 0;) {
       const auto &argument = *expression.children[i + 1];
+      if (target.signature && takesFunction(*target.signature, i)) {
+        tail = emitFunctionValue(argument, target.signature->parameters[i].type,
+                                 argTemps[i], tail);
+        continue;
+      }
       if (!link.predicate() || !isOpenArgument(argument)) {
-        tail = emit(argument, argTemps[i], tail);
+        if (types_.at(&argument) != Scalar::Cell) {
+          tail = emit(argument, argTemps[i], tail);
+          continue;
+        }
+        const auto reference = temporary();
+        const auto named     = mint(OpcodeKind::CellOfReference);
+        bindIn(named, reference);
+        bindOut(named, argTemps[i]);
+        spin(named, tail);
+        tail = emit(argument, reference, named);
         continue;
       }
       const auto open = mint(OpcodeKind::MakeVar);
@@ -2289,6 +2435,8 @@ private:
   std::size_t nodeCount_{0};
   std::unordered_set<const Expr *> discarded_;
   std::unordered_map<const Expr *, Scalar> types_;
+  // The imported calls that stand in a condition.
+  std::unordered_set<const Expr *> testedCalls_;
   std::unordered_map<const Expr *, CellValue> literals_;
   std::unordered_map<const Expr *, CellsPath> paths_;
   std::unordered_map<const Expr *, CellRef> recordCells_;

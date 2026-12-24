@@ -159,18 +159,25 @@ private:
   /// The services each module path was granted by name. A module that asks
   /// for anything else is refused it.
   std::set<std::pair<std::string, std::string>> grants_;
-  /// Each module built here: its id and the modules it imports.
-  struct Provided {
-    zigzag::vortex::abi::ModuleId id;
-    std::vector<std::string> imports;
-  };
-  std::map<std::string, Provided> provided_;
+  /// The id of each module built here, by its path.
+  std::map<std::string, zigzag::vortex::abi::ModuleId> provided_;
   EngineLimits limits_;
   /// Declared before the runtime and context that borrow it.
   zigzag::vortex::abi::ContextBase base_;
   std::unique_ptr<zigzag::vortex::abi::Runtime> runtime_;
   std::unique_ptr<zigzag::vortex::abi::Context> context_;
 };
+
+/// Turns on, in @p runtime, what calls between modules of the six languages
+/// need.
+void enableModuleCalls(zigzag::vortex::abi::Runtime &runtime);
+
+/// What a run that makes its own contexts, as an agent's does, needs to give
+/// each of them the modules @p source imports from those published on
+/// @p core, which it borrows. Nothing is granted to them.
+[[nodiscard]] vagent::ImportedModules
+modulesOn(const zigzag::vortex::VortexCore &core, ModuleLanguage language,
+          std::string_view source, std::size_t maxCells);
 
 /// Offers the output and input services of @p vm's programs over @p out and
 /// @p in, which must outlive it.

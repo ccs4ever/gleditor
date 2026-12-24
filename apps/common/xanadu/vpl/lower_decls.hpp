@@ -144,6 +144,17 @@ public:
                           std::vector<zigzag::DirectedDim> dims) const {
     compiler_.dimensionValues_[cell] = std::move(dims);
   }
+  /// Whether a cell of an array may stand for another language's term: the
+  /// program imports, or goes on from one that may have.
+  [[nodiscard]] bool mayHoldTerms() const noexcept {
+    return compiler_.mayHoldTerms_;
+  }
+  /// compileNode() of @p node, asking an imported verb it calls for its first
+  /// @p limit answers only.
+  std::optional<zigzag::CellRef> compileFirst(const AstNode &node,
+                                              std::int64_t limit) const {
+    return compiler_.compileFirst(node, limit);
+  }
   /// The export an `import` bound to `name`, or nullptr.
   [[nodiscard]] const zigzag::vortex::abi::ImportTarget *
   importedVerb(const std::string &name) const {
@@ -336,14 +347,50 @@ Maybe lowerEachMonadic(LowerContext &ctx, const MonadicExpr &expr,
 /// `f/ x`, `f\ x`, and every custom verb that is not Each or a conjunction.
 /// The reduce/scan lowering that exists today lives here, unchanged.
 Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr); // V7
-/// `f`, `f x` and `x f y` for a verb `f` an `import` bound (OAF-23 step 2):
-/// each argument passes as a stream of its cells, left first, and a stream
-/// result becomes a fresh rank on d.1.
+/// `f`, `f x`, `x f y` and `f[a; b; c]` for a verb `f` an `import` bound
+/// (OAF-23 step 2): each argument passes as a stream of its cells, left first,
+/// and several answers become a fresh rank on d.1. @p limit, where it is not
+/// zero, is how many answers the callee is asked for.
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
-                        std::span<const CellRef> operands);
-/// Emits, at the end of a module's program, the Generator that yields the
-/// cells @p view presents, in its order. The program's own run skips it.
+                        std::span<const CellRef> operands,
+                        std::int64_t limit = 0);
+/// `f¨ x`, `f/ x` and `f\\ x` for an imported verb: a call per cell.
+Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
+                        CellRef operand);
+Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
+                        CellRef operand, bool scan);
+/// The value a cell of `a ∘.f b` holds for one pair.
+CellRef importedPairAnswer(LowerContext &ctx, const std::string &name,
+                           CellRef left, CellRef right);
+/// Emits, at the end of a module's program, the Generators that yield the
+/// cells @p view presents, in its order, and the list they make with a
+/// matrix's rows as lists. The program's own run skips them. An enclosed
+/// @p view yields its one list either way.
 ViewCells emitViewCells(LowerContext &ctx, CellRef view);
+/// A module's program that reads `⍺` or `⍵` is a function of them, called as
+/// a Generator whose arguments are the inputs of its entry. Each holds one
+/// value, or a list, which is a rank: the program is compiled once for each
+/// shape of its arguments, and the call takes the one that fits.
+class FunctionBody {
+public:
+  FunctionBody(LowerContext &ctx, std::size_t arguments);
+  /// Starts the version for arguments that are lists where @p ranks says so,
+  /// and answers the value of each argument.
+  [[nodiscard]] std::vector<CellRef>
+  begin(const std::vector<std::string> &names, const std::vector<bool> &ranks);
+  /// Ends it with its result, whose cells are the call's answers.
+  void end(CellRef result);
+  /// Ends the function, after the last version.
+  [[nodiscard]] ViewCells finish();
+
+private:
+  LowerContext &ctx_;
+  std::vector<CellRef> arguments_;
+  CellRef wanted_;
+  CellRef answers_;
+  CellRef yield_;
+  CellRef next_;
+};
 Maybe lowerOuterProductMonadic(LowerContext &ctx, const MonadicExpr &expr,
                                const ConjunctionExpr &conjunction); // V9
 /// Every other conjunction: RankOp (⍤), Key (⌸), ...

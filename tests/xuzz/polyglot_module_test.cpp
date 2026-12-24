@@ -1351,7 +1351,7 @@ TEST(PolyglotModuleTest, AViewOfAnyShapeIsRead) {
 
 TEST(PolyglotModuleTest, CompoundValuesCrossBothWays) {
   Facts f;
-  // A list spreads into a VPL rank; no other compound value fits one.
+  // A list spreads into a VPL rank, and any other term is one element.
   f.logic("items([4, 0, 6]). nested([1, [2]]). boxed(box(1)). none([]).\n"
           "loose(X, X).",
           "lib:terms");
@@ -1359,14 +1359,8 @@ TEST(PolyglotModuleTest, CompoundValuesCrossBothWays) {
       "import 'lib:terms' (items nested boxed none loose)\n";
   EXPECT_EQ(f.vpl(import + "items _"), (Answers{4, 0, 6}));
   EXPECT_EQ(f.vpl(import + "none _"), Answers{});
-  const auto refused = [&](const std::string &text) {
-    xanadu::vpl::Executor executor(f.core, f.vm);
-    const auto result = executor.execute(import + text);
-    return result ? std::string{"ran"} : result.error().message;
-  };
-  for (const auto *text : {"nested _", "boxed _", "_ loose _"})
-    EXPECT_NE(refused(text).find("a rank cannot hold"), std::string::npos)
-        << text << ": " << refused(text);
+  EXPECT_EQ(f.vpl(import + "≢ nested _"), Answers{2});
+  EXPECT_EQ(f.vpl(import + "≢ boxed _"), Answers{1});
 
   // Vprolog terms are VLACE constructors by name, and back.
   EXPECT_EQ(f.vlace("import \"lib:facts\" (wrap);\nwrap 7 _"),
@@ -1539,11 +1533,10 @@ agent A {
   EXPECT_EQ(f.call(lib, f.instantiate(lib), "vql:known", "a", {}), Answers{1});
 }
 
-TEST(PolyglotModuleTest, AnEnclosedViewHasNoCellsToCall) {
+TEST(PolyglotModuleTest, AnEnclosedViewAnswersOneList) {
   Polyglot f;
   publishView(f, "⊂ ⍳3", "vpl:box");
-  EXPECT_NE(f.vplRefusal("import 'vpl:box' (main)\nmain").find("View"),
-            std::string::npos);
+  EXPECT_EQ(f.vlace("import \"vpl:box\" (main);\nmain"), "[[1, 2, 3]]");
 }
 
 TEST(PolyglotModuleTest, AVlaceFunctionIsCalledForEachValueOfAnArgument) {

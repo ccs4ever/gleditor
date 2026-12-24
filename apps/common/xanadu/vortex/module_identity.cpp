@@ -317,6 +317,10 @@ private:
           manifestCells_.push_back(*aliasCell);
           alias = "=" + textOf(source_, reader_, *aliasCell);
         }
+        if (const auto signature = field(binding, ModuleDim::Signature)) {
+          manifestCells_.push_back(*signature);
+          alias += ":" + textOf(source_, reader_, *signature);
+        }
         rows.emplace_back(textOf(source_, reader_, binding), *arity,
                           std::move(alias));
       }

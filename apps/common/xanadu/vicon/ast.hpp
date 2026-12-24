@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common/xanadu/scanner_base.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 
 namespace xanadu::vicon {
 
@@ -196,10 +197,11 @@ struct Expr {
 
 /// `import "path" (name, ...)` at top level: each name, a Routine or
 /// Generator export of the module at path, is called like a procedure and
-/// generates the items of its answer (OAF-23).
+/// generates the items of its answer (OAF-23). A name may be written
+/// `add as plus "Int Int -> Int"` (vortex/module_signature.hpp).
 struct ImportDecl {
   std::string modulePath;
-  std::vector<std::string> names;
+  std::vector<zigzag::vortex::abi::ImportedName> names;
   SourceLocation loc{};
 };
 

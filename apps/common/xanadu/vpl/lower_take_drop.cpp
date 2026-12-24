@@ -159,6 +159,9 @@ void backCut(LowerContext &ctx, const AxisWalk &natural, CellRef operand,
   emit::placeLabel(ctx, done);
 }
 
+/// A count past this is no limit worth passing on.
+constexpr double kLargestLimit = 1e9;
+
 struct Operands {
   CellRef count;
   CellRef operand;
@@ -184,7 +187,13 @@ Operands compileOperands(LowerContext &ctx, const DyadicExpr &expr,
     refuse(name.text(" with a rank as its count is unsupported by the VM"));
   }
 
-  const auto operand = requireCompiledCell(ctx.compileNode(*expr.right()));
+  // The first few answers of an imported verb are all a take of them needs.
+  const auto wanted =
+      negativeAllowed ? std::nullopt : literalNumber(expr.left().get());
+  const auto operand = requireCompiledCell(ctx.compileFirst(
+      *expr.right(), wanted && *wanted > 0.0 && *wanted <= kLargestLimit
+                         ? static_cast<std::int64_t>(*wanted)
+                         : 0));
   if (ctx.dimensionValuesOf(operand) != nullptr) {
     refuse(name.text(" of a dimension value is unsupported by the VM"));
   }

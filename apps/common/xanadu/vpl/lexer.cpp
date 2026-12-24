@@ -336,6 +336,15 @@ Token Lexer::scanSymbolOrGlyph() {
         .kind = TokenKind::OuterProduct, .text = "∘.", .location = loc};
   }
 
+  // The arguments of a program that is a function: names, not verbs.
+  for (const auto argument : {kLeftArgument, kRightArgument})
+    if (matchUtf8(argument)) {
+      Token name{
+          .kind = TokenKind::Identifier, .text = argument, .location = loc};
+      name.stringValue = std::string{argument};
+      return name;
+    }
+
   // Multi-byte APL glyphs
   if (matchUtf8("\xe2\x8d\xb3"))
     return Token{.kind = TokenKind::Iota, .text = "⍳", .location = loc};

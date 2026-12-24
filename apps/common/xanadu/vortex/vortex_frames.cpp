@@ -1234,13 +1234,17 @@ ExecutionResult VortexVM::enterImageLinkCall(
   }
   if (!core_.arena().contains(plan->entry) || !getOpcodeKind(plan->entry))
     return fail(plan->what + ": its entry is not an op");
-  // An image keeps its state in its own cells, so code from it that is still
-  // running cannot be entered again until it hands back.
+  // An image keeps its state in its own cells. A collecting call puts back
+  // every one its callee writes, so code from an image that is still running
+  // can be entered again by one; a call that hands its answers back leaves
+  // those writes standing, which the waiting code would then read.
   const auto *live = liveImageCalls(cursor);
-  if (live && std::ranges::any_of(*live, [&](const ImageCall &call) {
+  if (!collect && live &&
+      std::ranges::any_of(*live, [&](const ImageCall &call) {
         return call.image == plan->image;
       }))
-    return fail(plan->what + " re-enters an image whose code is running",
+    return fail(plan->what + " re-enters an image whose code is running; a "
+                             "call that collects its answers may",
                 FaultKind::Unsupported);
   if (collect && !resuming) {
     if (!core_.arena().contains(plan->endOp) || !getOpcodeKind(plan->endOp))
@@ -1302,6 +1306,13 @@ ExecutionResult VortexVM::enterImageLinkCall(
       .open       = std::move(plan->open),
   });
   imageCalls_[cursor] = std::move(next);
+  // A wing routine's arguments are its entry's inputs, written past the
+  // sentinel, so a call of a routine that is waiting gives them back too.
+  if (plan->takesInputs) {
+    const auto formals = core_.inputsOf(plan->entry);
+    for (std::size_t at = 0; at < arguments.size() && at < formals.size(); ++at)
+      writeOutput(formals[at], arguments[at], nullptr);
+  }
   setCursorOpcode(cursor, plan->entry);
   return ExecutionResult{.success = true};
 }

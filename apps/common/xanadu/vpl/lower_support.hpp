@@ -233,7 +233,18 @@ inline CellRef checkedWholeNumber(LowerContext &ctx, CellRef count,
                                         CellRef right) {
   using zigzag::vortex::OpcodeKind;
   const auto result = ctx.core().arena().makeCell();
-  const auto plain  = ctx.emitOp(OpcodeKind::Eq, "#EQ_PLAIN");
+  // Two terms of one name need not be equal, and this compares names.
+  if (ctx.mayHoldTerms())
+    for (const CellRef side : {left, right}) {
+      const auto term = emit::heldTerm(ctx, side);
+      assertCell(ctx,
+                 emitUnaryOp(ctx, OpcodeKind::Not, "#EQ_NO_TERM",
+                             emit::namesCell(ctx, term)),
+                 "#EQ_PLAIN_VALUE",
+                 "VPL compares values; std:term takes a compound value of "
+                 "another language apart");
+    }
+  const auto plain = ctx.emitOp(OpcodeKind::Eq, "#EQ_PLAIN");
   ctx.emitInput(plain, left);
   ctx.emitInput(plain, right);
   ctx.emitOutput(plain, result);
@@ -522,6 +533,112 @@ inline zigzag::CellRef endResult(LowerContext &ctx, const Minting &result) {
   const auto first = ctx.core().arena().makeCell();
   ctx.emitOutput(read, first);
   return first;
+}
+
+/// `to` := the number `from` holds, in a register of its own.
+inline void copyNumber(LowerContext &ctx, zigzag::CellRef from,
+                       zigzag::CellRef to, std::string_view label) {
+  const auto op = ctx.emitOp(zigzag::vortex::OpcodeKind::Add, label);
+  ctx.emitInput(op, from);
+  ctx.emitInputConstant(op, kNoneYet);
+  ctx.emitOutput(op, to);
+}
+
+/// A matrix under construction, row by row: every cell is linked along d.2 to
+/// its row neighbour and along d.1 to the cell below it, so a transposed or
+/// reversed view reads columns as well as it reads rows. A row is built left
+/// to right while a cursor walks the row above in step with it. Each of
+/// beginRow, mintInRow and endRow is emitted once, inside the loops that run
+/// it.
+struct Lattice {
+  zigzag::DimRef down;
+  zigzag::DimRef across;
+  Minting rows;
+  zigzag::CellRef rowIndex;    ///< the rows finished
+  zigzag::CellRef columnIndex; ///< the cells of the row being built
+  zigzag::CellRef aboveHead;
+  zigzag::CellRef aboveCursor;
+  zigzag::CellRef rowHead{};
+  zigzag::CellRef rowTail{};
+  zigzag::CellRef hasAbove{};
+};
+
+inline Lattice beginLattice(LowerContext &ctx) {
+  auto &arena       = ctx.core().arena();
+  const auto down   = ctx.core().findOrMintDimension("d.1");
+  const auto across = ctx.core().findOrMintDimension("d.2");
+  Lattice out{.down        = down,
+              .across      = across,
+              .rows        = beginResult(ctx, down),
+              .rowIndex    = arena.makeCell(),
+              .columnIndex = arena.makeCell(),
+              .aboveHead   = arena.makeCell(),
+              .aboveCursor = arena.makeCell()};
+  zero(ctx, out.rowIndex, "#MATRIX_ROW_ZERO");
+  return out;
+}
+
+inline void beginRow(LowerContext &ctx, Lattice &lattice) {
+  using zigzag::vortex::OpcodeKind;
+  lattice.rowHead  = emit::mintAfter(ctx, lattice.rows.tail, lattice.down,
+                                     zigzag::DimVector::POS);
+  lattice.rowTail  = emit::aliasRegister(ctx, lattice.rowHead);
+  lattice.hasAbove = emitBinaryOp(ctx, OpcodeKind::Gt, "#MATRIX_HAS_ABOVE",
+                                  lattice.rowIndex, kNoneYet);
+  zero(ctx, lattice.columnIndex, "#MATRIX_COLUMN_ZERO");
+}
+
+inline void mintInRow(LowerContext &ctx, const Lattice &lattice,
+                      zigzag::CellRef value) {
+  using zigzag::vortex::OpcodeKind;
+  constexpr auto kPosward =
+      static_cast<std::int64_t>(zigzag::toSign(zigzag::DimVector::POS));
+  const auto isFirst = emitBinaryOp(ctx, OpcodeKind::Eq, "#MATRIX_IS_FIRST",
+                                    lattice.columnIndex, kNoneYet);
+  const auto later   = emit::mintLabel(ctx, "#MATRIX_LATER_COLUMN");
+  const auto done    = emit::mintLabel(ctx, "#MATRIX_CELL_DONE");
+  emit::branchIfFalse(ctx, isFirst, later, "#MATRIX_IF_FIRST");
+  emit::copyValue(ctx, value, lattice.rowHead);
+  const auto firstDone = emit::mintLabel(ctx, "#MATRIX_FIRST_DONE");
+  emit::branchIfFalse(ctx, lattice.hasAbove, firstDone, "#MATRIX_FIRST_ALONE");
+  copyRegister(ctx, lattice.aboveHead, lattice.aboveCursor,
+               "#MATRIX_CURSOR_START");
+  emit::placeLabel(ctx, firstDone);
+  emit::branchAlways(ctx, done, "#MATRIX_FIRST_MADE");
+
+  emit::placeLabel(ctx, later);
+  const auto cell = emit::mintAfter(ctx, lattice.rowTail, lattice.across,
+                                    zigzag::DimVector::POS);
+  emit::copyValue(ctx, value, cell);
+  emit::branchIfFalse(ctx, lattice.hasAbove, done, "#MATRIX_NO_ABOVE");
+  const auto step = ctx.emitOp(OpcodeKind::Link, "#MATRIX_ABOVE_STEP");
+  ctx.emitInput(step, lattice.aboveCursor);
+  ctx.emitInput(step, lattice.across);
+  ctx.emitInputConstant(step, kPosward);
+  const auto above = ctx.core().arena().makeCell();
+  ctx.emitOutput(step, above);
+  copyRegister(ctx, above, lattice.aboveCursor, "#MATRIX_ABOVE_ADVANCE");
+  const auto join = ctx.emitOp(OpcodeKind::Link, "#MATRIX_COLUMN_LINK");
+  ctx.emitInput(join, lattice.aboveCursor);
+  ctx.emitInput(join, lattice.down);
+  ctx.emitInputConstant(join, kPosward);
+  ctx.emitInput(join, cell);
+  emit::placeLabel(ctx, done);
+  increment(ctx, lattice.columnIndex, "#MATRIX_COLUMN_NEXT");
+}
+
+inline void endRow(LowerContext &ctx, const Lattice &lattice) {
+  copyRegister(ctx, lattice.rowHead, lattice.aboveHead, "#MATRIX_ROW_ABOVE");
+  increment(ctx, lattice.rowIndex, "#MATRIX_ROW_NEXT");
+}
+
+/// The matrix's origin, with its two axes.
+inline zigzag::CellRef endLattice(LowerContext &ctx, const Lattice &lattice) {
+  const auto root      = endResult(ctx, lattice.rows);
+  ctx.rankAxes()[root] = {
+      zigzag::DirectedDim{lattice.down, zigzag::DimVector::POS},
+      zigzag::DirectedDim{lattice.across, zigzag::DimVector::POS}};
+  return root;
 }
 
 } // namespace xanadu::vpl::lower

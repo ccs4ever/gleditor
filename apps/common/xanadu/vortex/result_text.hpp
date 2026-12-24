@@ -28,6 +28,12 @@ namespace zigzag::vortex {
 [[nodiscard]] std::optional<std::string> termText(VortexCore &core,
                                                   CellRef term);
 
+/// termText() of what @p cell stands for when that is a term with arguments, so
+/// a language with no terms of its own still writes one it was answered;
+/// nothing for any other cell.
+[[nodiscard]] std::optional<std::string> compoundText(VortexCore &core,
+                                                      CellRef cell);
+
 /// The arguments of a request of the output service (kOutputService) as the
 /// one text it asks to print, in order: a term with arguments or an unbound
 /// variable by termText, any other value by resultText.

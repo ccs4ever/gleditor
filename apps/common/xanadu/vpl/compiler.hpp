@@ -21,11 +21,15 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include <set>
+
 #include "common/xanadu/vpl/ast.hpp"
+#include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vpl/view.hpp"
 
 namespace xanadu::vpl {
@@ -127,11 +131,20 @@ struct CompilationResult {
 /// it: where it is entered, the Halt it yields at and the cell it yields.
 struct ViewCells {
   zigzag::CellRef entry;
+  /// The entry that yields the cells as one list.
+  zigzag::CellRef listEntry;
   zigzag::CellRef halt;
   zigzag::CellRef out;
+  /// The ops the entries lead with, which the program's own run never reaches.
+  std::vector<zigzag::CellRef> ops;
 };
 
 class LowerContext;
+
+/// Which imported names stand for values: those whose export, in the modules
+/// on @p vm's core, takes no argument, as another program's view does.
+[[nodiscard]] Parser::IsValue
+importedValues(const zigzag::vortex::VortexVM &vm);
 
 class VPLCompiler {
 public:
@@ -214,11 +227,38 @@ private:
   zigzag::vortex::abi::ModuleBuilder
   recordModule(const CompilationOptions::ModuleBuild &build,
                const ViewPayloadDimensions &fields,
-               const std::optional<ViewCells> &cells);
-  /// The cell of an argument of the imported verb @p verb: a fresh unbound
-  /// variable for the `_` a call of a predicate leaves open.
+               const std::optional<ViewCells> &cells, std::size_t arguments);
+  void recordView(zigzag::vortex::abi::ModuleBuilder &builder,
+                  const CompilationOptions::ModuleBuild &build,
+                  const ViewPayloadDimensions &fields);
+  /// One attempt at compile(), which leaves out the versions of a function
+  /// that are in skippedVersions_.
+  CompilationResult compileOnce(const Program &program,
+                                const CompilationOptions &options);
+  /// The program as a function of its arguments, one version for each shape
+  /// of them.
+  ViewCells compileFunction(const Program &program);
+  /// The version compileFunction is compiling, and those that do not compile.
+  std::optional<std::size_t> version_;
+  std::set<std::size_t> skippedVersions_;
+  /// The cell of argument @p index of a call of the imported verb @p verb with
+  /// @p count of them: a fresh unbound variable for the `_` a call of a
+  /// predicate leaves open, and a function for the name of an import where the
+  /// verb's signature takes one.
   zigzag::CellRef compileImportedArgument(const std::string &verb,
+                                          std::size_t index, std::size_t count,
                                           const AstNode &argument);
+  /// The closure of the imported verb @p name, for a parameter of the function
+  /// type @p type.
+  zigzag::CellRef
+  compileNamedFunction(const std::string &name,
+                       const zigzag::vortex::abi::SignatureType &type);
+  /// The result of @p node when it is a call of an imported verb, `f x`,
+  /// `x f y` or `f[a; b]`; nothing for any other node.
+  std::optional<zigzag::CellRef> compileImportedCall(const AstNode &node,
+                                                     std::int64_t limit);
+  std::optional<zigzag::CellRef> compileFirst(const AstNode &node,
+                                              std::int64_t limit);
 
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
@@ -230,7 +270,11 @@ private:
   /// (OAF-23 step 2), and the LinkedCall holders a module build records.
   std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget>
       importedVerbs_;
+  /// How each import was asked for, to bind it again as a function.
+  std::unordered_map<std::string, zigzag::vortex::abi::CalleeRequest>
+      importRequests_;
   bool buildingModule_{false};
+  bool mayHoldTerms_{false};
   struct PendingLinkSite {
     zigzag::CellRef holder;
     zigzag::vortex::abi::ModuleId id;

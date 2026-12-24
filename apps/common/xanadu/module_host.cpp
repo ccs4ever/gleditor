@@ -36,6 +36,7 @@
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/parser.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu {
 
@@ -242,17 +243,6 @@ Built compiled(WorkerContext &at, const std::string &path,
   return std::unexpected("its language is unknown");
 }
 
-/// Turns on what calls between modules of the six languages need.
-void enableModuleCalls(abi::Runtime &runtime) {
-  runtime.enableExtension(std::string{zigzag::vortex::kLinkedCallsExtension})
-      ->enableExtension(std::string{abi::kCapabilitiesExtension})
-      ->enableExtension(std::string{zigzag::vortex::kTailCallExtension})
-      ->registerPayloadSchema(std::string{vagent::kDeclarationsPayload},
-                              vagent::kDeclarationsPayloadVersion)
-      ->registerPayloadSchema(std::string{vpl::kViewPayload},
-                              vpl::kViewPayloadVersion);
-}
-
 /// Copies the published module @p id of @p from onto @p to and publishes it
 /// there, under the id it has. One already there is left as it is.
 std::expected<void, std::string> copyModule(const VortexCore &from,
@@ -294,7 +284,63 @@ std::expected<void, std::string> copyModule(const VortexCore &from,
   return {};
 }
 
+/// copyModule of @p id and, before it, of each module it depends on.
+std::expected<void, std::string>
+copyWithDependencies(const VortexCore &from, const abi::ModuleDimensions &dims,
+                     const abi::ModuleId &id, VortexCore &to,
+                     const std::size_t maxCells) {
+  const auto module = abi::findModuleById(from, dims, id);
+  if (!module) return std::unexpected("module " + id.hex() + " is not here");
+  for (const zigzag::CellRef record :
+       abi::recordChain(from.arena(), *module, dims[abi::ModuleDim::Dependency],
+                        from.dims().step)) {
+    const auto dependency = abi::ModuleId::fromHex(from.arena().textOf(record));
+    if (!dependency)
+      return std::unexpected("module " + id.hex() +
+                             " has a malformed dependency record");
+    if (auto copied =
+            copyWithDependencies(from, dims, *dependency, to, maxCells);
+        !copied)
+      return copied;
+  }
+  return copyModule(from, id, to, maxCells);
+}
+
+/// Copies the catalog's modules a compiler put on @p from as it needed them
+/// (Prolog's library, VLACE's prelude) onto @p to.
+std::expected<void, std::string> copyCatalog(const VortexCore &from,
+                                             VortexCore &to,
+                                             const std::size_t maxCells) {
+  const auto dims = abi::findModuleDimensions(from);
+  if (!dims) return {};
+  for (const zigzag::CellRef module :
+       zigzag::rankAfter(from.arena(), from.home(), from.dims().stdlib)) {
+    const std::string path{from.arena().textOf(module)};
+    if (!path.starts_with(kCatalogPrefix) || abi::findModuleByPath(to, path))
+      continue;
+    // A module that records no id is this core's own and no one depends on it.
+    const auto id = abi::recordedModuleId(from, *dims, module);
+    if (!id) continue;
+    if (auto copied = copyWithDependencies(from, *dims, *id, to, maxCells);
+        !copied)
+      return std::unexpected("module \"" + path + "\": " + copied.error());
+  }
+  return {};
+}
+
 } // namespace
+
+void enableModuleCalls(abi::Runtime &runtime) {
+  runtime.enableExtension(std::string{zigzag::vortex::kLinkedCallsExtension})
+      ->enableExtension(std::string{abi::kCapabilitiesExtension})
+      ->enableExtension(std::string{zigzag::vortex::kTailCallExtension})
+      ->enableExtension(
+          std::string{zigzag::vortex::kTailCallCellResultExtension})
+      ->registerPayloadSchema(std::string{vagent::kDeclarationsPayload},
+                              vagent::kDeclarationsPayloadVersion)
+      ->registerPayloadSchema(std::string{vpl::kViewPayload},
+                              vpl::kViewPayloadVersion);
+}
 
 std::optional<ModuleLanguage> moduleLanguageOf(const fs::path &file) {
   const auto extension = file.extension().string();
@@ -572,6 +618,10 @@ ModuleHost::build(const std::string &path, const ModuleLanguage language,
     if (auto copied = copyTo(import, at.core); !copied) return copied;
   auto module = compiled(at, path, language, source);
   if (!module) return std::unexpected(module.error());
+  if (auto copied = copyCatalog(at.core, worker().core,
+                                limits_.abi.moduleMaxClosureCells);
+      !copied)
+    return copied;
   auto finished = module->finish(*context_, {});
   if (!finished) return std::unexpected(finished.error().message);
   const auto info = context_->inspect(*finished);
@@ -582,7 +632,7 @@ ModuleHost::build(const std::string &path, const ModuleLanguage language,
   std::ignore = context_->release(*finished);
   if (!published) return std::unexpected(published.error().message);
   std::ignore = context_->release(published->set);
-  provided_.emplace(path, Provided{.id = *info->id, .imports = imports});
+  provided_.emplace(path, *info->id);
   return {};
 }
 
@@ -607,13 +657,42 @@ std::expected<void, std::string> ModuleHost::copyTo(const std::string &path,
   const auto found = provided_.find(path);
   // A module of the catalog is on every core.
   if (found == provided_.end()) return {};
-  for (const auto &import : found->second.imports)
-    if (auto copied = copyTo(import, core); !copied) return copied;
-  if (auto copied = copyModule(abi::workerOf(*context_).core, found->second.id,
-                               core, limits_.abi.moduleMaxClosureCells);
+  const auto &here = abi::workerOf(*context_).core;
+  const auto dims  = abi::findModuleDimensions(here);
+  if (!dims) return std::unexpected("no module is published here");
+  if (auto copied = copyWithDependencies(here, *dims, found->second, core,
+                                         limits_.abi.moduleMaxClosureCells);
       !copied)
     return std::unexpected("module \"" + path + "\": " + copied.error());
   return {};
+}
+
+vagent::ImportedModules modulesOn(const VortexCore &core,
+                                  const ModuleLanguage language,
+                                  const std::string_view source,
+                                  const std::size_t maxCells) {
+  return {.enable  = enableModuleCalls,
+          .provide = [&core, maxCells, imports = importsOf(language, source)](
+                         VortexCore &to) -> std::expected<void, std::string> {
+            const auto dims = abi::findModuleDimensions(core);
+            for (const auto &path : imports) {
+              if (path.starts_with(kCatalogPrefix)) continue;
+              const auto module = dims ? abi::findModuleByPath(core, path)
+                                       : std::optional<zigzag::CellRef>{};
+              const auto id     = module
+                                      ? abi::recordedModuleId(core, *dims, *module)
+                                      : std::nullopt;
+              if (!id)
+                return std::unexpected("no module at path \"" + path + "\"");
+              if (auto copied =
+                      copyWithDependencies(core, *dims, *id, to, maxCells);
+                  !copied)
+                return std::unexpected("module \"" + path +
+                                       "\": " + copied.error());
+            }
+            return {};
+          },
+          .grant = {}};
 }
 
 void offerConsole(zigzag::vortex::VortexVM &vm, std::ostream &out,
@@ -636,8 +715,8 @@ void offerConsole(zigzag::vortex::VortexVM &vm, std::ostream &out,
       std::string{vortex::kInputEndService},
       [&in](const vortex::HostRequest &request) -> vortex::HostAnswer {
         const bool ended = in.peek() == std::istream::traits_type::eof();
-        return std::optional{vortex::makeValueCell(
-            request.core.arena(), vortex::CellValue{ended})};
+        return std::optional{vortex::makeValueCell(request.core.arena(),
+                                                   vortex::CellValue{ended})};
       });
 }
 

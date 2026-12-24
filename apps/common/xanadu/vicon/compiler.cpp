@@ -31,6 +31,7 @@
 #include "common/xanadu/vicon/parser.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "gleditor/logging.hpp"
 
 namespace xanadu::vicon {
@@ -62,12 +63,21 @@ CompileError mapParseError(ParseError code) {
   }
 }
 
-void collectProcedureCalls(const Expr &expr, std::vector<std::string> &calls) {
+/// Whether @p expr is the `_` that leaves an argument of a predicate open.
+bool isOpenArgument(const Expr &expr) {
+  const auto *name = std::get_if<EIdent>(&expr.node);
+  return name != nullptr && name->name == abi::kOpenArgument;
+}
+
+/// Runs @p seen for @p expr and every expression in it.
+void eachExpression(const Expr &expr,
+                    const std::function<void(const Expr &)> &seen) {
+  seen(expr);
   std::visit(
       [&](const auto &node) {
         using T          = std::decay_t<decltype(node)>;
         const auto visit = [&](const ExprPtr &child) {
-          if (child) collectProcedureCalls(*child, calls);
+          if (child) eachExpression(*child, seen);
         };
         if constexpr (std::is_same_v<T, EUnary>) {
           visit(node.operand);
@@ -85,7 +95,6 @@ void collectProcedureCalls(const Expr &expr, std::vector<std::string> &calls) {
           visit(node.expr);
           visit(node.count);
         } else if constexpr (std::is_same_v<T, ECall>) {
-          calls.push_back(node.name);
           for (const auto &arg : node.args) visit(arg);
         } else if constexpr (std::is_same_v<T, ESubscript>) {
           visit(node.base);
@@ -133,7 +142,11 @@ recursiveProcedure(const Program &program) {
   std::unordered_map<std::string, std::vector<std::string>> graph;
   for (const auto &decl : program.procedures) {
     std::vector<std::string> calls;
-    if (decl.body) collectProcedureCalls(*decl.body, calls);
+    if (decl.body)
+      eachExpression(*decl.body, [&](const Expr &expr) {
+        if (const auto *call = std::get_if<ECall>(&expr.node))
+          calls.push_back(call->name);
+      });
     for (auto &name : calls) {
       if (name != "write" && declared.contains(name)) {
         graph[decl.name].push_back(std::move(name));
@@ -289,6 +302,8 @@ std::expected<CellRef, CompileFailure> Compiler::emitExpr(const Expr &e) {
         if constexpr (std::is_same_v<T, ELiteral>) {
           return emitLiteral(n);
         } else if constexpr (std::is_same_v<T, EIdent>) {
+          if (namesFunction(n.name))
+            return emitFunctionValue(n.name, nullptr, e.loc);
           // Resolve the newest binding of the name in the cursor's scope.
           CellRef tmp = core_.arena().makeCell();
           CellRef res = mintOp(OpcodeKind::Resolve, "VICON_IDENT");
@@ -830,8 +845,8 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
     if (plumbing().produceCont == plumbing().haltOp)
       return emitInto(*c.args.front(), in, tail);
     const CellRef print = mintOp(OpcodeKind::HostRequest, "VICON_WRITE");
-    core_.bindInput(print, core_.arena().makeCell(
-                               zigzag::vortex::kOutputService));
+    core_.bindInput(print,
+                    core_.arena().makeCell(zigzag::vortex::kOutputService));
     core_.bindInput(print, in);
     core_.bindInput(print, core_.arena().makeCell("\n"));
     spin(print, tail);
@@ -843,6 +858,7 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
 
   const auto target = procTargets_.find(c.name);
   if (target == procTargets_.end()) {
+    if (variables_.contains(c.name)) return emitFunctionCall(c);
     return fail(CompileError::UnboundIdentifier,
                 "no procedure or builtin named " + c.name, {});
   }
@@ -891,7 +907,8 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
 std::expected<void, CompileFailure>
 Compiler::resolveImports(const Program &program) {
   for (const auto &decl : program.imports) {
-    for (const auto &name : decl.names) {
+    for (const auto &imported : decl.names) {
+      const auto &name = imported.local;
       const bool procedure =
           std::ranges::any_of(program.procedures, [&](const ProcDecl &proc) {
             return proc.name == name;
@@ -902,19 +919,29 @@ Compiler::resolveImports(const Program &program) {
             .detail = "import of " + name + " from \"" + decl.modulePath +
                       "\" clashes with the procedure of that name",
             .loc = decl.loc});
-      auto target = abi::findImportTarget(vm_, decl.modulePath,
-                                          abi::ExportKey{name}, "this program");
+      const abi::CalleeRequest request{.path     = decl.modulePath,
+                                       .imported = imported,
+                                       .building = exports_,
+                                       .mode     = abi::AnswerMode::Each,
+                                       .caller   = "this program"};
+      auto target = abi::bindImport(core_, vm_, request);
       if (!target)
         return std::unexpected(CompileFailure{
             .code   = CompileError::UnboundIdentifier,
             .detail = "import of " + name + " from \"" + decl.modulePath +
                       "\": " + target.error().message,
             .loc = decl.loc});
-      if (!imports_.emplace(name, std::move(*target)).second)
+      if (!imports_.emplace(name, std::move(target->target)).second)
         return std::unexpected(
             CompileFailure{.code   = CompileError::UnsupportedConstruct,
                            .detail = "duplicate import of " + name,
                            .loc    = decl.loc});
+      importRequests_.emplace(name, request);
+      minted_.insert(minted_.end(), target->instructions.begin(),
+                     target->instructions.end());
+      if (target->holder)
+        links_.push_back(
+            {.holder = *target->holder, .id = target->id, .key = target->key});
     }
   }
   return {};
@@ -937,47 +964,77 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
                     " arguments; the call passes " +
                     std::to_string(c.args.size()),
                 {});
-  using Frame = std::remove_cvref_t<
-      decltype(*std::declval<const zigzag::vortex::VortexVM &>()
-                    .frameDescriptor(CellRef{}))>;
-  std::optional<Frame> frame;
+  Callee callee{.op                = OpcodeKind::InvokeFrame,
+                .target            = link.descriptor,
+                .label             = {},
+                .cellPorts         = std::nullopt,
+                .closureDescriptor = std::nullopt,
+                .variable          = {},
+                .answersStream     = true,
+                .predicate         = link.predicate(),
+                .parameters        = {}};
   if (link.form == abi::CallForm::Frame) {
-    auto read = vm_.frameDescriptor(link.descriptor);
-    if (!read)
+    const auto frame = vm_.frameDescriptor(link.descriptor);
+    if (!frame)
       return fail(CompileError::UnsupportedConstruct,
-                  "imported " + c.name + ": " + read.error().message, {});
-    frame = std::move(*read);
+                  "imported " + c.name + ": " + frame.error().message, {});
+    auto &ports = callee.cellPorts.emplace();
+    for (const auto &port : frame->argumentPorts)
+      ports.push_back(port.kind == zigzag::vortex::FramePortKind::Cell);
+    callee.answersStream = !frame->resultPorts.empty() &&
+                           frame->resultPorts.front().kind ==
+                               zigzag::vortex::FramePortKind::Stream;
   }
+  if (target.signature)
+    for (const auto &parameter : target.signature->parameters)
+      callee.parameters.push_back(parameter.type);
   // A plain run calls image code through a link site of its own, in a
   // scratch instance made for the run.
   const bool plainImage = link.image && !exports_;
-  const bool linked     = exports_ || plainImage;
-  CellRef holder        = zigzag::noCell;
+  const bool linked     = (exports_ && !target.local) || plainImage;
   if (plainImage) {
     auto site = abi::plainImageLink(vm_, target);
     if (!site)
       return fail(CompileError::UnsupportedConstruct,
                   "imported " + c.name + ": " + site.error().message, {});
-    holder = *site;
-  } else {
-    if (!exports_)
-      if (auto ready = abi::preparePlainCall(vm_, target); !ready)
-        return fail(CompileError::UnsupportedConstruct,
-                    "imported " + c.name + ": " + ready.error().message, {});
-    holder = core_.arena().makeCell();
+    callee.target = *site;
+  } else if (linked) {
+    callee.target = core_.arena().makeCell();
+    links_.push_back(
+        {.holder = callee.target, .id = target.id, .key = target.key});
+  } else if (!target.local) {
+    if (auto ready = abi::preparePlainCall(vm_, target); !ready)
+      return fail(CompileError::UnsupportedConstruct,
+                  "imported " + c.name + ": " + ready.error().message, {});
   }
-  const auto label =
+  callee.label =
       std::string{linked ? "VICON_LINKED_CALL " : "VICON_IMPORT_CALL "} +
       target.path + " " + c.name;
-  const bool streamPort = !frame || (!frame->resultPorts.empty() &&
-                                     frame->resultPorts.front().kind ==
-                                         zigzag::vortex::FramePortKind::Stream);
+  // A linked call is a LinkedCallEach: a generator's answers come one at a
+  // time, the next on backtracking into the call.
+  if (linked) {
+    callee.op = OpcodeKind::LinkedCallEach;
+  } else if (!callee.cellPorts) {
+    callee.op                = OpcodeKind::ApplyClosure;
+    callee.closureDescriptor = link.descriptor;
+  }
+  return emitApplication(c, callee);
+}
 
+std::expected<CellRef, CompileFailure>
+Compiler::emitFunctionCall(const ECall &c) {
+  walksStreams_ = true;
+  Callee callee;
+  callee.label    = "VICON_FUNCTION_CALL " + c.name;
+  callee.variable = c.name;
+  return emitApplication(c, callee);
+}
+
+std::expected<CellRef, CompileFailure>
+Compiler::emitApplication(const ECall &c, const Callee &callee) {
   // The ops run in order once every argument has produced: each argument
   // a stream of its one value (or the value, where a frame port takes a
-  // cell), then the call, then the walk of its answer. A linked call is a
-  // LinkedCallEach: a generator's answers come one at a time, the next on
-  // backtracking into the call.
+  // cell), then the call, then the walk of its answer.
   std::vector<CellRef> chain;
   const auto emit = [&](const OpcodeKind kind, const std::string_view name,
                         std::initializer_list<CellRef> in,
@@ -995,55 +1052,65 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
       emit(OpcodeKind::StreamAppend, "VICON_IMPORT_ITEM", {*value}, {stream});
     return stream;
   };
+  // A register over the value of the variable @p name: the term or function
+  // itself where the variable holds a reference to one.
+  const auto read = [&](const std::string &name) {
+    const CellRef value = core_.arena().makeCell();
+    emit(OpcodeKind::Resolve, "VICON_CALL_VALUE",
+         {core_.arena().makeCell(name)}, {value});
+    return value;
+  };
 
   std::vector<CellRef> argCells;
-  for (std::size_t i = 0; i < c.args.size(); ++i)
-    argCells.push_back(core_.arena().makeCell());
   std::vector<CellRef> actuals;
-  for (std::size_t i = 0; i < argCells.size(); ++i) {
-    const bool cellPort =
-        frame && i < frame->argumentPorts.size() &&
-        frame->argumentPorts[i].kind == zigzag::vortex::FramePortKind::Cell;
-    actuals.push_back(cellPort ? argCells[i] : streamOf(argCells[i]));
+  for (std::size_t i = 0; i < c.args.size(); ++i) {
+    argCells.push_back(core_.arena().makeCell());
+    // `_` passes its variable as it is; a value goes by a name of its own, no
+    // identifier, which reads a reference as what it refers to.
+    const bool open = callee.predicate && isOpenArgument(*c.args[i]);
+    CellRef value   = argCells.back();
+    if (!open) {
+      const std::string name = "#argument " + std::to_string(i + 1);
+      emit(OpcodeKind::Bind, "VICON_CALL_ARG",
+           {core_.arena().makeCell(name), value}, {});
+      value = read(name);
+    }
+    const bool cellPort = callee.cellPorts && i < callee.cellPorts->size() &&
+                          (*callee.cellPorts)[i];
+    actuals.push_back(cellPort ? value : streamOf(value));
   }
-  const CellRef answer =
-      streamPort ? streamOf(std::nullopt) : CellRef{core_.arena().makeCell()};
-  if (frame) {
-    const CellRef call = mintOp(
-        linked ? OpcodeKind::LinkedCallEach : OpcodeKind::InvokeFrame, label);
-    core_.bindInput(call, linked ? holder : link.descriptor);
+  const CellRef answer = callee.answersStream
+                             ? streamOf(std::nullopt)
+                             : CellRef{core_.arena().makeCell()};
+  CellRef target       = callee.target;
+  if (callee.closureDescriptor) {
+    target = core_.arena().makeCell();
+    emit(OpcodeKind::CreateClosure, "VICON_IMPORT_CLOSURE",
+         {*callee.closureDescriptor}, {target});
+  } else if (!callee.variable.empty()) {
+    target = read(callee.variable);
+  }
+  if (callee.cellPorts) {
+    const CellRef call = emit(callee.op, callee.label, {target}, {answer});
     for (const CellRef actual : actuals) core_.bindInput(call, actual);
-    core_.bindOutput(call, answer);
-    chain.push_back(call);
   } else {
     const CellRef context = streamOf(std::nullopt);
-    CellRef callee        = holder;
-    if (!linked) {
-      callee = core_.arena().makeCell();
-      emit(OpcodeKind::CreateClosure, "VICON_IMPORT_CLOSURE", {link.descriptor},
-           {callee});
-    }
-    const CellRef call = mintOp(
-        linked ? OpcodeKind::LinkedCallEach : OpcodeKind::ApplyClosure, label);
-    core_.bindInput(call, callee);
-    core_.bindInput(call, mintScalar(static_cast<std::int64_t>(
-                              zigzag::vortex::ClosureCallMode::Explicit)));
-    core_.bindInput(call, context);
-    core_.bindInput(call,
-                    mintScalar(static_cast<std::int64_t>(actuals.size())));
+    const CellRef call =
+        emit(callee.op, callee.label,
+             {target,
+              mintScalar(static_cast<std::int64_t>(
+                  zigzag::vortex::ClosureCallMode::Explicit)),
+              context, mintScalar(static_cast<std::int64_t>(actuals.size()))},
+             {answer});
     for (const CellRef actual : actuals) {
       const CellRef unnamed = core_.arena().makeCell();
       core_.writeValue(unnamed, 0, std::nullopt, CellValue{std::string{}});
       core_.bindInput(call, unnamed);
       core_.bindInput(call, actual);
     }
-    core_.bindOutput(call, answer);
-    chain.push_back(call);
   }
-  if (linked && !plainImage)
-    links_.push_back({.holder = holder, .id = target.id, .key = target.key});
 
-  if (streamPort) {
+  if (callee.answersStream) {
     // The retry idiom over the answer: each item is produced under a choice
     // point whose alternative takes the next, and the end of the stream
     // fails outward.
@@ -1063,10 +1130,10 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
     core_.bindInput(push, opref(guardedAlt(head)));
     spin(head, more);
     spin(more, done);
-    spin(push, emitProduce(item));
+    spin(push, emitProduceAnswer(item));
     chain.push_back(head);
   } else {
-    chain.push_back(emitProduce(answer));
+    chain.push_back(emitProduceAnswer(answer));
   }
   for (std::size_t i = 0; i + 1 < chain.size(); ++i)
     spin(chain[i], chain[i + 1]);
@@ -1074,19 +1141,100 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
   // Arguments evaluate left to right, the last landing on the call's ops.
   auto entry = std::expected<CellRef, CompileFailure>{chain.front()};
   for (std::size_t i = c.args.size(); i-- > 0;) {
-    if (const auto *name = std::get_if<EIdent>(&c.args[i]->node);
-        link.predicate() && name != nullptr &&
-        name->name == abi::kOpenArgument) {
+    if (callee.predicate && isOpenArgument(*c.args[i])) {
       const CellRef open = mintOp(OpcodeKind::MakeVar, "VICON_OPEN_ARGUMENT");
       core_.bindOutput(open, argCells[i]);
       spin(open, *entry);
       entry = open;
       continue;
     }
+    // A function named where one is asked for takes the type asked for.
+    if (const auto *name = std::get_if<EIdent>(&c.args[i]->node);
+        name != nullptr && i < callee.parameters.size() &&
+        namesFunction(name->name)) {
+      const Plumbing outer   = plumbing();
+      plumbing_->produceOut  = argCells[i];
+      plumbing_->produceCont = *entry;
+      entry =
+          emitFunctionValue(name->name, &callee.parameters[i], c.args[i]->loc);
+      plumbing_ = outer;
+      if (!entry) return entry;
+      continue;
+    }
     entry = emitBounded(*c.args[i], argCells[i], *entry);
     if (!entry) return entry;
   }
   return entry;
+}
+
+CellRef Compiler::emitProduceAnswer(const CellRef item) {
+  // Whatever has fields is held as a reference to the term it is; content
+  // alone would keep its name and lose them.
+  const CellRef fields = core_.arena().makeCell();
+  const CellRef held   = core_.arena().makeCell();
+  const CellRef box    = core_.arena().makeCell();
+  const CellRef link   = mintOp(OpcodeKind::Link, "VICON_ANSWER_FIELDS");
+  core_.bindInput(link, item);
+  core_.bindInput(link, core_.dims().grab);
+  core_.bindInput(link, plumbing().one);
+  core_.bindOutput(link, fields);
+  const CellRef same = mintOp(OpcodeKind::SameCell, "VICON_ANSWER_IS_TERM");
+  core_.bindInput(same, fields);
+  core_.bindInput(same, fields);
+  core_.bindOutput(same, held);
+  const CellRef refer = mintOp(OpcodeKind::MakeReference, "VICON_ANSWER_TERM");
+  core_.bindInput(refer, item);
+  core_.bindOutput(refer, box);
+  const CellRef term = mintOp(OpcodeKind::Branch, "VICON_ANSWER_KIND");
+  core_.bindInput(term, held);
+  core_.bindInput(term, opref(refer));
+  spin(link, same);
+  spin(same, term);
+  spin(term, emitProduce(item));
+  spin(refer, emitProduce(box));
+  return link;
+}
+
+bool Compiler::namesFunction(const std::string &name) const {
+  return !variables_.contains(name) &&
+         (procTargets_.contains(name) || imports_.contains(name));
+}
+
+std::expected<CellRef, CompileFailure>
+Compiler::emitFunctionValue(const std::string &name,
+                            const abi::SignatureType *expected,
+                            const SourceLocation loc) {
+  walksStreams_ = true;
+  auto made     = [&]() -> abi::Result<abi::FunctionForm> {
+    if (const auto request = importRequests_.find(name);
+        request != importRequests_.end())
+      return abi::importedFunction(core_, vm_, request->second, expected);
+    const auto &parameters = procParams_[name];
+    return abi::solutionFunction(
+        core_, vm_, name, 0, parameters.size(),
+        [&](zigzag::vortex::RoutineAssembler &as, std::span<const CellRef>,
+            const std::span<const CellRef> arguments) {
+          for (std::size_t i = 0; i < parameters.size(); ++i)
+            as.op(OpcodeKind::Bind,
+                      {as.constant(std::string_view{parameters[i]}), arguments[i]});
+          as.op(OpcodeKind::Call, {procTargets_[name]});
+          return procResultCells_[name];
+        });
+  }();
+  if (!made)
+    return fail(CompileError::UnsupportedConstruct,
+                name + " as a function: " + made.error().message, loc);
+  minted_.insert(minted_.end(), made->instructions.begin(),
+                 made->instructions.end());
+  if (made->holder)
+    links_.push_back(
+        {.holder = *made->holder, .id = made->id, .key = made->key});
+  const CellRef closure = core_.arena().makeCell();
+  const CellRef create  = mintOp(OpcodeKind::CreateClosure, "VICON_FUNCTION");
+  core_.bindInput(create, made->descriptor);
+  core_.bindOutput(create, closure);
+  spin(create, emitProduceAnswer(closure));
+  return create;
 }
 
 CellRef Compiler::emitExportStub(const ProcDecl &decl) {
@@ -1118,7 +1266,7 @@ CellRef Compiler::emitExportStub(const ProcDecl &decl) {
 }
 
 CellRef Compiler::primeStreams(const CellRef next) {
-  if (imports_.empty()) return next;
+  if (!walksStreams_) return next;
   const CellRef claim = mintOp(OpcodeKind::StreamClear, "VICON_STREAM_OWNER");
   core_.bindOutput(claim, core_.arena().makeCell());
   spin(claim, next);
@@ -1239,9 +1387,25 @@ Compiler::compile(const Program &program) {
   procResultCells_.clear();
   killGuards_.clear();
   imports_.clear();
+  importRequests_.clear();
+  variables_.clear();
+  walksStreams_ = !program.imports.empty();
   links_.clear();
   if (auto resolved = resolveImports(program); !resolved)
     return std::unexpected(resolved.error());
+  const auto noteAssigned = [&](const Expr &expr) {
+    if (const auto *op = std::get_if<EBinary>(&expr.node);
+        op != nullptr &&
+        (op->op == EBinary::Op::Assign || op->op == EBinary::Op::RevAssign))
+      if (const auto *name = std::get_if<EIdent>(&op->left->node))
+        variables_.insert(name->name);
+  };
+  for (const auto &decl : program.procedures) {
+    variables_.insert(decl.params.begin(), decl.params.end());
+    if (decl.body) eachExpression(*decl.body, noteAssigned);
+  }
+  for (const auto &statement : program.statements)
+    if (statement) eachExpression(*statement, noteAssigned);
 
   // Register signatures first so calls (forward or recursive) can jump
   // through the indirection cell before its value is patched.
@@ -1281,7 +1445,7 @@ Compiler::compile(const Program &program) {
                       .haltOp     = plumbing().haltOp,
                       .failOp     = plumbing().failOp,
                       .procedures = {},
-                      .importing  = !imports_.empty(),
+                      .importing  = walksStreams_,
                       .exports    = {},
                       .ops        = {}};
   for (const auto &decl : program.procedures) {
@@ -1289,14 +1453,17 @@ Compiler::compile(const Program &program) {
   }
   if (exports_) {
     // `main` enters the program through a shell with no input wings, so no
-    // actual can land on an operand of the program's first op.
-    const CellRef mainShell = mintOp(OpcodeKind::Nop, "VICON_EXPORT");
-    spin(mainShell, *entry);
-    out.exports.push_back({.name = "main", .entry = mainShell, .arity = 0});
+    // actual can land on an operand of the program's first op. A file of
+    // procedures alone has no program to enter.
+    if (!program.statements.empty()) {
+      const CellRef mainShell = mintOp(OpcodeKind::Nop, "VICON_EXPORT");
+      spin(mainShell, *entry);
+      out.exports.push_back({.name = "main", .entry = mainShell, .arity = 0});
+    }
     for (const auto &decl : program.procedures)
-      out.exports.push_back({.name   = decl.name,
-                             .entry  = emitExportStub(decl),
-                             .arity  = decl.params.size()});
+      out.exports.push_back({.name  = decl.name,
+                             .entry = emitExportStub(decl),
+                             .arity = decl.params.size()});
     out.ops   = minted_;
     out.links = links_;
   }

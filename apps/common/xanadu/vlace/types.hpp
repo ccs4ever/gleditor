@@ -82,10 +82,10 @@ public:
   /// a))`, where a lower-case name is a quantified variable. Absent for a name
   /// the program does not bind.
   [[nodiscard]] std::optional<std::string> schemeText(const std::string &name);
-  /// Whether the parameter @p index of the top-level function @p name is of a
-  /// list type after checkProgram; false for a name, a parameter or a type
-  /// that is not known.
-  [[nodiscard]] bool takesList(const std::string &name, std::size_t index);
+  /// The signature of the top-level value @p name taking @p arity arguments,
+  /// as the module that exports it publishes it, after checkProgram.
+  [[nodiscard]] std::optional<zigzag::vortex::abi::Signature>
+  signatureOf(const std::string &name, std::size_t arity);
   /// Whether the top-level function @p name answers an IO action, once every
   /// argument is given, after checkProgram.
   [[nodiscard]] bool answersAction(const std::string &name);
@@ -110,6 +110,11 @@ public:
   /// writes every argument out picks among them and may leave some open with
   /// `_`.
   void declarePredicate(const std::string &name, std::size_t arity);
+  /// declarePredicate() of the one arity the import's signature has, typed by
+  /// the scheme @p text of it.
+  std::expected<void, TypeError> declareSignedPredicate(const std::string &name,
+                                                        std::size_t arity,
+                                                        std::string_view text);
 
 private:
   struct TypeEnv {

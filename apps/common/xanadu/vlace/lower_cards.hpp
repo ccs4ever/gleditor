@@ -24,6 +24,7 @@
 
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 namespace xanadu::vlace::lower {
@@ -168,28 +169,36 @@ exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 exportFunctionValue(LowerContext &ctx, std::string_view name,
                     SourceLocation loc);
 
-/// How a callable's parameter takes the values a call passes it.
-enum class ParameterShape : std::uint8_t {
-  /// One value: the function is called for each.
-  Value,
-  /// A list: every value is an element of one list, unless they are lists.
-  List,
-};
 /// The closure descriptor of a callable form of the top-level function
 /// @p name, for another frontend's call (§11.6, amended 2026-12-23): it takes
-/// one argument per entry of @p shapes, each a stream of evaluated values,
+/// one argument per entry of @p parameters, each a stream of evaluated values,
 /// applies the function to each combination of them, the last argument's
 /// varying fastest, and answers a stream of the results in order: a list's
 /// elements, each evaluated fully, and any other value, evaluated fully, as
-/// one item. A parameter of a list type takes several values as one list.
+/// one item. A parameter of a list type takes several values as one list, and
+/// one of a function type a function of another language (receiveFunction);
+/// for any other each value is one call.
 /// With @p performs an IO action the function answers is performed in the
 /// call, through the host's services, and what it answers is the answer.
 /// Each argument arrives through fromForeign and each answer leaves through
 /// toForeign's shape.
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportCallable(LowerContext &ctx, std::string_view name,
-               std::span<const ParameterShape> shapes, bool performs,
-               SourceLocation loc);
+               std::span<const zigzag::vortex::abi::SignatureType> parameters,
+               bool performs, SourceLocation loc);
+/// @p function, a function another language hands over (function_value.hpp),
+/// as a curried VLACE function of @p type: a call of it converts each argument
+/// as toForeign does and the answer as fromForeign does.
+[[nodiscard]] Lowered<Operand>
+receiveFunction(LowerContext &ctx, Operand function,
+                const zigzag::vortex::abi::SignatureType &type,
+                SourceLocation loc);
+/// The VLACE function @p function as one of @p type that another language can
+/// call: receiveFunction's inverse.
+[[nodiscard]] Lowered<Operand>
+passFunction(LowerContext &ctx, Operand function,
+             const zigzag::vortex::abi::SignatureType &type,
+             SourceLocation loc);
 /// The IO actions that are neither text nor sequencing: a VLACE run performs
 /// them itself (performEffectLeaf).
 [[nodiscard]] std::span<const std::string_view> effectLeafNames();
@@ -202,6 +211,10 @@ exportCallable(LowerContext &ctx, std::string_view name,
 /// inverse: a term with arguments is the constructor of its name.
 [[nodiscard]] Lowered<Operand> fromForeign(LowerContext &ctx, Operand value,
                                            SourceLocation loc);
+/// The items of @p stream as a VLACE list, in stream order: walked from its
+/// end, each consed onto what is built so far.
+[[nodiscard]] Lowered<Operand> listOfStream(LowerContext &ctx, Operand stream,
+                                            SourceLocation loc);
 /// A fresh unbound variable, what `_` passes to an imported predicate.
 [[nodiscard]] Lowered<Operand> openArgument(LowerContext &ctx);
 /// Binds @p name to @p thunk, an exported global of another module, as a

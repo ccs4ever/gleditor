@@ -53,7 +53,8 @@ TEST(VAgentParserTest, ParsesModuleImportsTypesAndKeywordFieldNames) {
   EXPECT_EQ(parsed->imports[0].path, "std:agent");
   EXPECT_EQ(parsed->imports[1].alias, "types");
   EXPECT_EQ(parsed->imports[1].symbols,
-            (std::vector<std::string>{"Item", "Report"}));
+            (std::vector{zigzag::vortex::abi::ImportedName{"Item"},
+                         zigzag::vortex::abi::ImportedName{"Report"}}));
   ASSERT_EQ(parsed->declarations.size(), 4U);
   const auto &notice = parsed->declarations[0];
   EXPECT_EQ(notice.kind, DeclKind::Event);

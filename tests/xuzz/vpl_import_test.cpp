@@ -163,12 +163,6 @@ TEST(VPLImportTest, AnImportComesBeforeAnyExpression) {
   EXPECT_FALSE(f.refusal("1 + 2\nimport 'lib:geo' (inc)").empty());
 }
 
-TEST(VPLImportTest, AnOperatorOnAnImportedVerbIsRefused) {
-  Imports f;
-  f.geo();
-  EXPECT_FALSE(f.refusal("import 'lib:geo' (add)\nadd/ 1 2 3").empty());
-}
-
 TEST(VPLImportTest, ImportIsAReservedWord) {
   Imports f;
   EXPECT_FALSE(f.refusal("import ← 3").empty());

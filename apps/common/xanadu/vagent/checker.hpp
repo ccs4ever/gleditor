@@ -26,6 +26,9 @@ struct ImportedExport {
   bool predicate{false};
   // The other arities a predicate of this name is exported at.
   std::vector<std::size_t> otherArities{};
+  // What the import wrote about its arguments and answer, or the export
+  // publishes: the call is typed by it, and several answers are a List.
+  std::optional<zigzag::vortex::abi::Signature> signature{};
 };
 
 /// `_` where a call of an imported predicate passes an argument: the call
@@ -34,11 +37,20 @@ struct ImportedExport {
   return argument.kind == ExprKind::Identifier && argument.text == "_";
 }
 
+/// Whether @p signature takes a function as argument @p index.
+[[nodiscard]] inline bool
+takesFunction(const zigzag::vortex::abi::Signature &signature,
+              const std::size_t index) {
+  return index < signature.parameters.size() &&
+         signature.parameters[index].type.kind ==
+             zigzag::vortex::abi::SignatureType::Kind::Function;
+}
+
 // The host's lookup of export @p key of the module current at @p path, for
 // an import outside std:. An error is the reason the import is refused. With
 // no resolver, such an import is refused as module loading not available.
 using ImportResolver = std::function<std::expected<ImportedExport, std::string>(
-    std::string_view path, std::string_view key)>;
+    std::string_view path, const zigzag::vortex::abi::ImportedName &imported)>;
 
 struct CheckLimits {
   // Flat inheritance is independent of parser nesting. Count graph visits

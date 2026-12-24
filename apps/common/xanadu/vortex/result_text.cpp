@@ -151,6 +151,15 @@ std::optional<std::string> termText(VortexCore &core, const CellRef term) {
   return out;
 }
 
+std::optional<std::string> compoundText(VortexCore &core, const CellRef cell) {
+  if (!core.arena().contains(cell)) return std::nullopt;
+  const auto logic   = core.vlog();
+  const CellRef held = logic.deref(cell);
+  if (logic.isUnbound(held) || logic.argumentsOf(held).empty())
+    return std::nullopt;
+  return termText(core, held);
+}
+
 std::string hostText(const HostRequest &request) {
   std::string out;
   const auto logic = request.core.vlog();

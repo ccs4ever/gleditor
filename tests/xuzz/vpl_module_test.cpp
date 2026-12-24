@@ -188,8 +188,9 @@ TEST(VPLModuleTest, TheViewReadsThroughTheAbiAsACopyOfItsRecord) {
   ASSERT_TRUE(made) << made.error().message;
   const auto info = f.context->inspect(*made);
   ASSERT_TRUE(info);
-  // The view, and the Generator another frontend reads its cells through.
-  ASSERT_EQ(info->exports.size(), 2U);
+  // The view, and the Generators another frontend reads its cells through, one
+  // by one or as one list.
+  ASSERT_EQ(info->exports.size(), 3U);
   const auto kindOf = [&](const std::string &name) {
     const auto found = std::ranges::find(info->exports, abi::ExportKey{name},
                                          &abi::ExportInfo::key);
@@ -199,6 +200,7 @@ TEST(VPLModuleTest, TheViewReadsThroughTheAbiAsACopyOfItsRecord) {
   };
   EXPECT_EQ(kindOf("main"), abi::SymbolKind::View);
   EXPECT_EQ(kindOf(abi::viewCellsKey("main")), abi::SymbolKind::Generator);
+  EXPECT_EQ(kindOf(abi::viewListKey("main")), abi::SymbolKind::Generator);
   auto done = f.context->publish(std::nullopt, std::array{*made}, {});
   ASSERT_TRUE(done) << done.error().message;
   auto instance = f.context->instantiate(done->set, *info->id, {});

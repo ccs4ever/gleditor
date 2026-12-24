@@ -1,4 +1,6 @@
 #include "common/xanadu/vpl/execution.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
+#include "common/xanadu/vpl/graph_emit.hpp"
 
 #include <memory>
 #include <stdexcept>
@@ -95,7 +97,8 @@ VplView makeView(std::optional<zigzag::CellRef> cell, const ViewFacts &facts,
     return VplView::makeScalar(static_cast<std::int64_t>(*value),
                                std::optional{*cell});
   }
-  return VplView::makeScalar(arena.textOf(*cell), *cell);
+  return VplView::makeScalar(
+      heldTermText(core, *cell).value_or(arena.textOf(*cell)), *cell);
 }
 
 void addDependency(std::vector<zigzag::CellRef> &dependencies,
@@ -106,6 +109,26 @@ void addDependency(std::vector<zigzag::CellRef> &dependencies,
 }
 
 } // namespace
+
+std::optional<zigzag::CellRef> heldTermOf(zigzag::vortex::VortexCore &core,
+                                          const zigzag::CellRef cell) {
+  if (!core.arena().contains(cell)) return std::nullopt;
+  const auto dimension = core.findDimension(emit::kTermDimension);
+  if (!dimension) return std::nullopt;
+  const auto wrapper =
+      core.arena().linked(cell, *dimension, zigzag::DimVector::POS);
+  if (!wrapper) return std::nullopt;
+  const auto held = core.vlog().argumentsOf(*wrapper);
+  if (held.empty()) return std::nullopt;
+  return held.front();
+}
+
+std::optional<std::string> heldTermText(zigzag::vortex::VortexCore &core,
+                                        const zigzag::CellRef cell) {
+  const auto term = heldTermOf(core, cell);
+  if (!term) return std::nullopt;
+  return zigzag::vortex::termText(core, *term);
+}
 
 std::expected<ExecutionResult, ExecutionError>
 Executor::execute(std::string_view source, std::size_t maxCycles,
