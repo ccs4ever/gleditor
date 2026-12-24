@@ -526,14 +526,36 @@ to a setting, so the flag rule is not engaged.
 
 ### 3.5 Limits that protect the native stack
 
-The shape depth row (`vql.shape.max_depth`, 128) and the parse nesting rows (vlace 1000/2000, vagent
-256\) bound **native** recursion, unlike `vortex.frame.max_depth` (a heap record,
-`vortex-closure-recursion.md` §8.2). Raising one past the stack's capacity is a crash, not a
-refusal. Each such row carries a `max` from a measured native-stack budget (card measures at -O2 and
-ASan, in the card that owns the row) and says so in its notes. The VQL, VPL and vprolog parsers show
-no nesting bound in this grep (`vql/parser.cpp` has none outside brace matching, `:1954-1957`);
-whether a hostile source can recurse them is a question for card L4, which adds the bound where one
-is missing (R9) rather than only reporting it.
+A row that counts depth is native or heap. **Heap** rows count entries of a container the code owns
+(`vortex.frame.max_depth`, a heap record, `vortex-closure-recursion.md` §8.2; the choice stack, the
+mutation-group stack, the scope stack, an IRC batch stack, the bracket stack of
+`mesh.syntax.max_nesting`): their `max` comes from memory, and §7.12 shows the VM one on a stack
+that does not move. **Native** rows count the levels of a function that calls itself (or a cycle of
+functions): raising one past what the stack holds is a crash, not a refusal. Each native row's `max`
+comes from one rule.
+
+**The rule.** The smallest stack the engine runs on is `kNativeStackBytes`, 8 MiB
+(`native_stack.hpp`): the main thread on Linux, macOS and Android; the Windows link line
+(`-Wl,--stack,8388608`, the default being 1 MiB); and every thread the engine starts, which
+`xanadu::StackThread` starts with an explicit 8 MiB whatever the platform's default for a secondary
+thread (macOS 512 KiB, Android and Windows 1 MiB, musl 128 KiB) because the engine's own thread
+sites run languages (`mesh_jobs`, `mesh_host`, `VortexWorkerPool`). The **margin** is 2, so the
+**budget** is `kNativeStackBudgetBytes` = 4 MiB. A native row's `max` is `budget / bytesPerLevel`
+(`nativeDepthBounds`), where `bytesPerLevel` is the worst frame set one unit of the row costs at
+`-O3`, measured by running the deepest input on a thread whose stack was filled with a canary and
+reading how much of it was touched, rounded up (§7.12). A row that bounds hostile input (peers,
+mail, packages, lenses) never gets a `max` above its old one: `nativeDepthBounds` takes a ceiling,
+and the budget can only lower it. A row whose default alone costs more than the budget would keep
+its default as its `max`; today none does.
+
+**What holds it.** `tests/xuzz/native_stack_limits_test.cpp` fails when a unit costs more than
+`budget / max`, when a row at its `max` crashes on the main thread (8 MiB limit) or on an 8 MiB
+worker, or when the input at `max` is stopped by a different row than the one named. Every refusal
+carries the row's key as data.
+
+**Not supported yet.** The wasm build (gleditor and zigzag only, single-threaded, an emscripten
+stack of about 64 KiB) runs none of these parsers. A secondary thread the engine does not start (a
+library's, a test's) keeps the platform default; none runs language code today.
 
 ## 4. Cards
 
@@ -554,7 +576,7 @@ L1 on, per card, §4.2).
 | L1 (**built**, §7.4)  | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
 | L2 (**built**, §7.5)  | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3 (built, §7.9)      | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
-| L4                    | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
+| L4 (**built**, §7.12) | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
 | L5 (**built**, §7.6)  | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
 | L6 (**built**, §7.7)  | ZigZag/arena and quotation (§1.8, the quotation entries of §1.9)                                                                                                                                                                                                                                                               | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
 | L7 (**built**, §7.10) | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
@@ -676,7 +698,10 @@ placed it in no card; approval 5's rename of the flat `vagent.*` rows rides with
 1. **Parser recursion.** §3.5: are the VQL, VPL and vprolog parsers unbounded on nesting? If so that
    is a defect to card first, then give it a row. **Ruling (2026-12-17):** L4 adds a nesting bound,
    as a limit row, to every parser that lacks one (R9). Cost: card L4 grows from S to M, and each
-   new bound needs a measured native-stack `max` (§3.5).
+   new bound needs a measured native-stack `max` (§3.5). **Closed by card L4 (§7.12):** the VQL,
+   VPL, vprolog and vicon parsers had no bound and crashed at 20000 nested brackets; each has a row
+   now, as do vlace's patterns and types (they shared nothing with its expression bound), the vagent
+   front ends' unguarded cycles, VQL shape literals, lens `union:` URIs and JSON config files.
 
 1. **Pruning criteria** for L9: what "never changed" means without telemetry (the settings store has
    edit history through microversions; a user's own history is not ours to read). **Ruling
@@ -1421,3 +1446,162 @@ anywhere before.
 `maintainBackoff`, `sendRetryInterval` and `renewFraction` now take their defaults from the registry
 rows, so one source says each value. The only one that differed was `compactEvery` (in-code 64, row
 0, now 0 for an empty store); the others were equal.
+
+### 7.12 Card L4 (built 2026-12-23, branch `l4`)
+
+**What it did.** It measured the native stack every recursive row costs, set each row's `max` from
+the rule of §3.5, bounded every parser that recursed on its input without a bound, and closed the
+refusals that named no row. The measurement is a test, not a note:
+`tests/xuzz/native_stack_limits_test.cpp` runs each case's deepest input on a thread whose stack is
+canary-filled (`tests/support/native_stack.hpp`), reads the bytes touched, takes the slope between a
+row set to 40 and to 120 (so the entry point's fixed cost drops out) and takes the larger of the
+last accepted input and the first refused one (the checker runs on an input the resolver then
+refuses).
+
+**Crashes a user could reach at the defaults before this card** (8 MiB main thread, exit 139,
+reproduced with `build/vquery`, `vpl`, `vprolog`, `vicon`, `vlace` on a source of open brackets):
+
+| front end                | input                                                                                                                            | first crash                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| VQL, VPL, vprolog, vicon | `(((...1...)))` and the other nesting forms; no bound existed                                                                    | about 20000 deep                            |
+| vlace                    | `case 1 of ((((x)))) => x`, `type T = ((Int))`, `x : x : ...` (patterns and types shared no bound with expressions)              | about 50000 deep                            |
+| vlace, row raised        | `--limit vlace.expr.max_nesting=100000000`, `--no-typecheck`: the row's `max` was int64                                          | 5000 deep                                   |
+| vagent                   | `pattern()` and the `action/operand/primary` cycle, the runtime's `parsePostfix/parsePrimary/parseFor` cycle, had no depth guard | found by call-graph SCC, not run to a crash |
+| VQL                      | shape literals (`{ +d.n: { ... } }`) had no guard of their own                                                                   | same                                        |
+| lens URI, config file    | `union:union:union:...`; a JSON config of open brackets                                                                          | same (frames 440 and 392 B); now bounded    |
+
+The threads the engine starts (`mesh_jobs`, `mesh_host`, `VortexWorkerPool`) ran on the platform's
+default: 8 MiB on glibc, 512 KiB on macOS, 128 KiB on musl. vlace's own default parse bound (twice
+`vlace.expr.max_nesting`, 2000 levels at 2.8 KiB, 5.7 MiB) could not have held on any of the smaller
+two; it fit the glibc worker with a margin under 2. Now every such thread is a
+`xanadu::StackThread`, 8 MiB explicit.
+
+**Heap or native, row by row.**
+
+| row                                                                                                                                                                                                                                                          | kind   | evidence                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vortex.frame.max_depth`, `vortex.call.max_depth`, `vlace.eval.max_depth`                                                                                                                                                                                    | heap   | a vlace non-tail recursion 100 and 400 deep touch the same native stack (`VmFrameDepthCostsNoNativeStack`); `closure_self_test.cpp` already runs depth on 256 KiB |
+| `vortex.logic.max_frame_depth`, `vortex.choice.max_depth`, `vortex.guard.max_mutation_group_depth`, `vortex.abi.max_scope_depth`, `vortex.epistemic.*_scopes`, `vagent.epistemic.*`, `evidence.irc.max_batch_depth`, `evidence.communication.max_part_depth` | heap   | each is the size of a container or a loop counter (`vortex_vm.cpp:3123`, `irc_transport.cpp:972`, `communications.cpp:290`)                                       |
+| `mesh.syntax.max_nesting`                                                                                                                                                                                                                                    | heap   | feeds `checkTokenBudget`, a `vector<char>` of open brackets                                                                                                       |
+| the rows below                                                                                                                                                                                                                                               | native | measured                                                                                                                                                          |
+
+**Native rows** (`-O3`; B/unit is the worst case measured over the shapes named; "declared" is the
+number written in the row's `nativeDepthBounds`, at least the measured one; at max is measured bytes
+times `max`, against the 4 MiB budget).
+
+| row                                    | worst shape measured     | B/unit | declared | default | old max | new max |   at max |
+| -------------------------------------- | ------------------------ | -----: | -------: | ------: | ------: | ------: | -------: |
+| `vql.parse.max_nesting` (new)          | closure `\($x){return(`  |   1973 |     2560 |     256 |       - |    1638 | 3.08 MiB |
+| `vql.frame_eligibility.max_depth`      | closure                  |    789 |     1024 |     256 |   int64 |    4096 | 3.08 MiB |
+| `vql.shape.max_depth`                  | shape literal            |   3457 |     4096 |     128 |   int64 |    1024 | 3.38 MiB |
+| `vpl.parse.max_nesting` (new)          | paren                    |    737 |      768 |     256 |       - |    5461 | 3.84 MiB |
+| `vprolog.parse.max_nesting` (new)      | list                     |   2433 |     2560 |    1024 |       - |    1638 | 3.80 MiB |
+| `mesh.result.max_prolog_nesting` (new) | term (parse-dominated)   |   2177 |     2560 |     512 |   const |    1638 | 3.40 MiB |
+| `vicon.parse.max_nesting` (new)        | `if`                     |   2081 |     2304 |     256 |       - |    1820 | 3.61 MiB |
+| `vlace.expr.max_nesting`               | paren                    |   3425 |     4096 |    1000 |   int64 |    1024 | 3.34 MiB |
+| `mesh.result.max_vlace_nesting` (new)  | list spine               |    369 |     1024 |     512 |   const |    4096 | 1.44 MiB |
+| `vagent.parse.max_depth`               | paren                    |   2321 |     5120 |     256 |   int64 |     819 | 1.81 MiB |
+| `vagent.compile.max_depth`             | `1 + 1 + ...`            |   4145 |     5120 |     256 |   int64 |     819 | 3.24 MiB |
+| `vagent.runtime.parse_max_nesting`     | paren                    |    493 |     2304 |     200 |   int64 |    1820 | 0.86 MiB |
+| `swarm.bencode.max_depth`              | `llll...`                |    561 |     1024 |     128 |     512 |     512 | 0.27 MiB |
+| `lens.union.max_nesting` (new)         | `union:union:...`        |    497 |     1024 |      64 |       - |    4096 | 1.94 MiB |
+| `config.json.max_nesting` (new)        | `[[[...]]]`, `{"a":...}` |    305 |     2048 |      64 |       - |    2048 | 0.60 MiB |
+| `vagent.check.max_expression_depth`    | `1 + 1 + ...`, `- - -`   |   2017 |     4096 |     256 |   int64 |    1024 | 2.00 MiB |
+
+`Checker::infer` used to have an 18 KiB frame, so the default 256 levels took 4.5 MiB. Its arms are
+now `[[gnu::noinline]]` members (`inferBinary`, `inferIf`, ...) and the arms take `Context &`, so
+`infer` is a 744 B dispatcher; the deepest arm on a recursive path is `call` (3240 B), so the row
+declares 4096 B a level. Checker behaviour and diagnostics are unchanged.
+
+**Rows bounded from the object code, not from an input** (this build has no GMime, and no source
+text reaches the others; `kStaticRows` in the test pins the numbers): `vql.contract.max_nesting`
+1536, `vql.static_functor.max_depth` 2048, `vql.functor_capture.max_depth` 1536,
+`vql.shape.max_follow_depth` 512 (`returnsShapeGiven`, a 56 B frame; a self-calling `def` walks it
+to the row), `vagent.check.max_declaration_depth` 6144 (`Checker::declaration`, a 4.5 KiB frame),
+`vagent.check.max_type_depth` 2048, `vagent.check.max_expansion_depth` 24576,
+`mesh.syntax.max_artifact_nesting` (bencode decode, 504 B, and the artifact walk; ceiling 128),
+`mesh.result.max_vpl_enclosure` 1024 (`vplCell`, 520 B; the VM allows one level of enclosure today,
+so no source reaches the row) and `evidence.mime.max_depth` (GMime builds the tree in C; our visit
+is 16 B of locals a level; ceiling 96). The three that bound peer, package or mail input keep their
+old maxes as ceilings (`swarm.bencode.max_depth` 512, `mesh.syntax.max_artifact_nesting` 128,
+`evidence.mime.max_depth` 96): L4 may lower a max or set one where there was none, never raise it.
+
+**Parsers that had no bound, now with a row.** Each default is far above the deepest nest in this
+repository's sources, samples and tests (a bracket-depth scan: VQL 6, VPL 2, vprolog 2, vicon 3,
+vlace 5, vagent 11) and below the row's `max`.
+
+| parser                   | row                         | default | why this default                                                                                                                                                                                                |
+| ------------------------ | --------------------------- | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VQL                      | `vql.parse.max_nesting`     |     256 | 40 times the repository's deepest query; guards every cycle of the parser (path, predicate, boolean, value, closure, block, type, version, effect, conditional, script, shape literal), found by call-graph SCC |
+| VPL                      | `vpl.parse.max_nesting`     |     256 | one guard on `parseSubExpr` covers the grammar                                                                                                                                                                  |
+| vprolog                  | `vprolog.parse.max_nesting` |    1024 | a clause body `a, b, c` costs one level per goal; a 1000-goal body must still parse                                                                                                                             |
+| vicon                    | `vicon.parse.max_nesting`   |     256 | one guard on `parseExpr`                                                                                                                                                                                        |
+| vlace patterns and types | `vlace.expr.max_nesting`    |    1000 | now guarded by the same counter as expressions                                                                                                                                                                  |
+| lens `union:` URI        | `lens.union.max_nesting`    |      64 | the deepest in the repository is 1                                                                                                                                                                              |
+| JSON config file         | `config.json.max_nesting`   |      64 | the deepest in the repository is 4                                                                                                                                                                              |
+| vagent, runtime parser   | existing rows               |         | the unguarded cycles got a `Depth` guard                                                                                                                                                                        |
+
+A refusal reads "`<language>` nesting is deeper than N levels at line L, column C" with the row's
+key as data (`NestingRefusal`, `ParseError::limitKey`, `ParseFailure::limitKey`); the mains print it
+through `namingTheRow`, which takes the key from the exception type now. The checkers, lowering and
+destructors that recurse over a tree the parser accepts are bounded by the same rows (the parse row
+is the smaller one wherever the tree is as deep as the source), and the test runs the deepest input
+end to end, not the parser alone.
+
+**Refusals that named no row, now named.** A VPL compile error, a vql frame-eligibility refusal at
+the `execute` entry, a vql shape nest or rule count, and the three mesh routes (VPL, VQL, vlace)
+lost the row on the way out; the vagent scalar compiler reported a depth stop under
+`vagent.compile.max_nodes`. Each now carries the right key (`LimitRefusal`,
+`CompilationResult::limitKey`, `refuse()`).
+
+**Deviations from the brief.**
+
+- `vlace.expr.max_nesting` still lets the parser go to twice the row. A program of bare brackets
+  1001 to 2000 deep makes no AST depth, so before L4 it parsed, checked, lowered and ran; the other
+  forms (nested `let`, `if`, `fn`, application) make AST depth and were refused by the checker at
+  1000\. To keep the bare-bracket form, `parseAtom` and `parseAtomPattern` now send the arms that do
+  not nest to `[[gnu::noinline]]` members, so a parse level is 1.7 KiB and the measured cost of one
+  row unit (two parse levels) is 3.4 KiB, inside the 4096 declared. A test runs 1500 bare brackets
+  on the main thread and a worker.
+- Three constants in `frontend_runner.cpp` (VPL enclosure 64, Prolog result 512, Vlace result 512)
+  are rows now (`mesh.result.*`, `nesting_limits.hpp`), the defaults unchanged, as §7.6 left them to
+  this card. Likewise two new rows, `lens.union.max_nesting` and `config.json.max_nesting`, for
+  recursion nobody had listed.
+- `mesh.syntax.max_nesting` stays; it never bounded stack.
+- The VQL walkers' rows (`contract`, `static_functor`, `functor_capture`, `shape.max_follow_depth`)
+  have `max`es from their frames, not from a run; no source in this build reaches them at the row.
+
+**For the owner.**
+
+1. The wasm build: `packaging/wasm/build.sh` compiles `apps/common/xanadu/**` into the `xuzz`
+   target, so those parsers are in a wasm binary, run on emscripten's default 64 KiB stack. The
+   script now passes `-sSTACK_SIZE=8388608` (the `kNativeStackBytes` the maxes assume). The CI job
+   is manual-only and the build is known broken for other reasons (its comment says so), so this is
+   unbuilt and untested here; wasm has no secondary-thread stacks (no `-pthread`).
+1. Thread stacks. `StackThread`'s 8 MiB is reserved address space, not memory: it is a
+   `pthread_attr_setstacksize` stack that glibc `mmap`s anonymous and private, and a page is
+   committed when first touched, so an idle worker costs a few KiB of resident memory (it counts
+   against `RLIMIT_AS` and strict overcommit, which this card did not test). Every thread that
+   parses or evaluates a language is a `StackThread` now: besides `mesh_jobs`, `mesh_host` and
+   `VortexWorkerPool`, the evidence jobs (`query_job`, `window_job`, `irc_read_job`,
+   `mail_read_job`, `communication_read`, `capture`, `effect_runtime`), the publication workers
+   (`publication_inbox`, `outbox`, `discovery`, `subscriptions`), `link_package_exchange` and
+   `retained_content` were `std::thread`/`std::jthread` on the platform default and moved. Still on
+   a default stack and able to reach these rows: (a) libtorrent's network thread, whose extension
+   callbacks reach `swarm.bencode.max_depth` (libtorrent exposes no stack-size setting; glibc gives
+   it 8 MiB, macOS 512 KiB, musl 128 KiB, and the bencode row costs 0.27 MiB at its 512 max, so it
+   fits all but musl); (b) the main thread, which on macOS has 8 MiB and on Windows 8 MiB by the
+   link flag. Not reaching them: SDL's audio and timer threads, the `src/renderer.cpp` document
+   loads (`std::async`, library code with no engine rows), `process_effect`'s detached reaper
+   (`waitpid` only), and no TBB or thread pool is linked.
+1. A `StackThread` is POSIX only; on a platform without `pthread_attr_setstacksize` it falls back to
+   `std::thread`, the platform default. Windows takes the link-line flag instead; this card could
+   not build or run it.
+1. `evidence.mime.max_depth` is bounded from the code, not run, because the build has no GMime.
+1. Benchmarks at load 1.8 to 2: `vql-rank-benchmark` median run 2.51, 2.55 ms before (`l6`'s binary,
+   which has the same VM and no L4) against 2.53, 2.48 ms after (three alternating runs, 2.59 to
+   2.46 ms), compile 199 to 205 us before and 165 to 169 us after. A parse guard is an increment and
+   a decrement. A binary built from `41e5d771` and the parser benchmark were not run (unmeasured).
+   Gates after merging `limits-int`: `gleditor_test` 842, `zigzag_test` 274, `xuzz_test` 8453 pass
+   with the usual filter; `SpanfiladeBeamTest.ViewportIntervalStabbing` (a timing test) failed once
+   under load and passed alone.

@@ -96,6 +96,9 @@ struct CompilationResult {
   bool success{true};
   std::optional<zigzag::CellRef> entryOpcode;
   std::string errorMessage;
+  /// The `system://settings` row a limit stop names (a parser's nesting row);
+  /// data, never read back from `errorMessage`.
+  std::optional<std::string_view> limitKey;
   std::vector<zigzag::CellRef> generatedOpcodes;
   std::string disassembly;
   std::optional<zigzag::CellRef> terminalOpcode;

@@ -66,6 +66,7 @@ inline constexpr std::string_view shapeMaxFollowDepth =
     "vql.shape.max_follow_depth";
 inline constexpr std::string_view joinMaxPolicyBytes =
     "vql.join.max_policy_bytes";
+inline constexpr std::string_view parseMaxNesting = "vql.parse.max_nesting";
 } // namespace limit
 
 struct VqlCompileLimits {
@@ -94,6 +95,10 @@ struct VqlCompileLimits {
   std::size_t shapeMaxFollowDepth{64};
   // RelationJoinLimits::maxPolicyBytes.
   std::size_t joinMaxPolicyBytes{4096};
+  // The parser's nesting: how deeply one query may nest paths, predicates,
+  // values, blocks and types before it is refused. The deepest nest in this
+  // repository's sources and tests is 6 brackets.
+  std::size_t parseMaxNesting{256};
   bool operator==(const VqlCompileLimits &) const = default;
 };
 
@@ -132,14 +137,14 @@ inline constexpr std::array kVqlCompileLimitRows{
     xanadu::limitRow<&VqlCompileLimits::contractMaxNesting>(
         limit::contractMaxNesting, "levels",
         "levels one contract's tree may nest",
-        "the reader recurses once per level"),
+        "the reader recurses once per level", xanadu::nativeDepthBounds(1536)),
     xanadu::limitRow<&VqlCompileLimits::staticFunctorMaxNodes>(
         limit::staticFunctorMaxNodes, "nodes",
         "AST nodes one static functor program may hold"),
     xanadu::limitRow<&VqlCompileLimits::staticFunctorMaxDepth>(
         limit::staticFunctorMaxDepth, "levels",
         "levels one static functor program may nest",
-        "the encoder recurses once per level"),
+        "the encoder recurses once per level", xanadu::nativeDepthBounds(2048)),
     xanadu::limitRow<&VqlCompileLimits::staticFunctorMaxWork>(
         limit::staticFunctorMaxWork, "work units",
         "work one static functor program may spend when its caller names no "
@@ -151,7 +156,7 @@ inline constexpr std::array kVqlCompileLimitRows{
     xanadu::limitRow<&VqlCompileLimits::frameEligibilityMaxDepth>(
         limit::frameEligibilityMaxDepth, "levels",
         "levels the frame-eligibility walk may nest",
-        "the walk recurses once per level"),
+        "the walk recurses once per level", xanadu::nativeDepthBounds(1024)),
     xanadu::limitRow<&VqlCompileLimits::frameEligibilityMaxWork>(
         limit::frameEligibilityMaxWork, "work units",
         "AST-node and copied-metadata units one bounded frame-eligibility "
@@ -162,15 +167,23 @@ inline constexpr std::array kVqlCompileLimitRows{
     xanadu::limitRow<&VqlCompileLimits::captureMaxDepth>(
         limit::captureMaxDepth, "levels",
         "levels the functor capture walk may nest",
-        "the walk recurses once per level"),
+        "the walk recurses once per level", xanadu::nativeDepthBounds(1536)),
     xanadu::limitRow<&VqlCompileLimits::shapeMaxFollowDepth>(
         limit::shapeMaxFollowDepth, "definitions",
         "definitions a shape is followed through to decide that a call "
         "returns one",
-        "a longer chain is treated as returning no shape; it is no stop"),
+        "a longer chain is treated as returning no shape; it is no stop",
+        xanadu::nativeDepthBounds(512)),
     xanadu::limitRow<&VqlCompileLimits::joinMaxPolicyBytes>(
         limit::joinMaxPolicyBytes, "bytes",
         "bytes one relation join key policy may name"),
+    xanadu::limitRow<&VqlCompileLimits::parseMaxNesting>(
+        limit::parseMaxNesting, "levels",
+        "how deeply one VQL query may nest (a bracket, a predicate, a "
+        "closure, a block or a type) before the parser refuses it",
+        "the parser, the compiler and the tree's destructor each recurse once "
+        "per level",
+        xanadu::nativeDepthBounds(2560)),
 };
 
 /// The snapshot the compiler reads where it checks. `EngineLimits::

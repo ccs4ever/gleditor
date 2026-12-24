@@ -10,6 +10,7 @@
 #define COMMON_XANADU_VICON_PARSER_HPP
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,7 @@ enum class ParseError : std::uint8_t {
   UnbalancedParen,
   UnbalancedBrace,
   UnbalancedScan, ///< `?` without a following expression
+  NestingTooDeep, ///< past `vicon.parse.max_nesting`
   MissingThen,
   MissingDo,
   MissingEnd,
@@ -36,6 +38,8 @@ struct ParseFailure {
   ParseError code{ParseError::UnexpectedToken};
   std::string detail;
   SourceLocation loc{};
+  /// The `system://settings` row a limit stop names, as data.
+  std::optional<std::string_view> limitKey;
 };
 
 class Parser {
@@ -79,6 +83,7 @@ private:
 
   std::vector<Token> tokens_;
   std::size_t pos_{0};
+  std::size_t nesting_{0}; ///< open `parseExpr` levels
 };
 
 } // namespace xanadu::vicon

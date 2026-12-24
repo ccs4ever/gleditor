@@ -13,6 +13,8 @@
 
 #include <argparse/argparse.hpp>
 
+#include "common/xanadu/limit_stop.hpp"
+
 namespace xanadu {
 
 namespace {
@@ -410,6 +412,11 @@ std::string namingTheRow(std::string message,
   return std::format("{} ({} = {}; raise it with --limit or in "
                      "system://settings)",
                      message, *key, numberText(*value));
+}
+
+std::string namingTheRow(const std::exception &error,
+                         const EngineLimits &limits) {
+  return namingTheRow(error.what(), limitKeyOf(error), limits);
 }
 
 } // namespace xanadu

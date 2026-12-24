@@ -1,5 +1,6 @@
 #include "publication_outbox.hpp"
 #include "author_catalog.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <lmdb.h>
 
@@ -413,7 +414,7 @@ struct PublicationOutbox::Impl {
   std::vector<PublicationJobStatus> visible;
   std::optional<std::uint16_t> port;
   std::string workerError;
-  std::jthread worker;
+  xanadu::StackThread worker;
 
   explicit Impl(Options value) : options(std::move(value)) {
     if (options.directory.empty() || options.retryInterval.count() <= 0)
@@ -449,7 +450,7 @@ struct PublicationOutbox::Impl {
     }
     if (rc != MDB_NOTFOUND) dbCheck(rc);
     refresh();
-    worker = std::jthread([this](std::stop_token stop) {
+    worker = xanadu::StackThread([this](std::stop_token stop) {
       try {
         work(stop);
       } catch (const std::exception &error) {

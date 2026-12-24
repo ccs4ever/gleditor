@@ -1,4 +1,5 @@
 #include "publication_subscriptions.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include "bencode.hpp"
 #include <algorithm>
@@ -90,7 +91,7 @@ struct PublicationSubscriptions::Impl {
   mutable std::mutex guard;
   mutable std::condition_variable changed;
   std::map<std::string, Job> jobs;
-  std::jthread worker;
+  xanadu::StackThread worker;
 
   static std::string encode(const Job &job) {
     const auto &s = job.status;
@@ -270,7 +271,7 @@ struct PublicationSubscriptions::Impl {
       if (rc != MDB_NOTFOUND) dbCheck(rc);
     }
     dbCheck(mdb_txn_commit(txn.release()));
-    worker = std::jthread([this](std::stop_token stop) { work(stop); });
+    worker = xanadu::StackThread([this](std::stop_token stop) { work(stop); });
   }
   void cancelPending(const std::string &id) {
     try {

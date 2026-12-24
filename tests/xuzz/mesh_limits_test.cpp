@@ -64,6 +64,9 @@ constexpr Seeded kMeshRows[]{
     {"mesh.syntax.max_tokens", 512},
     {"mesh.syntax.max_nesting", 64},
     {"mesh.syntax.max_artifact_nesting", 16},
+    {"mesh.result.max_vpl_enclosure", 64},
+    {"mesh.result.max_prolog_nesting", 512},
+    {"mesh.result.max_vlace_nesting", 512},
     {"mesh.syntax.max_dimension_name_bytes", 256},
     {"mesh.value.max_manifest_bytes", 4'194'304},
     {"mesh.value.max_payload_bytes", 67'108'864},
@@ -81,7 +84,7 @@ constexpr Seeded kMeshRows[]{
 };
 
 TEST(MeshLimitsTest, EveryMeshRowIsSeededWithTheConstantItReplaced) {
-  EXPECT_EQ(std::size(kMeshRows), 49U);
+  EXPECT_EQ(std::size(kMeshRows), 52U);
   const xanadu::EngineLimits defaults;
   for (const auto &[key, fallback] : kMeshRows) {
     const auto found = xanadu::findLimit(key);

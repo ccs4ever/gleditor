@@ -1,4 +1,5 @@
 #include "link_package_exchange.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include "bencode.hpp"
 #include <algorithm>
@@ -98,7 +99,7 @@ struct LinkPackageExchange::Impl {
   mutable std::condition_variable changed;
   std::map<std::string, Job> jobs;
   std::unique_ptr<PublicationTransport> publisher;
-  std::jthread worker;
+  xanadu::StackThread worker;
   static std::string encoded(const Job &job) {
     bencode::List keys;
     for (const auto &key : job.queried) keys.push_back(V::string(key));
@@ -260,7 +261,7 @@ struct LinkPackageExchange::Impl {
           job.status.phase = Phase::Superseded;
       }
     }
-    worker = std::jthread([this](std::stop_token stop) { run(stop); });
+    worker = xanadu::StackThread([this](std::stop_token stop) { run(stop); });
   }
   ~Impl() {
     {

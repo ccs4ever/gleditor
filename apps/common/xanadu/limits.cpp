@@ -141,6 +141,10 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::stdlib, zigzag::vortex::kStdLibLimitRows);
   add(entries, &EngineLimits::vql, vql::kVqlRunLimitRows);
   add(entries, &EngineLimits::vpl, vpl::kVplRunLimitRows);
+  add(entries, &EngineLimits::vplParse, vpl::kVplParseLimitRows);
+  add(entries, &EngineLimits::vprologParse, vprolog::kVprologParseLimitRows);
+  add(entries, &EngineLimits::viconParse, vicon::kViconParseLimitRows);
+  add(entries, &EngineLimits::nesting, kNestingLimitRows);
   add(entries, &EngineLimits::vlace, vlace::kVlaceLimitRows);
   // L3 rows, grouped.
   add(entries, &EngineLimits::vqlCompile, vql::kVqlCompileLimitRows);
@@ -466,6 +470,10 @@ void EngineLimits::applyMesh() const {
 void EngineLimits::applyLanguages() const {
   vql::vqlCompileSnapshot().set(vqlCompile);
   vlace::vlaceSnapshot().set(vlace);
+  vpl::vplParseSnapshot().set(vplParse);
+  vprolog::parseSnapshot().set(vprologParse);
+  vicon::parseSnapshot().set(viconParse);
+  nestingSnapshot().set(nesting);
   vagent::vagentSnapshot().set(vagent);
 }
 

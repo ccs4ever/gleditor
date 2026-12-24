@@ -6,6 +6,10 @@
 
 #include "common/xanadu/zigzag/config_lens.hpp"
 
+#include "common/xanadu/limit_stop.hpp"
+#include "common/xanadu/nesting_limits.hpp"
+#include "common/xanadu/parse_nesting.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -24,6 +28,10 @@ namespace {
 struct JsonParser {
   std::string_view t;
   std::size_t i{0};
+  /// Values open on the stack now: an array or an object holds its members
+  /// open, so a document of open brackets nests as deep as it is long. The
+  /// bound is the `config.json.max_nesting` row.
+  std::size_t depth{0};
 
   [[nodiscard]] std::unexpected<std::string> err(const char *what) const {
     return std::unexpected(std::string{what} + " at byte " + std::to_string(i));
@@ -41,6 +49,14 @@ struct JsonParser {
   }
 
   std::expected<JsonValue, std::string> value() {
+    const xanadu::NestingLevel level(depth);
+    if (const auto limit = xanadu::nestingSnapshot().get()->configJson;
+        level.exceeds(limit))
+      return std::unexpected(
+          xanadu::limitStopText("JSON nests too deeply",
+                                xanadu::nesting_key::configJson,
+                                static_cast<std::int64_t>(limit)) +
+          " at byte " + std::to_string(i));
     ws();
     if (i >= t.size()) {
       return err("unexpected end");

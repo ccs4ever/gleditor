@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "common/xanadu/parse_nesting.hpp"
 #include "common/xanadu/vlace/ast.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 
@@ -65,6 +66,11 @@ private:
   std::expected<Expr, ParseError> parseOpExpr(int minLevel);
   std::expected<Expr, ParseError> parseApp();
   std::expected<Expr, ParseError> parseAtom();
+  std::expected<Expr, ParseError> parseOperatorSection(SourceLocation loc);
+  std::expected<Expr, ParseError> parseTupleRest(Expr first,
+                                                 SourceLocation loc);
+  std::expected<Expr, ParseError> parseListLiteral(SourceLocation loc);
+  std::expected<Expr, ParseError> parseAtomLeaf(SourceLocation loc);
   std::expected<Expr, ParseError> parseLet(bool recursive);
   std::expected<Expr, ParseError> parseIf();
   std::expected<Expr, ParseError> parseCase();
@@ -73,9 +79,17 @@ private:
   std::expected<Pattern, ParseError> parsePattern();
   std::expected<Pattern, ParseError> parseAppPattern();
   std::expected<Pattern, ParseError> parseAtomPattern();
+  std::expected<Pattern, ParseError> parseTuplePatternRest(Pattern first,
+                                                           SourceLocation loc);
+  std::expected<Pattern, ParseError> parseListPattern(SourceLocation loc);
+  std::expected<Pattern, ParseError> parseAtomPatternLeaf(SourceLocation loc);
 
   std::expected<Type, ParseError> parseType();
   std::expected<Type, ParseError> parseAtomType();
+
+  /// The refusal to return when @p level is past the nesting bound.
+  [[nodiscard]] std::optional<ParseError>
+  tooDeep(const xanadu::NestingLevel &level) const;
 
   [[nodiscard]] std::optional<OpInfo> opInfo(std::string_view op) const;
   [[nodiscard]] bool atExprStart() const;

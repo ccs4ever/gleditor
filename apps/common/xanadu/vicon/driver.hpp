@@ -27,6 +27,8 @@ struct DriverError {
   std::string detail;
   SourceLocation loc{};
   std::string phase; ///< "parse" | "compile" | "run"
+  /// The `system://settings` row a limit stop names, as data.
+  std::optional<std::string_view> limitKey;
 };
 
 class Driver {

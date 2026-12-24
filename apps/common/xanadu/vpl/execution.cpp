@@ -1,5 +1,7 @@
 #include "common/xanadu/vpl/execution.hpp"
 
+#include "common/xanadu/limit_stop.hpp"
+
 #include <memory>
 #include <stdexcept>
 #include <unordered_set>
@@ -126,8 +128,9 @@ Executor::execute(std::string_view source, std::size_t maxCycles,
         source, {.optimize = optimize, .initialBindings = bindings_});
     return run(std::move(compiled), maxCycles);
   } catch (const std::exception &error) {
-    return std::unexpected(
-        ExecutionError{ExecutionError::Stage::Compile, error.what()});
+    return std::unexpected(ExecutionError{ExecutionError::Stage::Compile,
+                                          error.what(),
+                                          xanadu::limitKeyOf(error)});
   }
 }
 
@@ -158,7 +161,8 @@ std::expected<ExecutionResult, ExecutionError>
 Executor::run(CompilationResult compiled, std::size_t maxCycles) {
   if (!compiled.success) {
     return std::unexpected(ExecutionError{ExecutionError::Stage::Compile,
-                                          std::move(compiled.errorMessage)});
+                                          std::move(compiled.errorMessage),
+                                          compiled.limitKey});
   }
   if (!compiled.cursor || compiled.resultSlots.size() != 1) {
     return std::unexpected(ExecutionError{

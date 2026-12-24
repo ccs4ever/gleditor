@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/capture.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <curl/curl.h>
 #include <sqlite3.h>
@@ -935,7 +936,7 @@ std::optional<std::string> sourceProblem(const Source &source) {
 
 struct CaptureJob::Impl {
   mutable std::mutex mutex;
-  std::thread worker;
+  xanadu::StackThread worker;
   std::atomic_bool cancelRequested{};
   bool running{};
   std::optional<CaptureResult> completed;
@@ -957,7 +958,7 @@ bool CaptureJob::start(Source source) {
   impl_->running = true;
   try {
     impl_->worker =
-        std::thread([state = impl_.get(), source = std::move(source)] {
+        xanadu::StackThread([state = impl_.get(), source = std::move(source)] {
           CaptureResult result;
           try {
             result = capture(source, state->cancelRequested);

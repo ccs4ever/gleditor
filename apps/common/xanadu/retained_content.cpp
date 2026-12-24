@@ -1,4 +1,5 @@
 #include "retained_content.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -249,7 +250,7 @@ struct ContentRetention::Impl {
   std::uint64_t next{};
   bool busy{};
   bool stop{};
-  std::thread worker;
+  xanadu::StackThread worker;
 
   Impl() : worker([this] { run(); }) {}
   ~Impl() {

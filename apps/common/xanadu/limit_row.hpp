@@ -20,6 +20,8 @@
 #include <string_view>
 #include <type_traits>
 
+#include "common/xanadu/native_stack.hpp"
+
 namespace xanadu {
 
 /// The integer range a row accepts, both ends inclusive. A bound a setting
@@ -84,6 +86,29 @@ hostileBounds(const std::int64_t fallback,
               const std::int64_t min             = 1) {
   return {.min = min,
           .max = std::max(fallback * kHostileCeilingFactor, enforcedCeiling)};
+}
+
+/// The bounds of a row whose value is a depth the code reaches by native
+/// recursion (design/projects/limits-as-settings.md §3.5): `max` is the most
+/// levels that fit the native-stack budget when one level costs
+/// @p bytesPerLevel, the worst frame measured for the row, rounded up. The
+/// measurement is `tests/xuzz/native_stack_limits_test.cpp`, which fails when
+/// a level costs more than the number written here.
+///
+/// @p defaultDepth is the row's own default, for a row whose default already
+/// costs more than the budget: its `max` is the default, so no setting adds to
+/// it, and the test holds it to the whole stack instead of the budget. §3.5
+/// lists every such row. @p ceiling is a max the row already had (four times
+/// the default for a recursion over hostile input): the stack budget may only
+/// lower a max, never raise one.
+[[nodiscard]] consteval LimitBounds nativeDepthBounds(
+    const std::int64_t bytesPerLevel, const std::int64_t defaultDepth = 0,
+    const std::int64_t ceiling = std::numeric_limits<std::int64_t>::max()) {
+  return {.min = 1,
+          .max = std::min(ceiling, std::max(static_cast<std::int64_t>(
+                                                kNativeStackBudgetBytes) /
+                                                bytesPerLevel,
+                                            defaultDepth))};
 }
 
 namespace detail {

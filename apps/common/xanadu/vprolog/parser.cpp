@@ -6,13 +6,20 @@
 
 #include <sstream>
 
+#include "common/xanadu/parse_nesting.hpp"
+#include "common/xanadu/vprolog/parse_limits.hpp"
+
 namespace xanadu::vprolog {
 
 ParseError::ParseError(std::string_view message, SourceLocation loc)
+    : ParseError(message, loc, {}) {}
+
+ParseError::ParseError(std::string_view message, SourceLocation loc,
+                       std::string_view key)
     : std::runtime_error(std::string(message) + " at line " +
                          std::to_string(loc.line) + ", col " +
                          std::to_string(loc.column)),
-      loc_(loc) {}
+      xanadu::LimitKeyHolder(key), loc_(loc) {}
 
 namespace {
 
@@ -214,6 +221,14 @@ Clause Parser::parseClause() {
 
 Term Parser::parseTerm(int maxPrecedence) {
   Token tok = peek();
+  // Every cycle of the grammar (a bracket, an argument, a list element, an
+  // operand of an operator) passes here, so this one level is the whole bound.
+  const xanadu::NestingLevel level(nesting_);
+  const auto limit = parseSnapshot().get()->maxNesting;
+  if (level.exceeds(limit))
+    throw ParseError("Term nesting is deeper than " + std::to_string(limit) +
+                         " levels",
+                     tok.loc, kParseMaxNestingKey);
 
   // Prefix operator check
   auto prefOp = getPrefixOp(tok.kind);

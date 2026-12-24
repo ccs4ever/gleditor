@@ -429,7 +429,8 @@ int main(int argc, char *argv[]) {
       xanadu::vql::Parser parser(qStr);
       ast = parser.parseQuery();
     } catch (const xanadu::vql::ParseError &err) {
-      std::cerr << "Parse error: " << err.what() << "\n";
+      std::cerr << "Parse error: " << xanadu::namingTheRow(err, limits.get())
+                << "\n";
       return false;
     }
 
@@ -732,7 +733,8 @@ int main(int argc, char *argv[]) {
         auto ast = p.parseQuery();
         std::cout << xanadu::vql::AsciiVisualizer::renderAST(ast) << "\n";
       } catch (const std::exception &e) {
-        std::cerr << "Parse error: " << e.what() << "\n";
+        std::cerr << "Parse error: " << xanadu::namingTheRow(e, limits.get())
+                  << "\n";
       }
     } else if (line.starts_with(":asm ")) {
       std::string q = line.substr(5);

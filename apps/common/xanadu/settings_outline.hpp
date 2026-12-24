@@ -39,6 +39,8 @@ inline constexpr std::array kGroupPurposes{
     GroupPurpose{"vpl", "the VPL array language cycle budget"},
     GroupPurpose{"vlace", "the vlace functional language bounds"},
     GroupPurpose{"vprolog", "the Prolog front end bounds"},
+    GroupPurpose{"vicon", "the vicon goal-directed language bounds"},
+    GroupPurpose{"config", "JSON config documents read as lenses"},
     GroupPurpose{"vagent", "the vagent agent language policy limits"},
     GroupPurpose{"mesh", "the mesh network of Vortex programs"},
     GroupPurpose{"arena", "the ZigZag arena, its readers and decoders"},

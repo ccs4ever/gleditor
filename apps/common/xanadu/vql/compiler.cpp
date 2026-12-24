@@ -447,6 +447,7 @@ CompilationResult VQLCompiler::compile(std::string_view queryString,
         .generatedOpcodes = {},
         .disassembly      = "",
         .category         = QueryErrorCategory::Parse,
+        .limitKey         = xanadu::limitKeyOf(err),
     };
   }
 }

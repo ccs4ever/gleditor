@@ -140,9 +140,8 @@ struct ERecordUpdate { ///< r { f = e, ... }
 /// literal is not limited by it; it is a ':' spine walked iteratively.
 inline std::size_t maxExprNesting() { return exprNestingLimit(); }
 
-/// The parser's own bound, larger because a parse level costs far less stack
-/// than a lowering level, and large enough that lowering's guard stays the one
-/// a deeply nested but parseable program meets.
+/// The parser's own bound: the same row, applied to brackets, patterns and
+/// types as well as expressions.
 inline std::size_t maxParseNesting() { return parseNestingLimit(); }
 
 struct ExprNode {

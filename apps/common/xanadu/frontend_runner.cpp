@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "common/xanadu/limit_stop.hpp"
+#include "common/xanadu/nesting_limits.hpp"
 #include "common/xanadu/source_budget.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
@@ -57,8 +59,10 @@ std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
                                CellRef metadata, std::size_t depth = 0) {
   auto &arena = builder.arena();
   arena.consumeWork();
-  if (depth >= 64)
-    throw std::runtime_error("VPL enclosure nesting budget exhausted");
+  if (const auto limit = nestingSnapshot().get()->vplEnclosure; depth >= limit)
+    throw LimitStop("VPL enclosure nesting budget exhausted",
+                    nesting_key::vplEnclosure,
+                    static_cast<std::int64_t>(limit));
   if (view.isEnclosed()) {
     if (!view.enclosedView())
       throw std::runtime_error("VPL enclosure has no value");
@@ -120,8 +124,13 @@ LogicValue captureLogic(vprolog::Compiler &compiler, CellRef ref,
                         std::size_t limit) {
   auto &arena = compiler.core().arena();
   arena.consumeWork();
-  if (++cells > limit || active.size() >= 512)
+  if (++cells > limit)
     throw std::runtime_error("Prolog result cell budget exhausted");
+  if (const auto nesting = nestingSnapshot().get()->prologTerm;
+      active.size() >= nesting)
+    throw LimitStop("Prolog result nesting budget exhausted",
+                    nesting_key::prologTerm,
+                    static_cast<std::int64_t>(nesting));
   const auto dereferenced = compiler.stdlib().deref(ref);
   if (!dereferenced) {
     throw std::runtime_error("Prolog result refers to an invalid cell");
@@ -162,10 +171,11 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
                         std::unordered_map<const vlace::Value *, CellRef> &seen,
                         std::size_t depth = 0) {
   builder.arena().consumeWork();
-  if (depth >= 512)
-    throw std::runtime_error("Vlace result nesting budget exhausted");
+  if (const auto limit = nestingSnapshot().get()->vlaceValue; depth >= limit)
+    throw LimitStop("Vlace result nesting budget exhausted",
+                    nesting_key::vlaceValue, static_cast<std::int64_t>(limit));
   auto forced = compiler.forceValue(std::move(raw));
-  if (!forced) throw std::runtime_error(forced.error().detail);
+  if (!forced) refuse(forced.error().detail, forced.error().limitKey);
   const auto &v = *forced;
   if (!v) throw std::runtime_error("Empty Vlace result");
   if (auto found = seen.find(v.get()); found != seen.end())
@@ -223,7 +233,8 @@ public:
                 EvaluationBudget budget) const override {
     vpl::Executor executor(context.core, context.vm);
     auto execution = executor.execute(source, budget.maxCycles);
-    if (!execution) throw std::runtime_error(execution.error().message);
+    if (!execution)
+      refuse(execution.error().message, execution.error().limitKey);
     if (auto value = vplCell(result, execution->view, result.root()))
       result.append(tail, *value);
   }
@@ -248,7 +259,8 @@ public:
                                 {.mode      = vql::QueryExecutionMode::Vortex,
                                  .maxCycles = budget.maxCycles});
     const auto execution = executor.execute(source);
-    if (!execution) throw std::runtime_error(execution.error().message);
+    if (!execution)
+      refuse(execution.error().message, execution.error().limitKey);
     for (auto value : *execution) result.append(tail, value);
   }
 };
@@ -326,13 +338,13 @@ public:
     // The evaluator's arena limits bound VLACE; it takes no cycle budget.
     vlace::Parser parser(source);
     auto program = parser.parseProgram();
-    if (!program) throw std::runtime_error(program.error().detail);
+    if (!program) refuse(program.error().detail, program.error().limitKey);
     vlace::TypeChecker checker;
     auto type = checker.checkProgram(*program);
-    if (!type) throw std::runtime_error(type.error().detail);
+    if (!type) refuse(type.error().detail, type.error().limitKey);
     vlace::Compiler compiler(context.core, context.vm);
     auto value = compiler.evaluateProgram(*program);
-    if (!value) throw std::runtime_error(value.error().detail);
+    if (!value) refuse(value.error().detail, value.error().limitKey);
     std::unordered_map<const vlace::Value *, CellRef> seen;
     result.append(tail, materializeLace(result, compiler, *value, seen));
   }

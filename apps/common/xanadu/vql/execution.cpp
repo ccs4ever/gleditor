@@ -294,6 +294,7 @@ QueryExecutor::execute(const std::string_view source,
     return std::unexpected(QueryExecutionError{
         .category = QueryExecutionError::Category::Parse,
         .message  = error.what(),
+        .limitKey = xanadu::limitKeyOf(error),
     });
   } catch (const std::exception &error) {
     return std::unexpected(runtimeError(error));
@@ -326,7 +327,8 @@ QueryExecutor::execute(const QueryExpression &query,
     if (!eligibility)
       return std::unexpected(QueryExecutionError{
           .category = QueryExecutionError::Category::Compile,
-          .message  = eligibility.error().message});
+          .message  = eligibility.error().message,
+          .limitKey = eligibility.error().limitKey});
     validateSignatures(effectiveQuery);
   } catch (const TypeContractError &error) {
     return std::unexpected(QueryExecutionError{

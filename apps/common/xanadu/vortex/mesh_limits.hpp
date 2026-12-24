@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/limit_stop.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 
 namespace zigzag::vortex::mesh {
@@ -190,6 +191,10 @@ struct LimitStopError : std::runtime_error {
   if (const auto *stop = dynamic_cast<const LimitStopError *>(&error)) {
     return {stop->what(), stop->limit};
   }
+  // Any other bound that is a settings row (a parser's nesting) names its row
+  // by the type it was thrown as, never by its message.
+  if (const auto key = xanadu::limitKeyOf(error))
+    return MeshRefusal{std::string{error.what()}, *key};
   return MeshRefusal{std::string{error.what()}};
 }
 
@@ -452,7 +457,8 @@ inline constexpr std::array kSyntaxLimitRows{
         limit::syntaxMaxArtifactNesting, "levels",
         "container nesting one sealed artifact may have; the decoder "
         "recurses, so it is bounded by the bencode decoder's own depth",
-        "native stack grows with the depth", {.max = 128}),
+        "native stack grows with the depth",
+        xanadu::nativeDepthBounds(2048, 0, 128)),
     xanadu::limitRow<&SyntaxLimits::dimensionNameBytes>(
         limit::syntaxMaxDimensionName, "bytes",
         "the length of a dimension name in a sealed artifact"),
