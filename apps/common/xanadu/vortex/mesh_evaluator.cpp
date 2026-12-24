@@ -714,12 +714,15 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
   try {
     auto context = std::make_unique<WorkerContext>(snapshot, reader);
     auto &arena  = context->arena;
-    if (arena.cellCount() >= budget.maxCells)
+    // The budget is what the program may add: the library's own cells and
+    // text do not count against it.
+    const auto genesis = arena.cellCount();
+    if (budget.maxCells >= ephemeralBit - genesis)
       return std::unexpected(
-          "Evaluation cell budget is smaller than runtime genesis");
-    arena.setExecutionLimits(static_cast<std::uint32_t>(budget.maxCells),
-                             budget.maxCycles,
-                             arena.scratchBytes() + budget.maxOutputBytes);
+          "Evaluation budgets must be positive and representable");
+    arena.setExecutionLimits(
+        static_cast<std::uint32_t>(genesis + budget.maxCells), budget.maxCycles,
+        arena.scratchBytes() + budget.maxOutputBytes);
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
     CellRef tail = root;

@@ -787,6 +787,50 @@ TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
             std::vector<std::int64_t>{3});
 }
 
+TEST(PolyglotModuleTest, ALanguagesOwnFunctionTakesAConditionAStageOrAMemory) {
+  // std:contract, std:pipeline and std:memoize take a function as the
+  // language makes one and answer another it calls the same way.
+  Polyglot f;
+  EXPECT_EQ(f.vlace("import \"std:memoize\" (memoize);\n"
+                    "let triple = memoize (fn x => x * 3) in "
+                    "triple 4 + triple 4"),
+            "24");
+  const std::string positive = "import \"std:contract\" (requires);\n"
+                               "half = requires (fn x => x > 0) "
+                               "\"half needs a positive number\" "
+                               "(fn x => x / 2);\n";
+  EXPECT_EQ(f.vlace(positive + "half 8"), "4");
+  EXPECT_NE(
+      f.vlace(positive + "half (0 - 8)").find("half needs a positive number"),
+      std::string::npos);
+  EXPECT_EQ(f.vlace("import \"std:pipeline\" (after);\n"
+                    "(after (fn x => x + 1) (fn x => x * 3)) 5"),
+            "16");
+
+  const auto query = publishVql(
+      f,
+      "import \"std:list\" (map, sort, range); import \"std:vql\" (compare); "
+      "import \"std:memoize\" (memoize); "
+      "import \"std:contract\" (requires); import \"std:pipeline\" (before); "
+      "def next($n) := map(\\($x) $x + 1, range($n)); "
+      "def down($n) := sort(\\($x, $y) compare($y, $x), range($n)); "
+      "def kept($n) := (memoize(\\($x, $y) $x + $y))($n, 3) + 0; "
+      "def small($n) := (requires(\\($x) $x > 0, \"positive\", "
+      "\\($x) $x + 1))($n) + 0; "
+      "def late($n) := (before(1, \\($x) $x + 10, \\($x) $x + 1))($n) + 0; "
+      "##",
+      "lib:vql", {"next", "down", "kept", "small", "late"});
+  const auto at      = f.instantiate(query);
+  const auto answers = [&](const std::string &name) {
+    return f.call(query, at, "lib:vql", name, {abi::Value{std::int64_t{4}}});
+  };
+  EXPECT_EQ(answers("next"), (std::vector<std::int64_t>{2, 3, 4, 5}));
+  EXPECT_EQ(answers("down"), (std::vector<std::int64_t>{4, 3, 2, 1}));
+  EXPECT_EQ(answers("kept"), std::vector<std::int64_t>{7});
+  EXPECT_EQ(answers("small"), std::vector<std::int64_t>{5});
+  EXPECT_EQ(answers("late"), std::vector<std::int64_t>{15});
+}
+
 /// A VLACE module published in both contexts, so a module built in the
 /// source context can import it: built twice on a third core before either
 /// publication, so the two are one module, and each finished into its

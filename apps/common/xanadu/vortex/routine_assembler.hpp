@@ -48,6 +48,9 @@ public:
   CellRef listArgument();
   /// All arguments from here on, as one stream. The last port.
   CellRef restArguments();
+  /// A value the function was made with (closure()), one cell or none. Before
+  /// every argument.
+  CellRef capture();
   /// The routine's one answer, a cell; left unwritten, the answer is absent.
   CellRef result();
   /// The routine's one answer, a list: an empty stream to append to.
@@ -95,7 +98,22 @@ public:
   /// Applies the function @p fn to @p arguments; a register naming its
   /// answer, the first where the function answers a stream, as a function
   /// written in VQL does.
-  CellRef apply(CellRef fn, std::initializer_list<CellRef> arguments);
+  /// @p single stops the run when the function answers more than one value.
+  CellRef apply(CellRef fn, std::initializer_list<CellRef> arguments,
+                bool single = false) {
+    return apply(fn, std::span<const CellRef>{arguments}, single);
+  }
+  CellRef apply(CellRef fn, std::span<const CellRef> arguments,
+                bool single = false);
+  /// apply() in two halves, for a routine with several calls and one place
+  /// that reads the answer: the call, whose answer stands in @p answer as the
+  /// function gave it, and the reading.
+  void applyInto(CellRef answer, CellRef fn,
+                 std::span<const CellRef> arguments);
+  CellRef firstAnswer(CellRef answer, bool single);
+  /// A register naming a new function: the routine @p descriptor, whose
+  /// capture()s are the cells @p captured name now.
+  CellRef closure(CellRef descriptor, std::span<const CellRef> captured);
   /// Applies the function @p fn, of no arguments, for its first answer only:
   /// a register naming it, absent when the function answers nothing or fails.
   CellRef firstOf(CellRef fn);
@@ -142,6 +160,7 @@ private:
   std::vector<CellRef> locals_;
   std::vector<FramePort> arguments_;
   std::vector<FramePort> results_;
+  std::size_t captures_{0};
   std::size_t required_{0};
   bool rest_{false};
 };

@@ -923,7 +923,9 @@ cache pin. This closes the old permissive default, under which a memo hit could 
 output-less `New`, a `Linked`, a `Unify` or a `FieldSet` and lose the control, state or identity
 effect.
 
-Operations opt in to memoization through a standardized Vortex wrapper:
+A function opts in through `std:memoize` (§7.2), whose table has the shape of §6.1 with its entries
+on the table's cell, so the memory goes when the function does. An operation opts in through a
+standardized wrapper:
 
 1. **Cache Lookup**: When the operation is invoked with input operands $I_1, I_2, \dots$:
    - The wrapper resolves the pin cursor via its name on `d.pinning-cursors`.
@@ -1018,15 +1020,38 @@ graph TD
 The core modules are the rows of `kInstallerModules` (`vortex_stdlib.cpp`). Their routines are
 Vortex code, written with `RoutineAssembler`: an entry is a frame, or a closure descriptor when an
 argument may be left out, so any language calls one as it calls its own procedure and a routine may
-call itself. `std:memoize` and `std:collections` were removed: their exports ran and never answered,
-and only tests called the C++ helpers beside them. The modules this section specifies:
+call itself. `std:collections` was removed: its exports ran and never answered. The modules this
+section specifies:
 
 1. **`std:contract`**: Supplies reusable assertion and invariant templates for `-d.contract`
    (preconditions) and `+d.contract` (postconditions). Exports `require_positive`,
    `require_non_negative`, and `require_non_empty`.
 
+   A program puts the same conditions on a function of its own with `requires(rule, message, fn)`,
+   `ensures(rule, message, fn)` and `ensures_of(rule, message, fn)`. Each answers a function called
+   as `fn` is. `requires` asks `rule` of the arguments before the call, `ensures` asks it of the
+   answer, and `ensures_of` of the answer followed by the arguments; the run stops with `message`
+   when it answers false. `check(rule, message, value)` answers `value` when the rule holds of it.
+
 1. **`std:pipeline`**: Standard parameter preprocessors and postprocessors for `+d.spin` pipelines.
    Exports `trim`, `to_lower`, and `to_upper`.
+
+   For a function: `before(position, stage, fn)` passes the argument at `position` (from 1) through
+   the function `stage` first, `after(stage, fn)` passes the answer through it, and
+   `through(stages, value)` passes one value through a list of functions.
+
+1. **`std:memoize`**: §6 for a function. `memoize(fn)` answers a function that keeps the answers of
+   its last 100 calls. `table(most)` makes a table of another size, `memoize_in(table, fn)` uses it,
+   `size(table)` counts its answers and `forget(table)` drops them. The arguments of two calls are
+   the same when Prolog's standard order calls them equal, so `1`, `1.0` and `"1"` differ;
+   `memoize_by(rule, table, fn)` takes any compare rule instead. A key is content and never which
+   cell holds it, so memoize only a function whose answer depends on the values it is given.
+   The table is searched from the answer used last, about 20 instructions for each entry passed, so
+   it pays for a function that does a good deal more than that.
+
+   A wrapped function takes up to eight arguments, each one value, and answers one value; the run
+   stops with a message where the function answers a list. Wrappers nest, since each answers a
+   function. They work wherever a language can pass a function of its own: VQL and VLACE today.
 
 1. **`std:functional`**: Higher-order combinators over ranks. A rank is named by its first cell, and
    an empty rank by no cell. A function argument is a closure or a descriptor:

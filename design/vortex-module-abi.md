@@ -4219,10 +4219,9 @@ OAF-8 landed these:
   already on the rank under another path is refused as `IdentityMismatch`. The kind follows the
   stdlib's registration: a native routine is a `HostRoutine`, a cell with wing parameters a wing
   `Routine`, anything else `Data`. `abi::installModule` is a host catalog's one call.
-- **The core stdlib.** `VortexStdLib::bootstrap` installs the 14 core modules of `kInstallerModules`
-  through installers (12 since `std:memoize` and `std:collections`, whose exports never answered,
-  were removed). Of the 119 `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo`
-  calls on them and 20 left with the UI, bridge, and application builders, whose catalogs are
+- **The core stdlib.** `VortexStdLib::bootstrap` installs the 15 core modules of `kInstallerModules`
+  through installers (`std:collections`, whose exports never answered, was removed). Of the 119
+  `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo` calls on them and 20 left with the UI, bridge, and application builders, whose catalogs are
   tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds every
   module by path and id and writes nothing. A module whose generation is already on the rank (a base
   the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog and

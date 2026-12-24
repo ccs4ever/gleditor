@@ -430,6 +430,16 @@ private:
   void buildStringModule(abi::ModuleInstaller &mod);
   void buildContractModule(abi::ModuleInstaller &mod);
   void buildPipelineModule(abi::ModuleInstaller &mod);
+  void buildContractFunctions(abi::ModuleInstaller &mod);
+  void buildPipelineFunctions(abi::ModuleInstaller &mod);
+  void buildMemoizeModule(abi::ModuleInstaller &mod);
+  /// A frame that applies a function to the values of a list; each module of
+  /// wrappers holds its own, named for @p path.
+  CellRef applyToList(const std::string &path);
+  /// Exports as @p name a function of @p count values that answers the
+  /// closure @p descriptor over them.
+  void exportWrapper(abi::ModuleInstaller &mod, std::string_view name,
+                     CellRef descriptor, std::size_t count);
   void buildFunctionalModule(abi::ModuleInstaller &mod);
   void buildLogicModule(abi::ModuleInstaller &mod);
   void buildGoalModule(abi::ModuleInstaller &mod);
@@ -438,6 +448,9 @@ private:
   void buildListModule(abi::ModuleInstaller &mod);
   void buildOrderRoutines(abi::ModuleInstaller &mod);
   void buildTermOrder(abi::ModuleInstaller &mod);
+  /// A frame that answers the standard order of two terms, as std:logic's
+  /// compare; each module that calls it holds its own.
+  CellRef termOrder();
   void buildTermRoutines(abi::ModuleInstaller &mod, CellRef compare);
   void buildQueryModule(abi::ModuleInstaller &mod);
   void buildZigzagModule(abi::ModuleInstaller &mod);
