@@ -1624,6 +1624,14 @@ int XuzzApp::run(const int argc, char **argv) {
   }
   zigzagPresentation->setPresentationTransformResolver(
       [&views] { return views.presentationTransform(); });
+  // The slice alone draws no card under the minimap.
+  zigzagPresentation->setKeepClearResolver(
+      [&overview](const gleditor::ui::UiMetrics &metrics) {
+        std::vector<gleditor::ui::Rect> out;
+        if (const auto bounds = overview.occupiedBounds(metrics))
+          out.push_back(*bounds);
+        return out;
+      });
 
   // A projected source becomes the slice view: the contributor owns the
   // session and re-adopts it into the visualizer whenever the source
