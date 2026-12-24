@@ -2026,9 +2026,17 @@ LambdaParam Parser::parseLambdaParam() {
   }
 
   std::shared_ptr<TypeExpr> type = nullptr;
+  bool isLazy                    = false;
   if (!std::holds_alternative<DestructurePattern>(target) &&
       match(TokenKind::Colon)) {
-    type = std::make_shared<TypeExpr>(parseTypeExpr());
+    // `lazy` is a word only here, before a type or in place of one.
+    if (check(TokenKind::Identifier) && current_.text == "lazy") {
+      advance();
+      isLazy = true;
+    }
+    if (!isLazy || check(TokenKind::Identifier) ||
+        check(TokenKind::OpenBrace) || check(TokenKind::OpenParen))
+      type = std::make_shared<TypeExpr>(parseTypeExpr());
   }
 
   std::shared_ptr<ValueExpr> defVal = nullptr;
@@ -2044,6 +2052,7 @@ LambdaParam Parser::parseLambdaParam() {
       .type         = std::move(type),
       .defaultValue = std::move(defVal),
       .isVariadic   = isVariadic,
+      .isLazy       = isLazy,
   };
 }
 

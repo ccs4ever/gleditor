@@ -198,6 +198,10 @@ exportCallable(LowerContext &ctx, std::string_view name,
 /// arguments, a list `.` and `[]`, a scalar itself.
 [[nodiscard]] Lowered<Operand> toForeign(LowerContext &ctx, Operand value,
                                          SourceLocation loc);
+/// toForeign for a callee that takes a lazy value: the same term, made as far
+/// as the callee reads it.
+[[nodiscard]] Lowered<Operand> toForeignLazily(LowerContext &ctx,
+                                               Operand value);
 /// The VLACE value of a cell another frontend handed over, toForeign's
 /// inverse: a term with arguments is the constructor of its name.
 [[nodiscard]] Lowered<Operand> fromForeign(LowerContext &ctx, Operand value,
@@ -245,6 +249,10 @@ captureOperand(LowerContext &ctx, const ScopeHit &hit, SourceLocation loc);
 /// A register for @p e that is evaluated later: the value itself when its form
 /// is statically WHNF, otherwise a fresh thunk capturing what @p e needs.
 [[nodiscard]] Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e);
+/// Whether a top-level name is @p name, and whether this program declares it
+/// itself (an import binds one it does not).
+[[nodiscard]] bool isTopLevel(LowerContext &ctx, std::string_view name);
+[[nodiscard]] bool isDeclaredHere(LowerContext &ctx, std::string_view name);
 /// Emit the shared `force` frame call on @p value; the result is in WHNF.
 [[nodiscard]] Lowered<Operand> forceOperand(LowerContext &ctx, Operand value,
                                             SourceLocation loc);
@@ -432,6 +440,12 @@ inline constexpr std::string_view preludePath = "std:fun";
 /// build. nullopt for a name no import bound so.
 [[nodiscard]] std::optional<Lowered<Operand>>
 lowerForeignVerb(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// `take n (g x)`, `head (g x)`, `any p (g x)`, `fold f z (g x)` and
+/// `length (g x)`, where g is another frontend's generator: its answers are
+/// read as they come, and it runs only as far as they are needed. Nothing when
+/// @p e is no such application.
+[[nodiscard]] std::optional<Lowered<Operand>>
+lowerBoundedForm(LowerContext &ctx, const ExprNode &e);
 /// Whether an `import` bound under @p name a Vprolog predicate of @p arity.
 [[nodiscard]] bool isImportedPredicate(LowerContext &ctx, std::string_view name,
                                        std::size_t arity);

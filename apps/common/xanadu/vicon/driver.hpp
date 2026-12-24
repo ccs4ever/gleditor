@@ -83,6 +83,13 @@ private:
     zigzag::vortex::VortexCore core{arena};
     zigzag::vortex::VortexVM vm{core};
   };
+  /// Whether the program's cursor needs the VM's streams from its start: a
+  /// call of an import passes its arguments in them, and a delayed expression
+  /// holds what it captured in them.
+  [[nodiscard]] bool ownsStreams() const {
+    return program_.importing || program_.takesLazy;
+  }
+
   /// The core and VM of a driver that was given none.
   std::unique_ptr<Machine> own_;
   zigzag::vortex::VortexCore &core_;

@@ -20,7 +20,11 @@ namespace xanadu::vagent {
 // argument and the result an Int, the way the other frontends type a foreign
 // export they know only by arity.
 struct ImportedExport {
-  std::size_t arity{0};
+  /// The type of each argument, and of the answer.
+  std::vector<Type> parameters;
+  Type result;
+  /// Its module gives it a type without an effect.
+  bool pure{false};
   // A Vprolog predicate: a call passes every argument, `_` for the one it
   // asks for, or none to ask whether the predicate holds.
   bool predicate{false};

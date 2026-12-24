@@ -25,7 +25,7 @@ std::expected<void, DriverError> Driver::start(std::string_view source) {
   auto &vm = compiler_.vm();
   vm.clearChoicePoints();
   if (cursor_) vm.setCursorOpcode(*cursor_, std::nullopt);
-  if (program_.importing) vm.setStreamOwner(std::nullopt);
+  if (ownsStreams()) vm.setStreamOwner(std::nullopt);
   cursor_.reset();
   failure_.reset();
   started_     = false;
@@ -51,7 +51,7 @@ std::optional<zigzag::CellRef> Driver::resume() {
   auto &vm = compiler_.vm();
   if (!cursor_) {
     cursor_ = vm.spawnCursor(program_.entry, "vicon");
-    if (program_.importing) vm.setStreamOwner(cursor_);
+    if (ownsStreams()) vm.setStreamOwner(cursor_);
     vm.pushChoicePoint(*cursor_, compiler_.stdlib().goalSentinelOp());
   } else {
     vm.setCursorOpcode(*cursor_, program_.failOp);
@@ -74,7 +74,7 @@ std::optional<zigzag::CellRef> Driver::resume() {
   }
   vm.clearChoicePoints();
   vm.setCursorOpcode(*cursor_, std::nullopt);
-  if (program_.importing) vm.setStreamOwner(std::nullopt);
+  if (ownsStreams()) vm.setStreamOwner(std::nullopt);
   exhausted_ = true;
   return std::nullopt;
 }
@@ -108,11 +108,11 @@ Driver::runAll(std::string_view source) {
 }
 
 std::string Driver::render(zigzag::CellRef cell) const {
-  const auto value = core_.render(cell);
-  if (!value)
+  if (!core_.render(cell))
     throw std::invalid_argument("cannot render absent cell " +
                                 std::to_string(cell));
-  return zigzag::vortex::resultText(*value);
+  // A term is held as a reference to it; any other reference names a cell.
+  return zigzag::vortex::heldText(core_, cell);
 }
 
 std::string Driver::formatError(const DriverError &e) {

@@ -220,6 +220,10 @@ struct ForeignPredicate {
   std::optional<CellRef> binding;
   /// The callee runs from an instance's image, so only a binding reaches it.
   bool image{false};
+  /// The callee can answer lazily, one item for each retry.
+  bool lazyAnswers{false};
+  /// Per actual: the callee takes an unevaluated value there. May be shorter.
+  std::vector<bool> lazyFormals;
   /// Another logic module's predicate: the goal passes every argument as the
   /// term it is and has no answer argument, since the callee unifies with
   /// the goal's own variables. The goal succeeds once per solution.
@@ -262,6 +266,11 @@ struct CompileContext {
   std::optional<std::unordered_set<std::string>> mentions;
   /// Imported callables called as predicates, by their goal's key.
   std::unordered_map<PredicateKey, ForeignPredicate, PredicateKeyHash> foreign;
+  /// Whether a goal may meet a lazy value (ext.lazy): unification then forces
+  /// one it meets (UnifyLazy), and what reads a term evaluates it first. Set
+  /// when this core has a dimension for lazy values, so a program on a core
+  /// where nothing is lazy compiles exactly as it always did.
+  bool lazy{false};
 };
 
 /// Forward-emission cursor. Empty until the first op is appended.
@@ -361,6 +370,12 @@ CellRef emitTerm(CompileContext &ctx, FrameScope &scope, Chain &chain,
 void emitUnifyOrFail(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      CellRef a, CellRef b);
 
+/// The value of the cell in @p slot, evaluated: to its outermost layer, or,
+/// with @p deep, every part of it. @p slot itself where nothing is lazy.
+/// A lazy value whose goal fails fails here.
+CellRef emitForced(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                   CellRef slot, bool deep);
+
 /// Appends `Not; Branch -> failOp` on the Bool in @p ok.
 void emitFailUnless(CompileContext &ctx, FrameScope &scope, Chain &chain,
                     CellRef ok);
@@ -421,6 +436,24 @@ NegationScope openNegationScope(CompileContext &ctx, FrameScope &scope,
 void closeNegationScope(FrameScope &scope, const NegationScope &negation);
 /// Appends `Cut barrier` for an explicit barrier slot (negation's final cut).
 CellRef emitCutTo(CompileContext &ctx, Chain &chain, CellRef barrier);
+/// The Fail op a frame's failing tests branch to, one for each frame.
+[[nodiscard]] CellRef makeFailOp(CompileContext &ctx);
+
+// -- Lazy values (ext.lazy, logic_lazy.cpp) -----------------------------------
+
+/// lazy/2 and lazy_value/1, unless the program has clauses of its own for
+/// them.
+[[nodiscard]] bool isLazyGoal(const PredicateKey &key);
+/// `lazy(X, Goal)` unifies X with a value that is not computed yet: the first
+/// time something reads it, Goal runs to its first solution, which must bind
+/// X. When it fails, whatever read the value fails. `lazy_value(X)` holds for
+/// such a value that nothing has read yet, and does not read it.
+void emitLazyGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const PredicateKey &key, CellRef goal);
+/// Whether what @p slot holds, dereferenced, is a lazy value not evaluated
+/// yet: a slot for BranchFalse to read.
+[[nodiscard]] CellRef emitIsUnevaluated(CompileContext &ctx, FrameScope &scope,
+                                        Chain &chain, CellRef slot);
 
 // -- Query lowering and driving (Owner: P1, logic_compile_core.cpp) -----------
 
@@ -574,6 +607,11 @@ enum class PredicateOrigin : std::uint8_t { Program, Library };
 [[nodiscard]] std::optional<PredicateOrigin>
 predicateOrigin(const CompileContext &ctx, const PredicateKey &key,
                 bool fromLibrary);
+
+/// The goals in the clauses of @p key in @p origin, clause by clause.
+[[nodiscard]] std::vector<CellRef> goalsOfClauses(const CompileContext &ctx,
+                                                  const PredicateKey &key,
+                                                  PredicateOrigin origin);
 
 /// Emits `InvokeFrame descriptor, args...` for @p goal, compiling the
 /// predicate's frame first if it is not in ctx.frames.

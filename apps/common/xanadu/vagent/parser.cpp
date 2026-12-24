@@ -823,6 +823,15 @@ ExprPtr Parser::prefix() {
     result->children.push_back(expression(token.text == "not" ? 6 : 11));
     return finish(std::move(result));
   }
+  // `lazy e` and `force e` (ext.lazy). No declaration may have either name, so
+  // here each is the operator. Like `not`, each takes everything up to a `|`,
+  // a `to`, an assignment or a `&`.
+  if (word("lazy") || word("force")) {
+    take();
+    auto result = make(ExprKind::Unary, token.loc, token.text);
+    result->children.push_back(expression(6));
+    return finish(std::move(result));
+  }
   return postfix(primary());
 }
 

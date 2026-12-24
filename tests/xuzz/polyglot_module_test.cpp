@@ -14,6 +14,8 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -25,6 +27,7 @@
 #include <vector>
 
 #include "../support/vortex_abi_fixture.hpp"
+#include "common/xanadu/identity/standard_crypto_engine.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/module.hpp"
@@ -35,6 +38,7 @@
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/module_revocation.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
@@ -94,6 +98,7 @@ void enable(AbiFixture &f) {
   f.runtime->enableExtension(
       std::string{zigzag::vortex::kLinkedCallsExtension});
   f.runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+  f.runtime->enableExtension(std::string{zigzag::vortex::kLazyExtension});
   f.runtime->registerPayloadSchema(
       std::string{xanadu::vagent::kDeclarationsPayload},
       xanadu::vagent::kDeclarationsPayloadVersion);
@@ -1110,11 +1115,11 @@ TEST(PolyglotModuleTest, AVlaceAnswerComesBackFullyEvaluated) {
 }
 
 TEST(PolyglotModuleTest, TheDeepNodeSettingBoundsAVlaceAnswer) {
-  // vortex.lazy.max_deep_nodes, as the building VM holds it, bounds how many
+  // vortex.lazy.max_deep_nodes, as the running VM holds it, bounds how many
   // parts an answer may have: here 50, so 20 elements (40 parts) come back
   // and 100 do not.
   Polyglot f;
-  f.source.vm.setLazyLimits({.maxDeepNodes = 50});
+  f.vm.setLazyLimits({.maxDeepNodes = 50});
   const auto fun = f.sourceFun(
       "upto n = if n == 0 then [] else n : upto (n - 1);\n", "vlace:bounded");
   const auto at = f.instantiate(fun);
@@ -1662,6 +1667,14 @@ TEST(PolyglotModuleTest, AVlaceListParameterTakesEveryValueAsOneList) {
             Texts{"6"});
 }
 
+TEST(PolyglotModuleTest, AnImportedPredicateNamedLazyIsCalled) {
+  Facts f;
+  std::ignore =
+      publishVql(f, "def lazy($x) := $x + 1; ##", "vql:named", {"lazy"});
+  EXPECT_EQ(prolog(f, ":- import(\"vql:named\", [lazy]).\n", "lazy(1, X)"),
+            Texts{"2"});
+}
+
 TEST(PolyglotModuleTest, ABooleanIsVprologsTrueOrFalse) {
   Facts f;
   std::ignore = publishVql(f,
@@ -1762,6 +1775,661 @@ TEST(PolyglotModuleTest, AnActionOfVlaceRunsWhenAnotherLanguageCallsIt) {
   EXPECT_EQ(console.taken(), "hello vpl\n");
   EXPECT_EQ(f.vpl("import 'lib:greet' (greet echo)\necho '? '"), Answers{6});
   EXPECT_EQ(console.taken(), "? Ada\n");
+}
+
+// -- Lazy answers (ext.lazy) --------------------------------------------------
+
+/// vlace:lazy: lists with no end, whole and inside a value, and an answer with
+/// a part nobody may look at.
+constexpr std::string_view kLazyFun = "nats n = n : nats (n + 1);\n"
+                                      "nested n = [nats n];\n"
+                                      "partly n = (n, 1 / 0);\n"
+                                      "pick c a b = if c == 0 then a else b;\n";
+
+/// 1 to @p count, as the text a front end prints.
+std::vector<std::string> countTo(const int count) {
+  std::vector<std::string> out;
+  for (int i = 1; i <= count; ++i) out.push_back(std::to_string(i));
+  return out;
+}
+
+/// Publishes the VLACE module @p program at @p path in @p f.
+Published publishFun(AbiFixture &f, const std::string_view program,
+                     const std::string &path) {
+  xanadu::vlace::Compiler compiler{f.core, f.vm};
+  xanadu::vlace::Parser parser(program);
+  const auto prog = parser.parseProgram();
+  if (!prog) throw std::runtime_error(prog.error().detail);
+  auto module = compiler.moduleOf(*prog, path, "1");
+  if (!module) throw std::runtime_error(module.error().detail);
+  return publish(f, *module);
+}
+
+struct LazyPolyglot : Polyglot {
+  LazyPolyglot() {
+    std::ignore = publishFun(*this, kLazyFun, "vlace:lazy");
+    std::ignore = publishFun(source, kLazyFun, "vlace:lazy");
+    vm.installWriteGuard();
+  }
+
+  /// What a plain Vicon program over the module gives, @p most results.
+  std::vector<std::string> icon(const std::string &source,
+                                const std::size_t most = 30) {
+    xanadu::vicon::Compiler compiler(core, vm);
+    auto program = compiler.compileSource(
+        "import \"vlace:lazy\" (nats, nested, partly, pick)\n" + source);
+    if (!program) return {program.error().detail};
+    std::vector<std::string> out;
+    const CellRef cursor = vm.spawnCursor(program->entry, "vicon:lazy");
+    while (out.size() < most) {
+      const auto run = vm.run(cursor, 2'000'000);
+      if (!run.success) {
+        if (!run.errorMessage.contains("no remaining choice points"))
+          out.push_back(run.errorMessage);
+        break;
+      }
+      if (vm.getCursorOpcode(cursor) != program->haltOp) break;
+      out.push_back(zigzag::vortex::heldText(core, program->resultCell));
+      vm.setCursorOpcode(cursor, program->failOp);
+    }
+    vm.clearChoicePoints();
+    vm.setCursorOpcode(cursor, std::nullopt);
+    vm.setStreamOwner(std::nullopt);
+    return out;
+  }
+
+  /// X of each solution of a plain Vprolog query over the module.
+  std::vector<std::string> prolog(const std::string &clauses,
+                                  const std::string &goal,
+                                  const std::size_t most = 30) {
+    xanadu::vprolog::Compiler compiler(core, vm);
+    const std::string program =
+        ":- import(\"vlace:lazy\", [nats, nested, partly, pick]).\n" + clauses;
+    xanadu::vprolog::Parser parser(program);
+    compiler.compileProgram(parser.parseProgram());
+    std::vector<std::string> out;
+    for (const auto &solution :
+         compiler.solve(compiler.compileQuery(goal), most))
+      if (const auto x = solution.formatted.find("X");
+          x != solution.formatted.end())
+        out.push_back(x->second);
+    return out;
+  }
+};
+
+TEST(PolyglotLazyTest, ViconReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.icon("nats(1) \\ 20"), countTo(20));
+  // A list inside an answer is one value, and `!` gives its elements.
+  EXPECT_EQ(f.icon("(!nested(1)) \\ 20"), countTo(20));
+  EXPECT_EQ(f.icon("xs := nested(5)\n((!xs) + (!xs)) \\ 3"),
+            (std::vector<std::string>{"10", "11", "12"}));
+  // A part nothing looks at is never computed.
+  EXPECT_EQ(f.icon("(!partly(7)) \\ 1"), std::vector<std::string>{"7"});
+}
+
+TEST(PolyglotLazyTest, VprologReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.prolog("", "nats(1, X)", 20), countTo(20));
+  EXPECT_EQ(f.prolog("", "nested(1, _Xs), member(X, _Xs)", 20), countTo(20));
+  EXPECT_EQ(f.prolog("from(N, X) :- nested(N, Xs), member(X, Xs).\n",
+                     "from(1, X)", 20),
+            countTo(20));
+  EXPECT_EQ(
+      f.prolog("first(N, X) :- partly(N, 'Tuple'(X, _)).\n", "first(7, X)"),
+      std::vector<std::string>{"7"});
+  EXPECT_EQ(f.prolog("", "nested(3, [A, B | _]), X is A * B"),
+            std::vector<std::string>{"12"});
+}
+
+TEST(PolyglotLazyTest, VqlReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  const auto lib = publishVql(f,
+                              "import \"vlace:lazy\" (nats, partly); "
+                              "def head($a) := first(##/nats($a)); "
+                              "def twenty($a) := ##/nats($a)[1,20]; "
+                              "def late($a) := ##/nats($a)[. > 4][1,3]; "
+                              "##",
+                              "lib:lazy", {"head", "twenty", "late"});
+  const auto at  = f.instantiate(lib);
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  EXPECT_EQ(f.call(lib, at, "lib:lazy", "head", one),
+            std::vector<std::int64_t>{1});
+  std::vector<std::int64_t> twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(f.call(lib, at, "lib:lazy", "twenty", one), twenty);
+  EXPECT_EQ(f.call(lib, at, "lib:lazy", "late", one),
+            (std::vector<std::int64_t>{5, 6, 7}));
+}
+
+TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  const auto agent =
+      f.agent("module lib:agent\nimport vlace:lazy (nats)\nevent Boot\n"
+              "agent A {\n"
+              "  def nth(i: Int): Int { let xs := nats(1)\n xs[i] }\n"
+              "  def sum(i: Int): Int { let xs := nats(1)\n"
+              "    xs[i] + xs[i + 1] }\n"
+              "  def either(i: Int): Int {\n"
+              "    (if i > 1 then nats(10) else nats(20))[i] }\n"
+              "  def held(i: Int): Int {\n"
+              "    let xs := if i > 1 then nats(10) else nats(20)\n"
+              "    xs[0] + xs[i] }\n"
+              "  on Boot { }\n}\n");
+  const auto at = f.instantiate(agent);
+  std::vector<std::int64_t> read;
+  for (std::int64_t i = 0; i < 20; ++i)
+    for (const auto value :
+         f.call(agent, at, "lib:agent", "nth", {abi::Value{i}}))
+      read.push_back(value);
+  std::vector<std::int64_t> twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(read, twenty);
+  EXPECT_EQ(
+      f.call(agent, at, "lib:agent", "sum", {abi::Value{std::int64_t{2}}}),
+      std::vector<std::int64_t>{7});
+  // A list may come out of a conditional.
+  const auto pick = [&](const std::string &name, const std::int64_t i) {
+    return f.call(agent, at, "lib:agent", name, {abi::Value{i}});
+  };
+  EXPECT_EQ(pick("either", 2), std::vector<std::int64_t>{12});
+  EXPECT_EQ(pick("either", 1), std::vector<std::int64_t>{21});
+  EXPECT_EQ(pick("held", 3), std::vector<std::int64_t>{23});
+}
+
+TEST(PolyglotLazyTest, VplReadsTheStartOfAnEndlessVlaceList) {
+  LazyPolyglot f;
+  std::vector<std::int64_t> twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\n20 ↑ nats 1"), twenty);
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\nxs ← nats 1\n3 ↑ xs"),
+            (std::vector<std::int64_t>{1, 2, 3}));
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\nxs ← nats 5\nxs[4]"),
+            std::vector<std::int64_t>{9});
+  // Whatever needs all of it says that there may be no end.
+  xanadu::vpl::Executor executor(f.core, f.vm);
+  f.vm.setLazyLimits({.maxDeepNodes = 500});
+  const auto all =
+      executor.execute("import 'vlace:lazy' (nats)\n+/ nats 1", 5'000'000);
+  ASSERT_FALSE(all);
+  EXPECT_NE(all.error().message.find("may be infinite"), std::string::npos)
+      << all.error().message;
+}
+
+// -- Lazy arguments (ext.lazy) ------------------------------------------------
+
+TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.icon("pick(0, 5, delay 1 / 0)"), std::vector<std::string>{"5"});
+  EXPECT_EQ(f.icon("pick(1, delay 1 / 0, delay 2 + 4)"),
+            std::vector<std::string>{"6"});
+  EXPECT_EQ(f.prolog("", "lazy(_B, _B is 1 // 0), pick(0, 5, _B, X)"),
+            std::vector<std::string>{"5"});
+  EXPECT_EQ(f.prolog("", "lazy(_B, _B is 3 * 3), pick(1, 5, _B, X)"),
+            std::vector<std::string>{"9"});
+
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  const auto lib = publishVql(f,
+                              "import \"vlace:lazy\" (pick); "
+                              "def spin($n) := spin($n + 1); "
+                              "def unused($a) := pick(0, $a, lazy(spin($a))); "
+                              "def used($a) := pick(1, $a, lazy($a + 8)); ##",
+                              "lib:args", {"unused", "used"});
+  const auto at  = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "lib:args", "unused", one),
+            std::vector<std::int64_t>{1});
+  EXPECT_EQ(f.call(lib, at, "lib:args", "used", one),
+            std::vector<std::int64_t>{9});
+
+  const auto agent =
+      f.agent("module lib:picker\nimport vlace:lazy (pick)\nevent Boot\n"
+              "agent A {\n"
+              "  def unused(i: Int): Int { pick(0, i, lazy 1 / (i - i)) }\n"
+              "  def used(i: Int): Int { pick(1, i, lazy i + 8) }\n"
+              "  def boom(i: Int): Int { 1 / (i - i) }\n"
+              "  def local(i: Int): Int { let x := lazy boom(i)\n"
+              "    pick(0, i, x) }\n"
+              "  def through(i: Int, x: Lazy<Int>): Int { pick(0, i, x) }\n"
+              "  def param(i: Int): Int { through(i, lazy boom(i)) }\n"
+              "  on Boot { }\n}\n");
+  const auto there = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "unused", one),
+            std::vector<std::int64_t>{1});
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "used", one),
+            std::vector<std::int64_t>{9});
+  // A lazy local or parameter goes on unevaluated too.
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "local", one),
+            std::vector<std::int64_t>{1});
+  EXPECT_EQ(f.call(agent, there, "lib:picker", "param", one),
+            std::vector<std::int64_t>{1});
+}
+
+TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
+  LazyPolyglot f;
+  std::ignore =
+      publishFun(f, "big n = n > 3;\nflip b = if b then False else True;\n",
+                 "vlace:truth");
+  std::ignore = publishFun(
+      f.source, "big n = n > 3;\nflip b = if b then False else True;\n",
+      "vlace:truth");
+  const auto agent =
+      f.agent("module lib:truth\nimport vlace:truth (big, flip)\nevent Boot\n"
+              "agent A {\n"
+              "  def is_big(i: Int): Bool { big(i) }\n"
+              "  def small(i: Int): Bool { flip(big(i)) }\n"
+              "  on Boot { }\n}\n");
+  const auto at  = f.instantiate(agent);
+  const auto run = [&](const std::string &name, const std::int64_t i) {
+    return f.call(agent, at, "lib:truth", name, {abi::Value{i}});
+  };
+  EXPECT_EQ(run("is_big", 5), Answers{1});
+  EXPECT_EQ(run("is_big", 2), Answers{0});
+  EXPECT_EQ(run("small", 5), Answers{0});
+  EXPECT_EQ(run("small", 2), Answers{1});
+}
+
+TEST(PolyglotLazyTest, VlaceLeavesAnArgumentALazyFormalMayNotUse) {
+  LazyPolyglot f;
+  const auto lib = publishVql(
+      f,
+      "def choose($c, $x: lazy Int) := { if ($c = 1) return ($x + $x) "
+      "else return (7) }; ##",
+      "lib:choose", {"choose"});
+  const auto icon = publishIcon(
+      f,
+      "procedure choice(c, x, y := delay 1) if c = 1 then x + x else 7 end\n"
+      "choice(0, 1)",
+      "lib:choice");
+  std::ignore     = lib;
+  std::ignore     = icon;
+  const auto main = publishFun(
+      f,
+      "import \"lib:choose\" (choose);\nimport \"lib:choice\" (choice);\n"
+      "vql c = choose c (12 / c);\n"
+      "icon c = choice c (12 / c) 0;\n",
+      "vlace:caller");
+  const auto at = f.instantiate(main);
+  for (const std::string name : {"vql", "icon"}) {
+    EXPECT_EQ(
+        f.call(main, at, "vlace:caller", name, {abi::Value{std::int64_t{0}}}),
+        std::vector<std::int64_t>{7})
+        << name;
+    EXPECT_EQ(
+        f.call(main, at, "vlace:caller", name, {abi::Value{std::int64_t{1}}}),
+        std::vector<std::int64_t>{24})
+        << name;
+  }
+}
+
+TEST(PolyglotLazyTest, VagentHasLazyLocalsAndParameters) {
+  LazyPolyglot f;
+  const auto agent = f.agent(
+      "module lib:own\nevent Boot\n"
+      "agent A {\n"
+      "  def boom(i: Int): Int { 1 / (i - i) }\n"
+      "  def unused(i: Int): Int { let x := lazy boom(i)\n i }\n"
+      "  def used(i: Int): Int { let x := lazy boom(i)\n"
+      "    if x > 0 then 1 else 8 }\n"
+      "  def twice(i: Int): Int { let x: Lazy<Int> := lazy i + 1\n"
+      "    let y: Int := x\n x * y }\n"
+      "  def before(i: Int): Int { let y := i\n let x := lazy y + 1\n"
+      "    y := 50\n x + y }\n"
+      "  def take(n: Int, x: Lazy<Int>): Int { if n > 0 then x else 7 }\n"
+      "  def skip(i: Int): Int { take(0, lazy boom(i)) }\n"
+      "  def give(i: Int): Int { take(1, lazy i * 3) + take(1, i) }\n"
+      "  def down(n: Int, x: Lazy<Int>): Int {\n"
+      "    if n == 0 then x else down(n - 1, lazy x + n) }\n"
+      "  def sum(i: Int): Int { down(i, lazy down(2, lazy 10)) }\n"
+      "  def whole(i: Int): Int { force (i + 1) }\n"
+      "  def typed(i: Int): Int { let x: Lazy<Int> := lazy boom(i)\n i }\n"
+      "  def minus(i: Int): Int { let x := lazy -i\n x + force -i }\n"
+      "  on Boot { }\n}\n");
+  const auto at  = f.instantiate(agent);
+  const auto run = [&](const std::string &name) {
+    return f.call(agent, at, "lib:own", name, {abi::Value{std::int64_t{3}}});
+  };
+  using Results = std::vector<std::int64_t>;
+  EXPECT_EQ(run("unused"), Results{3});
+  EXPECT_EQ(run("used"), Results{8});
+  EXPECT_EQ(run("twice"), Results{16});
+  EXPECT_EQ(run("before"), Results{54});
+  EXPECT_EQ(run("skip"), Results{7});
+  EXPECT_EQ(run("give"), Results{12});
+  EXPECT_EQ(run("sum"), Results{19});
+  EXPECT_EQ(run("whole"), Results{4});
+  EXPECT_EQ(run("typed"), Results{3});
+  EXPECT_EQ(run("minus"), Results{-6});
+}
+
+// -- VLACE over another language's generator ----------------------------------
+
+TEST(PolyglotLazyTest, VlaceReadsOnlyTheAnswersItNeeds) {
+  LazyPolyglot f;
+  const auto icon = publishIcon(
+      f, "procedure seqn(n) 1 to n end\nprocedure none(n) n > n end\nseqn(1)",
+      "lib:seq");
+  std::ignore     = icon;
+  const auto main = publishFun(
+      f,
+      "import \"lib:seq\" (seqn, none);\n"
+      "start n = take 20 (seqn n);\n"
+      "first n = head (seqn n);\n"
+      "past n = if any (fn x => x > 40) (seqn n) then 1 else 0;\n"
+      "never n = if any (fn x => x > n) (seqn 9) then 1 else 0;\n"
+      "total n = fold (fn a x => a + x) 0 (seqn n);\n"
+      "many n = length (seqn n);\n"
+      "nothing n = take 0 (seqn n);\n"
+      "all n = take n $ seqn 3;\n"
+      "empty n = fold (fn a x => a + x) 5 (none n) + length (none n);\n",
+      "vlace:bounded");
+  const auto at  = f.instantiate(main);
+  const auto run = [&](const std::string &name, const std::int64_t n) {
+    return f.call(main, at, "vlace:bounded", name, {abi::Value{n}});
+  };
+  using Results               = std::vector<std::int64_t>;
+  constexpr std::int64_t huge = 100'000'000;
+  Results twenty(20);
+  std::ranges::iota(twenty, 1);
+  EXPECT_EQ(run("start", huge), twenty);
+  EXPECT_EQ(run("start", 2), (Results{1, 2}));
+  EXPECT_EQ(run("first", huge), Results{1});
+  EXPECT_EQ(run("past", huge), Results{1});
+  EXPECT_EQ(run("never", 9), Results{0});
+  EXPECT_EQ(run("total", 100), Results{5050});
+  EXPECT_EQ(run("many", 1000), Results{1000});
+  EXPECT_EQ(run("nothing", huge), Results{});
+  EXPECT_EQ(run("all", 10), (Results{1, 2, 3}));
+  EXPECT_EQ(run("empty", 1), Results{5});
+}
+
+TEST(PolyglotLazyTest, VlacesBoundedFormsAskForNoFunctionTheyDoNotUse) {
+  LazyPolyglot f;
+  std::ignore = publishIcon(
+      f, "procedure none(n) n > n end\nprocedure one(n) n end\none(1)",
+      "lib:seq");
+  std::ignore =
+      publishIcon(f, "procedure length(n) 101 end\nlength(1)", "lib:own");
+  const auto main =
+      publishFun(f,
+                 "import \"lib:seq\" (none, one);\n"
+                 "bad n = bad n;\n"
+                 "noany n = if any (bad n) (none n) then 1 else 0;\n"
+                 "nofold n = fold (bad n) 42 (none n);\n",
+                 "vlace:unused");
+  const auto at = f.instantiate(main);
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  EXPECT_EQ(f.call(main, at, "vlace:unused", "noany", one), Answers{0});
+  EXPECT_EQ(f.call(main, at, "vlace:unused", "nofold", one), Answers{42});
+
+  // An imported `length` is no form of VLACE's.
+  EXPECT_EQ(f.vlace("import \"lib:seq\" (one);\n"
+                    "import \"lib:own\" (length);\nlength (one 1)"),
+            "[101]");
+}
+
+TEST(PolyglotLazyTest, VplPassesAnElementToALazyAnswer) {
+  LazyPolyglot f;
+  EXPECT_EQ(f.vpl("import 'vlace:lazy' (nats)\nxs ← 4 5 6\n2 ↑ nats xs[1]"),
+            (Answers{5, 6}));
+}
+
+// -- Lazy values and Vprolog's predicates
+// --------------------------------------
+
+/// lib:lazily, in Vprolog: predicates that read only some of what they are
+/// passed, and ones whose answers are lazy where they are made.
+constexpr std::string_view kLazily = R"(
+either(0, A, _, A).
+either(1, _, B, B).
+second([_, B | _], B).
+is_two(2).
+later(X) :- lazy(X, X is 40 + 2).
+held(N, box(N, Y)) :- lazy(Y, Y is N * 2).
+never(X) :- lazy(X, X is 1 // 0).
+more(X) :- member(N, [1, 2, 3]), lazy(X, X is N * 10).
+from(N, [N | T]) :- lazy(T, (M is N + 1, from(M, T))).
+)";
+
+struct LazyPredicates : LazyPolyglot {
+  Published lazily = logic(kLazily, "lib:lazily");
+
+  /// What the plain Vicon expression @p source gives, with the names of
+  /// lib:lazily.
+  Texts goal(const std::string &source, const std::size_t most = 30) {
+    return icon("import \"lib:lazily\" (either, second, is_two, later, held, "
+                "never, more)\n" +
+                    source,
+                most);
+  }
+  /// The solutions of X in @p query, over the same names, and how many lazy
+  /// bodies ran for it.
+  Texts ask(const std::string &query, const std::string &clauses = "") {
+    const auto before = vm.lazyCounts().bodies;
+    auto out          = ::prolog(*this,
+                                 ":- import(\"lib:lazily\", [either, second, is_two, "
+                                          "later, held, never, more, from]).\n" +
+                                     clauses,
+                                 query);
+    bodies            = vm.lazyCounts().bodies - before;
+    return out;
+  }
+  std::uint64_t bodies{0};
+};
+
+TEST(PolyglotLazyTest, APredicateEvaluatesALazyArgumentWhereAClauseNeedsIt) {
+  LazyPredicates f;
+  EXPECT_EQ(f.goal("either(0, 5, delay 1 / 0, _)"), Texts{"5"});
+  EXPECT_EQ(f.goal("either(1, delay 1 / 0, delay 2 + 4, _)"), Texts{"6"});
+  EXPECT_EQ(f.goal("is_two(delay 1 + 1) & 9"), Texts{"9"});
+  EXPECT_EQ(f.goal("is_two(delay 1 + 2) & 9"), Texts{});
+
+  EXPECT_EQ(f.ask("lazy(_B, _B is 1 // 0), either(0, 5, _B, X)"), Texts{"5"});
+  EXPECT_EQ(f.bodies, 0U);
+  EXPECT_EQ(f.ask("lazy(_B, _B is 3 * 3), either(1, 5, _B, X)"), Texts{"9"});
+  EXPECT_EQ(f.ask("lazy(_B, _B is 1 + 1), is_two(_B), X = yes"), Texts{"yes"});
+  EXPECT_EQ(f.ask("lazy(_T, _T = [8 | _U]), second([7 | _T], X)"), Texts{"8"});
+
+  const std::string import = "import \"lib:lazily\" (either, second, is_two);\n"
+                             "nats n = n : nats (n + 1);\n";
+  EXPECT_EQ(f.vlace(import + "either 0 5 (1 / 0) _"), "[5]");
+  EXPECT_EQ(f.vlace(import + "either 1 (1 / 0) (2 + 4) _"), "[6]");
+  // A list with no end is made as far as the clause reads it.
+  EXPECT_EQ(f.vlace(import + "second (nats 1) _"), "[2]");
+}
+
+TEST(PolyglotLazyTest, AVqlModulePassesAPredicateALazyArgument) {
+  LazyPredicates f;
+  const auto lib =
+      publishVql(f,
+                 "import \"lib:lazily\" (either); "
+                 "def spin($n) := spin($n + 1); "
+                 "def unused($a) := either(0, $a, lazy(spin($a)), _); "
+                 "def used($a) := either(1, $a, lazy($a + 8), _); ##",
+                 "vql:lazily", {"unused", "used"});
+  const auto at = f.instantiate(lib);
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  EXPECT_EQ(f.call(lib, at, "vql:lazily", "unused", one), Answers{1});
+  EXPECT_EQ(f.call(lib, at, "vql:lazily", "used", one), Answers{9});
+}
+
+TEST(PolyglotLazyTest, AnAgentPassesAPredicateALazyArgument) {
+  LazyPredicates f;
+  {
+    xanadu::vprolog::Compiler compiler(f.source.core, f.source.vm);
+    xanadu::vprolog::Parser parser(kLazily);
+    compiler.compileProgram(parser.parseProgram());
+    auto made = compiler.moduleOf("lib:lazily", "1");
+    ASSERT_TRUE(made) << made.error().message;
+    EXPECT_EQ(publish(f.source, *made).id, f.lazily.id);
+  }
+  const auto agent =
+      f.agent("module lib:chooser\nimport lib:lazily (either)\nevent Boot\n"
+              "agent A {\n"
+              "  def unused(i: Int): Int {"
+              " either(0, i, lazy 1 / (i - i), _) }\n"
+              "  def used(i: Int): Int { either(1, i, lazy i + 8, _) }\n"
+              "  on Boot { }\n}\n");
+  const auto at = f.instantiate(agent);
+  const std::vector<abi::Value> one{abi::Value{std::int64_t{1}}};
+  EXPECT_EQ(f.call(agent, at, "lib:chooser", "unused", one), Answers{1});
+  EXPECT_EQ(f.call(agent, at, "lib:chooser", "used", one), Answers{9});
+}
+
+TEST(PolyglotLazyTest, WhatAPredicateAnswersLazilyIsEvaluatedForItsCaller) {
+  // Another language asked for no lazy answer, so it sees none.
+  LazyPredicates f;
+  EXPECT_EQ(f.goal("later(_)"), Texts{"42"});
+  EXPECT_EQ(f.goal("held(3, _)"), Texts{"box(3, 6)"});
+  EXPECT_EQ(f.goal("more(_)"), (Texts{"10", "20", "30"}));
+  EXPECT_EQ(f.vpl("import 'lib:lazily' (later more)\nlater _"), Answers{42});
+  EXPECT_EQ(f.vpl("import 'lib:lazily' (later more)\nmore _"),
+            (Answers{10, 20, 30}));
+  const std::string import = "import \"lib:lazily\" (later, held, more);\n";
+  EXPECT_EQ(f.vlace(import + "later _"), "[42]");
+  EXPECT_EQ(f.vlace(import + "more _"), "[10, 20, 30]");
+}
+
+TEST(PolyglotLazyTest, AVqlModuleIsAnsweredTheValueOfALazyAnswer) {
+  LazyPredicates f;
+  const auto lib =
+      publishVql(f,
+                 "import \"lib:lazily\" (later, more); def a() := later(_); "
+                 "def b() := more(_); ##",
+                 "vql:later", {"a", "b"});
+  const auto at = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "vql:later", "a", {}), Answers{42});
+  EXPECT_EQ(f.call(lib, at, "vql:later", "b", {}), (Answers{10, 20, 30}));
+}
+
+TEST(PolyglotLazyTest, AVprologProgramGetsAPredicatesLazyAnswerAsItIs) {
+  // It knows of lazy values, so it reads one when it needs it.
+  LazyPredicates f;
+  EXPECT_EQ(f.ask("later(_Y), X = 1"), Texts{"1"});
+  EXPECT_EQ(f.bodies, 0U);
+  EXPECT_EQ(f.ask("never(_Y), X = 1"), Texts{"1"});
+  EXPECT_EQ(f.ask("later(X)"), Texts{"42"});
+  EXPECT_EQ(f.ask("held(3, box(_, X))"), Texts{"6"});
+  EXPECT_EQ(f.ask("more(X)"), (Texts{"10", "20", "30"}));
+  EXPECT_EQ(f.ask("from(1, [_, _, X | _])"), Texts{"3"});
+}
+
+TEST(PolyglotLazyTest, ALazyGoalOfAPredicateIsItsModules) {
+  LazyPredicates f;
+  auto signer = xanadu::identity::StandardCryptoEngine::generate();
+  ASSERT_TRUE(signer);
+  auto list =
+      std::make_shared<abi::RevocationList>(std::vector{signer->publicKey()});
+  f.runtime->setRevocations(list);
+  // The host revokes the module between the answer and its first reading.
+  bool revoke = false;
+  std::ignore = f.vm.setHostService(
+      std::string{zigzag::vortex::kOutputService},
+      [&](const zigzag::vortex::HostRequest &) -> zigzag::vortex::HostAnswer {
+        if (!revoke) return std::nullopt;
+        const auto made = abi::signRevocation(
+            *signer, {.id           = f.lazily.id,
+                      .reason       = abi::ModuleRevocationReason::Vulnerable,
+                      .supersededBy = std::nullopt,
+                      .sequence     = 1,
+                      .signer       = {},
+                      .signature    = {}});
+        EXPECT_TRUE(made && list->add(*made));
+        return std::nullopt;
+      });
+  const std::string query = "later(_Y), nl, X is _Y + 0";
+  EXPECT_EQ(f.ask(query), Texts{"42"});
+  revoke          = true;
+  const auto said = thrown([&] { std::ignore = f.ask(query); });
+  EXPECT_NE(said.find("revoked (vulnerable)"), std::string::npos) << said;
+}
+
+TEST(PolyglotLazyTest, AVlaceFunctionReadsALazyTermAsItNeedsIt) {
+  LazyPredicates f;
+  std::ignore =
+      publishFun(f,
+                 "total xs = case xs of [] => 0 ;"
+                 " (x : r) => x + total r;\n"
+                 "two xs = case xs of [] => 0 ;"
+                 " (a : t) => a + (case t of [] => 0 ;"
+                 " (b : r) => b);\n"
+                 "same xs k = if k == 0 then total xs else k;\n"
+                 "left p = case p of (a, b) => a;\n"
+                 "upto n = if n == 0 then [] else n : upto (n - 1);\n",
+                 "vlace:reads");
+  const auto ask = [&](const std::string &query) {
+    return ::prolog(f,
+                    ":- import(\"vlace:reads\", [total, two, same, left, "
+                    "upto]).\n"
+                    ":- import(\"lib:lazily\", [from]).\n",
+                    query);
+  };
+  EXPECT_EQ(ask("lazy(_L, _L = [1, 2, 3]), total(_L, X)"), Texts{"6"});
+  EXPECT_EQ(ask("from(1, _L), two(_L, X)"), Texts{"3"});
+  EXPECT_EQ(ask("lazy(_L, from(4, _L)), two(_L, X)"), Texts{"9"});
+  EXPECT_EQ(ask("lazy(_L, _L is 1 // 0), same(_L, 8, X)"), Texts{"8"});
+  EXPECT_EQ(ask("lazy(_B, _B is 1 // 0), left('Tuple'(3, _B), X)"), Texts{"3"});
+  // One lazy value that is no list is a list of it.
+  const auto icon = [&](const std::string &source) {
+    return f.icon("import \"vlace:reads\" (total, two, same, left, upto)\n" +
+                  source);
+  };
+  EXPECT_EQ(icon("total(delay 3 + 4)"), Texts{"7"});
+  EXPECT_EQ(icon("same(delay 1 / 0, 6)"), Texts{"6"});
+  EXPECT_EQ(icon("upto(1 | 2)"), (Texts{"1", "2", "1"}));
+}
+
+TEST(PolyglotLazyTest, AnswersTakenOneAtATimeGoThroughEveryCombination) {
+  LazyPolyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  std::ignore    = publishFun(f,
+                              "upto n = if n == 0 then [] else n : upto (n - 1);\n"
+                                 "plus a b = a * 10 + b;\n",
+                              "vlace:each");
+  const auto lib = publishVql(f,
+                              "import \"vlace:each\" (upto, plus); "
+                              "import \"lib:seq\" (seqn); "
+                              "def all() := upto(seqn(3)); "
+                              "def some() := ##/upto(seqn(3))[1,4]; "
+                              "def pairs() := "
+                              "##/plus(seqn(2), seqn(2))[. > 0]; "
+                              "##",
+                              "vql:each", {"all", "some", "pairs"});
+  const auto at  = f.instantiate(lib);
+  EXPECT_EQ(f.call(lib, at, "vql:each", "all", {}),
+            (Answers{1, 2, 1, 3, 2, 1}));
+  EXPECT_EQ(f.call(lib, at, "vql:each", "some", {}), (Answers{1, 2, 1, 3}));
+  EXPECT_EQ(f.call(lib, at, "vql:each", "pairs", {}),
+            (Answers{11, 12, 21, 22}));
+  EXPECT_EQ(f.vpl("import 'vlace:each' (upto)\nupto 2 0 3"),
+            (Answers{2, 1, 3, 2, 1}));
+}
+
+TEST(PolyglotLazyTest, TheHostIsAskedToPrintAValueNotALazyOne) {
+  LazyPredicates f;
+  std::ignore = publishFun(f, "say n = putStr n >> pure 5;\n", "vlace:say");
+  Console console{f.vm};
+  EXPECT_EQ(f.icon("write(delay 2 + 3) & 1"), Texts{"1"});
+  EXPECT_EQ(console.taken(), "5\n");
+  EXPECT_EQ(f.icon("import \"lib:lazily\" (held)\nwrite(held(3, _)) & 1"),
+            Texts{"1"});
+  EXPECT_EQ(console.taken(), "box(3, 6)\n");
+  EXPECT_EQ(f.ask("lazy(_Y, _Y = f(1, [a])), write(_Y), X = 1"), Texts{"1"});
+  EXPECT_EQ(console.taken(), "f(1, [a])");
+  EXPECT_EQ(f.ask("held(4, _Y), print(_Y), nl, X = 1"), Texts{"1"});
+  EXPECT_EQ(console.taken(), "box(4, 8)\n");
+  EXPECT_EQ(f.icon("import \"vlace:say\" (say)\nsay(delay 6 * 7)"), Texts{"5"});
+  EXPECT_EQ(console.taken(), "42");
+}
+
+TEST(PolyglotLazyTest, TheSharedCompareRuleReadsALazyValue) {
+  // std:list and the compare rules are Vortex code that knows nothing of lazy
+  // values, so a caller evaluates what it passes.
+  LazyPredicates f;
+  EXPECT_EQ(f.icon("import \"std:list\" (range)\nrange(delay 1 + 2)"),
+            (Texts{"1", "2", "3"}));
+  EXPECT_EQ(f.ask("held(1, _A), held(2, _B), compare(X, _A, _B)"), Texts{"<"});
+  EXPECT_EQ(f.ask("held(2, _A), held(1, _B), msort([_A, _B], [X | _])"),
+            Texts{"box(1, 2)"});
 }
 
 } // namespace

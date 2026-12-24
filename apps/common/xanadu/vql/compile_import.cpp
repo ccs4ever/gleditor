@@ -16,6 +16,7 @@
 
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/invocation.hpp"
+#include "common/xanadu/vql/lazy_syntax.hpp"
 
 namespace xanadu::vql {
 
@@ -56,6 +57,11 @@ void VQLCompiler::resolveImports(const QueryExpression &query) {
 bool VQLCompiler::isLinkedImageCall(const std::string &name) const {
   const auto found = importedFunctions_.find(name);
   return found != importedFunctions_.end() && found->second.link.image;
+}
+
+bool VQLCompiler::isLazyCall(const std::string &name) const {
+  const auto found = importedFunctions_.find(name);
+  return found != importedFunctions_.end() && found->second.link.lazyAnswers;
 }
 
 namespace {
@@ -116,6 +122,18 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
     }
     const auto argumentContext =
         context.has_value() ? context : ambientContext_;
+    // An argument written lazily goes unevaluated only to an export that
+    // takes it so.
+    const auto *written =
+        std::get_if<std::shared_ptr<FunctionInvocation>>(&argument.kind);
+    const bool lazy = written && *written && isLazyFunction((*written)->name) &&
+                      !definitions_.contains((*written)->name);
+    if (lazy && (*written)->name == kDelayCall &&
+        !link.takesLazy(actuals.size())) {
+      actuals.push_back(normalizeFrameStream(
+          compileArgument((*written)->args.front(), argumentContext)));
+      continue;
+    }
     actuals.push_back(
         normalizeFrameStream(compileArgument(argument, argumentContext)));
   }
@@ -189,7 +207,14 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
   const CellRef call =
       emitOp(linked ? linkedKind : OpcodeKind::ApplyClosure, label);
   emitInput(call, callee);
-  emitInputConstant(call, static_cast<std::int64_t>(ClosureCallMode::Explicit));
+  // Answered one at a time, a list comes an element at a time, each when it is
+  // asked for, and its parts when a step looks at them (ext.lazy). Any other
+  // call takes all of the answer, evaluated in full.
+  emitInputConstant(call, static_cast<std::int64_t>(ClosureCallMode::Explicit) |
+                              (each && link.lazyAnswers
+                                   ? zigzag::vortex::callAnswerLazy |
+                                         zigzag::vortex::callAnswerEach
+                                   : 0));
   emitInput(call, contextStream);
   emitInputConstant(call, static_cast<std::int64_t>(actuals.size()));
   for (const CellRef actual : actuals) {

@@ -142,6 +142,12 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::Keep, true, "core"},
     {OpcodeKind::LinkedValue, true, "core"},
     {OpcodeKind::HostRequest, false, "host-state"},
+    // A lazy body from another module runs under that module's own checks
+    // (the lazy-code check the context installs).
+    {OpcodeKind::Delay, true, "core"},
+    {OpcodeKind::Force, true, "core"},
+    {OpcodeKind::ForceDeep, true, "core"},
+    {OpcodeKind::UnifyLazy, true, "core"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {

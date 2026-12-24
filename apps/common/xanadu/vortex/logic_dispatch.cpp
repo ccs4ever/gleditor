@@ -32,6 +32,7 @@ CompileContext makeCompileContext(VortexCore &core, VortexVM &vm,
   ctx.maxCycles           = maxCycles;
   ctx.candidatePredicates.assign(customPredicates.begin(),
                                  customPredicates.end());
+  ctx.lazy              = core.thunkDimension().has_value();
   ctx.libraryPredicates = stdlib.stdlibPredicates();
   registerStdlibRelations(ctx.relations, stdlib);
   registerArenaRelations(ctx.relations, stdlib);
@@ -74,6 +75,8 @@ void emitGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const bool imported = ctx.foreign.contains(key) && !scope.library;
   if (origin && !(imported && origin == PredicateOrigin::Library)) {
     emitUserCall(ctx, scope, chain, key, goal);
+  } else if (isLazyGoal(key) && !imported) {
+    emitLazyGoal(ctx, scope, chain, key, goal);
   } else if (imported) {
     emitForeignGoal(ctx, scope, chain, key, goal);
   } else if (isControlBuiltin(key)) {

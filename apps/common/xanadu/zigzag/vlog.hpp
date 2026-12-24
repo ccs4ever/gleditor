@@ -106,6 +106,16 @@ struct Vlog {
   /// argument cell that is a variable would otherwise carry two meanings on
   /// one dimension: its field label and its own name.
   std::optional<DimRef> varName;
+  /// How an evaluated lazy value names its value (vortex/lazy_value.hpp):
+  /// the dimension its memo is on, and the scalar that says it has one. With
+  /// it set, deref() reads through such a value, so nothing that walks a term
+  /// sees where evaluation was put off. One not evaluated yet is a term of its
+  /// own, which only the VM can evaluate.
+  struct Lazy {
+    DimRef dim;
+    std::int64_t done;
+  };
+  std::optional<Lazy> lazy{std::nullopt};
 
   /// Mint the seven dimensions in @p arena in their canonical order and answer
   /// a Vlog over it.
@@ -163,9 +173,10 @@ struct Vlog {
 
   /// Vlog's `deref`, which is cloneMaster and was already there. Total: a
   /// cell the arena cannot reach dereferences to itself, as a term with no
-  /// bindings does.
+  /// bindings does. A lazy value already evaluated is its value.
   [[nodiscard]] CellRef deref(CellRef ref) const noexcept {
-    return m.cloneMaster(ref, clone).value_or(ref);
+    const CellRef master = m.cloneMaster(ref, clone).value_or(ref);
+    return lazy ? settled(master) : master;
   }
 
   /// Whether @p ref is an unbound variable.
@@ -199,6 +210,15 @@ struct Vlog {
    */
   UnifyResult unify(CellRef a, CellRef b);
 
+  /// One layer of unify over two dereferenced terms, neither an unbound
+  /// variable: whether their values, functors and argument names agree, and
+  /// the argument pairs still to unify, in the order unify takes them. Binds
+  /// nothing. For a unifier that must look at each pair itself before it goes
+  /// deeper (UnifyLazy).
+  [[nodiscard]] std::expected<std::vector<std::pair<CellRef, CellRef>>,
+                              UnifyFailure>
+  unifyLayer(CellRef x, CellRef y) const;
+
   /// Bind the unbound variable @p v to @p t: splice v's clone rank onto the
   /// posward tail of t's, so the combined rank's master is t's master.
   void bind(CellRef v, CellRef t);
@@ -218,6 +238,8 @@ struct Vlog {
   }
 
 private:
+  /// The value @p master stands for when it is an evaluated lazy value.
+  [[nodiscard]] CellRef settled(CellRef master) const noexcept;
   /// Arguments split into the two address spaces unify matches in.
   struct Shape {
     std::vector<CellRef> positional;

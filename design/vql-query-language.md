@@ -81,6 +81,7 @@ ______________________________________________________________________
     - [MicroversionId Literals and Hypertime Arithmetic][toc-43]
     - [Systems Lowering: HyperHandle, LCA Time-Travel, and Open-Addressing Pinning][toc-44]
   - [4.12 Structural Typing, Unified Shape Contracts & Topological Functors][toc-47]
+  - [4.13 Lazy Values](#413-lazy-values)
     - [The Gradual Type System and Atomic Handles][toc-48]
     - [Unified Shape Contracts: Coexistence of Typing and Destructuring][toc-49]
     - [Point-Free Topological Traversal Functors & Currying][toc-50]
@@ -2414,6 +2415,29 @@ explicit refusals. The rulings below describe the intended semantics.
   local to each activation. Universal lazy streaming, decorated recursive static functors and
   value-lambda variadics, mutation enforcement and complete frontend/parallel parity remain open.
   Compiled execution never silently calls a direct evaluator.
+
+### 4.13 Lazy Values
+
+`lazy(expr)` puts an expression off until something reads it, and then keeps the answer. A parameter
+declared `lazy` takes one from every caller, who writes nothing special:
+
+```text
+def pick($first, $a: lazy Int, $b: lazy Int) := ...;
+let $total := lazy(slow($n)); ...
+```
+
+An argument that is never read is never computed, and one that is read three times is computed once.
+Reading is any use but passing the variable on, bare, to another lazy parameter or to another
+language's export that reads it lazily. `force(expr)` evaluates a value completely.
+
+A lazy value belongs to the query that made it, so a name that a lazy `let` introduces ends with the
+query. One that the session already had is evaluated in full when the query ends, and keeps that
+value. The expression uses the values its variables have where it is written, and it can have no
+effect: a creation, a weave or a call that may write is refused by name. An expression that gives
+several cells keeps all of them.
+
+A VLACE list is evaluated as far as the path over it reads, so `##/nats(1)[1,20]` asks an endless
+list for twenty elements.
 
 ______________________________________________________________________
 

@@ -11,10 +11,10 @@ design text was executed: the round had no build slot. A claim about the code wa
 it, with the file and line given; a claim about behavior that only a run can settle is marked
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
-the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and both steps of OAF-25 have landed**
-(§3.7, §4.8, §5.7, §6.7, §8.8, §11), and §3, §4, §5, §6, §8, and §11 now describe the code and not
-the design; the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row
-card at a time.
+the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and both steps of OAF-25 have
+landed** (§3.7, §4.8, §5.7, §6.7, §8.8, §11), and §3, §4, §5, §6, §8, and §11 now describe the code
+and not the design; the other cards stay "designed" until each lands, in the order of §12.1, one
+opcode-row card at a time.
 
 Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner. OAF-25
 step 2 (the VLACE lowering, §8.7's "VLACE (step 2)" row and §8.8) landed after revision 2 was
@@ -46,6 +46,7 @@ extensions would otherwise hit (§2, E-Q1).
 | `ext.compile-time`     | OAF-38 | M    | None yet for a module symbol; VAgent's `static` is the parity oracle                                           | none                    | OAF-34, OAF-35         |
 | `ext.tail-call`        | OAF-25 | L    | VLACE (`count`-style recursion, refused at 512 frames today)                                                   | PR-27                   | OAF-12, OAF-34         |
 | `ext.linked-calls`     | OAF-23 | XL   | VQL library exports called from a module; source-level VQL imports (OAF-23 step 2) do not exist yet            | PR-28; PR-30 optional   | OAF-15, OAF-34, OAF-35 |
+| `ext.lazy`             | none   | XL   | VLACE, whose thunks it takes over (§18)                                                                        | none                    | OAF-23, OAF-34         |
 | `ext.logic-update`     | OAF-39 | M    | OAF-40 (Vprolog `assertz` and `retract`), which lands first and is the oracle                                  | PR-29 (approved), PR-32 | OAF-34, OAF-35, OAF-40 |
 | (consumer)             | OAF-40 | L    | Vprolog: `dynamic`, `assert`, `asserta`, `assertz`, `retract`, `retractall` (§10)                              | PR-31                   | OAF-34                 |
 | `ext.inline-templates` | OAF-19 | M    | None yet; OAF-12b (conditional) would be first                                                                 | PR-16 (approved)        | OAF-12, OAF-34         |
@@ -1409,35 +1410,34 @@ and drops the cache when the **link epoch** changes. The epoch is one integer th
 `retire`, and a change of the revocation snapshot advance; the VM-side cost of a linked call is one
 integer compare against the cached epoch.
 
-**Callee kinds.** A `Routine` or a `Generator` over `FrameRoutine` (form A, core §9.1), whose
-frame or closure descriptor takes no capture inputs: shared code that runs from the dependency's
-published cells with its locals as activation cells, so the write scan covers its range (core §6.4).
+**Callee kinds.** A `Routine` or a `Generator` over `FrameRoutine` (form A, core §9.1), whose frame
+or closure descriptor takes no capture inputs: shared code that runs from the dependency's published
+cells with its locals as activation cells, so the write scan covers its range (core §6.4).
 
-**Image callees** (added after v1, OAF-23 follow-up). A `Routine` or `Generator` over
-`WingRoutine` (a Vicon procedure) and a `Fragment` (a VAgent `def`) run from a per-root image, so
-the published cells never execute. `resolveCallTarget` reports them with `image = true`, form
-`Closure`, the export's entry as `descriptor`, and one formal per required parameter; a frontend
-lowers the call as it lowers a closure's (explicit actuals, a stream answer). In the VM, a resolved
-descriptor that is neither a frame nor a closure descriptor goes to a second seam beside the
-resolver, `setImageLinkPlanner`: the context finds the dependency's image in the closure of the
-instance whose invoke or pull is running, checks its sandbox, writes the arguments to the export's
-inputs (a fragment's go through the host's `RunCall` and `RunResume` trampoline), and answers a
-plan: the op to start at, and where the callee's turn ends (a wing generator's yield `Halt`, the
-trampoline's `Halt`, or the end of a wing routine with no yield point). The VM runs the callee on
-the calling cursor, as a live image call in the cell table `imageCalls_`, which choice points
-snapshot like the other restored tables, so backtracking into a callee's choice point makes its call
-live again. A callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth`
-allows, counted together with activation frames; code from an image that is still running is not
-entered again. An argument may hold several values, or none (amended 2026-12-23, owner's choice):
-the callee is called once for each combination of the arguments' values, the last argument's
-varying fastest, as goal-directed evaluation resumes its last generator first. The combinations
-still to run wait on a choice point whose alternative is the call's op, which the callee's
-exhaustion lands on; they are kept by that choice point's identity outside the snapshots
-(`imageCallResumes_`). An argument with no value calls nothing: the hand-back form fails and the
-collecting form answers an empty stream.
+**Image callees** (added after v1, OAF-23 follow-up). A `Routine` or `Generator` over `WingRoutine`
+(a Vicon procedure) and a `Fragment` (a VAgent `def`) run from a per-root image, so the published
+cells never execute. `resolveCallTarget` reports them with `image = true`, form `Closure`, the
+export's entry as `descriptor`, and one formal per required parameter; a frontend lowers the call as
+it lowers a closure's (explicit actuals, a stream answer). In the VM, a resolved descriptor that is
+neither a frame nor a closure descriptor goes to a second seam beside the resolver,
+`setImageLinkPlanner`: the context finds the dependency's image in the closure of the instance whose
+invoke or pull is running, checks its sandbox, writes the arguments to the export's inputs (a
+fragment's go through the host's `RunCall` and `RunResume` trampoline), and answers a plan: the op
+to start at, and where the callee's turn ends (a wing generator's yield `Halt`, the trampoline's
+`Halt`, or the end of a wing routine with no yield point). The VM runs the callee on the calling
+cursor, as a live image call in the cell table `imageCalls_`, which choice points snapshot like the
+other restored tables, so backtracking into a callee's choice point makes its call live again. A
+callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth` allows,
+counted together with activation frames; code from an image that is still running is not entered
+again. An argument may hold several values, or none (amended 2026-12-23, owner's choice): the callee
+is called once for each combination of the arguments' values, the last argument's varying fastest,
+as goal-directed evaluation resumes its last generator first. The combinations still to run wait on
+a choice point whose alternative is the call's op, which the callee's exhaustion lands on; they are
+kept by that choice point's identity outside the snapshots (`imageCallResumes_`). An argument with
+no value calls nothing: the hand-back form fails and the collecting form answers an empty stream.
 
-**Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114,
-the same operands) succeeds once per answer: each value the callee yields reaches the caller as a
+**Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114, the
+same operands) succeeds once per answer: each value the callee yields reaches the caller as a
 one-item stream while the callee's choice points stay, the caller's backtracking resumes it for the
 next, and its exhaustion fails the call. Its writes stand until the caller backtracks past the call.
 A routine or fragment answers once and its choice points are committed. Vicon and Vprolog lower a
@@ -1447,8 +1447,8 @@ sentinel whose alternative is the goal sentinel, keeps each answer aside (outsid
 snapshots) and backtracks for the next, and when the callee is exhausted the sentinel has undone the
 callee's writes and the answers go to the caller as one stream, with no cap beyond the run's own
 budgets. A value naming a cell the callee made is made again when it is a term (see compound values
-below), and refused otherwise, because that cell is gone with its writes. VPL and VLACE take a stream as a value, so they use this form, as VQL does wherever it
-needs the whole stream.
+below), and refused otherwise, because that cell is gone with its writes. VPL and VLACE take a
+stream as a value, so they use this form, as VQL does wherever it needs the whole stream.
 
 **Collections that outlive backtracking** (amended 2026-12-23, owner's choice). The caller's side of
 the hand-back is two rows under the same extension. `Collect` (row 115; in: the end op as a control
@@ -1457,14 +1457,14 @@ collection on the cursor, kept outside the choice snapshots with the collecting 
 `Keep` (row 116; in: what to keep, read as `StreamAppend` reads its operands) adds to the innermost
 open collection and goes on. When backtracking reaches the sentinel, the result is written (mode 0:
 the kept cells as a stream; mode 1: how many; mode 2: a copy of each kept term as it was when it was
-kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end; when the limit is met,
-`Keep` cuts to the sentinel and backtracks to it at once. A kept cell made after the sentinel is
-gone with everything else made there, so `Keep` also records the value it held, which is minted
-again; one that held no value is refused. VQL lowers a path step that calls a linked generator as a
-stage of its fused nest: a choice point past the stage, a `LinkedCallEach`, the later stages over
-its one-item answer, and a `Fail` for the next answer, all inside a `Collect` whose `Keep` takes what
-the last stage yields. `count()` after it keeps only the count, and `first()` of such a path sets a
-limit of one, so a generator runs only as far as the path reads.
+kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end;
+when the limit is met, `Keep` cuts to the sentinel and backtracks to it at once. A kept cell made
+after the sentinel is gone with everything else made there, so `Keep` also records the value it
+held, which is minted again; one that held no value is refused. VQL lowers a path step that calls a
+linked generator as a stage of its fused nest: a choice point past the stage, a `LinkedCallEach`,
+the later stages over its one-item answer, and a `Fail` for the next answer, all inside a `Collect`
+whose `Keep` takes what the last stage yields. `count()` after it keeps only the count, and
+`first()` of such a path sets a limit of one, so a generator runs only as far as the path reads.
 
 **Plain runs** (amended 2026-12-23, owner's choice of a scratch instance). A plain run has no
 instance whose image an image callee could run in. Its frontend lowers the call as a module build
@@ -1500,9 +1500,9 @@ instance made for it is refused. The frontend fills the blank cell; its writes a
 other, so backtracking past them leaves it blank again. `publish`, `instantiate` and every read
 check the binding as a linked call's is. VLACE is the first consumer: a module build lowers each use
 of an imported function as a linked `LinkedValue` of the export's `vlace.value` payload, so the call
-stays lazy (core §11.6); a use of a constant adds the `instance` flag, and reads the template through
-a second, plain linked `LinkedValue` only when its cell is blank. The lazy-values design's `ext.lazy` rows, tentatively 117 to 120, move to
-118 to 121.
+stays lazy (core §11.6); a use of a constant adds the `instance` flag, and reads the template
+through a second, plain linked `LinkedValue` only when its cell is blank. `ext.lazy`'s rows (§18)
+are 119 to 122.
 
 **Predicates** (amended 2026-12-24, owner's choice of open arguments). A `PredicateSet` export is an
 image callee of its arity, keyed by name and arity (`+d.module.arity` on the binding row). Its
@@ -1514,10 +1514,10 @@ VQL, VPL, VLACE, Vicon and VAgent lowers to a `MakeVar` whose variable is passed
 Vprolog importer passes its own variables, which the predicate binds in place. Each solution is one
 answer:
 
-| Open arguments | The answer                                              |
-| -------------- | ------------------------------------------------------- |
-| none           | `true`                                                  |
-| one            | that argument's value                                   |
+| Open arguments | The answer                                             |
+| -------------- | ------------------------------------------------------ |
+| none           | `true`                                                 |
+| one            | that argument's value                                  |
 | several        | the term `Tuple(...)` of them, in order, a VLACE tuple |
 
 A name exported at several arities is one import; the number of arguments a call writes picks the
@@ -1526,13 +1526,18 @@ predicate. VPL can write one or two arguments. An agent leaves at most one open 
 with no answer does. Anywhere but in an argument of an imported predicate `_` keeps what it meant,
 which in VLACE is a refusal.
 
-**Views** (amended 2026-12-24). A VPL module exports beside its `View` `v` a `Generator` `v.cells` of
-no arguments (`abi::viewCellsKey`), whose code runs the program and yields the cells the view
+A predicate takes a lazy value in every position and evaluates it where one of its clauses needs it
+(§18.6): a predicate another module calls is always compiled for that, since any language may call
+it later. What a solution gave an open argument is evaluated whole before it is answered, unless the
+caller asks for a lazy answer, as a Vprolog goal that may meet lazy values does.
+
+**Views** (amended 2026-12-24). A VPL module exports beside its `View` `v` a `Generator` `v.cells`
+of no arguments (`abi::viewCellsKey`), whose code runs the program and yields the cells the view
 presents, in its order: reversed and bounded axes as the view has them, the last axis varying
 fastest. Importing `v` links to it. It is a call of no arguments in Vicon, VQL, VAgent and Vprolog
 (`v(X)`), and a value in VLACE (the list, read when it is used) and VPL, where the bare name with
-nothing on either side is the noun (`1 + v`, `(v) + 1`). An enclosed result has no `v.cells`, and its
-import is refused as a `View`.
+nothing on either side is the noun (`1 + v`, `(v) + 1`). An enclosed result has no `v.cells`, and
+its import is refused as a `View`.
 
 **Compound values** (amended 2026-12-24). The value that crosses a call is a scalar or a logic term:
 a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.` and `[]`.
@@ -1545,6 +1550,8 @@ a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.
   VLACE value and stops the run. A closure crosses as it is.
 - **VPL** spreads a list into its rank. Any other compound answer, a list inside a list and an
   unbound variable stop the run, where a copy would leave only the functor's name.
+- Where the callee takes a lazy value, VLACE converts it a layer at a time, as it is read, and a
+  lazy term passed to a VLACE function becomes a lazy value there in the same way (§18.6).
 - **VQL and Vicon** have no constructors: an answer is the term's cell, and VQL reads its parts by
   their links.
 
@@ -1596,8 +1603,8 @@ scratch instances ready before each turn. The context never reclaims cells
 (`ContextOptions::hostUsesArena`), because the compilers and plain runs that share its arena keep
 cells that no handle names. A program given neither option runs in the same kind of context, so it
 can still import the `std:` modules, and an import of any other says which options there are. The
-desktop app's Vortex host (`VortexHost`) is not one
-of these programs yet: it still needs a setting for the folder and a way to ask for a grant.
+desktop app's Vortex host (`VortexHost`) is not one of these programs yet: it still needs a setting
+for the folder and a way to ask for a grant.
 
 **Calls from under a guard** (found 2026-12-24, not lifted). A VQL `def` with a typed parameter
 keeps a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an
@@ -1607,10 +1614,10 @@ The same `def` with an untyped parameter calls it. The rule is the VM's and is o
 calls.
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`, `Data`, a
-`View` with no cells to call, a routine that takes captures, and an image routine with an
-optional formal. A `Groups` port is refused (U-Q5). A linked call is not a tail call; across modules
-a tail call would be `TailInvokeFrame` with a resolver, which nothing needs because the dependency
-graph is acyclic (core §6.5) and a non-recursive call gains nothing.
+`View` with no cells to call, a routine that takes captures, and an image routine with an optional
+formal. A `Groups` port is refused (U-Q5). A linked call is not a tail call; across modules a tail
+call would be `TailInvokeFrame` with a resolver, which nothing needs because the dependency graph is
+acyclic (core §6.5) and a non-recursive call gains nothing.
 
 ### 9.4 Revocation: recorded, distributed, checked
 
@@ -1765,9 +1772,9 @@ the host. Three settings keys. PR-30, if approved, appends a `MessageType` value
 | Persistence    | A list reloaded from its store has the same set; the store has one cell per record and loses none across a restart.                                                                                               |
 | Feed           | With a local DHT pair (the harness the swarm tests use), a published list is picked up within one poll, a lower sequence is ignored, and an untrusted key's list is dropped.                                      |
 | Admission      | `module_mesh_admission_test.cpp`'s spawn and resume: a root whose closure holds a revoked id is `NotAuthorized` at spawn and at resume.                                                                           |
-| Kinds          | A link to a `ClosureTemplate`, a `GraphEntry`, or a `Data` export is `Unsupported` naming the kind; a Vicon generator and a VAgent def answer through an instance's image, and a plain run refuses them. |
-| Predicates     | Each frontend asks a Vprolog predicate with none, one and several arguments open, at two arities of one name, from a plain run and from a module; Vprolog asks another module's in any direction over terms. |
-| Views          | Each frontend reads a view in the order it presents: reversed, bounded, transposed, empty and scalar.                                                                                                              |
+| Kinds          | A link to a `ClosureTemplate`, a `GraphEntry`, or a `Data` export is `Unsupported` naming the kind; a Vicon generator and a VAgent def answer through an instance's image, and a plain run refuses them.          |
+| Predicates     | Each frontend asks a Vprolog predicate with none, one and several arguments open, at two arities of one name, from a plain run and from a module; Vprolog asks another module's in any direction over terms.      |
+| Views          | Each frontend reads a view in the order it presents: reversed, bounded, transposed, empty and scalar.                                                                                                             |
 | Compound       | Lists, tuples and nested terms cross to and from VLACE; a VPL rank takes a list and refuses the rest by name.                                                                                                     |
 | Mesh           | A module with a linked call is refused by `sealVortexProgram` with the row's `meshRefusal`.                                                                                                                       |
 | Push (PR-30)   | If approved: the receiver verifies before it adds, a record with a bad signature is dropped without quarantining anything, and a known record is not re-sent.                                                     |
@@ -2345,3 +2352,149 @@ as a design that has had one reader, not as a reviewed one.
   §8.9 describes it: a Cell-result callee may replace a Stream-result frame, `ReturnFrame` writes
   the result in the kind the caller reads (`ActivationFrame::expectedKinds`), and a module that
   relies on it requires the new id. No row, no `kAbiVersion` or format change.
+- 2026-12-24: `ext.lazy` (§18): lazy values every front end can hold, pass and force, across a link
+  as well as inside one language.
+
+______________________________________________________________________
+
+## 18. `ext.lazy`
+
+The owner accepted the design "Lazy values across the Vortex frontends" on 2026-12-23. This section
+describes the code; the design holds the reasons.
+
+### 18.1 The shape of a lazy value
+
+`V/lazy_value.hpp` is the one definition. A lazy value is a cell whose scalar is its state, with a
+`+d.thunk` edge. The states are VLACE's: 0 is suspended, 2 is finished, and a running value holds
+the epoch of the run that started it, never below 3. The edge names a closure that takes no argument
+until the value is finished, and its memo after that. A cell with no `+d.thunk` edge is an ordinary
+value.
+
+A memo is a reference cell that names the value, with one more on `+d.step` for each further cell of
+a value that is a stream; a value of no cells is an `Absent` cell. It names the value instead of
+linking to it, because a link evicts what its far end held and two lazy values may have one value. A
+closure with one captured cell is still read as a memo: VLACE makes one for a function it exports.
+
+Every write is an ordinary arena write, so backtracking past a force takes its memo back and the
+next force runs the body again. `VortexVM::lazyCounts` counts the bodies that ran, and, when asked
+to, how many had run before.
+
+### 18.2 The rows
+
+| Row         | In                       | Out            | What it does                                                                   |
+| ----------- | ------------------------ | -------------- | ------------------------------------------------------------------------------ |
+| `Delay`     | a closure of no argument | a reference    | makes a suspended value                                                        |
+| `Force`     | a cell or stream, a mode | a cell, stream | evaluates each cell to its outermost layer                                     |
+| `ForceDeep` | a cell or stream, a mode | a cell, stream | the same, then every part, up to `vortex.lazy.max_deep_nodes`                  |
+| `UnifyLazy` | two terms                | a boolean      | unifies, forcing a lazy part only when it meets something but a fresh variable |
+
+A module that holds one of them must require `ext.lazy`, and a host enables it with
+`Runtime::enableExtension("ext.lazy")`. Every VLACE module holds one. None is mesh-runnable, and all
+four are `allow core` in the Isolated profile.
+
+`Force`, `ForceDeep` and `UnifyLazy` are frame rows (`V/vortex_lazy.cpp`). A body runs in an
+ordinary activation frame on the calling cursor and returns to the op that demanded it, which goes
+on from a `LazyRun` it left on the cursor. A choice point keeps its hold on that state as it does on
+the frames.
+
+1. **First answer.** When a body answers, the choice points it left are cut. A cut inside a body
+   does not reach past the force.
+1. **Failure.** The mode says what a body that fails means. `Propagate` (0) fails the forcing
+   expression, so the caller backtracks. `Trap` (1) is the fault `LazyFailed`, for a language with
+   no failure.
+1. **Loops.** A value demanded while its own body runs is the fault `Loop`, whatever languages the
+   demand went through. The VM has one epoch for each outermost run, and no two VMs share one, so a
+   value left running by a run that stopped reads as suspended.
+1. **Deep evaluation** keeps a set of the values it has met, so sharing and cycles are finite. It
+   leaves closures alone, and a part that comes to a scalar becomes that scalar in place.
+
+VLACE's own force and deep-force frames, its epoch cell and `beginEvaluation` are gone. Its
+expressions force in `Trap` mode. `vortex.lazy.max_deep_nodes` is read when `ForceDeep` runs, no
+longer when a module is built.
+
+### 18.3 Languages that hold a value as a cell's content
+
+Vicon and VAgent keep a variable's value as the content of its cell, so a term or a lazy value is
+there as a reference to it. The mode operand of `Force` and `ForceDeep` takes three more bits:
+
+| Bit | Name              | Meaning                                                                              |
+| --- | ----------------- | ------------------------------------------------------------------------------------ |
+| 2   | `lazyHeldOperand` | an operand that holds a reference stands for what it names                           |
+| 4   | `lazyHeldResult`  | the result is written the same way: a scalar as itself, anything else as a reference |
+| 8   | `lazyKeep`        | nothing is evaluated: the value as it is, a scalar in a cell of its own              |
+
+With `lazyKeep` one `Force` may have several results, each given the value. That is how the body of
+a delayed expression opens the locals its ops write the content of, since a frame's locals start as
+registers that name no cell.
+
+### 18.4 A lazy value from another module
+
+A lazy value may be forced by a language that did not make it, long after the call it came from
+returned. Before a body runs, the VM asks the context about the closure's descriptor
+(`VortexVM::setLazyOwnerCheck`), which finds the module the code belongs to and applies the rules a
+linked call to that module follows, as they stand now and not when the value was handed over:
+
+- the code of an instance's image, or of a predicate compiled for it, belongs to the instance's
+  module, also after the instance is unloaded;
+- code of no module, and code of the running instance's own module, always runs;
+- a module that was revoked, or has no version that may run, is the fault a call to it would be;
+- a sandboxed instance runs a body only of a module in its own closure, under the profile checked
+  for that module.
+
+What a look found is kept until the rank changes, the cells move or something is revoked.
+
+### 18.5 Answers
+
+The mode operand of `ApplyClosure`, `LinkedCall` and `LinkedCallEach` may add two bits to its
+`ClosureCallMode`. A closure descriptor that has an `AnswerMode` input reads them; every other
+callee is entered as before.
+
+- `callAnswerLazy` (2): the caller can hold lazy values, so the answer comes as it is.
+- `callAnswerEach` (4), with it: a list's elements are answers of their own, one for each retry.
+
+With neither, the answer is evaluated fully first, so a caller that knows nothing of lazy values
+sees none. `ResolvedLink::lazyAnswers` says whether a target has such an input; every VLACE export
+does. VLACE hands over the shape the logic languages use, `.` and `[]` and functors, one layer at a
+time. Vicon and Vprolog ask for each element; VQL, VPL and VAgent take the list and walk it. Where
+an argument brings several values, the elements of one combination's answer are followed by the next
+combination's; VPL asks for full answers there, since each call has one of its own.
+
+An image callee has no such input. The planner is told whether the call takes a lazy answer
+(`ImageLinkPlanner`), and a predicate's plan evaluates its open arguments fully when it does not.
+
+`Keep` ends laziness: what it holds is evaluated fully, and a term is copied so that it outlives the
+backtracking. What a host reads from a call is evaluated fully too.
+
+### 18.6 Arguments
+
+An export says which of its formals it reads lazily in the payload `vortex.lazy-formals`
+(`ResolvedLink::takesLazy`). A caller passes an unevaluated argument only there, and only where its
+own program asks for it; elsewhere the argument is evaluated before the call. VLACE is the exception
+its own rules make: every argument of a VLACE call is unevaluated, so it passes one as it is
+wherever the callee reads it lazily. In a frame an argument that is a lazy value arrives as that
+value, never as its content. A VLACE function that wants a list and is passed one lazy value asks
+whether that is a list only when it reads the parameter.
+
+| Language | A delayed expression | A formal that takes one      |
+| -------- | -------------------- | ---------------------------- |
+| VLACE    | every argument       | every formal                 |
+| Vicon    | `delay e`            | every formal; `p(x, y := e)` |
+| Vprolog  | `lazy(X, Goal)`      | every argument               |
+| VQL      | `lazy(e)`            | `$x: lazy`, `$x: lazy Type`  |
+| VAgent   | `lazy e`             | `x: Lazy<T>`                 |
+| VPL      | none                 | none                         |
+
+A delayed expression captures the values its names have where it is written. An effect in one is
+refused where the compiler can see it: in the expression, and in Vprolog and VQL in what it calls.
+
+Vprolog's library reads as much as it needs: a type test evaluates the outermost layer, and a
+comparison, `sort`, `findall`'s template and printing evaluate all of the term, since the shared
+compare rules and the host's output service see values alone.
+
+### 18.7 VLACE's bounded forms over a foreign generator
+
+`take n`, `head`, `any p`, `fold f z` (and `foldl`) and `length`, applied directly to a call of an
+imported generator, do not build its list. They lower onto `Collect`, `LinkedCallEach` and `Keep`,
+so `take 20 (seqn 100000000)` asks the generator twenty times. `fold` keeps the answers and folds
+them afterwards, so it holds all of them while it runs. Where the program defines one of these names
+itself, its own is used.

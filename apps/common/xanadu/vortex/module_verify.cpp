@@ -61,8 +61,10 @@ writeOutsideLocals(const VortexVM &vm, const OpcodeKind kind, const CellRef op,
   } catch (const std::exception &error) {
     return std::string{"its operand wing is malformed: "} + error.what();
   }
+  // The op a control operand names goes on along the program's own spin.
+  const auto target = controlTarget(vm, kind, op);
   for (const CellRef slot : inputs)
-    if (core.hasPipeline(slot))
+    if (target != slot && core.hasPipeline(slot))
       return "an operand carries a parameter pipeline";
   for (const CellRef slot : outputs) {
     if (core.hasPipeline(slot))

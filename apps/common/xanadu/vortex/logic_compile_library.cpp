@@ -156,6 +156,21 @@ CellRef depthHere(CompileContext &ctx, FrameScope &scope, Chain &chain) {
   return op(ctx, scope, chain, OpcodeKind::ChoiceDepth, {});
 }
 
+/// The term @p argument is with every lazy value in it evaluated, for a goal
+/// that reads all of it.
+CellRef wholeTerm(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const CellRef argument) {
+  return emitForced(ctx, scope, chain, emitTerm(ctx, scope, chain, argument),
+                    true);
+}
+
+/// What @p slot is bound to, a lazy value evaluated as far as its functor.
+CellRef boundTerm(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const CellRef slot) {
+  return emitForced(ctx, scope, chain,
+                    op(ctx, scope, chain, OpcodeKind::Deref, {slot}), false);
+}
+
 /// Emits @p goal so that a cut inside it cuts only its own alternatives.
 void emitOpaque(CompileContext &ctx, FrameScope &scope, Chain &chain,
                 const CellRef goal) {
@@ -216,7 +231,9 @@ void emitFindall(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const CellRef kept = newLocal(ctx, scope);
   emitCollect(ctx, chain, end, kept);
   emitOpaque(ctx, scope, chain, args[1]);
-  const std::array<CellRef, 1> item{emitTerm(ctx, scope, chain, args[0])};
+  // Backtracking for the next solution takes back what a lazy value gave, so
+  // the copy holds the value.
+  const std::array<CellRef, 1> item{wholeTerm(ctx, scope, chain, args[0])};
   appendOp(ctx, chain, OpcodeKind::Keep, item);
   failNow(ctx, scope, chain);
   placeLabel(ctx, chain, end);
@@ -234,8 +251,8 @@ void emitTypeTestOf(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const auto refuse = [&](const CellRef holds) {
     require(op(ctx, scope, chain, OpcodeKind::Not, {holds}));
   };
-  const CellRef term = op(ctx, scope, chain, OpcodeKind::Deref,
-                          {emitTerm(ctx, scope, chain, argument)});
+  const CellRef term =
+      boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, argument));
   refuse(op(ctx, scope, chain, OpcodeKind::IsVar, {term}));
   const CellRef numeric = op(ctx, scope, chain, OpcodeKind::IsNumber, {term});
   if (name == "number" || name == "integer" || name == "float") {
@@ -265,8 +282,8 @@ void emitTypeTestOf(CompileContext &ctx, FrameScope &scope, Chain &chain,
 /// The rule's answer for two terms: below zero, zero or above zero.
 CellRef emitOrder(CompileContext &ctx, FrameScope &scope, Chain &chain,
                   const CellRef left, const CellRef right) {
-  const CellRef a = emitTerm(ctx, scope, chain, left);
-  const CellRef b = emitTerm(ctx, scope, chain, right);
+  const CellRef a = wholeTerm(ctx, scope, chain, left);
+  const CellRef b = wholeTerm(ctx, scope, chain, right);
   return callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "compare"),
                      {a, b}, false);
 }
@@ -304,7 +321,7 @@ void emitSortBy(CompileContext &ctx, FrameScope &scope, Chain &chain,
                 const bool unique) {
   CellRef items =
       callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "list_items"),
-                  {emitTerm(ctx, scope, chain, list)}, true);
+                  {wholeTerm(ctx, scope, chain, list)}, true);
   items = callRoutine(ctx, scope, chain, routine(ctx, "std:list", "sort"),
                       {rule, items}, true);
   if (unique)
@@ -329,8 +346,8 @@ void emitSort(CompileContext &ctx, FrameScope &scope, Chain &chain,
 /// '$functor'(Term, Name, Arity), Term bound to a compound.
 void emitFunctor(CompileContext &ctx, FrameScope &scope, Chain &chain,
                  const std::span<const CellRef> args) {
-  const CellRef term = op(ctx, scope, chain, OpcodeKind::Deref,
-                          {emitTerm(ctx, scope, chain, args[0])});
+  const CellRef term =
+      boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, args[0]));
   const CellRef name =
       op(ctx, scope, chain, OpcodeKind::BoxScalar,
          {op(ctx, scope, chain, OpcodeKind::ScalarToText, {term})});
@@ -347,9 +364,10 @@ void emitFunctor(CompileContext &ctx, FrameScope &scope, Chain &chain,
 /// '$args'(Term, List) and '$make'(Name, List, Term).
 void emitArguments(CompileContext &ctx, FrameScope &scope, Chain &chain,
                    const std::span<const CellRef> args) {
-  const CellRef parts =
-      callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "arguments"),
-                  {emitTerm(ctx, scope, chain, args[0])}, true);
+  const CellRef term =
+      boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, args[0]));
+  const CellRef parts = callRoutine(
+      ctx, scope, chain, routine(ctx, "std:logic", "arguments"), {term}, true);
   const CellRef made =
       callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "make_list"),
                   {parts}, false);
@@ -361,9 +379,9 @@ void emitMake(CompileContext &ctx, FrameScope &scope, Chain &chain,
               const std::span<const CellRef> args) {
   const CellRef items =
       callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "list_items"),
-                  {emitTerm(ctx, scope, chain, args[1])}, true);
-  const CellRef name = op(ctx, scope, chain, OpcodeKind::Deref,
-                          {emitTerm(ctx, scope, chain, args[0])});
+                  {wholeTerm(ctx, scope, chain, args[1])}, true);
+  const CellRef name =
+      boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, args[0]));
   const CellRef made =
       callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "make_term"),
                   {name, items}, false);
@@ -444,7 +462,8 @@ std::vector<PredicateKey> callable(CompileContext &ctx,
     for (std::size_t arity = extras; arity <= kMaxCallExtras + 1; ++arity)
       if (!name.starts_with('$'))
         if (const PredicateKey key{name, arity};
-            isControlBuiltin(key) || isLibraryGoal(key))
+            isControlBuiltin(key) || isLibraryGoal(key) ||
+            (isLazyGoal(key) && key.arity == 1))
           add(key);
   std::ranges::sort(keys);
   return keys;
@@ -528,8 +547,7 @@ void emitSearch(CompileContext &ctx, FrameScope &scope, Chain &chain,
 void emitCallBody(CompileContext &ctx, FrameScope &scope, Chain &chain,
                   const std::size_t extras) {
   scope.callsTerms = true;
-  const CellRef goal =
-      op(ctx, scope, chain, OpcodeKind::Deref, {*argumentPort(scope, 0)});
+  const CellRef goal  = boundTerm(ctx, scope, chain, *argumentPort(scope, 0));
   const Label unknown = newLabel(ctx);
   const Label bound   = newLabel(ctx);
   emitBranchUnless(ctx, chain, op(ctx, scope, chain, OpcodeKind::IsVar, {goal}),

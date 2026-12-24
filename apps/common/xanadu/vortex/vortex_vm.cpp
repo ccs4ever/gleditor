@@ -21,6 +21,7 @@
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
@@ -560,6 +561,7 @@ void VortexVM::setCursorOpcode(CellRef cursor, std::optional<CellRef> op) {
       clearTypedRegister(pending->second->resultSlot);
     }
     pendingGuardChecks_.erase(cursor);
+    lazyRuns_.erase(cursor);
     if (const auto found = activationFrames_.find(cursor);
         found != activationFrames_.end()) {
       for (const auto &frame : found->second) {
@@ -2099,6 +2101,7 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
       active != mutationGroups_.end() && (!cursor || active->first != *cursor))
     throw std::invalid_argument(
         "backtrack cursor does not match the active mutation group");
+  if (cursor) refuseTrappedFailure(*cursor);
   while (!choiceStack_.empty()) {
     if (choiceStack_.back().mutationCheckpointId) return false;
     // A choice point owned by a different activation is never this cursor's
@@ -2137,8 +2140,8 @@ void VortexVM::cut(std::size_t cutBarrier) {
   // Read here, not by the opcode, so no caller of cut can reach below the
   // floor an enclosing call or stream set (module ABI §7.5).
   // Nor below the base of the image call whose callee is running (a
-  // LinkedCallEach), whose cuts are its own.
-  cutBarrier = std::max({cutBarrier, cutFloor_, imageCallFloor()});
+  // LinkedCallEach) or the lazy value whose body is, whose cuts are its own.
+  cutBarrier = std::max({cutBarrier, cutFloor_, calleeCutFloor()});
   if (activeCursor_) {
     const auto active =
         std::ranges::find_if(mutationGroups_, [](const auto &entry) {
@@ -3905,7 +3908,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
            cell && core_.arena().contains(*cell);
            cell = core_.arena().linked(*cell, dims.step, zigzag::Posward)) {
         core_.arena().consumeWork();
-        argValues.push_back(core_.render(*cell).value_or(CellValue{false}));
+        argValues.push_back(renderFrameCell(*cell).value_or(CellValue{false}));
       }
       if (argValues.size() != boundParams.size()) {
         failJump();
@@ -4008,10 +4011,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const bool produced =
           producedCell && resultCell &&
           VortexCore::evaluateTruthiness(
-              core_.render(*producedCell).value_or(CellValue{false}));
+              renderFrameCell(*producedCell).value_or(CellValue{false}));
       if (produced)
         outputs.emplace_back(
-            core_.render(*resultCell).value_or(CellValue{false}));
+            renderFrameCell(*resultCell).value_or(CellValue{false}));
       else {
         setCursorOpcode(*cursor, failOp);
         jumped = true;
@@ -4491,6 +4494,19 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     auto vlog          = core_.vlog();
     const CellRef term = vlog.makeTerm(functor, args);
     outputs.emplace_back(static_cast<std::int64_t>(term));
+    break;
+  }
+  case OpcodeKind::Delay: {
+    const auto inCells = inputsOf(opcode);
+    const auto code =
+        inCells.size() == 1 ? resultCell(inCells.front()) : std::nullopt;
+    if (!code || !isClosureValueRoot(core_, *code))
+      return ExecutionResult{.success       = false,
+                             .failingClause = opcode,
+                             .errorMessage =
+                                 "Delay takes one closure, the lazy value's "
+                                 "body"};
+    outputs.emplace_back(CellReference{makeLazy(*code)});
     break;
   }
   case OpcodeKind::Deref: {
@@ -5631,7 +5647,10 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
   // instances go then).
   struct RunDepth {
     VortexVM &vm;
-    explicit RunDepth(VortexVM &owner) : vm(owner) { ++vm.runDepth_; }
+    explicit RunDepth(VortexVM &owner) : vm(owner) {
+      // A lazy value an earlier run left running is not running in this one.
+      if (++vm.runDepth_ == 1) vm.lazyEpoch_ = nextLazyEpoch();
+    }
     RunDepth(const RunDepth &)            = delete;
     RunDepth &operator=(const RunDepth &) = delete;
     ~RunDepth() {

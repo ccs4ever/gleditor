@@ -28,6 +28,14 @@ void validatePathLambdaSignature(const PathLambda &lambda) {
   }
 }
 
+/// Whether @p step goes from an argument of a term to its neighbour on d.step,
+/// or back to the term on -d.grab.
+bool isPositionStep(const SignedDimensionStep &step) {
+  return step.dimName == "d.step" ||
+         (step.dimName == "d.grab" && !step.isBidir &&
+          step.direction == zigzag::DimVector::NEG);
+}
+
 } // namespace
 
 bool VQLCompiler::isWholeWalkStep(const FunctionInvocation &fn) {
@@ -159,10 +167,10 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     // stage reads it. A first step that may run with no receiver keeps the
     // collecting call.
     const auto *callStep = std::get_if<FunctionInvocation>(&written.selector);
-    const bool generatorStage = plainStep && callStep &&
-                                !definitions_.contains(callStep->name) &&
-                                isLinkedImageCall(callStep->name) &&
-                                !(allowInitialEmptyCall && stepIndex == 0);
+    const bool generatorStage =
+        plainStep && callStep && !definitions_.contains(callStep->name) &&
+        (isLinkedImageCall(callStep->name) || isLazyCall(callStep->name)) &&
+        !(allowInitialEmptyCall && stepIndex == 0);
     const auto *countStep = callStep;
     const bool fusedCount =
         !pending.empty() && !viewDims && countStep &&
@@ -178,25 +186,41 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
                                                       : std::nullopt,
                                               true, true);
                  },
-             .backtracks = true});
+             .backtracks = true,
+             .lazy       = isLazyCall(callStep->name)});
       else
         pending.push_back(
-            {.emit = [this, &written, context = hasContext](CellRef item) {
-              return compileSelector(written, item, context);
-            }});
+            {.emit =
+                 [this, &written, context = hasContext](CellRef item) {
+                   return compileSelector(written, item, context);
+                 },
+             .position = isPositionStep(*fusibleDimension)});
       if (written.derefMaster)
         pending.push_back({.emit = [this](CellRef candidate) {
           return std::vector<CellRef>{emitDereference(candidate)};
         }});
       for (const auto &predicate : written.predicates)
-        pending.push_back({.emit = [&filter, &predicate](CellRef candidate) {
-          return filter(predicate, candidate);
-        }});
+        pending.push_back({.emit =
+                               [&filter, &predicate](CellRef candidate) {
+                                 return filter(predicate, candidate);
+                               },
+                           .keepsItem = true});
       for (const auto &shape : written.shapePredicates)
-        pending.push_back({.emit = [&shapeFilter, &shape](CellRef candidate) {
-          return shapeFilter(shape, candidate);
-        }});
+        pending.push_back({.emit =
+                               [&shapeFilter, &shape](CellRef candidate) {
+                                 return shapeFilter(shape, candidate);
+                               },
+                           .keepsItem = true});
       if (written.rangeClamp) {
+        // A range from the front reads no further than its end, so a
+        // generator before it runs no further either.
+        const auto &range = *written.rangeClamp;
+        const auto last   = range.end.value_or(range.start);
+        if (range.start > 0 && last >= range.start &&
+            fusedBacktracks(pending)) {
+          stream = emitFusedStream(stream, pending, last);
+          pending.clear();
+        }
         flush();
         stream = emitClamp(stream, *written.rangeClamp);
       }

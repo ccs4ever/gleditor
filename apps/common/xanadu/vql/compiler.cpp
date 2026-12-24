@@ -24,6 +24,7 @@
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
+#include "common/xanadu/vql/lazy_syntax.hpp"
 #include "common/xanadu/vql/lexer.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -324,11 +325,13 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   shapeCallsActive_.clear();
   lastResultCells_.clear();
   dynamicStreams_.clear();
+  lazyStreams_.clear();
   buildingModule_ = options.module.has_value();
   pendingLinkSites_.clear();
 
   try {
     const auto resultCell     = compileQuery(query);
+    settleLazyBindings(options);
     const auto exportedFrames = options.module
                                     ? queueModuleExports(*options.module)
                                     : std::vector<CellRef>{};
@@ -401,6 +404,22 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   }
 }
 
+void VQLCompiler::settleLazyBindings(const CompilationOptions &options) {
+  const auto results = lastResultCells_;
+  std::erase_if(streamBindings_, [&](auto &binding) {
+    auto &[name, slots] = binding;
+    if (std::ranges::none_of(slots, [this](const CellRef slot) {
+          return lazyStreams_.contains(slot);
+        }))
+      return false;
+    if (!options.initialBindings.contains(name)) return true;
+    slots = {emitForce(streamOf(slots), true)};
+    return false;
+  });
+  lastResultCells_ = results;
+  lazyStreams_.clear();
+}
+
 std::vector<CompilationResult::SessionBinding>
 VQLCompiler::declareMounts(const QueryExpression &query,
                            const CompilationOptions &options) {
@@ -451,22 +470,34 @@ CompilationResult VQLCompiler::compile(std::string_view queryString,
 }
 
 std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
-  const auto frameEligibility = analyzeFrameEligibility(query);
-  if (!frameEligibility)
-    throw QueryRefusal(QueryErrorCategory::Budget,
-                       frameEligibility.error().message);
-  reusableFrameDefinitions_      = frameEligibility->reusableDefinitions;
-  readOnlyDefinitions_           = frameEligibility->readOnlyDefinitions;
-  frameFreeCaptureNames_         = frameEligibility->freeCaptureNames;
-  frameRefusalReasons_           = frameEligibility->refusalReasons;
-  frameFunctorFormalIndices_     = frameEligibility->functorFormalIndices;
-  frameFunctorApplicationScopes_ = frameEligibility->functorApplicationScopes;
+  // Before the marking, which walks the same tree with no eye for a cycle.
+  const auto eligible = [](const QueryExpression &tree) {
+    auto analyzed = analyzeFrameEligibility(tree);
+    if (!analyzed)
+      throw QueryRefusal(QueryErrorCategory::Budget, analyzed.error().message);
+    return std::move(*analyzed);
+  };
+  const auto written = eligible(query);
+  if (const auto marked = markLazyValues(query))
+    return compileMarkedQuery(*marked, eligible(*marked));
+  return compileMarkedQuery(query, written);
+}
+
+std::optional<CellRef>
+VQLCompiler::compileMarkedQuery(const QueryExpression &query,
+                                const FrameEligibility &frameEligibility) {
+  reusableFrameDefinitions_      = frameEligibility.reusableDefinitions;
+  readOnlyDefinitions_           = frameEligibility.readOnlyDefinitions;
+  frameFreeCaptureNames_         = frameEligibility.freeCaptureNames;
+  frameRefusalReasons_           = frameEligibility.refusalReasons;
+  frameFunctorFormalIndices_     = frameEligibility.functorFormalIndices;
+  frameFunctorApplicationScopes_ = frameEligibility.functorApplicationScopes;
   frameRequiredDefaultCaptureBindings_ =
-      frameEligibility->requiredDefaultCaptureBindings;
+      frameEligibility.requiredDefaultCaptureBindings;
   frameConditionalRequiredDefaultCaptureBindings_ =
-      frameEligibility->conditionalRequiredDefaultCaptureBindings;
+      frameEligibility.conditionalRequiredDefaultCaptureBindings;
   frameOmittedRestRequiredDefaultCaptureBindings_ =
-      frameEligibility->omittedRestRequiredDefaultCaptureBindings;
+      frameEligibility.omittedRestRequiredDefaultCaptureBindings;
   try {
     for (const auto &definition : query.defs)
       validateFunctionSignature(definition);
@@ -1360,7 +1391,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
                                  T, std::shared_ptr<FunctionInvocation>>) {
           if (!val) return std::nullopt;
           if (const auto builtin = compileBuiltinInvocation(*val, ctxCell))
-            return builtin;
+            return emitFirstCell(*builtin);
           const auto definition = definitions_.find(val->name);
           if (definition == definitions_.end() && isImported(val->name)) {
             const auto results =

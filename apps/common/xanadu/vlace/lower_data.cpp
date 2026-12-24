@@ -292,8 +292,6 @@ Lowered<CellRef> forwarderDescriptor(LowerContext &ctx) {
 Lowered<Operand> emitForwarder(LowerContext &ctx, Operand target) {
   const auto descriptor = forwarderDescriptor(ctx);
   if (!descriptor) return std::unexpected(descriptor.error());
-  const auto cell =
-      emitFreshScalar(ctx, ctx.emitConstant(CellValue{thunkSuspended}));
   // Cleared first: in a loop the register still holds the last round's
   // capture, and the closure would read that one.
   const auto stream = ctx.newRegister();
@@ -304,8 +302,8 @@ Lowered<Operand> emitForwarder(LowerContext &ctx, Operand target) {
   const auto code = ctx.newRegister();
   emit(ctx, OpcodeKind::CreateClosure, "#vlace_data_forwarder",
        {*descriptor, stream.cell}, {code.cell});
-  emitLinkWrite(ctx, cell.cell, ctx.state().kernelDims(ctx.core()).thunk,
-                code.cell);
+  const auto cell = ctx.newRegister();
+  emit(ctx, OpcodeKind::Delay, "#vlace_data_forward", {code.cell}, {cell.cell});
   return cell;
 }
 

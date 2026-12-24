@@ -197,11 +197,17 @@ VQLCompiler::recordModule(const CompilationOptions &options,
       throw QueryRefusal(QueryErrorCategory::Unsupported,
                          "def " + name + ": " + descriptor.error().message);
     const auto entry = checked(builder.addDefinition(*descriptor));
-    checked(builder.addExport({.key            = name,
-                               .kind           = abi::SymbolKind::Generator,
-                               .definition     = entry,
-                               .routine        = {},
-                               .frameSignature = true}));
+    abi::Export record{.key            = name,
+                       .kind           = abi::SymbolKind::Generator,
+                       .definition     = entry,
+                       .routine        = {},
+                       .frameSignature = true};
+    std::vector<bool> lazyFormals;
+    for (const auto &parameter : definition.params)
+      lazyFormals.push_back(parameter.isLazy);
+    if (std::ranges::contains(lazyFormals, true))
+      record.payloads.push_back(abi::lazyFormalsPayload(core_, lazyFormals));
+    checked(builder.addExport(record));
   }
 
   if (build.entry) {

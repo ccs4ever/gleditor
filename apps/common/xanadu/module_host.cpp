@@ -245,6 +245,7 @@ Built compiled(WorkerContext &at, const std::string &path,
 /// Turns on what calls between modules of the six languages need.
 void enableModuleCalls(abi::Runtime &runtime) {
   runtime.enableExtension(std::string{zigzag::vortex::kLinkedCallsExtension})
+      ->enableExtension(std::string{zigzag::vortex::kLazyExtension})
       ->enableExtension(std::string{abi::kCapabilitiesExtension})
       ->enableExtension(std::string{zigzag::vortex::kTailCallExtension})
       ->registerPayloadSchema(std::string{vagent::kDeclarationsPayload},

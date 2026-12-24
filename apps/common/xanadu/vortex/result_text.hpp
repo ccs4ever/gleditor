@@ -24,13 +24,19 @@ namespace zigzag::vortex {
 [[nodiscard]] std::string resultText(const CellValue &value);
 
 /// The logic term @p term with its bindings, as Prolog writes one: `f(X, [a])`.
-/// Absence means an invalid term or child reference.
+/// Absence means an invalid term or child reference. A lazy value already
+/// evaluated reads as its value, and one that is not as `_lazy`; a reference
+/// to any other cell names that cell. Never runs anything.
 [[nodiscard]] std::optional<std::string> termText(VortexCore &core,
                                                   CellRef term);
 
+/// The value @p cell holds: a term with arguments or an unbound variable by
+/// termText, also where the cell holds the term by a reference, and any other
+/// value by resultText. A lazy value reads as it does in a term.
+[[nodiscard]] std::string heldText(VortexCore &core, CellRef cell);
+
 /// The arguments of a request of the output service (kOutputService) as the
-/// one text it asks to print, in order: a term with arguments or an unbound
-/// variable by termText, any other value by resultText.
+/// one text it asks to print: each by heldText, in order.
 [[nodiscard]] std::string hostText(const HostRequest &request);
 
 } // namespace zigzag::vortex

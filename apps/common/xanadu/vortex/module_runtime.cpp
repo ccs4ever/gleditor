@@ -473,6 +473,139 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void linksChanged() {
     ++linkEpoch;
     linkCache.clear();
+    lazyOwners.clear();
+  }
+
+  /// ext.lazy: what the last look at a lazy value's code found, by its closure
+  /// descriptor: the module the code belongs to, or none for code of no module.
+  /// Like linkCache, it never outlives a change of the rank, a move of the
+  /// cells, or a new revocation.
+  struct LazyOwner {
+    std::uint64_t revocations{};
+    std::optional<std::pair<CellRef, ModuleId>> module;
+    std::optional<Fault> refusal;
+  };
+  std::unordered_map<CellRef, LazyOwner> lazyOwners;
+
+  /// The code cells of an instance that is gone, whose module a lazy value that
+  /// outlives the instance still belongs to. A collection drops the cells it
+  /// frees. The module is noCell once its publication is gone.
+  struct LeftCode {
+    CellRef module{noCell};
+    ModuleId id;
+    std::vector<CellRef> cells;
+  };
+  std::vector<LeftCode> leftCode;
+
+  /// The module whose code @p descriptor is: a published cell of it, or a cell
+  /// of the image an instance of it runs, or ran, from.
+  [[nodiscard]] std::optional<std::pair<CellRef, ModuleId>>
+  codeOwner(const CellRef descriptor) {
+    if (auto published = publishedOwner(descriptor)) return published;
+    const auto among = [&](const InstanceBody &root)
+        -> std::optional<std::pair<CellRef, ModuleId>> {
+      for (const auto &member : root.closure)
+        if (std::ranges::contains(member->imageCells, descriptor))
+          return std::pair{member->module, member->id};
+      return std::nullopt;
+    };
+    for (const Slot &slot : slots)
+      if (const auto *instance = std::get_if<InstanceRecord>(&slot.payload);
+          slot.live && instance != nullptr && instance->body)
+        if (auto owner = among(*instance->body)) return owner;
+    for (const auto &[module, body] : scratch)
+      if (auto owner = among(*body)) return owner;
+    for (const LeftCode &left : leftCode)
+      if (std::ranges::contains(left.cells, descriptor))
+        return std::pair{left.module, left.id};
+    return std::nullopt;
+  }
+
+  /// Remembers whose the image code of @p root's closure is, where it can
+  /// have made a lazy value, as the instance goes.
+  void leaveCode(const InstanceBody &root) {
+    for (const auto &member : root.closure)
+      if (std::ranges::any_of(member->imageCells, [this](const CellRef cell) {
+            return vm().getOpcodeKind(cell) == OpcodeKind::Delay;
+          }))
+        leftCode.push_back({.module = member->module,
+                            .id     = member->id,
+                            .cells  = member->imageCells});
+  }
+
+  /// Follows the cells of leftCode through a collection.
+  void moveLeftCode(const ReclaimRootsResult &done) {
+    if (leftCode.empty()) return;
+    std::unordered_set<CellRef> taken;
+    for (const auto &[from, to] : done.reclaimed.moved) taken.insert(to);
+    for (LeftCode &left : leftCode) {
+      std::vector<CellRef> kept;
+      for (const CellRef cell : left.cells)
+        if (done.renamed(cell))
+          kept.push_back(done.to(cell));
+        else if (arena().contains(cell) && !taken.contains(cell))
+          kept.push_back(cell);
+      left.cells = std::move(kept);
+    }
+    std::erase_if(leftCode,
+                  [](const LeftCode &left) { return left.cells.empty(); });
+  }
+
+  /// Why the code of a lazy value made from @p descriptor may not run now, or
+  /// nothing. The code of the running instance's own module always may, as a
+  /// call to it may; another module's follows the rules a linked call to it
+  /// does, now and not when the value was handed over.
+  std::optional<VortexVM::ImageLinkFailure>
+  lazyOwnerRefusal(const CellRef descriptor) {
+    const auto list   = shared->revocations;
+    const auto marked = list ? list->version() : 0;
+    auto found        = lazyOwners.find(descriptor);
+    if (found == lazyOwners.end() || found->second.revocations != marked) {
+      LazyOwner owner{.revocations = marked,
+                      .module      = codeOwner(descriptor),
+                      .refusal     = {}};
+      if (owner.module) {
+        const auto snapshot = list ? list->snapshot() : nullptr;
+        owner.refusal       = versionRefusal(
+            core(), *dims, owner.module->first,
+            SymbolRef{.module = owner.module->second,
+                            .key    = ExportKey{std::string{"a lazy value"}}},
+            "a lazy value's code is in", snapshot.get());
+      }
+      found = lazyOwners.insert_or_assign(descriptor, std::move(owner)).first;
+    }
+    const LazyOwner &owner = found->second;
+    if (!owner.module) return std::nullopt;
+    const auto root = activeRoots.empty() ? nullptr : activeRoots.back();
+    if (root && root->module == owner.module->first) return std::nullopt;
+    if (owner.refusal) {
+      linkRefusal = owner.refusal;
+      return VortexVM::ImageLinkFailure{.message = owner.refusal->message,
+                                        .kind    = owner.refusal->kind,
+                                        .steps   = 0};
+    }
+    // The profile was checked against the ops of the instance's own closure,
+    // so a sandboxed instance runs no other module's code.
+    if (root && root->sandbox) {
+      const auto member =
+          std::ranges::find(root->closure, owner.module->first,
+                            [](const auto &body) { return body->module; });
+      if (member == root->closure.end())
+        return VortexVM::ImageLinkFailure{
+            .message = "a lazy value's code is in " +
+                       std::string{arena().textOf(owner.module->first)} +
+                       ", which the running instance's sandbox was not "
+                       "checked against",
+            .kind  = FaultKind::Unsupported,
+            .steps = 0};
+      if (auto refused = sandboxRefusal(
+              (*member)->sandbox.get(),
+              SymbolRef{.module = owner.module->second,
+                        .key    = ExportKey{std::string{"a lazy value"}}}))
+        return VortexVM::ImageLinkFailure{
+            .message = refused->message, .kind = refused->kind, .steps = 0};
+    }
+    return std::nullopt;
   }
 
   /// The callee @p binding links to now, by this context's rank and the
@@ -651,12 +784,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       error.blame = SymbolRef{.module = member->id, .key = key};
       return std::optional<Fault>{std::move(error)};
     };
-    const auto first = static_cast<CellRef>(arena().cellCount());
-    auto context     = logicContextOf(*member);
+    const std::size_t first = arena().cellCount();
+    auto context            = logicContextOf(*member);
     if (!context) return refused(std::move(context.error()));
     std::optional<CellRef> frame;
     try {
       const logic::FrameLimitScope raised(vm());
+      // Any language may call it, now or later, and pass a lazy value.
+      (*context)->lazy = true;
       if (const auto origin =
               logic::predicateOrigin(**context, key, member->library))
         frame = logic::compilePredicateFrame(**context, key, *origin);
@@ -667,13 +802,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       return refused(fault(FaultKind::Unsupported,
                            key.display() + " has no clauses to call"));
     bool relations = false;
-    for (CellRef cell = first; cell < arena().cellCount(); ++cell) {
+    for (std::size_t dense = first; dense < arena().cellCount(); ++dense) {
+      const CellRef cell =
+          ArenaManifold::refOf(static_cast<std::uint32_t>(dense));
       member->imageCells.push_back(cell);
       relations =
           relations || vm().getOpcodeKind(cell) == OpcodeKind::RelationNext;
     }
     if (relations && !member->relations) member->relations = *context;
     member->predicateFrames.emplace(key, *frame);
+    lazyOwners.clear();
     return std::nullopt;
   }
 
@@ -701,9 +839,12 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   }
 
   /// A call of the predicate @p binding links to: its goal entered in the
-  /// callee's own frame, one answer per solution.
+  /// callee's own frame, one answer per solution. What a solution gave an open
+  /// argument may be lazy: it is evaluated whole for a caller that did not ask
+  /// for a lazy answer, and the solution fails when that does.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planPredicate(const ImageTarget &target, const std::vector<CellValue> &args) {
+  planPredicate(const ImageTarget &target, const std::vector<CellValue> &args,
+                const bool lazyAnswer) {
     const auto &key  = std::get<PredicateKey>(target.blame.key);
     const auto frame = target.member->predicateFrames.find(key);
     if (frame == target.member->predicateFrames.end())
@@ -733,6 +874,15 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     Trampoline t;
     append(t, OpcodeKind::InvokeFrame, inputs, {});
+    if (!lazyAnswer)
+      for (CellRef &open : plan.open) {
+        const CellRef whole = arena().makeCell();
+        append(t, OpcodeKind::ForceDeep,
+               {open, arena().makeScalarCell(
+                          static_cast<std::int64_t>(LazyMode::Propagate))},
+               {whole});
+        open = whole;
+      }
     plan.entry    = t.entry;
     plan.stop     = ImageCallStop::Yield;
     plan.stopOp   = append(t, OpcodeKind::Halt, {}, {});
@@ -949,6 +1099,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void releaseScratch() {
     if (!activeRoots.empty() || vm().choiceDepth() != 0) return;
     for (const CellRef module : scratchUsed) {
+      leaveCode(*scratch.at(module));
       scratch.erase(module);
       for (const std::uint64_t id : scratchGrants[module]) grants.erase(id);
       scratchGrants.erase(module);
@@ -964,13 +1115,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// standing until the caller backtracks past the call; a LinkedCall
   /// collects every answer, and its sentinel undoes the callee's writes.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planImageLink(const CellRef binding, const std::vector<CellValue> &args) {
+  planImageLink(const CellRef binding, const std::vector<CellValue> &args,
+                const bool lazyAnswer) {
     using Failure = VortexVM::ImageLinkFailure;
     auto target   = imageTarget(binding, args.size());
     if (!target) return std::unexpected(std::move(target.error()));
     const ImageExport &image = target->image;
     if (image.kind == SymbolKind::PredicateSet)
-      return planPredicate(*target, args);
+      return planPredicate(*target, args, lazyAnswer);
     VortexVM::ImageCallPlan plan;
     plan.endOp = stdlib().goalSentinelOp();
     plan.image = target->member->image.value_or(target->member->module);
@@ -1727,10 +1879,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                !named(module);
       });
       if (!free) break;
-      for (const CellRef module : top.modules)
+      for (const CellRef module : top.modules) {
         std::erase_if(generations, [&](const Generation &generation) {
           return generation.module == module;
         });
+        for (LeftCode &left : leftCode)
+          if (left.module == module) left.module = noCell;
+      }
       regions.pop_back();
       popped = true;
     }
@@ -1836,6 +1991,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         cell.epoch = arena().epochOfCell(cell.cell).value_or(cell.epoch);
       }
       forEachRegistryCell([&](CellRef &cell) { cell = done->to(cell); });
+      moveLeftCode(*done);
       for (auto &slot : slots)
         if (auto *module = std::get_if<ModuleRecord>(&slot.payload);
             module != nullptr && slot.live && !module->published)
@@ -3269,6 +3425,7 @@ Result<void> Context::unload(const InstanceHandle instance) noexcept {
                                    "root"));
     const auto body = (*record)->body;
     for (const auto &member : body->closure) member->unloaded = true;
+    impl.leaveCode(*body);
     // The root's dependency handles end with it, and the images are garbage.
     const auto rootBits = bitsOf(instance);
     for (std::uint32_t index = 0; index < impl.slots.size(); ++index)
@@ -3972,6 +4129,7 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
     const auto &map = imported->cellMap;
     body->image     = map.at(entry.module);
     for (const auto &[from, to] : map) body->imageCells.push_back(to);
+    lazyOwners.clear();
     // The image's symbol rank holds exactly its image-class symbols, in rank
     // order, so graft and learn find them (§11.3).
     CellRef previous = *body->image;
@@ -5312,14 +5470,15 @@ Runtime::createContext(const ContextOptions &options) noexcept {
         });
     w.vm.setImageLinkPlanner([weak = std::weak_ptr<Context::Impl>(impl)](
                                  const CellRef binding,
-                                 const std::vector<CellValue> &arguments)
+                                 const std::vector<CellValue> &arguments,
+                                 const bool lazyAnswer)
                                  -> std::expected<VortexVM::ImageCallPlan,
                                                   VortexVM::ImageLinkFailure> {
       const auto owner = weak.lock();
       if (!owner)
         return std::unexpected(VortexVM::ImageLinkFailure{
             .message = "the context is gone", .kind = {}, .steps = 0});
-      return owner->planImageLink(binding, arguments);
+      return owner->planImageLink(binding, arguments, lazyAnswer);
     });
     w.vm.setPlainImagePreparer(
         [weak = std::weak_ptr<Context::Impl>(impl)](
@@ -5335,6 +5494,13 @@ Runtime::createContext(const ContextOptions &options) noexcept {
           const auto owner = weak.lock();
           if (!owner) return std::string{"the context is gone"};
           return owner->preparePlainValue(binding, payload);
+        });
+    w.vm.setLazyOwnerCheck(
+        [weak = std::weak_ptr<Context::Impl>(impl)](const CellRef descriptor)
+            -> std::optional<VortexVM::ImageLinkFailure> {
+          const auto owner = weak.lock();
+          if (!owner) return std::nullopt;
+          return owner->lazyOwnerRefusal(descriptor);
         });
     w.vm.setRunEndHook([weak = std::weak_ptr<Context::Impl>(impl)] {
       if (const auto owner = weak.lock()) owner->releaseScratch();

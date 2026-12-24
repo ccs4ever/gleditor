@@ -26,6 +26,7 @@ using zigzag::CellRef;
 struct Bridge : AbiFixture {
   Bridge() {
     runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+    runtime->enableExtension(std::string{zigzag::vortex::kLazyExtension});
   }
   Compiler compiler{core, vm};
 

@@ -194,6 +194,21 @@ std::optional<CellRef> Vlog::fieldOf(const CellRef term,
   return std::nullopt;
 }
 
+CellRef Vlog::settled(CellRef master) const noexcept {
+  // A value is never lazy itself, so one step is the rule; the bound is for
+  // cells a caller linked by hand.
+  constexpr int bound = 64;
+  for (int turn = 0; turn < bound; ++turn) {
+    if (m.asInt64(master) != lazy->done) return master;
+    const auto memo = m.linked(master, lazy->dim, DimVector::POS);
+    if (!memo || m.linked(*memo, step, DimVector::POS)) return master;
+    const auto value = m.handleTarget(*memo);
+    if (!value) return master;
+    master = m.cloneMaster(*value, clone).value_or(*value);
+  }
+  return master;
+}
+
 bool Vlog::isUnbound(const CellRef ref) const noexcept {
   const auto cell       = deref(ref);
   const bool onVarsRank = m.linked(cell, vars, DimVector::NEG).has_value() ||
@@ -263,21 +278,9 @@ std::optional<bool> Vlog::truthOf(const CellRef cell) const {
   return std::nullopt;
 }
 
-UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
-  const auto x = deref(a);
-  const auto y = deref(b);
-  if (x == y) {
-    return {}; // already the same rank
-  }
-  if (isUnbound(x)) {
-    bind(x, y);
-    return {};
-  }
-  if (isUnbound(y)) {
-    bind(y, x);
-    return {};
-  }
-
+std::expected<std::vector<std::pair<CellRef, CellRef>>, UnifyFailure>
+Vlog::unifyLayer(const CellRef x, const CellRef y) const {
+  using Pairs = std::vector<std::pair<CellRef, CellRef>>;
   // Both bound. Numbers compare as bits and never as text: R6 put the
   // canonical bits in the cell beside the rendering precisely so that a query
   // never has to parse, and every NaN having collapsed to one pattern is what
@@ -291,11 +294,12 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
       xanadu::ValueKind::None != m.valueKindOf(y)) {
     if (kind == m.valueKindOf(y) &&
         m.slot(x)->valueBits == m.slot(y)->valueBits) {
-      return {};
+      return Pairs{};
     }
     // A Boolean another language put inside a term is the atom a clause
     // writes it as; without this the two would quietly never match.
-    if (const auto truth = truthOf(x); truth && truth == truthOf(y)) return {};
+    if (const auto truth = truthOf(x); truth && truth == truthOf(y))
+      return Pairs{};
     return std::unexpected{UnifyFailure::ValueMismatch};
   }
 
@@ -337,17 +341,42 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
     }
   }
 
+  Pairs pairs;
+  pairs.reserve(left->positional.size() + left->named.size());
   for (const auto [l, r] :
        std::views::zip(left->positional, right->positional)) {
-    if (auto unified = unify(l, r); !unified) {
-      return unified;
-    }
+    pairs.emplace_back(l, r);
   }
   for (const auto &[label, l] : left->named) {
     if (const auto other = lookup(*right, label); right->named.end() != other) {
-      if (auto unified = unify(l, other->second); !unified) {
-        return unified;
-      }
+      pairs.emplace_back(l, other->second);
+    }
+  }
+  return pairs;
+}
+
+UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
+  const auto x = deref(a);
+  const auto y = deref(b);
+  if (x == y) {
+    return {}; // already the same rank
+  }
+  if (isUnbound(x)) {
+    bind(x, y);
+    return {};
+  }
+  if (isUnbound(y)) {
+    bind(y, x);
+    return {};
+  }
+
+  const auto pairs = unifyLayer(x, y);
+  if (!pairs) {
+    return std::unexpected{pairs.error()};
+  }
+  for (const auto &[l, r] : *pairs) {
+    if (auto unified = unify(l, r); !unified) {
+      return unified;
     }
   }
   return {};
