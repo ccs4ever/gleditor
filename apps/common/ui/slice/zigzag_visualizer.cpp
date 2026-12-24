@@ -1727,7 +1727,8 @@ float ZigzagVisualizer::readableScaleFor(const float lineOnScreenPx,
   return std::max(1.0F, std::ceil(wantedPx / lineOnScreenPx * kSteps) / kSteps);
 }
 
-void ZigzagVisualizer::applyReadableScale(const gleditor::FrameContext &ctx) {
+void ZigzagVisualizer::applyReadableScale(const gleditor::FrameContext &ctx,
+                                          const bool onPage) {
   const float wanted = presentation_config_.minReadableTextPx;
   const auto settle  = [this](const float scale) {
     if (scale != readable_scale_) {
@@ -1769,7 +1770,7 @@ void ZigzagVisualizer::applyReadableScale(const gleditor::FrameContext &ctx) {
   if (const auto focus = accursed_cell_focus_
                              ? visible_cells_.find(*accursed_cell_focus_)
                              : visible_cells_.end();
-      visible_cells_.end() != focus) {
+      onPage && visible_cells_.end() != focus) {
     halfFocus = cellLayout(focus->first, focus->second, true).width * 0.5F;
   }
   presentation_transform_ =
@@ -1849,7 +1850,15 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
     }
     presentation_transform_ = *transform;
     presentation_origin_    = glm::vec3(presentation_transform_[3]);
-    applyReadableScale(ctx);
+    applyReadableScale(ctx, true);
+  } else {
+    // No page to sit on (the slice alone): the cards are still scaled until a
+    // line of their text is readable, about the origin the camera looks at,
+    // so a narrow window shows fewer, readable cards and never blank ones.
+    presentation_transform_ =
+        glm::translate(glm::mat4{1.0F}, presentation_origin_) *
+        glm::scale(glm::mat4{1.0F}, glm::vec3{Doc::pixelsToWorld});
+    applyReadableScale(ctx, false);
   }
   if (presentationOriginResolver_) {
     if (const auto origin = presentationOriginResolver_();

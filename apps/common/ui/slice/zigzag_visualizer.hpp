@@ -668,9 +668,10 @@ private:
 
   void refreshTypography(const gleditor::FrameContext &);
   void describeCellBounds(gleditor::a11y::Node &, CellRef) const;
-  [[nodiscard]] bool labelVisible(CellRef cell) const;
 
 public:
+  /// Whether @p cell's label is drawn at the present scale.
+  [[nodiscard]] bool labelVisible(CellRef cell) const;
   [[nodiscard]] gleditor::text::ShapingCache::Stats worldShapingStats() const {
     return shaping_.stats();
   }
@@ -690,7 +691,7 @@ private:
   /// when the view is rebuilt rather than per frame.
   /// Enlarge the embedded presentation, when its text would draw below
   /// minReadableTextPx, and fold that into presentation_transform_.
-  void applyReadableScale(const gleditor::FrameContext &ctx);
+  void applyReadableScale(const gleditor::FrameContext &ctx, bool onPage);
   /// Factor the embedded presentation is enlarged by so its text meets
   /// minReadableTextPx on screen, in quarter steps so a zoom re-lays the
   /// cards a few times rather than every frame. Kept out of the host's
