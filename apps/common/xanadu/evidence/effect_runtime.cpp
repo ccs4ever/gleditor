@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/effect_runtime.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <algorithm>
 #include <array>
@@ -298,7 +299,7 @@ struct EffectRuntime::Impl {
   std::optional<RecordId> attempt;
   std::atomic_bool cancelled{};
   std::atomic_bool running{};
-  std::thread worker;
+  xanadu::StackThread worker;
   mutable std::mutex guard;
   std::optional<EffectResult> acceptance;
   std::optional<EffectResult> completion;
@@ -704,10 +705,10 @@ RecordId EffectRuntime::dispatch(RecordId intent, RecordId grantId, bool retry,
   }
   const auto fediverse = &impl_->fediverse;
   try {
-    impl_->worker = std::thread([state = impl_.get(), r, authority,
-                                 protocolRevoked, fediverseCredential,
-                                 fediverseAuthority, ircSession, mailCredential,
-                                 fediverse] {
+    impl_->worker = xanadu::StackThread([state = impl_.get(), r, authority,
+                                         protocolRevoked, fediverseCredential,
+                                         fediverseAuthority, ircSession,
+                                         mailCredential, fediverse] {
       EffectResult result;
       try {
         if (r.kind == EffectKind::SqlPatch)

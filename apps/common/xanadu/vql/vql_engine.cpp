@@ -283,7 +283,8 @@ VQLEngine::tryExecute(std::string_view queryString) {
     return tryExecute(parser.parseQuery());
   } catch (const ParseError &error) {
     return std::unexpected(QueryError{.category = QueryErrorCategory::Parse,
-                                      .message  = error.what()});
+                                      .message  = error.what(),
+                                      .limitKey = xanadu::limitKeyOf(error)});
   }
 }
 

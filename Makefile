@@ -336,6 +336,11 @@ WINDOWS := 1
 # MinGW's time.h declares the POSIX gmtime_r and localtime_r only when asked
 # for the thread-safe functions; the code uses them as it would on Linux.
 override CXXFLAGS += -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L
+# A Windows executable's main thread, and every thread that takes the default,
+# gets the stack the link line names: 1 MiB (2 MiB under MinGW) where Linux and
+# macOS give 8 MiB. The engine's native-recursion rows are sized for 8 MiB
+# (apps/common/xanadu/native_stack.hpp), so the link line says so.
+override LDFLAGS += -Wl,--stack,8388608
 endif
 
 # timegm, which the X.509 validity check turns broken-down UTC times into

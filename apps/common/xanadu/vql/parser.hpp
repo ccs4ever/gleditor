@@ -13,14 +13,20 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/limit_stop.hpp"
+#include "common/xanadu/parse_nesting.hpp"
 #include "common/xanadu/vql/ast.hpp"
 #include "common/xanadu/vql/lexer.hpp"
 
 namespace xanadu::vql {
 
-class ParseError : public std::runtime_error {
+class ParseError : public std::runtime_error, public xanadu::LimitKeyHolder {
 public:
   ParseError(std::string_view message, SourceLocation loc);
+  /// A refusal at a bound that is a `system://settings` row: @p key is that
+  /// row's key, held as data (`xanadu::limitKeyOf`).
+  ParseError(std::string_view message, SourceLocation loc,
+             std::string_view key);
 
   [[nodiscard]] const SourceLocation &location() const noexcept { return loc_; }
 
@@ -131,12 +137,15 @@ private:
   bool match(TokenKind kind);
   Token consume(TokenKind kind, std::string_view errorMessage);
   bool isNextTokenComparisonOperand();
+  /// Refuses with `vql.parse.max_nesting` when @p level is past the bound.
+  void checkNesting(const xanadu::NestingLevel &level) const;
 
   Lexer lexer_;
   Token current_;
   std::optional<TokenKind> previousKind_;
   bool hasLookahead_{false};
   Token lookahead_;
+  std::size_t nesting_{0}; ///< open guarded productions
 };
 
 } // namespace xanadu::vql

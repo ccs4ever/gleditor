@@ -5,6 +5,9 @@
  */
 #include "common/xanadu/vpl/parser.hpp"
 
+#include "common/xanadu/parse_nesting.hpp"
+#include "common/xanadu/vpl/run_limits.hpp"
+
 namespace xanadu::vpl {
 namespace {
 
@@ -92,6 +95,15 @@ std::shared_ptr<AstNode> Parser::parseExpression() { return parseSubExpr(); }
 std::shared_ptr<AstNode> Parser::parseStatement() { return parseSubExpr(); }
 
 std::shared_ptr<AstNode> Parser::parseSubExpr() {
+  // Every cycle of the grammar (a parenthesis, an operand of a verb, an
+  // index, an assignment) passes here, so this one level is the whole bound.
+  const NestingLevel level(nesting_);
+  const auto limit = vplParseSnapshot().get()->maxNesting;
+  if (level.exceeds(limit)) {
+    const auto &at = peek().location;
+    throw NestingRefusal("VPL expression", limit, at.line, at.column,
+                         kVplParseMaxNestingKey);
+  }
   if (isAtEnd() || check(TokenKind::Newline) || check(TokenKind::Semicolon) ||
       check(TokenKind::RParen) || check(TokenKind::RBracket)) {
     return nullptr;

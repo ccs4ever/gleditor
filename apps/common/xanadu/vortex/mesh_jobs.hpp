@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "common/xanadu/identity/identity_validation.hpp"
+#include "common/xanadu/stack_thread.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
 
@@ -144,7 +145,7 @@ private:
   std::deque<std::string> queue_;
   std::unordered_map<std::string, Entry> retained_;
   xanadu::identity::HashcashEngine hashcash_;
-  std::jthread thread_;
+  xanadu::StackThread thread_; ///< runs the sources: `native_stack.hpp`
 };
 
 } // namespace zigzag::vortex::mesh

@@ -10,7 +10,9 @@
 #include <string>
 #include <utility>
 
+#include "common/xanadu/parse_nesting.hpp"
 #include "common/xanadu/vicon/lexer.hpp"
+#include "common/xanadu/vicon/parse_limits.hpp"
 
 namespace xanadu::vicon {
 
@@ -214,6 +216,8 @@ std::string_view parseErrorName(ParseError e) noexcept {
     return "ExpectedExpr";
   case ParseError::Unimplemented:
     return "Unimplemented";
+  case ParseError::NestingTooDeep:
+    return "NestingTooDeep";
   }
   return "Unknown";
 }
@@ -350,6 +354,19 @@ std::expected<ExprPtr, ParseFailure> Parser::parseExpression() {
 // ---------------------------------------------------------------
 
 std::expected<ExprPtr, ParseFailure> Parser::parseExpr(int minPrec) {
+  // Every cycle of the grammar (a bracket, a control structure, an operand of
+  // an operator, a prefix operator) passes here, so this one level is the
+  // whole bound.
+  const xanadu::NestingLevel level(nesting_);
+  const auto limit = parseSnapshot().get()->maxNesting;
+  if (level.exceeds(limit)) {
+    auto stop             = perr(ParseError::NestingTooDeep,
+                                 "expression nesting is deeper than " +
+                                     std::to_string(limit) + " levels",
+                                 peek().loc);
+    stop.error().limitKey = kParseMaxNestingKey;
+    return stop;
+  }
   auto left = parseUnary();
   if (!left) return std::unexpected(left.error());
 

@@ -51,6 +51,8 @@ CompileError mapParseError(ParseError code) {
     return CompileError::UnbalancedScan;
   case ParseError::Unimplemented:
     return CompileError::UnsupportedConstruct;
+  case ParseError::NestingTooDeep:
+    return CompileError::NestingTooDeep;
   default:
     return CompileError::UnexpectedToken;
   }
@@ -1066,9 +1068,10 @@ Compiler::compileSource(std::string_view source) {
   auto program = parser.parseProgram();
   if (!program) {
     return std::unexpected(
-        CompileFailure{.code   = mapParseError(program.error().code),
-                       .detail = program.error().detail,
-                       .loc    = program.error().loc});
+        CompileFailure{.code     = mapParseError(program.error().code),
+                       .detail   = program.error().detail,
+                       .loc      = program.error().loc,
+                       .limitKey = program.error().limitKey});
   }
   return compile(*program);
 }
@@ -1079,9 +1082,10 @@ Compiler::compileExpression(std::string_view source) {
   auto expr = parser.parseExpression();
   if (!expr) {
     return std::unexpected(
-        CompileFailure{.code   = mapParseError(expr.error().code),
-                       .detail = expr.error().detail,
-                       .loc    = expr.error().loc});
+        CompileFailure{.code     = mapParseError(expr.error().code),
+                       .detail   = expr.error().detail,
+                       .loc      = expr.error().loc,
+                       .limitKey = expr.error().limitKey});
   }
   Program program;
   program.statements.push_back(std::move(*expr));

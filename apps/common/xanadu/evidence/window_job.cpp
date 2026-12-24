@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/window_job.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -9,7 +10,7 @@ namespace xanadu::evidence {
 
 struct ObservationWindowJob::Impl {
   mutable std::mutex mutex;
-  std::thread worker;
+  xanadu::StackThread worker;
   std::atomic_bool cancelled{};
   bool running{};
   std::optional<ObservationWindowCompletion> completed;
@@ -29,21 +30,21 @@ bool ObservationWindowJob::start(ObservationWindowEvaluation evaluation) {
   impl_->cancelled = false;
   impl_->running   = true;
   try {
-    impl_->worker =
-        std::thread([state = impl_.get(), evaluation = std::move(evaluation)] {
-          ObservationWindowCompletion completion;
-          try {
-            completion.result = evaluateObservationWindow(evaluation);
-          } catch (...) {
-            completion.result = std::unexpected(WindowCompositionError{
-                WindowCompositionErrorCode::KernelFailure,
-                "window evaluation failed"});
-          }
-          const std::lock_guard completionLock(state->mutex);
-          completion.cancelled = state->cancelled.load();
-          state->completed     = std::move(completion);
-          state->running       = false;
-        });
+    impl_->worker = xanadu::StackThread([state      = impl_.get(),
+                                         evaluation = std::move(evaluation)] {
+      ObservationWindowCompletion completion;
+      try {
+        completion.result = evaluateObservationWindow(evaluation);
+      } catch (...) {
+        completion.result = std::unexpected(
+            WindowCompositionError{WindowCompositionErrorCode::KernelFailure,
+                                   "window evaluation failed"});
+      }
+      const std::lock_guard completionLock(state->mutex);
+      completion.cancelled = state->cancelled.load();
+      state->completed     = std::move(completion);
+      state->running       = false;
+    });
   } catch (...) {
     impl_->running = false;
     return false;

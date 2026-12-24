@@ -921,7 +921,10 @@ private:
   Scalar preflight(const Expr &expression, bool bounded, std::size_t depth,
                    bool pure = false, bool declaration = false,
                    ResultUse use = ResultUse::Value) {
-    if (depth >= limits_.maxDepth || ++nodeCount_ > limits_.maxNodes)
+    if (depth >= limits_.maxDepth)
+      refuse(expression, DiagnosticCode::InvalidDeclaration,
+             "scalar compiler syntax budget exceeded", limit::kCompileMaxDepth);
+    if (++nodeCount_ > limits_.maxNodes)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar compiler syntax budget exceeded", limit::kCompileMaxNodes);
     // `let Pattern := expr else …` stores its else-block in `recovery`;
@@ -1005,7 +1008,11 @@ private:
             !operand.scope && !operand.recipients && !operand.deadline &&
             !operand.guard && !operand.recovery && !operand.binding &&
             !operand.annotation && operand.names.empty()) {
-          if (depth + 1 >= limits_.maxDepth || ++nodeCount_ > limits_.maxNodes)
+          if (depth + 1 >= limits_.maxDepth)
+            refuse(operand, DiagnosticCode::InvalidDeclaration,
+                   "scalar compiler syntax budget exceeded",
+                   limit::kCompileMaxDepth);
+          if (++nodeCount_ > limits_.maxNodes)
             refuse(operand, DiagnosticCode::InvalidDeclaration,
                    "scalar compiler syntax budget exceeded",
                    limit::kCompileMaxNodes);

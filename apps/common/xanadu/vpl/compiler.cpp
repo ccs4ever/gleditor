@@ -3,6 +3,7 @@
  * @brief Implementation of VPL Compiler translating AST to Vortex bytecode.
  */
 #include "common/xanadu/vpl/compiler.hpp"
+#include "common/xanadu/limit_stop.hpp"
 #include "common/xanadu/vortex/assembly_transaction.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 
@@ -1172,6 +1173,7 @@ CompilationResult VPLCompiler::compile(const Program &program,
         .success          = false,
         .entryOpcode      = std::nullopt,
         .errorMessage     = std::string("Compilation error: ") + err.what(),
+        .limitKey         = xanadu::limitKeyOf(err),
         .generatedOpcodes = {},
         .disassembly      = "",
     };
@@ -1210,6 +1212,7 @@ CompilationResult VPLCompiler::compile(std::string_view source,
         .success          = false,
         .entryOpcode      = std::nullopt,
         .errorMessage     = std::string("Compilation error: ") + err.what(),
+        .limitKey         = xanadu::limitKeyOf(err),
         .generatedOpcodes = {},
         .disassembly      = "",
     };

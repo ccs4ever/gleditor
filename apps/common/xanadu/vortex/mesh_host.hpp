@@ -4,6 +4,7 @@
 #include <future>
 #include <map>
 
+#include "common/xanadu/stack_thread.hpp"
 #include "common/xanadu/vortex/mesh_swarm.hpp"
 
 namespace zigzag::vortex::mesh {
@@ -145,7 +146,7 @@ private:
   std::map<std::string, std::uint64_t> workerCredits_;
   xanadu::identity::HashcashEngine admission_;
   std::unique_ptr<FutureScheduler> scheduler_;
-  std::jthread owner_;
+  xanadu::StackThread owner_; ///< runs the sources: `native_stack.hpp`
 };
 
 /// Startup reserves and fsyncs a new device epoch before exposing the host.

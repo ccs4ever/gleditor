@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/irc_read_job.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -10,7 +11,7 @@ namespace xanadu::evidence {
 
 struct IrcReadJob::Impl {
   mutable std::mutex mutex;
-  std::thread worker;
+  xanadu::StackThread worker;
   std::atomic_bool cancelled{};
   bool running{};
   std::optional<IrcReadCompletion> completed;
@@ -31,9 +32,10 @@ bool IrcReadJob::start(std::shared_ptr<IrcSession> session,
   impl_->cancelled = false;
   impl_->running   = true;
   try {
-    impl_->worker = std::thread([state     = impl_.get(),
-                                 session   = std::move(session),
-                                 operation = std::move(operation)]() mutable {
+    impl_->worker = xanadu::StackThread([state   = impl_.get(),
+                                         session = std::move(session),
+                                         operation =
+                                             std::move(operation)]() mutable {
       IrcReadCompletion completion;
       try {
         completion.identity      = session->identity();

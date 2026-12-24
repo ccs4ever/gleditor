@@ -72,12 +72,15 @@ enum class CompileError : std::uint8_t {
   BreakOutsideLoop,
   NextOutsideLoop,
   UnsupportedConstruct,
+  NestingTooDeep, ///< past `vicon.parse.max_nesting`
 };
 
 struct CompileFailure {
   CompileError code{CompileError::UnexpectedToken};
   std::string detail;
   SourceLocation loc{};
+  /// The `system://settings` row a limit stop names, as data.
+  std::optional<std::string_view> limitKey;
 };
 
 class Compiler {

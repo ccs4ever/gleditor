@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/communication_read.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -27,7 +28,7 @@ struct CommunicationReadJob::Impl {
 
   FediverseTransport transport;
   mutable std::mutex mutex;
-  std::thread worker;
+  xanadu::StackThread worker;
   std::atomic_bool cancelRequested{};
   bool running{};
   std::optional<FediverseTransportResult> completed;
@@ -52,7 +53,7 @@ bool CommunicationReadJob::start(
   impl_->cancelRequested.store(false, std::memory_order_relaxed);
   impl_->running = true;
   try {
-    impl_->worker = std::thread(
+    impl_->worker = xanadu::StackThread(
         [state = impl_.get(), request = std::move(request),
          credential = std::move(credential), authority = std::move(authority)] {
           FediverseTransportResult result;

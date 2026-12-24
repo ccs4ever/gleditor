@@ -1,4 +1,5 @@
 #include "publication_discovery.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include "limit_stop.hpp"
 #include "publication_inbox.hpp"
@@ -144,7 +145,7 @@ struct PublicationDiscovery::Impl {
   std::map<std::string, PublicationDiscoveryStatus> jobs;
   std::vector<SignedAuthorCatalog> cached;
   std::vector<PublicKey> followed;
-  std::jthread worker;
+  xanadu::StackThread worker;
   explicit Impl(Options supplied) : options(std::move(supplied)) {
     if (options.directory.empty() || !options.maximumRequests)
       throw std::invalid_argument("Invalid publication discovery options");
@@ -165,7 +166,7 @@ struct PublicationDiscovery::Impl {
             "Discovery cache: followed author format 1 expected");
       followed.push_back(*key);
     }
-    worker = std::jthread([this](std::stop_token stop) { work(stop); });
+    worker = xanadu::StackThread([this](std::stop_token stop) { work(stop); });
   }
   ~Impl() {
     // Synchronize with the wait predicate so stop cannot race ahead of wait.

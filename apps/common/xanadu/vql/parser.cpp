@@ -4,6 +4,8 @@
  */
 #include "common/xanadu/vql/parser.hpp"
 
+#include "common/xanadu/vql/compile_limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <format>
@@ -37,9 +39,21 @@ BasicType::Kind basicTypeKind(std::string_view name) {
 } // namespace
 
 ParseError::ParseError(std::string_view message, SourceLocation loc)
+    : ParseError(message, loc, {}) {}
+
+ParseError::ParseError(std::string_view message, SourceLocation loc,
+                       std::string_view key)
     : std::runtime_error(std::format("Parse error at line {}:{}: {}", loc.line,
                                      loc.column, message)),
-      loc_(loc) {}
+      xanadu::LimitKeyHolder(key), loc_(loc) {}
+
+void Parser::checkNesting(const xanadu::NestingLevel &level) const {
+  const auto maxNesting = vqlCompileLimits()->parseMaxNesting;
+  if (level.exceeds(maxNesting))
+    throw ParseError("nesting is deeper than " + std::to_string(maxNesting) +
+                         " levels",
+                     current_.loc, limit::parseMaxNesting);
+}
 
 Parser::Parser(std::string_view source) : lexer_(source) {
   current_ = lexer_.nextToken();
@@ -144,6 +158,8 @@ QueryExpression Parser::parseQuery() {
 }
 
 ScriptBody Parser::parseScriptBody() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   ScriptBody body;
   while (!check(TokenKind::CloseBrace) && !check(TokenKind::EndOfFile)) {
     while (match(TokenKind::Semicolon)) {
@@ -409,6 +425,8 @@ DefDeclaration Parser::parseDefDeclaration() {
 }
 
 PathExpression Parser::parsePathExpression(bool allowCloneTail) {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   // A leading '/' has no anchor to read from: PartialPathFunctor (§4.12.3).
   const bool isFunctor = check(TokenKind::Slash);
   bool implicitContext = false;
@@ -861,6 +879,8 @@ PathStep Parser::parsePathStep(bool requireSlash) {
 }
 
 StepSelector Parser::parseStepSelector() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   if (match(TokenKind::Backslash)) {
     return std::make_shared<PathLambda>(parsePathLambda());
   }
@@ -1201,6 +1221,8 @@ CloneTail Parser::parseCloneTail() {
 }
 
 ExecutionBlock Parser::parseExecutionBlock() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   std::vector<std::variant<ForClause, LetClause>> bindings;
   std::optional<WhereClause> where;
 
@@ -1359,6 +1381,8 @@ ReturnClause Parser::parseReturnClause() {
 }
 
 EffectClause Parser::parseEffectClause() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   consume(TokenKind::KwWeave, "Expected 'weave'");
   std::vector<EffectItem> items;
 
@@ -1413,6 +1437,8 @@ EffectClause Parser::parseEffectClause() {
 }
 
 ConditionalClause Parser::parseConditionalClause() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   consume(TokenKind::KwIf, "Expected 'if'");
   BooleanExpr cond = parseBooleanExpr();
   auto thenClause  = std::make_shared<ActionClause>(parseActionClause());
@@ -1430,6 +1456,8 @@ ConditionalClause Parser::parseConditionalClause() {
 }
 
 BooleanExpr Parser::parseBooleanExpr() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   std::vector<BooleanTerm> terms;
   terms.push_back(parseBooleanTerm());
 
@@ -1452,6 +1480,8 @@ BooleanTerm Parser::parseBooleanTerm() {
 }
 
 BooleanFactor Parser::parseBooleanFactor() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   bool negated = match(TokenKind::KwNot);
 
   if (check(TokenKind::Question)) {
@@ -1535,6 +1565,8 @@ PredicateTest Parser::parsePredicateTest() {
 }
 
 ValueExpr Parser::parseValueExpr() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   ValueExpr expression = parseValueAtom();
   while (match(TokenKind::Plus)) {
     ValueExpr right = parseValueAtom();
@@ -1627,6 +1659,8 @@ ValueExpr Parser::parseValueAtom() {
 }
 
 ValueExpr Parser::parseValueOrComparisonExpr() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   ValueExpr first = parseValueExpr();
   if (check(TokenKind::Equal) || check(TokenKind::NotEqual) ||
       check(TokenKind::LessThan) || check(TokenKind::GreaterThan) ||
@@ -1806,6 +1840,8 @@ ValueExpr Parser::applyWhileCalled(ValueExpr callee) {
 }
 
 ValueExpr Parser::parseRuntimeClosureValue() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   ValueExpr applied =
       applyWhileCalled(ValueExpr{.kind = parseRuntimeClosureInvocation()});
   auto invocation =
@@ -1875,6 +1911,8 @@ ValueExpr Parser::parseRuntimeClosureValue() {
 }
 
 DestructurePattern Parser::parseDestructurePattern() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   consume(TokenKind::OpenBrace, "Expected '{' for destructuring pattern");
   std::vector<DestructureField> fields;
   while (!check(TokenKind::CloseBrace) && !check(TokenKind::EndOfFile)) {
@@ -1938,6 +1976,8 @@ DestructureField Parser::parseDestructureField() {
 }
 
 TypeExpr Parser::parseTypeExpr() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   UnionType unionType;
   unionType.members.push_back(parsePrimaryType());
   while (match(TokenKind::Pipe)) {
@@ -2096,6 +2136,8 @@ PathLambda Parser::parsePathLambda() {
 }
 
 ShapeLiteral Parser::parseShapeLiteral() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   consume(TokenKind::OpenBrace, "Expected '{' for shape literal");
   std::vector<ShapeRule> rules;
   while (!check(TokenKind::CloseBrace) && !check(TokenKind::EndOfFile)) {
@@ -2256,6 +2298,8 @@ ShapeRule Parser::parseShapeRule() {
 }
 
 VersionExpr Parser::parseVersionExpr() {
+  const xanadu::NestingLevel level(nesting_);
+  checkNesting(level);
   VersionExpr expr;
   if (check(TokenKind::MicroversionLiteral) ||
       check(TokenKind::TypedVersionLiteral)) {

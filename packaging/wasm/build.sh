@@ -45,6 +45,9 @@ EM_FLAGS=(
   -sMIN_WEBGL_VERSION=2
   -sFULL_ES3=1
   -sALLOW_MEMORY_GROWTH=1
+  # The nesting rows' maxes assume xanadu::kNativeStackBytes (8 MiB, see
+  # apps/common/xanadu/native_stack.hpp); emscripten's default is 64 KiB.
+  -sSTACK_SIZE=8388608
   -sINITIAL_MEMORY=67108864
   # Quoted because the brackets are emcc's list syntax, not the shell's: bare,
   # this is a glob that silently rewrites the flag if anything in the working

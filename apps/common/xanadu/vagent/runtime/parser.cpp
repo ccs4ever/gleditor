@@ -1603,6 +1603,7 @@ ExprPtr Parser::parseInstallLike() {
 }
 
 ExprPtr Parser::parseAction() {
+  const Depth guard(*this);
   const SourceLocation loc = cur().loc;
   switch (cur().kind) {
   case TokenKind::Emit: {
