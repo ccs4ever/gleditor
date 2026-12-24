@@ -567,6 +567,12 @@ void answerDifference(RoutineAssembler &as, const CellRef a, const CellRef b,
 // and a float before the integer it equals, texts by their characters,
 // compounds by arity, then name, then arguments from the left.
 void VortexStdLib::buildTermOrder(abi::ModuleInstaller &mod) {
+  const CellRef compare = termOrder();
+  exportFrame(mod, "compare", compare);
+  buildTermRoutines(mod, compare);
+}
+
+CellRef VortexStdLib::termOrder() {
   RoutineAssembler as(core_, vm_, "std:logic compare");
   const CellRef grab  = core_.dims().grab;
   const CellRef step  = core_.dims().step;
@@ -702,9 +708,7 @@ void VortexStdLib::buildTermOrder(abi::ModuleInstaller &mod) {
   as.placeLabel(last);
   as.copyRef(argsA, x).copyRef(argsB, y).jump(again);
   as.placeLabel(done);
-  const CellRef compare = as.finish();
-  exportFrame(mod, "compare", compare);
-  buildTermRoutines(mod, compare);
+  return as.finish();
 }
 
 // Between a term and a list as the languages pass one: a term's arguments and

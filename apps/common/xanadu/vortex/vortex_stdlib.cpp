@@ -177,13 +177,15 @@ namespace {
 // bootstrap installs them and its idempotence check looks for them by path
 // and id. The UI, bridge and application catalogs are their hosts'
 // (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
-constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
+constexpr std::array<InstallerModuleRow, 15> kInstallerModules{{
     {"std:contract",
-     "5a42ae723f82d01e05b50872fe3c4103ce52f8d769934ba59f5d6a680a054105"},
+     "e9b987bee0722a82bbbe67d5c83d4373e08e90d5a1865d7ad8620944bf9fe874"},
     {"std:pipeline",
-     "5e3c127397bc58b7c4e6d39ccb666beae461d970620ef0e56e59bbcdaeb5130f"},
+     "8cc94ec8e3bd7253b993b7d85e512837c7a6fa1f509387489ed385c8c6504189"},
+    {"std:memoize",
+     "423f86d7405e1e9ed26a9522f6f3be36090baf71a8df4e338d8e3fa97efc9957"},
     {"std:functional",
-     "449dcf0306de496d6158456248de554a1d0d643e84fae146eba3209c5101eec2"},
+     "d57fe493331bc737d53ce452181dc6cfacd6af676b798fb7c1561bb8779147b5"},
     {"std:math",
      "d3a24e2f71264925b222f4e2f0b74770067746f2a312a92799e1eafb7aab353a"},
     {"std:string",
@@ -193,11 +195,11 @@ constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
-     "36a29bf45ccd5bf2aca1e95f777a95b09f4102b542d30786f8db3c78ad14a37e"},
+     "3a4b46909a0a1540250ff0bc5edaca01aa9b315b311ba666d83d4266d19fdecd"},
     {"sys:array",
      "dcb315ab08692afe4ef6bee34e4471a48d2b5115a09dcb8dd57c46a56f9fd122"},
     {"std:list",
-     "a5685203a27b0edc46fd8e47d0cfa9dd4ac5df91e6a69a3859989b5f28ec0059"},
+     "f060edc0c82663eb969c735e5515c96e057f6e88a427eea17725cb016135b306"},
     {"std:vql",
      "931faa1fb16c9f8909817159c10939557d9a8bb67200e1d00bdf194b1ed2fbbb"},
     {"std:zigzag",
@@ -249,6 +251,9 @@ void VortexStdLib::bootstrap() {
   buildStringModule(module("std:string"));
   buildContractModule(module("std:contract"));
   buildPipelineModule(module("std:pipeline"));
+  buildContractFunctions(module("std:contract"));
+  buildPipelineFunctions(module("std:pipeline"));
+  buildMemoizeModule(module("std:memoize"));
   buildFunctionalModule(module("std:functional"));
   buildLogicModule(module("std:logic"));
   buildTermOrder(module("std:logic"));

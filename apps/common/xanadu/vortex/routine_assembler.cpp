@@ -59,6 +59,37 @@ CellRef RoutineAssembler::restArguments() {
   return slot;
 }
 
+CellRef RoutineAssembler::capture() {
+  if (captures_ != arguments_.size())
+    throw std::logic_error(name_ + ": a captured value after an argument");
+  const CellRef slot = local();
+  arguments_.emplace_back(slot, FramePortKind::Stream);
+  ++captures_;
+  const CellRef iterator = local();
+  const CellRef named    = local();
+  op(OpcodeKind::StreamBegin, {slot}, {iterator});
+  op(OpcodeKind::IteratorNext, {iterator}, {named, local()});
+  return named;
+}
+
+CellRef RoutineAssembler::closure(const CellRef descriptor,
+                                  const std::span<const CellRef> captured) {
+  std::vector<CellRef> inputs{descriptor};
+  for (const CellRef value : captured) {
+    const CellRef stream = emptyList();
+    const Label none     = label();
+    branchUnless(present(value), none);
+    append(stream, value);
+    placeLabel(none);
+    inputs.push_back(stream);
+  }
+  const CellRef made = local();
+  const CellRef call = emit(OpcodeKind::CreateClosure, {}, {made});
+  for (const CellRef input : inputs) core_.bindInput(call, input);
+  chain(call);
+  return made;
+}
+
 CellRef RoutineAssembler::listArgument() {
   const CellRef slot = local();
   arguments_.emplace_back(slot, FramePortKind::Stream);
@@ -226,23 +257,32 @@ CellRef RoutineAssembler::copyOf(const CellRef from) {
   return fresh;
 }
 
-CellRef
-RoutineAssembler::apply(const CellRef fn,
-                        const std::initializer_list<CellRef> arguments) {
+CellRef RoutineAssembler::apply(const CellRef fn,
+                                const std::span<const CellRef> arguments,
+                                const bool single) {
+  const CellRef answer = local();
+  applyInto(answer, fn, arguments);
+  return firstAnswer(answer, single);
+}
+
+void RoutineAssembler::applyInto(const CellRef answer, const CellRef fn,
+                                 const std::span<const CellRef> arguments) {
   if (!emptyContext_) emptyContext_ = local();
   // Cleared at each call: the instruction before it may be in another branch.
   op(OpcodeKind::StreamClear, {}, {*emptyContext_});
-  const CellRef answer = local();
-  const CellRef call   = emit(
+  const CellRef call = emit(
       OpcodeKind::ApplyClosure,
       {fn, constant(static_cast<std::int64_t>(ClosureCallMode::Explicit)),
-         *emptyContext_, constant(static_cast<std::int64_t>(arguments.size()))},
+       *emptyContext_, constant(static_cast<std::int64_t>(arguments.size()))},
       {answer});
   for (const CellRef argument : arguments) {
     core_.bindInput(call, constant(std::string_view{}));
     core_.bindInput(call, argument);
   }
   chain(call);
+}
+
+CellRef RoutineAssembler::firstAnswer(const CellRef answer, const bool single) {
   // One reading for a cell and for a stream: the first cell, or none.
   const CellRef answers  = local();
   const CellRef iterator = local();
@@ -252,6 +292,13 @@ RoutineAssembler::apply(const CellRef fn,
   op(OpcodeKind::StreamAppend, {answer}, {answers});
   op(OpcodeKind::StreamBegin, {answers}, {iterator});
   op(OpcodeKind::IteratorNext, {iterator}, {first, held});
+  if (single) {
+    const CellRef further = local();
+    const CellRef alone   = local();
+    op(OpcodeKind::IteratorNext, {iterator}, {local(), further});
+    op(OpcodeKind::Not, {further}, {alone});
+    require(alone, "the function answers a list; one value is needed");
+  }
   return first;
 }
 
@@ -298,22 +345,26 @@ CellRef RoutineAssembler::finish() {
                                                   .resultPorts   = results_}),
         name_);
   if (required_ == arguments_.size()) return descriptor_;
+  const std::size_t formals = arguments_.size() - captures_;
   ClosureDescriptorSpec spec{
       .frameDescriptor     = descriptor_,
-      .captureStreamCount  = 0,
+      .captureStreamCount  = captures_,
       .minFormalCount      = required_,
-      .maxFormalCount      = arguments_.size(),
+      .maxFormalCount      = formals,
       .frameInputs         = {},
       .variadicFormalIndex = {},
       .formalNames         = {},
   };
-  for (std::size_t i = 0; i < arguments_.size(); ++i)
+  for (std::size_t i = 0; i < captures_; ++i)
+    spec.frameInputs.push_back(
+        {.source = ClosureInputSource::Capture, .index = i});
+  for (std::size_t i = 0; i < formals; ++i)
     spec.frameInputs.push_back(
         {.source = ClosureInputSource::Applied, .index = i});
   if (rest_) {
     spec.frameInputs.back()  = {.source = ClosureInputSource::AppliedRest,
-                                .index  = arguments_.size() - 1};
-    spec.variadicFormalIndex = arguments_.size() - 1;
+                                .index  = formals - 1};
+    spec.variadicFormalIndex = formals - 1;
   }
   return built(vm_.makeClosureDescriptor(spec), name_);
 }
