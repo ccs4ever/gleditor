@@ -238,11 +238,12 @@ BatchOrchestrator::execute(Session &session,
     std::size_t startIdx  = 0;
     const auto &firstFile = importFiles[0];
     if (const auto kind = systemDocKindFromUri(firstFile)) {
+      const auto sIdx      = session.systemStoreIndex(*kind);
       const auto openedVer = session.openSystemDoc(*kind);
-      opening              = openedVer;
-      startIdx             = 1;
+      extraImports.emplace_back(openedVer, sIdx);
+      startIdx = 1;
       if (!quiet) {
-        std::cout << "xuzz: opened system doc " << firstFile << " as "
+        std::cout << "xuzz: opened system store " << firstFile << " as "
                   << openedVer.str() << "\n";
       }
     } else if (0 == session.store(0).opCount()) {
@@ -296,7 +297,7 @@ BatchOrchestrator::execute(Session &session,
         const auto openedVer = session.openSystemDoc(*kind);
         extraImports.emplace_back(openedVer, sIdx);
         if (!quiet) {
-          std::cout << "xuzz: opened " << f << " in system store " << sIdx
+          std::cout << "xuzz: opened system store " << f << " in store " << sIdx
                     << " as " << openedVer.str() << "\n";
         }
       } else {
@@ -321,8 +322,8 @@ BatchOrchestrator::execute(Session &session,
         const auto openedVer = session.openSystemDoc(*kind);
         extraImports.emplace_back(openedVer, sIdx);
         if (!quiet) {
-          std::cout << "xuzz: opened system doc " << uri << " in store " << sIdx
-                    << " as " << openedVer.str() << "\n";
+          std::cout << "xuzz: opened system store " << uri << " in store "
+                    << sIdx << " as " << openedVer.str() << "\n";
         }
       }
     }

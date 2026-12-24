@@ -33,7 +33,7 @@ Rules:
 - **Diff meaning, not bytes.** Before and after a format change, diff
   `store-dump --section=ops <store>` (or `xudu-dump` symlink; add `--permascroll=<dir>` to render
   text); `--section=header` is where a version bump shows.
-- **System xanadocs are the one exception to "refused means refused":**
-  `Session::systemStoreIndex()` moves an unreadable one aside and writes a default, catching every
-  typed refusal *by name* — add a format, add it there, or an old config stops the program starting.
-  A user's document is never treated that way.
+- **System stores are the one exception to "refused means refused":** `Session::systemStoreIndex()`
+  moves an unreadable one aside and writes a default, catching every typed refusal *by name* — add a
+  format, add it there, or an old config stops the program starting. A user's document is never
+  treated that way.

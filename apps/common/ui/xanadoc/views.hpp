@@ -228,6 +228,10 @@ public:
   void openDocumentFromPath(const std::string &chosen);
 
   std::function<void(RenderState &, std::uint32_t)> documentActivated;
+  /// Called after a system store is opened by name, with its store index, so
+  /// the program can put its slice in front of the reader: a system store has
+  /// no page to show.
+  std::function<void(std::size_t)> systemSliceOpened;
 
   void selectDoc(std::uint32_t index);
   void nextDoc();

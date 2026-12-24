@@ -1,6 +1,6 @@
 /**
  * @file system_docs_test.cpp
- * @brief Unit tests for sovereign system xanadocs, YAML parsing, and
+ * @brief Unit tests for sovereign system stores, YAML parsing, and
  *        permascroll span withholding during BitTorrent v2 piece sealing.
  */
 #include <gmock/gmock.h>
@@ -251,9 +251,6 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
     ASSERT_EQ(it->schemas.front().defaultValues.size(), 1U) << name;
     EXPECT_EQ(it->schemas.front().defaultValues.front(), value) << name;
   }
-  EXPECT_NE(xanadu::defaultSystemDocSchema(SystemDocKind::Settings)
-                .find("vagent.spawn_stamp"),
-            std::string::npos);
 }
 
 TEST(SystemDocsTest, EpistemicFreezeLimitsValidateBoundaries) {
@@ -1073,25 +1070,24 @@ TEST(SystemDocsTest, GetSetVaryingCellValues) {
   EXPECT_EQ(std::get<std::string>(updated[3]), "updated");
 }
 
-TEST(SystemDocsTest, SchemaAndNotesNonEmptyAndNoMarkdown) {
+TEST(SystemDocsTest, StorePurposeIsTheStoreNoteAndNoMarkdown) {
   for (const auto kind :
        {SystemDocKind::Keymap, SystemDocKind::Settings, SystemDocKind::Layout,
         SystemDocKind::UI, SystemDocKind::Pouches}) {
-    const std::string schema = xanadu::defaultSystemDocSchema(kind);
-    EXPECT_FALSE(schema.empty());
-    EXPECT_TRUE(schema.starts_with("Schema and Purpose"));
-    EXPECT_EQ(schema.find('#'), std::string::npos);
-    EXPECT_EQ(schema.find("**"), std::string::npos);
-
-    const std::string notes = xanadu::defaultSystemDocNotes(kind);
-    EXPECT_FALSE(notes.empty());
-    EXPECT_TRUE(notes.starts_with("Notes"));
-    EXPECT_EQ(notes.find('#'), std::string::npos);
-    EXPECT_EQ(notes.find("**"), std::string::npos);
+    const auto purpose = xanadu::systemStorePurpose(kind);
+    EXPECT_FALSE(purpose.empty());
+    EXPECT_EQ(purpose.find('#'), std::string::npos);
+    EXPECT_EQ(purpose.find("**"), std::string::npos);
+    EXPECT_THAT(purpose, ::testing::StartsWith("Sovereign system store"));
   }
+  const auto ui = xanadu::systemStorePurpose(SystemDocKind::UI);
+  EXPECT_NE(ui.find("FocusManager"), std::string::npos);
+  EXPECT_NE(ui.find("TextFit boxes"), std::string::npos);
+  EXPECT_NE(ui.find("drag the pouch drawer edge"), std::string::npos);
+  EXPECT_NE(ui.find("keymap allow list"), std::string::npos);
 }
 
-TEST(SystemDocsTest, InitializeSystemStoreStructureAndFormatLinks) {
+TEST(SystemDocsTest, ASystemStoreIsASliceWithNoPage) {
   for (const auto kind :
        {SystemDocKind::Keymap, SystemDocKind::Settings, SystemDocKind::Layout,
         SystemDocKind::UI, SystemDocKind::Pouches}) {
@@ -1104,42 +1100,50 @@ TEST(SystemDocsTest, InitializeSystemStoreStructureAndFormatLinks) {
     EXPECT_EQ(store.primaryCurrentVersion(), store.latest());
     EXPECT_EQ(store.displayName(store.latest()), "default");
 
-    // 2 pages (schema, notes) => exactly 1 forced page break
-    const auto doc = store.rebuild(store.latest());
-    EXPECT_EQ(doc.forcedBreaks().size(), 1U);
+    // No page: no text, no break, no link, no xanadoc to show.
+    EXPECT_TRUE(store.textOf(store.latest()).empty());
+    EXPECT_EQ(store.rebuild(store.latest()).forcedBreaks().size(), 0U);
+    EXPECT_TRUE(store.links().empty());
+    EXPECT_FALSE(store.activeXanadocOnBranch(store.latest()).has_value());
+    EXPECT_TRUE(store.homeCell().has_value());
+    EXPECT_FALSE(xanadu::retiredSystemPageEdited(store));
 
-    // Format links on headers
-    bool foundBold           = false;
-    bool foundCentre         = false;
-    std::size_t commentCount = 0;
-    for (const auto &[id, link] : store.links()) {
-      if (link.type == LinkType::Format) {
-        if (const auto attr = store.formatAttributeOf(link)) {
-          if (*attr == FormatAttribute::Bold) {
-            foundBold = true;
-          } else if (*attr == FormatAttribute::AlignCentre) {
-            foundCentre = true;
-          }
-        }
-      } else if (link.type == LinkType::Comment) {
-        commentCount++;
-      }
-    }
-    EXPECT_TRUE(foundBold);
-    EXPECT_TRUE(foundCentre);
-    // One bidirectional link: schema<->notes
-    EXPECT_EQ(commentCount, 1U);
+    // What the page said of the store is the store note.
+    const auto model = xanadu::SystemStoreModel::fromStore(store);
+    EXPECT_EQ(model.storeDescription(), xanadu::systemStorePurpose(kind));
+  }
+}
 
-    // Full doc text contains schema and notes headers
-    const std::string fullText = store.textOf(store.latest());
-    EXPECT_NE(fullText.find("Schema and Purpose"), std::string::npos);
-    EXPECT_NE(fullText.find("Notes"), std::string::npos);
-    if (kind == SystemDocKind::UI) {
-      EXPECT_NE(fullText.find("FocusManager"), std::string::npos);
-      EXPECT_NE(fullText.find("TextFit boxes"), std::string::npos);
-      EXPECT_NE(fullText.find("drag the pouch drawer edge"), std::string::npos);
-      EXPECT_NE(fullText.find("keymap allow list"), std::string::npos);
-    }
+TEST(SystemDocsTest,
+     ARetiredPageIsEditedOnlyWhenTextBeyondTheGeneratedWasTyped) {
+  const auto retiredPage = [](Store &store) {
+    auto cur = store.makeXanadoc(xanadu::MicroversionId{}, "settings");
+    cur      = store.insert(cur, 0, "Schema and Purpose\n\nSchema:\nx: y\n");
+    cur      = store.insertBreak(cur, 33);
+    cur      = store.insert(cur, 33, "Notes\n\nUser Annotations\n");
+    return cur;
+  };
+  {
+    Store store;
+    store.setSystem(true);
+    const auto cur = retiredPage(store);
+    store.repointCurrentVersion(xanadu::initializeSystemStoreGenesis(
+        store, SystemDocKind::Settings, cur));
+    EXPECT_FALSE(xanadu::retiredSystemPageEdited(store));
+  }
+  {
+    Store store;
+    store.setSystem(true);
+    auto cur = retiredPage(store);
+    cur      = store.insert(cur, 5, "my words");
+    EXPECT_TRUE(xanadu::retiredSystemPageEdited(store));
+  }
+  {
+    Store store;
+    store.setSystem(true);
+    auto cur = retiredPage(store);
+    cur      = store.erase(cur, 0, 3);
+    EXPECT_TRUE(xanadu::retiredSystemPageEdited(store));
   }
 }
 
@@ -1427,9 +1431,9 @@ TEST(SystemDocsTest, UiTypographyDefaultsHaveNativeSchemaAndNotes) {
       EXPECT_FALSE(entry->schema.alternatives.front().defaultValues.empty());
     }
   }
-  const auto fullText = store.textOf(store.primaryCurrentVersion());
-  EXPECT_NE(fullText.find("ui.font.caption"), std::string::npos);
-  EXPECT_NE(fullText.find("Document fonts remain in system://settings"),
+  const auto &purpose = model.storeDescription();
+  EXPECT_NE(purpose.find("ui.font.<role>"), std::string::npos);
+  EXPECT_NE(purpose.find("Document fonts remain in system://settings"),
             std::string::npos);
 }
 

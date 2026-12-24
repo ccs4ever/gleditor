@@ -1,6 +1,6 @@
 /**
  * @file system_docs.hpp
- * @brief Sovereign system xanadocs managing runtime parameters.
+ * @brief Sovereign system stores managing runtime parameters.
  */
 #ifndef XUDU_SYSTEM_DOCS_H
 #define XUDU_SYSTEM_DOCS_H
@@ -34,7 +34,7 @@ namespace xanadu {
 class SpanReader;
 
 /**
- * @brief The kinds of sovereign system xanadocs managing runtime parameters.
+ * @brief The kinds of sovereign system stores managing runtime parameters.
  */
 enum class SystemDocKind : std::uint8_t {
   Keymap,
@@ -103,8 +103,9 @@ systemDocKindFromUri(const std::string_view uri) noexcept {
   return std::nullopt;
 }
 
-[[nodiscard]] std::string defaultSystemDocSchema(SystemDocKind kind);
-[[nodiscard]] std::string defaultSystemDocNotes(SystemDocKind kind);
+/// What a system store is for and how its cells are shaped: the text of its
+/// store-level note, one cell on d.notes from home.
+[[nodiscard]] std::string systemStorePurpose(SystemDocKind kind);
 [[nodiscard]] std::filesystem::path systemDocDirectory(SystemDocKind kind);
 
 class Store;
@@ -1102,7 +1103,25 @@ MicroversionId ensureAllSettings(Store &store,
                                  SystemDocKind kind);
 MicroversionId ensureAllSettings(Store &store, SystemDocKind kind);
 
+/// A new system store: a slice and nothing else.
 void initializeSystemStore(Store &store, SystemDocKind kind);
+
+/// Whether @p kind is a fixed registry that opening an existing store brings
+/// up to date. Pouches are the user's own zones and are not.
+[[nodiscard]] bool systemStoreIsRefreshed(SystemDocKind kind) noexcept;
+
+/// Brings the rows of an existing system store up to date with this build:
+/// every default row it lacks, and the range text of the rows it has. A user's
+/// values, notes and added rows are never rewritten. The new head when
+/// something changed (already repointed), nothing otherwise.
+[[nodiscard]] std::optional<MicroversionId>
+refreshSystemStore(Store &store, SystemDocKind kind);
+
+/// Whether the retired page a system store of an earlier build holds carries
+/// text that build did not generate: the ops after the two inserts and one
+/// page break the generator made. The page is unused; this only says whether a
+/// user typed in it.
+[[nodiscard]] bool retiredSystemPageEdited(const Store &store);
 
 [[nodiscard]] std::vector<SettingSpec> defaultSettingSpecs(SystemDocKind kind);
 
