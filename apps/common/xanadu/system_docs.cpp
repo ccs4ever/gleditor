@@ -2023,8 +2023,13 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   getOrMakeDim(store, cur, manifold, kDimArgs);
 
   // Set home cell description of dimensions in use
-  constexpr std::string_view kHomeDesc =
-      "Dimensions in use:\n"
+  // A new store's first line names it, so its card reads as the store. Only
+  // the placeholder a slice is born with is replaced: a store that already
+  // has home text keeps it, as cell text is not rewritten.
+  const auto homeHeading = "system://" + std::string(systemDocName(kind));
+  const std::string kHomeDesc =
+      homeHeading +
+      "\nDimensions in use:\n"
       "- d.dims: dimension registry (posward from home)\n"
       "- d.vars: master setting names (posward from home) and group member "
       "clones\n"
@@ -2044,8 +2049,12 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "- d.min, d.max: an integer type's inclusive bounds, one cell each "
       "(posward from the schema type clone)\n"
       "- d.args: cell arguments, one cell each (posward from the setting)";
-  cur      = store.setCellText(cur, home, kHomeDesc);
-  manifold = store.rebuildManifold(cur);
+  if (const auto have =
+          manifold.textOf(home, static_cast<const SpanReader &>(store));
+      have.empty() || "home" == have) {
+    cur      = store.setCellText(cur, home, kHomeDesc);
+    manifold = store.rebuildManifold(cur);
+  }
 
   // Mint store-level notes cell off home along +d.notes
   const auto storeNoteCell =
