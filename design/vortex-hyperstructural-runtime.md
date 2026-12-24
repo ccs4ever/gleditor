@@ -918,15 +918,10 @@ stay false. There is no second eligibility predicate in the VM; the row is the w
 `opcode_tables_agree_test.cpp` checks every row against the reviewed allowlist.
 
 `VortexVM::enableMemoization` returns `std::expected<VortexVM *, std::string>` and refuses an
-unknown opcode cell or an ineligible row by name, without changing VM state. `VortexStdLib::memoize`
-returns `std::expected<CellRef, std::string>` and refuses before creating the cache pin. This closes
-the old permissive default, under which a memo hit could skip a `Jump`, an output-less `New`, a
-`Linked`, a `Unify` or a `FieldSet` and lose the control, state or identity effect.
-
-The declared `std:memoize/memoize` export is presently only a `Nop` wrapper with parameter bindings;
-it does not reach the C++ `memoize` method and no front end emits it. It is therefore not an
-alternative route around the eligibility check. If that wrapper is made functional, it must go
-through `VortexStdLib::memoize` so the same refusal applies.
+unknown opcode cell or an ineligible row by name, without changing VM state and before creating the
+cache pin. This closes the old permissive default, under which a memo hit could skip a `Jump`, an
+output-less `New`, a `Linked`, a `Unify` or a `FieldSet` and lose the control, state or identity
+effect.
 
 Operations opt in to memoization through a standardized Vortex wrapper:
 
@@ -997,12 +992,10 @@ to `home`. The standard library lives as a rank of module cells branching poswar
 ```mermaid
 graph TD
     Home["home (Origin)"]
-    Home -->|"+d.stdlib"| ModMemoize["Module: 'std:memoize'"]
-    ModMemoize -->|"+d.stdlib"| ModContract["Module: 'std:contract'"]
+    Home -->|"+d.stdlib"| ModContract["Module: 'std:contract'"]
     ModContract -->|"+d.stdlib"| ModPipeline["Module: 'std:pipeline'"]
     ModPipeline -->|"+d.stdlib"| ModFunctional["Module: 'std:functional'"]
-    ModFunctional -->|"+d.stdlib"| ModCollections["Module: 'std:collections'"]
-    ModCollections -->|"+d.stdlib"| ModMath["Module: 'std:math'"]
+    ModFunctional -->|"+d.stdlib"| ModMath["Module: 'std:math'"]
     ModMath -->|"+d.stdlib"| ModString["Module: 'std:string'"]
 
     ModMath -->|"+d.vars"| FnAbs["Symbol: 'abs'"]
@@ -1011,7 +1004,7 @@ graph TD
 ```
 
 - **Module Anchoring**: Each module is a cell along the `d.stdlib` rank identified by its module
-  path string (`"std:memoize"`, `"std:contract"`, `"std:math"`).
+  path string (`"std:contract"`, `"std:math"`).
 - **Symbol Export**: Within a module, exported symbols extend posward along `+d.vars`, with their
   entry opcodes or function pipelines anchored along `+d.values` (conforming to §4's associative
   scope topology).
@@ -1022,20 +1015,17 @@ graph TD
 
 ### 7.2 Standard Library Modules
 
-The standard library provides seven fundamental modules:
-
-1. **`std:memoize`**: Implements the opt-in memoization protocol described in §6. Provides
-   higher-order wrapper combinators that attach pinning cursors on `d.pinning-cursors`, maintain LRU
-   entry ranks along `+d.cache`, intercept argument wings on `+d.grab`, and expose `flush(op)` and
-   `retire(op)` routines.
+The core modules are the rows of `kInstallerModules` (`vortex_stdlib.cpp`). `std:memoize` and
+`std:collections` were removed: their exports ran and never answered, and only tests called the C++
+helpers beside them. A list or map module returns when a language needs one, written in Vortex. The
+modules this section specifies:
 
 1. **`std:contract`**: Supplies reusable assertion and invariant templates for `-d.contract`
-   (preconditions) and `+d.contract` (postconditions). Includes routines such as `require_positive`,
-   `require_range(min, max)`, `require_non_empty`, `ensure_monotonic_growth`, and structural
-   predicates verifying acyclic manifold paths.
+   (preconditions) and `+d.contract` (postconditions). Exports `require_positive`,
+   `require_non_negative`, and `require_non_empty`.
 
 1. **`std:pipeline`**: Standard parameter preprocessors and postprocessors for `+d.spin` pipelines.
-   Includes `#TRIM`, `#CLAMP`, `#TO_LOWER`, `#PARSE_NUM`, and `#FORMAT_CURRENCY`.
+   Exports `trim`, `to_lower`, and `to_upper`.
 
 1. **`std:functional`**: Higher-order spatial combinators operating across arbitrary manifold
    dimensions:
@@ -1046,20 +1036,11 @@ The standard library provides seven fundamental modules:
    - `zip(dim_a, dim_b)`: traverses two parallel ranks simultaneously, producing paired tuples on
      orthogonal wings.
 
-1. **`std:collections`**: Spatial data structures built on zzstructures:
+1. **`std:math`**: Pure mathematical functions: `abs`, `min`, `max`, `clamp`, `add`, `sub`, `mul`,
+   `div`, `mod`, and `neg`.
 
-   - **Sequences / Lists**: Ranks along `+d.step` or `+d.1` (push, pop, head, tail, slice).
-   - **Associative Maps**: 2D structures over `d.vars` and `d.values`.
-   - **Matrices / 2D Grids**: Orthogonal grids over `d.1` (rows) and `d.2` (columns) supporting
-     spatial transposition (swapping dimension references without moving data).
-   - **Deques & Queues**: Double-ended ranks with $O(1)$ push/pop at both heads via directional
-     links.
-
-1. **`std:math`**: Pure mathematical functions: `abs`, `min`, `max`, `clamp`, `gcd`, `lcm`, `pow`,
-   `sqrt`, and vector dot product across dimensional ranks.
-
-1. **`std:string`**: Text processing utilities leveraging `value()` splices and regex caching:
-   `split`, `join`, `starts_with`, `ends_with`, `to_upper`, `to_lower`, and `regex_match`.
+1. **`std:string`**: Text processing over `value()` splices: `to_upper`, `to_lower`, `trim`, and
+   `clean`.
 
 ### 7.3 Metacircular Execution & Compilation into the Manifold
 

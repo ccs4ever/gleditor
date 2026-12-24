@@ -249,7 +249,7 @@ public:
                 EvaluationBudget budget) const override {
     vprolog::Parser parser(source);
     auto program = parser.parseProgram();
-    vprolog::Compiler compiler(context.core);
+    vprolog::Compiler compiler(context.core, context.vm);
     compiler.compileProgram(program);
     struct Binding {
       std::string name;
@@ -350,10 +350,10 @@ public:
   void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
                 std::string_view source,
                 EvaluationBudget budget) const override {
-    vicon::Compiler compiler(context.core);
+    vicon::Compiler compiler(context.core, context.vm);
     const auto program = compiler.compileSource(source);
     if (!program) throw std::runtime_error(program.error().detail);
-    auto &vm            = compiler.vm();
+    auto &vm            = context.vm;
     const CellRef entry = vm.spawnCursor(program->entry, "vicon:mesh");
     vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp());
     std::size_t cycles = budget.maxCycles;

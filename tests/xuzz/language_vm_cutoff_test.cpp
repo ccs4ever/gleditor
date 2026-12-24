@@ -26,7 +26,8 @@ TEST(LanguageExecutionCutoffTest, PrologResolutionRunsOnTheVm) {
   using namespace zigzag::vortex;
   zigzag::ArenaManifold arena;
   VortexCore core(arena);
-  xanadu::vprolog::Compiler compiler(core);
+  zigzag::vortex::VortexVM vm(core);
+  xanadu::vprolog::Compiler compiler(core, vm);
   auto &stdlib = compiler.stdlib();
   {
     xanadu::vprolog::Parser parser(

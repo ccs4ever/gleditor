@@ -128,7 +128,8 @@ TEST(ViconCellReferenceTest, BangYieldsEachCellOfARankAsAReference) {
   ASSERT_EQ(answer.size(), 1U);
   const auto *head = std::get_if<CellReference>(&answer.front());
   ASSERT_NE(head, nullptr) << "the list head crossed as a number";
-  const auto items = h.stdlib.listToVector(head->cell);
+  const auto items =
+      test_support::rankValues(h.core, head->cell, h.core.dims().step);
   ASSERT_EQ(items.size(), 3U);
   const std::array<CellRef, 3> expected{a, b, c};
   for (std::size_t i = 0; i < items.size(); ++i) {

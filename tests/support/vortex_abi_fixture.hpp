@@ -57,6 +57,36 @@ exportedEntry(const zigzag::vortex::VortexCore &core,
   return abi::exportEntry(core, *symbol);
 }
 
+/// The head of a rank of fresh cells holding @p items along @p dim, or
+/// nothing for no items.
+inline std::optional<zigzag::CellRef>
+makeRank(zigzag::vortex::VortexCore &core,
+         const std::vector<zigzag::vortex::CellValue> &items,
+         const zigzag::DimRef dim) {
+  std::optional<zigzag::CellRef> head;
+  std::optional<zigzag::CellRef> last;
+  for (const auto &item : items) {
+    const auto cell = core.arena().makeCell();
+    core.writeValue(cell, 0, std::nullopt, item);
+    if (last)
+      zigzag::expectWritten(
+          core.arena().link(*last, dim, zigzag::DimVector::POS, cell));
+    if (!head) head = cell;
+    last = cell;
+  }
+  return head;
+}
+
+/// The values of the cells on @p head's rank along @p dim, from @p head.
+inline std::vector<zigzag::vortex::CellValue>
+rankValues(const zigzag::vortex::VortexCore &core, const zigzag::CellRef head,
+           const zigzag::DimRef dim) {
+  std::vector<zigzag::vortex::CellValue> out;
+  for (const auto cell : zigzag::rank(core.arena(), head, dim))
+    out.push_back(core.render(cell).value());
+  return out;
+}
+
 struct AbiFixture {
   explicit AbiFixture(const zigzag::vortex::RuntimeLimits &limits  = {},
                       const zigzag::vortex::abi::ContextBase *base = nullptr)

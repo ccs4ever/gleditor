@@ -14,7 +14,7 @@
 
 namespace xanadu::vicon {
 
-Driver::Driver() : core_(arena_), compiler_(core_) {}
+Driver::Driver() : core_(arena_), vm_(core_), compiler_(core_, vm_) {}
 
 std::expected<void, DriverError> Driver::start(std::string_view source) {
   compiler_.vm().clearChoicePoints();

@@ -44,11 +44,9 @@ TEST(VortexStdLibTest, BootstrapAndModuleDiscovery) {
   std::vector<std::string> mods = h.stdlib.modules();
   EXPECT_GE(mods.size(), 7u);
 
-  EXPECT_TRUE(h.abi.has("std:memoize"));
   EXPECT_TRUE(h.abi.has("std:contract"));
   EXPECT_TRUE(h.abi.has("std:pipeline"));
   EXPECT_TRUE(h.abi.has("std:functional"));
-  EXPECT_TRUE(h.abi.has("std:collections"));
   EXPECT_TRUE(h.abi.has("std:math"));
   EXPECT_TRUE(h.abi.has("std:string"));
 
@@ -268,27 +266,6 @@ TEST(VortexStdLibTest, StringModuleOperations) {
       h.abi.call("std:string", "clean", {std::string("   HeLLo WoRLd   ")});
   ASSERT_EQ(cleanRes.size(), 1u);
   EXPECT_EQ(cleanRes[0], CellValue(std::string("hello world")));
-
-  // Static string helpers
-  EXPECT_TRUE(VortexStdLib::strStartsWith("hyperstructure", "hyper"));
-  EXPECT_FALSE(VortexStdLib::strStartsWith("hyperstructure", "structure"));
-  EXPECT_TRUE(VortexStdLib::strEndsWith("hyperstructure", "structure"));
-  EXPECT_FALSE(VortexStdLib::strEndsWith("hyperstructure", "hyper"));
-
-  auto parts = VortexStdLib::strSplit("alpha,beta,gamma", ",");
-  ASSERT_EQ(parts.size(), 3u);
-  EXPECT_EQ(parts[0], "alpha");
-  EXPECT_EQ(parts[1], "beta");
-  EXPECT_EQ(parts[2], "gamma");
-
-  EXPECT_EQ(VortexStdLib::strJoin(parts, "::"), "alpha::beta::gamma");
-}
-
-TEST(VortexStdLibTest, MathModuleStaticHelpers) {
-  EXPECT_EQ(VortexStdLib::mathGcd(48, 18), 6);
-  EXPECT_EQ(VortexStdLib::mathLcm(4, 6), 12);
-  EXPECT_DOUBLE_EQ(VortexStdLib::mathPow(2.0, 8.0), 256.0);
-  EXPECT_DOUBLE_EQ(VortexStdLib::mathSqrt(144.0), 12.0);
 }
 
 TEST(VortexStdLibTest, ContractModulePreconditionsAndPostconditions) {
@@ -350,98 +327,15 @@ TEST(VortexStdLibTest, PipelineModulePreAndPostprocessing) {
   EXPECT_EQ(h.core.render(outTarget), CellValue(std::string("TEST MESSAGE")));
 }
 
-TEST(VortexStdLibTest, MemoizeModuleTopologicalLifecycle) {
-  TestHarness h;
-  CellRef op = h.vm.mintOpcode(OpcodeKind::Mul, "#SQUARE");
-  CellRef in = h.arena.makeScalarCell(static_cast<std::int64_t>(9));
-  h.core.bindInput(op, in);
-  h.core.bindInput(op, in);
-  CellRef out = h.arena.makeCell();
-  h.core.bindOutput(op, out);
-
-  // Setup memoization via stdlib
-  std::string_view cacheKey = "std:memo/square";
-  const auto pin            = h.stdlib.memoize(op, cacheKey);
-  ASSERT_TRUE(pin);
-  EXPECT_NE(*pin, noCell);
-
-  // Execute 1: Miss
-  CellRef c1 = h.vm.spawnCursor(op, "c1");
-  h.vm.step(c1);
-  EXPECT_EQ(h.core.render(out), CellValue(static_cast<std::int64_t>(81)));
-  EXPECT_EQ(h.stdlib.memoEntryCount(cacheKey), 1u);
-
-  // Execute 2: Hit
-  CellRef c2 = h.vm.spawnCursor(op, "c2");
-  h.vm.step(c2);
-  EXPECT_EQ(h.core.render(out), CellValue(static_cast<std::int64_t>(81)));
-  EXPECT_EQ(h.stdlib.memoEntryCount(cacheKey), 1u);
-
-  // Atomic flush
-  EXPECT_TRUE(h.stdlib.flushMemo(cacheKey));
-  EXPECT_EQ(h.stdlib.memoEntryCount(cacheKey), 0u);
-
-  // Pin remains alive after flush
-  EXPECT_TRUE(h.core.findPin(cacheKey).has_value());
-
-  // Retirement
-  EXPECT_TRUE(h.stdlib.retireMemo(cacheKey));
-  EXPECT_FALSE(h.core.findPin(cacheKey).has_value());
-}
-
-TEST(VortexStdLibTest, CollectionsModuleListsAndSequences) {
-  TestHarness h;
-  std::vector<CellValue> items = {
-      static_cast<std::int64_t>(10),
-      static_cast<std::int64_t>(20),
-      static_cast<std::int64_t>(30),
-  };
-
-  CellRef listHead = h.stdlib.createList(items).value();
-  EXPECT_EQ(h.stdlib.listLength(listHead), 3u);
-
-  // Push back 40
-  h.stdlib.pushBack(listHead, static_cast<std::int64_t>(40));
-  EXPECT_EQ(h.stdlib.listLength(listHead), 4u);
-
-  // Push front 5
-  CellRef newHead = h.stdlib.pushFront(listHead, static_cast<std::int64_t>(5));
-  EXPECT_EQ(h.stdlib.listLength(newHead), 5u);
-
-  // Pop back -> 40
-  auto backVal = h.stdlib.popBack(newHead);
-  ASSERT_TRUE(backVal.has_value());
-  EXPECT_EQ(*backVal, CellValue(static_cast<std::int64_t>(40)));
-  EXPECT_EQ(h.stdlib.listLength(newHead), 4u);
-
-  // Pop front -> 5
-  const auto restoredHead = h.stdlib.popFront(newHead);
-  ASSERT_TRUE(restoredHead);
-  EXPECT_EQ(h.stdlib.listLength(*restoredHead), 3u);
-
-  // Convert to vector
-  auto vec = h.stdlib.listToVector(*restoredHead);
-  ASSERT_EQ(vec.size(), 3u);
-  EXPECT_EQ(vec[0], CellValue(static_cast<std::int64_t>(10)));
-  EXPECT_EQ(vec[1], CellValue(static_cast<std::int64_t>(20)));
-  EXPECT_EQ(vec[2], CellValue(static_cast<std::int64_t>(30)));
-}
-
 TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
   TestHarness h;
   const DimRef dim = h.core.dims().step;
   const DimRef out = h.arena.makeCell("d.empty.out");
 
-  EXPECT_EQ(h.stdlib.createList({}), std::nullopt);
   EXPECT_EQ(h.stdlib.arrayIota(0), std::nullopt);
   EXPECT_THROW(h.stdlib.arrayIota(0, dim, noCell), std::invalid_argument);
-  const auto emptyGrid = h.stdlib.createGrid(0, 3, dim, out);
-  EXPECT_FALSE(emptyGrid.head);
-  EXPECT_EQ(emptyGrid.rows, 0U);
-  EXPECT_EQ(emptyGrid.cols, 3U);
-
   const CellRef singleton =
-      h.stdlib.createList({CellValue{std::int64_t{1}}}).value();
+      test_support::makeRank(h.core, {CellValue{std::int64_t{1}}}, dim).value();
   EXPECT_EQ(h.stdlib.arrayTake(singleton, dim, 0), std::nullopt);
   EXPECT_EQ(h.stdlib.filter(singleton, dim, out,
                             [](const CellValue &) { return false; }),
@@ -449,7 +343,6 @@ TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
   EXPECT_THROW(h.stdlib.arrayTake(noCell, dim, 1), std::invalid_argument);
   EXPECT_THROW(h.stdlib.arrayDrop(noCell, dim, 0), std::invalid_argument);
 
-  EXPECT_EQ(h.stdlib.scanPush(noCell), std::nullopt);
   EXPECT_EQ(h.stdlib.zzDuplicate(noCell), std::nullopt);
   EXPECT_EQ(h.stdlib.zzCloneToChain(singleton, noCell), std::nullopt);
   EXPECT_EQ(h.stdlib.hopHead(noCell, dim), std::nullopt);
@@ -458,66 +351,6 @@ TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
   EXPECT_EQ(empty.error().reason, LibraryImportRefusal::Reason::NoModule);
 
   EXPECT_EQ(h.vm.assembleSequence(std::span<const OpcodeKind>{}), std::nullopt);
-}
-
-TEST(VortexStdLibTest, CollectionsModuleAssociativeMaps) {
-  TestHarness h;
-  CellRef map = h.stdlib.createMap();
-  EXPECT_NE(map, noCell);
-
-  h.stdlib.mapSet(map, "name", std::string("Ted Nelson"));
-  h.stdlib.mapSet(map, "year", static_cast<std::int64_t>(1960));
-  h.stdlib.mapSet(map, "vision", std::string("Xanadu"));
-
-  EXPECT_TRUE(h.stdlib.mapHas(map, "name"));
-  EXPECT_TRUE(h.stdlib.mapHas(map, "year"));
-  EXPECT_TRUE(h.stdlib.mapHas(map, "vision"));
-  EXPECT_FALSE(h.stdlib.mapHas(map, "nonexistent"));
-
-  auto nameVal = h.stdlib.mapGet(map, "name");
-  ASSERT_TRUE(nameVal.has_value());
-  EXPECT_EQ(*nameVal, CellValue(std::string("Ted Nelson")));
-
-  auto yearVal = h.stdlib.mapGet(map, "year");
-  ASSERT_TRUE(yearVal.has_value());
-  EXPECT_EQ(*yearVal, CellValue(static_cast<std::int64_t>(1960)));
-
-  auto keys = h.stdlib.mapKeys(map);
-  EXPECT_EQ(keys.size(), 3u);
-
-  // Update existing key
-  h.stdlib.mapSet(map, "year", static_cast<std::int64_t>(1965));
-  auto updatedYear = h.stdlib.mapGet(map, "year");
-  ASSERT_TRUE(updatedYear.has_value());
-  EXPECT_EQ(*updatedYear, CellValue(static_cast<std::int64_t>(1965)));
-}
-
-TEST(VortexStdLibTest, CollectionsModule2DGridsAndSpatialTransposition) {
-  TestHarness h;
-  DimRef dRow = h.arena.makeCell("d.row");
-  DimRef dCol = h.arena.makeCell("d.col");
-
-  // Create 3 rows x 4 cols grid
-  const auto gridResult =
-      h.stdlib.createGrid(3, 4, dRow, dCol, static_cast<std::int64_t>(0));
-  ASSERT_TRUE(gridResult.head);
-  EXPECT_EQ(gridResult.rows, 3U);
-  EXPECT_EQ(gridResult.cols, 4U);
-  CellRef grid = *gridResult.head;
-
-  // Set cell at (1, 2) to 42
-  h.stdlib.setGrid(grid, 1, 2, dRow, dCol, static_cast<std::int64_t>(42));
-  EXPECT_EQ(h.stdlib.getGrid(grid, 1, 2, dRow, dCol),
-            CellValue(static_cast<std::int64_t>(42)));
-
-  // Spatial Transposition: simply swap dRow and dCol dimensions!
-  // Cell at (1, 2) in original grid is at (2, 1) in transposed view!
-  EXPECT_EQ(h.stdlib.getGrid(grid, 2, 1, dCol, dRow),
-            CellValue(static_cast<std::int64_t>(42)));
-
-  h.stdlib.setGrid(grid, 0, 0, dRow, dCol, false);
-  EXPECT_EQ(h.stdlib.getGrid(grid, 0, 0, dRow, dCol), CellValue(false));
-  EXPECT_EQ(h.stdlib.getGrid(grid, 3, 0, dRow, dCol), std::nullopt);
 }
 
 TEST(VortexStdLibTest, FunctionalModuleMapFilterFoldZip) {
@@ -530,7 +363,7 @@ TEST(VortexStdLibTest, FunctionalModuleMapFilterFoldZip) {
       static_cast<std::int64_t>(3), static_cast<std::int64_t>(4),
       static_cast<std::int64_t>(5),
   };
-  CellRef listHead = h.stdlib.createList(nums, inDim).value();
+  CellRef listHead = test_support::makeRank(h.core, nums, inDim).value();
 
   // Map: square (x * x)
   CellRef squaredHead = h.stdlib
@@ -540,7 +373,7 @@ TEST(VortexStdLibTest, FunctionalModuleMapFilterFoldZip) {
                                    return x * x;
                                  })
                             .value();
-  auto squaredVec = h.stdlib.listToVector(squaredHead, outDim);
+  auto squaredVec = test_support::rankValues(h.core, squaredHead, outDim);
   ASSERT_EQ(squaredVec.size(), 5u);
   EXPECT_EQ(squaredVec[0], CellValue(static_cast<std::int64_t>(1)));
   EXPECT_EQ(squaredVec[1], CellValue(static_cast<std::int64_t>(4)));
@@ -556,7 +389,7 @@ TEST(VortexStdLibTest, FunctionalModuleMapFilterFoldZip) {
                                     return std::get<std::int64_t>(v) % 2 == 0;
                                   })
                           .value();
-  auto evensVec = h.stdlib.listToVector(evensHead, filterDim);
+  auto evensVec = test_support::rankValues(h.core, evensHead, filterDim);
   ASSERT_EQ(evensVec.size(), 2u);
   EXPECT_EQ(evensVec[0], CellValue(static_cast<std::int64_t>(4)));
   EXPECT_EQ(evensVec[1], CellValue(static_cast<std::int64_t>(16)));
@@ -917,7 +750,7 @@ TEST(VortexStdLibTest, DataParallelMapFilterFoldIsDeterministic) {
     for (int i = 1; i <= 50; ++i) {
       nums.push_back(static_cast<std::int64_t>(i));
     }
-    return h.stdlib.createList(nums, dim).value();
+    return test_support::makeRank(h.core, nums, dim).value();
   };
 
   auto squareFn = [](const CellValue &v) -> CellValue {
@@ -945,10 +778,10 @@ TEST(VortexStdLibTest, DataParallelMapFilterFoldIsDeterministic) {
     const DimRef fltDim = h.arena.makeCell("d.flt");
     CellRef list        = buildList(h, inDim);
     CellRef mapped      = h.stdlib.map(list, inDim, outDim, squareFn).value();
-    baselineMap         = h.stdlib.listToVector(mapped, outDim);
+    baselineMap         = test_support::rankValues(h.core, mapped, outDim);
     CellRef filtered =
         h.stdlib.filter(mapped, outDim, fltDim, evenPred).value();
-    baselineFilter = h.stdlib.listToVector(filtered, fltDim);
+    baselineFilter = test_support::rankValues(h.core, filtered, fltDim);
     baselineFold =
         h.stdlib.fold(list, inDim, CellValue(std::string("start:")), concatFn);
   }
@@ -966,12 +799,12 @@ TEST(VortexStdLibTest, DataParallelMapFilterFoldIsDeterministic) {
     CellRef list        = buildList(h, inDim);
 
     CellRef mapped = h.stdlib.map(list, inDim, outDim, squareFn).value();
-    auto gotMap    = h.stdlib.listToVector(mapped, outDim);
+    auto gotMap    = test_support::rankValues(h.core, mapped, outDim);
     EXPECT_EQ(gotMap, baselineMap) << "map differs at threads=" << threads;
 
     CellRef filtered =
         h.stdlib.filter(mapped, outDim, fltDim, evenPred).value();
-    auto gotFilter = h.stdlib.listToVector(filtered, fltDim);
+    auto gotFilter = test_support::rankValues(h.core, filtered, fltDim);
     EXPECT_EQ(gotFilter, baselineFilter)
         << "filter differs at threads=" << threads;
 

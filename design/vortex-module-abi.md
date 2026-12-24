@@ -3268,8 +3268,8 @@ order. Both scans therefore read the `ownModule` record with
 `varsRecord(arena, core, programRoot, "ownModule", false)` and follow its reference cell to the
 module and then to its declaration table (`ownDeclarations`, `X/vagent/module.hpp`), so a spawned or
 resumed context finds the same table. OAF-16's first step confirmed the reading: the first
-`+d.stdlib` member of a context that lowered a program is `std:memoize`, where a bare goal name does
-not resolve.
+`+d.stdlib` member of a context that lowered a program was `std:memoize` (it is `std:contract` since
+that module's removal), where a bare goal name does not resolve.
 
 `regenesisCycle` promotes the agent cell into the lineage store every cycle
 (`X/vagent/lineage.cpp:191-250`): that is the exception to "instances are never promoted" (§6.7).
@@ -3558,10 +3558,12 @@ Shared UI and bridge modules go to `apps/common/ui/vortex_stdlib_ui.*`, installe
 The `std:xuzz` and `std:xudu` catalogs go to `apps/xuzz/`, installed by `xuzz_app` at startup
 through the public installer. As landed (OAF-8), the moved `std:nav` action list is its own module,
 `std:nav-actions`, because a second module at the `std:nav` path would replace the core one in path
-lookup (§6.7); the host still dispatches those keymap actions by name. There is no `std:xudu`
-module: its catalog held the same exports as `std:xuzz`, the digest does not read an instruction's
-display label, so both hash to one id, and one id is one module (§6.7). The keymap already reads
-every `std:xudu` action as its `std:xuzz` one (`X/system_docs.cpp`).
+lookup (§6.7); the host still dispatches those keymap actions by name. The 13 cell actions of
+`std:zigzag` (`save_store`, `insert_cell_x_pos`, ...) followed later as `std:zigzag-actions`, for
+the same reason, and `std:zigzag` keeps its seven cell routines. There is no `std:xudu` module: its
+catalog held the same exports as `std:xuzz`, the digest does not read an instruction's display
+label, so both hash to one id, and one id is one module (§6.7). The keymap already reads every
+`std:xudu` action as its `std:xuzz` one (`X/system_docs.cpp`).
 
 ## 14. Proposal Register
 
@@ -4202,17 +4204,19 @@ OAF-8 landed these:
   stdlib's registration: a native routine is a `HostRoutine`, a cell with wing parameters a wing
   `Routine`, anything else `Data`. `abi::installModule` is a host catalog's one call.
 - **The core stdlib.** `VortexStdLib::bootstrap` installs the 14 core modules of `kInstallerModules`
-  through installers. Of the 119 `exportSymbol` calls (the 120 counted the wrapper), 99 are
-  `exportTo` calls on them and 20 left with the UI, bridge, and application builders, whose catalogs
-  are tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds
-  every module by path and id and writes nothing. A module whose generation is already on the rank
-  (a base the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog
-  compiler makes) is not installed again: one id is one module, and the library's routines are its
-  own cells. `mintAcknowledgement` and `registerWingRoutine` are public, for a host's catalog.
-- **UI and application modules.** `std:ui`, `std:nav-actions` (the moved `std:nav` action list), and
-  `std:bridge` are `U/vortex_stdlib_ui.{hpp,cpp}`, which `VortexHost::initHostServices` installs;
-  `std:xuzz` is `apps/xuzz/xuzz_stdlib.{hpp,cpp}`, which `xuzz_app` installs on its host at startup.
-  Both objects join the `xuzz_test` link line.
+  through installers (12 since `std:memoize` and `std:collections`, whose exports never answered,
+  were removed). Of the 119 `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo`
+  calls on them and 20 left with the UI, bridge, and application builders, whose catalogs are
+  tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds every
+  module by path and id and writes nothing. A module whose generation is already on the rank (a base
+  the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog and
+  Vicon compilers make on their caller's VM) is not installed again: one id is one module, and the
+  library's routines are its own cells. `mintAcknowledgement` and `registerWingRoutine` are public,
+  for a host's catalog.
+- **UI and application modules.** `std:ui`, `std:nav-actions` (the moved `std:nav` action list),
+  `std:bridge`, and since then `std:zigzag-actions` are `U/vortex_stdlib_ui.{hpp,cpp}`, which
+  `VortexHost::initHostServices` installs; `std:xuzz` is `apps/xuzz/xuzz_stdlib.{hpp,cpp}`, which
+  `xuzz_app` installs on its host at startup. Both objects join the `xuzz_test` link line.
 - **The host.** The two extra `bootstrap()` calls are gone (`bindManifold` installs once into the
   arena it replaces). The five `resolve` sites resolve the module by path and the export by its
   whole name (`VortexHost::exportedEntry`); a keymap action spelled `module/symbol` is matched

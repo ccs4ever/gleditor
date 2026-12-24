@@ -117,8 +117,8 @@ MetaBindSet turnBinds(WorkerContext &ctx, CellRef agent) {
 
 // The first step of OAF-16 asked which module a bare graft name binds. Before
 // the card the executor took the first +d.stdlib member of home, and the
-// context's stdlib publishes std:memoize before lowering appended the agent's
-// module, so a bare `Feed` resolved on std:memoize, where it is not. The
+// context's stdlib publishes std:contract before lowering appended the agent's
+// module, so a bare `Feed` resolved on std:contract, where it is not. The
 // own table is the one the ownModule record names now.
 TEST(VagentModuleTest, ABareGraftNameBindsTheAgentsOwnTable) {
   WorkerContext ctx;
@@ -131,7 +131,7 @@ TEST(VagentModuleTest, ABareGraftNameBindsTheAgentsOwnTable) {
   const auto first =
       zigzag::rankAfter(ctx.arena, ctx.core.home(), ctx.core.dims().stdlib)
           .front();
-  EXPECT_EQ(ctx.arena.textOf(first), "std:memoize");
+  EXPECT_EQ(ctx.arena.textOf(first), "std:contract");
   auto binds = turnBinds(ctx, image->agentCell);
   EXPECT_EQ(binds.ownModule, image->declarations);
   const MetaRuntime meta(ctx.core, ctx.vm, binds);

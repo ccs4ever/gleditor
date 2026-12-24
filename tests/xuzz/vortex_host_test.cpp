@@ -43,6 +43,43 @@ TEST(VortexHostTest, InitializationAndStdLibRegistration) {
   EXPECT_THAT(gcSymbols, testing::Contains("sweep"));
 }
 
+// A Prolog goal compiles and runs on the host's own VM. A VM the compiler made
+// for itself took the core's one write guard and cleared it when it went, so
+// after one goal a stray write could change a compiled opcode.
+TEST(VortexHostTest, ALogicGoalLeavesTheHostsOpcodesProtected) {
+  using zigzag::vortex::CellValue;
+  VortexHost host;
+  const CellRef op  = host.vm().mintOpcode(zigzag::vortex::OpcodeKind::Nop);
+  const auto refuse = [&] {
+    auto fault = zigzag::vortex::WriteFault::None;
+    EXPECT_FALSE(host.core().writeValue(op, 0, std::nullopt,
+                                        CellValue{std::int64_t{9}}, &fault));
+    EXPECT_EQ(fault, zigzag::vortex::WriteFault::OpcodeKind);
+  };
+  refuse();
+  const auto solved = host.solveLogic("member(X, [a, b]).", 5);
+  ASSERT_TRUE(solved.has_value());
+  EXPECT_EQ(solved->size(), 2U);
+  refuse();
+  const auto batch = host.solveLogicBatchParallel({"member(X, [a])."}, 5);
+  ASSERT_EQ(batch.size(), 1U);
+  EXPECT_TRUE(batch[0].has_value());
+  refuse();
+}
+
+// The keymap's cell actions are the host's module; std:zigzag holds only the
+// cell routines.
+TEST(VortexHostTest, TheCellActionsAreTheHostsModule) {
+  VortexHost host;
+  const auto actions = host.symbolsInModule("std:zigzag-actions");
+  EXPECT_EQ(actions.size(), 13U);
+  EXPECT_THAT(actions, testing::Contains("save_store"));
+  EXPECT_THAT(host.symbolsInModule("std:zigzag"),
+              testing::UnorderedElementsAre("step", "insert", "unlink", "link",
+                                            "delete", "clone_to_chain",
+                                            "duplicate"));
+}
+
 TEST(VortexHostTest, ZigzagStdLibOperations) {
   VortexHost host;
   auto &core   = host.core();
