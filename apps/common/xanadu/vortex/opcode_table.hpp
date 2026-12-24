@@ -354,6 +354,14 @@ inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
 /// enables it with Runtime::enableExtension.
 inline constexpr std::string_view kLinkedCallsExtension = "ext.linked-calls";
 
+/// LinkedValue's flags (operand 0). Linked: operand 1 names a binding row of
+/// a dependency record, whose export's value is answered; otherwise it names
+/// a cell of the running module. Instance: the answer is the running
+/// instance's own copy of that cell, so a value with state (a lazy thunk that
+/// its first force writes) is never written where it is published.
+inline constexpr std::int64_t kLinkedValueLinked   = 1;
+inline constexpr std::int64_t kLinkedValueInstance = 2;
+
 /// The extension a module holding Delay, Force, ForceDeep or UnifyLazy must
 /// require. A host enables it with Runtime::enableExtension.
 inline constexpr std::string_view kLazyExtension = "ext.lazy";
@@ -1570,7 +1578,19 @@ describe(const OpcodeKind kind) noexcept {
         .rawOperandSnapshot   = true,
         .meshRefusal = "a collection that outlives backtracking needs the VM",
         .extension   = kLinkedCallsExtension};
-  case OpcodeKind::Delay: // 117
+  case OpcodeKind::LinkedValue: // 117
+    // Input 1 is a reference cell; the flags and the payload namespace are
+    // values. Its output is a reference to the value the linker answers.
+    return OpcodeInfo{.kind               = OpcodeKind::LinkedValue,
+                      .identifier         = "LinkedValue",
+                      .name               = "LINKED_VALUE",
+                      .in                 = exactly(3),
+                      .out                = exactly(1),
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .meshRefusal = "a linked value needs a module registry",
+                      .extension   = kLinkedCallsExtension};
+  case OpcodeKind::Delay: // 118
     return OpcodeInfo{.kind               = OpcodeKind::Delay,
                       .identifier         = "Delay",
                       .name               = "DELAY",
@@ -1581,7 +1601,7 @@ describe(const OpcodeKind kind) noexcept {
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshLazy,
                       .extension          = kLazyExtension};
-  case OpcodeKind::Force: // 118
+  case OpcodeKind::Force: // 119
     // The lazy rows below run a closure in an activation frame and finish
     // when it returns, so they are the frame dispatcher's.
     return OpcodeInfo{.kind           = OpcodeKind::Force,
@@ -1593,7 +1613,7 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = kMeshLazy,
                       .extension      = kLazyExtension};
-  case OpcodeKind::ForceDeep: // 119
+  case OpcodeKind::ForceDeep: // 120
     return OpcodeInfo{.kind           = OpcodeKind::ForceDeep,
                       .identifier     = "ForceDeep",
                       .name           = "FORCE_DEEP",
@@ -1603,7 +1623,7 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = kMeshLazy,
                       .extension      = kLazyExtension};
-  case OpcodeKind::UnifyLazy: // 120
+  case OpcodeKind::UnifyLazy: // 121
     return OpcodeInfo{.kind           = OpcodeKind::UnifyLazy,
                       .identifier     = "UnifyLazy",
                       .name           = "UNIFY_LAZY",

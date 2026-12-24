@@ -1206,6 +1206,14 @@ public:
   [[nodiscard]] bool hasLinkResolver() const noexcept {
     return static_cast<bool>(linkResolver_);
   }
+  /// ext.linked-calls, LinkedValue: answers the op's flags, the cell its
+  /// operand 1 references and its payload namespace with the value cell, or
+  /// nullopt when the link does not resolve or the running instance holds no
+  /// copy of the value. Installed by the context, as the link resolver is;
+  /// none installed makes LinkedValue refuse by name.
+  using ValueLinker = std::function<std::optional<CellRef>(
+      std::int64_t flags, CellRef target, std::string_view payload)>;
+  VortexVM *setValueLinker(const ValueLinker &linker);
   /// Why an image call refused, and the steps it took before it did.
   struct ImageLinkFailure {
     std::string message;
@@ -1245,6 +1253,15 @@ public:
       std::function<std::optional<std::string>(CellRef module)>;
   VortexVM *setPlainImagePreparer(const PlainImagePreparer &preparer);
   [[nodiscard]] std::optional<std::string> preparePlainImage(CellRef module);
+  /// A plain run's LinkedValue of a value with state (kLinkedValueInstance):
+  /// the context makes, before the run, the scratch instance of the module
+  /// @p binding links and its own cell for the value @p payload names there.
+  /// Answers why it cannot, or nothing. None installed refuses.
+  using PlainValuePreparer = std::function<std::optional<std::string>(
+      CellRef binding, std::string_view payload)>;
+  VortexVM *setPlainValuePreparer(const PlainValuePreparer &preparer);
+  [[nodiscard]] std::optional<std::string>
+  preparePlainValue(CellRef binding, std::string_view payload);
   /// ext.lazy: whether the code of a lazy value whose closure is made from
   /// @p descriptor may run now. The context answers for code that belongs to a
   /// module: one that was revoked or superseded since it handed the value over,
@@ -1578,8 +1595,10 @@ private:
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
   const ContractExecutor *contractExecutor_{nullptr};
   LinkResolver linkResolver_;
+  ValueLinker valueLinker_;
   ImageLinkPlanner imageLinkPlanner_;
   PlainImagePreparer plainImagePreparer_;
+  PlainValuePreparer plainValuePreparer_;
   LazyOwnerCheck lazyOwnerCheck_;
   RunEndHook runEndHook_;
   /// The running state of a lazy value whose body this run started. A new
@@ -1625,6 +1644,11 @@ private:
   /// sentinel. Sets @p jumped when it does.
   ExecutionResult executeKeep(CellRef opcode, std::optional<CellRef> cursor,
                               bool &jumped);
+  /// ext.linked-calls, LinkedValue: asks the value linker for the value and
+  /// answers a reference to it in @p outputs.
+  ExecutionResult executeLinkedValue(CellRef opcode,
+                                     const std::vector<CellValue> &inputs,
+                                     std::vector<CellValue> &outputs);
   /// The live image calls on @p cursor, or nullptr.
   [[nodiscard]] const ImageCallStack *liveImageCalls(CellRef cursor) const;
   /// The choice depth below which the code running on the active cursor may

@@ -852,6 +852,94 @@ TEST(PolyglotModuleTest, TheDeepNodeSettingBoundsAVlaceAnswer) {
   EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
 }
 
+/// A VLACE module published in both contexts, so a module built in the
+/// source context can import it: built twice on a third core before either
+/// publication, so the two are one module, and each finished into its
+/// context from there. The published one here.
+Published sharedFun(Polyglot &f, const std::string_view program,
+                    const std::string &path) {
+  AbiFixture builder{{}, &kVqlBase};
+  std::vector<abi::ModuleBuilder> built;
+  for (int copy = 0; copy < 2; ++copy) {
+    xanadu::vlace::Compiler compiler{builder.core, builder.vm};
+    xanadu::vlace::Parser parser(program);
+    const auto prog = parser.parseProgram();
+    if (!prog) throw std::runtime_error(prog.error().detail);
+    auto module = compiler.moduleOf(*prog, path, "1");
+    if (!module) throw std::runtime_error(module.error().detail);
+    built.push_back(std::move(*module));
+  }
+  const auto there = publish(f.source, built[0]);
+  const auto here  = publish(f, built[1]);
+  EXPECT_EQ(there.id.hex(), here.id.hex()) << path;
+  return here;
+}
+
+TEST(PolyglotModuleTest, VlaceModulesUseEachOthersFunctionsLazily) {
+  // A module that imports another VLACE module's functions builds: each use
+  // reads the function through a LinkedValue, so the importer holds none of
+  // the dependency's cells, and the call stays lazy. `from` never ends; only
+  // a lazy call lets `take` stop it.
+  Polyglot f;
+  std::ignore = sharedFun(f,
+                          "from n = n : from (n + 1) ;\ndouble x = x * 2 ;\n"
+                          "nats = from 1 ;\nbase = 100 ;\n"
+                          "bump x = x + base ;\n",
+                          "vlace:nums");
+  const auto use =
+      f.sourceFun("import \"vlace:nums\" (from, double, nats, bump);\n"
+                  "take n xs = if n <= 0 then [] else case xs of\n"
+                  "  [] => [] ;\n"
+                  "  (h : t) => h : take (n - 1) t ;\n"
+                  "map f xs = case xs of\n"
+                  "  [] => [] ;\n"
+                  "  (h : t) => f h : map f t ;\n"
+                  "firsts k = map double (take k (from 1)) ;\n"
+                  "firstNats k = take k nats ;\n"
+                  "bumpAll k = map bump (take k nats) ;\n",
+                  "vlace:firsts");
+  const auto dims   = abi::findModuleDimensions(f.core);
+  const auto module = abi::findModuleByPath(f.core, "vlace:firsts");
+  ASSERT_TRUE(dims && module);
+  // Every read is linked; `nats` is a value with state, so its reads take
+  // the instance's own cell and the template it starts from.
+  const auto sites = abi::valueSitesOf(f.core, *dims, *module);
+  EXPECT_EQ(sites.size(), 7U);
+  for (const auto &site : sites)
+    EXPECT_NE(site.flags & zigzag::vortex::kLinkedValueLinked, 0);
+
+  const auto at = f.instantiate(use);
+  EXPECT_EQ(
+      f.call(use, at, "vlace:firsts", "firsts", {abi::Value{std::int64_t{3}}}),
+      (std::vector<std::int64_t>{2, 4, 6}));
+  // A lazy constant of the dependency, infinite, read in this instance;
+  // the dependency's own code reads its constant `base` the same way.
+  EXPECT_EQ(f.call(use, at, "vlace:firsts", "firstNats",
+                   {abi::Value{std::int64_t{3}}}),
+            (std::vector<std::int64_t>{1, 2, 3}));
+  EXPECT_EQ(
+      f.call(use, at, "vlace:firsts", "bumpAll", {abi::Value{std::int64_t{2}}}),
+      (std::vector<std::int64_t>{101, 102}));
+  EXPECT_EQ(f.call(use, at, "vlace:firsts", "firstNats",
+                   {abi::Value{std::int64_t{2}}}),
+            (std::vector<std::int64_t>{1, 2}));
+  // A plain program reads a module's constant through a scratch instance.
+  EXPECT_EQ(f.vlace("import \"vlace:nums\" (base);\nbase + 1"), "101");
+  EXPECT_EQ(f.vlace("import \"vlace:firsts\" (firstNats);\nfirstNats 2"),
+            "[1, 2]");
+  // A plain program calls the importer, which links its dependency in turn.
+  EXPECT_EQ(f.vlace("import \"vlace:firsts\" (firsts);\nfirsts 4"),
+            "[2, 4, 6, 8]");
+  // And so does another language's module.
+  const auto lib = publishVql(
+      f, "import \"vlace:firsts\" (firsts); def two($k) := firsts($k); ##",
+      "lib:usesfirsts", {"two"});
+  const auto in = f.instantiate(lib);
+  EXPECT_EQ(
+      f.call(lib, in, "lib:usesfirsts", "two", {abi::Value{std::int64_t{2}}}),
+      (std::vector<std::int64_t>{2, 4}));
+}
+
 TEST(PolyglotModuleTest, ImageCallsNestDeeperThanEight) {
   // Each module's procedure calls the one below it, twelve deep; the calls
   // run on the calling cursor, bounded by the frame depth budget.

@@ -230,16 +230,27 @@ TEST(VlaceImportTest, AModuleBuildCallsItsImportThroughALinkedCall) {
   EXPECT_EQ(keys, (std::vector<std::string>{"add", "inc", "inc"}));
 }
 
-TEST(VlaceImportTest, AModuleThatImportsAVlaceValueIsNotBuiltYet) {
+// A module that imports another VLACE module's function builds: it reads the
+// function through a linked LinkedValue (no cell of lib:shapes is in its
+// closure), and a LinkedCall still names its other frontends' code.
+TEST(VlaceImportTest, AModuleThatImportsAVlaceValueLinksIt) {
   Imports f;
   f.vlace(kShapes, "lib:shapes");
   Parser parser("import \"lib:shapes\" (area);\ntwice s = area s * 2;\n");
   const auto prog = parser.parseProgram();
   ASSERT_TRUE(prog);
-  const auto refused = f.compiler.moduleOf(*prog, "vlace:app2", "1");
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code, CompileError::NotExportable);
-  EXPECT_NE(refused.error().detail.find("area"), std::string::npos);
+  auto module = f.compiler.moduleOf(*prog, "vlace:app2", "1");
+  ASSERT_TRUE(module) << module.error().detail;
+  const auto built = module->build();
+  ASSERT_TRUE(built) << built.error().message;
+  const auto dims = abi::findModuleDimensions(f.core);
+  ASSERT_TRUE(dims);
+  const auto values = abi::valueSitesOf(f.core, *dims, built->module);
+  ASSERT_EQ(values.size(), 1U);
+  const auto site = abi::readLinkSite(f.core, *dims, values.front().target);
+  ASSERT_TRUE(site) << site.error().message;
+  EXPECT_EQ(site->key, abi::ExportKey{"area"});
+  EXPECT_EQ(site->callerPath, "vlace:app2");
 }
 
 } // namespace

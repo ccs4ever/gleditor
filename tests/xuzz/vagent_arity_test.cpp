@@ -213,7 +213,7 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       values.push_back(h.arena.asInt64(cell).value_or(-1));
     return values;
   };
-  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{120});
+  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{121});
   EXPECT_EQ(ints(binds.arityTable), flatten(kArity));
   EXPECT_EQ(ints(binds.variadicKinds), flatten(kVariadic));
   EXPECT_EQ(ints(binds.impureKinds), impure);

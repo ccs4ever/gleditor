@@ -81,6 +81,9 @@ struct ModulesState {
   /// The names an import of std:fun bound, and the prelude's name for each.
   std::map<std::string, std::string, std::less<>> prelude;
   bool building{false};
+  /// Whether the module's code reads a value through LinkedValue, which
+  /// needs ext.linked-calls even with no link site.
+  bool linkedValues{false};
   std::vector<Site> sites;
 };
 
@@ -189,34 +192,6 @@ lower::Lowered<lower::Operand> listOfStream(lower::LowerContext &ctx,
   ctx.jumpTo(loop);
   ctx.placeLabel(done);
   return lower::Operand(acc.cell, lower::Evaluation::Whnf);
-}
-
-/// The first Data export @p import binds (a value whose code a module's
-/// closure would copy), or nullopt when it binds only Routines and
-/// Generators, which a module calls through a LinkedCall. An unknown module
-/// binds nothing here: lowering refuses it by name.
-std::optional<std::string> importedValue(zigzag::vortex::VortexCore &core,
-                                         const zigzag::vortex::VortexVM &vm,
-                                         const ImportDecl &import) {
-  const auto dims = abi::findModuleDimensions(core);
-  if (!dims) return std::nullopt;
-  const auto module = abi::findModuleByPath(core, import.modulePath);
-  if (!module)
-    return import.modulePath == lower::preludePath
-               ? std::optional<std::string>{"std:fun"}
-               : std::nullopt;
-  const auto info = abi::readModuleInfo(vm, *dims, *module);
-  if (!info) return std::nullopt;
-  for (const auto &exported : info->exports) {
-    const auto *name = std::get_if<std::string>(&exported.key);
-    if (name == nullptr) continue;
-    if (!import.names.empty() &&
-        std::ranges::find(import.names, *name) == import.names.end())
-      continue;
-    if (exported.kind == abi::SymbolKind::Data || carriesValue(exported))
-      return *name;
-  }
-  return std::nullopt;
 }
 
 /// Whether a call of @p link answers with a stream, which VLACE sees as a
@@ -416,6 +391,10 @@ const BoundedName *boundedForm(lower::LowerContext &ctx,
 } // namespace
 
 namespace lower {
+
+bool buildingModule(LowerContext &ctx) { return modules(ctx).building; }
+
+void noteLinkedValue(LowerContext &ctx) { modules(ctx).linkedValues = true; }
 
 std::optional<Lowered<Operand>> lowerBoundedForm(LowerContext &ctx,
                                                  const ExprNode &e) {
@@ -691,10 +670,85 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
         });
     // A constructor is unqualified even under an alias: `C.Some` is not a
     // form the parser reads.
-    if (constructor)
+    // A value with state, a lazy constant whose first force writes it: each
+    // instance reads its own cell for it (LinkedValue's instance flag).
+    const bool constant = value && exported.kind == abi::SymbolKind::Data;
+    const auto id       = abi::recordedModuleId(core, *dims, *module);
+    // A plain run in a module context reads a module whose code reads values
+    // through LinkedValue in a scratch instance the context makes for it; with
+    // no context its values are read in place.
+    bool scratchReady = false;
+    if (!modules(ctx).building &&
+        (constant || !abi::valueSitesOf(core, *dims, *module).empty()))
+      scratchReady = !ctx.vm().preparePlainImage(*module);
+    if (constant && scratchReady) {
+      if (!id)
+        return fail(
+            CompileError::UnknownModule,
+            "the module at \"" + d.modulePath + "\" records no module id", loc);
+      bindLinkedTopLevel(
+          ctx, bound,
+          [id = *id, key = *name, path = d.modulePath,
+           value = *entry](LowerContext &c) -> Lowered<Operand> {
+            auto holder =
+                abi::plainValueLink(c.vm(), id, path, key, valuePayload);
+            if (!holder)
+              return fail(
+                  CompileError::NotExportable,
+                  "vlace: import: " + key + ": " + holder.error().message, {});
+            const auto slot = c.newRegister();
+            emitOp(
+                c, OpcodeKind::LinkedValue, "#LINKED_VALUE " + path + " " + key,
+                {c.emitConstant(CellValue{zigzag::vortex::kLinkedValueLinked |
+                                          zigzag::vortex::kLinkedValueInstance})
+                     .cell,
+                 *holder,
+                 c.emitConstant(CellValue{std::string{valuePayload}}).cell},
+                {slot.cell});
+            return instanceThunk(c, slot, [value](LowerContext &) {
+              return Lowered<Operand>(Operand(value, Evaluation::Unknown));
+            });
+          });
+    } else if (constructor) {
       ctx.state().ctors().declare(readConstructor(core, *entry));
-    else
+    } else if (modules(ctx).building) {
+      // A module's code never holds a dependency's cell (core §6.5): each use
+      // reads the value through a LinkedValue whose binding the loader
+      // resolves, and gets the very value a plain import binds, still lazy.
+      if (!id)
+        return fail(
+            CompileError::UnknownModule,
+            "the module at \"" + d.modulePath + "\" records no module id", loc);
+      bindLinkedTopLevel(
+          ctx, bound,
+          [id = *id, key = *name, path = d.modulePath, constant,
+           payload = std::string{value ? valuePayload : std::string_view{}}](
+              LowerContext &c) -> Lowered<Operand> {
+            // One read of the export's value; with the instance flag too,
+            // the instance's own cell for it.
+            const auto read = [&c, &id, &key, &path,
+                               &payload](const std::int64_t flags) {
+              const CellRef holder = c.arena().makeCell();
+              const auto out       = c.newRegister();
+              emitOp(c, OpcodeKind::LinkedValue,
+                     "#LINKED_VALUE " + path + " " + key,
+                     {c.emitConstant(CellValue{flags}).cell, holder,
+                      c.emitConstant(CellValue{payload}).cell},
+                     {out.cell});
+              modules(c).sites.push_back(
+                  {.holder = holder, .id = id, .key = key});
+              return Operand(out.cell, Evaluation::Unknown);
+            };
+            if (!constant) return read(zigzag::vortex::kLinkedValueLinked);
+            const auto slot = read(zigzag::vortex::kLinkedValueLinked |
+                                   zigzag::vortex::kLinkedValueInstance);
+            return instanceThunk(c, slot, [&read](LowerContext &) {
+              return Lowered<Operand>(read(zigzag::vortex::kLinkedValueLinked));
+            });
+          });
+    } else {
       bindTopLevel(ctx, bound, *entry);
+    }
     if (!constructor) {
       auto &prelude = modules(ctx).prelude;
       if (d.modulePath == preludePath)
@@ -716,22 +770,9 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
 std::expected<abi::ModuleBuilder, EvalError>
 Compiler::moduleOf(const Program &prog, std::string path,
                    std::string versionLabel) {
-  // An importing module's closure would take its dependency's code: the
-  // walk stops only at a module cell, not at another module's definitions.
-  // A call of another module's Routine or Generator copies nothing: it is a
-  // LinkedCall the loader binds (OAF-23), so an import of code alone builds.
-  for (const auto &decl : prog.decls) {
-    const auto *import = std::get_if<ImportDecl>(&decl);
-    if (import == nullptr || import->modulePath == builtinXanaduPath) continue;
-    if (const auto value = importedValue(core_, vm_, *import))
-      return std::unexpected(EvalError{
-          .code   = CompileError::NotExportable,
-          .detail = "vlace: module: a module that imports the value " + *value +
-                    " of \"" + import->modulePath +
-                    "\" is not built yet; its closure would copy the "
-                    "dependency's code",
-          .loc = {}});
-  }
+  // An import copies nothing into the module's closure: a call of another
+  // module's code is a LinkedCall and a read of its value a LinkedValue, each
+  // bound by the loader (OAF-23).
   // A fresh lowering state over the same core and VM, so the op enumeration
   // is this program's code and the kernel frames it calls, whatever this
   // compiler lowered before; equal programs give equal ids.
@@ -790,7 +831,19 @@ Compiler::lowerModule(const Program &prog, std::string path,
     }
     std::vector<std::pair<std::string, CellRef>> values;
     std::unordered_map<std::string, CellRef> callables;
+    std::unordered_map<std::string, CellRef> functionValues;
+    std::unordered_set<std::string> constants;
     for (const auto &name : functions) {
+      // A lazy constant: its template thunk, which no code forces; each
+      // instance reads its own cell for it (LinkedValue, OAF-23).
+      if (const auto arity = arities.find(name);
+          arity != arities.end() && arity->second == 0) {
+        auto cell = lower::exportValueTemplate(ctx, name, {});
+        if (!cell) return std::unexpected(cell.error());
+        values.emplace_back(name, *cell);
+        constants.insert(name);
+        continue;
+      }
       auto cell = lower::exportTopLevel(ctx, name, {});
       if (!cell) return std::unexpected(cell.error());
       values.emplace_back(name, *cell);
@@ -800,6 +853,9 @@ Compiler::lowerModule(const Program &prog, std::string path,
         auto callable = lower::exportCallable(ctx, name, arity->second, {});
         if (!callable) return std::unexpected(callable.error());
         callables.emplace(name, *callable);
+        auto function = lower::exportFunctionValue(ctx, name, {});
+        if (!function) return std::unexpected(function.error());
+        functionValues.emplace(name, *function);
       }
     }
 
@@ -817,11 +873,25 @@ Compiler::lowerModule(const Program &prog, std::string path,
               std::string{zigzag::vortex::kTailCallExtension}, true);
           !added)
         return std::unexpected(moduleError(added.error()));
+    // A read of a value through LinkedValue, the module's own or another's,
+    // requires ext.linked-calls; addLinkSite would declare it again.
+    if (modules(ctx).linkedValues || !modules(ctx).sites.empty())
+      if (auto added = made->addExtension(
+              std::string{zigzag::vortex::kLinkedCallsExtension}, true);
+          !added)
+        return std::unexpected(moduleError(added.error()));
     for (const auto &[name, cell] : values) {
       auto def = made->addDefinition(cell);
       if (!def) return std::unexpected(moduleError(def.error()));
       abi::Export exported{
           .key = name, .kind = abi::SymbolKind::Data, .definition = *def};
+      if (constants.contains(name))
+        exported.payloads.push_back(
+            abi::PayloadBlock{.namespaceId = std::string{valuePayload},
+                              .version     = valuePayloadVersion,
+                              .required    = false,
+                              .root        = cell,
+                              .opaque      = std::nullopt});
       // A function is exported as its callable form, a Generator over a
       // frame (form A); its lazy value rides on the export for a VLACE
       // importer.
@@ -838,7 +908,7 @@ Compiler::lowerModule(const Program &prog, std::string path,
             abi::PayloadBlock{.namespaceId = std::string{valuePayload},
                               .version     = valuePayloadVersion,
                               .required    = false,
-                              .root        = cell,
+                              .root        = functionValues.at(name),
                               .opaque      = std::nullopt});
       }
       withTypes(exported, name);

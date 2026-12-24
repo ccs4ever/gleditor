@@ -140,6 +140,7 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::LinkedCallEach, true, "core"},
     {OpcodeKind::Collect, true, "core"},
     {OpcodeKind::Keep, true, "core"},
+    {OpcodeKind::LinkedValue, true, "core"},
     // A lazy body from another module runs under that module's own checks
     // (the lazy-code check the context installs).
     {OpcodeKind::Delay, true, "core"},

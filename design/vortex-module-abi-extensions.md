@@ -1474,6 +1474,27 @@ module that requires capabilities is refused there, since only an instance the h
 any, and so is a VM no context runs. The Vicon and Vprolog compilers make a VM of their own unless
 they are given one; given the context's, their plain programs call image code too.
 
+**Linked values** (amended 2026-12-24, owner's choice of lazy shared values). Code in a module never
+holds a dependency's cell (core §6.5), so a module that reads another module's *value*, not only
+calls its code, reads it through a third row under the same extension. `LinkedValue` (row 117; in:
+flags, a reference, a payload namespace; out: a reference to the value) asks the context's value
+linker, which the VM holds as it holds the link resolver. With the `linked` flag (1) the reference
+names a binding row, resolved as a linked call's is (the generation current at the dependency's path
+and not revoked, §9.2, §9.4), and the answer is the root of the named payload of the export the row
+names, or its definition entry when no payload is named. Without it the reference names a cell of
+the running module. With the `instance` flag (2) the answer is instead the running instance's own
+cell for that value: a value with state, such as a lazy thunk that its first force writes, is then
+never written where it is published (core §6.4). The context makes those cells blank when it makes
+the root instance, one per value for the whole closure, so a dependency's own code and its importer
+share one; a plain run's are its scratch instance's, and a run that reads such a value with no
+instance made for it is refused. The frontend fills the blank cell; its writes are trailed like any
+other, so backtracking past them leaves it blank again. `publish`, `instantiate` and every read
+check the binding as a linked call's is. VLACE is the first consumer: a module build lowers each use
+of an imported function as a linked `LinkedValue` of the export's `vlace.value` payload, so the call
+stays lazy (core §11.6); a use of a constant adds the `instance` flag, and reads the template
+through a second, plain linked `LinkedValue` only when its cell is blank. `ext.lazy`'s rows (§18)
+are 118 to 121.
+
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,
 `PredicateSet`, `Data`, `View`, a routine that takes captures, and an image routine with an optional
 formal. A `Groups` port is refused (U-Q5). A linked call is not a tail call; across modules a tail
@@ -2211,9 +2232,7 @@ as a design that has had one reader, not as a reviewed one.
   the result in the kind the caller reads (`ActivationFrame::expectedKinds`), and a module that
   relies on it requires the new id. No row, no `kAbiVersion` or format change.
 - 2026-12-24: `ext.lazy` (§18): lazy values every front end can hold, pass and force, across a link
-  as well as inside one language. A module's id no longer reads the epoch in a freshness witness
-  (`d.vql.epoch`): publishing takes the witness again for the cells it makes, so a VLACE module with
-  a recursive closure in it did not match its own recorded id when an instance was made.
+  as well as inside one language.
 
 ______________________________________________________________________
 

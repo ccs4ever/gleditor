@@ -121,7 +121,7 @@ TEST(SandboxGoldenTest,
     EXPECT_FALSE(row.headOperand.has_value()) << row.identifier;
   }
   // Pinned so a changed decision shows up in review, with the file.
-  EXPECT_EQ(allowed, 102U);
+  EXPECT_EQ(allowed, 103U);
   EXPECT_EQ(denied, 19U);
 }
 

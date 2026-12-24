@@ -1098,6 +1098,27 @@ std::vector<Recipe> recipes() {
   add({OpcodeKind::Collect, collect(0)});
   add({OpcodeKind::Keep, collect(1)});
 
+  // A linked value: the linker answers the cell operand 1 names, and the op
+  // answers a reference to it.
+  add({OpcodeKind::LinkedValue,
+       [](Asm &a) {
+         const auto value  = a.text("value");
+         const auto site   = a.env.core.makeReference(value);
+         const auto linked = a.op(OpcodeKind::LinkedValue);
+         const auto answer = a.blank();
+         a.in(linked, a.num(0));
+         a.in(linked, site.value());
+         a.in(linked, a.text(""));
+         a.out(linked, answer);
+         a.place(linked);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setValueLinker([](std::int64_t, const CellRef target,
+                              std::string_view) { return target; });
+       }});
+
   // ext.lazy: a closure of no argument that adds 3 and 4, delayed, then
   // demanded by each of the ways to demand it.
   const auto lazily = [](const OpcodeKind demand) {

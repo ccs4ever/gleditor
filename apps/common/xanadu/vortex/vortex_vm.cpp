@@ -4501,6 +4501,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     return executeCollect(opcode, cursor, inputs);
   case OpcodeKind::Keep:
     return executeKeep(opcode, cursor, jumped);
+  case OpcodeKind::LinkedValue:
+    return executeLinkedValue(opcode, inputs, outputs);
   case OpcodeKind::Choice: {
     const auto invalidChoice = [opcode] {
       return ExecutionResult{.success           = false,
