@@ -1578,6 +1578,22 @@ lost the row on the way out; the vagent scalar compiler reported a depth stop un
    script now passes `-sSTACK_SIZE=8388608` (the `kNativeStackBytes` the maxes assume). The CI job
    is manual-only and the build is known broken for other reasons (its comment says so), so this is
    unbuilt and untested here; wasm has no secondary-thread stacks (no `-pthread`).
+1. Thread stacks. `StackThread`'s 8 MiB is reserved address space, not memory: it is a
+   `pthread_attr_setstacksize` stack that glibc `mmap`s anonymous and private, and a page is
+   committed when first touched, so an idle worker costs a few KiB of resident memory (it counts
+   against `RLIMIT_AS` and strict overcommit, which this card did not test). Every thread that
+   parses or evaluates a language is a `StackThread` now: besides `mesh_jobs`, `mesh_host` and
+   `VortexWorkerPool`, the evidence jobs (`query_job`, `window_job`, `irc_read_job`,
+   `mail_read_job`, `communication_read`, `capture`, `effect_runtime`), the publication workers
+   (`publication_inbox`, `outbox`, `discovery`, `subscriptions`), `link_package_exchange` and
+   `retained_content` were `std::thread`/`std::jthread` on the platform default and moved. Still on
+   a default stack and able to reach these rows: (a) libtorrent's network thread, whose extension
+   callbacks reach `swarm.bencode.max_depth` (libtorrent exposes no stack-size setting; glibc gives
+   it 8 MiB, macOS 512 KiB, musl 128 KiB, and the bencode row costs 0.27 MiB at its 512 max, so it
+   fits all but musl); (b) the main thread, which on macOS has 8 MiB and on Windows 8 MiB by the
+   link flag. Not reaching them: SDL's audio and timer threads, the `src/renderer.cpp` document
+   loads (`std::async`, library code with no engine rows), `process_effect`'s detached reaper
+   (`waitpid` only), and no TBB or thread pool is linked.
 1. A `StackThread` is POSIX only; on a platform without `pthread_attr_setstacksize` it falls back to
    `std::thread`, the platform default. Windows takes the link-line flag instead; this card could
    not build or run it.

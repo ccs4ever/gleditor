@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/query_job.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <atomic>
 #include <exception>
@@ -10,7 +11,7 @@ namespace xanadu::evidence {
 
 struct SqliteJoinJob::Impl {
   mutable std::mutex mutex;
-  std::thread worker;
+  xanadu::StackThread worker;
   std::atomic_bool cancelled{};
   bool running{};
   std::optional<SqliteJoinCompletion> completed;
@@ -29,8 +30,8 @@ bool SqliteJoinJob::start(SqliteJoinEvaluation evaluation) {
   impl_->cancelled = false;
   impl_->running   = true;
   try {
-    impl_->worker =
-        std::thread([state = impl_.get(), evaluation = std::move(evaluation)] {
+    impl_->worker = xanadu::StackThread(
+        [state = impl_.get(), evaluation = std::move(evaluation)] {
           SqliteJoinCompletion completion;
           try {
             completion.result = evaluateSqliteObservationJoin(evaluation);

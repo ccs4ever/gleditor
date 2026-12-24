@@ -1,4 +1,5 @@
 #include "publication_inbox.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -166,7 +167,7 @@ struct PublicationInbox::Impl {
   mutable std::mutex guard;
   mutable std::condition_variable changed;
   std::map<std::string, Job> jobs;
-  std::jthread worker;
+  xanadu::StackThread worker;
 
   explicit Impl(Options supplied) : options(std::move(supplied)) {
     if (options.directory.empty() || !options.maximumManifestBytes ||
@@ -211,7 +212,7 @@ struct PublicationInbox::Impl {
       job.status.sequence  = pub->sequence;
       jobs.emplace(id, std::move(job));
     }
-    worker = std::jthread([this](std::stop_token stop) { run(stop); });
+    worker = xanadu::StackThread([this](std::stop_token stop) { run(stop); });
   }
   ~Impl() {
     {

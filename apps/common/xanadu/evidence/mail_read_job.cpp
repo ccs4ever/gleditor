@@ -1,4 +1,5 @@
 #include "common/xanadu/evidence/mail_read_job.hpp"
+#include "common/xanadu/stack_thread.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -9,7 +10,7 @@ namespace xanadu::evidence {
 
 struct MailReadJob::Impl {
   mutable std::mutex mutex;
-  std::thread worker;
+  xanadu::StackThread worker;
   std::atomic_bool cancelled{};
   bool running{};
   std::optional<MailReadCompletion> completed;
@@ -30,7 +31,7 @@ bool MailReadJob::start(ImapReadProfile profile, ImapReadRequest request,
   impl_->cancelled = false;
   impl_->running   = true;
   try {
-    impl_->worker = std::thread(
+    impl_->worker = xanadu::StackThread(
         [state = impl_.get(), profile = std::move(profile),
          request = std::move(request), credential = std::move(credential)] {
           MailReadCompletion completion;

@@ -21,6 +21,7 @@
 #include <memory>
 #include <stop_token>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "common/xanadu/native_stack.hpp"
@@ -37,12 +38,15 @@ public:
   StackThread() = default;
 
   /// Starts a thread of @p stackBytes of stack that runs `body(stopToken)`.
+  /// A body that takes no stop token (a `std::thread`'s) is accepted too.
   template <class Body>
   explicit StackThread(const std::size_t stackBytes, Body body)
-      : state_(std::make_unique<State>(std::move(body))) {
+      : state_(std::make_unique<State>(adapt(std::move(body)))) {
     start(stackBytes);
   }
-  explicit StackThread(std::function<void(std::stop_token)> body)
+  template <class Body>
+    requires(!std::is_same_v<std::remove_cvref_t<Body>, StackThread>)
+  explicit StackThread(Body body)
       : StackThread(kNativeStackBytes, std::move(body)) {}
 
   StackThread(const StackThread &)            = delete;
@@ -89,6 +93,14 @@ public:
   }
 
 private:
+  template <class Body>
+  static std::function<void(std::stop_token)> adapt(Body body) {
+    if constexpr (std::is_invocable_v<Body &, std::stop_token>)
+      return body;
+    else
+      return [body = std::move(body)](std::stop_token) mutable { body(); };
+  }
+
   struct State {
     explicit State(std::function<void(std::stop_token)> fn)
         : body(std::move(fn)) {}
