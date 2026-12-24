@@ -50,10 +50,12 @@ struct KeptTerm {
   struct Node {
     std::optional<CellValue> value;
     CellRef variable{noCell};
-    std::optional<std::string> field;
     /// A term's arguments, a function's captured cells one stream after
     /// another, or the one cell a reference names or a lazy value runs.
     std::vector<std::size_t> args;
+    /// The names of a term's arguments, as far as they have any: an argument
+    /// may be a part that stands in several places.
+    std::vector<std::optional<std::string>> fields;
     /// A cell that backtracking leaves, which stays the one it is.
     CellRef standing{noCell};
     /// A function's descriptor, and how many cells each captured stream has.

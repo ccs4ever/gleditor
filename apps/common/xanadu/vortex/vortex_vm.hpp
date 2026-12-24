@@ -1385,6 +1385,9 @@ public:
   /// A fresh suspended lazy value whose body is the closure @p code, which
   /// takes no argument: what Delay makes.
   [[nodiscard]] CellRef makeLazy(CellRef code);
+  /// Gives @p lazy, a cell with no body yet, the body @p code, which other lazy
+  /// values may have too.
+  void linkLazyCode(CellRef lazy, CellRef code);
   /// How many times a Force ran a body whose value it had already remembered
   /// once, and backtracking had taken back; and how many bodies ran at all.
   /// The measure of what undoing memos costs (design, rule 6).

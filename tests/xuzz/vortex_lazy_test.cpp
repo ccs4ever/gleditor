@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -94,6 +95,26 @@ struct Rig {
     const auto made = vm.run(vm.spawnCursor(create.first(), "create"), 10);
     if (!made.success) throw std::runtime_error(made.errorMessage);
     return vm.resultCell(handle).value();
+  }
+  /// The descriptor of a closure that captures one stream and does nothing.
+  CellRef capturing() {
+    const auto held = slot();
+    Code body{vm};
+    const auto ret   = body.add(OpcodeKind::ReturnFrame, {});
+    const auto frame = vm.makeFrameDescriptor(
+        FrameDescriptorSpec{.entry         = body.first(),
+                            .locals        = {held},
+                            .argumentPorts = {{held, FramePortKind::Stream}},
+                            .resultPorts   = {{held, FramePortKind::Stream}}});
+    if (!frame) throw std::runtime_error("invalid frame");
+    core.bindInput(ret, *frame);
+    const auto descriptor = vm.makeClosureDescriptor(ClosureDescriptorSpec{
+        .frameDescriptor    = *frame,
+        .captureStreamCount = 1,
+        .maxFormalCount     = 0,
+        .frameInputs        = {{ClosureInputSource::Capture, 0}}});
+    if (!descriptor) throw std::runtime_error("invalid closure descriptor");
+    return *descriptor;
   }
   CellRef lazy(const std::function<void(Code &, CellRef)> &fill) {
     return vm.makeLazy(closure(fill));
@@ -202,6 +223,57 @@ TEST(VortexLazyTest, TwoLazyValuesOfOneClosureEachKeepTheirCode) {
   EXPECT_EQ(r.intAt(a), 7);
   EXPECT_EQ(r.intAt(b), 7);
   EXPECT_EQ(r.bodies(), 2U);
+}
+
+TEST(VortexLazyTest, AKeptFunctionsLazyPartsHaveTheirNamesAndTheirCode) {
+  Rig r;
+  const auto code   = r.closure([&](Code &body, const CellRef result) {
+    body.add(OpcodeKind::Add, {r.num(3), r.num(4)}, result);
+  });
+  const auto holder = r.capturing();
+  const auto before = r.vm.makeLazy(code);
+  const auto since  = r.arena.mark();
+  // Two lazy values of one closure, and one of them in two fields.
+  const auto named = [&](const CellRef cell) {
+    const auto variable = r.vlog.makeVar();
+    r.vlog.bind(variable, cell);
+    return variable;
+  };
+  const auto shared = r.vm.makeLazy(code);
+  const auto other  = r.vm.makeLazy(code);
+  const auto record = r.vlog.makeRecord(
+      "sums", {Argument{.value = named(shared), .name = "left"},
+               Argument{.value = named(shared), .name = "right"},
+               Argument{.value = named(other), .name = "other"}});
+  ASSERT_TRUE(record);
+  const auto function = r.vm.makeClosureValue(
+      holder, std::vector<std::vector<CellRef>>{{*record}});
+  ASSERT_TRUE(function) << function.error().message;
+  const auto kept = copyTerm(r.vm, r.core, *function, since);
+  ASSERT_TRUE(kept);
+  ASSERT_TRUE(r.arena.release(since));
+
+  const auto made = r.vm.closureValue(mintTerm(r.vm, r.core, *kept));
+  ASSERT_TRUE(made);
+  const auto again = made->captures.at(0).at(0);
+  std::vector<CellRef> lazies{before};
+  for (const auto *field : {"left", "right", "other"}) {
+    const auto part = r.vlog.fieldOf(again, field);
+    ASSERT_TRUE(part) << field;
+    lazies.push_back(r.vlog.deref(*part));
+  }
+  EXPECT_EQ(lazies[1], lazies[2]);
+  EXPECT_NE(lazies[1], lazies[3]);
+  for (const CellRef lazy : lazies) {
+    ASSERT_TRUE(r.vm.lazyCell(lazy));
+    const auto out  = r.slot();
+    const auto done = r.run([&](Code &main) {
+      main.add(OpcodeKind::Force, {lazy, r.mode(LazyMode::Trap)}, out);
+    });
+    ASSERT_TRUE(done.success) << done.errorMessage;
+    EXPECT_EQ(r.intAt(out), 7);
+  }
+  EXPECT_EQ(r.bodies(), 3U);
 }
 
 TEST(VortexLazyTest, ALazyValueOfALazyValueSettlesBoth) {

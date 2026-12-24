@@ -1062,6 +1062,8 @@ private:
                  "wrong number of call arguments");
         (void)preflight(callee, false, depth + 1, pure);
         heldCalls_.insert(&expression);
+        if (held->name == kSeveralFunctionType)
+          severalCalls_.insert(&expression);
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
           preflight(*expression.children[i], false, depth + 1, pure);
           expectFunction(*expression.children[i], held->arguments[i - 1]);
@@ -1096,7 +1098,10 @@ private:
             ++open;
             continue;
           }
-          if (passesImport(target, i - 1, argument)) continue;
+          if (passesImport(target, i - 1, argument)) {
+            passedImports_.insert(&argument);
+            continue;
+          }
           const auto held = preflight(argument, false, depth + 1, pure);
           const auto rich = resultTypes_.find(&argument);
           given[i - 1]    = held == Scalar::List && rich != resultTypes_.end()
@@ -2501,8 +2506,29 @@ private:
     return emitClosure(*made, output, continuation);
   }
 
+  /// Every value of the stream @p answers as one list, in @p output.
+  CellRef emitList(const Expr &call, const CellRef answers,
+                   const CellRef output, const CellRef continuation) {
+    if (!listFrame_) {
+      auto made = zigzag::vortex::abi::listFrame(core_, vm_);
+      if (!made)
+        refuse(call, DiagnosticCode::InvalidDeclaration, made.error().message);
+      if (recordOps_ && compiler_)
+        for (const CellRef op : made->instructions)
+          compiler_->recordProgramOp(op);
+      listFrame_ = made->descriptor;
+    }
+    const auto gather = mint(OpcodeKind::InvokeFrame);
+    bindIn(gather, *listFrame_);
+    bindIn(gather, answers);
+    bindOut(gather, output);
+    spin(gather, continuation);
+    return gather;
+  }
+
   /// A call of the function a local holds: a stream for each argument, and the
-  /// first answer; none fails the body.
+  /// first answer; none fails the body. A function of several answers gives
+  /// the list of them.
   CellRef emitHeldCall(const Expr &expression, const CellRef output,
                        const CellRef continuation) {
     const auto &callee  = *expression.children.front();
@@ -2521,20 +2547,25 @@ private:
         type == Scalar::Cell   ? emitReference(item, output, continuation)
         : type == Scalar::List ? force(item, output, kHeld, continuation)
                                : copy(output, item, continuation);
-    const auto next = mint(OpcodeKind::IteratorNext);
-    bindIn(next, iterator);
-    bindOut(next, item);
-    bindOut(next, present);
-    spin(next, gate(present, received, cells_->fail));
-    const auto begin = mint(OpcodeKind::StreamBegin);
-    bindIn(begin, answers);
-    bindOut(begin, iterator);
-    spin(begin, next);
+    const auto taken = [&] {
+      if (severalCalls_.contains(&expression))
+        return emitList(expression, answers, item, received);
+      const auto next = mint(OpcodeKind::IteratorNext);
+      bindIn(next, iterator);
+      bindOut(next, item);
+      bindOut(next, present);
+      spin(next, gate(present, received, cells_->fail));
+      const auto begin = mint(OpcodeKind::StreamBegin);
+      bindIn(begin, answers);
+      bindOut(begin, iterator);
+      spin(begin, next);
+      return begin;
+    }();
     // One reading of a cell and of a stream.
     const auto gather = mint(OpcodeKind::StreamAppend);
     bindIn(gather, answer);
     bindOut(gather, answers);
-    spin(gather, begin);
+    spin(gather, taken);
 
     std::vector<CellRef> argTemps;
     std::vector<CellRef> actuals;
@@ -3024,7 +3055,7 @@ private:
     const auto ownsCell = [&](const std::size_t i) {
       const Expr *const argument = expression.children[i + 1].get();
       if (cellPorts[i] || (link.predicate() && isOpenArgument(*argument)) ||
-          passesImport(target, i, *argument) ||
+          passedImports_.contains(argument) ||
           types_.at(argument) == Scalar::Cell)
         return false;
       return lazy || (link.takesLazy(i) &&
@@ -3050,7 +3081,7 @@ private:
     }
     for (std::size_t i = argCount; i-- > 0;) {
       const auto &argument = *expression.children[i + 1];
-      if (passesImport(target, i, argument)) {
+      if (passedImports_.contains(&argument)) {
         tail = emitFunctionValue(argument, target.signature->parameters[i].type,
                                  argTemps[i], tail);
         continue;
@@ -3128,6 +3159,14 @@ private:
   // type it is made with; and the calls of a function a local holds.
   std::unordered_map<const Expr *, Type> functions_;
   std::unordered_set<const Expr *> heldCalls_;
+  // Those of a function that gives several answers, and the frame that makes
+  // a list of them.
+  std::unordered_set<const Expr *> severalCalls_;
+  std::optional<CellRef> listFrame_;
+  // The arguments that are an import's name, passed on as the function it is.
+  // Preflight says which: a block's locals, which may have the same name, are
+  // out of scope when its code is emitted.
+  std::unordered_set<const Expr *> passedImports_;
   std::unordered_set<const Expr *> passed_;
   std::unordered_map<const Expr *, std::size_t> delayFloor_;
   const std::map<std::string, CellRef> *delayNames_{nullptr};

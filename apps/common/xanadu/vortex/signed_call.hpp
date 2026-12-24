@@ -72,6 +72,15 @@ struct SignedLink {
                                           const SignedCallee &callee,
                                           std::string_view signature);
 
+/// A frame that takes a stream of values and answers the one list of them, for
+/// a language that takes the answers of a function as a list.
+struct ListFrame {
+  CellRef descriptor{noCell};
+  /// Its instructions, for the module that holds it.
+  std::vector<CellRef> instructions;
+};
+[[nodiscard]] Result<ListFrame> listFrame(VortexCore &core, VortexVM &vm);
+
 /// An imported name bound for calls.
 struct BoundImport {
   /// What the program calls: the export, or for a signed import the frame

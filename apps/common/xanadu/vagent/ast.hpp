@@ -22,8 +22,13 @@ struct Type {
 
 /// The type of a function: its parameters' types, then its result's.
 inline constexpr std::string_view kFunctionType = "->";
+/// The type of a function of another language that gives several answers, which
+/// a call takes as the list its result is. An agent holds one and passes it
+/// on, but writes no such type.
+inline constexpr std::string_view kSeveralFunctionType = "->*";
 [[nodiscard]] inline bool isFunctionType(const Type &type) {
-  return type.name == kFunctionType && !type.arguments.empty();
+  return (type.name == kFunctionType || type.name == kSeveralFunctionType) &&
+         !type.arguments.empty();
 }
 
 [[nodiscard]] inline std::string typeName(const Type &type) {
@@ -31,7 +36,13 @@ inline constexpr std::string_view kFunctionType = "->";
     std::string parameters;
     for (std::size_t i = 0; i + 1 < type.arguments.size(); ++i)
       parameters += (i == 0 ? "" : ", ") + typeName(type.arguments[i]);
-    return "(" + parameters + ") -> " + typeName(type.arguments.back());
+    const auto &result = type.arguments.back();
+    if (type.name != kSeveralFunctionType)
+      return "(" + parameters + ") -> " + typeName(result);
+    return "(" + parameters + ") -> " +
+           typeName(result.arguments.empty() ? result
+                                             : result.arguments.front()) +
+           "*";
   }
   if (type.name == "List" && type.arguments.size() == 1) {
     return "[" + typeName(type.arguments.front()) + "]";

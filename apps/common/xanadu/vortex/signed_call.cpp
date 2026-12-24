@@ -26,6 +26,21 @@ using Label = RoutineAssembler::Label;
 constexpr std::string_view kPair      = ".";
 constexpr std::string_view kEmptyList = "[]";
 
+/// One list term of the values of @p stream, in order.
+CellRef listOf(RoutineAssembler &as, const CellRef stream) {
+  const CellRef out = as.local();
+  as.op(OpcodeKind::BoxScalar, {as.constant(kEmptyList)}, {out});
+  as.forEachIn(
+      stream,
+      [&](const CellRef item) {
+        const CellRef made = as.local();
+        as.op(OpcodeKind::MakeTerm, {as.constant(kPair), item, out}, {made});
+        as.copyRef(made, out);
+      },
+      /*reversed=*/true);
+  return out;
+}
+
 struct SignedCall {
   CellRef descriptor{noCell};
   std::vector<CellRef> instructions;
@@ -261,20 +276,8 @@ private:
     return out;
   }
 
-  /// One list term of the values of @p stream, in order.
   CellRef listOf(const CellRef stream) {
-    const CellRef out = as_.local();
-    as_.op(OpcodeKind::BoxScalar, {as_.constant(kEmptyList)}, {out});
-    as_.forEachIn(
-        stream,
-        [&](const CellRef item) {
-          const CellRef made = as_.local();
-          as_.op(OpcodeKind::MakeTerm, {as_.constant(kPair), item, out},
-                 {made});
-          as_.copyRef(made, out);
-        },
-        /*reversed=*/true);
-    return out;
+    return vortex::abi::listOf(as_, stream);
   }
 
   /// A register naming the one value of @p stream when it has exactly one and
@@ -608,6 +611,21 @@ Result<SignedLink> assembleSigned(VortexCore &core, VortexVM &vm,
 }
 
 } // namespace
+
+Result<ListFrame> listFrame(VortexCore &core, VortexVM &vm) {
+  try {
+    RoutineAssembler as(core, vm, "every answer as a list");
+    const CellRef values = as.listArgument();
+    const CellRef out    = as.result();
+    as.copyRef(listOf(as, values), out);
+    const CellRef descriptor = as.finish();
+    return ListFrame{.descriptor   = descriptor,
+                     .instructions = as.instructions()};
+  } catch (const std::logic_error &error) {
+    // The assembler's own refusal of a frame past the VM's limits.
+    return std::unexpected(fault(FaultKind::Budget, error.what()));
+  }
+}
 
 Result<SignedLink> signLink(VortexCore &core, VortexVM &vm,
                             const SignedCallee &callee,

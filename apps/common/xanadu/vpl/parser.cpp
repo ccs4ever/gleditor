@@ -443,7 +443,7 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
         std::make_shared<IdentifierExpr>(tok.location, tok.stringValue);
 
     // Check for Indexing: target[index; index...]
-    while (match(TokenKind::LBracket)) {
+    for (bool named = true; match(TokenKind::LBracket); named = false) {
       std::vector<std::shared_ptr<AstNode>> indices;
       if (!check(TokenKind::RBracket)) {
         indices.push_back(parseSubExpr());
@@ -452,7 +452,8 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
         }
       }
       match(TokenKind::RBracket);
-      noteCall(tok.stringValue, indices.size());
+      // Brackets after the first are on what the call answers.
+      if (named) noteCall(tok.stringValue, indices.size());
       node = std::make_shared<IndexingExpr>(tok.location, node,
                                             std::move(indices));
     }

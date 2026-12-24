@@ -1270,6 +1270,11 @@ not, because a function goes with the turn that made it. A `def` that changes so
 field, cannot be passed on: what it changes would be undone as soon as its caller had the answer. A
 condition does not call a function it was given.
 
+A function another module answers may give several answers, `(Int -> Int*)` in the import's signature.
+A call of it is the list of them, and it goes on only to an import that takes such a function. It is
+no `(Int) -> List<Int>`, which answers one list, and the checker refuses one for the other. The name
+of an import stands for whichever of the two the place wants.
+
 Shapes of `std:shape` are `Cell`s to an agent: `holds(first, has_value("d.tag", "red"))` is a
 `Bool`.
 

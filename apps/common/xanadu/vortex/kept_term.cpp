@@ -223,8 +223,10 @@ private:
     node().value = core_.render(cell).value_or(CellValue{Absent{}});
     for (const CellRef position : vlog.argumentsOf(cell)) {
       if (!attach(at, position, captured)) return false;
-      if (const auto field = vlog.fieldNameOf(position))
-        kept_->nodes[node().args.back()].field = std::string{*field};
+      if (const auto field = vlog.fieldNameOf(position)) {
+        node().fields.resize(node().args.size());
+        node().fields.back() = std::string{*field};
+      }
     }
     return true;
   }
@@ -336,13 +338,12 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept) {
     } else {
       std::vector<zigzag::Argument> args;
       args.reserve(node.args.size());
-      for (const std::size_t arg : node.args)
-        args.push_back(
-            {.value = position(arg),
-             .name =
-                 kept.nodes[arg].field
-                     ? std::optional<std::string_view>{*kept.nodes[arg].field}
-                     : std::nullopt});
+      for (std::size_t i = 0; i < node.args.size(); ++i) {
+        zigzag::Argument argument{.value = position(node.args[i]), .name = {}};
+        if (i < node.fields.size() && node.fields[i])
+          argument.name = *node.fields[i];
+        args.push_back(argument);
+      }
       const auto *functor = std::get_if<std::string>(&*node.value);
       const auto record   = vlog.makeRecord(
           functor != nullptr ? std::string_view{*functor} : std::string_view{},
@@ -355,9 +356,7 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept) {
   }
   for (std::size_t at = 0; at < kept.nodes.size(); ++at)
     if (kept.nodes[at].lazy)
-      zigzag::expectWritten(arena.link(made[at], core.mintThunkDimension(),
-                                       DimVector::POS,
-                                       made[kept.nodes[at].args.front()]));
+      vm.linkLazyCode(made[at], made[kept.nodes[at].args.front()]);
   return made.front();
 }
 

@@ -288,6 +288,11 @@ private:
   Type call(const Expr &expression, Environment &env, Context context);
   Type construct(const Expr &expression, Environment &env, Context context,
                  DeclKind kind, Type result);
+  /// The type of @p argument where @p wanted is: the name of an import stands
+  /// for a function that gives its answers one by one, or all in a list, as
+  /// the place it goes to has it.
+  Type asPassed(const Expr &argument, Type actual, const Type &wanted,
+                const Environment &env, const Decl *owner) const;
   /// Checks the arguments of @p call, and gives their types.
   std::vector<Type> arguments(const Expr &call, const std::vector<Type> &types,
                               Environment &env, Context context,
@@ -1254,9 +1259,19 @@ std::vector<Type> Checker::arguments(const Expr &expression,
                             : infer(argument, env, operand(context));
     given.push_back(actual);
     if (i < types.size())
-      expectType(actual, types[i], expression.children[i + 1]->loc);
+      expectType(asPassed(argument, actual, types[i], env, context.owner),
+                 types[i], argument.loc);
   }
   return given;
+}
+Type Checker::asPassed(const Expr &argument, Type actual, const Type &wanted,
+                       const Environment &env, const Decl *owner) const {
+  if (wanted.name == kSeveralFunctionType && actual.name == kFunctionType &&
+      argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
+      !member(owner, argument.text, DeclKind::Method) &&
+      foreign_.contains(argument.text))
+    actual.name = kSeveralFunctionType;
+  return actual;
 }
 Type Checker::predicateArguments(const Expr &expression, const Function &callee,
                                  Environment &env, Context context) {
@@ -1277,7 +1292,9 @@ Type Checker::predicateArguments(const Expr &expression, const Function &callee,
     const auto actual = infer(argument, env, operand(context));
     if (predicate.signature) {
       if (i < callee.parameters.size())
-        expectType(actual, callee.parameters[i], argument.loc);
+        expectType(asPassed(argument, actual, callee.parameters[i], env,
+                            context.owner),
+                   callee.parameters[i], argument.loc);
       continue;
     }
     require(actual.arguments.empty() &&

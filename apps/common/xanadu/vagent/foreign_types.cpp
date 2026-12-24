@@ -144,11 +144,13 @@ Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
     for (const auto &part : type.parts)
       function.arguments.push_back(signatureType(part));
     // Several answers are kept as one list, as an import's are.
-    if (type.count == zigzag::vortex::abi::AnswerCount::Any)
+    if (type.count == zigzag::vortex::abi::AnswerCount::Any) {
+      function.name             = kSeveralFunctionType;
       function.arguments.back() = signatureType({.kind  = Kind::List,
                                                  .name  = {},
                                                  .parts = {type.parts.back()},
                                                  .count = {}});
+    }
     return function;
   }
   default:
@@ -173,6 +175,11 @@ zigzag::vortex::abi::SignatureType publishedType(const Type &type) {
         .kind = Kind::Function, .name = {}, .parts = {}, .count = {}};
     for (const auto &part : type.arguments)
       function.parts.push_back(publishedType(part));
+    if (type.name == kSeveralFunctionType) {
+      function.count = zigzag::vortex::abi::AnswerCount::Any;
+      if (auto &answer = function.parts.back(); answer.kind == Kind::List)
+        answer = SignatureType{answer.parts.front()};
+    }
     return function;
   }
   return {};
