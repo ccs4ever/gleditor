@@ -91,8 +91,8 @@ TEST(VortexHostTest, CallRunsALibraryRoutineAndAnswersItsCells) {
     if (!answer) return std::vector{answer.error()};
     for (const zigzag::vortex::CellValue &value : *answer)
       if (const auto *ref = std::get_if<CellReference>(&value))
-        out.push_back(zigzag::vortex::resultText(
-            host.core().render(ref->cell).value_or(
+        out.push_back(
+            zigzag::vortex::resultText(host.core().render(ref->cell).value_or(
                 zigzag::vortex::CellValue{})));
     return out;
   };

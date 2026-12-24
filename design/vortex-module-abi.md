@@ -491,6 +491,15 @@ appends each imported variable to the destination's rank in import order, and `e
 the promoted variables at the end of the store's rank, which is all `Vlog::isUnbound` asks of a
 variable. The change moved one installer id, `std:logic`'s, which `ModuleInstallerTest` recomputes.
 
+*Closure freshness witnesses (amended 2026-12-24, owner's choice).* A closure value's root links
+`+d.vql.epoch` to an Int64 box of the epoch of the arena that made it, which `ApplyClosure` checks
+so a closure from a released arena is refused (`V/closure_witness.hpp`). The epoch says when a cell
+was made, not what the code is, so the digest spells such a box as the leaf `["witness"]` in place
+of its value, and `importCells` refreshes every copied witness to the destination's epoch. Two
+builds of one source therefore get one `ModuleId` across arenas, and a module imported into another
+arena runs its closures there. No installer id moved, since no installer module holds a closure; a
+VLACE module that exports a function did change id.
+
 **Where the walk stops.** Each case is decided from the reached cell alone:
 
 - `M`: the edge is emitted as `(dimension text, ±1, anchor)`. `M`'s own edges are not followed, so
@@ -3387,10 +3396,21 @@ As landed (OAF-17), the code differs from that plan in these places:
 - **The prelude is the module `std:fun`.** The first `import "std:fun"` on a core builds the prelude
   source as a module and publishes it there (`Compiler::installPrelude`); later imports find it. A
   program that does not import it does not see it.
-- **An importing module is not built yet.** The closure walk stops only at another module's module
-  cell, so a module whose code names an imported global would take the dependency's code into its
-  own closure. `moduleOf` refuses a program with an import as `NotExportable`; evaluation imports
-  work.
+- **An importing module links what it uses** (amended 2026-12-24, owner's choice of lazy shared
+  values). A module build lowers each use of an imported value, a VLACE function's `vlace.value` or
+  another module's `Data`, as a linked `LinkedValue` (extensions §9.3) whose binding the loader
+  resolves, so the module's closure holds none of the dependency's cells and the value it reads is
+  the same lazy value a plain import binds. A call of another frontend's code stays a `LinkedCall`.
+  An importing module therefore requires `ext.linked-calls`, and its code runs only where a context
+  links it: a VM with no value linker refuses the read by name.
+- **A module's constants are lazy per instance** (amended 2026-12-24). A zero-parameter VLACE
+  declaration is exported as `Data` whose definition and `vlace.value` payload are its suspended
+  template thunk, which no code forces. Every read, the module's own and an importer's, takes the
+  running instance's cell for it (`LinkedValue` with the `instance` flag); a blank cell becomes a
+  suspended thunk whose code runs the template's, so the first force memoises in the instance and
+  never writes the published module. A constant may be infinite (`nats = from 1`). A plain program
+  that imports a constant prepares a scratch instance for it before the run
+  (`abi::plainValueLink`).
 
 ### 11.7 Vlog and `std:logic`
 

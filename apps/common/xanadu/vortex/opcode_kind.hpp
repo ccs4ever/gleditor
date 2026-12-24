@@ -451,6 +451,18 @@ enum class OpcodeKind : std::uint8_t {
   // backtracks to the collection's sentinel instead. Appended to preserve
   // persisted opcode-kind integers.
   Keep,
+  // ext.linked-calls (117): a value of another module, or a module's own
+  // value with state, by link instead of by cell, so code never holds a
+  // dependency's cell (core §6.5) and never writes its own module's. In: the
+  // flags (linkedValueLinked: operand 1 is a reference to a binding row;
+  // otherwise to a cell of the running module. linkedValueInstance: the
+  // answer is the running instance's own copy of that cell, made when the
+  // instance was), the reference, and the payload namespace whose root is a
+  // linked export's value (empty: its definition). Out: a reference to the
+  // value. The VM asks the context's value linker, which answers as the link
+  // resolver does for LinkedCall. Appended to preserve persisted opcode-kind
+  // integers.
+  LinkedValue,
 };
 
 } // namespace zigzag::vortex

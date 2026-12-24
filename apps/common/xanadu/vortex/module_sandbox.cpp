@@ -140,6 +140,7 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::LinkedCallEach, true, "core"},
     {OpcodeKind::Collect, true, "core"},
     {OpcodeKind::Keep, true, "core"},
+    {OpcodeKind::LinkedValue, true, "core"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {

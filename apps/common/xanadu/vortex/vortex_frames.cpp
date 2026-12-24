@@ -750,6 +750,54 @@ VortexVM *VortexVM::setLinkResolver(const LinkResolver &resolver) {
   return this;
 }
 
+VortexVM *VortexVM::setValueLinker(const ValueLinker &linker) {
+  valueLinker_ = linker;
+  return this;
+}
+
+ExecutionResult
+VortexVM::executeLinkedValue(const CellRef opcode,
+                             const std::vector<CellValue> &inputs,
+                             std::vector<CellValue> &outputs) {
+  const auto fail = [opcode](std::string message,
+                             const std::optional<FaultCause> cause = {}) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message),
+                           .fault         = cause};
+  };
+  const auto cells = core_.inputsOf(opcode);
+  if (cells.size() < 3 || inputs.size() < 3)
+    return fail("LinkedValue takes its flags, a reference and a payload name");
+  const auto *flags = std::get_if<std::int64_t>(&inputs[0]);
+  if (flags == nullptr || *flags < 0 ||
+      (*flags & ~(kLinkedValueLinked | kLinkedValueInstance)) != 0)
+    return fail("LinkedValue operand 0 must be its flags, an Int64 of 0 to 3");
+  const auto target = core_.referenceTarget(cells[1]);
+  if (!target || !core_.arena().contains(*target))
+    return fail("LinkedValue operand 1 must be a reference to a cell");
+  const auto *payload = std::get_if<std::string>(&inputs[2]);
+  if (!valueLinker_) {
+    // With no module context a module's own value is the cell it was built
+    // in, read in place as before modules had instances; another module's
+    // value needs the context's links.
+    if ((*flags & kLinkedValueLinked) == 0) {
+      outputs.emplace_back(static_cast<std::int64_t>(*target));
+      return {};
+    }
+    return fail("LinkedValue needs a module context: ext.linked-calls is not "
+                "enabled here",
+                FaultKind::Unsupported);
+  }
+  const auto value =
+      valueLinker_(*flags, *target, payload != nullptr ? *payload : "");
+  if (!value || !core_.arena().contains(*value))
+    return fail("LinkedValue: the value does not resolve",
+                FaultKind::Unresolved);
+  outputs.emplace_back(static_cast<std::int64_t>(*value));
+  return {};
+}
+
 VortexVM *VortexVM::setImageLinkPlanner(const ImageLinkPlanner &planner) {
   imageLinkPlanner_ = planner;
   return this;
@@ -765,6 +813,20 @@ std::optional<std::string> VortexVM::preparePlainImage(const CellRef module) {
     return std::string{"a plain run calls image code only on a VM a module "
                        "context runs"};
   return plainImagePreparer_(module);
+}
+
+VortexVM *VortexVM::setPlainValuePreparer(const PlainValuePreparer &preparer) {
+  plainValuePreparer_ = preparer;
+  return this;
+}
+
+std::optional<std::string>
+VortexVM::preparePlainValue(const CellRef binding,
+                            const std::string_view payload) {
+  if (!plainValuePreparer_)
+    return std::string{"a plain run reads a module value with state only on "
+                       "a VM a module context runs"};
+  return plainValuePreparer_(binding, payload);
 }
 
 VortexVM *VortexVM::setRunEndHook(const RunEndHook &hook) {

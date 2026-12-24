@@ -294,10 +294,11 @@ Lowered<Operand> emitForwarder(LowerContext &ctx, Operand target) {
   if (!descriptor) return std::unexpected(descriptor.error());
   const auto cell =
       emitFreshScalar(ctx, ctx.emitConstant(CellValue{thunkSuspended}));
-  // Cleared first: in a loop (a foreign stream made a list) this code runs
-  // once per item, and a second capture would leave the first in place.
+  // Cleared first: in a loop the register still holds the last round's
+  // capture, and the closure would read that one.
   const auto stream = ctx.newRegister();
-  emit(ctx, OpcodeKind::StreamClear, "#vlace_data_captures", {}, {stream.cell});
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_data_capture_clear", {},
+       {stream.cell});
   emit(ctx, OpcodeKind::StreamAppend, "#vlace_data_capture", {target.cell},
        {stream.cell});
   const auto code = ctx.newRegister();

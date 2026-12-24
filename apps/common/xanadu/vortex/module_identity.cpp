@@ -19,9 +19,12 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/spool.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace zigzag::vortex::abi {
 
@@ -481,9 +484,35 @@ private:
     return Wire::integer(index_.at(cell));
   }
 
+  // A closure value root's freshness witness (closure_witness.hpp): the box
+  // its `+d.vql.epoch` names, holding the epoch the root was minted in. That
+  // epoch belongs to the arena the module stands in, not to its code, and an
+  // import records it afresh (importCells), so the digest spells it by role:
+  // the same module in two arenas, or before and after an import into the
+  // arena it was built in, has one id.
+  [[nodiscard]] bool isClosureWitness(const CellRef cell) const {
+    for (const auto &link : source_.dimensionsOf(cell)) {
+      if (link.neg == noCell) continue;
+      const auto named = dimensionNames_.find(link.dim);
+      if (named == dimensionNames_.end() || named->second != viewEpochDimension)
+        continue;
+      for (const auto &owner : source_.dimensionsOf(link.neg)) {
+        if (owner.pos == noCell) continue;
+        const auto claim = dimensionNames_.find(owner.dim);
+        if (claim != dimensionNames_.end() &&
+            claim->second == runtimeObjectClaimDimensionName &&
+            textOf(source_, reader_, owner.pos) == closureValueClaimText)
+          return true;
+      }
+    }
+    return false;
+  }
+
   Result<Wire> valueOf(const CellRef cell) const {
     const auto slot = source_.slot(cell);
     const auto kind = static_cast<xanadu::ValueKind>(slot->valueKind);
+    if (kind == xanadu::ValueKind::Int64 && isClosureWitness(cell))
+      return Wire::list({Wire::string("witness")});
     switch (kind) {
     case xanadu::ValueKind::None: {
       const std::string text = textOf(source_, reader_, cell);
