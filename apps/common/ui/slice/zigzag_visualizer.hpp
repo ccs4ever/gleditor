@@ -309,6 +309,11 @@ public:
    *        @p elsewhere while another pane does.
    */
   ZigzagVisualizer *setKeyHints(std::string here, std::string elsewhere);
+  /// The chord that cycles the view's axes, named in the focus bar.
+  ZigzagVisualizer *setAxesKeyHint(std::string chord);
+  /// The dimensions the focused cell links along: the ones on the view's axes
+  /// first, in X, Y, Z order, then the rest by name.
+  [[nodiscard]] std::vector<std::string> focusDimensionNames() const;
   /// Whether ZigZag has the keyboard; always, in a program with no other
   /// pane.
   ZigzagVisualizer *setHasKeyboard(bool has) noexcept {
@@ -708,6 +713,12 @@ private:
   std::optional<CellID> accursed_cell_focus_;
   std::optional<CellRef> preview_cell_;
   ViewAxisBinding current_view_;
+  /// The axes fitViewToHome chose, so a later rebind can tell them from a view
+  /// that was saved with the slice.
+  std::optional<ViewAxisBinding> autoView_;
+  /// A person changed the axes -- by a key, a bundle, a command -- so no later
+  /// binding of a store may choose them again.
+  bool viewPicked_{false};
 
   SceneVisual scene_;
   ViewMode view_mode_{ViewMode::CellContent};
@@ -792,6 +803,7 @@ private:
   std::string paletteFilter_;
 
   std::string keyHintsHere_;
+  std::string axesKeyHint_;
   std::string keyHintsElsewhere_;
   std::atomic<bool> keyboardHere_{true};
   /// How often the keyboard changed pane: part of accessibilityRevision(),

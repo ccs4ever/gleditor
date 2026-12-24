@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <gleditor/text/fit.hpp>
@@ -56,6 +57,46 @@ inline std::vector<Placement> placeRightAligned(std::span<const float> widths,
     edge -= width + gap;
   }
   return placed;
+}
+
+/**
+ * The text naming the dimensions the focused cell links along, as long as
+ * @p budget allows and no longer: all of them with the key that cycles the
+ * view's axes, then all without it, then fewer with a "+n" for the rest, and
+ * nothing when not even one name fits.
+ *
+ * @param measure Width of a string, the same measure the label is drawn from.
+ */
+template <typename Measure>
+std::string alongLabel(const std::vector<std::string> &names,
+                       const std::string &cycleKey, const float budget,
+                       Measure &&measure) {
+  if (names.empty()) {
+    return {};
+  }
+  const auto join = [&](const std::size_t count) {
+    std::string out = "Links along ";
+    for (std::size_t i = 0; i < count; ++i) {
+      out += (i ? ", " : "") + names[i];
+    }
+    if (count < names.size()) {
+      out += " +" + std::to_string(names.size() - count);
+    }
+    return out;
+  };
+  for (std::size_t count = names.size(); count > 0; --count) {
+    if (!cycleKey.empty()) {
+      auto keyed = join(count) + "  [" + cycleKey + " cycles axes]";
+      if (measure(keyed) <= budget) {
+        return keyed;
+      }
+    }
+    auto plain = join(count);
+    if (measure(plain) <= budget) {
+      return plain;
+    }
+  }
+  return {};
 }
 
 } // namespace zz_hud

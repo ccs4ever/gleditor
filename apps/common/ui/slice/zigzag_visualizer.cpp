@@ -7,7 +7,9 @@
 #include "common/xanadu/format_resolver.hpp"
 #include "common/xanadu/overlay.hpp"
 #include "common/xanadu/published_vocabulary.hpp"
+#include "common/xanadu/zigzag/card_label.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/view_axes.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 
 #include <algorithm>
@@ -317,39 +319,26 @@ void ZigzagVisualizer::fitViewToHome() {
   if (!home) {
     return;
   }
-  const auto linksOn = [&](const DimID &name) {
-    const auto dim = manifold.dimensionNamed(name, *store_);
-    return dim &&
-           (manifold.linked(*home, *dim).has_value() ||
-            manifold.linked(*home, *dim, zigzag::DimVector::NEG).has_value());
-  };
-  if (linksOn(current_view_.x_dimension) ||
-      linksOn(current_view_.y_dimension)) {
-    GLEDITOR_LOG_DEBUG("zigzag.view", "home already links along {} or {}",
-                       current_view_.x_dimension, current_view_.y_dimension);
+  // A view somebody chose, or a slice saved with one, is theirs: only the
+  // conventional pair, which is what a slice that was never given a view has,
+  // is replaced.
+  if (viewPicked_ || (current_view_ != ViewAxisBinding{} &&
+                      (!autoView_ || current_view_ != *autoView_))) {
+    GLEDITOR_LOG_DEBUG("zigzag.view", "keeping the view {}/{}/{}",
+                       current_view_.x_dimension, current_view_.y_dimension,
+                       current_view_.z_dimension);
     return;
   }
-  // A slice whose home links along neither view dimension -- a result store
-  // on d.result, say -- would open as a lone home cell. Show it along the
-  // dimensions it does use instead, d.dims aside, which every slice has.
-  std::vector<DimID> used;
-  for (const auto &link : manifold.dimensionsOf(*home)) {
-    auto name = manifold.textOf(link.dim, *store_);
-    GLEDITOR_LOG_TRACE("zigzag.view", "home links along #{} \"{}\"", link.dim,
-                       name);
-    if ("d.dims" != name && !name.empty()) {
-      used.push_back(std::move(name));
-    }
+  const auto candidates = zigzag::homeAxisCandidates(
+      manifold, *store_, *home,
+      static_cast<std::size_t>(
+          std::max<std::int64_t>(1, presentation_config_.axisProbeCells)));
+  for (const auto &candidate : candidates) {
+    GLEDITOR_LOG_DEBUG("zigzag.view", "home leads to {} cell(s) along {}",
+                       candidate.reach, candidate.name);
   }
-  GLEDITOR_LOG_DEBUG("zigzag.view",
-                     "home links along {} dimension(s) off the view",
-                     used.size());
-  if (!used.empty()) {
-    current_view_.x_dimension = used[0];
-  }
-  if (used.size() > 1) {
-    current_view_.y_dimension = used[1];
-  }
+  current_view_ = zigzag::chooseViewAxes(candidates, ViewAxisBinding{});
+  autoView_     = current_view_;
 }
 
 void ZigzagVisualizer::adoptXanaduStore(
@@ -1175,36 +1164,62 @@ ZigzagVisualizer::measureCellLayout(const RenderStateCell &cell,
     return metrics;
   }
 
+  // A card is a label: the first line of the cell's text, or its id when it
+  // has none. The rest of the text is the cell's, not the card's.
+  const auto label   = zigzag::cardLabel(cell.text, cell.id);
+  const auto shifted = [&](const auto &ranges) {
+    auto out = ranges;
+    std::erase_if(out, [&](const auto &range) {
+      return range.end <= label.begin || range.start >= label.end;
+    });
+    for (auto &range : out) {
+      range.start = static_cast<std::uint32_t>(
+          std::max<std::size_t>(range.start, label.begin) - label.begin);
+      range.end = static_cast<std::uint32_t>(
+          std::min<std::size_t>(range.end, label.end) - label.begin);
+    }
+    return out;
+  };
   const bool content = view_mode_ == ViewMode::CellContent;
   if (content) {
+    // The label wraps to at most the configured lines and ends in an ellipsis
+    // when the first line is longer than that.
+    const float labelHeight = static_cast<float>(std::max<std::int64_t>(
+                                  1, presentation_config_.cardLabelMaxLines)) *
+                              valueFont_->metrics().lineHeight;
     gleditor::text::LayoutOptions options{
         .maxWidthPx      = boundedTextWidth(widthLimit),
-        .maxHeightPx     = std::nullopt,
-        .singleParagraph = false,
-        .ellipsize       = false,
-        .decoratedRanges = cell.decorated_ranges,
-        .blockStyles     = cell.block_styles};
-    metrics.value.shaping      = shaping_.page(cell.text, valueFont_, options);
+        .maxHeightPx     = labelHeight,
+        .singleParagraph = true,
+        .ellipsize       = true,
+        .decoratedRanges = shifted(cell.decorated_ranges),
+        .blockStyles     = {}};
+    metrics.value.shaping      = shaping_.page(label.text, valueFont_, options);
     metrics.value.widthPx      = metrics.value.shaping.textWidthPx;
     metrics.value.heightPx     = metrics.value.shaping.textHeightPx;
-    metrics.value.visibleBytes = cell.text.size();
+    metrics.value.visibleBytes = label.text.size();
     metrics.value.lines        = static_cast<std::uint16_t>(
         std::min<std::size_t>(65535, metrics.value.shaping.lines.size()));
   } else {
     metrics.value = shaping_.fitted(
-        cell.text, valueFont_,
+        label.text, valueFont_,
         {.maxWidthPx = boundedTextWidth(widthLimit), .maxLines = 1});
     // Glyph decorations carry format identity even in the bounded overview.
+    const auto decorated = shifted(cell.decorated_ranges);
     for (auto &glyph : metrics.value.shaping.glyphs) {
       const auto byte =
           metrics.value.shaping.clusters[glyph.clusterIndex].byteStart;
-      for (const auto &range : cell.decorated_ranges)
+      for (const auto &range : decorated)
         if (byte >= range.start && byte < range.end)
           glyph.decorations |= range.decorations;
     }
   }
-  metrics.title = shaping_.fitted(metrics.idText, captionFont_,
-                                  {.overflow = gleditor::text::Overflow::Clip});
+  // The id is the card's secondary line, unless it is already the label.
+  metrics.title =
+      label.isId
+          ? gleditor::text::FittedText{}
+          : shaping_.fitted(metrics.idText, captionFont_,
+                            {.overflow = gleditor::text::Overflow::Clip});
   metrics.badge = shaping_.fitted(
       metrics.badgeText, captionFont_,
       {.maxWidthPx = boundedTextWidth(widthLimit), .maxLines = 1});
@@ -1227,10 +1242,11 @@ ZigzagVisualizer::measureCellLayout(const RenderStateCell &cell,
       content ? metrics.value.heightPx : valueFont_->metrics().lineHeight;
   const float badgeHeight =
       metrics.badgeText.empty() ? 0 : captionFont_->metrics().lineHeight;
+  const float titleGap = label.isId ? 0.0F : gap;
   metrics.height = verticalPadding * 2 + metrics.title.heightPx + valueHeight +
-                   badgeHeight + gap * (badgeHeight ? 2 : 1);
+                   badgeHeight + titleGap + (badgeHeight ? gap : 0.0F);
   metrics.titleTop = metrics.height - verticalPadding;
-  metrics.labelTop = metrics.titleTop - metrics.title.heightPx - gap;
+  metrics.labelTop = metrics.titleTop - metrics.title.heightPx - titleGap;
   metrics.badgeTop = verticalPadding + badgeHeight;
 
   return metrics;
@@ -1244,6 +1260,48 @@ ZigzagVisualizer::cellLayout(const CellID id, const RenderStateCell &cell,
   }
   return cell_layouts_.emplace(id, measureCellLayout(cell, isFocus))
       .first->second;
+}
+
+std::vector<std::string> ZigzagVisualizer::focusDimensionNames() const {
+  std::vector<std::string> names;
+  if (!engine_ || !store_ || !accursed_cell_focus_) {
+    return names;
+  }
+  const auto cell      = static_cast<CellRef>(*accursed_cell_focus_);
+  const auto &manifold = engine_->manifold();
+  if (isEphemeral(cell) || !manifold.contains(cell)) {
+    return names;
+  }
+  for (const auto &link : manifold.dimensionsOf(cell)) {
+    if (link.pos == zigzag::noCell && link.neg == zigzag::noCell) {
+      continue;
+    }
+    auto name = manifold.textOf(link.dim, *store_);
+    if (!name.empty() && "d.dims" != name) {
+      names.push_back(std::move(name));
+    }
+  }
+  // The dimensions on the view's axes first, in X, Y, Z order, then the rest
+  // by name: the order does not depend on when a dimension was made.
+  const std::array axes{current_view_.x_dimension, current_view_.y_dimension,
+                        current_view_.z_dimension};
+  const auto rank = [&](const std::string &name) {
+    return static_cast<std::size_t>(std::ranges::find(axes, name) -
+                                    axes.begin());
+  };
+  std::ranges::sort(names, [&](const std::string &a, const std::string &b) {
+    return rank(a) != rank(b) ? rank(a) < rank(b) : a < b;
+  });
+  names.erase(std::ranges::unique(names).begin(), names.end());
+  return names;
+}
+
+ZigzagVisualizer *ZigzagVisualizer::setAxesKeyHint(std::string chord) {
+  if (axesKeyHint_ != chord) {
+    axesKeyHint_ = std::move(chord);
+    ++revision_;
+  }
+  return this;
 }
 
 void ZigzagVisualizer::refreshCellLayouts() {
@@ -1616,6 +1674,7 @@ void ZigzagVisualizer::swapDimensions(const int axis1, const int axis2) {
                                  &current_view_.z_dimension};
   if (axis1 >= 0 && axis1 < 3 && axis2 >= 0 && axis2 < 3 && axis1 != axis2) {
     std::swap(*dims[axis1], *dims[axis2]);
+    viewPicked_       = true;
     dimension_bundle_ = DimensionBundle::Custom;
     rebuildActiveViewTopology();
     invalidateAccessibility();
@@ -1634,6 +1693,7 @@ void ZigzagVisualizer::cycleDimensions(const bool forward) {
     current_view_.y_dimension = current_view_.x_dimension;
     current_view_.x_dimension = tmp;
   }
+  viewPicked_       = true;
   dimension_bundle_ = DimensionBundle::Custom;
   rebuildActiveViewTopology();
   invalidateAccessibility();
@@ -2169,14 +2229,17 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
     };
     const auto hudText = [&](RenderState &state, float left, float top,
                              std::string_view value, std::uint32_t colour,
-                             std::uint32_t background, bool input = false) {
+                             std::uint32_t background, bool input = false,
+                             float rightLimit = 0.0F) {
       const float line = std::ceil(hudFont_->metrics().lineHeight) + 2;
-      const ui::Rect box{
-          std::max(0.F, left), std::max(0.F, top - line),
-          std::max(0.F, width - std::max(0.F, left) -
-                            uiMetrics_.px(
-                                presentation_config_.hudHorizontalPaddingPx)),
-          std::min(line, std::max(0.F, top))};
+      const float edge =
+          rightLimit > 0.0F
+              ? rightLimit
+              : width -
+                    uiMetrics_.px(presentation_config_.hudHorizontalPaddingPx);
+      const ui::Rect box{std::max(0.F, left), std::max(0.F, top - line),
+                         std::max(0.F, edge - std::max(0.F, left)),
+                         std::min(line, std::max(0.F, top))};
       if (input) {
         const auto &fit = shaping_.fitted(
             value, hudFont_, {.overflow = gleditor::text::Overflow::Clip});
@@ -2212,8 +2275,11 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
       if (!cur.mime_type.empty()) {
         mediaTag = std::format(" <{}>", cur.mime_type);
       }
-      focusLabel = std::format(
-          "Focus: #{}{} \"{}\" {}", cur.id, mediaTag, cur.text,
+      // The card's own label, so the bar and the card agree.
+      const auto label = zigzag::cardLabel(cur.text, cur.id);
+      focusLabel       = std::format(
+          "Focus: {}{}{} {}", label.text,
+          label.isId ? std::string{} : std::format("  #{}", cur.id), mediaTag,
           cur.role.empty() ? "" : "[" + cellBadge(cur.id, cur.role) + "]");
       if (cur.is_clone) {
         focusLabel += std::format(" [clone of #{}]", cur.clone_master_id);
@@ -2246,8 +2312,24 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
                            presentation_config_.hudVerticalPaddingPx;
     hudText(ctx.state, presentation_config_.hudHorizontalPaddingPx,
             structureTop, structure_name_, 0xF4C542FFU, 0x0D0D12DDU);
+    // The dimensions the focused cell links along, right-aligned on the focus
+    // row and no wider than half of it, so the focus label keeps the rest.
+    const float focusRight =
+        width - presentation_config_.hudHorizontalPaddingPx;
+    const auto along = zz_hud::alongLabel(
+        focusDimensionNames(), axesKeyHint_,
+        0.5F * (width - 2.0F * presentation_config_.hudHorizontalPaddingPx),
+        [&](const std::string &text) { return hudMeasure(text).width; });
+    float focusLimit = focusRight;
+    if (!along.empty()) {
+      const float alongWidth = std::ceil(hudMeasure(along).width);
+      hudText(ctx.state, focusRight - alongWidth, focusTop, along, 0x70B0FFFFU,
+              0x0D0D12DDU);
+      focusLimit =
+          focusRight - alongWidth - presentation_config_.hudColumnGapPx;
+    }
     hudText(ctx.state, presentation_config_.hudHorizontalPaddingPx, focusTop,
-            focusLabel, 0xFFFFFFFFU, 0x0D0D12DDU);
+            focusLabel, 0xFFFFFFFFU, 0x0D0D12DDU, false, focusLimit);
 
     // Dimension Bindings on Top Right
     const DimensionVisual xVis = dimensionVisual(current_view_.x_dimension);
@@ -2585,8 +2667,12 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       const auto cellInfo = inspectCell(slot.birthOp);
       const bool isFocus =
           accursed_cell_focus_ && slot.birthOp == *accursed_cell_focus_;
+      // The name a screen reader hears starts with what the card shows -- the
+      // first line of the text, or the id -- so what is seen is what is said.
+      const auto label = zigzag::cardLabel(cellInfo.text, slot.birthOp);
       std::string desc =
-          std::format("Cell #{}: {}", slot.birthOp, cellInfo.text);
+          label.isId ? label.text
+                     : std::format("{} (#{})", label.text, slot.birthOp);
       if (!cellInfo.role.empty() ||
           engine_->manifold().valueKindOf(slot.birthOp) !=
               xanadu::ValueKind::None) {
@@ -2626,6 +2712,13 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
         desc += noted->second;
       }
       if (isFocus) {
+        if (const auto along = focusDimensionNames(); !along.empty()) {
+          desc += " [links along";
+          for (std::size_t i = 0; i < along.size(); ++i) {
+            desc += (i ? ", " : " ") + along[i];
+          }
+          desc += "]";
+        }
         desc += " (Focused)";
       }
       const auto nextNodeId = identity(slot.birthOp);
@@ -2649,9 +2742,11 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
         isEphemeral(static_cast<CellRef>(*accursed_cell_focus_))) {
       const auto focusRef = static_cast<CellRef>(*accursed_cell_focus_);
       const auto cellInfo = inspectCell(focusRef);
-      std::string desc =
-          std::format("Cell #{}: {} [Clone of #{}] (Focused)", focusRef,
-                      cellInfo.text, cellInfo.clone_master_id);
+      const auto label    = zigzag::cardLabel(cellInfo.text, focusRef);
+      std::string desc    = std::format(
+          "{}{} [Clone of #{}] (Focused)", label.text,
+          label.isId ? std::string{} : std::format(" (#{})", focusRef),
+          cellInfo.clone_master_id);
       if (!cellInfo.role.empty()) {
         desc += " [" + cellInfo.role + "]";
       }
@@ -2914,6 +3009,7 @@ ZigzagVisualizer::cellAnchor(const CellRef cell) const {
 ZigzagVisualizer *ZigzagVisualizer::setDimensionBundle(DimensionBundle bundle) {
   dimension_bundle_ = bundle;
   if (bundle != DimensionBundle::Custom) {
+    viewPicked_   = true;
     current_view_ = dimensionBundleAxes(bundle);
     refreshCellLayouts();
     rebuildActiveViewTopology();
@@ -3043,6 +3139,7 @@ bool ZigzagVisualizer::dispatchAction(std::string_view actionName) {
             newFocus ? std::to_string(*newFocus) : "none",
             newFocus && engine_ && engine_->findCell(*newFocus).has_value());
         if (oldView != current_view_) {
+          viewPicked_       = true;
           dimension_bundle_ = DimensionBundle::Custom;
           rebuildActiveViewTopology();
           invalidateAccessibility();
@@ -3368,6 +3465,7 @@ void ZigzagVisualizer::applyView(const std::string &dimX,
     if (!dimZ.empty()) current_view_.z_dimension = dimZ;
   }
   dimension_bundle_ = DimensionBundle::Custom;
+  viewPicked_       = true;
   rebuildActiveViewTopology();
   invalidateAccessibility();
 }
@@ -3870,6 +3968,7 @@ bool ZigzagVisualizer::executeCommandBar() {
       if (!dimZ.empty()) current_view_.z_dimension = dimZ;
     }
     dimension_bundle_ = DimensionBundle::Custom;
+    viewPicked_       = true;
     rebuildActiveViewTopology();
     invalidateAccessibility();
     commandBarFeedback_ = "Set view dimensions: " + current_view_.x_dimension +

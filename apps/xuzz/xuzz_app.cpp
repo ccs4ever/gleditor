@@ -4243,9 +4243,11 @@ int XuzzApp::run(const int argc, char **argv) {
     auto [here, elsewhere] = zigzag::zigzagKeyHints(
         app.commands(), xanadu::settings::kKeymapFocusToggle);
     renderer->runWithState([zigzagPresentation, here = std::move(here),
-                            elsewhere =
-                                std::move(elsewhere)](RenderState &) mutable {
+                            elsewhere = std::move(elsewhere),
+                            axes      = zigzag::zigzagAxesKey(app.commands())](
+                               RenderState &) mutable {
       zigzagPresentation->setKeyHints(std::move(here), std::move(elsewhere));
+      zigzagPresentation->setAxesKeyHint(std::move(axes));
     });
   };
 

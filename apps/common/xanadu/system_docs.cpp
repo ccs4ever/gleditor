@@ -535,6 +535,17 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"float"},
                       .defaultValues = {double{
                           ZigzagPresentationConfig{}.minReadableTextPx}}}}},
+        {.name  = std::string(settings::kZigzagAxisProbeCells),
+         .notes = "Cells counted along each of home's dimensions when a "
+                  "slice with no saved view chooses its axes",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {ZigzagPresentationConfig{}.axisProbeCells}}}},
+        {.name    = std::string(settings::kZigzagCardLabelMaxLines),
+         .notes   = "Lines a card label may wrap to in the content view",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {ZigzagPresentationConfig{}.cardLabelMaxLines}}}},
         {.name    = std::string(settings::kBridgeCellRadius),
          .notes   = "Discovery and visual neighborhood cell radius",
          .schemas = {{.expectedTypes = {"integer"},
@@ -3720,6 +3731,12 @@ LayoutConfig LayoutConfig::fromStore(const Store &store) {
   cfg.zigzag.minReadableTextPx = static_cast<float>(
       model.getDouble(settings::kZigzagMinReadableTextPx,
                       static_cast<double>(cfg.zigzag.minReadableTextPx)));
+  cfg.zigzag.axisProbeCells =
+      std::max<std::int64_t>(1, model.getInt64(settings::kZigzagAxisProbeCells,
+                                               cfg.zigzag.axisProbeCells));
+  cfg.zigzag.cardLabelMaxLines = std::max<std::int64_t>(
+      1, model.getInt64(settings::kZigzagCardLabelMaxLines,
+                        cfg.zigzag.cardLabelMaxLines));
 
   cfg.bridge = BridgeRuntimeConfig::fromSystemDocs(store);
 
