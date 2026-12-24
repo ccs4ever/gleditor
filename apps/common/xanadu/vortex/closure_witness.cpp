@@ -42,8 +42,30 @@ void refreshClosureWitnesses(VortexCore &core,
   for (const auto cell : cells) {
     if (!arena.contains(cell)) continue;
     const auto box = arena.linked(cell, *edge, DimVector::POS);
-    if (box && isClosureValueRoot(core, cell)) arena.refreshWitness(*box, cell);
+    if (box && arena.asInt64(*box) != kModuleWitness &&
+        isClosureValueRoot(core, cell))
+      arena.refreshWitness(*box, cell);
   }
+}
+
+bool settleModuleWitnesses(VortexCore &core,
+                           const std::span<const CellRef> cells) {
+  const auto edge = core.findDimension(viewEpochDimension);
+  if (!edge) return false;
+  auto &arena  = core.arena();
+  bool changed = false;
+  for (const auto cell : cells) {
+    if (!arena.contains(cell)) continue;
+    const auto box = arena.linked(cell, *edge, DimVector::POS);
+    if (!box || arena.asInt64(*box) == kModuleWitness ||
+        !isClosureValueRoot(core, cell))
+      continue;
+    expectWritten(
+        arena.setValueBits(*box, xanadu::ValueKind::Int64,
+                           static_cast<std::uint64_t>(kModuleWitness)));
+    changed = true;
+  }
+  return changed;
 }
 
 std::optional<std::string> closureStaleReason(const VortexCore &core,
@@ -57,6 +79,7 @@ std::optional<std::string> closureStaleReason(const VortexCore &core,
   const auto edge = core.findDimension(viewEpochDimension);
   const auto box =
       edge ? arena.linked(cell, *edge, DimVector::POS) : std::nullopt;
+  if (box && arena.asInt64(*box) == kModuleWitness) return std::nullopt;
   const auto outcome = arena.freshness(cell, box);
   if (outcome == ArenaManifold::Freshness::Fresh) return std::nullopt;
   if (!isClosureValueRoot(core, cell)) return std::nullopt;

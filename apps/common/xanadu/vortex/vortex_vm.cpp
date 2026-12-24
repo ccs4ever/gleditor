@@ -460,6 +460,7 @@ VortexVM::currentActivationId(const CellRef cursor) const {
 CellRef VortexVM::mintOpcode(OpcodeKind op, std::string_view label) {
   CellRef opCell = core_.arena().makeScalarCell(static_cast<std::int64_t>(op));
   opcodeMap_[opCell] = op;
+  if (!choiceStack_.empty()) opsUnderChoice_.push_back(opCell);
   if (!label.empty()) {
     auto span = core_.arena().intern(label);
     zigzag::expectWritten(core_.arena().setContent(
@@ -766,6 +767,25 @@ VortexVM::dimensionOperand(const OpcodeKind kind,
   const auto &places = opcodeInfo(kind).dimensionOperands;
   if (nth >= places.size()) return std::nullopt;
   return resolveCell(inCells, {}, cellReferences_, places[nth], core_.arena());
+}
+
+std::optional<VortexVM::PendingRequest>
+VortexVM::requestOf(const CellRef opcode) const {
+  const auto operands = inputsOf(opcode);
+  if (operands.empty()) return std::nullopt;
+  // A register names a cell or holds a computed value; a constant is neither.
+  if (cellReferences_.contains(operands.front())) return std::nullopt;
+  const auto name = core_.render(operands.front());
+  const auto *text = name ? std::get_if<std::string>(&*name) : nullptr;
+  if (text == nullptr) return std::nullopt;
+  PendingRequest out{.service = *text, .arguments = {}};
+  for (std::size_t i = 1; i < operands.size(); ++i) {
+    const auto argument =
+        resolveCell(operands, {}, cellReferences_, i, core_.arena());
+    if (!argument) return std::nullopt;
+    out.arguments.push_back(*argument);
+  }
+  return out;
 }
 
 CellValue VortexVM::inputValue(const CellRef input) const {
@@ -2069,6 +2089,15 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
   currentDeweyPath_ = std::move(nextDewey);
 }
 
+void VortexVM::forgetReleasedOps() {
+  // A release takes the newest cells, so the released ops are the last ones.
+  while (!opsUnderChoice_.empty() &&
+         !core_.arena().contains(opsUnderChoice_.back())) {
+    opcodeMap_.erase(opsUnderChoice_.back());
+    opsUnderChoice_.pop_back();
+  }
+}
+
 bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
   if (cursor && *cursor == noCell) {
     throw std::invalid_argument("backtrack cursor must be a cell or nullopt");
@@ -2099,6 +2128,7 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       lastBacktrackedChoice_ = cp.choiceId;
       zigzag::expectMarkOrder(core_.arena().release(cp.mark));
+      forgetReleasedOps();
       // Only the tables are swapped out; the Dewey path, alternative and stack
       // frame are read from cp below.
       restoreFrom(std::move(cp));
@@ -4455,6 +4485,15 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     std::vector<CellRef> args;
     std::size_t maxArgs = std::max(inCells.size(), inputs.size());
     for (std::size_t i = 1; i < maxArgs; ++i) {
+      // A list gives an argument per value, so a term's arity may be known
+      // only when the instruction runs.
+      if (i < inCells.size() && streamSlots_.contains(inCells[i])) {
+        if (const auto stream = streams_.find(inCells[i]);
+            stream != streams_.end() && stream->second)
+          args.insert(args.end(), stream->second->begin(),
+                      stream->second->end());
+        continue;
+      }
       const auto argCell =
           resolveCell(inCells, inputs, cellReferences_, i, core_.arena());
       if (argCell) {
@@ -4487,6 +4526,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     return executeKeep(opcode, cursor, jumped);
   case OpcodeKind::LinkedValue:
     return executeLinkedValue(opcode, inputs, outputs);
+  case OpcodeKind::HostRequest:
+    return executeHostRequest(opcode, outputs);
   case OpcodeKind::Choice: {
     const auto invalidChoice = [opcode] {
       return ExecutionResult{.success           = false,
@@ -5288,7 +5329,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       if (stateful || opcodeInfo(kind).typedRegisterCarrier ||
           opcodeInfo(kind).rawOperandSnapshot ||
           opcodeInfo(kind).family == Family::ScalarLeaf ||
-          opcodeInfo(kind).family == Family::Probe) {
+          opcodeInfo(kind).family == Family::Probe ||
+          (kind == OpcodeKind::MakeTerm && streamSlots_.contains(paramCell))) {
         oldInputs.emplace_back(false);
       } else {
         oldInputs.push_back(inputValue(paramCell));

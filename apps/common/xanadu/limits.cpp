@@ -62,6 +62,7 @@ std::vector<LimitEntry> buildRegistry() {
   std::vector<LimitEntry> entries;
   add(entries, &EngineLimits::abi, zigzag::vortex::kRuntimeLimitRows);
   add(entries, &EngineLimits::frame, zigzag::vortex::kFrameLimitRows);
+  add(entries, &EngineLimits::lazy, zigzag::vortex::kLazyLimitRows);
   add(entries, &EngineLimits::logic, kLogicLimitRows);
   add(entries, &EngineLimits::shape, zigzag::vortex::kShapeLimitRows);
   add(entries, &EngineLimits::scheduler, kSchedulerLimitRows);
@@ -172,11 +173,11 @@ void EngineLimits::apply(zigzag::vortex::WorkerContext &context) const {
 
 void EngineLimits::apply(zigzag::vortex::VortexVM &vm) const {
   vm.setFrameLimits(frame);
+  vm.setLazyLimits(lazy);
 }
 
 void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
-  stdlib.setGoalIterationBound(abi.goalMaxIterations)
-      ->setModuleClosureBound(abi.moduleMaxClosureCells)
+  stdlib.setModuleClosureBound(abi.moduleMaxClosureCells)
       ->setLogicCycleBudget(logic.maxCycles);
 }
 

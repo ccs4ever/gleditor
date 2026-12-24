@@ -479,8 +479,8 @@ find_key(Dir, Key, Child) :-
     lens_key(Child, Key), !.        % lens_key fails on attr cells — the ! is honest
 
 % mount a delegate, read commit texts, unmount, keep walking —
-% "back" is a bound variable (no findall/3 exists — enumerate at the ?-
-% prompt or accumulate through a recursive clause). unmount_if is the
+% "back" is a bound variable (gather with findall/3, or enumerate at the ?-
+% prompt). unmount_if is the
 % re-fire idiom: a bare trailing lens_unmount would FAIL on the second
 % child (no mount left to drop), pruning every alternative after the
 % first; the wrapper makes "gone" a success.

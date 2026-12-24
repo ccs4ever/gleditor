@@ -49,7 +49,8 @@ void registerPayloadSchemas(abi::Runtime &runtime) {
 
 abi::ModuleBuilder
 VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
-                          const ViewPayloadDimensions &fields) {
+                          const ViewPayloadDimensions &fields,
+                          const std::optional<ViewCells> &cells) {
   if (lastResultDimensionValues_)
     throw std::invalid_argument(
         "a dimension value is compile-time structure with no cells to export "
@@ -109,11 +110,27 @@ VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
                                        .required    = true,
                                        .root        = record,
                                        .opaque      = {}}}}));
+  if (cells) {
+    checked(builder.addOp(cells->entry));
+    const auto halt = checked(builder.addDefinition(cells->halt));
+    const auto out  = checked(builder.addDefinition(cells->out));
+    checked(builder.addExport(
+        {.key        = abi::viewCellsKey(build.view),
+         .kind       = abi::SymbolKind::Generator,
+         .definition = checked(builder.addDefinition(cells->entry)),
+         .routine    = abi::RoutineDescriptor{
+                .convention   = abi::CallConvention::WingRoutine,
+                .parameters   = {},
+                .results      = {abi::ResultPort{}},
+                .captures     = {},
+                .namedActuals = abi::NamedActuals::Refuse,
+                .yield = abi::YieldPoint{.haltOp = halt, .outCell = out}}}));
+  }
   // Each imported verb's call is a LinkedCall whose holder names a binding
   // row of its dependency (OAF-23): one dependency per module, one binding
   // per distinct export, then a link site per call.
   std::vector<abi::ModuleId> order;
-  std::map<abi::ModuleId, std::vector<std::string>> keys;
+  std::map<abi::ModuleId, std::vector<abi::ExportKey>> keys;
   for (const auto &site : pendingLinkSites_) {
     auto [it, fresh] = keys.try_emplace(site.id);
     if (fresh) order.push_back(site.id);

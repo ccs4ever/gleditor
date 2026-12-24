@@ -69,7 +69,12 @@ checkExtensions(std::span<const ExtensionRequirement> listed,
 struct OpRow {
   CellRef op{noCell};
   std::optional<std::int64_t> ordinal;
+  /// What a HostRequest asks for (hostServiceOf), empty for any other op.
+  std::string service;
 };
+
+/// @p op of @p core as the checks read it.
+[[nodiscard]] OpRow opRowOf(const VortexCore &core, CellRef op);
 
 /// The row an ordinal names, or none. The real table is opcodeInfoAt; a test
 /// supplies another to exercise rows the table does not have yet.

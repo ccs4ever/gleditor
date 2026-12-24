@@ -526,7 +526,10 @@ TEST(MeshResultTest,
   auto complete             = xanadu::frontend_runner::evaluate(
       Frontend::Vquery, repeatedNamedRest, budget, &snapshot, &source);
   ASSERT_TRUE(complete) << complete.error();
-  const auto neededCells = complete->context->arena.cellCount();
+  // The library a worker starts with is not the program's to pay for.
+  const zigzag::vortex::WorkerContext fresh{&snapshot, &source};
+  const auto neededCells =
+      complete->context->arena.cellCount() - fresh.arena.cellCount();
   ASSERT_GT(neededCells, 1U);
   auto tooSmall     = budget;
   tooSmall.maxCells = neededCells - 1;

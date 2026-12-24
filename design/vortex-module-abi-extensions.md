@@ -445,7 +445,11 @@ for an allow. As landed it admitted 92 rows and denied 19 (OAF-25 later appended
 `readsHostState` (ordinals 80, 86 to 88, 97 to 103, and 106 to 109), `JumpIndirect` (a control
 target read at run time), `PinHistorical`, and `RunCall` and `RunResume` (their head is an operand
 that may be chosen at run time, `OpcodeInfo::headOperand`). The two contract rows are
-`allow service`: admitted when the profile lists `vql.contract-executor`.
+`allow service`: admitted when the profile lists `vql.contract-executor`. `HostRequest` (the runtime
+design's §3.4) is denied as `host-state`. Under `Full` it needs the service it names listed as
+`host.<name>`, so a host can let a module print (`host.output`) and not read; a request whose
+service is not a constant text is refused. The VM holds the same list while the call runs
+(`setAllowedHostServices`), since a program could write another name over its own text.
 
 **Two places hold the list.** Production code cannot read a file under `tests/`, so
 `isolatedDecision()` in `V/module_sandbox.cpp` is a constexpr table of the same lines (111 when
@@ -1442,8 +1446,8 @@ rest, so a generator runs only as far as its answers are read. `LinkedCall` coll
 sentinel whose alternative is the goal sentinel, keeps each answer aside (outside the choice
 snapshots) and backtracks for the next, and when the callee is exhausted the sentinel has undone the
 callee's writes and the answers go to the caller as one stream, with no cap beyond the run's own
-budgets. A value naming a cell the callee made is refused there, because that cell is gone with its
-writes. VPL and VLACE take a stream as a value, so they use this form, as VQL does wherever it
+budgets. A value naming a cell the callee made is made again when it is a term (see compound values
+below), and refused otherwise, because that cell is gone with its writes. VPL and VLACE take a stream as a value, so they use this form, as VQL does wherever it
 needs the whole stream.
 
 **Collections that outlive backtracking** (amended 2026-12-23, owner's choice). The caller's side of
@@ -1452,7 +1456,8 @@ target, a mode, a limit; out: the result) pushes a sentinel whose alternative is
 collection on the cursor, kept outside the choice snapshots with the collecting `LinkedCall`'s.
 `Keep` (row 116; in: what to keep, read as `StreamAppend` reads its operands) adds to the innermost
 open collection and goes on. When backtracking reaches the sentinel, the result is written (mode 0:
-the kept cells as a stream; mode 1: how many) and the run goes on at the end; when the limit is met,
+the kept cells as a stream; mode 1: how many; mode 2: a copy of each kept term as it was when it was
+kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end; when the limit is met,
 `Keep` cuts to the sentinel and backtracks to it at once. A kept cell made after the sentinel is
 gone with everything else made there, so `Keep` also records the value it held, which is minted
 again; one that held no value is refused. VQL lowers a path step that calls a linked generator as a
@@ -1468,11 +1473,15 @@ cell of its own (no manifest), and the VM's `preparePlainImage` asks the context
 for a scratch instance of the callee's module, unconfined and with no grants, its initializers run.
 The planner, finding no running instance, uses the scratch instance whose closure holds the callee,
 and when the outermost run that used it ends (`setRunEndHook`) the context drops it, so the next run
-gets a fresh one, unless a choice point is left that could resume into it (a Vicon program
-answers one result per run, resumed across runs), in which case it waits for a run that leaves
-none. A module that requires capabilities is refused there, since only an instance the host makes
-is granted any, and so is a VM no context runs. The Vicon and Vprolog compilers make a VM of their
-own unless they are given one; given the context's, their plain programs call image code too.
+gets a fresh one, unless a choice point is left that could resume into it (a Vicon program answers
+one result per run, resumed across runs), in which case it waits for a run that leaves none. The
+context asks the host about each capability the module requests (`ContextOptions::grantToPlainRun`,
+amended 2026-12-24): a granted one confines the scratch instance as a grant at `instantiate` would,
+and a required one that is refused refuses the call. A host that answers nothing grants nothing. A
+VM no context runs is refused. A frame callee whose own code reaches image code, in a module it
+imports or one further on, gets a scratch instance of its module too (`preparePlainCall`), so a
+plain run calls through a chain of modules. The Vicon and Vprolog compilers make a VM of their own
+unless they are given one; given the context's, their plain programs call image code too.
 
 **Linked values** (amended 2026-12-24, owner's choice of lazy shared values). Code in a module never
 holds a dependency's cell (core §6.5), so a module that reads another module's *value*, not only
@@ -1495,8 +1504,110 @@ stays lazy (core §11.6); a use of a constant adds the `instance` flag, and read
 a second, plain linked `LinkedValue` only when its cell is blank. The lazy-values design's `ext.lazy` rows, tentatively 117 to 120, move to
 118 to 121.
 
-Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,
-`PredicateSet`, `Data`, `View`, a routine that takes captures, and an image routine with an
+**Predicates** (amended 2026-12-24, owner's choice of open arguments). A `PredicateSet` export is an
+image callee of its arity, keyed by name and arity (`+d.module.arity` on the binding row). Its
+clauses compile to a frame when an instance is made: every predicate a member of the closure
+imports, and in a plain run's scratch instance every predicate the module exports. The planner
+enters that frame, so the predicate runs among its own module's predicates and the two modules'
+names stay apart. A call passes every argument, and the caller may leave any of them open: `_` in
+VQL, VPL, VLACE, Vicon and VAgent lowers to a `MakeVar` whose variable is passed like a value, and a
+Vprolog importer passes its own variables, which the predicate binds in place. Each solution is one
+answer:
+
+| Open arguments | The answer                                              |
+| -------------- | ------------------------------------------------------- |
+| none           | `true`                                                  |
+| one            | that argument's value                                   |
+| several        | the term `Tuple(...)` of them, in order, a VLACE tuple |
+
+A name exported at several arities is one import; the number of arguments a call writes picks the
+predicate. VPL can write one or two arguments. An agent leaves at most one open and reads it as an
+`Int`, and with none open the call is a `Bool`; a call with no solution fails its body, as any call
+with no answer does. Anywhere but in an argument of an imported predicate `_` keeps what it meant,
+which in VLACE is a refusal.
+
+**Views** (amended 2026-12-24). A VPL module exports beside its `View` `v` a `Generator` `v.cells` of
+no arguments (`abi::viewCellsKey`), whose code runs the program and yields the cells the view
+presents, in its order: reversed and bounded axes as the view has them, the last axis varying
+fastest. Importing `v` links to it. It is a call of no arguments in Vicon, VQL, VAgent and Vprolog
+(`v(X)`), and a value in VLACE (the list, read when it is used) and VPL, where the bare name with
+nothing on either side is the noun (`1 + v`, `(v) + 1`). An enclosed result has no `v.cells`, and its
+import is refused as a `View`.
+
+**Compound values** (amended 2026-12-24). The value that crosses a call is a scalar or a logic term:
+a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.` and `[]`.
+
+- **Vprolog** passes and receives terms as they are. An argument written as arithmetic is evaluated.
+- **VLACE** converts at the call, both as caller and as callee: an evaluated constructor value is
+  the term of its name and fields, and a term is the constructor of its name and arity (`Cons` and
+  `Nil` are `.` and `[]`). A nullary constructor other than `Nil` crosses as its name and comes back
+  as a string, since a term of no arguments is an atom. An unbound variable inside a value has no
+  VLACE value and stops the run. A closure crosses as it is.
+- **VPL** spreads a list into its rank. Any other compound answer, a list inside a list and an
+  unbound variable stop the run, where a copy would leave only the functor's name.
+- **VQL and Vicon** have no constructors: an answer is the term's cell, and VQL reads its parts by
+  their links.
+
+A compound answer that a collecting call or `Keep` holds is copied out of the arena and made again
+after the sentinel undoes the callee, with a variable that occurs twice staying one variable.
+
+**Arguments of several values, for every callee** (amended 2026-12-24). A VLACE function is a frame
+callee, so its own code keeps the rule the planner keeps for image callees: it is called once for
+each combination of its arguments' values, the last argument's varying fastest, and an argument with
+no value calls nothing. A parameter whose type is a list takes its argument whole instead: the
+values become one list, and an argument that is one list already is that list.
+
+A routine of the standard library that takes a list, such as `std:list`'s, has a stream port for it.
+VQL, VPL, Vicon and VAgent pass their several values there. VLACE and Vprolog build a list out of
+cells, so they pass its elements, and any other value as a list of one (added 2026-12-24).
+
+**Booleans** (amended 2026-12-24). Vprolog writes truth as the atoms `true` and `false`; the other
+five have a Boolean scalar. A Boolean that reaches a clause is its atom, `true` or `false` passed to
+another language's export is a Boolean, and a predicate's one open argument that is bound to either
+atom answers a Boolean. A Boolean inside a term is left as it is, and unifies with the atom.
+
+**Text a callee writes** (amended 2026-12-24). A callee that prints or reads asks the host with
+`HostRequest` (runtime design §3.4), and a linked call runs on the calling cursor, so what it writes
+reaches the host of the program that began the run, whatever languages lie between. It is no result
+of the call: a Vicon procedure yields its answers alone, and a VLACE function whose answer is an
+`IO` action performs it and answers its value. This took the place of the payload `abi.output`, by
+which a link to such an export was refused.
+
+**Where a program's modules come from** (added 2026-12-24). `ModuleHost`
+(`apps/common/xanadu/module_host.hpp`) gives each standalone program (`vquery`, `vpl`, `vlace`,
+`vicon`, `vprolog`, `vagent`) one runtime with `ext.linked-calls` enabled, one context whose VM the
+program runs on, and the sources of its imports:
+
+- `--with PATH=FILE` (repeatable) names the source file of the module at `PATH`.
+- `--library DIR` (repeatable) finds `lib:a/b` as `DIR/a/b` with the extension of one of the six
+  languages (`.vql`, `.vpl`, `.vlace`, `.icn` or `.vicon`, `.pl` or `.vlog`, `.vagent`). The part up
+  to the colon says whose module it is and is not looked up. A path never leaves its folder, and two
+  files that answer to one path are refused, naming both.
+- `--grant PATH=SERVICE` (repeatable) grants the module at `PATH` a host service it requests; every
+  other request is refused.
+
+Before a program compiles, the modules it imports are built, each after the modules it imports
+itself; a circle is refused with its whole path. A module compiles in a context of its own over
+copies of its dependencies and is finished into the program's, so neither shares a compiler's
+tables. A VQL file exports every `def` that can be exported, a VPL file its value as `main`, and a
+VAgent file's `module` line has to agree with the path. `vagent run` gives each actor a module
+context over its lineage (`ActorOptions::makeContext`) with the same modules, and makes their
+scratch instances ready before each turn. The context never reclaims cells
+(`ContextOptions::hostUsesArena`), because the compilers and plain runs that share its arena keep
+cells that no handle names. A program given neither option runs in the same kind of context, so it
+can still import the `std:` modules, and an import of any other says which options there are. The
+desktop app's Vortex host (`VortexHost`) is not one
+of these programs yet: it still needs a setting for the folder and a way to ask for a grant.
+
+**Calls from under a guard** (found 2026-12-24, not lifted). A VQL `def` with a typed parameter
+keeps a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an
+atomic mutation group. A callee whose own code writes cells, as Vicon and VLACE code does, therefore
+fails when such a `def` calls it, with "guarded source mutation requires an atomic mutation group".
+The same `def` with an untyped parameter calls it. The rule is the VM's and is older than linked
+calls.
+
+Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`, `Data`, a
+`View` with no cells to call, a routine that takes captures, and an image routine with an
 optional formal. A `Groups` port is refused (U-Q5). A linked call is not a tail call; across modules
 a tail call would be `TailInvokeFrame` with a resolver, which nothing needs because the dependency
 graph is acyclic (core §6.5) and a non-recursive call gains nothing.
@@ -1655,6 +1766,9 @@ the host. Three settings keys. PR-30, if approved, appends a `MessageType` value
 | Feed           | With a local DHT pair (the harness the swarm tests use), a published list is picked up within one poll, a lower sequence is ignored, and an untrusted key's list is dropped.                                      |
 | Admission      | `module_mesh_admission_test.cpp`'s spawn and resume: a root whose closure holds a revoked id is `NotAuthorized` at spawn and at resume.                                                                           |
 | Kinds          | A link to a `ClosureTemplate`, a `GraphEntry`, or a `Data` export is `Unsupported` naming the kind; a Vicon generator and a VAgent def answer through an instance's image, and a plain run refuses them. |
+| Predicates     | Each frontend asks a Vprolog predicate with none, one and several arguments open, at two arities of one name, from a plain run and from a module; Vprolog asks another module's in any direction over terms. |
+| Views          | Each frontend reads a view in the order it presents: reversed, bounded, transposed, empty and scalar.                                                                                                              |
+| Compound       | Lists, tuples and nested terms cross to and from VLACE; a VPL rank takes a list and refuses the rest by name.                                                                                                     |
 | Mesh           | A module with a linked call is refused by `sealVortexProgram` with the row's `meshRefusal`.                                                                                                                       |
 | Push (PR-30)   | If approved: the receiver verifies before it adds, a record with a bad signature is dropped without quarantining anything, and a known record is not re-sent.                                                     |
 

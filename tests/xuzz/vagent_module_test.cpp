@@ -28,6 +28,7 @@ using xanadu::identity::ActorPid;
 using xanadu::identity::MessageType;
 using zigzag::CellRef;
 using zigzag::DimVector;
+using zigzag::vortex::CellReference;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::WorkerContext;
@@ -361,10 +362,11 @@ TEST(VagentModuleTest, AContextOverAnInstallerGenerationRunsItsRoutines) {
   const auto abs = f.call("std:math", "abs", {CellValue{std::int64_t{-5}}});
   ASSERT_EQ(abs.size(), 1u);
   EXPECT_EQ(std::get<std::int64_t>(abs.front()), 5);
-  const auto tally = f.call("sys:array", "tally",
-                            {CellValue{false}, CellValue{std::int64_t{0}}});
+  const auto tally = f.call("sys:array", "tally", {CellValue{false}});
   ASSERT_EQ(tally.size(), 1u);
-  EXPECT_EQ(std::get<std::int64_t>(tally.front()), 0);
+  const auto *count = std::get_if<CellReference>(&tally.front());
+  ASSERT_NE(count, nullptr);
+  EXPECT_EQ(f.core.render(count->cell), CellValue{std::int64_t{1}});
 }
 
 // The lineage promotes vouch what the promote's own walk meets, by the

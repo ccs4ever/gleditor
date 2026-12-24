@@ -228,7 +228,7 @@ struct AbiFixture {
   zigzag::vortex::VortexVM &vm;
   zigzag::vortex::VortexStdLib &stdlib;
 
-private:
+protected:
   static std::unique_ptr<zigzag::vortex::abi::Runtime>
   make(const zigzag::vortex::RuntimeLimits &limits) {
     auto made = zigzag::vortex::abi::Runtime::create({.limits = limits});

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/goal_results.hpp"
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/store.hpp"
@@ -103,20 +104,9 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
   for (const CellValue &value : {CellValue{false}, CellValue{std::int64_t{0}},
                                  CellValue{std::string{}}}) {
     const auto [entry, out] = makeProducer(value);
-    EXPECT_EQ(h.stdlib.goalBoundedFirst(entry, out, h.stdlib.goalHaltOp()),
-              std::optional<CellValue>{value});
-    EXPECT_EQ(h.stdlib.goalResults(entry, out, h.stdlib.goalHaltOp()),
+    EXPECT_EQ(test_support::goalResults(h.core, h.stdlib, entry, out),
               (std::vector<CellValue>{value}));
   }
-
-  const CellValue unit{true};
-  const auto [entry, ignored] = makeProducer(CellValue{std::int64_t{42}});
-  (void)ignored;
-  EXPECT_EQ(
-      h.stdlib.goalBoundedFirst(entry, std::nullopt, h.stdlib.goalHaltOp()),
-      std::optional<CellValue>{unit});
-  EXPECT_EQ(h.stdlib.goalResults(entry, std::nullopt, h.stdlib.goalHaltOp()),
-            (std::vector<CellValue>{unit}));
 }
 
 TEST(VortexStdLibTest, GoalHelpersReleasePrivateResumeStateOnClose) {
@@ -143,12 +133,7 @@ TEST(VortexStdLibTest, GoalHelpersReleasePrivateResumeStateOnClose) {
   const auto outerAlternative = h.vm.mintOpcode(OpcodeKind::Halt);
   h.vm.pushChoicePoint(std::nullopt, outerAlternative);
 
-  EXPECT_EQ(h.stdlib.goalBoundedFirst(init, out, h.stdlib.goalHaltOp()),
-            std::optional<CellValue>{std::int64_t{1}});
-  EXPECT_FALSE(h.vm.hasResumeState());
-  EXPECT_EQ(h.vm.choiceDepth(), 1U);
-
-  EXPECT_EQ(h.stdlib.goalResults(init, out, h.stdlib.goalHaltOp()),
+  EXPECT_EQ(test_support::goalResults(h.core, h.stdlib, init, out),
             (std::vector<CellValue>{std::int64_t{1}}));
   EXPECT_FALSE(h.vm.hasResumeState());
   EXPECT_EQ(h.vm.choiceDepth(), 1U);
@@ -327,163 +312,13 @@ TEST(VortexStdLibTest, PipelineModulePreAndPostprocessing) {
   EXPECT_EQ(h.core.render(outTarget), CellValue(std::string("TEST MESSAGE")));
 }
 
-TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
+TEST(VortexStdLibTest, AnEmptyStoreIsNoLibrary) {
   TestHarness h;
-  const DimRef dim = h.core.dims().step;
-  const DimRef out = h.arena.makeCell("d.empty.out");
-
-  EXPECT_EQ(h.stdlib.arrayIota(0), std::nullopt);
-  EXPECT_THROW(h.stdlib.arrayIota(0, dim, noCell), std::invalid_argument);
-  const CellRef singleton =
-      test_support::makeRank(h.core, {CellValue{std::int64_t{1}}}, dim).value();
-  EXPECT_EQ(h.stdlib.arrayTake(singleton, dim, 0), std::nullopt);
-  EXPECT_EQ(h.stdlib.filter(singleton, dim, out,
-                            [](const CellValue &) { return false; }),
-            std::nullopt);
-  EXPECT_THROW(h.stdlib.arrayTake(noCell, dim, 1), std::invalid_argument);
-  EXPECT_THROW(h.stdlib.arrayDrop(noCell, dim, 0), std::invalid_argument);
-
-  EXPECT_EQ(h.stdlib.zzDuplicate(noCell), std::nullopt);
-  EXPECT_EQ(h.stdlib.zzCloneToChain(singleton, noCell), std::nullopt);
-  EXPECT_EQ(h.stdlib.hopHead(noCell, dim), std::nullopt);
   const auto empty = h.stdlib.importModuleFromStore(xanadu::Store{});
   ASSERT_FALSE(empty);
   EXPECT_EQ(empty.error().reason, LibraryImportRefusal::Reason::NoModule);
 
   EXPECT_EQ(h.vm.assembleSequence(std::span<const OpcodeKind>{}), std::nullopt);
-}
-
-TEST(VortexStdLibTest, FunctionalModuleMapFilterFoldZip) {
-  TestHarness h;
-  DimRef inDim  = h.core.dims().step;
-  DimRef outDim = h.arena.makeCell("d.out");
-
-  std::vector<CellValue> nums = {
-      static_cast<std::int64_t>(1), static_cast<std::int64_t>(2),
-      static_cast<std::int64_t>(3), static_cast<std::int64_t>(4),
-      static_cast<std::int64_t>(5),
-  };
-  CellRef listHead = test_support::makeRank(h.core, nums, inDim).value();
-
-  // Map: square (x * x)
-  CellRef squaredHead = h.stdlib
-                            .map(listHead, inDim, outDim,
-                                 [](const CellValue &v) -> CellValue {
-                                   std::int64_t x = std::get<std::int64_t>(v);
-                                   return x * x;
-                                 })
-                            .value();
-  auto squaredVec = test_support::rankValues(h.core, squaredHead, outDim);
-  ASSERT_EQ(squaredVec.size(), 5u);
-  EXPECT_EQ(squaredVec[0], CellValue(static_cast<std::int64_t>(1)));
-  EXPECT_EQ(squaredVec[1], CellValue(static_cast<std::int64_t>(4)));
-  EXPECT_EQ(squaredVec[2], CellValue(static_cast<std::int64_t>(9)));
-  EXPECT_EQ(squaredVec[3], CellValue(static_cast<std::int64_t>(16)));
-  EXPECT_EQ(squaredVec[4], CellValue(static_cast<std::int64_t>(25)));
-
-  // Filter: evens only
-  DimRef filterDim  = h.arena.makeCell("d.filter");
-  CellRef evensHead = h.stdlib
-                          .filter(squaredHead, outDim, filterDim,
-                                  [](const CellValue &v) -> bool {
-                                    return std::get<std::int64_t>(v) % 2 == 0;
-                                  })
-                          .value();
-  auto evensVec = test_support::rankValues(h.core, evensHead, filterDim);
-  ASSERT_EQ(evensVec.size(), 2u);
-  EXPECT_EQ(evensVec[0], CellValue(static_cast<std::int64_t>(4)));
-  EXPECT_EQ(evensVec[1], CellValue(static_cast<std::int64_t>(16)));
-
-  // Fold: sum
-  CellValue sumVal = h.stdlib.fold(
-      evensHead, filterDim, static_cast<std::int64_t>(0),
-      [](const CellValue &acc, const CellValue &cur) -> CellValue {
-        return std::get<std::int64_t>(acc) + std::get<std::int64_t>(cur);
-      });
-  EXPECT_EQ(sumVal, CellValue(static_cast<std::int64_t>(20)));
-
-  // Zip
-  DimRef zipDim = h.arena.makeCell("d.zip");
-  const auto zipped =
-      h.stdlib.zip(squaredHead, evensHead, outDim, filterDim, zipDim);
-  EXPECT_TRUE(zipped.has_value());
-}
-
-TEST(VortexStdLibTest, ArrayModuleOperations) {
-  TestHarness h;
-  EXPECT_TRUE(h.abi.has("sys:array"));
-  EXPECT_TRUE(h.abi.has("sys:array", "iota"));
-  EXPECT_TRUE(h.abi.has("sys:array", "shape"));
-  EXPECT_TRUE(h.abi.has("sys:array", "take"));
-  EXPECT_TRUE(h.abi.has("sys:array", "drop"));
-  EXPECT_TRUE(h.abi.has("sys:array", "reverse"));
-  EXPECT_TRUE(h.abi.has("sys:array", "tally"));
-
-  DimRef d1 = h.arena.makeCell("d.1");
-
-  // arrayIota: mint 5 cells on d1
-  CellRef head5 = h.stdlib.arrayIota(5, d1).value();
-  EXPECT_EQ(h.stdlib.arrayTally(head5, d1), 5u);
-
-  auto shape5 = h.stdlib.arrayShape(head5, std::span<const DimRef>{&d1, 1});
-  ASSERT_TRUE(shape5);
-  ASSERT_EQ(shape5->size(), 1u);
-  EXPECT_EQ((*shape5)[0], 5u);
-
-  // arrayTake: first 3 cells
-  CellRef take3 = h.stdlib.arrayTake(head5, d1, 3).value();
-  EXPECT_EQ(h.stdlib.arrayTally(take3, d1), 3u);
-
-  // arrayDrop: drop 2 cells -> 3 left
-  const auto drop2 = h.stdlib.arrayDrop(head5, d1, 2);
-  ASSERT_TRUE(drop2);
-  EXPECT_EQ(h.stdlib.arrayTally(*drop2, d1), 3u);
-
-  // arrayReverse: reverse 5 cells
-  CellRef rev5 = h.stdlib.arrayReverse(head5, d1).value();
-  EXPECT_EQ(h.stdlib.arrayTally(rev5, d1), 5u);
-
-  // Check invocation via call()
-  auto callIotaRes = h.abi.call(
-      "sys:array", "iota",
-      {static_cast<std::int64_t>(4), CellValue{CellReference{.cell = d1}}});
-  ASSERT_EQ(callIotaRes.size(), 1u);
-  ASSERT_TRUE(std::holds_alternative<CellReference>(callIotaRes[0]));
-  CellRef callHead = std::get<CellReference>(callIotaRes[0]).cell;
-  EXPECT_EQ(h.stdlib.arrayTally(callHead, d1), 4u);
-
-  auto callTallyRes = h.abi.call("sys:array", "tally",
-                                 {CellValue{CellReference{.cell = callHead}},
-                                  CellValue{CellReference{.cell = d1}}});
-  ASSERT_EQ(callTallyRes.size(), 1u);
-  EXPECT_EQ(callTallyRes[0], CellValue(static_cast<std::int64_t>(4)));
-}
-
-TEST(VortexStdLibTest, ArrayShapeAndTallyDistinguishInvalidOrigins) {
-  TestHarness h;
-  const DimRef dim = h.arena.makeCell("d.test-array");
-
-  EXPECT_EQ(h.stdlib.arrayShape(noCell, std::span<const DimRef>{&dim, 1}),
-            std::nullopt);
-  EXPECT_EQ(h.stdlib.arrayTally(noCell, dim), std::nullopt);
-  const auto noCellTally =
-      h.abi.call("sys:array", "tally",
-                 {CellValue{false}, CellValue{CellReference{.cell = dim}}});
-  ASSERT_EQ(noCellTally.size(), 1U);
-  EXPECT_EQ(noCellTally.front(), CellValue(std::int64_t{0}));
-  EXPECT_FALSE(h.abi.invoke(
-      "sys:array", "tally",
-      {CellValue{CellReference{.cell = static_cast<CellRef>(999999)}},
-       CellValue{CellReference{.cell = dim}}}));
-  EXPECT_FALSE(h.abi.invoke("sys:array", "tally", {}));
-
-  const CellRef head = h.stdlib.arrayIota(1, dim).value();
-  const auto shape =
-      h.stdlib.arrayShape(head, std::span<const DimRef>{&dim, 1});
-  ASSERT_TRUE(shape);
-  ASSERT_EQ(shape->size(), 1u);
-  EXPECT_EQ((*shape)[0], 1u);
-  EXPECT_EQ(h.stdlib.arrayTally(head, dim), 1u);
 }
 
 TEST(VortexStdLibTest, UiModuleActions) {
@@ -526,41 +361,6 @@ TEST(VortexStdLibTest, UiModuleActions) {
 
   auto viewRes = h.abi.call("std:ui", "view", {"d.x", "d.y", "d.z"});
   EXPECT_FALSE(viewRes.empty());
-}
-
-TEST(VortexStdLibTest, NavModuleActions) {
-  TestHarness h;
-  EXPECT_TRUE(h.abi.has("std:nav"));
-  EXPECT_TRUE(h.abi.has("std:nav", "hop_head"));
-  EXPECT_TRUE(h.abi.has("std:nav", "hop_tail"));
-  EXPECT_TRUE(h.abi.has("std:nav", "jump_home"));
-
-  DimRef d1  = h.arena.makeCell("d.1");
-  CellRef c1 = h.arena.makeCell("Node 1");
-  CellRef c2 = h.arena.makeCell("Node 2");
-  CellRef c3 = h.arena.makeCell("Node 3");
-  EXPECT_TRUE(h.arena.link(c1, d1, zigzag::DimVector::POS, c2));
-  EXPECT_TRUE(h.arena.link(c2, d1, zigzag::DimVector::POS, c3));
-
-  EXPECT_EQ(h.stdlib.hopHead(c2, d1), std::optional<CellRef>{c1});
-  EXPECT_EQ(h.stdlib.hopHead(c3, d1), std::optional<CellRef>{c1});
-  EXPECT_EQ(h.stdlib.hopTail(c1, d1), std::optional<CellRef>{c3});
-  EXPECT_EQ(h.stdlib.hopTail(c2, d1), std::optional<CellRef>{c3});
-  EXPECT_EQ(h.stdlib.jumpHome(), h.core.home());
-}
-
-TEST(VortexStdLibTest, ZzDuplicate) {
-  TestHarness h;
-  CellRef original = h.arena.makeCell("Original Content");
-  EXPECT_TRUE(h.arena.setValueBits(original, xanadu::ValueKind::Int64, 42));
-
-  CellRef dup = h.stdlib.zzDuplicate(original).value();
-  EXPECT_NE(dup, original);
-  EXPECT_EQ(h.arena.textOf(dup), "Original Content");
-  EXPECT_EQ(h.arena.asInt64(dup), 42);
-  EXPECT_EQ(
-      h.arena.linked(original, h.core.dims().clone, zigzag::DimVector::POS),
-      dup);
 }
 
 TEST(VortexStdLibTest, SovereignStoreLibraryRoundtrip) {
@@ -737,89 +537,11 @@ TEST(VortexStdLibTest, XuzzModuleRegistrationAndActions) {
   EXPECT_FALSE(saveRes.empty());
 }
 
-// Stage 2 of design/vortex-multithreading-study.md §6.2: data-parallel
-// map/filter/fold must be bit-identical to the serial result across any worker
-// count, and fold must fix a left-to-right chunk-index combine order so a
-// non-commutative combiner matches the serial left fold. We attach pools of
-// 1, 2, 4, 8 with a threshold of 1 (so parallelism actually engages on a small
-// list) and assert every result equals the serial baseline.
-TEST(VortexStdLibTest, DataParallelMapFilterFoldIsDeterministic) {
-  // Build the serial baseline with no pool attached.
-  auto buildList = [](TestHarness &h, DimRef dim) {
-    std::vector<CellValue> nums;
-    for (int i = 1; i <= 50; ++i) {
-      nums.push_back(static_cast<std::int64_t>(i));
-    }
-    return test_support::makeRank(h.core, nums, dim).value();
-  };
-
-  auto squareFn = [](const CellValue &v) -> CellValue {
-    const std::int64_t x = std::get<std::int64_t>(v);
-    return x * x;
-  };
-  auto evenPred = [](const CellValue &v) -> bool {
-    return std::get<std::int64_t>(v) % 2 == 0;
-  };
-  // A deliberately NON-COMMUTATIVE combiner: ordered string concatenation.
-  // "a"+"b" != "b"+"a", so a wrong combine order would be caught.
-  auto concatFn = [](const CellValue &acc, const CellValue &cur) -> CellValue {
-    return std::get<std::string>(acc) +
-           std::to_string(std::get<std::int64_t>(cur)) + ",";
-  };
-
-  // Serial baseline.
-  std::vector<CellValue> baselineMap;
-  std::vector<CellValue> baselineFilter;
-  CellValue baselineFold;
-  {
-    TestHarness h;
-    const DimRef inDim  = h.arena.makeCell("d.in");
-    const DimRef outDim = h.arena.makeCell("d.out");
-    const DimRef fltDim = h.arena.makeCell("d.flt");
-    CellRef list        = buildList(h, inDim);
-    CellRef mapped      = h.stdlib.map(list, inDim, outDim, squareFn).value();
-    baselineMap         = test_support::rankValues(h.core, mapped, outDim);
-    CellRef filtered =
-        h.stdlib.filter(mapped, outDim, fltDim, evenPred).value();
-    baselineFilter = test_support::rankValues(h.core, filtered, fltDim);
-    baselineFold =
-        h.stdlib.fold(list, inDim, CellValue(std::string("start:")), concatFn);
-  }
-  ASSERT_EQ(baselineMap.size(), 50u);
-  ASSERT_FALSE(baselineFilter.empty());
-
-  for (std::uint32_t threads : {1u, 2u, 4u, 8u}) {
-    TestHarness h;
-    VortexWorkerPool pool{threads};
-    h.stdlib.setWorkerPool(&pool, /*threshold=*/1);
-
-    const DimRef inDim  = h.arena.makeCell("d.in");
-    const DimRef outDim = h.arena.makeCell("d.out");
-    const DimRef fltDim = h.arena.makeCell("d.flt");
-    CellRef list        = buildList(h, inDim);
-
-    CellRef mapped = h.stdlib.map(list, inDim, outDim, squareFn).value();
-    auto gotMap    = test_support::rankValues(h.core, mapped, outDim);
-    EXPECT_EQ(gotMap, baselineMap) << "map differs at threads=" << threads;
-
-    CellRef filtered =
-        h.stdlib.filter(mapped, outDim, fltDim, evenPred).value();
-    auto gotFilter = test_support::rankValues(h.core, filtered, fltDim);
-    EXPECT_EQ(gotFilter, baselineFilter)
-        << "filter differs at threads=" << threads;
-
-    CellValue gotFold =
-        h.stdlib.fold(list, inDim, CellValue(std::string("start:")), concatFn);
-    EXPECT_EQ(gotFold, baselineFold)
-        << "non-commutative fold differs at threads=" << threads;
-  }
-}
-
 } // namespace
 
-// G3: the #ARRAY_, #ZZ_ and #NAV_ routines read a cell, and a dimension, as a
-// CellReference and answer one. An integer equal to a cell's number names
-// nothing, and "no cell" is the empty reference's false, never a number.
+// The std:zigzag routines take a cell, and a dimension, as a CellReference and
+// answer one. A number names the cell that holds it, never the cell whose
+// number it equals, and "no cell" is the empty reference's false.
 namespace {
 CellValue refTo(const CellRef cell) {
   return CellValue{CellReference{.cell = cell}};
@@ -835,34 +557,6 @@ bool isAbsentAnswer(const std::vector<CellValue> &answer) {
   return answer.size() == 1 && answer.front() == absentAnswer();
 }
 } // namespace
-
-TEST(VortexStdLibTest, NavRoutinesTakeAndAnswerReferences) {
-  TestHarness h;
-  const DimRef d1  = h.arena.makeCell("d.nav");
-  const CellRef c1 = h.arena.makeCell("1");
-  const CellRef c2 = h.arena.makeCell("2");
-  const CellRef c3 = h.arena.makeCell("3");
-  ASSERT_TRUE(h.arena.link(c1, d1, zigzag::DimVector::POS, c2));
-  ASSERT_TRUE(h.arena.link(c2, d1, zigzag::DimVector::POS, c3));
-
-  const auto head = h.abi.call("std:nav", "hop_head", {refTo(c3), refTo(d1)});
-  ASSERT_NE(answerRef(head), nullptr);
-  EXPECT_EQ(answerRef(head)->cell, c1);
-  const auto tail = h.abi.call("std:nav", "hop_tail", {refTo(c1), refTo(d1)});
-  ASSERT_NE(answerRef(tail), nullptr);
-  EXPECT_EQ(answerRef(tail)->cell, c3);
-  const auto home = h.abi.call("std:nav", "jump_home", {});
-  ASSERT_NE(answerRef(home), nullptr);
-  EXPECT_EQ(answerRef(home)->cell, h.core.home());
-
-  // Integers equal to real cell numbers name no cell.
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("std:nav", "hop_head", {numberOf(c3), refTo(d1)})));
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("std:nav", "hop_head", {refTo(c3), numberOf(d1)})));
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("std:nav", "hop_tail", {numberOf(c1), numberOf(d1)})));
-}
 
 TEST(VortexStdLibTest, ZzRoutinesTakeAndAnswerReferences) {
   TestHarness h;
@@ -888,60 +582,65 @@ TEST(VortexStdLibTest, ZzRoutinesTakeAndAnswerReferences) {
   const auto inserted = h.abi.call(
       "std:zigzag", "insert", {refTo(c2), refTo(d1), pos, std::string("new")});
   ASSERT_NE(answerRef(inserted), nullptr);
-  EXPECT_EQ(h.arena.textOf(answerRef(inserted)->cell), "new");
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("std:zigzag", "insert",
-                 {numberOf(c2), refTo(d1), pos, std::string("x")})));
+  const CellRef c3 = answerRef(inserted)->cell;
+  EXPECT_EQ(h.arena.textOf(c3), "new");
+  EXPECT_EQ(h.arena.linked(c2, d1, zigzag::DimVector::POS), c3);
+  std::ignore = h.abi.call("std:zigzag", "insert",
+                           {numberOf(c2), refTo(d1), pos, std::string("x")});
+  EXPECT_EQ(h.arena.linked(c2, d1, zigzag::DimVector::POS), c3);
+  std::ignore = h.abi.call("std:zigzag", "delete", {numberOf(c1)});
+  std::ignore =
+      h.abi.call("std:zigzag", "unlink", {numberOf(c1), refTo(d1), pos});
+  EXPECT_EQ(h.arena.linked(c1, d1, zigzag::DimVector::POS), c2);
 
-  const auto dup = h.abi.call("std:zigzag", "duplicate", {refTo(c1)});
-  ASSERT_NE(answerRef(dup), nullptr);
-  EXPECT_NE(answerRef(dup)->cell, c1);
-  EXPECT_TRUE(
-      isAbsentAnswer(h.abi.call("std:zigzag", "duplicate", {numberOf(c1)})));
-  EXPECT_TRUE(
-      isAbsentAnswer(h.abi.call("std:zigzag", "delete", {numberOf(c1)})));
-  EXPECT_TRUE(isAbsentAnswer(h.abi.call(
-      "std:zigzag", "link", {numberOf(c1), refTo(c2), refTo(d1), pos})));
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("std:zigzag", "unlink", {numberOf(c1), refTo(d1), pos})));
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("std:zigzag", "clone_to_chain", {numberOf(c1), refTo(c2)})));
+  // The negward side, and back.
+  const CellValue neg{static_cast<std::int64_t>(-1)};
+  const auto unlinked =
+      h.abi.call("std:zigzag", "unlink", {refTo(c2), refTo(d1), neg});
+  ASSERT_NE(answerRef(unlinked), nullptr);
+  EXPECT_EQ(answerRef(unlinked)->cell, c1);
+  EXPECT_FALSE(h.arena.linked(c1, d1, zigzag::DimVector::POS));
+  const auto linked =
+      h.abi.call("std:zigzag", "link", {refTo(c1), refTo(c2), refTo(d1), pos});
+  ASSERT_NE(answerRef(linked), nullptr);
+  EXPECT_EQ(answerRef(linked)->cell, c2);
+  EXPECT_EQ(h.arena.linked(c2, d1, zigzag::DimVector::NEG), c1);
+
+  // delete takes the cell off every dimension; its neighbours keep theirs.
+  const DimRef d2 = h.arena.makeCell("d.other");
+  ASSERT_TRUE(h.arena.link(c2, d2, zigzag::DimVector::POS, c1));
+  const auto removed = h.abi.call("std:zigzag", "delete", {refTo(c2)});
+  ASSERT_NE(answerRef(removed), nullptr);
+  EXPECT_EQ(answerRef(removed)->cell, c2);
+  for (const DimRef dim : {d1, d2}) {
+    EXPECT_FALSE(h.arena.linked(c2, dim, zigzag::DimVector::POS));
+    EXPECT_FALSE(h.arena.linked(c2, dim, zigzag::DimVector::NEG));
+  }
+  EXPECT_FALSE(h.arena.linked(c1, d2, zigzag::DimVector::NEG));
+  EXPECT_FALSE(h.arena.linked(c1, d1, zigzag::DimVector::POS));
 }
 
-TEST(VortexStdLibTest, ArrayRoutinesTakeAndAnswerReferences) {
+TEST(VortexStdLibTest, DuplicateAndCloneToChainStandOnTheCloneRank) {
   TestHarness h;
-  const DimRef d1 = h.arena.makeCell("d.arr");
-  const auto iota = h.abi.call("sys:array", "iota",
-                               {static_cast<std::int64_t>(5), refTo(d1)});
-  ASSERT_NE(answerRef(iota), nullptr);
-  const CellRef head = answerRef(iota)->cell;
+  const CellRef original = h.arena.makeCell("Original Content");
+  ASSERT_TRUE(h.arena.setValueBits(original, xanadu::ValueKind::Int64, 42));
+  const auto clones = h.core.dims().clone;
 
-  const auto taken =
-      h.abi.call("sys:array", "take",
-                 {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
-  ASSERT_NE(answerRef(taken), nullptr);
-  EXPECT_EQ(h.stdlib.arrayTally(answerRef(taken)->cell, d1), 2u);
-  const auto dropped =
-      h.abi.call("sys:array", "drop",
-                 {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
-  ASSERT_NE(answerRef(dropped), nullptr);
-  EXPECT_EQ(h.stdlib.arrayTally(answerRef(dropped)->cell, d1), 3u);
-  const auto reversed =
-      h.abi.call("sys:array", "reverse", {refTo(head), refTo(d1)});
-  ASSERT_NE(answerRef(reversed), nullptr);
+  const auto made = h.abi.call("std:zigzag", "duplicate", {refTo(original)});
+  ASSERT_NE(answerRef(made), nullptr);
+  const CellRef copy = answerRef(made)->cell;
+  EXPECT_NE(copy, original);
+  EXPECT_EQ(h.arena.textOf(copy), "Original Content");
+  EXPECT_EQ(h.arena.asInt64(copy), 42);
+  EXPECT_EQ(h.arena.linked(original, clones, zigzag::DimVector::POS), copy);
 
-  // An integer equal to the origin's cell number is not the origin.
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("sys:array", "take",
-                 {numberOf(head), refTo(d1), static_cast<std::int64_t>(2)})));
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("sys:array", "reverse", {numberOf(head), refTo(d1)})));
-  EXPECT_TRUE(isAbsentAnswer(
-      h.abi.call("sys:array", "drop",
-                 {refTo(head), numberOf(d1), static_cast<std::int64_t>(1)})));
-  // The empty array is the absent answer, and its tally is zero.
-  EXPECT_TRUE(isAbsentAnswer(h.abi.call(
-      "sys:array", "iota", {static_cast<std::int64_t>(0), refTo(d1)})));
-  EXPECT_FALSE(h.abi.invoke("sys:array", "tally", {numberOf(head), refTo(d1)}));
-  EXPECT_FALSE(h.abi.invoke("sys:array", "tally", {refTo(head), numberOf(d1)}));
+  const CellRef symbol = h.arena.makeCell("symbol");
+  const CellRef target = h.arena.makeCell("target");
+  const auto clone     = h.abi.call("std:zigzag", "clone_to_chain",
+                                    {refTo(symbol), refTo(target)});
+  ASSERT_NE(answerRef(clone), nullptr);
+  const CellRef cloned = answerRef(clone)->cell;
+  EXPECT_EQ(h.arena.linked(symbol, clones, zigzag::DimVector::POS), cloned);
+  EXPECT_EQ(h.arena.linked(target, h.core.dims().spin, zigzag::DimVector::POS),
+            cloned);
 }

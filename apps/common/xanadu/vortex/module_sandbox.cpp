@@ -141,6 +141,7 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::Collect, true, "core"},
     {OpcodeKind::Keep, true, "core"},
     {OpcodeKind::LinkedValue, true, "core"},
+    {OpcodeKind::HostRequest, false, "host-state"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {
@@ -256,8 +257,22 @@ checkOpcodeProfile(const std::span<const OpRow> ops, const std::string &path,
                       " (ordinal " + std::to_string(*op.ordinal) + "), which " +
                       denial->why + " (profile " +
                       std::string{profileName(profile.opcodes)} + ")"));
-    if (!row->requiresService.empty()) {
-      const std::string service{row->requiresService};
+    // A HostRequest's service is named by the op, not by its row.
+    if (row->kind == OpcodeKind::HostRequest && op.service.empty())
+      return std::unexpected(refused(
+          RefusalReason::ServiceForbidden,
+          where() +
+              " asks its host for a service that its code does not name"));
+    if (!op.service.empty() &&
+        std::ranges::find(profile.services, op.service) ==
+            profile.services.end())
+      return std::unexpected(
+          refused(RefusalReason::ServiceForbidden,
+                  where() + " asks for the host's service " + op.service +
+                      ", which the profile does not list"));
+    if (!op.service.empty() || !row->requiresService.empty()) {
+      const std::string service{op.service.empty() ? row->requiresService
+                                                   : op.service};
       if (std::ranges::find(reached, service) == reached.end())
         reached.push_back(service);
     }

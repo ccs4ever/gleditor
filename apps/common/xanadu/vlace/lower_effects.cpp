@@ -79,6 +79,8 @@ Lowered<Operand> unwrapCell(LowerContext &ctx, Operand wrapped,
 
 } // namespace
 
+std::span<const std::string_view> effectLeafNames() { return effectLeafTags; }
+
 std::optional<Lowered<Operand>> lowerEffectBuiltin(LowerContext &ctx,
                                                    std::string_view name,
                                                    SourceLocation loc) {

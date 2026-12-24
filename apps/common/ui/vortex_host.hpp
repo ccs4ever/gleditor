@@ -77,13 +77,9 @@ struct VortexHostConfig {
   std::string commandPromptHotkey{":"};
   std::string paletteHotkey{"F4"};
   std::string defaultBundle{"Execution"};
-  /// Worker thread count for data-parallel execution; 0 probes
+  /// Worker thread count for query batches and parallel logic search; 0 probes
   /// std::thread::hardware_concurrency(), 1 is caller-only (no threads).
   std::size_t workerThreads{0};
-  /// Minimum element count before map/filter/fold fans across workers;
-  /// smaller arrays run serially.
-  std::size_t parallelThreshold{1024};
-
   /// Opt-in: run vprolog OR-parallel logic search across worker contexts.
   /// Default false; serial search is unchanged (vortex-multithreading-study.md
   /// §6.4 / design/vicon-andor-parallelism.md).
@@ -238,12 +234,13 @@ public:
   bool dispatchCall(std::string_view routine, std::span<const std::string> args,
                     ViewAxisBinding &axes);
   /**
-   * @brief Runs the native routine an action names over @p args, for the
-   *        `:call` command (`std:array/tally`, `std:zigzag/step`, ...).
+   * @brief Runs the library routine an action names over @p args, for the
+   *        `:call` command (`sys:array/tally`, `std:zigzag/step`, ...): the
+   *        cells it answers, or what a native routine reports.
    *
    * The action is matched against each module's path, as actionEntry does,
-   * and the export resolved by its whole key. A routine that is not a native
-   * one is refused by name: running a wing routine under budgets and faults
+   * and the export resolved by its whole key. A routine bound to
+   * its operand wings is refused by name: running one under budgets and faults
    * is a module Context's work (vortex-module-abi.md §13.1).
    */
   [[nodiscard]] std::expected<std::vector<CellValue>, std::string>
@@ -466,6 +463,13 @@ private:
   /// resolved exactly by both names (module ABI §13.1).
   [[nodiscard]] std::optional<CellRef>
   exportedEntry(std::string_view module, std::string_view symbol) const;
+  /// Runs the routine @p descriptor describes, a frame or a closure without
+  /// captures, over @p args on the primary context: the cells it answers.
+  std::expected<std::vector<CellRef>, std::string>
+  runLibraryRoutine(CellRef descriptor, std::span<const CellValue> args);
+  /// Runs the std:zigzag routine @p name on @p cells: the cell it answers.
+  std::optional<CellRef> runCellEdit(std::string_view name,
+                                     std::initializer_list<CellRef> cells);
   /// The export a keymap action names in its module/symbol spelling.
   [[nodiscard]] std::optional<CellRef>
   actionEntry(std::string_view action) const;

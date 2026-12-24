@@ -133,3 +133,4 @@
 115 Collect allow core
 116 Keep allow core
 117 LinkedValue allow core
+118 HostRequest deny host-state

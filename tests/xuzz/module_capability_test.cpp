@@ -357,4 +357,48 @@ TEST(ModuleCapabilityGrantTest, GrantsOfAnInstanceAreListedAndRevocable) {
 }
 
 } // namespace
+// -- a plain run: the host is asked, and refuses by default -------------------
+
+TEST(ModuleCapabilityPlainRunTest, APlainRunAsksTheHostForWhatAModuleRequests) {
+  const CapabilityRequest wanted{.scope = ServiceScope{std::string{kContract}},
+                                 .required = true};
+  const auto prepared = [&](const CapabilityDecision &decide) {
+    auto runtime = Runtime::create({});
+    EXPECT_TRUE(runtime);
+    (*runtime)->enableExtension(std::string{kCapabilitiesExtension});
+    auto context = (*runtime)->createContext(
+        {.base = &kContractBase, .grantToPlainRun = decide});
+    EXPECT_TRUE(context);
+    auto &worker = workerOf(**context);
+    auto builder = ModuleBuilder::create(worker.core, "lib:needs", "1");
+    EXPECT_TRUE(builder);
+    addContractRow(*builder, worker);
+    declareOne(*builder, worker, {wanted});
+    auto made = builder->finish(**context, {});
+    EXPECT_TRUE(made) << (made ? "" : made.error().message);
+    EXPECT_TRUE((*context)->publish(std::nullopt, std::array{*made}, {}));
+    const auto module = findModuleByPath(worker.core, "lib:needs");
+    EXPECT_TRUE(module);
+    return worker.vm.preparePlainImage(*module);
+  };
+
+  const auto silent = prepared({});
+  ASSERT_TRUE(silent);
+  EXPECT_NE(silent->find("lib:needs"), std::string::npos) << *silent;
+  EXPECT_NE(silent->find(kContract), std::string::npos) << *silent;
+
+  std::vector<std::pair<std::string, CapabilityRequest>> asked;
+  const auto refused = prepared([&](const auto &path, const auto &request) {
+    asked.emplace_back(path, request);
+    return false;
+  });
+  EXPECT_TRUE(refused);
+  ASSERT_EQ(asked.size(), 1U);
+  EXPECT_EQ(asked.front().first, "lib:needs");
+  EXPECT_EQ(asked.front().second, wanted);
+
+  EXPECT_EQ(prepared([](const auto &, const auto &) { return true; }),
+            std::nullopt);
+}
+
 } // namespace module_test

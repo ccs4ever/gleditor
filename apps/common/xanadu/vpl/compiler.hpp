@@ -123,6 +123,14 @@ struct CompilationResult {
   std::optional<zigzag::vortex::abi::ModuleBuilder> module{};
 };
 
+/// The Generator a module exports beside its view, so that a call can read
+/// it: where it is entered, the Halt it yields at and the cell it yields.
+struct ViewCells {
+  zigzag::CellRef entry;
+  zigzag::CellRef halt;
+  zigzag::CellRef out;
+};
+
 class LowerContext;
 
 class VPLCompiler {
@@ -205,7 +213,12 @@ private:
   /// `vpl.view` record, and every op.
   zigzag::vortex::abi::ModuleBuilder
   recordModule(const CompilationOptions::ModuleBuild &build,
-               const ViewPayloadDimensions &fields);
+               const ViewPayloadDimensions &fields,
+               const std::optional<ViewCells> &cells);
+  /// The cell of an argument of the imported verb @p verb: a fresh unbound
+  /// variable for the `_` a call of a predicate leaves open.
+  zigzag::CellRef compileImportedArgument(const std::string &verb,
+                                          const AstNode &argument);
 
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
@@ -221,7 +234,7 @@ private:
   struct PendingLinkSite {
     zigzag::CellRef holder;
     zigzag::vortex::abi::ModuleId id;
-    std::string key;
+    zigzag::vortex::abi::ExportKey key;
   };
   std::vector<PendingLinkSite> pendingLinkSites_;
   void resolveImports(const Program &program);

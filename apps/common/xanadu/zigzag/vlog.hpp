@@ -224,6 +224,9 @@ private:
     std::vector<std::pair<std::string, CellRef>> named;
   };
   [[nodiscard]] std::expected<Shape, UnifyFailure> shapeOf(CellRef term) const;
+  /// What a Bool cell or the atom `true` or `false` says, or nothing for any
+  /// other term.
+  [[nodiscard]] std::optional<bool> truthOf(CellRef cell) const;
   std::vector<CellRef> chainArguments(CellRef term,
                                       std::span<const CellRef> args,
                                       bool aliasLabelled);

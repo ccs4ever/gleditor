@@ -358,6 +358,17 @@ public:
     vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp());
     std::size_t cycles = budget.maxCycles;
     std::vector<CellValue> results;
+    // What the program writes is a result in its place, as its value.
+    std::ignore = vm.setHostService(
+        std::string{zigzag::vortex::kOutputService},
+        [&](const zigzag::vortex::HostRequest &request)
+            -> zigzag::vortex::HostAnswer {
+          if (results.size() >= budget.maxSolutions)
+            return std::unexpected("Vicon result budget exhausted");
+          if (auto value = request.core.render(request.arguments.front()))
+            results.push_back(std::move(*value));
+          return std::nullopt;
+        });
     for (;;) {
       const auto run = vm.run(entry, cycles);
       if (!run.success)
@@ -475,7 +486,7 @@ public:
             .maxCells        = budget.maxCells,
             .maxOutputBytes  = budget.maxOutputBytes,
             .maxSolutions    = budget.maxSolutions,
-            .turnFailed      = [&downed] { downed = true; }});
+            .turnFailed      = [&downed](std::string_view) { downed = true; }});
     if (!run) {
       std::string detail;
       for (const auto &error : run.error())

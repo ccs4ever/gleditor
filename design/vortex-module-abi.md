@@ -738,7 +738,7 @@ are others.
 | ----------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `GraphEntry`      | Whole-program entry (an executable query or script)       | `Context::run`; always `Yielded` over the entry's outputs (§7.6); not a function                     |
 | `Routine`         | Parameterized callable                                    | `Context::invoke`                                                                                    |
-| `HostRoutine`     | In-tree native stdlib routine (the 21 `RoutineKind` rows) | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
+| `HostRoutine`     | In-tree native stdlib routine (the `RoutineKind` rows)    | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
 | `ClosureTemplate` | Code plus capture layout                                  | `Context::createCallable`, then `invoke`                                                             |
 | `Fragment`        | Dynamically invocable head                                | `RunCall`/`RunResume` in compiled code; `Context::invoke` for any descriptor the §7.6 entry supports |
 | `Generator`       | Resumable routine                                         | `Context::invoke` returning `Yielded`, then `pull`                                                   |
@@ -750,8 +750,8 @@ are others.
 `SymbolKind` enumerates these kinds in table order, as an append-only ordinal (§6.2).
 
 `HostRoutine` exists so the standard library loads when package `Native` modules are refused. It
-describes the in-process routines that `VortexStdLib::call` runs in a C++ switch
-(`V/vortex_stdlib.hpp:91-130`). Its `ModuleId` input is the routine kind's identifier and the label
+describes the in-process routines that `VortexStdLib::runHostRoutine` runs in C++: the collector's
+sweep and a host's acknowledged effects. Everything else the library exports is Vortex code. Its `ModuleId` input is the routine kind's identifier and the label
 table, not machine code. Only the stdlib installer, which is part of the runtime, registers them. A
 package that declares one is `FaultKind::Malformed` with `RefusalReason::MalformedPackage`.
 Third-party native code is a different thing, a reserved extension (§17).
@@ -2239,7 +2239,7 @@ read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on it.
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
 price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant
 except as that key's default. The keys follow the existing style (`vql.shape.max_rules`,
-`vortex.parallel_threshold`, `X/system_docs.hpp:277-287`).
+`vortex.worker_threads`, `X/system_docs.hpp:277-287`).
 
 | Limit                      | Key                                    | Unit         |   Default | Price of the default                                                                            | Inherits                                                                                                                                        |
 | -------------------------- | -------------------------------------- | ------------ | --------: | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2255,7 +2255,6 @@ except as that key's default. The keys follow the existing style (`vql.shape.max
 | Root scratch bytes         | `vortex.call.max_scratch_bytes`        | bytes        |  67108864 | A call may add at most this much scratch text                                                   | `ValueLimits::payloadBytes`, `V/mesh_value.hpp:27`                                                                                              |
 | Root activation depth      | `vortex.call.max_depth`                | frames       |       128 | The existing frame depth; a `PredicateSet` call runs under the raised logic limits (above)      | `FrameLimits::maxDepth`, `V/vortex_vm.hpp:141`                                                                                                  |
 | Host call cycles           | `vortex.call.max_cycles`               | VM steps     |    100000 | A runaway routine spends at most this many steps                                                | `run`'s default, `V/vortex_vm.hpp:618`; a `PredicateSet` call defaults to `vortex.logic.max_cycles` (10'000'000, `LogicLimits`, `X/limits.hpp`) |
-| `std:goal` loop bound      | `vortex.goal.max_iterations`           | iterations   |    100000 | Bounds `while`/`repeat` condition re-entry                                                      | Literal at `V/vortex_stdlib.cpp:810`                                                                                                            |
 | Sealed mesh artifact nodes | `vortex.mesh.max_artifact_nodes`       | nodes        |       512 | Decode memory is linear in nodes; both the cell list and the instruction list are capped        | `SyntaxLimits::artifactNodes`, `V/mesh_evaluator.hpp:33-42`                                                                                     |
 
 The root fuel default is a number chosen from an existing precedent, ten times the largest per-run
@@ -3845,7 +3844,8 @@ after both). OAF-11a landed these, and nothing else:
   (only a positive value that fits replaces a default), and the host applies the two that existing
   code reads, `vortex.call.max_cycles` (`VortexStdLib::setCallCycleBudget`, which replaces the two
   `100` literals) and `vortex.goal.max_iterations` (`VortexStdLib::setGoalIterationBound`, which
-  replaces the `100000` literal), to its primary and worker stdlibs.
+  replaces the `100000` literal), to its primary and worker stdlibs. The goal bound is gone since: `std:goal`'s loops are Vortex
+  code, so `vortex.call.max_cycles` bounds them as it bounds any routine.
 - **PR-19.** `ArenaManifold::scratchLimit()`, `scratchBytes()`, `setScratchLimit`, and
   `setCellCeiling` (the renamed `setAllocationLimitForTesting`). `BudgetExhausted` carries an
   optional `BudgetDimension`; the arena's fuel, scratch, and cell stops name theirs, and the cell
@@ -3952,8 +3952,7 @@ lifecycle, instances, and the write scan. Part 1 landed these:
   `module_runtime.hpp` is the engine side: `workerOf`, `cellOf`, `symbolEntry`, and
   `installerModuleId`.
 - **Runtime and contexts.** `Runtime::create` refuses a zero limit by name and keeps the fourteen
-  settings; `createContext` builds the `WorkerContext`, applies `vortex.call.max_cycles` and
-  `vortex.goal.max_iterations` to its stdlib, runs `ContextBase::setup` and keeps the services it
+  settings; `createContext` builds the `WorkerContext`, applies its settings to its stdlib, runs `ContextBase::setup` and keeps the services it
   returns, mints the module dimensions, spawns the pool of `vortex.abi.max_scope_depth` idle
   cursors, and closes the base region.
 - **Scopes and calls.** The LIFO stack, `NotInnermost`, the per-call sentinel on the next pooled
@@ -4220,10 +4219,9 @@ OAF-8 landed these:
   already on the rank under another path is refused as `IdentityMismatch`. The kind follows the
   stdlib's registration: a native routine is a `HostRoutine`, a cell with wing parameters a wing
   `Routine`, anything else `Data`. `abi::installModule` is a host catalog's one call.
-- **The core stdlib.** `VortexStdLib::bootstrap` installs the 14 core modules of `kInstallerModules`
-  through installers (12 since `std:memoize` and `std:collections`, whose exports never answered,
-  were removed). Of the 119 `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo`
-  calls on them and 20 left with the UI, bridge, and application builders, whose catalogs are
+- **The core stdlib.** `VortexStdLib::bootstrap` installs the 15 core modules of `kInstallerModules`
+  through installers (`std:collections`, whose exports never answered, was removed). Of the 119
+  `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo` calls on them and 20 left with the UI, bridge, and application builders, whose catalogs are
   tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds every
   module by path and id and writes nothing. A module whose generation is already on the rank (a base
   the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog and

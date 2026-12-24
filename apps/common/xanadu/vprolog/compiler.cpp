@@ -16,6 +16,7 @@
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vprolog/library.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 
 namespace xanadu::vprolog {
@@ -75,6 +76,15 @@ Compiler::moduleOf(std::string path, std::string versionLabel) {
         "a Vprolog module depends on std:logic, which this core lacks"));
   if (auto added = made->addDependency(*id, {}); !added)
     return std::unexpected(std::move(added.error()));
+  if (usesLibrary_ && !isLibrary_) {
+    const auto library = abi::recordedModuleId(core_, *dims, installLibrary());
+    if (!library)
+      return std::unexpected(
+          abi::fault(zigzag::vortex::FaultKind::MissingModule,
+                     "the Prolog library this module uses has no recorded id"));
+    if (auto added = made->addDependency(*library, {}); !added)
+      return std::unexpected(std::move(added.error()));
+  }
   // Each imported module once, with a binding per imported name: the query
   // entry resolves these rows as it lowers a goal (OAF-23), so the link is
   // part of the module's identity and obeys revocation.
@@ -96,6 +106,25 @@ Compiler::moduleOf(std::string path, std::string versionLabel) {
   return made;
 }
 
+zigzag::CellRef Compiler::installLibrary() {
+  namespace abi = zigzag::vortex::abi;
+  if (const auto installed = abi::findModuleByPath(core_, kLibraryPath))
+    return *installed;
+  Compiler library(core_, vm_);
+  library.isLibrary_ = true;
+  Parser parser(librarySource());
+  library.compileProgram(parser.parseProgram());
+  const auto done = [](auto result) {
+    if (!result)
+      throw std::logic_error("installing the Prolog library: " +
+                             result.error().message);
+    return *std::move(result);
+  };
+  auto made        = done(library.moduleOf(std::string{kLibraryPath}, "1"));
+  const auto built = done(made.build());
+  return done(abi::publishModule(core_, built.module));
+}
+
 zigzag::CellRef
 Compiler::lowerTerm(const Term &term,
                     std::unordered_map<std::string, zigzag::CellRef> &varMap) {
@@ -114,6 +143,7 @@ Compiler::lowerTerm(const Term &term,
   }
 
   if (const auto *atom = term.asAtom()) {
+    usesLibrary_ = usesLibrary_ || isLibraryPredicate(atom->name);
     return core_.arena().makeCell(atom->name);
   }
 
@@ -143,6 +173,7 @@ Compiler::lowerTerm(const Term &term,
   }
 
   if (const auto *comp = term.asCompound()) {
+    usesLibrary_ = usesLibrary_ || isLibraryPredicate(comp->functor);
     std::vector<zigzag::CellRef> loweredArgs;
     loweredArgs.reserve(comp->args.size());
     for (const auto &arg : comp->args) {
@@ -177,7 +208,8 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
   // the compiler's own internal predicates.
   const zigzag::vortex::logic::PredicateKey key{functor, arity};
   if (zigzag::vortex::logic::isControlBuiltin(key) ||
-      functor.starts_with('$')) {
+      zigzag::vortex::logic::isLibraryGoal(key) ||
+      (functor.starts_with('$') && !isLibrary_)) {
     throw zigzag::vortex::logic::LogicRefusal("cannot redefine builtin " +
                                               key.display());
   }
@@ -233,6 +265,7 @@ void Compiler::compileProgram(const Program &program) {
             "import of " + imported.key.name + " from \"" +
             imported.target.path + "\" clashes with the predicate " +
             predicate.key.display());
+  if (usesLibrary_ && !isLibrary_) installLibrary();
 }
 
 void Compiler::importDirective(const Clause &directive) {
@@ -268,20 +301,24 @@ void Compiler::importDirective(const Clause &directive) {
         abi::findImportTarget(vm_, path, abi::ExportKey{name}, "this program");
     if (!target)
       refuse(name + " from \"" + path + "\": " + target.error().message);
-    auto predicate =
-        logic::foreignPredicateOf(vm_, target->link, path + " " + name);
-    if (!predicate)
-      refuse(name + " from \"" + path +
-             "\" takes a varying argument list or answers on more than one "
-             "port; an import calls one of a fixed arity");
-    logic::PredicateKey key{name, target->link.minFormals + 1};
     if (std::ranges::any_of(imports_, [&](const Import &imported) {
           return imported.key.name == name;
         }))
       refuse("duplicate import of " + name);
-    imports_.push_back({.key       = std::move(key),
-                        .target    = std::move(*target),
-                        .predicate = std::move(*predicate)});
+    // A predicate's name brings each arity it is exported at.
+    std::vector<abi::ImportTarget> targets{*target};
+    std::ranges::copy(target->overloads, std::back_inserter(targets));
+    for (auto &each : targets) {
+      auto predicate =
+          logic::foreignPredicateOf(vm_, each.link, path + " " + name);
+      if (!predicate)
+        refuse(name + " from \"" + path +
+               "\" takes a varying argument list or answers on more than one "
+               "port; an import calls one of a fixed arity");
+      imports_.push_back({.key       = logic::foreignKey(name, each.link),
+                          .target    = std::move(each),
+                          .predicate = std::move(*predicate)});
+    }
   }
 }
 
@@ -293,12 +330,19 @@ zigzag::vortex::logic::CompileContext Compiler::logicContext() {
     // scratch instance made for each solve (a module's goals are linked by
     // the context, through its manifest).
     auto predicate = imported.predicate;
-    if (predicate.image && !predicate.binding) {
+    const auto refuse = [&](const std::string &why) {
+      throw zigzag::vortex::logic::LogicRefusal(
+          "import: " + imported.key.name + " from \"" + imported.target.path +
+          "\": " + why);
+    };
+    if (!predicate.image) {
+      if (auto ready =
+              zigzag::vortex::abi::preparePlainCall(vm_, imported.target);
+          !ready)
+        refuse(ready.error().message);
+    } else if (!predicate.binding) {
       auto site = zigzag::vortex::abi::plainImageLink(vm_, imported.target);
-      if (!site)
-        throw zigzag::vortex::logic::LogicRefusal(
-            "import: " + imported.key.name + " from \"" + imported.target.path +
-            "\": " + site.error().message);
+      if (!site) refuse(site.error().message);
       predicate.binding = vm_.core().referenceTarget(*site);
     }
     context.foreign.insert_or_assign(imported.key, std::move(predicate));
@@ -352,6 +396,7 @@ CompiledQuery Compiler::compileQuery(const Clause &queryClause) {
   if (!result.goals.empty()) {
     result.primaryGoal = result.goals[0];
   }
+  if (usesLibrary_) installLibrary();
 
   for (const auto &name : varNames) {
     auto it = varMap.find(name);

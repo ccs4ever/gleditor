@@ -119,7 +119,8 @@ TEST(ModuleFaultBudgetTest, FuelExhaustsAndSpentFuelIsNotRefunded) {
                              BudgetLimit{.fuel = 2});
   ASSERT_NE(call.fault(), nullptr);
   EXPECT_EQ(call.fault()->kind, FaultKind::Budget);
-  EXPECT_EQ(budgetDimensionOf(*call.fault()), BudgetDimension::Fuel);
+  EXPECT_EQ(budgetDimensionOf(*call.fault()), BudgetDimension::Fuel)
+      << call.fault()->message;
   EXPECT_EQ(call.done.usage.fuel, 2U);
 }
 
@@ -151,17 +152,20 @@ TEST(ModuleFaultBudgetTest, AChildCannotExceedItsParent) {
                              ScopeOptions{.budget = {.cells = 3}});
   ASSERT_NE(call.fault(), nullptr);
   EXPECT_EQ(budgetDimensionOf(*call.fault()), BudgetDimension::Cells);
-  // The scope's remainder is spent by its calls.
-  auto scope = f.context->beginScope(ScopeOptions{.budget = {.cells = 12}});
+  // The scope's remainder is spent by its calls: a budget for one call and
+  // a half ends the second.
+  const auto one = callOnce(f, "sys:array", "iota", {Value{std::int64_t{4}}});
+  ASSERT_TRUE(std::holds_alternative<Returned>(one.done.outcome));
+  const auto each = one.done.usage.cells;
+  ASSERT_GT(each, 1U);
+  auto scope =
+      f.context->beginScope(ScopeOptions{.budget = {.cells = each + each / 2}});
   ASSERT_TRUE(scope);
   const auto first =
       callIn(f, *scope, "sys:array", "iota", {Value{std::int64_t{4}}});
   ASSERT_TRUE(std::holds_alternative<Returned>(first.done.outcome));
-  const auto spent = first.done.usage.cells;
-  ASSERT_GT(spent, 0U);
   const auto second =
-      callIn(f, *scope, "sys:array", "iota",
-             {Value{std::int64_t{static_cast<std::int64_t>(12 - spent + 1)}}});
+      callIn(f, *scope, "sys:array", "iota", {Value{std::int64_t{4}}});
   ASSERT_NE(second.fault(), nullptr);
   EXPECT_EQ(budgetDimensionOf(*second.fault()), BudgetDimension::Cells);
 }
@@ -209,13 +213,6 @@ TEST(ModuleFaultBudgetTest, RuntimeCreateRefusesAZeroLimit) {
   ASSERT_FALSE(made);
   EXPECT_EQ(made.error().kind, FaultKind::Malformed);
   EXPECT_THAT(made.error().message, HasSubstr("vortex.call.max_cells"));
-}
-
-TEST(ModuleFaultBudgetTest, TheContextsStdlibRunsUnderTheGoalSetting) {
-  RuntimeLimits limits;
-  limits.goalMaxIterations = 77;
-  AbiFixture f{limits};
-  EXPECT_EQ(f.stdlib.goalIterationBound(), 77U);
 }
 
 } // namespace

@@ -43,6 +43,8 @@ public:
   [[nodiscard]] bool isAtEnd();
 
 private:
+  /// The operators after @p left, of at most @p maxPrecedence.
+  Term parseInfix(Term left, int maxPrecedence);
   Term parsePrimary();
   Term parseList();
   Term parseParenthesized();

@@ -44,11 +44,16 @@ enum class TokenKind : std::uint8_t {
   Query,          ///< "?-" (query prompt)
   Cut,            ///< "!"
   Arrow,          ///< "->" (if-then)
+  SoftArrow,      ///< "*->" (soft if-then)
   Not,            ///< "\+" (negation by failure)
   Equal,          ///< "=" (unification)
   NotEqual,       ///< "\=" (not unifiable)
   StrictEqual,    ///< "==" (identical)
   StrictNotEqual, ///< "\==" (not identical)
+  OrderLess,      ///< "@<" (before in the standard order)
+  OrderGreater,   ///< "@>" (after)
+  OrderNotAfter,  ///< "@=<" (before or identical)
+  OrderNotBefore, ///< "@>=" (after or identical)
   Univ,           ///< "=.." (univ decomposer)
   Is,             ///< "is" (arithmetic evaluation)
   EqualArith,     ///< "=:=" (arithmetic equal)
@@ -65,6 +70,7 @@ enum class TokenKind : std::uint8_t {
   Mod,            ///< "mod"
   Rem,            ///< "rem"
   Power,          ///< "**"
+  Caret,          ///< "^" (a power, or a variable bagof/3 leaves open)
   BitAnd,         ///< "/\"
   BitOr,          ///< "\/"
   BitShiftLeft,   ///< "<<"

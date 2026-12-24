@@ -89,6 +89,13 @@ struct Binding {
 struct EVar {
   std::string name; ///< may be qualified "Module.name"
 };
+
+/// `_` as an expression: the argument a call of an imported predicate leaves
+/// open. It parses as a variable of this name, which nothing can bind.
+inline constexpr std::string_view openArgumentName{"_"};
+inline constexpr std::string_view openArgumentRefusal{
+    "'_' leaves an argument of an imported predicate open; it is no value "
+    "anywhere else"};
 struct ECtor {
   std::string name;
 };

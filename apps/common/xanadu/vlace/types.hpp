@@ -82,6 +82,13 @@ public:
   /// a))`, where a lower-case name is a quantified variable. Absent for a name
   /// the program does not bind.
   [[nodiscard]] std::optional<std::string> schemeText(const std::string &name);
+  /// Whether the parameter @p index of the top-level function @p name is of a
+  /// list type after checkProgram; false for a name, a parameter or a type
+  /// that is not known.
+  [[nodiscard]] bool takesList(const std::string &name, std::size_t index);
+  /// Whether the top-level function @p name answers an IO action, once every
+  /// argument is given, after checkProgram.
+  [[nodiscard]] bool answersAction(const std::string &name);
   /// Binds @p name, as the importing program spells it, to the scheme @p text.
   std::expected<void, TypeError> declareImport(const std::string &name,
                                                std::string_view text,
@@ -98,6 +105,11 @@ public:
   /// @p listResult. Nothing in such a module says more.
   void declareForeign(const std::string &name, std::size_t arity,
                       bool listResult);
+  /// Binds @p name to an imported predicate of @p arity: a function to the
+  /// list of its answers. Declared once per arity the name has; a call that
+  /// writes every argument out picks among them and may leave some open with
+  /// `_`.
+  void declarePredicate(const std::string &name, std::size_t arity);
 
 private:
   struct TypeEnv {
@@ -119,6 +131,10 @@ private:
   void freeVars(const TyPtr &t, std::vector<int> &out);
 
   std::expected<TyPtr, TypeError> infer(const ExprNode &e, const EnvPtr &env);
+  /// The type of a call of an imported predicate with every argument written
+  /// out, or nullopt when @p call is not one.
+  std::optional<std::expected<TyPtr, TypeError>>
+  inferPredicate(const EApp &call, const EnvPtr &env);
   std::expected<TyPtr, TypeError> inferRecordUpdate(const ERecordUpdate &ru,
                                                     const EnvPtr &env,
                                                     SourceLocation loc);
@@ -147,6 +163,8 @@ private:
 
   int nextVar_{0};
   EnvPtr globals_{std::make_shared<TypeEnv>()};
+  // Imported predicate -> the arities it is exported at.
+  std::unordered_map<std::string, std::vector<std::size_t>> predicates_;
   // Constructor name -> its scheme (a function into its data type).
   std::unordered_map<std::string, Scheme> ctors_;
   // Data type name -> its constructor names (for exhaustiveness, §5.5).

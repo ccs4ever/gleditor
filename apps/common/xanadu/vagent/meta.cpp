@@ -851,6 +851,22 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
     restoreRank(dims.vars, priorVars);
   };
 
+  // A body that calls into another module walks the streams of its answers,
+  // and a turn runs over choice points of its own, under which no cursor can
+  // claim them: this one is given them for the run, unless it runs inside
+  // one that has them.
+  const auto holder = vm_.streamOwner();
+  const auto held   = holder ? vm_.getCursorOpcode(*holder) : std::nullopt;
+  const bool ownsStreams =
+      !held || vm_.getOpcodeKind(*held) == OpcodeKind::Halt;
+  if (ownsStreams) vm_.setStreamOwner(cur);
+  const auto releaseStreams = [&] {
+    if (!ownsStreams) return;
+    // A faulted run stands on the op that failed, where it still owns them.
+    vm_.setCursorOpcode(cur, std::nullopt);
+    vm_.setStreamOwner(std::nullopt);
+  };
+
   vm_.setCursorOpcode(cur, *entry);
   zigzag::vortex::ExecutionResult outcome;
   try {
@@ -859,9 +875,11 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
     // A thrown fault (budget exhaustion, an arena invariant) must not
     // strand the pushed frame and bound args on a caller's cursor.
     restore();
+    releaseStreams();
     throw;
   }
   restore();
+  releaseStreams();
 
   const auto produced = arena.asBool(*producedCell).value_or(false);
   MetaRunOutcome report;

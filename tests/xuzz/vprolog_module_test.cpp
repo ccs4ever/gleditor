@@ -32,10 +32,7 @@ using test_support::AbiFixture;
 using zigzag::vortex::FaultKind;
 using zigzag::vortex::logic::PredicateKey;
 
-// join/2 and join/3 are the design's append/2 and append/3 (§11.5). The
-// program does not name them append: std:logic exports append/3 itself, and
-// a query's candidates hold the stdlib's predicates as well as the module's,
-// so a user append/3 would answer once from each.
+// join/2 and join/3 are the design's append/2 and append/3 (§11.5).
 constexpr std::string_view kLists = R"(
 join([], L, L).
 join([H|T], L, [H|R]) :- join(T, L, R).
@@ -87,8 +84,9 @@ struct Prolog : AbiFixture {
   /// argument, up to @p limit pulls; the stream is closed with Abandon.
   std::vector<std::vector<std::string>>
   solutions(const PredicateKey &key, std::span<const abi::QueryArgument> args,
-            const std::size_t limit = 100) {
-    auto predicate = context->resolve(m.set, "lib:lists", key);
+            const std::size_t limit = 100,
+            const std::string &path = "lib:lists") {
+    auto predicate = context->resolve(m.set, path, key);
     EXPECT_TRUE(predicate) << predicate.error().message;
     if (!predicate) return {};
     auto scope = context->beginScope({});
@@ -210,6 +208,43 @@ TEST(VprologModuleTest, AListRecursionTwoThousandDeepReturnsItsSolution) {
   const std::array<abi::QueryArgument, 1> one{abi::Unbound{}};
   EXPECT_EQ(f.solutions({"deep", 1}, one),
             (std::vector<std::vector<std::string>>{{"2000"}}));
+}
+
+TEST(VprologModuleTest, AModuleUsesTheLibraryAndItsOwnPredicatesOfItsNames) {
+  // reverse/2 is in the library too: the module's own answers its goals, once
+  // each, and the library's keeps answering term_variables/2, which bagof/3
+  // stands on.
+  Prolog f;
+  Compiler(f.core, f.vm).installLibrary();
+  Compiler used{f.sourceCore, f.sourceVm};
+  Parser parser("score(ann, 3).\nscore(bob, 1).\nscore(cat, 2).\n"
+                "reverse(L, back(L)).\n"
+                "ranked(X) :- findall(S - P, score(P, S), Ps), msort(Ps, X).\n"
+                "turned(X) :- maplist(reverse, [a], X).\n"
+                "who(X) :- bagof(P, S ^ (score(P, S), S > 1), X).\n"
+                "best(X) :- aggregate_all(max(S, P), score(P, S), max(_, X)).");
+  used.compileProgram(parser.parseProgram());
+  auto module = used.moduleOf("lib:scores", "1");
+  ASSERT_TRUE(module) << module.error().message;
+  auto made = module->finish(*f.context, {});
+  ASSERT_TRUE(made) << made.error().message;
+  auto inspected = f.context->inspect(*made);
+  ASSERT_TRUE(inspected && inspected->id);
+  auto done = f.context->publish(std::nullopt, std::array{*made}, {});
+  ASSERT_TRUE(done) << done.error().message;
+  std::ignore   = f.context->release(*made);
+  auto instance = f.context->instantiate(done->set, *inspected->id, {});
+  ASSERT_TRUE(instance) << instance.error().message;
+  f.m = {done->set, *instance, *inspected};
+  const std::array<abi::QueryArgument, 1> open{abi::Unbound{}};
+  using Rows      = std::vector<std::vector<std::string>>;
+  const auto rows = [&](const std::string &name) {
+    return f.solutions({name, 1}, open, 100, "lib:scores");
+  };
+  EXPECT_EQ(rows("ranked"), (Rows{{"[-(1, bob), -(2, cat), -(3, ann)]"}}));
+  EXPECT_EQ(rows("turned"), (Rows{{"[back(a)]"}}));
+  EXPECT_EQ(rows("who"), (Rows{{"[ann, cat]"}}));
+  EXPECT_EQ(rows("best"), (Rows{{"ann"}}));
 }
 
 TEST(VprologModuleTest, TheSameProgramHashesToOneModuleId) {

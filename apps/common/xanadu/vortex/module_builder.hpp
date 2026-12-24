@@ -258,6 +258,12 @@ public:
   /// not hold.
   Result<void> addExport(std::string name, CellRef entry);
 
+  /// Records @p descriptor, a frame or closure descriptor on this core, as
+  /// the export @p name: a frame Routine (§9.1 form A) every caller reaches
+  /// by InvokeFrame, ApplyClosure or a linked call. Refuses as addExport
+  /// does, and a cell that is no descriptor.
+  Result<void> addFrameExport(std::string name, CellRef descriptor);
+
   /// Takes @p existing, a generation of this path and id already on the rank
   /// (a base that a VAgent image promote reached), as this library's: each
   /// export's routine is registered on the existing generation's entry, so
@@ -278,6 +284,7 @@ private:
   struct Entry {
     std::string name;
     CellRef entry{noCell};
+    bool frame{false};
   };
   ModuleInstaller(VortexStdLib &stdlib, ModuleDimensions dims, ModulePath path,
                   std::string version, const ModuleId &id)

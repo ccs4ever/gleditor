@@ -6,9 +6,11 @@
 #ifndef COMMON_XANADU_VORTEX_RESULT_TEXT_HPP
 #define COMMON_XANADU_VORTEX_RESULT_TEXT_HPP
 
+#include <optional>
 #include <string>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace zigzag::vortex {
 
@@ -20,6 +22,16 @@ namespace zigzag::vortex {
 /// The result value as a person reads it: text as itself, a number or boolean
 /// by its shortest round-trip spelling, a reference by referenceText.
 [[nodiscard]] std::string resultText(const CellValue &value);
+
+/// The logic term @p term with its bindings, as Prolog writes one: `f(X, [a])`.
+/// Absence means an invalid term or child reference.
+[[nodiscard]] std::optional<std::string> termText(VortexCore &core,
+                                                  CellRef term);
+
+/// The arguments of a request of the output service (kOutputService) as the
+/// one text it asks to print, in order: a term with arguments or an unbound
+/// variable by termText, any other value by resultText.
+[[nodiscard]] std::string hostText(const HostRequest &request);
 
 } // namespace zigzag::vortex
 

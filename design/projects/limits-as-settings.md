@@ -111,11 +111,11 @@ are already UI settings and bound nothing that can be exhausted, and `libgledito
 
 ### 1.2 Module ABI (`vortex/runtime_limits.hpp`, §7.8 of `design/vortex-module-abi.md`)
 
-Fourteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_limits.hpp:26-55`):
+Thirteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_limits.hpp:26-55`):
 `vortex.module.max_{closure_cells 200'000, manifest_bytes 4 MiB, descriptor_records 65'536, dependencies 1024}`,
 `vortex.abi.{max_handles 1'048'576, max_scope_depth 128, reclaim_cells 16'384}`,
 `vortex.call.max_{fuel 100M, cells 1'048'576, scratch_bytes 64 MiB, depth 128, cycles 100'000}`,
-`vortex.goal.max_iterations 100'000`, `vortex.mesh.max_artifact_nodes 512`. Read at
+`vortex.mesh.max_artifact_nodes 512`. Read at
 `ui/vortex_host.cpp:141-168`. Not rows to add (N=0). Also: `program_export.cpp:85`
 `maxRootRelations` 64 and `:132` `maxEntryHops` 16 (no row; N=2).
 

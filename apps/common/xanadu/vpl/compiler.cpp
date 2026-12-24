@@ -7,6 +7,7 @@
 #include "common/xanadu/vortex/program_export.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -711,16 +712,29 @@ std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
   return valCell;
 }
 
+CellRef VPLCompiler::compileImportedArgument(const std::string &verb,
+                                             const AstNode &argument) {
+  const auto found = importedVerbs_.find(verb);
+  if (found != importedVerbs_.end() && found->second.link.predicate())
+    if (const auto *name = dynamic_cast<const IdentifierExpr *>(&argument);
+        name != nullptr && name->name() == zigzag::vortex::abi::kOpenArgument) {
+      const CellRef open = core_.arena().makeCell();
+      emitOutput(emitOp(OpcodeKind::MakeVar, "#OPEN_ARGUMENT"), open);
+      return open;
+    }
+  return requireCompiledCell(compileNode(argument));
+}
+
 std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
   if (expr.hasCustomVerb()) {
     LowerContext ctx(*this);
     if (const auto *imported =
             dynamic_cast<const IdentifierExpr *>(expr.customVerb().get())) {
-      if (!expr.right())
-        throw std::invalid_argument("VPL imported verb requires an argument");
-      const auto operand = requireCompiledCell(compileNode(*expr.right()));
-      return lower::lowerImportedCall(ctx, imported->name(), std::nullopt,
-                                      operand);
+      std::vector<CellRef> operands;
+      if (expr.right())
+        operands.push_back(
+            compileImportedArgument(imported->name(), *expr.right()));
+      return lower::lowerImportedCall(ctx, imported->name(), operands);
     }
     if (const auto *adv =
             dynamic_cast<const AdverbExpr *>(expr.customVerb().get());
@@ -890,6 +904,15 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
 
   if (!expr.left() || !expr.right())
     throw std::invalid_argument("VPL dyadic verb requires two operands");
+  if (expr.hasCustomVerb())
+    if (const auto *imported =
+            dynamic_cast<const IdentifierExpr *>(expr.customVerb().get())) {
+      const std::array operands{
+          compileImportedArgument(imported->name(), *expr.left()),
+          compileImportedArgument(imported->name(), *expr.right())};
+      return requireCompiledCell(
+          lower::lowerImportedCall(ctx, imported->name(), operands));
+    }
   const auto lCell = compileNode(*expr.left());
   const auto rCell = compileNode(*expr.right());
   if (!lCell || !rCell)
@@ -907,9 +930,6 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
 
   if (expr.hasCustomVerb()) {
     const AstNode *custom = expr.customVerb().get();
-    if (const auto *imported = dynamic_cast<const IdentifierExpr *>(custom))
-      return requireCompiledCell(
-          lower::lowerImportedCall(ctx, imported->name(), *lCell, *rCell));
     if (const auto *adv = dynamic_cast<const AdverbExpr *>(custom)) {
       if (adv->adverb() == TokenKind::Each)
         return lower::lowerEachDyadic(ctx, expr, *adv, *lCell, *rCell);
@@ -1131,6 +1151,15 @@ CompilationResult VPLCompiler::compile(const Program &program,
       recordResultFacts(*resultCell);
     }
 
+    // A module's view is called through the cells it presents, which its
+    // program yields one by one when it is entered for them.
+    std::optional<ViewCells> cells;
+    if (options.module && lastResultCells_.size() == 1 &&
+        !lastResultEnclosed_ && !lastResultDimensionValues_) {
+      LowerContext ctx(*this);
+      cells = lower::emitViewCells(ctx, lastResultCells_.front());
+    }
+
     // Halt is a 0-in/0-out terminal. The program's results travel in
     // resultSlots, not through an operand wing on the Halt.
     const CellRef haltOp                  = emitOp(OpcodeKind::Halt, "#HALT");
@@ -1140,7 +1169,7 @@ CompilationResult VPLCompiler::compile(const Program &program,
     // home: a link to home would put home in its closure (§6.4).
     std::optional<zigzag::vortex::abi::ModuleBuilder> module;
     if (options.module)
-      module = recordModule(*options.module, viewFields.value());
+      module = recordModule(*options.module, viewFields.value(), cells);
     else
       cursor = linkAsExecutable(entryOp_.value());
 

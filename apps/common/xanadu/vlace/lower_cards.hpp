@@ -12,6 +12,7 @@
 #ifndef COMMON_XANADU_VLACE_LOWER_CARDS_HPP
 #define COMMON_XANADU_VLACE_LOWER_CARDS_HPP
 
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <iosfwd>
@@ -23,6 +24,7 @@
 
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -103,12 +105,21 @@ lowerLiteral(LowerContext &ctx, const ELiteral &e, SourceLocation loc);
 evaluateExpressionOnVm(Compiler &compiler, const Expr &expr);
 [[nodiscard]] std::expected<ValuePtr, EvalError>
 evaluateProgramOnVm(Compiler &compiler, const Program &prog);
+/// The arena, core and VM of a run that was given none.
+struct RunMachine {
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core{arena};
+  zigzag::vortex::VortexVM vm{core};
+};
+
 /// Driver::run's evaluation half (after parse and type check): fills
-/// `partial.value` and returns it, or a "compile" / "eval" phase error. The VM
-/// it runs on is given @p limits.
+/// `partial.value` and returns it, or a "compile" / "eval" phase error. It runs
+/// on @p worker as the caller set it up, or, without one, on a machine of its
+/// own whose VM is given @p limits.
 [[nodiscard]] std::expected<DriverResult, DriverError>
 driverEvaluate(const Program &prog, DriverResult partial,
-               const EngineLimits &limits);
+               const EngineLimits &limits,
+               zigzag::vortex::WorkerContext *worker);
 
 /// Read the cell back into a host Value. Classifies by the cell: kernel cells
 /// (thunk or closure, L2) first, then scalars (L1), then data terms (L3); a
@@ -156,16 +167,43 @@ exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportFunctionValue(LowerContext &ctx, std::string_view name,
                     SourceLocation loc);
+
+/// How a callable's parameter takes the values a call passes it.
+enum class ParameterShape : std::uint8_t {
+  /// One value: the function is called for each.
+  Value,
+  /// A list: every value is an element of one list, unless they are lists.
+  List,
+};
 /// The closure descriptor of a callable form of the top-level function
-/// @p name of @p arity, for another frontend's call (§11.6, amended
-/// 2026-12-23): it takes each argument as a stream of one evaluated value,
-/// applies the function to them, and answers a stream of the result
-/// evaluated to its weak head normal form, a list's elements each so
-/// evaluated in order, and any other value as one item.
-[[nodiscard]] Lowered<zigzag::CellRef> exportCallable(LowerContext &ctx,
-                                                      std::string_view name,
-                                                      std::size_t arity,
-                                                      SourceLocation loc);
+/// @p name, for another frontend's call (§11.6, amended 2026-12-23): it takes
+/// one argument per entry of @p shapes, each a stream of evaluated values,
+/// applies the function to each combination of them, the last argument's
+/// varying fastest, and answers a stream of the results in order: a list's
+/// elements, each evaluated fully, and any other value, evaluated fully, as
+/// one item. A parameter of a list type takes several values as one list.
+/// With @p performs an IO action the function answers is performed in the
+/// call, through the host's services, and what it answers is the answer.
+/// Each argument arrives through fromForeign and each answer leaves through
+/// toForeign's shape.
+[[nodiscard]] Lowered<zigzag::CellRef>
+exportCallable(LowerContext &ctx, std::string_view name,
+               std::span<const ParameterShape> shapes, bool performs,
+               SourceLocation loc);
+/// The IO actions that are neither text nor sequencing: a VLACE run performs
+/// them itself (performEffectLeaf).
+[[nodiscard]] std::span<const std::string_view> effectLeafNames();
+/// @p value as another frontend reads it: evaluated fully, then the logic term
+/// it is, in fresh cells. A constructor is its name with its fields as
+/// arguments, a list `.` and `[]`, a scalar itself.
+[[nodiscard]] Lowered<Operand> toForeign(LowerContext &ctx, Operand value,
+                                         SourceLocation loc);
+/// The VLACE value of a cell another frontend handed over, toForeign's
+/// inverse: a term with arguments is the constructor of its name.
+[[nodiscard]] Lowered<Operand> fromForeign(LowerContext &ctx, Operand value,
+                                           SourceLocation loc);
+/// A fresh unbound variable, what `_` passes to an imported predicate.
+[[nodiscard]] Lowered<Operand> openArgument(LowerContext &ctx);
 /// Binds @p name to @p thunk, an exported global of another module, as a
 /// built top-level: a use forces it like any global.
 void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
@@ -269,6 +307,9 @@ void installBuiltinCtors(LowerState &state);
 [[nodiscard]] Lowered<Operand> makeTerm(LowerContext &ctx, std::string_view tag,
                                         std::span<const Operand> fields,
                                         SourceLocation loc);
+/// A field slot for @p value, a cell something else also holds: a new cell
+/// that evaluates to it.
+[[nodiscard]] Lowered<Operand> forwardSlot(LowerContext &ctx, Operand value);
 /// A curried builder closure for (tag, arity) over makeTerm.
 [[nodiscard]] Lowered<Operand> termBuilder(LowerContext &ctx,
                                            std::string_view tag,
@@ -326,7 +367,8 @@ runIoOnVm(Compiler &compiler, const ValuePtr &action, std::istream &in,
 /// Driver::runIO's evaluation half; same contract as driverEvaluate.
 [[nodiscard]] std::expected<DriverResult, DriverError>
 driverEvaluateIO(const Program &prog, DriverResult partial, std::istream &in,
-                 std::ostream &out, const EngineLimits &limits);
+                 std::ostream &out, const EngineLimits &limits,
+                 zigzag::vortex::WorkerContext *worker);
 
 // =============================================================================
 // L7: std:xanadu pure verbs (lower_xanadu.cpp)
@@ -390,6 +432,18 @@ inline constexpr std::string_view preludePath = "std:fun";
 /// build. nullopt for a name no import bound so.
 [[nodiscard]] std::optional<Lowered<Operand>>
 lowerForeignVerb(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// Whether an `import` bound under @p name a Vprolog predicate of @p arity.
+[[nodiscard]] bool isImportedPredicate(LowerContext &ctx, std::string_view name,
+                                       std::size_t arity);
+/// Whether an `import` bound under @p name a VPL view, which is a value: the
+/// list of the cells it presents, read by a linked call when it is used.
+[[nodiscard]] bool isImportedView(LowerContext &ctx, std::string_view name);
+/// The linked call of the imported predicate @p name with every argument in
+/// @p args, an open one as an unbound variable: the list of its answers.
+[[nodiscard]] Lowered<Operand> lowerPredicate(LowerContext &ctx,
+                                              std::string_view name,
+                                              std::span<const Operand> args,
+                                              SourceLocation loc);
 
 } // namespace xanadu::vlace::lower
 

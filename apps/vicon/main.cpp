@@ -13,6 +13,7 @@
 #include <string>
 
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vicon/driver.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
@@ -43,7 +44,9 @@ void printHelp() {
 }
 
 /// Hands the effective limits to what the driver built.
-void applyLimits(Driver &driver, const xanadu::EngineLimits &limits) {
+void applyLimits(Driver &driver, const xanadu::ProgramModules &modules,
+                 const xanadu::EngineLimits &limits) {
+  modules.apply(limits);
   limits.apply(driver.vm());
   limits.apply(driver.stdlib());
 }
@@ -56,7 +59,31 @@ void printResults(Driver &driver) {
   });
 }
 
-void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
+/// Runs @p source, each result printed on its line as it comes, among what the
+/// program writes; false when it was refused or stopped, with why printed.
+bool runProgram(Driver &driver, const std::string &source,
+                const xanadu::EngineLimits &limits) {
+  const auto complain = [&](const xanadu::vicon::DriverError &error) {
+    std::cerr << xanadu::namingTheRow(Driver::formatError(error), limits)
+              << "\n";
+    return false;
+  };
+  if (const auto started = driver.start(source); !started)
+    return complain(started.error());
+  driver.every([](std::string_view text) { std::cout << text << "\n"; });
+  return driver.failure() ? complain(*driver.failure()) : true;
+}
+
+/// Builds the modules @p source imports, or says why one cannot be.
+bool provideModules(const xanadu::ProgramModules &modules,
+                    const std::string &source) {
+  const auto provided = modules.provide(xanadu::ModuleLanguage::Vicon, source);
+  if (!provided) std::cerr << "vicon: " << provided.error() << "\n";
+  return provided.has_value();
+}
+
+void runRepl(Driver &driver, const xanadu::ProgramModules &modules,
+             xanadu::ProgramLimits &limits) {
   std::cout << "vicon 0.1.0 (goal-directed evaluation on Vortex)\n"
             << "Type ':help' for commands. ':quit' to exit.\n\n";
   while (true) {
@@ -75,7 +102,7 @@ void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
       continue;
     }
     if (xanadu::isLimitsCommand(line)) {
-      if (limits.refresh()) applyLimits(driver, limits.get());
+      if (limits.refresh()) applyLimits(driver, modules, limits.get());
       std::cout << limits.table();
       continue;
     }
@@ -87,7 +114,8 @@ void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
         continue;
       }
     }
-    if (limits.refresh()) applyLimits(driver, limits.get());
+    if (limits.refresh()) applyLimits(driver, modules, limits.get());
+    if (!provideModules(modules, line)) continue;
     auto started = driver.start(line);
     if (!started) {
       std::cerr << xanadu::namingTheRow(Driver::formatError(started.error()),
@@ -96,6 +124,10 @@ void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
       continue;
     }
     printResults(driver);
+    if (const auto &failure = driver.failure())
+      std::cerr << xanadu::namingTheRow(Driver::formatError(*failure),
+                                        limits.get())
+                << "\n";
   }
 }
 
@@ -134,6 +166,7 @@ int main(int argc, char *argv[]) {
       .remaining();
 
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     program.parse_args(argc, argv);
@@ -147,8 +180,14 @@ int main(int argc, char *argv[]) {
   if (started.exitCode) return *started.exitCode;
   auto &limits = *started.limits;
 
-  Driver driver;
-  applyLimits(driver, limits.get());
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vicon: " << modules.error() << "\n";
+    return 1;
+  }
+  Driver driver(modules->core(), modules->vm());
+  applyLimits(driver, *modules, limits.get());
   const auto eval  = program.get<std::string>("-e");
   const auto files = program.get<std::vector<std::string>>("files");
 
@@ -165,30 +204,18 @@ int main(int argc, char *argv[]) {
       std::cerr << e.what() << "\n";
       return 1;
     }
-    auto results = driver.runAll(source);
-    if (!results) {
-      std::cerr << xanadu::namingTheRow(Driver::formatError(results.error()),
-                                        limits.get())
-                << "\n";
-      return 1;
-    }
-    for (const auto &r : *results) std::cout << r << "\n";
+    if (!provideModules(*modules, source)) return 1;
+    if (!runProgram(driver, source, limits.get())) return 1;
   }
 
   if (!eval.empty()) {
-    auto results = driver.runAll(eval);
-    if (!results) {
-      std::cerr << xanadu::namingTheRow(Driver::formatError(results.error()),
-                                        limits.get())
-                << "\n";
-      return 1;
-    }
-    for (const auto &r : *results) std::cout << r << "\n";
+    if (!provideModules(*modules, eval)) return 1;
+    if (!runProgram(driver, eval, limits.get())) return 1;
     return 0;
   }
 
   if (program.get<bool>("-t") || (files.empty() && eval.empty())) {
-    runRepl(driver, limits);
+    runRepl(driver, *modules, limits);
   }
   return 0;
 }

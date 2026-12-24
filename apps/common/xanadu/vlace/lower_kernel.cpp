@@ -18,6 +18,8 @@
  */
 #include <algorithm>
 #include <functional>
+#include <limits>
+#include <ranges>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,6 +28,7 @@
 #include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -331,6 +334,13 @@ struct TopLevel {
 
 struct KernelState {
   std::optional<CellRef> forceFrame;
+  std::optional<CellRef> deepFrame;
+  /// The frames that turn an evaluated value into the logic term another
+  /// frontend reads, and back.
+  std::optional<CellRef> toTermFrame;
+  std::optional<CellRef> fromTermFrame;
+  /// The frame that performs an IO action through the host's services.
+  std::optional<CellRef> performFrame;
   std::optional<CellRef> boxClosure;
   std::optional<CellRef> delegateClosure;
   std::optional<CellRef> epochCell;
@@ -532,6 +542,531 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
       !done)
     return std::unexpected(done.error());
   k.forceFrame = *reserved;
+  return *reserved;
+}
+
+/// How many parts (constructor values, list cells and scalars) a value
+/// handed to another frontend may have when it is evaluated fully: the
+/// setting vortex.lazy.max_deep_nodes, as the VM holds it when the module is
+/// built. A list element costs about 130 cells and an ABI call's arena holds
+/// about a million, so at the default an infinite or runaway answer stops
+/// with a message that says so, before the arena runs out.
+std::int64_t deepPartLimit(LowerContext &ctx) {
+  return static_cast<std::int64_t>(std::min<std::size_t>(
+      ctx.vm().lazyLimits().maxDeepNodes,
+      static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
+}
+
+/// The setting a deep-force refusal names.
+constexpr std::string_view deepPartSetting = "vortex.lazy.max_deep_nodes";
+
+/// The text of a closure value's own cell, whose kind stands beside it on the
+/// runtime objects' dimension: a function value is in normal form, and is not
+/// walked.
+constexpr std::string_view closureValueText = zigzag::runtimeObjectProbeText;
+
+/// The shared `deep` frame. Arguments: any cell, and how many parts may still
+/// be evaluated. Result: the parts still allowed after this one.
+///   forces the cell to WHNF; a thunk whose value is a scalar becomes that
+///   scalar (its content is the value, its d.thunk link is broken), so a field
+///   slot reads as its value to a frontend that knows nothing of thunks;
+///   a term's fields are walked in turn, the last one by iteration so a list
+///   takes no frame per cell; a closure is left as it is.
+/// Running out of parts is a run-time failure that says so.
+Lowered<CellRef> deepFrameDescriptor(LowerContext &ctx) {
+  auto &k = kernel(ctx);
+  if (k.deepFrame) return *k.deepFrame;
+  const auto force = forceFrameDescriptor(ctx);
+  if (!force) return std::unexpected(force.error());
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message);
+  const auto thunkDim = ctx.state().kernelDims(ctx.core()).thunk;
+  const auto grab     = ctx.core().dims().grab;
+  const auto step     = ctx.core().dims().step;
+
+  BlockSwap swap(ctx);
+  const auto subject = ctx.newRegister();
+  const auto allowed = ctx.newRegister();
+  const auto current = ctx.newRegister();
+  const auto budget  = ctx.newRegister();
+  const auto result  = ctx.newRegister();
+  const auto one     = intConstant(ctx, 1);
+  const auto zero    = intConstant(ctx, 0);
+  const auto top     = ctx.mintLabel("#vlace_deep_top");
+  const auto within  = ctx.mintLabel("#vlace_deep_within");
+  const auto walk    = ctx.mintLabel("#vlace_deep_walk");
+  const auto scalar  = ctx.mintLabel("#vlace_deep_scalar");
+  const auto fields  = ctx.mintLabel("#vlace_deep_fields");
+  const auto notLast = ctx.mintLabel("#vlace_deep_not_last");
+  const auto ret     = ctx.mintLabel("#vlace_deep_return");
+  const auto copyInt = [&](CellRef from, CellRef to) {
+    emit(ctx, OpcodeKind::Add, "#vlace_deep_copy", {from}, {to});
+  };
+
+  emitCopyReference(ctx, subject, current);
+  copyInt(allowed.cell, budget.cell);
+
+  ctx.placeLabel(top);
+  const auto less = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_deep_count", {budget.cell, one},
+       {less.cell});
+  copyInt(less.cell, budget.cell);
+  const auto spent = ctx.newRegister();
+  emit(ctx, OpcodeKind::Lt, "#vlace_deep_spent", {budget.cell, zero},
+       {spent.cell});
+  ctx.branchIfFalse(spent, within);
+  ctx.emitRuntimeFailure(
+      CompileError::BudgetExhausted, {},
+      "evaluation budget exhausted: a value handed to another language has "
+      "more than " +
+          std::to_string(deepPartLimit(ctx)) + " parts to evaluate (" +
+          std::string(deepPartSetting) +
+          "; it may be infinite); take a prefix of it before returning it");
+
+  ctx.placeLabel(within);
+  const auto code  = emitLinkRead(ctx, current.cell, thunkDim);
+  const auto value = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_deep_force",
+       {*force, current.cell}, {value.cell});
+  const auto isClosure = ctx.newRegister();
+  emit(ctx, OpcodeKind::Eq, "#vlace_deep_is_closure",
+       {value.cell,
+        ctx.emitConstant(CellValue{std::string{closureValueText}}).cell},
+       {isClosure.cell});
+  ctx.branchIfFalse(isClosure, walk);
+  ctx.jumpTo(ret);
+
+  ctx.placeLabel(walk);
+  const auto header = emitLinkRead(ctx, value.cell, grab);
+  ctx.branchIfFalse(header, scalar);
+  const auto arity = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_deep_arity", {header.cell, one},
+       {arity.cell});
+  const auto slot = ctx.newRegister();
+  emitCopyReference(ctx, emitLinkRead(ctx, header.cell, step), slot);
+
+  ctx.placeLabel(fields);
+  const auto more = ctx.newRegister();
+  emit(ctx, OpcodeKind::Gt, "#vlace_deep_more", {arity.cell, zero},
+       {more.cell});
+  ctx.branchIfFalse(more, ret);
+  const auto last = ctx.newRegister();
+  emit(ctx, OpcodeKind::Eq, "#vlace_deep_last", {arity.cell, one}, {last.cell});
+  ctx.branchIfFalse(last, notLast);
+  // The last field is walked in place, so a list's spine is a loop.
+  emitCopyReference(ctx, slot, current);
+  ctx.jumpTo(top);
+
+  ctx.placeLabel(notLast);
+  const auto left = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_deep_field",
+       {*reserved, slot.cell, budget.cell}, {left.cell});
+  copyInt(left.cell, budget.cell);
+  emitCopyReference(ctx, emitLinkRead(ctx, slot.cell, step), slot);
+  const auto fewer = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_deep_next", {arity.cell, one},
+       {fewer.cell});
+  copyInt(fewer.cell, arity.cell);
+  ctx.jumpTo(fields);
+
+  // A forced thunk whose value is a scalar becomes the scalar.
+  ctx.placeLabel(scalar);
+  ctx.branchIfFalse(code, ret);
+  emit(ctx, OpcodeKind::Value, "#vlace_deep_settle",
+       {current.cell, zero, zero, value.cell});
+  emit(ctx, OpcodeKind::Break, "#vlace_deep_unlink",
+       {current.cell, thunkDim, intConstant(ctx, linkPosward)});
+
+  ctx.placeLabel(ret);
+  copyInt(budget.cell, result.cell);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+
+  const Block body = swap.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body,
+                                {FramePort{subject.cell, FramePortKind::Cell},
+                                 FramePort{allowed.cell, FramePortKind::Cell}},
+                                FramePort{result.cell, FramePortKind::Cell});
+      !done)
+    return std::unexpected(done.error());
+  k.deepFrame = *reserved;
+  return *reserved;
+}
+
+/// The logic term's names for a list, which every other frontend reads and
+/// writes: `.` with a head and a tail, and `[]`.
+constexpr std::string_view termConsName = ".";
+constexpr std::string_view termNilName  = "[]";
+constexpr std::string_view consName     = "Cons";
+constexpr std::string_view nilName      = "Nil";
+
+/// Emits the test of the registers a conversion frame reads: whether @p cell
+/// is a value that crosses as it is, a closure or an unbound variable.
+Operand emitCrossesAsIs(LowerContext &ctx, const CellRef cell) {
+  const auto isClosure = ctx.newRegister();
+  emit(ctx, OpcodeKind::Eq, "#vlace_convert_is_closure",
+       {cell, ctx.emitConstant(CellValue{std::string{closureValueText}}).cell},
+       {isClosure.cell});
+  const auto isVariable = ctx.newRegister();
+  emit(ctx, OpcodeKind::IsVar, "#vlace_convert_is_variable", {cell},
+       {isVariable.cell});
+  const auto asIs = ctx.newRegister();
+  emit(ctx, OpcodeKind::Or, "#vlace_convert_as_is",
+       {isClosure.cell, isVariable.cell}, {asIs.cell});
+  return asIs;
+}
+
+/// A fresh cell in @p out holding a copy of the scalar @p value names.
+void emitScalarCopy(LowerContext &ctx, const CellRef value, const Operand out) {
+  const auto fresh = ctx.newRegister();
+  emit(ctx, OpcodeKind::BoxScalar, "#vlace_convert_cell",
+       {ctx.emitConstant(CellValue{std::string{}}).cell}, {fresh.cell});
+  emit(ctx, OpcodeKind::Value, "#vlace_convert_copy",
+       {fresh.cell, intConstant(ctx, 0), intConstant(ctx, -1), value});
+  emitCopyReference(ctx, fresh, out);
+}
+
+/// The shared `toTerm` frame. Argument: an evaluated value (the deep frame has
+/// walked it). Result: a fresh logic term of it, the one shape every frontend
+/// shares: a constructor's name with its fields as arguments, a list as `.`
+/// and `[]`, a nullary constructor as its name, a scalar as itself. A closure
+/// or an unbound variable crosses as it is, under a bound variable where it is
+/// an argument, since its own cell may already be one elsewhere. The last
+/// field is converted in place, so a list takes no frame per cell.
+Lowered<CellRef> toTermFrameDescriptor(LowerContext &ctx) {
+  auto &k = kernel(ctx);
+  if (k.toTermFrame) return *k.toTermFrame;
+  const auto force = forceFrameDescriptor(ctx);
+  if (!force) return std::unexpected(force.error());
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message);
+  const auto grab = ctx.core().dims().grab;
+  const auto step = ctx.core().dims().step;
+
+  BlockSwap swap(ctx);
+  const auto subject  = ctx.newRegister();
+  const auto current  = ctx.newRegister();
+  const auto result   = ctx.newRegister();
+  const auto attached = ctx.newRegister(); // is there a term to attach to
+  const auto previous = ctx.newRegister(); // the cell the next one follows
+  const auto first    = ctx.newRegister(); // is that cell the term itself
+  const auto made     = ctx.newRegister();
+  const auto arity    = ctx.newRegister();
+  const auto slot     = ctx.newRegister();
+  const auto one      = intConstant(ctx, 1);
+  const auto zero     = intConstant(ctx, 0);
+  const auto set      = [&](const Operand reg, const CellRef value) {
+    emit(ctx, OpcodeKind::Add, "#vlace_convert_set", {value}, {reg.cell});
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emit(ctx, kind, "#vlace_convert_test", {left, right}, {out.cell});
+    return out;
+  };
+  const auto text = [&](const std::string_view value) {
+    return ctx.emitConstant(CellValue{std::string{value}}).cell;
+  };
+  // Links @p cell as the argument after `previous`.
+  const auto follow = [&](const CellRef cell) {
+    const auto notFirst = ctx.mintLabel("#vlace_to_term_not_first");
+    const auto linked   = ctx.mintLabel("#vlace_to_term_linked");
+    ctx.branchIfFalse(first, notFirst);
+    emitLinkWrite(ctx, previous.cell, grab, cell);
+    ctx.jumpTo(linked);
+    ctx.placeLabel(notFirst);
+    emitLinkWrite(ctx, previous.cell, step, cell);
+    ctx.placeLabel(linked);
+  };
+  // A cell of its own for @p value, which crosses as it is.
+  const auto wrap = [&](const CellRef value, const Operand out) {
+    const auto variable = ctx.newRegister();
+    emit(ctx, OpcodeKind::MakeVar, "#vlace_to_term_position", {},
+         {variable.cell});
+    const auto bound = ctx.newRegister();
+    emit(ctx, OpcodeKind::Unify, "#vlace_to_term_bind", {variable.cell, value},
+         {bound.cell});
+    emitCopyReference(ctx, variable, out);
+  };
+
+  const auto top     = ctx.mintLabel("#vlace_to_term_top");
+  const auto convert = ctx.mintLabel("#vlace_to_term_convert");
+  const auto direct  = ctx.mintLabel("#vlace_to_term_direct");
+  const auto scalar  = ctx.mintLabel("#vlace_to_term_scalar");
+  const auto notCons = ctx.mintLabel("#vlace_to_term_not_cons");
+  const auto notNil  = ctx.mintLabel("#vlace_to_term_not_nil");
+  const auto attach  = ctx.mintLabel("#vlace_to_term_attach");
+  const auto root    = ctx.mintLabel("#vlace_to_term_root");
+  const auto fields  = ctx.mintLabel("#vlace_to_term_fields");
+  const auto placed  = ctx.mintLabel("#vlace_to_term_placed");
+  const auto notLast = ctx.mintLabel("#vlace_to_term_not_last");
+  const auto fresh   = ctx.mintLabel("#vlace_to_term_fresh");
+  const auto ret     = ctx.mintLabel("#vlace_to_term_return");
+
+  emitCopyReference(ctx, subject, current);
+  set(attached, zero);
+  set(first, zero);
+
+  ctx.placeLabel(top);
+  const auto value = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_to_term_force",
+       {*force, current.cell}, {value.cell});
+  set(arity, zero);
+  ctx.branchIfFalse(emitCrossesAsIs(ctx, value.cell), convert);
+  ctx.branchIfFalse(attached, direct);
+  wrap(value.cell, made);
+  ctx.jumpTo(attach);
+  ctx.placeLabel(direct);
+  emitCopyReference(ctx, value, result);
+  ctx.jumpTo(ret);
+
+  ctx.placeLabel(convert);
+  const auto header = emitLinkRead(ctx, value.cell, grab);
+  ctx.branchIfFalse(header, scalar);
+  emit(ctx, OpcodeKind::Sub, "#vlace_to_term_arity", {header.cell, one},
+       {arity.cell});
+  emitCopyReference(ctx, emitLinkRead(ctx, header.cell, step), slot);
+  ctx.branchIfFalse(
+      test(OpcodeKind::And,
+           test(OpcodeKind::Eq, value.cell, text(consName)).cell,
+           test(OpcodeKind::Eq, arity.cell, intConstant(ctx, 2)).cell),
+      notCons);
+  emitScalarCopy(ctx, text(termConsName), made);
+  ctx.jumpTo(attach);
+  ctx.placeLabel(notCons);
+  ctx.branchIfFalse(test(OpcodeKind::And,
+                         test(OpcodeKind::Eq, value.cell, text(nilName)).cell,
+                         test(OpcodeKind::Eq, arity.cell, zero).cell),
+                    notNil);
+  emitScalarCopy(ctx, text(termNilName), made);
+  ctx.jumpTo(attach);
+  ctx.placeLabel(notNil);
+  ctx.placeLabel(scalar);
+  emitScalarCopy(ctx, value.cell, made);
+
+  ctx.placeLabel(attach);
+  ctx.branchIfFalse(attached, root);
+  follow(made.cell);
+  ctx.jumpTo(placed);
+  ctx.placeLabel(root);
+  emitCopyReference(ctx, made, result);
+  set(attached, one);
+  ctx.placeLabel(placed);
+  ctx.branchIfFalse(test(OpcodeKind::Gt, arity.cell, zero), ret);
+  emitCopyReference(ctx, made, previous);
+  set(first, one);
+
+  ctx.placeLabel(fields);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, arity.cell, one), notLast);
+  emitCopyReference(ctx, slot, current);
+  ctx.jumpTo(top);
+
+  ctx.placeLabel(notLast);
+  const auto field = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_to_term_field",
+       {*reserved, slot.cell}, {field.cell});
+  const auto position = ctx.newRegister();
+  emitCopyReference(ctx, field, position);
+  ctx.branchIfFalse(emitCrossesAsIs(ctx, field.cell), fresh);
+  wrap(field.cell, position);
+  ctx.placeLabel(fresh);
+  follow(position.cell);
+  emitCopyReference(ctx, position, previous);
+  set(first, zero);
+  emitCopyReference(ctx, emitLinkRead(ctx, slot.cell, step), slot);
+  const auto fewer = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_to_term_next", {arity.cell, one},
+       {fewer.cell});
+  set(arity, fewer.cell);
+  ctx.jumpTo(fields);
+
+  ctx.placeLabel(ret);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  const Block body = swap.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body,
+                                {FramePort{subject.cell, FramePortKind::Cell}},
+                                FramePort{result.cell, FramePortKind::Cell});
+      !done)
+    return std::unexpected(done.error());
+  k.toTermFrame = *reserved;
+  return *reserved;
+}
+
+/// The shared `fromTerm` frame, toTerm's inverse. Argument: a cell another
+/// frontend handed over. Result: the VLACE value of the logic term it is, in
+/// fresh cells: `.` with two arguments and `[]` as a list, any other term as
+/// the constructor of its name and arity, a scalar or a closure as itself. An
+/// unbound variable has no VLACE value: a run-time failure that says so.
+Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
+  auto &k = kernel(ctx);
+  if (k.fromTermFrame) return *k.fromTermFrame;
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message);
+  const auto grab = ctx.core().dims().grab;
+  const auto step = ctx.core().dims().step;
+
+  BlockSwap swap(ctx);
+  const auto subject  = ctx.newRegister();
+  const auto current  = ctx.newRegister();
+  const auto result   = ctx.newRegister();
+  const auto attached = ctx.newRegister();
+  const auto previous = ctx.newRegister();
+  const auto made     = ctx.newRegister();
+  const auto count    = ctx.newRegister();
+  const auto slot     = ctx.newRegister();
+  const auto one      = intConstant(ctx, 1);
+  const auto zero     = intConstant(ctx, 0);
+  const auto set      = [&](const Operand reg, const CellRef value) {
+    emit(ctx, OpcodeKind::Add, "#vlace_convert_set", {value}, {reg.cell});
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emit(ctx, kind, "#vlace_convert_test", {left, right}, {out.cell});
+    return out;
+  };
+  const auto text = [&](const std::string_view value) {
+    return ctx.emitConstant(CellValue{std::string{value}}).cell;
+  };
+  const auto top       = ctx.mintLabel("#vlace_from_term_top");
+  const auto bound     = ctx.mintLabel("#vlace_from_term_bound");
+  const auto notCode   = ctx.mintLabel("#vlace_from_term_not_closure");
+  const auto direct    = ctx.mintLabel("#vlace_from_term_direct");
+  const auto counting  = ctx.mintLabel("#vlace_from_term_count");
+  const auto counted   = ctx.mintLabel("#vlace_from_term_counted");
+  const auto notCons   = ctx.mintLabel("#vlace_from_term_not_cons");
+  const auto notNil    = ctx.mintLabel("#vlace_from_term_not_nil");
+  const auto headed    = ctx.mintLabel("#vlace_from_term_headed");
+  const auto plain     = ctx.mintLabel("#vlace_from_term_plain");
+  const auto attach    = ctx.mintLabel("#vlace_from_term_attach");
+  const auto root      = ctx.mintLabel("#vlace_from_term_root");
+  const auto placed    = ctx.mintLabel("#vlace_from_term_placed");
+  const auto fields    = ctx.mintLabel("#vlace_from_term_fields");
+  const auto notLast   = ctx.mintLabel("#vlace_from_term_not_last");
+  const auto freshSlot = ctx.mintLabel("#vlace_from_term_fresh");
+  const auto ret       = ctx.mintLabel("#vlace_from_term_return");
+
+  emitCopyReference(ctx, subject, current);
+  set(attached, zero);
+
+  ctx.placeLabel(top);
+  const auto value = ctx.newRegister();
+  emit(ctx, OpcodeKind::Deref, "#vlace_from_term_deref", {current.cell},
+       {value.cell});
+  const auto isVariable = ctx.newRegister();
+  emit(ctx, OpcodeKind::IsVar, "#vlace_from_term_is_variable", {value.cell},
+       {isVariable.cell});
+  ctx.branchIfFalse(isVariable, bound);
+  ctx.emitRuntimeFailure(CompileError::NotExportable, {},
+                         "a value from another language still holds an unbound "
+                         "variable, which has no value in vlace");
+  ctx.placeLabel(bound);
+  set(count, zero);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(closureValueText)),
+                    notCode);
+  ctx.branchIfFalse(attached, direct);
+  auto held = forwardSlot(ctx, Operand(value.cell, Evaluation::Whnf));
+  if (!held) return std::unexpected(held.error());
+  emitCopyReference(ctx, *held, made);
+  ctx.jumpTo(attach);
+  ctx.placeLabel(direct);
+  emitCopyReference(ctx, value, result);
+  ctx.jumpTo(ret);
+
+  ctx.placeLabel(notCode);
+  const auto argument = emitLinkRead(ctx, value.cell, grab);
+  emitCopyReference(ctx, argument, slot);
+  const auto walker = ctx.newRegister();
+  emitCopyReference(ctx, argument, walker);
+  ctx.placeLabel(counting);
+  // Whether there is an argument, not whether what it holds is true.
+  ctx.branchIfFalse(test(OpcodeKind::SameCell, walker.cell, walker.cell),
+                    counted);
+  const auto greater = ctx.newRegister();
+  emit(ctx, OpcodeKind::Add, "#vlace_from_term_arity", {count.cell, one},
+       {greater.cell});
+  set(count, greater.cell);
+  emitCopyReference(ctx, emitLinkRead(ctx, walker.cell, step), walker);
+  ctx.jumpTo(counting);
+
+  ctx.placeLabel(counted);
+  ctx.branchIfFalse(
+      test(OpcodeKind::And,
+           test(OpcodeKind::Eq, value.cell, text(termConsName)).cell,
+           test(OpcodeKind::Eq, count.cell, intConstant(ctx, 2)).cell),
+      notCons);
+  emitScalarCopy(ctx, text(consName), made);
+  ctx.jumpTo(headed);
+  ctx.placeLabel(notCons);
+  ctx.branchIfFalse(
+      test(OpcodeKind::And,
+           test(OpcodeKind::Eq, value.cell, text(termNilName)).cell,
+           test(OpcodeKind::Eq, count.cell, zero).cell),
+      notNil);
+  emitScalarCopy(ctx, text(nilName), made);
+  ctx.jumpTo(headed);
+  ctx.placeLabel(notNil);
+  emitScalarCopy(ctx, value.cell, made);
+  ctx.branchIfFalse(test(OpcodeKind::Gt, count.cell, zero), plain);
+
+  // A VLACE term's rank opens with a header holding its length.
+  ctx.placeLabel(headed);
+  const auto length = ctx.newRegister();
+  emit(ctx, OpcodeKind::Add, "#vlace_from_term_length", {count.cell, one},
+       {length.cell});
+  const auto header = ctx.newRegister();
+  emitScalarCopy(ctx, length.cell, header);
+  emitLinkWrite(ctx, made.cell, grab, header.cell);
+  ctx.placeLabel(plain);
+
+  ctx.placeLabel(attach);
+  ctx.branchIfFalse(attached, root);
+  emitLinkWrite(ctx, previous.cell, step, made.cell);
+  ctx.jumpTo(placed);
+  ctx.placeLabel(root);
+  emitCopyReference(ctx, made, result);
+  set(attached, one);
+  ctx.placeLabel(placed);
+  ctx.branchIfFalse(test(OpcodeKind::Gt, count.cell, zero), ret);
+  emitCopyReference(ctx, header, previous);
+
+  ctx.placeLabel(fields);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, count.cell, one), notLast);
+  emitCopyReference(ctx, slot, current);
+  ctx.jumpTo(top);
+
+  ctx.placeLabel(notLast);
+  const auto field = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_from_term_field",
+       {*reserved, slot.cell}, {field.cell});
+  const auto position = ctx.newRegister();
+  emitCopyReference(ctx, field, position);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, field.cell, text(closureValueText)),
+                    freshSlot);
+  auto forwarded = forwardSlot(ctx, Operand(field.cell, Evaluation::Whnf));
+  if (!forwarded) return std::unexpected(forwarded.error());
+  emitCopyReference(ctx, *forwarded, position);
+  ctx.placeLabel(freshSlot);
+  emitLinkWrite(ctx, previous.cell, step, position.cell);
+  emitCopyReference(ctx, position, previous);
+  emitCopyReference(ctx, emitLinkRead(ctx, slot.cell, step), slot);
+  const auto fewer = ctx.newRegister();
+  emit(ctx, OpcodeKind::Sub, "#vlace_from_term_next", {count.cell, one},
+       {fewer.cell});
+  set(count, fewer.cell);
+  ctx.jumpTo(fields);
+
+  ctx.placeLabel(ret);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  const Block body = swap.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body,
+                                {FramePort{subject.cell, FramePortKind::Cell}},
+                                FramePort{result.cell, FramePortKind::Cell});
+      !done)
+    return std::unexpected(done.error());
+  k.fromTermFrame = *reserved;
   return *reserved;
 }
 
@@ -931,6 +1466,37 @@ Lowered<Operand> lowerLambda(LowerContext &ctx, const ELambda &e,
   return emitClosureCreation(ctx, *built, loc);
 }
 
+namespace {
+
+/// The call of an imported predicate that @p e writes out in full, when it is
+/// one: only there may `_` leave an argument open, and only there does the
+/// number of arguments pick the predicate among those of its name.
+std::optional<Lowered<Operand>>
+lowerPredicateCall(LowerContext &ctx, const EApp &e, const SourceLocation loc) {
+  std::vector<const ExprNode *> args{e.arg.get()};
+  const ExprNode *head = e.fn.get();
+  while (const auto *inner = std::get_if<EApp>(&head->node)) {
+    args.push_back(inner->arg.get());
+    head = inner->fn.get();
+  }
+  const auto *name = std::get_if<EVar>(&head->node);
+  if (name == nullptr || !isImportedPredicate(ctx, name->name, args.size()) ||
+      ctx.lookup(name->name) || kernel(ctx).top.contains(name->name))
+    return std::nullopt;
+  std::vector<Operand> operands;
+  for (const auto *arg : args | std::views::reverse) {
+    const auto *var = std::get_if<EVar>(&arg->node);
+    auto operand    = var != nullptr && var->name == openArgumentName
+                          ? openArgument(ctx)
+                          : lowerLazy(ctx, *arg);
+    if (!operand) return std::unexpected(operand.error());
+    operands.push_back(*operand);
+  }
+  return lowerPredicate(ctx, name->name, operands, loc);
+}
+
+} // namespace
+
 Lowered<Operand> lowerApp(LowerContext &ctx, const EApp &e,
                           SourceLocation loc) {
   const DepthGuard depth;
@@ -944,6 +1510,7 @@ Lowered<Operand> lowerApp(LowerContext &ctx, const EApp &e,
     }
     return makeTerm(ctx, ctor->name, fields, loc); // L3
   }
+  if (auto call = lowerPredicateCall(ctx, e, loc)) return *call; // L9
   return applyTo(ctx, *e.fn, *e.arg, loc);
 }
 
@@ -968,6 +1535,10 @@ Lowered<std::optional<Operand>> lowerAppTail(LowerContext &ctx, const EApp &e,
     auto term = makeTerm(ctx, ctor->name, fields, loc); // L3
     if (!term) return std::unexpected(term.error());
     return std::optional<Operand>{*term};
+  }
+  if (auto call = lowerPredicateCall(ctx, e, loc)) { // L9
+    if (!*call) return std::unexpected(call->error());
+    return std::optional<Operand>{**call};
   }
   return applyToTail(ctx, *e.fn, *e.arg, loc);
 }
@@ -1200,11 +1771,308 @@ Lowered<CellRef> exportFunctionValue(LowerContext &ctx,
   return *entry.function;
 }
 
+Lowered<Operand> toForeign(LowerContext &ctx, const Operand value,
+                           const SourceLocation loc) {
+  const auto deep = deepFrameDescriptor(ctx);
+  if (!deep) return std::unexpected(deep.error());
+  const auto toTerm = toTermFrameDescriptor(ctx);
+  if (!toTerm) return std::unexpected(toTerm.error());
+  auto forced = toWhnf(ctx, value, loc);
+  if (!forced) return forced;
+  const auto left = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_foreign_deep",
+       {*deep, forced->cell, intConstant(ctx, deepPartLimit(ctx))},
+       {left.cell});
+  const auto term = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_foreign_term",
+       {*toTerm, forced->cell}, {term.cell});
+  return Operand(term.cell, Evaluation::Whnf);
+}
+
+Lowered<Operand> fromForeign(LowerContext &ctx, const Operand value,
+                             SourceLocation) {
+  const auto fromTerm = fromTermFrameDescriptor(ctx);
+  if (!fromTerm) return std::unexpected(fromTerm.error());
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::InvokeFrame, "#vlace_foreign_value",
+       {*fromTerm, value.cell}, {out.cell});
+  return Operand(out.cell, Evaluation::Whnf);
+}
+
+Lowered<Operand> openArgument(LowerContext &ctx) {
+  const auto open = ctx.newRegister();
+  emit(ctx, OpcodeKind::MakeVar, "#vlace_open_argument", {}, {open.cell});
+  return Operand(open.cell, Evaluation::Whnf);
+}
+
+namespace {
+
+/// The values @p port brings a parameter of a list type, as a stream to call
+/// the function for: the port itself when its first item is a list, else one
+/// list of every item it holds. Only the parameter's type tells a list from
+/// several values, so a VPL vector or a VQL sequence of three numbers is one
+/// list of three, and one of no value is the empty list.
+Operand listArgument(LowerContext &ctx, const CellRef port) {
+  const auto values   = ctx.newRegister();
+  const auto iterator = ctx.newRegister();
+  const auto first    = ctx.newRegister();
+  const auto present  = ctx.newRegister();
+  const auto text     = [&](const std::string_view value) {
+    return ctx.emitConstant(CellValue{std::string{value}}).cell;
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emit(ctx, kind, "#vlace_list_argument_test", {left, right}, {out.cell});
+    return out;
+  };
+  const CellRef pack    = ctx.mintLabel("#vlace_list_argument_pack");
+  const CellRef notCons = ctx.mintLabel("#vlace_list_argument_not_cons");
+  const CellRef whole   = ctx.mintLabel("#vlace_list_argument_whole");
+  const CellRef loop    = ctx.mintLabel("#vlace_list_argument_loop");
+  const CellRef packed  = ctx.mintLabel("#vlace_list_argument_packed");
+  const CellRef done    = ctx.mintLabel("#vlace_list_argument_done");
+
+  emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument", {port},
+       {iterator.cell});
+  emit(ctx, OpcodeKind::IteratorNext, "#vlace_list_argument_first",
+       {iterator.cell}, {first.cell, present.cell});
+  ctx.branchIfFalse(present, pack);
+  const auto value = ctx.newRegister();
+  emit(ctx, OpcodeKind::Deref, "#vlace_list_argument_value", {first.cell},
+       {value.cell});
+  const auto fields = emitLinkRead(ctx, value.cell, ctx.core().dims().grab);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(termConsName)),
+                    notCons);
+  // Whether there is a field, not whether what it holds is true.
+  ctx.branchIfFalse(test(OpcodeKind::SameCell, fields.cell, fields.cell), pack);
+  ctx.jumpTo(whole);
+  ctx.placeLabel(notCons);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(termNilName)), pack);
+  ctx.placeLabel(whole);
+  emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument_lists", {port},
+       {values.cell});
+  ctx.jumpTo(done);
+
+  // Walked from the end, each item consed onto the list built so far, in the
+  // form every other language writes a list.
+  ctx.placeLabel(pack);
+  const auto list = ctx.newRegister();
+  emitScalarCopy(ctx, text(termNilName), list);
+  const auto items = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamReverseBegin, "#vlace_list_argument_items",
+       {port}, {items.cell});
+  ctx.placeLabel(loop);
+  const auto item = ctx.newRegister();
+  const auto more = ctx.newRegister();
+  emit(ctx, OpcodeKind::IteratorNext, "#vlace_list_argument_item", {items.cell},
+       {item.cell, more.cell});
+  ctx.branchIfFalse(more, packed);
+  const auto cons = ctx.newRegister();
+  emit(ctx, OpcodeKind::MakeTerm, "#vlace_list_argument_cons",
+       {text(termConsName), item.cell, list.cell}, {cons.cell});
+  emitCopyReference(ctx, cons, list);
+  ctx.jumpTo(loop);
+  ctx.placeLabel(packed);
+  const auto one = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_list_argument_one", {},
+       {one.cell});
+  emit(ctx, OpcodeKind::StreamAppend, "#vlace_list_argument_list", {list.cell},
+       {one.cell});
+  emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument_walk", {one.cell},
+       {values.cell});
+  ctx.placeLabel(done);
+  return values;
+}
+
+} // namespace
+
+namespace {
+
+/// The shared `perform` frame: runIO (lower_io.cpp) for a caller that is not a
+/// VLACE run. Argument: any value. Result: what performing it answers when it
+/// is an IO action, and the value itself otherwise. Text goes to the host's
+/// output service and a line comes from its input service (HostRequest), so an
+/// action works wherever its host offers them. What follows an action waits on
+/// a chain of cells, not on a frame, so a loop of actions is as long as it
+/// likes. Running out of input, or an action no request stands for (a lens, a
+/// promote), is a run-time failure that says so.
+Lowered<CellRef> performFrameDescriptor(LowerContext &ctx) {
+  auto &k = kernel(ctx);
+  if (k.performFrame) return *k.performFrame;
+  const auto reserved = ctx.vm().reserveFrameDescriptor();
+  if (!reserved)
+    return internalError("frame descriptor: " + reserved.error().message);
+  const auto grab = ctx.core().dims().grab;
+  const auto step = ctx.core().dims().step;
+
+  BlockSwap swap(ctx);
+  const auto subject  = ctx.newRegister();
+  const auto action   = ctx.newRegister();
+  const auto result   = ctx.newRegister();
+  const auto waiting  = ctx.newRegister(); // the last thing to follow
+  const auto constant = [&](const CellValue &value) {
+    return ctx.emitConstant(value).cell;
+  };
+  const auto text = [&](const std::string_view value) {
+    return constant(CellValue{std::string{value}});
+  };
+  const auto test = [&](const OpcodeKind kind, const CellRef left,
+                        const CellRef right) {
+    const auto out = ctx.newRegister();
+    emit(ctx, kind, "#vlace_perform_test", {left, right}, {out.cell});
+    return out;
+  };
+  // The field @p index of the action, whose first field is after its header.
+  const auto fieldOf = [&](const Operand node, const std::size_t index) {
+    auto slot = emitLinkRead(ctx, node.cell, grab);
+    for (std::size_t at = 0; at <= index; ++at)
+      slot = emitLinkRead(ctx, slot.cell, step);
+    return slot;
+  };
+  const auto ask = [&](const std::string_view service,
+                       const std::initializer_list<CellRef> arguments,
+                       const std::optional<CellRef> answer) {
+    const auto op = ctx.emitOp(OpcodeKind::HostRequest, "#vlace_perform_ask");
+    ctx.emitInput(op, text(service));
+    for (const CellRef argument : arguments) ctx.emitInput(op, argument);
+    if (answer) ctx.emitOutput(op, *answer);
+  };
+  // A cell of its own over what @p from names, reached posward on d.grab.
+  const auto refer = [&](const Operand holder, const Operand from) {
+    const auto reference = ctx.newRegister();
+    emit(ctx, OpcodeKind::MakeReference, "#vlace_perform_keep", {from.cell},
+         {reference.cell});
+    emitLinkWrite(ctx, holder.cell, grab, reference.cell);
+  };
+
+  const auto top      = ctx.mintLabel("#vlace_perform_top");
+  const auto answered = ctx.mintLabel("#vlace_perform_answered");
+  const auto applies  = ctx.mintLabel("#vlace_perform_applies");
+  const auto ret      = ctx.mintLabel("#vlace_perform_return");
+
+  emitCopyReference(ctx, subject, action);
+  emit(ctx, OpcodeKind::ClearCellRefs, "#vlace_perform_none", {},
+       {waiting.cell});
+  ctx.placeLabel(top);
+  auto node = toWhnf(ctx, Operand(action.cell, Evaluation::Unknown), {});
+  if (!node) return std::unexpected(node.error());
+  // Runs @p body when the action is a @p tag, and goes on after it otherwise.
+  const auto on = [&](const std::string_view tag, const auto &body) {
+    const auto other = ctx.mintLabel("#vlace_perform_other");
+    ctx.branchIfFalse(test(OpcodeKind::Eq, node->cell, text(tag)), other);
+    body();
+    ctx.placeLabel(other);
+  };
+  const auto thenRun = [&](const bool withAnswer) {
+    const auto entry = ctx.newRegister();
+    emit(ctx, OpcodeKind::BoxScalar, "#vlace_perform_wait",
+         {constant(CellValue{withAnswer})}, {entry.cell});
+    refer(entry, fieldOf(*node, 1));
+    const auto bottom = ctx.mintLabel("#vlace_perform_bottom");
+    ctx.branchIfFalse(test(OpcodeKind::SameCell, waiting.cell, waiting.cell),
+                      bottom);
+    emitLinkWrite(ctx, entry.cell, step, waiting.cell);
+    ctx.placeLabel(bottom);
+    emitCopyReference(ctx, entry, waiting);
+    emitCopyReference(ctx, fieldOf(*node, 0), action);
+    ctx.jumpTo(top);
+  };
+  std::optional<EvalError> refused;
+  const auto unit = [&] {
+    auto made = makeTerm(ctx, "Unit", {}, {});
+    if (!made) {
+      refused = made.error();
+      return;
+    }
+    emitCopyReference(ctx, *made, result);
+    ctx.jumpTo(answered);
+  };
+  const auto print = [&](const bool line) {
+    auto shown = toWhnf(ctx, fieldOf(*node, 0), {});
+    if (!shown) {
+      refused = shown.error();
+      return;
+    }
+    if (line)
+      ask(zigzag::vortex::kOutputService, {shown->cell, text("\n")}, {});
+    else
+      ask(zigzag::vortex::kOutputService, {shown->cell}, {});
+    unit();
+  };
+  on("IO.Then", [&] { thenRun(false); });
+  on("IO.Bind", [&] { thenRun(true); });
+  on("IO.Pure", [&] {
+    emitCopyReference(ctx, fieldOf(*node, 0), result);
+    ctx.jumpTo(answered);
+  });
+  on("IO.PutStr", [&] { print(false); });
+  on("IO.PutStrLn", [&] { print(true); });
+  on("IO.GetLine", [&] {
+    ask(zigzag::vortex::kInputService, {}, result.cell);
+    const auto ended = ctx.mintLabel("#vlace_perform_input_ended");
+    ctx.branchIfFalse(test(OpcodeKind::SameCell, result.cell, result.cell),
+                      ended);
+    ctx.jumpTo(answered);
+    ctx.placeLabel(ended);
+    ctx.emitRuntimeFailure(CompileError::UnexpectedToken, {},
+                           "getLine: end of input");
+  });
+  on("IO.IsEOF", [&] {
+    ask(zigzag::vortex::kInputEndService, {}, result.cell);
+    ctx.jumpTo(answered);
+  });
+  for (const auto tag : effectLeafNames())
+    on(tag, [&] {
+      ctx.emitRuntimeFailure(
+          CompileError::NotExportable, {},
+          "the action '" + std::string{tag} +
+              "' runs only in a VLACE program, not in a call from another "
+              "language");
+    });
+  // No action: the value itself.
+  emitCopyReference(ctx, *node, result);
+
+  // What waited goes on with the answer.
+  ctx.placeLabel(answered);
+  ctx.branchIfFalse(test(OpcodeKind::SameCell, waiting.cell, waiting.cell),
+                    ret);
+  const auto entry = ctx.newRegister();
+  emitCopyReference(ctx, waiting, entry);
+  emitCopyReference(ctx, emitLinkRead(ctx, entry.cell, step), waiting);
+  const auto follows = ctx.newRegister();
+  emit(ctx, OpcodeKind::CellOfReference, "#vlace_perform_follows",
+       {emitLinkRead(ctx, entry.cell, grab).cell}, {follows.cell});
+  ctx.branchIfFalse(entry, applies);
+  auto next = applyOperand(ctx, Operand(follows.cell, Evaluation::Unknown),
+                           Operand(result.cell, Evaluation::Unknown), {});
+  if (!next) return std::unexpected(next.error());
+  emitCopyReference(ctx, *next, action);
+  ctx.jumpTo(top);
+  ctx.placeLabel(applies);
+  emitCopyReference(ctx, follows, action);
+  ctx.jumpTo(top);
+
+  ctx.placeLabel(ret);
+  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  if (refused) return std::unexpected(*refused);
+  const Block body = swap.take();
+  if (auto done = finalizeFrame(ctx, *reserved, body,
+                                {FramePort{subject.cell, FramePortKind::Cell}},
+                                FramePort{result.cell, FramePortKind::Cell});
+      !done)
+    return std::unexpected(done.error());
+  k.performFrame = *reserved;
+  return *reserved;
+}
+
+} // namespace
+
 Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
-                                const std::size_t arity,
-                                const SourceLocation loc) {
+                                const std::span<const ParameterShape> shapes,
+                                const bool performs, const SourceLocation loc) {
   const DepthGuard depth;
-  if (arity == 0)
+  if (shapes.empty())
     return fail(CompileError::NotExportable,
                 "'" + std::string(name) + "' takes no argument to call", loc);
   auto function = topLevelOperand(ctx, name);
@@ -1219,25 +2087,90 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   FrameScope frame(ctx);
   std::vector<FramePort> ports;
   std::vector<ClosureFrameInput> inputs;
-  Operand callee = **function;
-  for (std::size_t index = 0; index < arity; ++index) {
-    const auto port = ctx.newRegister();
-    const auto item = ctx.newRegister();
-    emitUnpackFirst(ctx, port.cell, item.cell);
-    ports.emplace_back(port.cell, FramePortKind::Stream);
+  for (std::size_t index = 0; index < shapes.size(); ++index) {
+    ports.emplace_back(ctx.newRegister().cell, FramePortKind::Stream);
     inputs.push_back({.source = ClosureInputSource::Applied, .index = index});
-    auto applied =
-        applyOperand(ctx, callee, Operand(item.cell, Evaluation::Whnf), loc);
+  }
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_callable_answer", {}, {out.cell});
+  const CellRef finished = ctx.mintLabel("#vlace_callable_finished");
+
+  // An argument may bring several values, or none: the function is called for
+  // each combination, the last argument's varying fastest, as a call into
+  // image code is (module ABI, extensions §9.3). One loop per argument, each
+  // inside the one before; a loop that runs out goes on with the next value
+  // of the argument before it.
+  CellRef next   = finished;
+  Operand callee = **function;
+  for (std::size_t index = 0; index < shapes.size(); ++index) {
+    auto values = ctx.newRegister();
+    if (shapes[index] == ParameterShape::List)
+      values = listArgument(ctx, ports[index].slot);
+    else
+      emit(ctx, OpcodeKind::StreamBegin, "#vlace_callable_values",
+           {ports[index].slot}, {values.cell});
+    const CellRef each = ctx.mintLabel("#vlace_callable_each");
+    ctx.placeLabel(each);
+    const auto item    = ctx.newRegister();
+    const auto present = ctx.newRegister();
+    emit(ctx, OpcodeKind::IteratorNext, "#vlace_callable_value", {values.cell},
+         {item.cell, present.cell});
+    ctx.branchIfFalse(present, next);
+    next = each;
+    const auto actual =
+        fromForeign(ctx, Operand(item.cell, Evaluation::Whnf), loc);
+    if (!actual) return std::unexpected(actual.error());
+    auto applied = applyOperand(ctx, callee, *actual, loc);
     if (!applied) return std::unexpected(applied.error());
     callee = *applied;
+  }
+  if (performs) {
+    const auto perform = performFrameDescriptor(ctx);
+    if (!perform) return std::unexpected(perform.error());
+    const auto answered = ctx.newRegister();
+    emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_perform",
+         {*perform, callee.cell}, {answered.cell});
+    callee = Operand(answered.cell, Evaluation::Unknown);
   }
   auto result = toWhnf(ctx, callee, loc);
   if (!result) return std::unexpected(result.error());
 
-  // The answer: a list's elements, each evaluated, in order; any other
-  // value as the one item.
-  const auto out = ctx.newRegister();
-  emit(ctx, OpcodeKind::StreamClear, "#vlace_callable_answer", {}, {out.cell});
+  // The answer: a list's elements, each evaluated fully, in order; any other
+  // value, evaluated fully, as the one item. Every part counts against
+  // deepPartLimit, the list's cells too, so an infinite answer stops early.
+  const auto deep = deepFrameDescriptor(ctx);
+  if (!deep) return std::unexpected(deep.error());
+  const auto budget = ctx.newRegister();
+  emit(ctx, OpcodeKind::Add, "#vlace_callable_budget",
+       {intConstant(ctx, deepPartLimit(ctx))}, {budget.cell});
+  const auto toTerm = toTermFrameDescriptor(ctx);
+  if (!toTerm) return std::unexpected(toTerm.error());
+  // Appends @p cell, evaluated fully, to the answer as another frontend's
+  // term.
+  const auto answer = [&](const CellRef stream, const CellRef cell) {
+    // A scalar goes as the cell it is, which spares a list of them a frame
+    // call for each.
+    const CellRef plain = ctx.mintLabel("#vlace_callable_plain");
+    const CellRef done  = ctx.mintLabel("#vlace_callable_answered");
+    ctx.branchIfFalse(emitLinkRead(ctx, cell, ctx.core().dims().grab), plain);
+    const auto term = ctx.newRegister();
+    emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_term", {*toTerm, cell},
+         {term.cell});
+    emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {term.cell},
+         {stream});
+    ctx.jumpTo(done);
+    ctx.placeLabel(plain);
+    emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {cell},
+         {stream});
+    ctx.placeLabel(done);
+  };
+  const auto deepen = [&](const CellRef cell) {
+    const auto left = ctx.newRegister();
+    emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_deep",
+         {*deep, cell, budget.cell}, {left.cell});
+    emit(ctx, OpcodeKind::Add, "#vlace_callable_budget_left", {left.cell},
+         {budget.cell});
+  };
   const auto current = ctx.newRegister();
   emitCopyReference(ctx, *result, current);
   const auto equals = [&](const CellRef cell, const CellValue &value) {
@@ -1260,8 +2193,30 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   const auto tailSlot = emitLinkRead(ctx, headSlot.cell, step);
   auto head = toWhnf(ctx, Operand(headSlot.cell, Evaluation::Unknown), loc);
   if (!head) return std::unexpected(head.error());
-  emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {head->cell},
-       {out.cell});
+  deepen(head->cell);
+  {
+    // Each list cell is a part too, so a long list of small elements runs
+    // out as well.
+    const auto less = ctx.newRegister();
+    emit(ctx, OpcodeKind::Sub, "#vlace_callable_spine",
+         {budget.cell, intConstant(ctx, 1)}, {less.cell});
+    emit(ctx, OpcodeKind::Add, "#vlace_callable_spine_left", {less.cell},
+         {budget.cell});
+    const auto spent = ctx.newRegister();
+    emit(ctx, OpcodeKind::Lt, "#vlace_callable_spent",
+         {budget.cell, intConstant(ctx, 0)}, {spent.cell});
+    const CellRef within = ctx.mintLabel("#vlace_callable_within");
+    ctx.branchIfFalse(spent, within);
+    ctx.emitRuntimeFailure(
+        CompileError::BudgetExhausted, loc,
+        "evaluation budget exhausted: the answer of '" + std::string(name) +
+            "' has more than " + std::to_string(deepPartLimit(ctx)) +
+            " parts to evaluate (" + std::string(deepPartSetting) +
+            "; it may be infinite); take a prefix of it before returning "
+            "it");
+    ctx.placeLabel(within);
+  }
+  answer(out.cell, head->cell);
   auto tail = toWhnf(ctx, Operand(tailSlot.cell, Evaluation::Unknown), loc);
   if (!tail) return std::unexpected(tail.error());
   emitCopyReference(ctx, *tail, current);
@@ -1272,9 +2227,11 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   ctx.branchIfFalse(equals(nilHeader.cell, CellValue{std::int64_t{1}}), one);
   ctx.jumpTo(end);
   ctx.placeLabel(one);
-  emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {current.cell},
-       {out.cell});
+  deepen(current.cell);
+  answer(out.cell, current.cell);
   ctx.placeLabel(end);
+  ctx.jumpTo(next);
+  ctx.placeLabel(finished);
   emit(ctx, OpcodeKind::ReturnFrame, "#vlace_callable_return", {*reserved});
 
   if (!frame.captures().empty())
@@ -1289,8 +2246,8 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   const auto made = ctx.vm().makeClosureDescriptor(
       ClosureDescriptorSpec{.frameDescriptor    = *reserved,
                             .captureStreamCount = 0,
-                            .minFormalCount     = arity,
-                            .maxFormalCount     = arity,
+                            .minFormalCount     = shapes.size(),
+                            .maxFormalCount     = shapes.size(),
                             .frameInputs        = std::move(inputs)});
   if (!made)
     return internalError("closure descriptor: " + made.error().message, loc);
@@ -1348,10 +2305,13 @@ Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
     const auto hit = ctx.lookup(var->name);
     if (!hit) {
       if (auto global = topLevelOperand(ctx, var->name)) return *global;
-      return resolveGlobalName(ctx, var->name, e.loc);
+      // An imported view is read by a call, which waits for its use.
+      if (!isImportedView(ctx, var->name))
+        return resolveGlobalName(ctx, var->name, e.loc);
+    } else {
+      if (hit->frameDepth > 0) return captureOperand(ctx, *hit, e.loc);
+      return hit->operand;
     }
-    if (hit->frameDepth > 0) return captureOperand(ctx, *hit, e.loc);
-    return hit->operand;
   }
   if (isStaticWhnf(ctx, e)) return lowerExpr(ctx, e);
   const auto cell = freshThunkCell(ctx);

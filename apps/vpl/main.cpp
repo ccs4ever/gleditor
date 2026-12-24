@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
@@ -231,7 +232,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
       pastDoubleDash = true;
       continue;
     }
-    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg);
+    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg) ||
+                      std::ranges::contains(xanadu::kModuleValueOptions, arg);
     for (const auto &opt : valueOptions) {
       if (arg == opt) {
         isValueOpt = true;
@@ -342,6 +344,7 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     auto args = reorderArgs(argc, argv);
@@ -388,12 +391,17 @@ int main(int argc, char *argv[]) {
   bool dumpAsm  = program.get<bool>("--dump-asm");
   bool optimize = program.get<bool>("--optimize");
 
-  ArenaManifold arena;
-  vortex::VortexCore core(arena);
-  vortex::VortexVM vm(core);
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vpl: " << modules.error() << "\n";
+    return 1;
+  }
+  auto &core  = modules->core();
+  auto &vm    = modules->vm();
+  auto &arena = core.arena();
   Executor executor(core, vm);
   VPLCompiler compiler(core, vm);
-  limits.get().apply(vm);
   xanadu::MultiStoreCoordinator coordinator(core);
 
   // Optional store loading
@@ -489,6 +497,13 @@ int main(int argc, char *argv[]) {
       }
     } catch (const std::exception &err) {
       std::cerr << "Parse error: " << err.what() << "\n";
+      return 1;
+    }
+
+    if (const auto provided =
+            modules->provide(xanadu::ModuleLanguage::Vpl, vplText);
+        !provided) {
+      std::cerr << "Compilation failed: " << provided.error() << "\n";
       return 1;
     }
 
@@ -652,7 +667,7 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (xanadu::isLimitsCommand(trimmed)) {
-      if (limits.refresh()) limits.get().apply(vm);
+      if (limits.refresh()) modules->apply(limits.get());
       std::cout << limits.table();
       continue;
     }
@@ -798,7 +813,13 @@ int main(int argc, char *argv[]) {
       if (!pAst) continue;
 
       hasView = false;
-      if (limits.refresh()) limits.get().apply(vm);
+      if (limits.refresh()) modules->apply(limits.get());
+      if (const auto provided =
+              modules->provide(xanadu::ModuleLanguage::Vpl, trimmed);
+          !provided) {
+        std::cerr << "Compilation error: " << provided.error() << "\n";
+        continue;
+      }
       const auto execution =
           executor.execute(*pAst, kDefaultCycleBudget, optimize);
       if (!execution) {
