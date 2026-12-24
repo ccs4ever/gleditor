@@ -18,13 +18,20 @@ ViewCoordinator::ViewCoordinator(
       bridgeCoordinator_(bridgeCoordinator), satelloids_(satelloids),
       renderer_(std::move(renderer)), state_(std::move(state)) {}
 
-void ViewCoordinator::setViewMode(const ViewMode mode) {
+void ViewCoordinator::setViewMode(const ViewMode mode, const bool chosen) {
+  chosen_ = chosen_ || chosen;
   if (mode_ == mode) {
     return;
   }
   mode_ = mode;
   apply();
   if (modeChanged_) modeChanged_(mode_);
+}
+
+void ViewCoordinator::openSliceOnly() {
+  if (!chosen_) {
+    setViewMode(ViewMode::ZigzagOnly, false);
+  }
 }
 
 void ViewCoordinator::cycleViewMode() {

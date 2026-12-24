@@ -52,6 +52,8 @@ parseViewMode(std::string_view str) noexcept {
 
 struct CliOptions {
   ViewMode viewMode{ViewMode::Unified};
+  /// --view was given, or the program is the one-view xudu or zigzag name.
+  bool viewModeChosen{false};
   std::string storePath{"xanadoc"};
   std::string slicePath;
   std::string lensPath; ///< a filesystem path or sql: URI to project

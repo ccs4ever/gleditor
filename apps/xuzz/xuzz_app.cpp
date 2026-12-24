@@ -1984,7 +1984,7 @@ int XuzzApp::run(const int argc, char **argv) {
           keyboardPane.leaveZigzag(true);
         }
       });
-  viewCoordinator.setViewMode(opts.viewMode);
+  viewCoordinator.setViewMode(opts.viewMode, opts.viewModeChosen);
   views.cellSourceEntry =
       [&bindZigzag, zigzagPresentation, &keyboardPane, &viewCoordinator,
        &showZigzagFocus](RenderState &rState, const std::size_t index,
@@ -1992,7 +1992,7 @@ int XuzzApp::run(const int argc, char **argv) {
         keyboardPane.enterZigzag();
         bindZigzag(rState, index, site.version);
         if (viewCoordinator.viewMode() == ViewMode::XanadocOnly)
-          viewCoordinator.setViewMode(ViewMode::Unified);
+          viewCoordinator.setViewMode(ViewMode::Unified, false);
         zigzagPresentation->focusCell(site.cell);
         showZigzagFocus();
       };
@@ -2001,7 +2001,7 @@ int XuzzApp::run(const int argc, char **argv) {
       [&bridgeCoordinator, &keyboardPane, &showZigzagFocus,
        &viewCoordinator](const zigzag::CellRef cell, xanadu::Extent) {
         if (viewCoordinator.viewMode() == ViewMode::XanadocOnly)
-          viewCoordinator.setViewMode(ViewMode::Unified);
+          viewCoordinator.setViewMode(ViewMode::Unified, false);
         bridgeCoordinator.onDocumentLinkActivated(cell);
         keyboardPane.enterZigzag();
         showZigzagFocus();
@@ -2648,7 +2648,9 @@ int XuzzApp::run(const int argc, char **argv) {
         });
   };
   const auto showSliceOf = [&session, &views, &bindZigzag, &renderer,
+                            &viewCoordinator,
                             enterSlice](const std::size_t storeIndex) {
+    viewCoordinator.openSliceOnly();
     renderer->runWithState([&session, &views, &bindZigzag, enterSlice,
                             storeIndex](RenderState &rState) {
       const auto &opened = session->store(storeIndex);
