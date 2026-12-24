@@ -101,16 +101,14 @@ hostileBounds(const std::int64_t fallback,
 /// lists every such row. @p ceiling is a max the row already had (four times
 /// the default for a recursion over hostile input): the stack budget may only
 /// lower a max, never raise one.
-[[nodiscard]] consteval LimitBounds
-nativeDepthBounds(const std::int64_t bytesPerLevel,
-                  const std::int64_t defaultDepth = 0,
-                  const std::int64_t ceiling = std::numeric_limits<std::int64_t>::max()) {
+[[nodiscard]] consteval LimitBounds nativeDepthBounds(
+    const std::int64_t bytesPerLevel, const std::int64_t defaultDepth = 0,
+    const std::int64_t ceiling = std::numeric_limits<std::int64_t>::max()) {
   return {.min = 1,
-          .max = std::min(ceiling,
-                          std::max(static_cast<std::int64_t>(
-                                       kNativeStackBudgetBytes) /
-                                       bytesPerLevel,
-                                   defaultDepth))};
+          .max = std::min(ceiling, std::max(static_cast<std::int64_t>(
+                                                kNativeStackBudgetBytes) /
+                                                bytesPerLevel,
+                                            defaultDepth))};
 }
 
 namespace detail {

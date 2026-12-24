@@ -457,7 +457,8 @@ inline constexpr std::array kSyntaxLimitRows{
         limit::syntaxMaxArtifactNesting, "levels",
         "container nesting one sealed artifact may have; the decoder "
         "recurses, so it is bounded by the bencode decoder's own depth",
-        "native stack grows with the depth", xanadu::nativeDepthBounds(2048, 0, 128)),
+        "native stack grows with the depth",
+        xanadu::nativeDepthBounds(2048, 0, 128)),
     xanadu::limitRow<&SyntaxLimits::dimensionNameBytes>(
         limit::syntaxMaxDimensionName, "bytes",
         "the length of a dimension name in a sealed artifact"),
