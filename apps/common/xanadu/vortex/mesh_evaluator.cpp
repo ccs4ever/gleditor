@@ -740,9 +740,16 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
     // before exposing an answer. Scratch limits alone do not cover quotations.
     std::unordered_set<CellRef> visited;
     std::vector<CellRef> pending;
-    auto enqueue = [&](CellRef cell) {
+    // A cell the arena began with (the library's, or a dimension of the core)
+    // is no part of the answer: it is read where the answer names it, and what
+    // a program linked to it is followed, but not its place in the library.
+    const auto given = [&](const CellRef cell) {
+      return (cell & ephemeralBit) != 0 && (cell & ~ephemeralBit) < genesis;
+    };
+    std::size_t counted = 0;
+    auto enqueue        = [&](CellRef cell) {
       if (cell != noCell && visited.insert(cell).second) {
-        if (visited.size() > budget.maxCells)
+        if (!given(cell) && ++counted > budget.maxCells)
           throw std::runtime_error("Result graph cell budget exhausted");
         pending.push_back(cell);
       }
@@ -759,11 +766,10 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
         bytes += static_cast<std::size_t>(span.length);
       }
       if (auto target = arena.handleTarget(cell)) enqueue(*target);
-      for (const auto &edge : arena.dimensionsOf(cell)) {
-        enqueue(edge.dim);
-        enqueue(edge.pos);
-        enqueue(edge.neg);
-      }
+      const bool library = given(cell);
+      for (const auto &edge : arena.dimensionsOf(cell))
+        for (const CellRef next : {edge.dim, edge.pos, edge.neg})
+          if (!library || !given(next)) enqueue(next);
     }
     return EvaluatedValue{.context = std::move(context), .root = root};
   } catch (const std::exception &error) {
