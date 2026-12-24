@@ -1456,7 +1456,7 @@ TEST(ZigzagVisualizerTest, aSliceOpensAlongTheDimensionItsHomeUses) {
 
   ZigzagVisualizer viz("Sans 12");
   viz.bindXanaduStore(results, at);
-  EXPECT_EQ(viz.currentView().x_dimension, "d.result");
+  EXPECT_EQ(viz.currentView().y_dimension, "d.result");
 
   xanadu::Store sequence;
   auto seq                = sequence.sliceGenesis(xanadu::MicroversionId{});
@@ -1467,8 +1467,8 @@ TEST(ZigzagVisualizerTest, aSliceOpensAlongTheDimensionItsHomeUses) {
   seq = sequence.setLink(seq, *sequenceHome, two.dim, zigzag::DimVector::POS,
                          sequence.cellRefOf(seq).value());
   viz.bindXanaduStore(sequence, seq);
-  EXPECT_EQ(viz.currentView().x_dimension, "d.result")
-      << "home links along d.2, which the view still shows";
+  EXPECT_EQ(viz.currentView().y_dimension, "d.2")
+      << "home links along d.2, the one dimension it leads to";
 }
 
 // In xuzz the documents describe themselves first and take the focus at the

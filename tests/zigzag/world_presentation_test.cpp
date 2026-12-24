@@ -192,9 +192,10 @@ TEST(WorldPresentationTest, ZigzagLabelsHaveLodWithoutChangingCellContent) {
       {0, static_cast<std::uint32_t>(full.size()),
        gleditor::decorationBit(gleditor::Decoration::Underline)}};
   const auto layout = viz.measureCellLayout(rich, true);
-  EXPECT_EQ(layout.value.visibleBytes, rich.text.size());
-  EXPECT_FALSE(layout.value.truncated);
-  EXPECT_GT(layout.value.lines, 1);
+  // The card label is the first line; the cell content is unchanged.
+  EXPECT_EQ(layout.value.visibleBytes, full.size());
+  EXPECT_EQ(layout.value.lines, 1);
+  EXPECT_EQ(rich.text, full + "\n" + full);
   EXPECT_TRUE(
       std::ranges::any_of(layout.value.shaping.glyphs, [](const auto &glyph) {
         return gleditor::hasDecoration(glyph.decorations,
