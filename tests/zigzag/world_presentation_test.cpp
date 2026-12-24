@@ -349,3 +349,57 @@ TEST(WorldPresentationTest, NoCardIsBlankInANarrowSliceOnlyWindow) {
     }
   }
 }
+
+// Cards of the slice alone stay out of the bars along the window's edges and
+// the minimap: a card that would not fit is left out, never half under one.
+TEST(WorldPresentationTest, SliceCardsStayClearOfChromeAndTheMinimap) {
+  for (const int width : {480, 640, 800, 1400}) {
+    for (const float fontScale : {1.F, 1.5F}) {
+      WorldRecordingDevice device;
+      RenderState state(&device);
+      zigzag::ZigzagVisualizer viz("");
+      viz.setHasKeyboard(false);
+      constexpr int height = 700;
+      const float minimapW = std::min(220.F, width * 0.35F);
+      const gleditor::ui::Rect minimap{16.F, 48.F, minimapW, 160.F};
+      viz.setKeepClearResolver([minimap](const gleditor::ui::UiMetrics &) {
+        return std::vector{minimap};
+      });
+      viz.deviceReady(device, {});
+      const float half      = Doc::pixelsToWorld;
+      const auto projection = glm::ortho(
+          -0.5F * width * half, 0.5F * width * half, -0.5F * height * half,
+          0.5F * height * half, -1000.F, 1000.F);
+      ch::Timeline timeline;
+      const gleditor::ScreenInsets bars{.top = 158.F, .bottom = 40.F};
+      gleditor::FrameContext ctx{.state          = state,
+                                 .viewProjection = projection,
+                                 .screenWidth    = width,
+                                 .screenHeight   = height,
+                                 .timeline       = timeline,
+                                 .settledChrome  = bars,
+                                 .metrics        = {.fontScale    = fontScale,
+                                                    .screenWidth  = width,
+                                                    .screenHeight = height}};
+      for (unsigned i = 0; i < 40; ++i) {
+        state.beginPickScene();
+        ctx.chrome = {};
+        viz.drawFrame(ctx);
+      }
+      const auto drawn = viz.drawnCardBounds();
+      EXPECT_FALSE(drawn.empty()) << width << " x" << fontScale;
+      for (const auto &card : drawn) {
+        EXPECT_GE(card.bottom, bars.bottom - .5F) << width;
+        EXPECT_LE(card.bottom + card.height, height - bars.top + .5F) << width;
+        EXPECT_GE(card.left, -.5F);
+        EXPECT_LE(card.left + card.width, width + .5F);
+        const bool overlaps = card.left < minimap.left + minimap.width &&
+                              minimap.left < card.left + card.width &&
+                              card.bottom < minimap.bottom + minimap.height &&
+                              minimap.bottom < card.bottom + card.height;
+        EXPECT_FALSE(overlaps) << width << " x" << fontScale;
+      }
+      ASSERT_TRUE(viz.projectedCell(focusedCell(viz)));
+    }
+  }
+}

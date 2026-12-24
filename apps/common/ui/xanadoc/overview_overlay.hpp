@@ -60,6 +60,14 @@ public:
     markRevision = std::move(revision);
   }
   void toggle();
+  /// The screen rectangle the panel covers while it is shown, for what must
+  /// keep clear of it.
+  [[nodiscard]] std::optional<gleditor::ui::Rect>
+  occupiedBounds(const gleditor::ui::UiMetrics &metrics) const {
+    const std::scoped_lock lock(guard);
+    if (!isVisible()) return std::nullopt;
+    return panelBounds(config, metrics);
+  }
   [[nodiscard]] static gleditor::ui::Rect
   panelBounds(const xanadu::OverviewConfig &, const gleditor::ui::UiMetrics &);
   void describe(gleditor::a11y::Builder &) override;

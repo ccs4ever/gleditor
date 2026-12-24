@@ -220,6 +220,7 @@ void ZigzagVisualizer::adoptDocument(
     const std::unordered_map<CellID, XanaduProjectionProvenance>
         *const origins) {
   structure_name_     = doc.meta.name.empty() ? sourcePath : doc.meta.name;
+  pan_                = {0.0F, 0.0F};
   current_slice_path_ = std::move(sourcePath);
   current_view_       = doc.view;
 
@@ -1812,6 +1813,35 @@ void ZigzagVisualizer::refreshTypography(const gleditor::FrameContext &ctx) {
   drawnModelRevision_ = hudRevision_ = 0;
 }
 
+std::vector<gleditor::ui::Rect> ZigzagVisualizer::drawnCardBounds() const {
+  std::vector<gleditor::ui::Rect> out;
+  for (const auto &[id, plane] : projectedCells_) {
+    const auto mask = labelMasks_.find(id);
+    if (mask != labelMasks_.end() && (mask->second & 16) == 0)
+      out.push_back(plane.bounds);
+  }
+  return out;
+}
+
+bool ZigzagVisualizer::clearOfChrome(const gleditor::ui::Rect &card,
+                                     const float widthPx,
+                                     const float heightPx) const {
+  if (!clearArea_) return true;
+  const auto &area = *clearArea_;
+  // Clipped by the window itself: the card runs off the edge.
+  if (card.width + 0.5F < widthPx || card.height + 0.5F < heightPx)
+    return false;
+  if (card.left < area.left - 0.5F || card.bottom < area.bottom - 0.5F ||
+      card.left + card.width > area.left + area.width + 0.5F ||
+      card.bottom + card.height > area.bottom + area.height + 0.5F)
+    return false;
+  return std::ranges::none_of(keepClear_, [&](const gleditor::ui::Rect &r) {
+    return card.left < r.left + r.width && r.left < card.left + card.width &&
+           card.bottom < r.bottom + r.height &&
+           r.bottom < card.bottom + card.height;
+  });
+}
+
 std::optional<ui::ProjectedPlane>
 ZigzagVisualizer::projectedCell(CellRef cell) const {
   const auto found = projectedCells_.find(cell);
@@ -1850,15 +1880,75 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
     }
     presentation_transform_ = *transform;
     presentation_origin_    = glm::vec3(presentation_transform_[3]);
+    clearArea_.reset();
     applyReadableScale(ctx, true);
   } else {
     // No page to sit on (the slice alone): the cards are still scaled until a
     // line of their text is readable, about the origin the camera looks at,
     // so a narrow window shows fewer, readable cards and never blank ones.
-    presentation_transform_ =
-        glm::translate(glm::mat4{1.0F}, presentation_origin_) *
-        glm::scale(glm::mat4{1.0F}, glm::vec3{Doc::pixelsToWorld});
-    applyReadableScale(ctx, false);
+    // The area they may draw in is the window less the chrome along its edges
+    // and what else sits over it; the slice scrolls to keep the focused card
+    // there, and a card that would not fit is left out rather than half
+    // hidden under a bar.
+    auto metrics         = ctx.metrics;
+    metrics.screenWidth  = ctx.screenWidth;
+    metrics.screenHeight = ctx.screenHeight;
+    metrics.chrome       = {
+              .top    = std::max({ctx.chrome.top, ctx.settledChrome.top}),
+              .bottom = std::max({ctx.chrome.bottom, ctx.settledChrome.bottom}),
+              .left   = std::max({ctx.chrome.left, ctx.settledChrome.left}),
+              .right  = std::max({ctx.chrome.right, ctx.settledChrome.right})};
+    clearArea_       = metrics.pixelSafeArea();
+    keepClear_       = keepClearResolver_ ? keepClearResolver_(metrics)
+                                          : std::vector<gleditor::ui::Rect>{};
+    const auto place = [&] {
+      presentation_transform_ =
+          glm::translate(glm::mat4{1.0F}, presentation_origin_) *
+          glm::translate(glm::mat4{1.0F}, glm::vec3{pan_.x, pan_.y, 0.0F}) *
+          glm::scale(glm::mat4{1.0F}, glm::vec3{Doc::pixelsToWorld});
+      applyReadableScale(ctx, false);
+    };
+    place();
+    if (const auto focus = accursed_cell_focus_
+                               ? visible_cells_.find(*accursed_cell_focus_)
+                               : visible_cells_.end();
+        visible_cells_.end() != focus && clearArea_->width > 0.0F &&
+        clearArea_->height > 0.0F) {
+      const auto toPixels = [&](const glm::vec3 &at) {
+        const auto clip =
+            ctx.viewProjection * presentation_transform_ * glm::vec4(at, 1.0F);
+        return clip.w > 0.0F ? std::optional{glm::vec2{
+                                   (clip.x / clip.w * 0.5F + 0.5F) *
+                                       static_cast<float>(ctx.screenWidth),
+                                   (clip.y / clip.w * 0.5F + 0.5F) *
+                                       static_cast<float>(ctx.screenHeight)}}
+                             : std::nullopt;
+      };
+      const auto &at     = focus->second.current_pos;
+      const auto &layout = cellLayout(focus->first, focus->second, true);
+      const auto here    = toPixels(at);
+      const auto right   = toPixels(at + glm::vec3{1.0F, 0.0F, 0.0F});
+      const auto up      = toPixels(at + glm::vec3{0.0F, 1.0F, 0.0F});
+      if (here && right && up && std::abs(right->x - here->x) > 1e-4F &&
+          std::abs(up->y - here->y) > 1e-4F) {
+        const float halfW = std::abs(right->x - here->x) * layout.width * 0.5F;
+        const float halfH = std::abs(up->y - here->y) * layout.height * 0.5F;
+        const auto &area  = *clearArea_;
+        const bool inside = here->x - halfW >= area.left &&
+                            here->x + halfW <= area.left + area.width &&
+                            here->y - halfH >= area.bottom &&
+                            here->y + halfH <= area.bottom + area.height;
+        if (!inside) {
+          const glm::vec2 target{area.left + area.width * 0.5F,
+                                 area.bottom + area.height * 0.5F};
+          // The pan is in world units; a local unit is this many of them.
+          const float world = Doc::pixelsToWorld * readable_scale_;
+          pan_.x += (target.x - here->x) / (right->x - here->x) * world;
+          pan_.y += (target.y - here->y) / (up->y - here->y) * world;
+          place();
+        }
+      }
+    }
   }
   if (presentationOriginResolver_) {
     if (const auto origin = presentationOriginResolver_();
@@ -1989,6 +2079,11 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
       if (visible(layout.title, captionFont_)) mask |= 1;
       if (visible(layout.value, valueFont_)) mask |= 2;
       if (visible(layout.badge, captionFont_)) mask |= 4;
+      const bool isFocus = accursed_cell_focus_ && id == *accursed_cell_focus_;
+      if (!isFocus &&
+          !clearOfChrome(plane->bounds, plane->widthPx, plane->heightPx)) {
+        mask = 16; // drawn nowhere: not half under a bar
+      }
     } else if (projectedCells_.erase(id))
       ++projectionRevision_;
     const auto found = labelMasks_.find(id);
@@ -2117,6 +2212,9 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
     for (const auto *entry : drawOrder) {
       const auto &[id, cell] = *entry;
       if (!shown(cell)) continue;
+      if (const auto mask = labelMasks_.find(id);
+          mask != labelMasks_.end() && (mask->second & 16) != 0)
+        continue;
       worldCanvas_->setTag(render::tagKindOverlay,
                            static_cast<std::uint32_t>(id));
       ancillaryCanvas_->setTag(render::tagKindOverlay,

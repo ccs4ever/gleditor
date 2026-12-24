@@ -429,6 +429,14 @@ public:
     presentationOriginResolver_ = std::move(resolver);
     return this;
   }
+  /// Screen rectangles (pixels, origin bottom left) other things occupy, such
+  /// as the minimap. The slice alone draws no card across one.
+  using KeepClearResolver = std::function<std::vector<gleditor::ui::Rect>(
+      const gleditor::ui::UiMetrics &)>;
+  ZigzagVisualizer *setKeepClearResolver(KeepClearResolver resolver) {
+    keepClearResolver_ = std::move(resolver);
+    return this;
+  }
   [[nodiscard]] glm::vec3 presentationOrigin() const noexcept {
     return presentation_origin_;
   }
@@ -678,6 +686,8 @@ public:
   [[nodiscard]] std::optional<gleditor::ui::ProjectedPlane>
   projectedCell(CellRef cell) const;
   [[nodiscard]] std::size_t visibleWorldLabelCount() const;
+  /// Screen bounds of every card drawn, for the slice alone as for any view.
+  [[nodiscard]] std::vector<gleditor::ui::Rect> drawnCardBounds() const;
 
 private:
   void refreshCellLayouts();
@@ -728,6 +738,20 @@ private:
   glm::mat4 presentation_transform_{1.0F};
   PresentationTransformResolver presentationTransformResolver_;
   PresentationOriginResolver presentationOriginResolver_;
+  KeepClearResolver keepClearResolver_;
+  /// Where the slice alone may draw: the window less the chrome claimed along
+  /// its edges, and the rectangles to keep clear. Empty when cards sit on a
+  /// page instead.
+  std::optional<gleditor::ui::Rect> clearArea_;
+  std::vector<gleditor::ui::Rect> keepClear_;
+  /// How far the slice alone is scrolled, in world units, to keep the
+  /// focused card inside clearArea_.
+  glm::vec2 pan_{0.0F, 0.0F};
+  /// Whether a card projected to @p card (clipped to the window; @p widthPx by
+  /// @p heightPx before clipping) lies wholly in clearArea_, over no
+  /// keepClear_.
+  [[nodiscard]] bool clearOfChrome(const gleditor::ui::Rect &card,
+                                   float widthPx, float heightPx) const;
   float depth_tier_{0.0F};
   float depth_tier_opacity_{1.0F};
   xanadu::ZigzagPresentationConfig presentation_config_{};
