@@ -189,34 +189,6 @@ lower::Lowered<lower::Operand> listOfStream(lower::LowerContext &ctx,
   return lower::Operand(acc.cell, lower::Evaluation::Whnf);
 }
 
-/// The first Data export @p import binds (a value whose code a module's
-/// closure would copy), or nullopt when it binds only Routines and
-/// Generators, which a module calls through a LinkedCall. An unknown module
-/// binds nothing here: lowering refuses it by name.
-std::optional<std::string> importedValue(zigzag::vortex::VortexCore &core,
-                                         const zigzag::vortex::VortexVM &vm,
-                                         const ImportDecl &import) {
-  const auto dims = abi::findModuleDimensions(core);
-  if (!dims) return std::nullopt;
-  const auto module = abi::findModuleByPath(core, import.modulePath);
-  if (!module)
-    return import.modulePath == lower::preludePath
-               ? std::optional<std::string>{"std:fun"}
-               : std::nullopt;
-  const auto info = abi::readModuleInfo(vm, *dims, *module);
-  if (!info) return std::nullopt;
-  for (const auto &exported : info->exports) {
-    const auto *name = std::get_if<std::string>(&exported.key);
-    if (name == nullptr) continue;
-    if (!import.names.empty() &&
-        std::ranges::find(import.names, *name) == import.names.end())
-      continue;
-    if (exported.kind == abi::SymbolKind::Data || carriesValue(exported))
-      return *name;
-  }
-  return std::nullopt;
-}
-
 /// Whether a call of @p link answers with a stream, which VLACE sees as a
 /// list: a closure always does, a frame when its one result port is a stream.
 bool answersWithStream(const zigzag::vortex::VortexVM &vm,
@@ -421,10 +393,37 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
         });
     // A constructor is unqualified even under an alias: `C.Some` is not a
     // form the parser reads.
-    if (constructor)
+    if (constructor) {
       ctx.state().ctors().declare(readConstructor(core, *entry));
-    else
+    } else if (modules(ctx).building) {
+      // A module's code never holds a dependency's cell (core §6.5): each use
+      // reads the value through a LinkedValue whose binding the loader
+      // resolves, and gets the very value a plain import binds, still lazy.
+      const auto id = abi::recordedModuleId(core, *dims, *module);
+      if (!id)
+        return fail(
+            CompileError::UnknownModule,
+            "the module at \"" + d.modulePath + "\" records no module id", loc);
+      bindLinkedTopLevel(
+          ctx, bound,
+          [id = *id, key = *name, path = d.modulePath,
+           payload = std::string{value ? valuePayload : std::string_view{}}](
+              LowerContext &c) -> Lowered<Operand> {
+            const CellRef holder = c.arena().makeCell();
+            const auto out       = c.newRegister();
+            emitOp(
+                c, OpcodeKind::LinkedValue, "#LINKED_VALUE " + path + " " + key,
+                {c.emitConstant(CellValue{zigzag::vortex::kLinkedValueLinked})
+                     .cell,
+                 holder, c.emitConstant(CellValue{payload}).cell},
+                {out.cell});
+            modules(c).sites.push_back(
+                {.holder = holder, .id = id, .key = key});
+            return Operand(out.cell, Evaluation::Unknown);
+          });
+    } else {
       bindTopLevel(ctx, bound, *entry);
+    }
     boundNames.insert(*name);
   }
   for (const auto &name : selected)
@@ -439,22 +438,9 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
 std::expected<abi::ModuleBuilder, EvalError>
 Compiler::moduleOf(const Program &prog, std::string path,
                    std::string versionLabel) {
-  // An importing module's closure would take its dependency's code: the
-  // walk stops only at a module cell, not at another module's definitions.
-  // A call of another module's Routine or Generator copies nothing: it is a
-  // LinkedCall the loader binds (OAF-23), so an import of code alone builds.
-  for (const auto &decl : prog.decls) {
-    const auto *import = std::get_if<ImportDecl>(&decl);
-    if (import == nullptr || import->modulePath == builtinXanaduPath) continue;
-    if (const auto value = importedValue(core_, vm_, *import))
-      return std::unexpected(EvalError{
-          .code   = CompileError::NotExportable,
-          .detail = "vlace: module: a module that imports the value " + *value +
-                    " of \"" + import->modulePath +
-                    "\" is not built yet; its closure would copy the "
-                    "dependency's code",
-          .loc = {}});
-  }
+  // An import copies nothing into the module's closure: a call of another
+  // module's code is a LinkedCall and a read of its value a LinkedValue, each
+  // bound by the loader (OAF-23).
   // A fresh lowering state over the same core and VM, so the op enumeration
   // is this program's code and the kernel frames it calls, whatever this
   // compiler lowered before; equal programs give equal ids.
@@ -513,6 +499,7 @@ Compiler::lowerModule(const Program &prog, std::string path,
     }
     std::vector<std::pair<std::string, CellRef>> values;
     std::unordered_map<std::string, CellRef> callables;
+    std::unordered_map<std::string, CellRef> functionValues;
     for (const auto &name : functions) {
       auto cell = lower::exportTopLevel(ctx, name, {});
       if (!cell) return std::unexpected(cell.error());
@@ -523,6 +510,9 @@ Compiler::lowerModule(const Program &prog, std::string path,
         auto callable = lower::exportCallable(ctx, name, arity->second, {});
         if (!callable) return std::unexpected(callable.error());
         callables.emplace(name, *callable);
+        auto function = lower::exportFunctionValue(ctx, name, {});
+        if (!function) return std::unexpected(function.error());
+        functionValues.emplace(name, *function);
       }
     }
 
@@ -561,7 +551,7 @@ Compiler::lowerModule(const Program &prog, std::string path,
             abi::PayloadBlock{.namespaceId = std::string{valuePayload},
                               .version     = valuePayloadVersion,
                               .required    = false,
-                              .root        = cell,
+                              .root        = functionValues.at(name),
                               .opaque      = std::nullopt});
       }
       withTypes(exported, name);

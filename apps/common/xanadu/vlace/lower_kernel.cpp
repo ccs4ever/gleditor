@@ -323,6 +323,8 @@ struct TopLevel {
   std::optional<EvalError> failure;
   std::optional<CellRef>
       function; ///< the closure root, once a function is built
+  /// An import reached through a link at each use (bindLinkedTopLevel).
+  LinkedUse linked;
 };
 
 struct KernelState {
@@ -953,7 +955,8 @@ Lowered<void> lowerValueDecl(LowerContext &ctx, const ValueDecl &d,
                        .phase    = Phase::Declared,
                        .decl     = std::move(copy),
                        .failure  = std::nullopt,
-                       .function = std::nullopt});
+                       .function = std::nullopt,
+                       .linked   = {}});
   return {};
 }
 
@@ -1037,6 +1040,7 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     entry.phase = Phase::Ready;
     entry.decl.reset();
   }
+  if (entry.linked) return entry.linked(ctx);
   switch (entry.phase) {
   case Phase::Failed:
     return std::unexpected(*entry.failure);
@@ -1079,6 +1083,21 @@ Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
   if (auto built = topLevelOperand(ctx, name); built && !*built)
     return std::unexpected(built->error());
   return top.at(std::string(name)).cell;
+}
+
+Lowered<CellRef> exportFunctionValue(LowerContext &ctx,
+                                     const std::string_view name,
+                                     const SourceLocation loc) {
+  auto function = topLevelOperand(ctx, name);
+  if (!function)
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  if (!*function) return std::unexpected(function->error());
+  const auto &entry = kernel(ctx).top.at(std::string(name));
+  if (!entry.function)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) + "' is not a function", loc);
+  return *entry.function;
 }
 
 Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
@@ -1184,7 +1203,18 @@ void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
                                             .phase    = Phase::Ready,
                                             .decl     = nullptr,
                                             .failure  = std::nullopt,
-                                            .function = std::nullopt});
+                                            .function = std::nullopt,
+                                            .linked   = {}});
+}
+
+void bindLinkedTopLevel(LowerContext &ctx, std::string name, LinkedUse use) {
+  kernel(ctx).top.insert_or_assign(std::move(name),
+                                   TopLevel{.cell     = zigzag::noCell,
+                                            .phase    = Phase::Ready,
+                                            .decl     = nullptr,
+                                            .failure  = std::nullopt,
+                                            .function = std::nullopt,
+                                            .linked   = std::move(use)});
 }
 
 Lowered<Operand> captureOperand(LowerContext &ctx, const ScopeHit &hit,

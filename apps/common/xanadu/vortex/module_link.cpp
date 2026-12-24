@@ -109,12 +109,19 @@ Result<LinkSite> readLinkSite(const VortexCore &core,
   return site;
 }
 
-Result<ResolvedLink> resolveLink(const VortexVM &vm,
-                                 const ModuleDimensions &dims,
-                                 const CellRef binding,
-                                 const RevocationList::Snapshot *revocations) {
-  const auto &core = vm.core();
-  auto site        = readLinkSite(core, dims, binding);
+namespace {
+
+/// The module @p binding links, once the version rule and @p revocations
+/// pass: the generation current at the dependency's path and not revoked.
+struct CurrentTarget {
+  LinkSite site;
+  CellRef module{noCell};
+};
+[[nodiscard]] Result<CurrentTarget>
+currentTarget(const VortexCore &core, const ModuleDimensions &dims,
+              const CellRef binding,
+              const RevocationList::Snapshot *revocations) {
+  auto site = readLinkSite(core, dims, binding);
   if (!site) return std::unexpected(std::move(site.error()));
 
   const auto module = findModuleById(core, dims, site->target);
@@ -139,8 +146,78 @@ Result<ResolvedLink> resolveLink(const VortexVM &vm,
     return std::unexpected(
         linkFault(*site, LinkRefusal::Superseded, current, {}, path));
   }
+  return CurrentTarget{.site = std::move(*site), .module = *module};
+}
 
-  return resolveCallTarget(vm, dims, *module, site->key, site->callerPath);
+} // namespace
+
+Result<ResolvedLink> resolveLink(const VortexVM &vm,
+                                 const ModuleDimensions &dims,
+                                 const CellRef binding,
+                                 const RevocationList::Snapshot *revocations) {
+  auto target = currentTarget(vm.core(), dims, binding, revocations);
+  if (!target) return std::unexpected(std::move(target.error()));
+  return resolveCallTarget(vm, dims, target->module, target->site.key,
+                           target->site.callerPath);
+}
+
+Result<CellRef> exportValue(const VortexCore &core,
+                            const ModuleDimensions &dims, const CellRef module,
+                            const ExportKey &key,
+                            const std::string_view payload,
+                            const std::string &caller) {
+  const std::string path = core.arena().textOf(module);
+  auto symbol            = resolveExport(core, dims, module, key);
+  if (!symbol) return std::unexpected(std::move(symbol.error()));
+  const auto root = payload.empty() ? exportEntry(core, *symbol)
+                                    : payloadRoot(core, dims, *symbol, payload);
+  if (!root)
+    return std::unexpected(fault(
+        FaultKind::Unsupported,
+        caller + " links the value of " + keyName(key) + " of " + path +
+            (payload.empty()
+                 ? std::string{", which names no definition"}
+                 : ", which carries no " + std::string{payload} + " payload")));
+  return *root;
+}
+
+Result<CellRef> resolveValueLink(const VortexCore &core,
+                                 const ModuleDimensions &dims,
+                                 const CellRef binding,
+                                 const std::string_view payload,
+                                 const RevocationList::Snapshot *revocations) {
+  auto target = currentTarget(core, dims, binding, revocations);
+  if (!target) return std::unexpected(std::move(target.error()));
+  return exportValue(core, dims, target->module, target->site.key, payload,
+                     target->site.callerPath);
+}
+
+std::vector<ValueSite> valueSitesOf(const VortexCore &core,
+                                    const ModuleDimensions &dims,
+                                    const CellRef module) {
+  std::vector<ValueSite> out;
+  const auto &arena = core.arena();
+  const auto record =
+      arena.linked(module, dims[ModuleDim::Ops], DimVector::POS);
+  if (!record) return out;
+  for (auto member = arena.linked(*record, core.dims().values, DimVector::POS);
+       member;
+       member = arena.linked(*member, core.dims().step, DimVector::POS)) {
+    const auto op = arena.handleTarget(*member);
+    if (!op || arena.asInt64(*op) !=
+                   static_cast<std::int64_t>(OpcodeKind::LinkedValue))
+      continue;
+    const auto inputs = core.inputsOf(*op);
+    if (inputs.size() < 3) continue;
+    const auto target = core.referenceTarget(inputs[1]);
+    const auto flags  = arena.asInt64(inputs[0]);
+    if (!target || !flags) continue;
+    out.push_back(ValueSite{.op      = *op,
+                            .flags   = *flags,
+                            .target  = *target,
+                            .payload = arena.textOf(inputs[2])});
+  }
+  return out;
 }
 
 Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,

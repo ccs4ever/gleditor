@@ -16,6 +16,7 @@
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/prelude.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -117,13 +118,28 @@ TEST(VlaceModuleTest, ALazyValueIsALiveThunkAndIsNotExported) {
   EXPECT_NE(refused.error().detail.find("live thunk"), std::string::npos);
 }
 
-TEST(VlaceModuleTest, AnImportingModuleIsNotBuiltYet) {
+// An importing module builds: it reads each imported value through a
+// LinkedValue whose binding the loader resolves, so its closure holds none of
+// the dependency's cells, and it requires ext.linked-calls.
+TEST(VlaceModuleTest, AnImportingModuleLinksTheValuesItUses) {
   Vlace f;
-  const auto refused =
+  const auto built =
       f.publish("import \"std:fun\";\ntwice xs = map (fn x => x * 2) xs;\n",
                 "lib:importer");
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code, CompileError::NotExportable);
+  ASSERT_TRUE(built) << built.error().detail;
+  const auto dims = abi::findModuleDimensions(f.core);
+  ASSERT_TRUE(dims);
+  const auto sites = abi::valueSitesOf(f.core, *dims, *built);
+  ASSERT_EQ(sites.size(), 1U);
+  EXPECT_EQ(sites.front().payload, "vlace.value");
+  const auto site = abi::readLinkSite(f.core, *dims, sites.front().target);
+  ASSERT_TRUE(site) << site.error().message;
+  EXPECT_EQ(site->key, abi::ExportKey{"map"});
+  const auto info = abi::readModuleInfo(f.vm, *dims, *built);
+  ASSERT_TRUE(info);
+  EXPECT_TRUE(std::ranges::any_of(info->extensions, [](const auto &e) {
+    return e.id == "ext.linked-calls";
+  }));
 }
 
 // Another frontend's code is called as a function of its arity (OAF-23); a

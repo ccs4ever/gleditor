@@ -147,6 +147,10 @@ struct InstanceBody {
   /// The predicate cells of the PredicateSet exports of this module and its
   /// dependencies, collected once here: a query's custom predicates (§7.6).
   std::vector<CellRef> predicates;
+  /// ext.linked-calls, LinkedValue: the root's own cell for each value cell
+  /// that a LinkedValue op of the closure asks an instance's copy of, made
+  /// blank when the root was, shared by every body of the root's closure.
+  std::shared_ptr<std::unordered_map<CellRef, CellRef>> values;
   /// ext.sandbox: shared by every body of the root's closure, so a call that
   /// enters through any of them runs under the root's profile and spends the
   /// root's quota (§4.4). Null for an instance with no sandbox.
@@ -615,13 +619,95 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
     std::vector<ModuleId> visiting;
     const Unwind unwind{*this, armed, nullptr};
-    auto body       = instantiateBody(set, found->second, made, visiting);
+    auto body = instantiateBody(set, found->second, made, visiting);
+    if (body)
+      if (auto refused = makeValueCells(**body))
+        body = std::unexpected(std::move(*refused));
     const auto used = sample(armed, 0);
     restore(armed, used, nullptr);
     if (!body) return body.error().message;
     if (auto failed = runInitializers(*body, {}))
       return "an initializer of " + id->hex() + " failed: " + failed->message;
     scratch.emplace(module, std::move(*body));
+    return std::nullopt;
+  }
+
+  /// Makes the blank cell @p root keeps for each value cell a LinkedValue op
+  /// of its closure asks an instance's copy of (ext.linked-calls), and shares
+  /// the table with every body of the closure. The first link that refuses,
+  /// or nothing.
+  [[nodiscard]] std::optional<Fault> makeValueCells(InstanceBody &root) {
+    auto table      = std::make_shared<std::unordered_map<CellRef, CellRef>>();
+    const auto list = shared->revocations;
+    const auto snapshot = list ? list->snapshot() : nullptr;
+    for (const auto &member : root.closure) {
+      if (member->installer) continue;
+      for (const auto &site : valueSitesOf(core(), *dims, member->module)) {
+        if ((site.flags & kLinkedValueInstance) == 0) continue;
+        CellRef value = site.target;
+        if ((site.flags & kLinkedValueLinked) != 0) {
+          auto resolved = resolveValueLink(core(), *dims, site.target,
+                                           site.payload, snapshot.get());
+          if (!resolved) return std::move(resolved.error());
+          value = *resolved;
+        }
+        if (!table->contains(value)) table->emplace(value, arena().makeCell());
+      }
+    }
+    for (const auto &member : root.closure) member->values = table;
+    return std::nullopt;
+  }
+
+  /// LinkedValue's answer (ext.linked-calls): the value @p target names, or
+  /// for a linked op the value of the export its binding row links, and with
+  /// kLinkedValueInstance the running instance's own cell for it. A plain
+  /// run's instance is the scratch instance whose closure holds the value.
+  std::optional<CellRef> linkValue(const std::int64_t flags,
+                                   const CellRef target,
+                                   const std::string_view payload) {
+    linkRefusal.reset();
+    if (!shared->extensions.has(kLinkedCallsExtension)) {
+      linkRefusal =
+          unsupportedExtension(std::string{kLinkedCallsExtension},
+                               "a linked value needs extension " +
+                                   std::string{kLinkedCallsExtension} +
+                                   ", which this runtime has not enabled");
+      return std::nullopt;
+    }
+    CellRef value = target;
+    if ((flags & kLinkedValueLinked) != 0) {
+      const auto list     = shared->revocations;
+      const auto snapshot = list ? list->snapshot() : nullptr;
+      auto resolved =
+          resolveValueLink(core(), *dims, target, payload, snapshot.get());
+      if (!resolved) {
+        linkRefusal = std::move(resolved.error());
+        return std::nullopt;
+      }
+      value = *resolved;
+    }
+    if ((flags & kLinkedValueInstance) == 0) return value;
+    if (!activeRoots.empty()) {
+      const auto &table = activeRoots.back()->values;
+      if (table)
+        if (const auto found = table->find(value); found != table->end())
+          return found->second;
+    } else {
+      for (const auto &[module, body] : scratch)
+        if (body->values)
+          if (const auto found = body->values->find(value);
+              found != body->values->end()) {
+            scratchUsed.insert(module);
+            return found->second;
+          }
+    }
+    linkRefusal = fault(
+        FaultKind::Unsupported,
+        activeRoots.empty()
+            ? "a plain run reads a module value that needs an instance, and "
+              "no scratch instance of its module was made for the run"
+            : "the running instance holds no copy of a module value its code "
+              "reads: the value came from outside its closure");
     return std::nullopt;
   }
 
@@ -740,14 +826,21 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// The first link of @p module that refuses now (§9.3: checked at publish,
   /// at instantiate and at every call), or nothing.
   [[nodiscard]] std::optional<Fault> linkRefusalOf(const CellRef module) {
-    const auto sites = linkSitesOf(core(), *dims, module);
-    if (sites.empty()) return std::nullopt;
+    const auto sites  = linkSitesOf(core(), *dims, module);
+    const auto values = valueSitesOf(core(), *dims, module);
+    if (sites.empty() && values.empty()) return std::nullopt;
     const auto list     = shared->revocations;
     const auto snapshot = list ? list->snapshot() : nullptr;
     for (const CellRef binding : sites)
       if (auto resolved = resolveLink(vm(), *dims, binding, snapshot.get());
           !resolved)
         return std::move(resolved.error());
+    for (const auto &site : values)
+      if ((site.flags & kLinkedValueLinked) != 0)
+        if (auto resolved = resolveValueLink(core(), *dims, site.target,
+                                             site.payload, snapshot.get());
+            !resolved)
+          return std::move(resolved.error());
     return std::nullopt;
   }
 
@@ -2809,6 +2902,9 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     std::vector<ModuleId> visiting;
     const Impl::Unwind unwind{impl, armed, nullptr};
     auto body = impl.instantiateBody(*snapshot, found->second, made, visiting);
+    if (body)
+      if (auto refused = impl.makeValueCells(**body))
+        body = std::unexpected(std::move(*refused));
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
     if (!body) return std::unexpected(std::move(body.error()));
@@ -4937,6 +5033,14 @@ Runtime::createContext(const ContextOptions &options) noexcept {
       if (!owner) return std::nullopt;
       return owner->resolveLinkedCall(binding);
     });
+    w.vm.setValueLinker(
+        [weak = std::weak_ptr<Context::Impl>(impl)](
+            const std::int64_t flags, const CellRef target,
+            const std::string_view payload) -> std::optional<CellRef> {
+          const auto owner = weak.lock();
+          if (!owner) return std::nullopt;
+          return owner->linkValue(flags, target, payload);
+        });
     w.vm.setImageLinkPlanner([weak = std::weak_ptr<Context::Impl>(impl)](
                                  const CellRef binding,
                                  const std::vector<CellValue> &arguments)

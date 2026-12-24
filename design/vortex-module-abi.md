@@ -3388,10 +3388,13 @@ As landed (OAF-17), the code differs from that plan in these places:
 - **The prelude is the module `std:fun`.** The first `import "std:fun"` on a core builds the prelude
   source as a module and publishes it there (`Compiler::installPrelude`); later imports find it. A
   program that does not import it does not see it.
-- **An importing module is not built yet.** The closure walk stops only at another module's module
-  cell, so a module whose code names an imported global would take the dependency's code into its
-  own closure. `moduleOf` refuses a program with an import as `NotExportable`; evaluation imports
-  work.
+- **An importing module links what it uses** (amended 2026-12-24, owner's choice of lazy shared
+  values). A module build lowers each use of an imported value, a VLACE function's `vlace.value` or
+  another module's `Data`, as a linked `LinkedValue` (extensions §9.3) whose binding the loader
+  resolves, so the module's closure holds none of the dependency's cells and the value it reads is
+  the same lazy value a plain import binds. A call of another frontend's code stays a `LinkedCall`.
+  An importing module therefore requires `ext.linked-calls`, and its code runs only where a context
+  links it: a VM with no value linker refuses the read by name.
 
 ### 11.7 Vlog and `std:logic`
 

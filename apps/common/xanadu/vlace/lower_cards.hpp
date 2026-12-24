@@ -149,6 +149,13 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 /// NotExportable: its thunk is a live one its first force writes.
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// The closure value of the top-level function @p name, built: the value a
+/// VLACE importer binds for it (`vlace.value`). A value, not a thunk, so a
+/// force answers it as it is and no memo's capture has to survive a copy of
+/// the module into another arena.
+[[nodiscard]] Lowered<zigzag::CellRef>
+exportFunctionValue(LowerContext &ctx, std::string_view name,
+                    SourceLocation loc);
 /// The closure descriptor of a callable form of the top-level function
 /// @p name of @p arity, for another frontend's call (§11.6, amended
 /// 2026-12-23): it takes each argument as a stream of one evaluated value,
@@ -162,6 +169,11 @@ exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 /// Binds @p name to @p thunk, an exported global of another module, as a
 /// built top-level: a use forces it like any global.
 void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
+/// Binds @p name to a value reached through a link at each use (a module
+/// build's import, OAF-23): @p use emits the read and answers its operand,
+/// unforced, so the module's code holds no cell of the dependency.
+using LinkedUse = std::function<Lowered<Operand>(LowerContext &)>;
+void bindLinkedTopLevel(LowerContext &ctx, std::string name, LinkedUse use);
 
 /// A variable bound outside the frame being lowered (`hit.frameDepth > 0`).
 /// Records the capture with ctx.addCapture and returns the register the

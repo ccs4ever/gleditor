@@ -151,6 +151,7 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::CellOfInt:
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
+  case OpcodeKind::LinkedValue:
     return OutputPublication::Reference;
   case OpcodeKind::BoxScalar:
   case OpcodeKind::CurrentTimestamp:
@@ -267,7 +268,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
   }
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
-      13U);
+      14U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::AtomicReference)],
             2U);

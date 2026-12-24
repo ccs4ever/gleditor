@@ -116,6 +116,37 @@ struct ImportTarget {
 [[nodiscard]] Result<CellRef> plainImageLink(VortexVM &vm,
                                              const ImportTarget &target);
 
+/// The value export @p key of @p module stands for: the root of its
+/// @p payload block, or, with no payload named, its definition entry. A
+/// LinkedValue's answer once the version rule has passed; @p caller names the
+/// importer in a refusal.
+[[nodiscard]] Result<CellRef> exportValue(const VortexCore &core,
+                                          const ModuleDimensions &dims,
+                                          CellRef module, const ExportKey &key,
+                                          std::string_view payload,
+                                          const std::string &caller);
+
+/// A linked LinkedValue's value (ext.linked-calls): @p binding resolved as
+/// resolveLink resolves it, then exportValue of the export it names.
+[[nodiscard]] Result<CellRef>
+resolveValueLink(const VortexCore &core, const ModuleDimensions &dims,
+                 CellRef binding, std::string_view payload,
+                 const RevocationList::Snapshot *revocations);
+
+/// One LinkedValue op of a module: its flags, the cell its operand 1 names
+/// (a binding row when the flags say linked) and its payload namespace.
+struct ValueSite {
+  CellRef op{noCell};
+  std::int64_t flags{0};
+  CellRef target{noCell};
+  std::string payload;
+};
+
+/// Every LinkedValue op of @p module, in op order.
+[[nodiscard]] std::vector<ValueSite> valueSitesOf(const VortexCore &core,
+                                                  const ModuleDimensions &dims,
+                                                  CellRef module);
+
 /// Every binding row of @p module's dependency records, in record order.
 [[nodiscard]] std::vector<CellRef> bindingRowsOf(const VortexCore &core,
                                                  const ModuleDimensions &dims,

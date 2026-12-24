@@ -1078,6 +1078,14 @@ public:
   [[nodiscard]] bool hasLinkResolver() const noexcept {
     return static_cast<bool>(linkResolver_);
   }
+  /// ext.linked-calls, LinkedValue: answers the op's flags, the cell its
+  /// operand 1 references and its payload namespace with the value cell, or
+  /// nullopt when the link does not resolve or the running instance holds no
+  /// copy of the value. Installed by the context, as the link resolver is;
+  /// none installed makes LinkedValue refuse by name.
+  using ValueLinker = std::function<std::optional<CellRef>(
+      std::int64_t flags, CellRef target, std::string_view payload)>;
+  VortexVM *setValueLinker(const ValueLinker &linker);
   /// Why an image call refused, and the steps it took before it did.
   struct ImageLinkFailure {
     std::string message;
@@ -1378,6 +1386,7 @@ private:
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
   const ContractExecutor *contractExecutor_{nullptr};
   LinkResolver linkResolver_;
+  ValueLinker valueLinker_;
   ImageLinkPlanner imageLinkPlanner_;
   PlainImagePreparer plainImagePreparer_;
   RunEndHook runEndHook_;
@@ -1416,6 +1425,11 @@ private:
   /// sentinel. Sets @p jumped when it does.
   ExecutionResult executeKeep(CellRef opcode, std::optional<CellRef> cursor,
                               bool &jumped);
+  /// ext.linked-calls, LinkedValue: asks the value linker for the value and
+  /// answers a reference to it in @p outputs.
+  ExecutionResult executeLinkedValue(CellRef opcode,
+                                     const std::vector<CellValue> &inputs,
+                                     std::vector<CellValue> &outputs);
   /// The live image calls on @p cursor, or nullptr.
   [[nodiscard]] const ImageCallStack *liveImageCalls(CellRef cursor) const;
   /// The choice depth below which the code running on the active cursor may

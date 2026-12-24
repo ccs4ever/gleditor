@@ -354,6 +354,14 @@ inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
 /// enables it with Runtime::enableExtension.
 inline constexpr std::string_view kLinkedCallsExtension = "ext.linked-calls";
 
+/// LinkedValue's flags (operand 0). Linked: operand 1 names a binding row of
+/// a dependency record, whose export's value is answered; otherwise it names
+/// a cell of the running module. Instance: the answer is the running
+/// instance's own copy of that cell, so a value with state (a lazy thunk that
+/// its first force writes) is never written where it is published.
+inline constexpr std::int64_t kLinkedValueLinked   = 1;
+inline constexpr std::int64_t kLinkedValueInstance = 2;
+
 /// The extension a module must require when a tail row of it may replace a
 /// Stream-result frame with a Cell-result callee (TAILGEN-b): the VM then
 /// returns the callee's result as a stream. It adds no row, so no opcode names
@@ -1562,6 +1570,18 @@ describe(const OpcodeKind kind) noexcept {
         .rawOperandSnapshot   = true,
         .meshRefusal = "a collection that outlives backtracking needs the VM",
         .extension   = kLinkedCallsExtension};
+  case OpcodeKind::LinkedValue: // 117
+    // Input 1 is a reference cell; the flags and the payload namespace are
+    // values. Its output is a reference to the value the linker answers.
+    return OpcodeInfo{.kind               = OpcodeKind::LinkedValue,
+                      .identifier         = "LinkedValue",
+                      .name               = "LINKED_VALUE",
+                      .in                 = exactly(3),
+                      .out                = exactly(1),
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .meshRefusal = "a linked value needs a module registry",
+                      .extension   = kLinkedCallsExtension};
   }
   return std::nullopt;
 }
