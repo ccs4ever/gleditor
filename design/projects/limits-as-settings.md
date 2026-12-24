@@ -1573,8 +1573,11 @@ lost the row on the way out; the vagent scalar compiler reported a depth stop un
 
 **For the owner.**
 
-1. The wasm build (emscripten stack about 64 KiB) cannot run any of this and is not supported by the
-   rule. Say if it must be.
+1. The wasm build: `packaging/wasm/build.sh` compiles `apps/common/xanadu/**` into the `xuzz`
+   target, so those parsers are in a wasm binary, run on emscripten's default 64 KiB stack. The
+   script now passes `-sSTACK_SIZE=8388608` (the `kNativeStackBytes` the maxes assume). The CI job
+   is manual-only and the build is known broken for other reasons (its comment says so), so this is
+   unbuilt and untested here; wasm has no secondary-thread stacks (no `-pthread`).
 1. A `StackThread` is POSIX only; on a platform without `pthread_attr_setstacksize` it falls back to
    `std::thread`, the platform default. Windows takes the link-line flag instead; this card could
    not build or run it.
