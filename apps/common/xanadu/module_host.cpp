@@ -729,8 +729,7 @@ ProgramModules::open(const ModuleOptions &options, const EngineLimits &limits,
   ProgramModules made;
   auto host = ModuleHost::open(options, limits);
   if (!host) return std::unexpected(std::move(host.error()));
-  made.host_  = std::move(*host);
-  made.given_ = !options.empty();
+  made.host_ = std::move(*host);
   offerConsole(made.vm(), out, in);
   return made;
 }

@@ -8,6 +8,8 @@
 #include <optional>
 #include <utility>
 
+#include "common/xanadu/shape_literal.hpp"
+
 namespace xanadu::vagent {
 namespace {
 
@@ -374,6 +376,18 @@ std::expected<std::vector<Token>, Diagnostic> Lexer::tokenize() {
       }
       if (!closed)
         return std::unexpected(error("unterminated block comment", start));
+      continue;
+    }
+    // `x.d.y` reads the fields d and y of x, and names no dimension.
+    if (const auto length =
+            !result.empty() && result.back().kind == TokenKind::Dot
+                ? 0
+                : dimensionLiteralLength(
+                      std::string_view{source_}.substr(position_));
+        length != 0) {
+      const auto start = location();
+      while (position_ < start.offset + length) advance();
+      result.push_back(token(TokenKind::Dimension, start));
       continue;
     }
     if (identifierStart(c)) {

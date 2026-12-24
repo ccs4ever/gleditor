@@ -235,6 +235,10 @@ struct ValueDecl { ///< f p... = e  (desugars to f = fn p... => e)
   Expr body;
 };
 
+/// What `d.x` is called with, a builtin no program can name:
+/// makeDim for a dimension literal (shape_literal.hpp).
+inline constexpr std::string_view dimensionBuiltin = "{dimension}";
+
 struct ImportDecl {
   std::string modulePath;           ///< "std:fun"
   std::optional<std::string> alias; ///< as C

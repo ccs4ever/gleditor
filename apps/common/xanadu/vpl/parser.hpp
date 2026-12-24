@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vpl/ast.hpp"
 #include "common/xanadu/vpl/lexer.hpp"
 #include "common/xanadu/vpl/token.hpp"
@@ -55,6 +56,10 @@ private:
   parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun);
   std::shared_ptr<AstNode> parseNounStrand();
   std::shared_ptr<AstNode> parsePrimary();
+  struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
+  std::shared_ptr<AstNode> parseDimension();
+  std::shared_ptr<AstNode> parseShape();
+  void skipNewlines();
   ImportDeclaration parseImport();
 
   /// A verb token, or a name that is a verb: one an `import` bound, `⍺⍺` or
@@ -79,6 +84,7 @@ private:
   std::unordered_set<std::string> importedVerbs_;
   std::unordered_set<std::string> importedValues_;
   IsValue isValue_;
+  ShapeRoutines literals_;
   /// How many arguments the calls of `⍺⍺` and of `⍵⍵` pass.
   std::map<std::string, std::set<std::size_t>> operandCalls_;
 };

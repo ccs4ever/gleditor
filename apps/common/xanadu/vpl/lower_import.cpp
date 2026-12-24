@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/execution.hpp"
@@ -599,13 +600,42 @@ CellRef streamOfOne(LowerContext &ctx, CellRef item) {
   return stream;
 }
 
+CellRef answersOf(LowerContext &ctx, const std::string &name,
+                  const abi::ImportTarget &target,
+                  std::span<const CellRef> actuals, std::int64_t limit = 0,
+                  std::int64_t form = 0);
+
+/// Dimension values as another language takes them: the dimension's own cell,
+/// and for one against its direction the path of that step.
+CellRef dimensionStream(LowerContext &ctx, const std::string &name,
+                        const std::vector<DirectedDim> &dimensions) {
+  const auto stream = freshStream(ctx, "#IMPORT_DIMENSIONS");
+  for (const auto &each : dimensions) {
+    if (each.dir != DimVector::NEG) {
+      append(ctx, each.dim, stream);
+      continue;
+    }
+    const auto step    = ShapeRoutines::local("step");
+    const auto *target = ctx.importedVerb(step);
+    if (target == nullptr)
+      refuseImport(name, "takes a dimension with a '-' only where the same "
+                         "program writes it");
+    const auto text = termStream(
+        ctx, textConstant(
+                 ctx, "-" + std::string{ctx.core().arena().textOf(each.dim)}));
+    forEachIn(ctx, answersOf(ctx, step, *target, std::array{text}),
+              [&](CellRef path) { append(ctx, path, stream); });
+  }
+  return stream;
+}
+
 /// The operand as a call passes it: the cells of a vector, a scalar, one list
 /// of a matrix's rows or of an enclosed value's cells.
 CellRef argumentStream(LowerContext &ctx, const std::string &name,
                        CellRef operand) {
   if (const auto answered = ctx.handedOver(operand)) return answered->stream;
-  if (ctx.dimensionValuesOf(operand) != nullptr)
-    refuseImport(name, "takes no dimension value");
+  if (const auto *dimensions = ctx.dimensionValuesOf(operand))
+    return dimensionStream(ctx, name, *dimensions);
   if (!ctx.isEnclosed(operand))
     return ctx.valenceOf(operand) > 1
                ? streamOfOne(ctx, listOf(ctx, cellsOf(ctx, operand)))
@@ -787,7 +817,7 @@ CellRef onlyOf(LowerContext &ctx, const std::string &name,
 CellRef answersOf(LowerContext &ctx, const std::string &name,
                   const abi::ImportTarget &target,
                   const std::span<const CellRef> actuals,
-                  const std::int64_t limit = 0, const std::int64_t form = 0) {
+                  const std::int64_t limit, const std::int64_t form) {
   const auto &link = target.link;
   auto &arena      = ctx.core().arena();
   // A plain run calls image code through a link site of its own, in a

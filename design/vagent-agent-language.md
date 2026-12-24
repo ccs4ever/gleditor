@@ -1072,6 +1072,16 @@ ______________________________________________________________________
   Parameters and locals must be identifiers, because a parameter named with a keyword could never be
   read.
 
+- `d` is reserved for dimensions: `d.step` is the dimension of that name, `-d.step` and `~d.step`
+  the dimension with a way along it, and no declaration or binding may be called `d`. After `.` it
+  is a field like any other word, so a record may have a field `d` and `x.d.y` reads one.
+
+- Braces that stand for an operand are a shape literal, `{ +d.step: 2, !d.tag }`, when they open
+  with a dimension, `!` and a dimension, or a lone `*` or `!*`, or when a comma follows their first
+  expression; otherwise they are a block. The braces of a body are always a block, so a method that
+  answers a shape has two pairs: `def due(): Cell { { +d.due } }`. The rules are in
+  `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`).
+
 ### 8.2 Truth and failure
 
 An expression succeeds with a value or fails (vicon §4.1).

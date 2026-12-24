@@ -72,9 +72,6 @@ struct ModuleOptions {
   std::vector<std::string> libraries;
   /// Every `--grant path=service`, in command-line order.
   std::vector<std::string> grants;
-  [[nodiscard]] bool empty() const noexcept {
-    return files.empty() && libraries.empty() && grants.empty();
-  }
 };
 
 /// Adds `--with`, `--library` and `--grant` (all repeatable) to @p parser.
@@ -197,11 +194,6 @@ public:
   open(const ModuleOptions &options, const EngineLimits &limits,
        std::ostream &out = std::cout, std::istream &in = std::cin);
 
-  /// The host, or null for a program that was given no modules: an agent's
-  /// run brings the standard library itself.
-  [[nodiscard]] ModuleHost *given() const noexcept {
-    return given_ ? host_.get() : nullptr;
-  }
   /// The worker to run on.
   [[nodiscard]] zigzag::vortex::WorkerContext *worker() const noexcept {
     return &host_->worker();
@@ -211,12 +203,16 @@ public:
   /// ModuleHost::provide.
   [[nodiscard]] std::expected<void, std::string>
   provide(ModuleLanguage language, std::string_view source) const;
+  /// ModuleHost::handOut.
+  [[nodiscard]] vagent::ImportedModules handOut(ModuleLanguage language,
+                                                std::string_view source) const {
+    return host_->handOut(language, source);
+  }
   /// Hands @p limits to the VM the program runs on, and to the host's modules.
   void apply(const EngineLimits &limits) const;
 
 private:
   std::unique_ptr<ModuleHost> host_;
-  bool given_{false};
 };
 
 } // namespace xanadu

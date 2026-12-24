@@ -431,7 +431,12 @@ aexpr       = qidentifier | constructor | literal
             | "(" , expr , ")"
             | "(" , expr , "," , expr , { "," , expr } , ")"   (* tuple, >= 2 fields *)
             | "[" , [ expr , { "," , expr } ] , "]"            (* list literal *)
-            | aexpr , "{" , fieldset , "}" ;                   (* record update, §5.7 *)
+            | aexpr , "{" , fieldset , "}"                     (* record update, §5.7 *)
+            | dimension | shape ;
+dimension   = [ "+" | "-" | "~" ] , "d." , name , { "." , name } ;  (* no space inside *)
+shape       = "{" , rule , { "," , rule } , "}" ;
+rule        = "*" | "!*" | "!" , dimension | expr
+            | dimension , [ ( ":" | "?:" ) , expr ] ;
 fieldset    = identifier , "=" , expr , { "," , identifier , "=" , expr } ;
 
 pattern     = "_" | identifier | literal
@@ -457,6 +462,12 @@ The grammar is now unambiguous on the two places 1.0 was not: a parenthesised si
 `(e)` is grouping, and a tuple requires at least one comma (there are no 1-tuples); application
 binds tighter than every operator, and operators resolve by the fixity table above. Every production
 has a lowering, named in §5.2–§5.8 and collected in the §5.6 table.
+
+A **dimension** and a **shape** are written as VQL writes them; what each means, and the rules, are
+in `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`). `d.x` is a `Dim`, as `makeDim "d.x"` is,
+and `linked` and `setLink` take `-d.x` for the other way. The sign belongs to the dimension, so
+`f -d.x` applies `f`. `d.f` with no space is the dimension, so the composition of a function called
+`d` needs the spaces: `d . f`. The `:` after a rule's dimension is the rule's, not `cons`.
 
 ### 5.2 `let`, `letrec`, and lexical scope as a `d.vars` rank
 
@@ -614,8 +625,8 @@ function, and a generator a curried function to the list of its answers. A Vprol
 too, and a call that writes all its arguments out may leave any of them open with `_`: `likes 1 _`
 is the list of what 1 likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`.
 `_` is an expression only there. A VPL view is a value, the list of the cells it presents.
-Constructor values cross as logic terms and come back as constructors of the same name and arity. An unbound
-variable inside an answer is a value that vlace can only pass on.
+Constructor values cross as logic terms and come back as constructors of the same name and arity. An
+unbound variable inside an answer is a value that vlace can only pass on.
 
 An argument stays unevaluated where the export reads that parameter lazily, as every predicate does,
 and is evaluated before the call elsewhere. `take n`, `head`, `any p`, `fold f z` and `length`

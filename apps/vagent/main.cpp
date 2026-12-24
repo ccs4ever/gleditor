@@ -89,8 +89,7 @@ bool checkFile(std::string_view path, const xanadu::ProgramModules &modules) {
   // The staged frontend pipeline — parse → resolve → expand → check — owns
   // invocation order; expand is the seam later phases fill.
   const auto imports = xanadu::vagent::moduleImports(modules.vm());
-  auto program       = xanadu::vagent::compile(
-      source, {}, modules.given() != nullptr ? &imports : nullptr);
+  auto program       = xanadu::vagent::compile(source, {}, &imports);
   if (!program) {
     for (const auto &diagnostic : program.error()) {
       std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
@@ -129,10 +128,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
            },
        .compileSetup =
            [&limits](WorkerContext &compile) { limits.apply(compile); },
-       .imports = modules.given() != nullptr
-                      ? modules.given()->handOut(xanadu::ModuleLanguage::Vagent,
-                                                 source)
-                      : xanadu::vagent::ImportedModules{},
+       .imports = modules.handOut(xanadu::ModuleLanguage::Vagent, source),
        // The adapter reads its `vagent.*` rows through the executor's
        // setting channel; the runner's channel is the effective limits.
        .setting = [&limits](std::string_view key) { return limits.value(key); },

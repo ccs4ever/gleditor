@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
@@ -221,14 +222,16 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
                                               key.display());
   }
 
+  const auto [head, body, _] = expanded(clause.head, clause.body);
+
   zigzag::CellRef predCell = getOrCreatePredicate(functor, arity);
 
   std::unordered_map<std::string, zigzag::CellRef> varMap;
-  zigzag::CellRef headCell = lowerTerm(clause.head, varMap);
+  zigzag::CellRef headCell = lowerTerm(head, varMap);
 
   std::vector<zigzag::CellRef> bodyGoals;
-  bodyGoals.reserve(clause.body.size());
-  for (const auto &b : clause.body) {
+  bodyGoals.reserve(body.size());
+  for (const auto &b : body) {
     bodyGoals.push_back(lowerTerm(b, varMap));
   }
 
@@ -273,6 +276,28 @@ void Compiler::compileProgram(const Program &program) {
             imported.target.path + "\" clashes with the predicate " +
             predicate.key.display());
   if (usesLibrary_ && !isLibrary_) installLibrary();
+}
+
+ExpandedClause Compiler::expanded(const Term &head,
+                                  const std::vector<Term> &body) {
+  auto out = expandLiterals(head, body);
+  List names;
+  for (const auto &routine : out.routines) {
+    const auto local = ShapeRoutines::local(routine);
+    if (!std::ranges::contains(imports_, local, [](const Import &imported) {
+          return imported.key.name;
+        }))
+      names.elements.emplace_back(
+          Compound{.functor = "as", .args = {Atom{routine}, Atom{local}}});
+  }
+  if (!names.elements.empty())
+    importDirective(
+        {.head        = {},
+         .body        = {Compound{
+                    .functor = "import",
+                    .args = {String{std::string{shapeModulePath}}, std::move(names)}}},
+         .isDirective = true});
+  return out;
 }
 
 void Compiler::importDirective(const Clause &directive) {
@@ -460,8 +485,8 @@ CompiledQuery Compiler::compileQuery(const Clause &queryClause) {
     }
   };
 
-  for (const auto &term : queryTerms) {
-    collectNames(term);
+  for (const auto &term : queryTerms) collectNames(term);
+  for (const auto &term : expanded({}, queryTerms).body) {
     zigzag::CellRef goalCell = lowerTerm(term, varMap);
     result.goals.push_back(goalCell);
   }

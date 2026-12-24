@@ -1270,13 +1270,23 @@ not, because a function goes with the turn that made it. A `def` that changes so
 field, cannot be passed on: what it changes would be undone as soon as its caller had the answer. A
 condition does not call a function it was given.
 
-A function another module answers may give several answers, `(Int -> Int*)` in the import's signature.
-A call of it is the list of them, and it goes on only to an import that takes such a function. It is
-no `(Int) -> List<Int>`, which answers one list, and the checker refuses one for the other. The name
-of an import stands for whichever of the two the place wants.
+A function another module answers may give several answers, `(Int -> Int*)` in the import's
+signature. A call of it is the list of them, and it goes on only to an import that takes such a
+function. It is no `(Int) -> List<Int>`, which answers one list, and the checker refuses one for the
+other. The name of an import stands for whichever of the two the place wants.
 
-Shapes of `std:shape` are `Cell`s to an agent: `holds(first, has_value("d.tag", "red"))` is a
-`Bool`.
+Shapes of `std:shape` are `Cell`s to an agent, and are written in braces:
+`holds(first, { +d.tag: "red", !d.done })` is a `Bool`. `d.tag` alone is the dimension itself, and
+`-d.tag` the dimension taken the other way, as in `reach(first, -d.tag)`. A method's body has braces
+of its own around those of the shape it answers:
+
+```vagent
+agent Sorter {
+  def wanted(color: Str): Cell { { +d.tag: color, !d.done } }
+}
+```
+
+The name `d` is kept for dimensions, so no variable, parameter or method can have it.
 
 `vagent run` builds the program's module and loads it in process: it finishes, publishes and
 instantiates the module in a module-ABI context, then registers the instance's agent. It does not
@@ -1952,6 +1962,7 @@ rules in §8.1 of the design when choosing identifiers.
 | `yield`, `fail`, `stop`, `terminate`                | Cooperate, fail computation, request a child's stop, or stop self.                                        |
 | `lazy`, `force`                                     | Prefix forms: put an expression off, or evaluate a value fully. Neither can name a declaration.           |
 | `code`, `splice`, `static`, `cells`                 | Prefix forms — fragment literal, compile-time substitution/eval, arena path — contextual, not bare names. |
+| `d`                                                 | `d.name` is a dimension; reserved as a name, but a record may have a field `d`.                           |
 | `run`, `reify`, `graft_*`, `learn_*`, `unlearn`     | `std:meta` special forms and mutation verbs — available only after `import std:meta`.                     |
 
 ## Initial boundaries and where to continue

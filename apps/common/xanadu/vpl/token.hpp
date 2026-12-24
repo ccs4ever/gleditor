@@ -33,7 +33,7 @@ enum class TokenKind : std::uint16_t {
   // Literals & Names
   Number,     ///< Numeric scalar (e.g. 42, 3.14, _5, ¯5)
   String,     ///< Quoted string scalar ('...' or "...")
-  Dimension,  ///< Dimension reference (e.g. d.1, d.2, d.doc)
+  Dimension,  ///< Dimension reference (e.g. d.1, d.doc, -d.doc, ~d.doc)
   Identifier, ///< Variable or function name (e.g. A, W, myView, H)
 
   // Structural Verbs / Primitives
@@ -103,6 +103,11 @@ enum class TokenKind : std::uint16_t {
   RParen,    ///< )
   LBracket,  ///< [
   RBracket,  ///< ]
+  LBrace,    ///< { (opens a shape literal, shape_literal.hpp)
+  RBrace,    ///< }
+  Bang,      ///< ! (no link, in a shape rule)
+  Colon,     ///< : (the value a shape rule links)
+  Default,   ///< ?: (the value a shape rule links where there is none)
   Semicolon, ///< ;
   Newline,   ///< \n
   EndOfFile, ///< EOF
@@ -234,6 +239,16 @@ tokenKindToString(TokenKind kind) noexcept {
     return "LBracket ('[')";
   case TokenKind::RBracket:
     return "RBracket (']')";
+  case TokenKind::LBrace:
+    return "LBrace";
+  case TokenKind::RBrace:
+    return "RBrace";
+  case TokenKind::Bang:
+    return "Bang";
+  case TokenKind::Colon:
+    return "Colon";
+  case TokenKind::Default:
+    return "Default";
   case TokenKind::Semicolon:
     return "Semicolon (';')";
   case TokenKind::Newline:

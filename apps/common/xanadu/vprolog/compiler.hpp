@@ -21,6 +21,7 @@
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vprolog/ast.hpp"
+#include "common/xanadu/vprolog/shape_literals.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 
 namespace xanadu::vprolog {
@@ -108,6 +109,9 @@ public:
 
 private:
   void importDirective(const Clause &directive);
+  /// The goals of @p head and @p body with their literals', whose routines
+  /// this imports from std:shape on first use.
+  ExpandedClause expanded(const Term &head, const std::vector<Term> &body);
   [[nodiscard]] zigzag::vortex::logic::CompileContext logicContext();
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;

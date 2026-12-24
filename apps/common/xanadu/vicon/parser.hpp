@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vicon/ast.hpp"
 #include "common/xanadu/vicon/token.hpp"
 
@@ -48,6 +49,10 @@ public:
   /// One expression (for the REPL's expression lines).
   [[nodiscard]] std::expected<ExprPtr, ParseFailure> parseExpression();
 
+  /// What the shape and dimension literals read so far import, which
+  /// parseProgram adds to its program (shape_literal.hpp).
+  [[nodiscard]] std::vector<ImportDecl> literalImports() const;
+
   /// Render a failure as "line:col: Code: detail".
   [[nodiscard]] static std::string formatError(const ParseFailure &f);
 
@@ -60,7 +65,14 @@ private:
   std::expected<ExprPtr, ParseFailure> parseUnary();
   std::expected<ExprPtr, ParseFailure> parsePrimary();
   std::expected<ExprPtr, ParseFailure> parsePostfix(ExprPtr base);
-  std::expected<ExprPtr, ParseFailure> parseBraceSeq();
+  struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
+  /// `{ … }`: a shape when it opens with a shape rule or a comma follows its
+  /// first expression, a block otherwise.
+  std::expected<ExprPtr, ParseFailure> parseBraces();
+  /// The rest of a shape literal, up to its '}', after the shapes @p read.
+  std::expected<ExprPtr, ParseFailure> parseShape(std::vector<ExprPtr> read,
+                                                  SourceLocation loc);
+  [[nodiscard]] bool atShapeRule() const;
   std::expected<ExprPtr, ParseFailure> parseIf();
   std::expected<ExprPtr, ParseFailure> parseWhileOrUntil(bool isWhile);
   std::expected<ExprPtr, ParseFailure> parseEvery();
@@ -80,6 +92,7 @@ private:
 
   std::vector<Token> tokens_;
   std::size_t pos_{0};
+  ShapeRoutines literals_;
 };
 
 } // namespace xanadu::vicon

@@ -27,6 +27,7 @@ enum class TokenKind : std::uint8_t {
   FloatLiteral,   ///< 3.14, 1.0e-9
   StringLiteral,  ///< "hello"
   CharLiteral,    ///< 'a', backslash-n
+  Dimension,      ///< d.step, -d.step (shape_literal.hpp)
 
   // Keywords (reserved; not usable as identifiers, spec section 5.1)
   KwLet,
@@ -65,7 +66,8 @@ enum class TokenKind : std::uint8_t {
   At,           ///< "@"
 
   // A maximal run of + - * / < > = ! & | : . ^ % that is not a reserved
-  // symbol above. The parser resolves fixity.
+  // symbol above, or `?:`, which a shape literal's rules use. The parser
+  // resolves fixity.
   Operator,
 };
 
