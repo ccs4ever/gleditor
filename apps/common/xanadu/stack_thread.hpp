@@ -108,15 +108,15 @@ private:
     if (pthread_attr_init(&attributes) == 0) {
       const bool sized =
           pthread_attr_setstacksize(&attributes, stackBytes) == 0;
-      const bool made =
-          sized && pthread_create(
-                       &handle_, &attributes,
-                       [](void *argument) -> void * {
-                         auto *state = static_cast<State *>(argument);
-                         state->body(state->stop.get_token());
-                         return nullptr;
-                       },
-                       state_.get()) == 0;
+      const bool made = sized && pthread_create(
+                                     &handle_, &attributes,
+                                     [](void *argument) -> void * {
+                                       auto *state =
+                                           static_cast<State *>(argument);
+                                       state->body(state->stop.get_token());
+                                       return nullptr;
+                                     },
+                                     state_.get()) == 0;
       pthread_attr_destroy(&attributes);
       if (made) {
         started_ = true;
@@ -129,7 +129,7 @@ private:
     // No way to name a stack here (or the system refused the size): the
     // platform's default one.
     auto *state = state_.get();
-    fallback_   = std::thread([state] { state->body(state->stop.get_token()); });
+    fallback_ = std::thread([state] { state->body(state->stop.get_token()); });
   }
 
   std::unique_ptr<State> state_;

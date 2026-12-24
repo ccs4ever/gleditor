@@ -173,8 +173,7 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
   builder.arena().consumeWork();
   if (const auto limit = nestingSnapshot().get()->vlaceValue; depth >= limit)
     throw LimitStop("Vlace result nesting budget exhausted",
-                    nesting_key::vlaceValue,
-                    static_cast<std::int64_t>(limit));
+                    nesting_key::vlaceValue, static_cast<std::int64_t>(limit));
   auto forced = compiler.forceValue(std::move(raw));
   if (!forced) refuse(forced.error().detail, forced.error().limitKey);
   const auto &v = *forced;

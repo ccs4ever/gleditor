@@ -52,11 +52,11 @@ struct JsonParser {
     const xanadu::NestingLevel level(depth);
     if (const auto limit = xanadu::nestingSnapshot().get()->configJson;
         level.exceeds(limit))
-      return std::unexpected(xanadu::limitStopText(
-                                 "JSON nests too deeply",
-                                 xanadu::nesting_key::configJson,
-                                 static_cast<std::int64_t>(limit)) +
-                             " at byte " + std::to_string(i));
+      return std::unexpected(
+          xanadu::limitStopText("JSON nests too deeply",
+                                xanadu::nesting_key::configJson,
+                                static_cast<std::int64_t>(limit)) +
+          " at byte " + std::to_string(i));
     ws();
     if (i >= t.size()) {
       return err("unexpected end");

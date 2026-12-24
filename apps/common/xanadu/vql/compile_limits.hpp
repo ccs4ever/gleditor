@@ -137,16 +137,14 @@ inline constexpr std::array kVqlCompileLimitRows{
     xanadu::limitRow<&VqlCompileLimits::contractMaxNesting>(
         limit::contractMaxNesting, "levels",
         "levels one contract's tree may nest",
-        "the reader recurses once per level",
-        xanadu::nativeDepthBounds(1536)),
+        "the reader recurses once per level", xanadu::nativeDepthBounds(1536)),
     xanadu::limitRow<&VqlCompileLimits::staticFunctorMaxNodes>(
         limit::staticFunctorMaxNodes, "nodes",
         "AST nodes one static functor program may hold"),
     xanadu::limitRow<&VqlCompileLimits::staticFunctorMaxDepth>(
         limit::staticFunctorMaxDepth, "levels",
         "levels one static functor program may nest",
-        "the encoder recurses once per level",
-        xanadu::nativeDepthBounds(2048)),
+        "the encoder recurses once per level", xanadu::nativeDepthBounds(2048)),
     xanadu::limitRow<&VqlCompileLimits::staticFunctorMaxWork>(
         limit::staticFunctorMaxWork, "work units",
         "work one static functor program may spend when its caller names no "
@@ -158,8 +156,7 @@ inline constexpr std::array kVqlCompileLimitRows{
     xanadu::limitRow<&VqlCompileLimits::frameEligibilityMaxDepth>(
         limit::frameEligibilityMaxDepth, "levels",
         "levels the frame-eligibility walk may nest",
-        "the walk recurses once per level",
-        xanadu::nativeDepthBounds(1024)),
+        "the walk recurses once per level", xanadu::nativeDepthBounds(1024)),
     xanadu::limitRow<&VqlCompileLimits::frameEligibilityMaxWork>(
         limit::frameEligibilityMaxWork, "work units",
         "AST-node and copied-metadata units one bounded frame-eligibility "
@@ -170,10 +167,9 @@ inline constexpr std::array kVqlCompileLimitRows{
     xanadu::limitRow<&VqlCompileLimits::captureMaxDepth>(
         limit::captureMaxDepth, "levels",
         "levels the functor capture walk may nest",
-        "the walk recurses once per level",
-        xanadu::nativeDepthBounds(1536)),
-    xanadu::limitRow<&VqlCompileLimits::shapeMaxFollowDepth>(limit::shapeMaxFollowDepth,
-        "definitions",
+        "the walk recurses once per level", xanadu::nativeDepthBounds(1536)),
+    xanadu::limitRow<&VqlCompileLimits::shapeMaxFollowDepth>(
+        limit::shapeMaxFollowDepth, "definitions",
         "definitions a shape is followed through to decide that a call "
         "returns one",
         "a longer chain is treated as returning no shape; it is no stop",

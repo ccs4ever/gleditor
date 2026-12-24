@@ -73,8 +73,8 @@ public:
 
 /// Throws @p what as a `LimitRefusal` when @p key names a row, as a plain
 /// `std::runtime_error` when it does not.
-[[noreturn]] inline void
-refuse(const std::string &what, const std::optional<std::string_view> key) {
+[[noreturn]] inline void refuse(const std::string &what,
+                                const std::optional<std::string_view> key) {
   if (key) throw LimitRefusal(what, *key);
   throw std::runtime_error(what);
 }

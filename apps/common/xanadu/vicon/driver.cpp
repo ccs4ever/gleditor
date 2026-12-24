@@ -24,10 +24,10 @@ std::expected<void, DriverError> Driver::start(std::string_view source) {
   exhausted_   = false;
   auto program = compiler_.compileSource(source);
   if (!program) {
-    return std::unexpected(DriverError{.code   = program.error().code,
-                                       .detail = program.error().detail,
-                                       .loc    = program.error().loc,
-                                       .phase  = "compile",
+    return std::unexpected(DriverError{.code     = program.error().code,
+                                       .detail   = program.error().detail,
+                                       .loc      = program.error().loc,
+                                       .phase    = "compile",
                                        .limitKey = program.error().limitKey});
   }
   program_   = *program;

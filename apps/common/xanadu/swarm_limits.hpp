@@ -215,8 +215,8 @@ inline constexpr std::array kSwarmWaitLimitRows{
 };
 
 inline constexpr std::array kBencodeLimitRows{
-    limitRow<&BencodeLimits::maxDepth>(swarm_key::bencodeDepth,
-        "levels",
+    limitRow<&BencodeLimits::maxDepth>(
+        swarm_key::bencodeDepth, "levels",
         "nesting levels the bencode decoder follows in bytes from a peer; "
         "deeper input is refused",
         "read at each decode; each level is native recursion, so the most a "

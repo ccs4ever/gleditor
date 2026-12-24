@@ -820,8 +820,7 @@ int main(int argc, char *argv[]) {
       std::cout << formatView(lastView, arena) << "\n";
     } catch (const std::exception &err) {
       hasView = false;
-      std::cerr << "Error: " << xanadu::namingTheRow(err, limits.get())
-                << "\n";
+      std::cerr << "Error: " << xanadu::namingTheRow(err, limits.get()) << "\n";
     }
   }
 

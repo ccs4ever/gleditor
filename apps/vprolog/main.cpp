@@ -456,8 +456,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
           }
         }
       } catch (const std::exception &ex) {
-        std::cerr << "Error: "
-                  << xanadu::namingTheRow(ex, limits.get())
+        std::cerr << "Error: " << xanadu::namingTheRow(ex, limits.get())
                   << "\n";
       }
     }
@@ -741,9 +740,7 @@ int main(int argc, char *argv[]) {
       }
       if (solutions.empty() && !enterRepl) return 1;
     } catch (const std::exception &ex) {
-      std::cerr << "Error: "
-                << xanadu::namingTheRow(ex, limits.get())
-                << "\n";
+      std::cerr << "Error: " << xanadu::namingTheRow(ex, limits.get()) << "\n";
       return 1;
     }
   }

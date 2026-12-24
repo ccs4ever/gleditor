@@ -20,8 +20,8 @@
 #define COMMON_XANADU_PROGRAM_LIMITS_HPP
 
 #include <array>
-#include <exception>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <iosfwd>

@@ -63,8 +63,8 @@ inline constexpr std::array kShapeLimitRows{
         "the most rules one expanded VQL shape may hold, counting the rules "
         "of shapes it names",
         "a larger shape is refused"),
-    xanadu::limitRow<&ShapeLimits::maxDepth>("vql.shape.max_depth",
-        "shapes",
+    xanadu::limitRow<&ShapeLimits::maxDepth>(
+        "vql.shape.max_depth", "shapes",
         "the deepest nest of VQL shapes inside shapes",
         "a deeper one is refused; the compiler recurses once per level",
         xanadu::nativeDepthBounds(4096)),

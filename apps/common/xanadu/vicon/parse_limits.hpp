@@ -21,7 +21,8 @@ namespace xanadu::vicon {
 
 /// The `system://settings` key of the nesting bound, named once: the row and
 /// the parser's refusal that carries it use this.
-inline constexpr std::string_view kParseMaxNestingKey = "vicon.parse.max_nesting";
+inline constexpr std::string_view kParseMaxNestingKey =
+    "vicon.parse.max_nesting";
 
 struct ViconParseLimits {
   /// How deeply one expression may nest before the parser refuses it. The
@@ -33,8 +34,8 @@ struct ViconParseLimits {
 };
 
 inline constexpr std::array kViconParseLimitRows{
-    xanadu::limitRow<&ViconParseLimits::maxNesting>(kParseMaxNestingKey,
-        "levels",
+    xanadu::limitRow<&ViconParseLimits::maxNesting>(
+        kParseMaxNestingKey, "levels",
         "how deeply one vicon expression may nest before the parser refuses "
         "it",
         "the parser, the compiler and the tree's destructor each recurse once "

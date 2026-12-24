@@ -34,8 +34,8 @@ struct VprologParseLimits {
 };
 
 inline constexpr std::array kVprologParseLimitRows{
-    xanadu::limitRow<&VprologParseLimits::maxNesting>(kParseMaxNestingKey,
-        "levels",
+    xanadu::limitRow<&VprologParseLimits::maxNesting>(
+        kParseMaxNestingKey, "levels",
         "how deeply one Prolog term may nest, one level per bracket, prefix "
         "operator and right operand of a chain such as a clause body, before "
         "the parser refuses it",
@@ -51,7 +51,8 @@ parseSnapshot() {
   static xanadu::LimitSnapshot<VprologParseLimits> snapshot;
   return snapshot;
 }
-using ScopedVprologParseLimits = xanadu::ScopedLimitSnapshot<VprologParseLimits>;
+using ScopedVprologParseLimits =
+    xanadu::ScopedLimitSnapshot<VprologParseLimits>;
 
 } // namespace xanadu::vprolog
 

@@ -58,8 +58,9 @@ inline void *threadMain(void *argument) {
 
 /// What running a body on a stack of an exact size left behind.
 struct StackUse {
-  std::size_t usedBytes{}; ///< from the first byte the thread touched to the top
-  std::string report;      ///< what the body returned
+  std::size_t
+      usedBytes{};    ///< from the first byte the thread touched to the top
+  std::string report; ///< what the body returned
 };
 
 /// Runs @p body on a new thread whose whole stack is @p stackBytes (a guard
@@ -83,7 +84,8 @@ runOnStack(const std::size_t stackBytes, const Body &body) {
   pthread_attr_init(&attributes);
   pthread_attr_setstack(&attributes, stack, stackBytes);
   pthread_t thread;
-  const int made = pthread_create(&thread, &attributes, detail::threadMain, &job);
+  const int made =
+      pthread_create(&thread, &attributes, detail::threadMain, &job);
   pthread_attr_destroy(&attributes);
   if (made != 0) {
     munmap(mapping, total);
@@ -159,9 +161,9 @@ struct ChildEnd {
 
 /// Runs @p body in a child, on its main thread with the stack limited to
 /// @p stackBytes (the limit a process starts with is the main thread's stack).
-[[nodiscard]] inline ChildEnd
-inChildMainThread(const std::size_t stackBytes, const Body &body,
-                  const unsigned seconds = 120) {
+[[nodiscard]] inline ChildEnd inChildMainThread(const std::size_t stackBytes,
+                                                const Body &body,
+                                                const unsigned seconds = 120) {
   return inChild(
       [&] {
         rlimit limit{};
@@ -174,9 +176,9 @@ inChildMainThread(const std::size_t stackBytes, const Body &body,
 }
 
 /// Runs @p body in a child, on a worker thread whose stack is @p stackBytes.
-[[nodiscard]] inline ChildEnd
-inChildOnStack(const std::size_t stackBytes, const Body &body,
-               const unsigned seconds = 120) {
+[[nodiscard]] inline ChildEnd inChildOnStack(const std::size_t stackBytes,
+                                             const Body &body,
+                                             const unsigned seconds = 120) {
   return inChild(
       [&] {
         const auto use = runOnStack(stackBytes, body);

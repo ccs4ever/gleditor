@@ -597,7 +597,7 @@ Parser::tooDeep(const xanadu::NestingLevel &level) const {
   return ParseError{.code   = CompileError::BudgetExhausted,
                     .detail = "expression nesting exceeds " +
                               std::to_string(maxParseNesting()) + " levels",
-                    .loc    = cur_.loc,
+                    .loc      = cur_.loc,
                     .limitKey = kVlaceExprMaxNestingKey};
 }
 

@@ -116,7 +116,8 @@ Outcome viaVql(const std::string &source) {
   try {
     auto result = engine.tryExecute(source);
     if (result) return accepted();
-    return refused(result.error().limitKey.value_or(""), result.error().message);
+    return refused(result.error().limitKey.value_or(""),
+                   result.error().message);
   } catch (const std::exception &error) {
     return refused(xanadu::limitKeyOf(error).value_or(""), error.what());
   }
@@ -200,27 +201,35 @@ std::vector<Case> cases() {
       {"vql paren", "vql.parse.max_nesting",
        [](auto n) { return viaVql("return " + rep("(", "1", ")", n)); }},
       {"vql predicate", "vql.parse.max_nesting",
-       [](auto n) { return viaVql("return ##" + rep("/+d.a[ ", ".", " ]", n)); }},
+       [](auto n) {
+         return viaVql("return ##" + rep("/+d.a[ ", ".", " ]", n));
+       }},
       {"vql shape literal", "vql.parse.max_nesting",
        [](auto n) {
          return viaVql("let $s := " + rep("{ +d.n: ", "{ +d.leaf }", " }", n) +
                        " return $s");
-       }, "vql.shape.max_depth"},
+       },
+       "vql.shape.max_depth"},
       {"vql shape nest", "vql.shape.max_depth",
        [](auto n) {
          return viaVql("let $s := " + rep("{ +d.n: ", "{ +d.leaf }", " }", n) +
                        " return $s");
-       }, "vql.parse.max_nesting"},
+       },
+       "vql.parse.max_nesting"},
       {"vql closure", "vql.parse.max_nesting",
        [](auto n) {
          return viaVql("return " + rep("\\($x) { return (", "1", ") }", n));
        }},
       {"vql predicate walk", "vql.frame_eligibility.max_depth",
-       [](auto n) { return viaVql("return ##" + rep("/+d.a[ ", ".", " ]", n)); }, "vql.parse.max_nesting"},
+       [](auto n) {
+         return viaVql("return ##" + rep("/+d.a[ ", ".", " ]", n));
+       },
+       "vql.parse.max_nesting"},
       {"vql closure walk", "vql.frame_eligibility.max_depth",
        [](auto n) {
          return viaVql("return " + rep("\\($x) { return (", "1", ") }", n));
-       }, "vql.parse.max_nesting"},
+       },
+       "vql.parse.max_nesting"},
       {"vpl paren", "vpl.parse.max_nesting",
        [](auto n) { return viaMesh(Frontend::Vpl, rep("(", "1", ")", n)); }},
       {"vpl chain", "vpl.parse.max_nesting",
@@ -251,7 +260,8 @@ std::vector<Case> cases() {
        [](auto n) {
          return viaMesh(Frontend::Vprolog,
                         "p(X) :- X = " + rep("f(", "x", ")", n) + ". ?- p(X).");
-       }, "vprolog.parse.max_nesting"},
+       },
+       "vprolog.parse.max_nesting"},
       {"vlace paren", "vlace.expr.max_nesting",
        [](auto n) { return viaVlace(rep("(", "1", ")", n)); }},
       {"vlace lambda", "vlace.expr.max_nesting",
@@ -259,11 +269,15 @@ std::vector<Case> cases() {
       {"vlace let", "vlace.expr.max_nesting",
        [](auto n) { return viaVlace(rep("let x = 1 in ", "x", "", n)); }},
       {"vlace pattern", "vlace.expr.max_nesting",
-       [](auto n) { return viaVlace("case 1 of " + rep("(", "x", ")", n) + " => x"); }},
+       [](auto n) {
+         return viaVlace("case 1 of " + rep("(", "x", ")", n) + " => x");
+       }},
       {"vlace binop", "vlace.expr.max_nesting",
        [](auto n) { return viaVlace(chain("1 + ", "1", n)); }},
       {"vlace result list", vlaceValue.data(),
-       [](auto n) { return viaMesh(Frontend::Vlace, "[" + chain("1, ", "1", n) + "]"); }},
+       [](auto n) {
+         return viaMesh(Frontend::Vlace, "[" + chain("1, ", "1", n) + "]");
+       }},
       {"vicon paren", "vicon.parse.max_nesting",
        [](auto n) { return viaVicon(rep("(", "1", ")", n)); }},
       {"vicon brace", "vicon.parse.max_nesting",
@@ -279,7 +293,8 @@ std::vector<Case> cases() {
       {"vagent check unary", "vagent.check.max_expression_depth",
        [](auto n) { return viaVagentProgram(chain("- ", "1", n)); }},
       {"vagent emit", "vagent.compile.max_depth",
-       [](auto n) { return viaVagentEmit(chain("1 + ", "1", n)); }, "vagent.parse.max_depth"},
+       [](auto n) { return viaVagentEmit(chain("1 + ", "1", n)); },
+       "vagent.parse.max_depth"},
       {"vagent runtime paren", "vagent.runtime.parse_max_nesting",
        [](auto n) { return viaVagentRuntime(rep("(", "1", ")", n)); }},
       {"lens union", lensUnion.data(),
@@ -296,22 +311,31 @@ std::vector<Case> cases() {
          return viaConfigJson(open + "1" + close);
        }},
       {"bencode list", "swarm.bencode.max_depth",
-       [](auto n) { return viaBencode(chain("l", "", n) + std::string(n, 'e')); }},
+       [](auto n) {
+         return viaBencode(chain("l", "", n) + std::string(n, 'e'));
+       }},
   };
 }
 
 /// The rows a case needs raised, beside its own, so it is its row that stops
 /// it: a parse bound is raised for a result bound, and so on.
 const std::vector<std::string> kSiblingRows{
-    "vql.parse.max_nesting",       "vpl.parse.max_nesting",
+    "vql.parse.max_nesting",
+    "vpl.parse.max_nesting",
     "vql.shape.max_depth",
-    "vprolog.parse.max_nesting",   "vicon.parse.max_nesting",
-    "vlace.expr.max_nesting",      "vagent.parse.max_depth",
-    "vagent.check.max_expression_depth", "vagent.compile.max_depth",
-    "vagent.runtime.parse_max_nesting",  "vql.frame_eligibility.max_depth",
+    "vprolog.parse.max_nesting",
+    "vicon.parse.max_nesting",
+    "vlace.expr.max_nesting",
+    "vagent.parse.max_depth",
+    "vagent.check.max_expression_depth",
+    "vagent.compile.max_depth",
+    "vagent.runtime.parse_max_nesting",
+    "vql.frame_eligibility.max_depth",
     "mesh.result.max_prolog_nesting",
-    "mesh.result.max_vlace_nesting",     "lens.union.max_nesting",
-    "config.json.max_nesting",           "swarm.bencode.max_depth",
+    "mesh.result.max_vlace_nesting",
+    "lens.union.max_nesting",
+    "config.json.max_nesting",
+    "swarm.bencode.max_depth",
 };
 
 void applyEverything(const xanadu::EngineLimits &limits) {
@@ -351,7 +375,7 @@ Refusal firstRefusal(const Case &c) {
   while (high <= kSearchCap) {
     last = c.run(high);
     if (!last.ok) break;
-    low  = high;
+    low = high;
     high *= 2;
   }
   if (high > kSearchCap) return {};
@@ -400,12 +424,13 @@ std::int64_t bytesPerUnit(const Case &c) {
     const auto refusal = firstRefusal(c);
     EXPECT_EQ(refusal.outcome.key, c.row)
         << c.name << " at " << values[i] << ": " << refusal.outcome.text;
-    at[i]   = refusal.depth;
+    at[i] = refusal.depth;
     // The deepest the code went is the last input it accepted or the refused
     // one, whichever got further (a checker that runs after the resolver
     // that refuses reaches its depth on the accepted input).
-    used[i] = std::max(stackUsedBy(c, refusal.depth),
-                       refusal.depth > 1 ? stackUsedBy(c, refusal.depth - 1) : 0);
+    used[i] =
+        std::max(stackUsedBy(c, refusal.depth),
+                 refusal.depth > 1 ? stackUsedBy(c, refusal.depth - 1) : 0);
   }
   return static_cast<std::int64_t>((used[1] - used[0]) / (kHigh - kLow)) + 1;
 }
@@ -416,11 +441,12 @@ TEST_F(NativeStackLimits, EveryRowsMaxKeepsTheStackBudget) {
     const auto entry = xanadu::findLimit(c.row);
     ASSERT_TRUE(entry) << c.row;
     const auto perUnit = bytesPerUnit(c);
-    const auto atMax   = static_cast<double>(perUnit) *
-                       static_cast<double>(entry->get().max);
+    const auto atMax =
+        static_cast<double>(perUnit) * static_cast<double>(entry->get().max);
     const bool over = std::ranges::contains(kOverBudgetRows, c.row);
     if (over)
-      EXPECT_LE(atMax, kOverBudgetShare * static_cast<double>(kNativeStackBytes))
+      EXPECT_LE(atMax,
+                kOverBudgetShare * static_cast<double>(kNativeStackBytes))
           << c.row << " at " << perUnit << " B/unit";
     else
       EXPECT_LE(atMax, static_cast<double>(kNativeStackBudgetBytes))
@@ -431,7 +457,8 @@ TEST_F(NativeStackLimits, EveryRowsMaxKeepsTheStackBudget) {
   }
 }
 
-// --- the deepest input, on the main thread and on a worker --------------------
+// --- the deepest input, on the main thread and on a worker
+// --------------------
 
 bool stoppedByItsRow(const Case &c, const std::string &report) {
   const auto named = [&](const std::string &row) {
@@ -456,12 +483,12 @@ std::string deepestInput(const Case &c, const bool measureOnWorker) {
   return std::format("{} {} {}", refusal.depth, refusal.outcome.key, used);
 }
 
-TEST_F(NativeStackLimits, AtItsMaxEveryRowFinishesOrIsRefusedByNameOnTheMainThread) {
+TEST_F(NativeStackLimits,
+       AtItsMaxEveryRowFinishesOrIsRefusedByNameOnTheMainThread) {
   for (const auto &c : cases()) {
     SCOPED_TRACE(c.name);
-    const auto end = inChildMainThread(kNativeStackBytes, [&] {
-      return deepestInput(c, false);
-    });
+    const auto end = inChildMainThread(kNativeStackBytes,
+                                       [&] { return deepestInput(c, false); });
     EXPECT_TRUE(end.exitedCleanly)
         << c.name << " died with signal " << end.signal << " (exit "
         << end.exitStatus << ")";
@@ -473,9 +500,8 @@ TEST_F(NativeStackLimits, AtItsMaxEveryRowFinishesOrIsRefusedByNameOnTheMainThre
 TEST_F(NativeStackLimits, AtItsMaxEveryRowFinishesOrIsRefusedByNameOnAWorker) {
   for (const auto &c : cases()) {
     SCOPED_TRACE(c.name);
-    const auto end = inChildOnStack(kNativeStackBytes, [&] {
-      return deepestInput(c, false);
-    });
+    const auto end = inChildOnStack(kNativeStackBytes,
+                                    [&] { return deepestInput(c, false); });
     EXPECT_TRUE(end.exitedCleanly)
         << c.name << " died with signal " << end.signal << " (exit "
         << end.exitStatus << ")";
@@ -483,7 +509,8 @@ TEST_F(NativeStackLimits, AtItsMaxEveryRowFinishesOrIsRefusedByNameOnAWorker) {
   }
 }
 
-TEST_F(NativeStackLimits, TheEngineStartsItsThreadsOnTheSmallestStackItAssumes) {
+TEST_F(NativeStackLimits,
+       TheEngineStartsItsThreadsOnTheSmallestStackItAssumes) {
   // The contract §3.5 rests on: a thread the engine starts has the stack the
   // budget was cut from, whatever the platform default is. One thread, made
   // the way the mesh job thread is, reports its own stack size.
@@ -508,17 +535,21 @@ void expectRefusedNotCrashed(const Case &c) {
     const auto outcome = c.run(kHostileDepth);
     return outcome.ok ? std::string{"accepted"} : " " + outcome.key + " ";
   });
-  EXPECT_TRUE(end.exitedCleanly) << c.name << " died with signal " << end.signal;
+  EXPECT_TRUE(end.exitedCleanly)
+      << c.name << " died with signal " << end.signal;
   EXPECT_NE(end.report.find(" " + c.row + " "), std::string::npos)
       << c.name << ": " << end.report;
 }
 
-TEST_F(NativeStackLimits, ParenthesesHundredsOfThousandsDeepAreRefusedByEachLanguage) {
+TEST_F(NativeStackLimits,
+       ParenthesesHundredsOfThousandsDeepAreRefusedByEachLanguage) {
   for (const auto &c : cases()) {
     // The result rows and the walks are reached through a parse that has to
-    // accept the input first; the parse rows are the ones a hostile source hits.
+    // accept the input first; the parse rows are the ones a hostile source
+    // hits.
     if (c.row.find("parse") == std::string::npos &&
-        c.row != "vlace.expr.max_nesting" && c.row != xanadu::nesting_key::lensUnion &&
+        c.row != "vlace.expr.max_nesting" &&
+        c.row != xanadu::nesting_key::lensUnion &&
         c.row != xanadu::nesting_key::configJson)
       continue;
     expectRefusedNotCrashed(c);
@@ -533,16 +564,13 @@ TEST_F(NativeStackLimits, VmFrameDepthCostsNoNativeStack) {
   // native stack.
   auto deepRecursion = [](const std::size_t n) {
     return viaVlace(std::format(
-        "count k = if k == 0 then 0 else 1 + count (k - 1) ; count {}",
-        n));
+        "count k = if k == 0 then 0 else 1 + count (k - 1) ; count {}", n));
   };
   (void)limitsWith("vlace.eval.max_depth", 100'000);
-  const auto shallow = runOnStack(64u << 20, [&] {
-    return deepRecursion(100).text;
-  });
-  const auto deep = runOnStack(64u << 20, [&] {
-    return deepRecursion(400).text;
-  });
+  const auto shallow =
+      runOnStack(64u << 20, [&] { return deepRecursion(100).text; });
+  const auto deep =
+      runOnStack(64u << 20, [&] { return deepRecursion(400).text; });
   ASSERT_TRUE(shallow && deep);
   EXPECT_EQ(shallow->report, "ok");
   EXPECT_EQ(deep->report, "ok");
@@ -567,24 +595,31 @@ constexpr StaticRow kStaticRows[]{
     {"vql.static_functor.max_depth", 2048, "static functor encoder"},
     {"vql.functor_capture.max_depth", 1536, "functor capture walk"},
     {"vql.shape.max_follow_depth", 512, "returnsShapeGiven, a 56 B frame"},
-    {"vagent.check.max_declaration_depth", 6144, "Checker::declaration frame 4.5 KiB"},
+    {"vagent.check.max_declaration_depth", 6144,
+     "Checker::declaration frame 4.5 KiB"},
     {"vagent.check.max_type_depth", 2048, "type walk"},
     {"vagent.check.max_expansion_depth", 24576, "expand over a checked body"},
-    {"mesh.syntax.max_artifact_nesting", 2048, "bencode decode and artifact walk"},
-    {"mesh.result.max_vpl_enclosure", 1024, "vplCell frame 520 B; the VM allows one level"},
-    {"evidence.mime.max_depth", 8192, "GMime builds the tree; this build has no GMime"},
+    {"mesh.syntax.max_artifact_nesting", 2048,
+     "bencode decode and artifact walk"},
+    {"mesh.result.max_vpl_enclosure", 1024,
+     "vplCell frame 520 B; the VM allows one level"},
+    {"evidence.mime.max_depth", 8192,
+     "GMime builds the tree; this build has no GMime"},
 };
 
-TEST_F(NativeStackLimits, EveryRowThatRecursesBeyondWhatTheTestDrivesKeepsTheBudget) {
+TEST_F(NativeStackLimits,
+       EveryRowThatRecursesBeyondWhatTheTestDrivesKeepsTheBudget) {
   for (const auto &row : kStaticRows) {
     SCOPED_TRACE(row.key);
     const auto entry = xanadu::findLimit(row.key);
     ASSERT_TRUE(entry) << row.key;
-    const bool over = std::ranges::contains(kOverBudgetRows, std::string{row.key});
+    const bool over =
+        std::ranges::contains(kOverBudgetRows, std::string{row.key});
     const auto atMax = static_cast<double>(row.bytesPerLevel) *
                        static_cast<double>(entry->get().max);
-    EXPECT_LE(atMax, over ? kOverBudgetShare * static_cast<double>(kNativeStackBytes)
-                          : static_cast<double>(kNativeStackBudgetBytes))
+    EXPECT_LE(atMax,
+              over ? kOverBudgetShare * static_cast<double>(kNativeStackBytes)
+                   : static_cast<double>(kNativeStackBudgetBytes))
         << row.key << " at " << row.bytesPerLevel << " B/level, max "
         << entry->get().max << " (" << row.why << ")";
     EXPECT_LE(entry->get().fallback, entry->get().max) << "default above max";

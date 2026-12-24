@@ -59,8 +59,8 @@ struct VplParseLimits {
 /// The VPL parse setting. The parser recurses once per level, so `max` is
 /// the native-stack bound (design/projects/limits-as-settings.md §3.5).
 inline constexpr std::array kVplParseLimitRows{
-    limitRow<&VplParseLimits::maxNesting>(kVplParseMaxNestingKey,
-        "levels",
+    limitRow<&VplParseLimits::maxNesting>(
+        kVplParseMaxNestingKey, "levels",
         "how deeply one VPL expression may nest before the parser refuses it",
         "the parser, the compiler and the tree's destructor each recurse once "
         "per level",

@@ -209,8 +209,7 @@ MeshHost::MeshHost(MeshHostOptions options) : options_(std::move(options)) {
       return publicKey;
     };
   }
-  owner_ = xanadu::StackThread(
-      [this](std::stop_token stop) { run(stop); });
+  owner_ = xanadu::StackThread([this](std::stop_token stop) { run(stop); });
 }
 MeshHost::~MeshHost() {
   {

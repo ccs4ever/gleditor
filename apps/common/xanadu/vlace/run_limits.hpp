@@ -75,8 +75,8 @@ inline constexpr std::array kVlaceLimitRows{
         "depth budget error; it replaces vortex.frame.max_depth for a vlace "
         "run",
         "a recursion that is not a tail call needs one per level"),
-    limitRow<&VlaceLimits::maxExprNesting>(kVlaceExprMaxNestingKey,
-        "levels",
+    limitRow<&VlaceLimits::maxExprNesting>(
+        kVlaceExprMaxNestingKey, "levels",
         "how deeply one vlace expression may nest before the checker and "
         "lowering refuse it",
         "the parser, the checker and lowering each recurse once per level on "

@@ -32,7 +32,8 @@
 namespace xanadu {
 
 namespace nesting_key {
-inline constexpr std::string_view vplEnclosure = "mesh.result.max_vpl_enclosure";
+inline constexpr std::string_view vplEnclosure =
+    "mesh.result.max_vpl_enclosure";
 inline constexpr std::string_view prologTerm = "mesh.result.max_prolog_nesting";
 inline constexpr std::string_view vlaceValue = "mesh.result.max_vlace_nesting";
 inline constexpr std::string_view lensUnion  = "lens.union.max_nesting";

@@ -360,10 +360,10 @@ std::expected<ExprPtr, ParseFailure> Parser::parseExpr(int minPrec) {
   const xanadu::NestingLevel level(nesting_);
   const auto limit = parseSnapshot().get()->maxNesting;
   if (level.exceeds(limit)) {
-    auto stop = perr(ParseError::NestingTooDeep,
-                     "expression nesting is deeper than " +
-                         std::to_string(limit) + " levels",
-                     peek().loc);
+    auto stop             = perr(ParseError::NestingTooDeep,
+                                 "expression nesting is deeper than " +
+                                     std::to_string(limit) + " levels",
+                                 peek().loc);
     stop.error().limitKey = kParseMaxNestingKey;
     return stop;
   }

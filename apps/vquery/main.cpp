@@ -429,8 +429,8 @@ int main(int argc, char *argv[]) {
       xanadu::vql::Parser parser(qStr);
       ast = parser.parseQuery();
     } catch (const xanadu::vql::ParseError &err) {
-      std::cerr << "Parse error: "
-                << xanadu::namingTheRow(err, limits.get()) << "\n";
+      std::cerr << "Parse error: " << xanadu::namingTheRow(err, limits.get())
+                << "\n";
       return false;
     }
 
