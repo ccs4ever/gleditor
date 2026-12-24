@@ -755,11 +755,19 @@ CellRef VQLCompiler::emitShapeHolds(const CellRef candidate,
   return result;
 }
 
-CellRef VQLCompiler::emitValueTest(const CellRef value, const CellRef truth,
+bool VQLCompiler::mayBeUnseenShape(const ValueExpr &expression) const {
+  if (std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+          expression.kind))
+    return true;
+  return (std::holds_alternative<std::string>(expression.kind) ||
+          std::holds_alternative<std::shared_ptr<FunctionInvocation>>(
+              expression.kind)) &&
+         (!importedFunctions_.empty() || compilingFrameDefinition_);
+}
+
+CellRef VQLCompiler::emitValueTest(const std::span<const CellRef> value,
+                                   const CellRef truth,
                                    const CellRef candidate) {
-  // Only code that runs in a caller's hands, or that calls an imported
-  // routine, can hold a shape this compiler has not seen made.
-  if (importedFunctions_.empty() && !compilingFrameDefinition_) return truth;
   const auto dims      = ensureShapeDimensions(core_);
   const CellRef answer = core_.arena().makeCell();
   const auto give      = [&](const CellRef from) {
@@ -800,7 +808,7 @@ CellRef VQLCompiler::emitValueTest(const CellRef value, const CellRef truth,
   setFirst(true);
   // A call's answer is a stream, which a link is not read from.
   const auto begin = emitOp(OpcodeKind::StreamBegin, "#VALUE_CELLS");
-  emitInput(begin, value);
+  for (const CellRef cell : value) emitInput(begin, cell);
   const CellRef iterator = core_.arena().makeCell();
   emitOutput(begin, iterator);
   emitIteratorLoop(iterator, askWhenShape);

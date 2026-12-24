@@ -403,13 +403,14 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     });
 
   // step: dimension -> the path of that step
-  // step_from: dimension, first -> its cells from the first on, from 1
-  // step_between: dimension, first, last -> its cells from the first to the
-  // last
+  // step_at: dimension, place -> only the cell at that place, from 1, or from
+  // -1 at the end
+  // step_between: dimension, first, last -> the cells from the first place to
+  // the last
   // A path reads a bound as an Int64, so a Double bound is kept only when it
   // is a whole number an Int64 holds, and is kept as that Int64.
   constexpr std::string_view notWhole =
-      "a step's first and last cell are whole numbers an Int64 holds";
+      "a place along a step is a whole number an Int64 holds";
   // -2^63 and 2^63: every Double from the first up to, not including, the
   // second truncates to an Int64.
   constexpr double lowest =
@@ -428,7 +429,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
         const CellRef held   = write.value(bound);
         const CellRef number = as.local();
         as.op(OpcodeKind::IsNumber, {held}, {number});
-        as.require(number, "a step's first and last cell are numbers");
+        as.require(number, "a place along a step is a number");
         // The range is tested before DivMod truncates: its cast of NaN, an
         // infinity or a Double past the Int64 range has no defined answer. An
         // Int64 is in range whatever its Double rounds to.
@@ -468,7 +469,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     });
   };
   step("step", 0);
-  step("step_from", 1);
+  step("step_at", 1);
   step("step_between", 2);
   // join: path, path -> the path of the steps of both, in order
   routine("join", [&](RoutineAssembler &as, ShapeWriter &write) {

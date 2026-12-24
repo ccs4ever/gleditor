@@ -215,19 +215,16 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
         return std::nullopt;
       return shapePredicateOfCell(results.front(), item);
     };
-    // What compiled values say of the item. One that a variable or a call
-    // names may turn out to be a shape when the query runs.
-    const auto truthOf = [&](const std::vector<CellRef> &results,
-                             const bool mayBeShape) -> CellRef {
+    // What the predicate's compiled values say of the item.
+    const auto truthOf = [&](const std::vector<CellRef> &results) -> CellRef {
       if (results.empty()) return emitConstant(false);
       if (const auto named = singleShapePredicate(results)) return *named;
       const bool streamed =
           results.size() > 1 || dynamicStreams_.contains(results.front());
       const CellRef truth =
           streamed ? emitStreamPresence(results) : results.front();
-      return mayBeShape && results.size() == 1
-                 ? emitValueTest(results.front(), truth, item)
-                 : truth;
+      return mayBeUnseenShape(fn.args[1]) ? emitValueTest(results, truth, item)
+                                          : truth;
     };
     const auto compilePredicate = [&]() -> CellRef {
       std::optional<CellRef> matchCell;
@@ -320,7 +317,7 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
           // The predicate is the one place a quantifier consumes a shape.
           const ShapeUseScope consumed{*this, true, "a quantifier predicate"};
           const auto results = compileArgument(predArg, item);
-          matchCell          = truthOf(results, true);
+          matchCell          = truthOf(results);
         }
       } else if (const auto *boolean =
                      std::get_if<std::shared_ptr<BooleanExpr>>(&predArg.kind);
@@ -335,10 +332,7 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
                         : compileShapePredicate(**shape, item);
       } else {
         const auto results = compileArgument(predArg, item);
-        matchCell =
-            truthOf(results,
-                    std::holds_alternative<std::shared_ptr<FunctionInvocation>>(
-                        predArg.kind));
+        matchCell          = truthOf(results);
       }
       return matchCell.value();
     };

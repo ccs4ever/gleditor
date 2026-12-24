@@ -915,8 +915,16 @@ private:
   /// The bare test `[$x]` or `[f(...)]` of a value known when the query runs:
   /// ShapeHolds when it is a shape, wherever it was made, and @p truth
   /// otherwise.
-  zigzag::CellRef emitValueTest(zigzag::CellRef value, zigzag::CellRef truth,
+  zigzag::CellRef emitValueTest(std::span<const zigzag::CellRef> value,
+                                zigzag::CellRef truth,
                                 zigzag::CellRef candidate);
+  /// Whether @p expression may be a shape this compiler has not seen made: it
+  /// is a variable or a call, in code that a caller runs or that calls an
+  /// imported routine, or a call of a function value.
+  [[nodiscard]] bool mayBeUnseenShape(const ValueExpr &expression) const;
+  /// The bare test of @p expression, a shape or a value, for @p candidate.
+  std::optional<zigzag::CellRef> compileBareTest(const ValueExpr &expression,
+                                                 zigzag::CellRef candidate);
   /// ShapeHolds for @p held when runTimeShapeHandle says it needs one.
   std::optional<zigzag::CellRef>
   emitShapeHoldsForRunTimeShape(std::span<const zigzag::CellRef> held,

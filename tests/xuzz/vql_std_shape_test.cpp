@@ -420,18 +420,17 @@ TEST_F(StdShapeTest, AStepKeepsAWholeDoubleBoundAsAnInteger) {
       made("step_between", {text("d.items"), CellValue{2.0}, CellValue{3.0}});
   EXPECT_EQ(stepsOf(cellOf(between)), "/+d.items[2,3]");
   EXPECT_THAT(cells("reach", {refTo(a), between}), ElementsAre(c, d));
-  const auto from = made("step_from", {text("d.items"), CellValue{-1.0}});
+  const auto from = made("step_at", {text("d.items"), CellValue{-1.0}});
   EXPECT_EQ(stepsOf(cellOf(from)), "/+d.items[-1]");
   EXPECT_THAT(cells("reach", {refTo(a), from}), ElementsAre(d));
   // The ends of the Int64 range, as an Int64 and as the Double -2^63.
   constexpr auto largest  = std::numeric_limits<std::int64_t>::max();
   constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
-  EXPECT_EQ(
-      stepsOf(cellOf(made("step_from", {text("d.items"), num(largest)}))),
-      "/+d.items[" + std::to_string(largest) + "]");
-  EXPECT_EQ(stepsOf(cellOf(made(
-                "step_from", {text("d.items"),
-                              CellValue{static_cast<double>(smallest)}}))),
+  EXPECT_EQ(stepsOf(cellOf(made("step_at", {text("d.items"), num(largest)}))),
+            "/+d.items[" + std::to_string(largest) + "]");
+  EXPECT_EQ(stepsOf(cellOf(
+                made("step_at", {text("d.items"),
+                                 CellValue{static_cast<double>(smallest)}}))),
             "/+d.items[" + std::to_string(smallest) + "]");
 }
 
@@ -443,11 +442,11 @@ TEST_F(StdShapeTest, AStepRefusesADoubleBoundNoInt64Holds) {
         -std::numeric_limits<double>::infinity(),
         std::numeric_limits<double>::quiet_NaN()}) {
     SCOPED_TRACE(bad);
-    EXPECT_THAT(refusal("step_from", {text("d.items"), CellValue{bad}}),
-                HasSubstr("whole numbers an Int64 holds"));
+    EXPECT_THAT(refusal("step_at", {text("d.items"), CellValue{bad}}),
+                HasSubstr("whole number an Int64 holds"));
     EXPECT_THAT(
         refusal("step_between", {text("d.items"), num(1), CellValue{bad}}),
-        HasSubstr("whole numbers an Int64 holds"));
+        HasSubstr("whole number an Int64 holds"));
   }
 }
 
@@ -470,8 +469,8 @@ TEST_F(StdShapeTest, WhatIsNotAShapeOrAPathIsRefusedByName) {
               HasSubstr("not a path handle"));
   EXPECT_THAT(refusal("first", {refTo(a), shape, text("~d.items")}),
               HasSubstr("a search goes one way"));
-  EXPECT_THAT(refusal("step_from", {text("d.items"), text("x")}),
-              HasSubstr("are numbers"));
+  EXPECT_THAT(refusal("step_at", {text("d.items"), text("x")}),
+              HasSubstr("is a number"));
   EXPECT_THAT(refusal("has", {num(3)}), HasSubstr("name"));
   EXPECT_THAT(refusal("fallback", {text("d.tag"), shape}),
               HasSubstr("not a plain value"));
@@ -480,10 +479,12 @@ TEST_F(StdShapeTest, WhatIsNotAShapeOrAPathIsRefusedByName) {
 TEST_F(StdShapeTest, VqlTestsAShapeOnlyKnownWhenTheQueryRuns) {
   // The library makes the shape while the query runs, so the compiler has no
   // rules to write out: the bare test reads them from the cells.
-  const std::string with = "import \"std:shape\" (has, has_value); "
-                           "import \"std:list\" (map, range); "
-                           "def of($t) := has_value(\"d.tag\", $t); "
-                           "def pick($s) := ##/+d.items[$s]; ";
+  const std::string with =
+      "import \"std:shape\" (has, has_value); "
+      "import \"std:list\" (map, range); "
+      "def of($t) := has_value(\"d.tag\", $t); "
+      "def pick($s) := ##/+d.items[$s]; "
+      "def two($k) := map(\\($n) has(\"d.tag\"), range(2)); ";
   const std::vector<CellRef> red{a, c, d};
   const auto run = [&](const std::string &query) {
     const auto found = engine.tryExecute(with + query);
@@ -495,11 +496,15 @@ TEST_F(StdShapeTest, VqlTestsAShapeOnlyKnownWhenTheQueryRuns) {
         "##/+d.items[of(\"red\")]",
         "##/+d.items[has_value(\"d.tag\", \"red\")]", "pick(of(\"red\"))",
         "pick({ +d.tag: \"red\" })", "##/+d.items[not of(\"blue\")]",
+        "let $f := \\($t) of($t); return ##/+d.items[$f(\"red\")]",
         "let $s := of(\"red\"); for $x in ##/+d.items where $s return $x"}) {
     SCOPED_TRACE(query);
     EXPECT_EQ(run(query), red);
   }
-  for (const std::string query : {"##/+d.items[$s]", "any(##/+d.items, $s)"}) {
+  for (const std::string query :
+       {"##/+d.items[$s]", "any(##/+d.items, $s)", "##/+d.items[two(1)]",
+        "any(##/+d.items, two(1))",
+        "##/+d.items[map(\\($n) has(\"d.tag\"), range(2))]"}) {
     SCOPED_TRACE(query);
     const auto refused = engine.tryExecute(
         with + "let $s := map(\\($n) has(\"d.tag\"), range(2)); return " +

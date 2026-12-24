@@ -209,7 +209,7 @@ constexpr std::array<InstallerModuleRow, 15> kInstallerModules{{
     {"std:nav",
      "7f3a7797d30f51c03be5fad054e7453d814c56c35d28c73c43f37bbb5d5eb04a"},
     {"std:shape",
-     "039de99ab8ecfdabde448fcbe8174258dd64dda4a3b0cdda49487d0f49a4d487"},
+     "e58470e82bbdf9108a6e95a3bbcd75c79744731a20e707dcbbfd27e13b2949ec"},
 }};
 
 } // namespace

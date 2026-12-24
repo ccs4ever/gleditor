@@ -1128,7 +1128,7 @@ section specifies:
    | `combine(shape, shape)`                                   | the shape with the rules of both, in order                            | `{ $a, $b }`              |
    | `open(shape)`, `exact(shape)`                             | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
    | `step(dim)`                                               | a path of one step                                                    | `/+d.x`                   |
-   | `step_from(dim, first)`, `step_between(dim, first, last)` | ... cut down to some of its cells, from 1                             | `/+d.x[2]`, `/+d.x[2, 3]` |
+   | `step_at(dim, place)`, `step_between(dim, first, last)`   | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
    | `join(path, path)`                                        | the path of the steps of both                                         | `/+d.x/+d.y`              |
    | `holds(cell, shape)`                                      | whether the cell has the shape                                        | `[$s]`                    |
    | `select(cells, shape)`                                    | those of the cells that have it                                       | `$cells[$s]`              |
