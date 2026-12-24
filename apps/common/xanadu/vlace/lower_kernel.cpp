@@ -18,6 +18,7 @@
  */
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -499,11 +500,19 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
 }
 
 /// How many parts (constructor values, list cells and scalars) a value
-/// handed to another frontend may have when it is evaluated fully. A list
-/// element costs about 130 cells and an ABI call's arena holds about a
-/// million, so at this cap an infinite or runaway answer stops with a message
-/// that says so, before the arena runs out or the run's cycle cap is reached.
-constexpr std::int64_t deepPartLimit = 10'000;
+/// handed to another frontend may have when it is evaluated fully: the
+/// setting vortex.lazy.max_deep_nodes, as the VM holds it when the module is
+/// built. A list element costs about 130 cells and an ABI call's arena holds
+/// about a million, so at the default an infinite or runaway answer stops
+/// with a message that says so, before the arena runs out.
+std::int64_t deepPartLimit(LowerContext &ctx) {
+  return static_cast<std::int64_t>(std::min<std::size_t>(
+      ctx.vm().lazyLimits().maxDeepNodes,
+      static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
+}
+
+/// The setting a deep-force refusal names.
+constexpr std::string_view deepPartSetting = "vortex.lazy.max_deep_nodes";
 
 /// The claim text of a closure value root (closure_witness.hpp): a function
 /// value is in normal form, and is not walked.
@@ -564,9 +573,9 @@ Lowered<CellRef> deepFrameDescriptor(LowerContext &ctx) {
       CompileError::BudgetExhausted, {},
       "evaluation budget exhausted: a value handed to another language has "
       "more than " +
-          std::to_string(deepPartLimit) +
-          " parts to evaluate (it may be infinite); take a prefix of it "
-          "before returning it");
+          std::to_string(deepPartLimit(ctx)) + " parts to evaluate (" +
+          std::string(deepPartSetting) +
+          "; it may be infinite); take a prefix of it before returning it");
 
   ctx.placeLabel(within);
   const auto code  = emitLinkRead(ctx, current.cell, thunkDim);
@@ -1262,7 +1271,7 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
   if (!deep) return std::unexpected(deep.error());
   const auto budget = ctx.newRegister();
   emit(ctx, OpcodeKind::Add, "#vlace_callable_budget",
-       {intConstant(ctx, deepPartLimit)}, {budget.cell});
+       {intConstant(ctx, deepPartLimit(ctx))}, {budget.cell});
   const auto deepen = [&](const CellRef cell) {
     const auto left = ctx.newRegister();
     emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_deep",
@@ -1311,9 +1320,10 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
     ctx.emitRuntimeFailure(
         CompileError::BudgetExhausted, loc,
         "evaluation budget exhausted: the answer of '" + std::string(name) +
-            "' has more than " + std::to_string(deepPartLimit) +
-            " parts to evaluate (it may be infinite); take a prefix of it "
-            "before returning it");
+            "' has more than " + std::to_string(deepPartLimit(ctx)) +
+            " parts to evaluate (" + std::string(deepPartSetting) +
+            "; it may be infinite); take a prefix of it before returning "
+            "it");
     ctx.placeLabel(within);
   }
   emit(ctx, OpcodeKind::StreamAppend, "#vlace_callable_item", {head->cell},

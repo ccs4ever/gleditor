@@ -162,6 +162,29 @@ inline constexpr std::array kFrameLimitRows{
         "ABI call stops at the smaller of this and vortex.call.max_depth"),
 };
 
+/// Bounds on evaluating a lazy value fully (design "Lazy values across the
+/// Vortex frontends", ext.lazy). The VM holds them for the frontends that
+/// evaluate such values today and for its own ForceDeep later; it enforces
+/// none of them itself yet.
+struct LazyLimits {
+  /// How many parts (constructor values, list cells, scalars) one value may
+  /// have when it is evaluated fully, as a VLACE answer handed to another
+  /// language is. VLACE reads it when it builds a module.
+  std::size_t maxDeepNodes{10'000};
+  bool operator==(const LazyLimits &) const = default;
+};
+
+inline constexpr std::array kLazyLimitRows{
+    xanadu::limitRow<&LazyLimits::maxDeepNodes>(
+        "vortex.lazy.max_deep_nodes", "parts",
+        "parts one value may have when it is evaluated fully, as a VLACE "
+        "answer handed to another language is, before the call stops and "
+        "says the value may be infinite",
+        "each list element costs about 130 cells against "
+        "vortex.call.max_cells; "
+        "a VLACE module reads it when it is built"),
+};
+
 /// How ApplyClosure obtains positional actuals independently of context.
 enum class ClosureCallMode : std::uint8_t { Explicit, Contextual };
 
@@ -966,6 +989,12 @@ public:
   [[nodiscard]] FrameLimits frameLimits() const noexcept {
     return frameLimits_;
   }
+  /// Host configuration, not VM state: it is not trailed by backtracking.
+  VortexVM *setLazyLimits(const LazyLimits limits) noexcept {
+    lazyLimits_ = limits;
+    return this;
+  }
+  [[nodiscard]] LazyLimits lazyLimits() const noexcept { return lazyLimits_; }
   /// Cumulative number of table entries InvokeFrame and ReturnFrame have
   /// copied or journalled so far. A frame's rollback cost must depend on what
   /// the frame changes, never on how many runs the VM has already finished;
@@ -1532,6 +1561,7 @@ private:
   std::uint64_t nextMutationGroupId_{1};
   std::uint64_t nextChoiceId_{1};
   FrameLimits frameLimits_;
+  LazyLimits lazyLimits_;
   std::shared_ptr<RetainedGroupsAccounting> retainedGroupsAccounting_{
       std::make_shared<RetainedGroupsAccounting>(
           frameLimits_.maxRetainedGroupsReferences)};
