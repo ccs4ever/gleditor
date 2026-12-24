@@ -384,6 +384,11 @@ void emitUnifyOrFail(CompileContext &ctx, FrameScope &scope, Chain &chain,
 CellRef emitForced(CompileContext &ctx, FrameScope &scope, Chain &chain,
                    CellRef slot, bool deep);
 
+/// @p value as another language takes it: the Boolean where it is `true` or
+/// `false`, which Vprolog writes as atoms, and anything else as it is.
+CellRef emitBooleanArgument(CompileContext &ctx, FrameScope &scope,
+                            Chain &chain, CellRef value);
+
 /// Appends `Not; Branch -> failOp` on the Bool in @p ok.
 void emitFailUnless(CompileContext &ctx, FrameScope &scope, Chain &chain,
                     CellRef ok);

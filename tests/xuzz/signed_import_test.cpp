@@ -173,6 +173,44 @@ protected:
   }
 };
 
+TEST_F(CallShapeTest, TwoExportsUnderOneNameAreRefused) {
+  constexpr Case kCases[]{
+      {Frontend::Vlace,
+       "import \"lib:lists\" (total as x, missing as x);\nx [1, 2]\n",
+       "error: calls both total and missing x"},
+      {Frontend::Vlace,
+       "import \"lib:lists\" (total as x, total as y);\nx [1, 2] + y [3]\n",
+       "6"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(CallShapeTest, AListIsOneOfSeveralValuesOrHoldsThem) {
+  const std::string_view kHead =
+      ":- import(\"lib:math\", [as(howmany, howmany, \"[Int]* -> Int\")]).\n";
+  struct {
+    std::string_view argument;
+    std::string_view answers;
+  } const cases[]{
+      {"[1, 2, 3]", "1"},
+      {"[[1, 2], [3]]", "2"},
+      {"[]", "1"},
+      {"[a]", "error: argument 1 is not [Int]"},
+      {"[[1], [b]]", "error: argument 1 is not [Int]"},
+      {"7", "error: argument 1 is not [Int]"},
+  };
+  for (const auto &each : cases) {
+    const auto got =
+        plain(ask(Frontend::Vprolog,
+                  std::format("{}?- howmany({}, N).\n", kHead, each.argument)));
+    if (each.answers.starts_with("error: "))
+      EXPECT_THAT(got, testing::HasSubstr(std::string{each.answers.substr(7)}))
+          << each.argument;
+    else
+      EXPECT_EQ(got, each.answers) << each.argument;
+  }
+}
+
 TEST_F(CallShapeTest, AnImportMayRenameAndNarrow) {
   constexpr Case kCases[]{
       {Frontend::Vquery,
@@ -259,6 +297,23 @@ TEST_F(CallShapeTest, VplCallsWithAnyNumberOfArgumentsAndItsAdverbs) {
        "error: arithmetic on text"},
       {Frontend::Vpl, "import 'lib:lists' (pair)\npair 3 4\n",
        "Tuple(3, x) Tuple(4, x)"},
+      // Each cell of a matrix, which stays one, and the one list a box holds.
+      {Frontend::Vpl,
+       "import 'lib:lists' (inc 'Int -> Int')\n⍉ inc¨ 1 2 3 ∘.× 10 20\n",
+       "11 21 31 21 41 61"},
+      {Frontend::Vpl,
+       "import 'lib:lists' (inc 'Int -> Int')\ninc¨ ⌽ 1 2 ∘.× 10 20\n",
+       "21 41 11 21"},
+      {Frontend::Vpl,
+       "import 'lib:lists' (total '[Int] -> Int')\ntotal¨ ⊂ 1 2 3\n", "6"},
+      {Frontend::Vpl, "import 'lib:lists' (total '[Int] -> Int')\ntotal¨ ⊂ 7\n",
+       "7"},
+      {Frontend::Vpl, "import 'lib:math' (add)\nadd/ 1 2 ∘.× 10 20\n",
+       "error: folds a vector"},
+      // A routine that takes one value is not given the first of several.
+      {Frontend::Vpl, "import 'std:term' (arity)\narity 1 2 3\n",
+       "error: takes one value as argument 1"},
+      {Frontend::Vpl, "import 'std:term' (arity)\narity¨ 1 2 3\n", "0 0 0"},
   };
   expectAll(kCases);
 }
@@ -278,6 +333,19 @@ TEST_F(CallShapeTest, AVplProgramOfItsArgumentsIsAFunction) {
        "7"},
       {Frontend::Vicon, "import \"lib:second\" (main as second)\nsecond(3)\n",
        "error: holds no function to call"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(CallShapeTest, AVplProgramThatSetsItsArgumentsHasNone) {
+  add("set.vpl", "⍵ ← 42\n⍵ + 1\n");
+  add("late.vpl", "⍵ ← ⍵ + 1\n⍵ × 2\n");
+  for (const auto *name : {"set", "late"})
+    ASSERT_NO_FATAL_FAILURE(file(std::string{"lib:"} + name));
+  constexpr Case kCases[]{
+      {Frontend::Vicon, "import \"lib:set\" (main)\nmain()\n", "43"},
+      {Frontend::Vpl, "import 'lib:set' (main)\nmain + 1\n", "44"},
+      {Frontend::Vicon, "import \"lib:late\" (main)\nmain(4)\n", "10"},
   };
   expectAll(kCases);
 }
@@ -336,6 +404,13 @@ TEST_F(CallShapeTest, AnAgentDefaultsTestsAndTakesSeveralAnswers) {
            "import lib:gen (upto \"Int -> Int*\")\nimport lib:lists (total)",
            "Int", "0", "let all := upto(4)\n    got := total(all)"),
        "10"},
+      // Nothing takes the value, so the default may be of another type.
+      {agentThat("import lib:gen (odd_of \"Int -> Int?\")", "Int", "0",
+                 "odd_of(4) else \"none\"\n    got := 5"),
+       "5"},
+      {agentThat("import lib:gen (odd_of \"Int -> Int\")", "Int", "0",
+                 "let f := odd_of\n    f(5) else \"none\"\n    got := 6"),
+       "6"},
   };
   for (const auto &each : cases)
     EXPECT_EQ(plain(ask(Frontend::Vagent, each.program)), each.answers)
@@ -360,6 +435,41 @@ TEST_F(CallShapeTest, AnAgentReadsTheListACallAnswers) {
       {agentThat("import lib:lists (pick)", "Str", "\"\"",
                  "got := pick(0, \"a\", \"b\")"),
        "a"},
+  };
+  for (const auto &each : cases)
+    EXPECT_EQ(plain(ask(Frontend::Vagent, each.program)), each.answers)
+        << each.program;
+}
+
+TEST_F(CallShapeTest, AnAgentKeepsAnAnswerThatIsAListWhole) {
+  add("pairs.pl", "pairs(X, [X, X]).\npairs(X, [X]).\n"
+                  "one(X, [X, X]).\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:pairs"));
+  const std::string length = "import std:list (length \"_* -> Int\")\n";
+  struct {
+    std::string program;
+    std::string_view answers;
+  } const cases[]{
+      {agentThat(length + "import lib:pairs (one \"Int _ -> [Int]*\")", "Int",
+                 "0", "got := length(one(4, _))"),
+       "1"},
+      {agentThat(length + "import lib:pairs (pairs \"Int _ -> _*\")", "Int",
+                 "0", "got := length(pairs(4, _))"),
+       "2"},
+      {agentThat("import lib:pairs (pairs \"Int _ -> [Int]*\")", "Int", "0",
+                 "let all := pairs(4, _)\n    let second := all[1]\n"
+                 "    got := second[0]"),
+       "4"},
+      // The one list of a function, and the rows of one, are answers too.
+      {agentThat(length + "import lib:lists (upto \"Int -> [Int]*\")", "Int",
+                 "0", "got := length(upto(4))"),
+       "1"},
+      {agentThat(length + "import lib:lists (rows \"Int -> [Int]*\")", "Int",
+                 "0", "got := length(rows(4))"),
+       "2"},
+      {agentThat(length + "import lib:lists (upto \"Int -> Int*\")", "Int", "0",
+                 "got := length(upto(4))"),
+       "4"},
   };
   for (const auto &each : cases)
     EXPECT_EQ(plain(ask(Frontend::Vagent, each.program)), each.answers)
@@ -409,6 +519,11 @@ TEST_F(CallShapeTest, ADelayedExpressionCallsAFunctionItsNamesHold) {
        "procedure inc(x) x + 1 end\nprocedure twice(f, x) f(f(x)) end\n"
        "d := delay twice(inc, 3)\nd + 0\n",
        "5"},
+      // One that writes is found through the procedure that calls it.
+      {Frontend::Vicon,
+       "procedure loud(x) write(x) end\nprocedure ap(f) f(7) end\n"
+       "d := delay ap(loud)\nd\n",
+       "error: it calls loud, which does"},
   };
   expectAll(kCases);
 }

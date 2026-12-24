@@ -82,16 +82,21 @@ namespace {
 /// The name @p argument is when it is one alone, as `_` or a function's: it
 /// parses as a path over a dimension of that name.
 std::optional<std::string_view> bareName(const ValueExpr &argument) {
-  const auto *path =
+  const auto *held =
       std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
-  if (path == nullptr || *path == nullptr || (*path)->steps.size() != 1 ||
-      !(*path)->anchorPredicates.empty() || (*path)->anchorProjection ||
-      (*path)->shapeProjection)
+  if (held == nullptr || *held == nullptr) return std::nullopt;
+  const auto &path = **held;
+  if (!path.implicitContext || path.isFunctor || path.steps.size() != 1 ||
+      path.anchorProjection || path.shapeProjection || path.cloneTail)
     return std::nullopt;
-  const auto *step =
-      std::get_if<SignedDimensionStep>(&(*path)->steps.front().selector);
+  const auto &only = path.steps.front();
+  if (only.derefMaster || !only.predicates.empty() ||
+      !only.shapePredicates.empty() || only.projectionAfter ||
+      only.rangeClamp || only.versionPin)
+    return std::nullopt;
+  const auto *step = std::get_if<SignedDimensionStep>(&only.selector);
   if (step == nullptr || step->isBidir ||
-      step->direction != zigzag::DimVector::POS)
+      step->direction != zigzag::DimVector::POS || !step->creates.empty())
     return std::nullopt;
   return step->dimName;
 }

@@ -533,6 +533,16 @@ private:
              "a Bool search operand must be compared explicitly");
   }
 
+  /// The default of `f(x) else y`, which has the type of the call unless the
+  /// value of the whole is thrown away.
+  void checkRecovery(const Expr &call, const Scalar type,
+                     const std::size_t depth, const bool pure,
+                     const ResultUse use) {
+    if (!call.recovery) return;
+    const auto given = preflight(*call.recovery, false, depth + 1, pure);
+    if (use != ResultUse::Discard) requireSame(call, type, given);
+  }
+
   Scalar preflight(const Expr &expression, bool bounded, std::size_t depth,
                    bool pure = false, bool declaration = false,
                    ResultUse use = ResultUse::Value) {
@@ -1073,9 +1083,7 @@ private:
         resultTypes_[&expression] =
             type == Scalar::List || isFunctionType(result) ? result
                                                            : *resultType(type);
-        if (expression.recovery)
-          requireSame(expression, type,
-                      preflight(*expression.recovery, false, depth + 1, pure));
+        checkRecovery(expression, type, depth, pure, use);
         break;
       }
       if (callee.kind == ExprKind::Identifier && callee.text != "run" &&
@@ -1127,9 +1135,7 @@ private:
         resultTypes_[&expression] =
             type == Scalar::List || isFunctionType(result) ? result
                                                            : *resultType(type);
-        if (expression.recovery)
-          requireSame(expression, type,
-                      preflight(*expression.recovery, false, depth + 1, pure));
+        checkRecovery(expression, type, depth, pure, use);
         break;
       }
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
@@ -2426,7 +2432,9 @@ private:
                     const std::size_t i, const Expr &argument) const {
     if (!target.signature || !takesFunction(*target.signature, i) ||
         argument.kind != ExprKind::Identifier ||
-        importOf(argument.text) == nullptr)
+        importOf(argument.text) == nullptr ||
+        bindings_.contains(argument.text) ||
+        (ownerFields_ != nullptr && ownerFields_->contains(argument.text)))
       return false;
     return std::ranges::none_of(scopes_, [&](const auto &scope) {
       return scope.contains(argument.text);

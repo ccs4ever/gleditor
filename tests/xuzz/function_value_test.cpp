@@ -281,6 +281,64 @@ TEST_F(FunctionValueTest, VplPassesItsOwnVerbs) {
   expectAll(kCases);
 }
 
+TEST_F(FunctionValueTest, AVlaceFunctionMayAnswerOneOfSeveralArguments) {
+  add("host.icn", "procedure use(make) g := make(1)\ng(2, 3) end\n"
+                  "procedure run(f) f() + 1 end\n"
+                  "procedure seven() 7 end\n0\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:host"));
+  constexpr Case kCases[]{
+      {Frontend::Vlace,
+       "import \"lib:host\" (use \"(Int -> (Int Int -> Int)) -> Int\");\n"
+       "use (fn a b c => a * 100 + b * 10 + c)\n",
+       "123"},
+      // A function of no arguments.
+      {Frontend::Vlace,
+       "import \"lib:host\" (run \"(-> Int) -> Int\", seven \"-> Int\");\n"
+       "run 41 + run seven\n",
+       "50"},
+      {Frontend::Vicon,
+       "import \"lib:host\" (run \"(-> Int) -> Int\", seven)\nrun(seven)\n",
+       "8"},
+      {Frontend::Vquery,
+       "import \"lib:host\" (run \"(-> Int) -> Int\", seven); run(seven)", "8"},
+      {Frontend::Vpl,
+       "import 'lib:host' (run '(-> Int) -> Int' seven)\nrun[seven]\n", "8"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, VprologPassesTruthAsABoolean) {
+  add("ask.pl", "yes(F, Y) :- call(F, true, Y).\n"
+                "no(F, Y) :- X = false, call(F, X, Y).\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:ask"));
+  constexpr Case kCases[]{
+      {Frontend::Vlace,
+       "import \"lib:ask\" (yes \"(Bool -> Int) -> Int\", "
+       "no \"(Bool -> Int) -> Int\");\n"
+       "yes (fn b => if b then 10 else 20) + no (fn b => if b then 1 else 2)\n",
+       "12"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, OnlyAVqlNameAloneIsAFunction) {
+  constexpr Case kCases[]{
+      {Frontend::Vquery,
+       "import \"lib:up\" (inc); import \"lib:big\" "
+       "(twice \"(Int -> Int) Int -> Int\"); twice(inc, 5)",
+       "7"},
+      {Frontend::Vquery,
+       "import \"lib:up\" (inc); import \"lib:big\" "
+       "(twice \"(Int -> Int) Int -> Int\"); twice(/inc, 5)",
+       "error: a path functor"},
+      {Frontend::Vquery,
+       "import \"lib:up\" (inc); import \"lib:big\" "
+       "(twice \"(Int -> Int) Int -> Int\"); twice(inc[{ +d.x }], 5)",
+       "error: context-relative path"},
+  };
+  expectAll(kCases);
+}
+
 TEST_F(FunctionValueTest, AnAgentsLocalHidesAnImportItPassesOn) {
   EXPECT_EQ(plain(ask(Frontend::Vagent,
                       "module app:ask\nimport lib:up (inc \"Int -> Int\")\n"

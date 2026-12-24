@@ -372,6 +372,8 @@ struct PathExpression {
   /// A bare named or runtime-closure invocation at the path root. This keeps
   /// its one-shot call control distinct from an explicitly rooted context walk.
   bool isInvocationRoot{false};
+  /// No anchor is written, as in `d.child` and unlike `./d.child`.
+  bool implicitContext{false};
   /// `#[...]`: predicates on the anchor's own cells, before any step.
   std::vector<BooleanExpr> anchorPredicates;
   std::optional<ShapeLiteral>

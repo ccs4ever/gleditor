@@ -150,6 +150,33 @@ ImportDeclaration Parser::parseImport() {
   return declaration;
 }
 
+bool Parser::readsUnset(const std::string_view name) const {
+  // An expression is evaluated from its left end, and an assignment after its
+  // value, so the first place that names it decides, or the value given there.
+  std::size_t begin = 0;
+  std::size_t end   = tokens_.size();
+  while (true) {
+    while (begin < end && tokens_[begin].text != name) ++begin;
+    if (begin == end) return false;
+    if (begin + 1 == end || !isAssignToken(tokens_[begin + 1].kind))
+      return true;
+    begin += 2;
+    // The value ends with its statement or the brackets around it.
+    std::size_t open = 0;
+    for (std::size_t at = begin; at < end; ++at) {
+      const auto kind = tokens_[at].kind;
+      if (kind == TokenKind::LParen || kind == TokenKind::LBracket) ++open;
+      const bool closes =
+          kind == TokenKind::RParen || kind == TokenKind::RBracket;
+      if (kind == TokenKind::Newline ||
+          (open == 0 && (closes || kind == TokenKind::Semicolon)))
+        end = at;
+      else if (closes)
+        --open;
+    }
+  }
+}
+
 std::shared_ptr<Program> Parser::parseProgram() {
   SourceLocation loc = peek().location;
   std::vector<std::shared_ptr<AstNode>> stmts;
@@ -190,7 +217,7 @@ std::shared_ptr<Program> Parser::parseProgram() {
   std::vector<ProgramArgument> arguments;
   for (const auto argument :
        {kLeftOperand, kRightOperand, kLeftArgument, kRightArgument}) {
-    if (!std::ranges::contains(tokens_, argument, &Token::text)) continue;
+    if (!readsUnset(argument)) continue;
     auto &given = arguments.emplace_back(std::string{argument},
                                          isOperandName(argument), std::nullopt);
     if (const auto calls = operandCalls_.find(given.name);

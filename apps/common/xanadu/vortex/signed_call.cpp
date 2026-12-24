@@ -41,6 +41,13 @@ CellRef listOf(RoutineAssembler &as, const CellRef stream) {
   return out;
 }
 
+struct AnswerForm {
+  AnswerMode mode{AnswerMode::Each};
+  bool cellForOne{false};
+  /// The signature's one list holds every answer, each an element of it.
+  bool collects{false};
+};
+
 struct SignedCall {
   CellRef descriptor{noCell};
   std::vector<CellRef> instructions;
@@ -49,11 +56,10 @@ struct SignedCall {
 class Assembler {
 public:
   Assembler(VortexCore &core, VortexVM &vm, const SignedCallee &callee,
-            const Signature &signature, const AnswerMode mode,
-            const bool cellForOne)
+            const Signature &signature, const AnswerForm form)
       : core_(core), vm_(vm), callee_(callee), signature_(signature),
-        mode_(mode),
-        cellAnswer_(cellForOne && signature.count == AnswerCount::One),
+        mode_(form.mode), collects_(form.collects),
+        cellAnswer_(form.cellForOne && signature.count == AnswerCount::One),
         as_(core, vm, callee.name) {}
 
   Result<SignedCall> assemble() {
@@ -279,6 +285,13 @@ private:
   CellRef listOf(const CellRef stream) {
     return vortex::abi::listOf(as_, stream);
   }
+  /// A stream of @p value alone.
+  CellRef streamOf(const CellRef value) {
+    const CellRef out = as_.local();
+    as_.op(OpcodeKind::StreamClear, {}, {out});
+    as_.append(out, value);
+    return out;
+  }
 
   /// A register naming the one value of @p stream when it has exactly one and
   /// that is a list, else absent.
@@ -304,11 +317,16 @@ private:
   // -- arguments --------------------------------------------------------------
 
   /// Argument @p index as its parameter takes it: a list of its values as one
-  /// value, the values of a list, or @p port as it is.
+  /// value, the values of a list, each as the parameter's type has it, or
+  /// @p port as it is.
   CellRef gathered(const std::size_t index, const CellRef port) {
     const auto &parameter = signature_.parameters[index];
     const bool list       = parameter.type.kind == Kind::List;
     const CellRef out     = as_.local();
+    const auto take       = [&](const CellRef item) {
+      as_.append(out, checked(item, parameter.type,
+                                    std::format("argument {}", index + 1)));
+    };
     if (list && !parameter.several) {
       const Label many = as_.label();
       const Label done = as_.label();
@@ -319,16 +337,18 @@ private:
       as_.append(out, listOf(port)).placeLabel(done);
       return out;
     }
-    if (parameter.several && !list) {
+    if (parameter.several) {
       const Label many = as_.label();
       const Label done = as_.label();
       as_.op(OpcodeKind::StreamClear, {}, {out});
       const CellRef sole = soleList(port);
-      const auto take    = [&](const CellRef item) {
-        as_.append(out, checked(item, parameter.type,
-                                   std::format("argument {}", index + 1)));
-      };
       as_.branchUnless(as_.present(sole), many);
+      if (list) {
+        // One list is one value of the parameter, or a list of its values.
+        const Label values = as_.label();
+        as_.append(out, admitted(sole, parameter.type, values));
+        as_.jump(done).placeLabel(values);
+      }
       const Label broken = as_.label();
       forEachElement(sole, broken, take);
       as_.jump(done).placeLabel(broken);
@@ -414,6 +434,17 @@ private:
            callee_.exported->count != AnswerCount::Any &&
            callee_.exported->answer.kind == Kind::List;
   }
+  /// The type of one answer.
+  [[nodiscard]] const SignatureType &oneAnswer() const {
+    return collects_ ? signature_.answer.parts.front() : signature_.answer;
+  }
+  /// Whether the one list that the export splits is one of the several answers
+  /// the call takes, rather than all of them.
+  [[nodiscard]] bool listIsOneAnswer() const {
+    return splitsList() && oneAnswer().kind == Kind::List &&
+           !signatureConflict({.answer = callee_.exported->answer},
+                              {.answer = oneAnswer()});
+  }
   /// Whether the call takes every answer as one list.
   [[nodiscard]] bool wantsWholeList() const {
     return signature_.count != AnswerCount::Any &&
@@ -426,7 +457,8 @@ private:
     const bool single = signature_.count != AnswerCount::Any;
     // An image's answers come one at a time, unless all are wanted: as a list,
     // or by a caller that takes them all. A predicate's list is one answer.
-    const bool everyAnswer = wantsWholeList() && !link.predicate();
+    const bool everyAnswer =
+        wantsWholeList() && (collects_ || !link.predicate());
     const bool each =
         link.image && !everyAnswer &&
         (mode_ == AnswerMode::Each || (mode_ == AnswerMode::Keep && single));
@@ -495,7 +527,12 @@ private:
     const std::string what = "its answer";
     if (wantsWholeList()) {
       CellRef list;
+      const auto element = oneAnswer().kind;
       if (splitsList()) {
+        list = listOf(got);
+        if (collects_ && listIsOneAnswer()) list = listOf(streamOf(list));
+      } else if (collects_ && (element == Kind::List || element == Kind::Any)) {
+        // One answer that is a list is still one of them.
         list = listOf(got);
       } else {
         list               = as_.local();
@@ -510,6 +547,10 @@ private:
       return;
     }
     if (signature_.count == AnswerCount::Any) {
+      if (listIsOneAnswer()) {
+        give(checked(listOf(got), signature_.answer, what));
+        return;
+      }
       as_.forEachIn(got, [&](const CellRef item) {
         give(checked(item, signature_.answer, what));
       });
@@ -537,6 +578,7 @@ private:
   const SignedCallee &callee_;
   const Signature &signature_;
   AnswerMode mode_;
+  bool collects_;
   bool cellAnswer_;
   RoutineAssembler as_;
   /// Which of a frame's argument ports takes a cell, not a stream.
@@ -567,18 +609,11 @@ Result<Signature> agreedSignature(const std::string_view text,
   return *std::move(signature);
 }
 
-struct AnswerForm {
-  AnswerMode mode{AnswerMode::Each};
-  bool cellForOne{false};
-};
-
 Result<SignedLink> assembleSigned(VortexCore &core, VortexVM &vm,
                                   const SignedCallee &callee,
                                   Signature signature, const AnswerForm form) {
   try {
-    auto made =
-        Assembler{core, vm, callee, signature, form.mode, form.cellForOne}
-            .assemble();
+    auto made = Assembler{core, vm, callee, signature, form}.assemble();
     if (!made) return std::unexpected(std::move(made.error()));
     auto link        = callee.link;
     link.descriptor  = made->descriptor;
@@ -674,13 +709,13 @@ Result<BoundImport> bindImport(VortexCore &core, VortexVM &vm,
                        .key          = {}};
   auto signature = agreedSignature(imported.signature, target.signature);
   if (!signature) return std::unexpected(std::move(signature.error()));
+  AnswerForm form{.mode = request.mode, .cellForOne = request.cellForOne};
   if (request.listForSeveral && signature->count == AnswerCount::Any) {
-    if (signature->answer.kind != Kind::List)
-      signature->answer =
-          SignatureType{.kind  = Kind::List,
-                        .name  = {},
-                        .parts = {std::move(signature->answer)}};
-    signature->count = AnswerCount::One;
+    signature->answer = SignatureType{.kind  = Kind::List,
+                                      .name  = {},
+                                      .parts = {std::move(signature->answer)}};
+    signature->count  = AnswerCount::One;
+    form.collects     = true;
   }
   BoundImport out{.target       = {},
                   .instructions = {},
@@ -703,8 +738,7 @@ Result<BoundImport> bindImport(VortexCore &core, VortexVM &vm,
        .holder   = holder,
        .exported = target.signature,
        .name     = std::format("{} from \"{}\"", imported.local, target.path)},
-      *std::move(signature),
-      {.mode = request.mode, .cellForOne = request.cellForOne});
+      *std::move(signature), form);
   if (!made) return std::unexpected(std::move(made.error()));
   target.link      = made->link;
   target.signature = std::move(made->signature);

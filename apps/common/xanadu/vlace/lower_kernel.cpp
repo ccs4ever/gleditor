@@ -2268,6 +2268,9 @@ struct CallableSpec {
   bool performs{false};
   /// A list is one answer, not its elements.
   bool wholeList{false};
+  /// The type of a function it answers, which goes to the caller as one that
+  /// passFunction() made; null where the answer is anything else.
+  const SignatureType *answersFunction{nullptr};
 };
 
 /// The closure descriptor of @p spec: see exportCallable.
@@ -2354,6 +2357,10 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   }
   auto result = toWhnf(ctx, callee, loc);
   if (!result) return std::unexpected(result.error());
+  if (spec.answersFunction != nullptr) {
+    result = passFunction(ctx, *result, *spec.answersFunction, loc);
+    if (!result) return std::unexpected(result.error());
+  }
 
   // The answer, as the call's mode operand asks for it (ext.lazy). A caller
   // that says nothing of it gets a value evaluated fully first, up to the
@@ -2386,7 +2393,7 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
     const CellRef top    = ctx.mintLabel("#vlace_callable_list");
     const CellRef notRow = ctx.mintLabel("#vlace_callable_nil");
     const CellRef one    = ctx.mintLabel("#vlace_callable_one");
-    if (spec.wholeList) ctx.jumpTo(one);
+    if (spec.wholeList || spec.answersFunction != nullptr) ctx.jumpTo(one);
     ctx.placeLabel(top);
     ctx.branchIfFalse(equals(current.cell, CellValue{std::string{"Cons"}}),
                       notRow);
@@ -2424,6 +2431,7 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   const auto term = lazyTermFrame(ctx);
   if (!term) return std::unexpected(term.error());
   const auto lazily = [&](const CellRef cell) {
+    if (spec.answersFunction != nullptr) return cell;
     const auto made = ctx.newRegister();
     emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_term",
          {term->frame, cell}, {made.cell});
@@ -2468,12 +2476,15 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
     return std::unexpected(done.error());
 
   ctx.placeLabel(full);
-  const auto whole = emitForce(ctx, OpcodeKind::ForceDeep,
-                               "#vlace_callable_deep", current.cell);
-  emitCopyReference(ctx, whole, current);
+  if (spec.answersFunction == nullptr)
+    emitCopyReference(ctx,
+                      emitForce(ctx, OpcodeKind::ForceDeep,
+                                "#vlace_callable_deep", current.cell),
+                      current);
   // A scalar goes as the cell it is, which spares a list of them a frame call
   // for each; anything else as another frontend's term.
   const auto give = [&](const CellRef cell) {
+    if (spec.answersFunction != nullptr) return append(cell);
     const CellRef plain = ctx.mintLabel("#vlace_callable_plain");
     const CellRef given = ctx.mintLabel("#vlace_callable_given");
     ctx.branchIfFalse(emitLinkRead(ctx, cell, grab), plain);
@@ -2623,7 +2634,9 @@ Lowered<Operand> passFunction(LowerContext &ctx, const Operand function,
           .function   = {},
           .performs   = false,
           .wholeList  = answer.kind == SignatureType::Kind::List &&
-                       type.count == zigzag::vortex::abi::AnswerCount::One},
+                       type.count == zigzag::vortex::abi::AnswerCount::One,
+          .answersFunction =
+           answer.kind == SignatureType::Kind::Function ? &answer : nullptr},
       loc);
   if (!made) return std::unexpected(made.error());
   const auto captured = singleStream(ctx, function.cell);

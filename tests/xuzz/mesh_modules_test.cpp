@@ -135,6 +135,11 @@ TEST_F(MeshModulesTest, ARevokedModuleIsRefused) {
   ASSERT_NO_FATAL_FAILURE(file("lib:top"));
   const auto program = std::string{"import \"lib:top\" (up)\nup(41)\n"};
   EXPECT_EQ(ask(Frontend::Vicon, program), "42");
+  // An agent runs in contexts of its own, which refuse it too.
+  const std::string agent{"module app:ask\nimport lib:top (up \"Int -> Int\")\n"
+                          "agent Ask {\n  var got: Int := 0\n"
+                          "  on Initialize { got := up(41) }\n}\n"};
+  EXPECT_EQ(ask(Frontend::Vagent, agent), "got=42");
 
   const auto signer = xanadu::identity::StandardCryptoEngine::generate();
   ASSERT_TRUE(signer);
@@ -152,6 +157,9 @@ TEST_F(MeshModulesTest, ARevokedModuleIsRefused) {
   const auto refused = ask(Frontend::Vicon, program, kJobBudget,
                            xanadu::frontend_runner::sourceRoutes(revoked));
   EXPECT_THAT(refused, HasSubstr("revoked"));
+  EXPECT_THAT(ask(Frontend::Vagent, agent, kJobBudget,
+                  xanadu::frontend_runner::sourceRoutes(revoked)),
+              HasSubstr("error: "));
 }
 
 TEST_F(MeshModulesTest, TheJobsBudgetStopsARunawayCallee) {

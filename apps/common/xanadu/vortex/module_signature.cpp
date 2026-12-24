@@ -81,6 +81,10 @@ private:
     }
     if (accept('(')) {
       SignatureType out{.kind = Kind::Tuple, .name = {}, .parts = {}};
+      // `(-> A)` is a function of no arguments.
+      skip();
+      if (text_.substr(at_).starts_with("->"))
+        return function(std::move(out), depth);
       bool listed = false;
       do {
         auto part = type(depth + 1);

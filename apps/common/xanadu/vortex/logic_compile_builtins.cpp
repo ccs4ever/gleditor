@@ -540,12 +540,10 @@ constexpr std::string_view kFalseAtom = "false";
   return std::nullopt;
 }
 
-/// Vprolog has no Boolean: `true` and `false` are atoms. An argument that is
-/// one of them is passed as the Boolean the other languages mean by it, and
-/// anything else as it is.
-[[nodiscard]] CellRef emitBooleanArgument(CompileContext &ctx,
-                                          FrameScope &scope, Chain &chain,
-                                          const CellRef value) {
+} // namespace
+
+CellRef emitBooleanArgument(CompileContext &ctx, FrameScope &scope,
+                            Chain &chain, const CellRef value) {
   const CellRef passed = newLocal(ctx, scope);
   const std::array<CellRef, 1> out{passed};
   const Label done = newLabel(ctx);
@@ -565,6 +563,8 @@ constexpr std::string_view kFalseAtom = "false";
   placeLabel(ctx, chain, done);
   return passed;
 }
+
+namespace {
 
 /// A stream of the values of @p value where a routine takes a list: the
 /// elements of a Prolog list, or the one value anything else is.

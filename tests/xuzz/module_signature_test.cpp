@@ -26,18 +26,21 @@ TEST(ModuleSignatureTest, ASignatureReadsBackAsItself) {
   for (const auto *text :
        {"Int Int -> Int", "Int", "[Int] -> [[Int]]", "Int* -> Int*",
         "(Int, Str) _ -> Tree?", "Float Bool -> (Int, [Str])",
-        "(Int -> Int) [Int] -> [Int]", "(Int Str -> [Int]*) -> Bool"})
+        "(Int -> Int) [Int] -> [Int]", "(Int Str -> [Int]*) -> Bool",
+        "(-> Int) Int -> Int", "[(-> [Int]*)] -> (-> Int)"})
     EXPECT_EQ(readBack(text), text);
   // An export of no arguments may be written with its arrow, and one type in
   // parentheses is that type.
   EXPECT_EQ(readBack("-> Int"), "Int");
   EXPECT_EQ(readBack("(Int) -> Int"), "Int -> Int");
+  EXPECT_EQ(readBack("( ->Int ) -> Int"), "(-> Int) -> Int");
 }
 
 TEST(ModuleSignatureTest, WhatIsNoSignatureSaysWhy) {
   for (const auto *text :
        {"", "Int Int", "Int ->", "-> Int Int", "[Int -> Int", "Int? -> Int",
-        "-> Int*?", "Int -> $x", "(Int Str) -> Int", "(Int -> Int"})
+        "-> Int*?", "Int -> $x", "(Int Str) -> Int", "(Int -> Int", "() -> Int",
+        "(->) -> Int"})
     EXPECT_THAT(readBack(text), HasSubstr("error: ")) << text;
 }
 

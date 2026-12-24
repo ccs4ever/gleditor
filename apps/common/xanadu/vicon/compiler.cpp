@@ -1050,7 +1050,10 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
 std::expected<CellRef, CompileFailure>
 Compiler::emitFunctionCall(const ECall &c) {
   walksStreams_ = true;
-  if (delay_) delay_->callsFunctions = true;
+  if (delay_)
+    delay_->callsFunctions = true;
+  else if (emitting_)
+    functionCallers_.insert(*emitting_);
   Callee callee;
   callee.label    = "VICON_FUNCTION_CALL " + c.name;
   callee.variable = c.name;
@@ -1488,6 +1491,8 @@ Compiler::compile(const Program &program) {
   delays_.clear();
   delay_ = nullptr;
   functionProcs_.clear();
+  functionCallers_.clear();
+  emitting_.reset();
   functions_.clear();
   procResultCells_.clear();
   killGuards_.clear();
@@ -1541,7 +1546,9 @@ Compiler::compile(const Program &program) {
   for (const auto &decl : program.procedures) {
     procRes_                = procResultCells_[decl.name];
     const std::size_t first = minted_.size();
+    emitting_               = decl.name;
     auto body = emitInto(*decl.body, *procRes_, plumbing().retResolve);
+    emitting_.reset();
     procOps_[decl.name] = {first, minted_.size()};
     procRes_.reset();
     if (!body) {

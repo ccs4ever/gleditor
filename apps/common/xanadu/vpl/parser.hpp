@@ -69,6 +69,10 @@ private:
   /// Notes a call of @p name, when it is `⍺⍺` or `⍵⍵`, with @p arguments.
   void noteCall(const std::string &name, std::size_t arguments);
 
+  /// Whether the program reads @p name before it gives it a value: it is then
+  /// an argument.
+  [[nodiscard]] bool readsUnset(std::string_view name) const;
+
   std::vector<Token> tokens_;
   std::size_t current_{0};
   std::vector<ImportDeclaration> imports_;

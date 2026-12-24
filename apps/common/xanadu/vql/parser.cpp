@@ -558,6 +558,7 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
   return PathExpression{.anchor           = std::move(anchor),
                         .isFunctor        = isFunctor,
                         .isInvocationRoot = isInvocationRoot,
+                        .implicitContext  = implicitContext,
                         .anchorPredicates = std::move(anchorPredicates),
                         .anchorProjection = std::move(anchorProjection),
                         .steps            = std::move(steps),

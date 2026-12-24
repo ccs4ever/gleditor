@@ -388,6 +388,10 @@ private:
   std::unordered_map<std::string, std::vector<std::string>> procCalls_;
   /// The procedures the program holds as function values.
   std::unordered_set<std::string> functionProcs_;
+  /// The procedures that call a function a variable holds.
+  std::unordered_set<std::string> functionCallers_;
+  /// The procedure whose body is being emitted, if any.
+  std::optional<std::string> emitting_;
   /// The procedures that write.
   std::unordered_set<std::string> procWrites_;
   /// Whether the program being compiled can meet a lazy value.

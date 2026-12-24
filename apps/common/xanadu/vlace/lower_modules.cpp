@@ -918,6 +918,17 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
   auto info = abi::readModuleInfo(ctx.vm(), *dims, *module);
   if (!info) return std::unexpected(moduleError(info.error(), loc));
 
+  // Two exports under one name would leave one of them unread.
+  std::map<std::string_view, std::string_view> given;
+  for (const auto &listed : d.names)
+    if (const auto [at, fresh] = given.try_emplace(listed.local, listed.name);
+        !fresh && at->second != listed.name)
+      return fail(CompileError::UnexpectedToken,
+                  "the import of \"" + d.modulePath + "\" calls both " +
+                      std::string{at->second} + " and " + listed.name + " " +
+                      listed.local,
+                  loc);
+
   std::set<std::string, std::less<>> boundNames;
   struct Binding {
     const abi::ExportInfo *exported;

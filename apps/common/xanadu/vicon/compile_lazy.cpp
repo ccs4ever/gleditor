@@ -407,9 +407,12 @@ std::expected<void, CompileFailure> Compiler::finishDelays() {
     written(delay->ops);
     std::unordered_set<std::string> reached;
     auto waiting = delay->calls;
-    if (delay->callsFunctions)
+    // A call of a function a variable holds may enter any the program holds so.
+    const auto reachHeld = [&] {
       waiting.insert(waiting.end(), functionProcs_.begin(),
                      functionProcs_.end());
+    };
+    if (delay->callsFunctions) reachHeld();
     while (!waiting.empty()) {
       const auto name = std::move(waiting.back());
       waiting.pop_back();
@@ -424,6 +427,7 @@ std::expected<void, CompileFailure> Compiler::finishDelays() {
         written(ops->second);
       const auto &calls = procCalls_[name];
       waiting.insert(waiting.end(), calls.begin(), calls.end());
+      if (functionCallers_.contains(name)) reachHeld();
     }
     zigzag::vortex::FrameDescriptorSpec spec{
         .entry         = delay->entry,

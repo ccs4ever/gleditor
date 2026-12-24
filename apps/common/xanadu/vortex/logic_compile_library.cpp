@@ -559,7 +559,9 @@ void emitApplyFunction(CompileContext &ctx, FrameScope &scope, Chain &chain,
     inputs.push_back(text(ctx, chain, ""));
     inputs.push_back(emitStreamOf(
         ctx, scope, chain,
-        emitForced(ctx, scope, chain, *argumentPort(scope, i), true)));
+        emitBooleanArgument(
+            ctx, scope, chain,
+            emitForced(ctx, scope, chain, *argumentPort(scope, i), true))));
   }
   const CellRef answer = newLocal(ctx, scope);
   const std::array<CellRef, 1> outputs{answer};

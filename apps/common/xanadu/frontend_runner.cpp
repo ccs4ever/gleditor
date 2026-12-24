@@ -553,6 +553,9 @@ private:
 /// left.
 class VagentRoute final : public mesh::SourceFrontend {
 public:
+  explicit VagentRoute(std::shared_ptr<abi::RevocationList> revocations)
+      : revocations_(std::move(revocations)) {}
+
   std::expected<void, std::string>
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<VagentTokens>(source, limits);
@@ -567,6 +570,13 @@ public:
     if (!importsOf(ModuleLanguage::Vagent, source).empty())
       imports = modulesOn(context.core, ModuleLanguage::Vagent, source,
                           RuntimeLimits{}.moduleMaxClosureCells);
+    // A module withdrawn from the job's calls is withdrawn from the agent's.
+    if (imports.enable && revocations_)
+      imports.enable = [enable = std::move(imports.enable),
+                        this](abi::Runtime &runtime) {
+        enable(runtime);
+        runtime.setRevocations(revocations_);
+      };
     auto run = vagent::runLocally(
         source,
         {.vmSetup =
@@ -593,6 +603,9 @@ public:
       result.append(tail, record);
     }
   }
+
+private:
+  std::shared_ptr<abi::RevocationList> revocations_;
 };
 
 /// The module context a source job runs in, and what it borrows. Each job has
@@ -644,7 +657,7 @@ sourceRoutes(std::shared_ptr<abi::RevocationList> revocations) {
       ->install(Frontend::Vprolog, std::make_shared<VprologRoute>())
       ->install(Frontend::Vlace, std::make_shared<VlaceRoute>())
       ->install(Frontend::Vicon, std::make_shared<ViconRoute>())
-      ->install(Frontend::Vagent, std::make_shared<VagentRoute>())
+      ->install(Frontend::Vagent, std::make_shared<VagentRoute>(revocations))
       ->runIn(moduleContexts(std::move(revocations)));
   return table;
 }

@@ -1626,14 +1626,17 @@ import "lib:geo" (add as plus "Int Int -> Int")
 ```
 
 A signature is the parameters' types, an arrow and the answer's. A type is `Int`, `Float`, `Bool`,
-`Str`, a list `[T]`, a tuple `(T, U)`, a constructor type by its name, a function `(T U -> V)`, or
-`_` for any value. `T*` as a parameter takes every value of the argument in one call; any other
-parameter is one value, and the callee runs once for each. The answer is `T` for exactly one, `T?`
-for at most one, and `T*` for all of them. An export that publishes one is refused at compile time
-to an import that contradicts it; what the import writes is checked in each call, and a value of
-another type stops the run and names the argument. The check is a frame of the importing program
-(`signed_call.hpp`) made of core opcodes, so it needs no extension. A module that publishes no
-signature keeps its id. VQL and VLACE publish theirs from the types the source has.
+`Str`, a list `[T]`, a tuple `(T, U)`, a constructor type by its name, a function `(T U -> V)` or
+`(-> V)`, or `_` for any value. `T*` as a parameter takes every value of the argument in one call;
+any other parameter is one value, and the callee runs once for each. The answer is `T` for exactly
+one, `T?` for at most one, and `T*` for all of them. One list passed to a `T*` is its values, unless
+it is a `T` itself: `[1, 2]` is one value of `[Int]*`, and `[[1, 2], [3]]` two. An agent, which
+takes one answer from a call, has `T*` as a list, with an answer that is a list as one element of
+it. An export that publishes one is refused at compile time to an import that contradicts it; what
+the import writes is checked in each call, and a value of another type stops the run and names the
+argument. The check is a frame of the importing program (`signed_call.hpp`) made of core opcodes, so
+it needs no extension. A module that publishes no signature keeps its id. VQL and VLACE publish
+theirs from the types the source has.
 
 `as` renames an import in every language, so two modules may export one name. Without a signature
 the importer's own habits hold, as the table above has them.
@@ -1645,11 +1648,11 @@ and `for` read, and any other in a `Cell`. `std:term` takes a term apart and mak
 `arity`, `arg`, `args`, `make`, `list`) for the languages with no syntax for it. An unbound variable
 inside a term goes through VLACE as it is; VLACE can pass it on and not look inside.
 
-**What a VPL and a VLACE module export** (amended 2026-12-24). A VPL program that uses `⍺` or `⍵` at
-its top level is a function of them, exported as `main`. A view has a second generator beside
-`main.cells`, `main.list`, which answers the whole view as one nested list; an import whose
-signature answers a list calls it. A VLACE constant is a function of no arguments, read from the
-calling instance's own copy.
+**What a VPL and a VLACE module export** (amended 2026-12-24). A VPL program that reads `⍺` or `⍵`
+at its top level before it sets them is a function of them, exported as `main`. A view has a second
+generator beside `main.cells`, `main.list`, which answers the whole view as one nested list; an
+import whose signature answers a list calls it. A VLACE constant is a function of no arguments, read
+from the calling instance's own copy.
 
 **Agents** (amended 2026-12-24). A call in an agent's condition is kept out of the run by a
 `Collect` limited to one answer, so what the callee changed is undone and the condition stays pure.

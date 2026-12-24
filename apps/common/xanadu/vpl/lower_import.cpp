@@ -741,6 +741,36 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
   return answers;
 }
 
+/// The one value of @p stream, which is argument @p index of @p name.
+CellRef onlyOf(LowerContext &ctx, const std::string &name,
+               const std::size_t index, const CellRef stream) {
+  auto &arena         = ctx.core().arena();
+  const auto begin    = ctx.emitOp(OpcodeKind::StreamBegin, "#IMPORT_ONLY");
+  const auto iterator = arena.makeCell();
+  ctx.emitInput(begin, stream);
+  ctx.emitOutput(begin, iterator);
+  const auto next = [&] {
+    const auto op   = ctx.emitOp(OpcodeKind::IteratorNext, "#IMPORT_ONLY_ITEM");
+    const auto item = arena.makeCell();
+    const auto held = arena.makeCell();
+    ctx.emitInput(op, iterator);
+    ctx.emitOutput(op, item);
+    ctx.emitOutput(op, held);
+    return std::pair{item, held};
+  };
+  const auto what = "VPL " + verbText(name) + " takes one value as argument " +
+                    std::to_string(index + 1);
+  const auto [item, held] = next();
+  assertCell(ctx, held, "#IMPORT_ARGUMENT_THERE", what);
+  assertCell(
+      ctx,
+      computed(ctx, OpcodeKind::Not, "#IMPORT_ARGUMENT_ENDS", {next().second}),
+      "#IMPORT_ARGUMENT_ALONE",
+      what + ", and this one has several; ¨ calls it for each, and ⊂ "
+             "passes them as one list");
+  return item;
+}
+
 /// The call of @p target with a stream for each argument, its answers in a
 /// fresh stream. @p limit, where it is not zero, is how many answers the
 /// callee is asked for. @p form adds to the call's mode what form of answer it
@@ -799,11 +829,7 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
         inputs.push_back(actuals[index]);
         continue;
       }
-      const auto [item, held] = firstOf(ctx, actuals[index]);
-      assertCell(ctx, held, "#IMPORT_ARGUMENT_THERE",
-                 "VPL " + verbText(name) + " takes a value as argument " +
-                     std::to_string(index + 1));
-      inputs.push_back(item);
+      inputs.push_back(onlyOf(ctx, name, index, actuals[index]));
     }
     // Cleared before the call, which fills it.
     if (frame->resultPorts.front().kind == FramePortKind::Stream)
@@ -1173,22 +1199,45 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
 
 Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
                         const CellRef operand) {
-  const auto verb  = callee(ctx, name, 1);
+  const auto verb     = callee(ctx, name, 1);
+  const auto answered = [&](const CellRef item) {
+    return elementAnswer(ctx, name, verb, std::array{item});
+  };
+  constexpr std::size_t kMatrix = 2;
+  const auto valence = ctx.isEnclosed(operand) ? 0 : ctx.valenceOf(operand);
+  if (valence > kMatrix)
+    refuseImport(name, "under ¨ takes a scalar, a vector or a matrix");
+  if (valence == kMatrix) {
+    // Each cell of a matrix, into a matrix of the same rows.
+    const auto extents = extentsOf(ctx, operand);
+    auto lattice       = beginLattice(ctx);
+    walkAxis(ctx, operand, operand, 0, extents, [&](const CellRef row) {
+      beginRow(ctx, lattice);
+      walkAxis(ctx, operand, row, 1, extents, [&](const CellRef item) {
+        mintInRow(ctx, lattice, answered(item));
+      });
+      endRow(ctx, lattice);
+    });
+    const auto root = endLattice(ctx, lattice);
+    emit::mergeRankInputDependencies(ctx, root, std::array{operand});
+    return root;
+  }
   const auto items = argumentStream(ctx, name, operand);
-  if (!ctx.isRank(operand))
-    return inFreshCell(ctx,
-                       elementAnswer(ctx, name, verb, std::array{operand}));
+  // A scalar, or what a box holds as one list.
+  if (!ctx.isRank(operand) || ctx.isEnclosed(operand))
+    return inFreshCell(ctx, answered(firstOf(ctx, items).first));
   const auto result = beginResult(ctx, ctx.resolveDimension(kResultDimension));
   forEachIn(ctx, items, [&](CellRef item) {
-    std::ignore = mintValue(ctx, result,
-                            elementAnswer(ctx, name, verb, std::array{item}));
+    std::ignore = mintValue(ctx, result, answered(item));
   });
   return finishRank(ctx, result, std::array{operand});
 }
 
 Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
                         const CellRef operand, const bool scan) {
-  const auto verb  = callee(ctx, name, 2);
+  const auto verb = callee(ctx, name, 2);
+  if (!ctx.isEnclosed(operand) && ctx.valenceOf(operand) > 1)
+    refuseImport(name, "folds a vector, and this array has several axes");
   const auto items = argumentStream(ctx, name, operand);
   if (!scan)
     return inFreshCell(ctx,
