@@ -1181,7 +1181,7 @@ VortexHost::ScriptResult VortexHost::executeVPL(std::string_view expr) {
 std::expected<std::vector<LogicSolution>, LogicQueryError>
 VortexHost::solveLogic(std::string_view goalQuery, std::size_t maxSolutions) {
   try {
-    xanadu::vprolog::Compiler compiler(primary_.core);
+    xanadu::vprolog::Compiler compiler(primary_.core, primary_.vm);
     auto query = compiler.compileQuery(goalQuery);
     if (query.goals.empty()) {
       return {};
@@ -1232,7 +1232,7 @@ VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
   const auto runOne = [&](std::size_t i, WorkerContext &ctx) {
     std::vector<std::string> rendered;
     try {
-      xanadu::vprolog::Compiler compiler(ctx.core);
+      xanadu::vprolog::Compiler compiler(ctx.core, ctx.vm);
       auto query = compiler.compileQuery(goalQueries[i]);
       if (query.goals.empty()) {
         results[i] = std::vector<std::string>{};

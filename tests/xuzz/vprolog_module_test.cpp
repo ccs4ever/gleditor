@@ -55,7 +55,8 @@ colour(blue).
 struct Prolog : AbiFixture {
   zigzag::ArenaManifold sourceArena;
   zigzag::vortex::VortexCore sourceCore{sourceArena};
-  Compiler compiler{sourceCore};
+  zigzag::vortex::VortexVM sourceVm{sourceCore};
+  Compiler compiler{sourceCore, sourceVm};
   struct Published {
     abi::ModuleSetHandle set;
     abi::InstanceHandle instance;
@@ -215,7 +216,8 @@ TEST(VprologModuleTest, TheSameProgramHashesToOneModuleId) {
   Prolog first;
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  Compiler again{core};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler again{core, vm};
   Parser parser(kLists);
   again.compileProgram(parser.parseProgram());
   auto module = again.moduleOf("lib:lists", "another label");

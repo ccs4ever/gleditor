@@ -82,8 +82,9 @@ int main(int argc, char *argv[]) {
 
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core(arena);
-  xanadu::vicon::Compiler compiler(core);
-  limits.get().apply(compiler.vm());
+  zigzag::vortex::VortexVM vm(core);
+  xanadu::vicon::Compiler compiler(core, vm);
+  limits.get().apply(vm);
   limits.get().apply(compiler.stdlib());
 
   auto compiled = compiler.compileSource(source);

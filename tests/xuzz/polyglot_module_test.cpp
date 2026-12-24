@@ -125,23 +125,17 @@ abi::ModuleId publishGeo(AbiFixture &f) {
   return publish(f, *compiled.module).id;
 }
 
-/// Publishes lib:icon in @p f. The Vicon compiler is made after lib:geo is
-/// published and dropped once lib:icon is, and its VM takes the core's write
-/// guard while it lives, so the context's VM takes it back after.
+/// Publishes lib:icon in @p f, compiled on the context's VM after lib:geo is
+/// published.
 Published publishIcon(AbiFixture &f, const std::string_view source = kIcon,
                       const std::string &path = "lib:icon") {
-  std::optional<Published> out;
-  {
-    xanadu::vicon::Compiler icon(f.core);
-    icon.withExports();
-    auto program = icon.compileSource(source);
-    if (!program) throw std::runtime_error(program.error().detail);
-    auto module = icon.moduleOf(*program, path, "1");
-    if (!module) throw std::runtime_error(module.error().message);
-    out = publish(f, *module);
-  }
-  f.vm.installWriteGuard();
-  return *out;
+  xanadu::vicon::Compiler icon(f.core, f.vm);
+  icon.withExports();
+  auto program = icon.compileSource(source);
+  if (!program) throw std::runtime_error(program.error().detail);
+  auto module = icon.moduleOf(*program, path, "1");
+  if (!module) throw std::runtime_error(module.error().message);
+  return publish(f, *module);
 }
 
 /// What @p f throws, or nothing.
@@ -179,18 +173,12 @@ struct Polyglot : AbiFixture {
   /// lib:logic built in the source context and finished here.
   Published logic(const std::string_view program = kLogic,
                   const std::string &path        = "lib:logic") {
-    std::optional<abi::ModuleBuilder> built;
-    {
-      xanadu::vprolog::Compiler compiler(source.core);
-      xanadu::vprolog::Parser parser(program);
-      compiler.compileProgram(parser.parseProgram());
-      auto made = compiler.moduleOf(path, "1");
-      if (!made) throw std::runtime_error(made.error().message);
-      built.emplace(std::move(*made));
-    }
-    // The Vprolog compiler's VM took the source core's write guard.
-    source.vm.installWriteGuard();
-    return publish(*this, *built);
+    xanadu::vprolog::Compiler compiler(source.core, source.vm);
+    xanadu::vprolog::Parser parser(program);
+    compiler.compileProgram(parser.parseProgram());
+    auto made = compiler.moduleOf(path, "1");
+    if (!made) throw std::runtime_error(made.error().message);
+    return publish(*this, *made);
   }
 
   /// lib:agent built in the source context and finished here.
@@ -918,7 +906,7 @@ struct Facts : Polyglot {
   void shareFacts() {
     std::optional<abi::ModuleBuilder> built;
     {
-      xanadu::vprolog::Compiler compiler(source.core);
+      xanadu::vprolog::Compiler compiler(source.core, source.vm);
       xanadu::vprolog::Parser parser(kFacts);
       compiler.compileProgram(parser.parseProgram());
       auto made = compiler.moduleOf("lib:facts", "1");

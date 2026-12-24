@@ -42,7 +42,8 @@ procedure pick(a, b) a | b end
 struct Vicon : AbiFixture {
   zigzag::ArenaManifold sourceArena;
   zigzag::vortex::VortexCore sourceCore{sourceArena};
-  Compiler compiler{sourceCore};
+  zigzag::vortex::VortexVM sourceVm{sourceCore};
+  Compiler compiler{sourceCore, sourceVm};
   CompiledProgram program{};
   struct Published {
     abi::ModuleSetHandle set;
@@ -211,7 +212,8 @@ void expectBodyRefused(const std::string_view source,
   AbiFixture f;
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler compiler{core, vm};
   compiler.withExports();
   auto compiled = compiler.compileSource(source);
   ASSERT_TRUE(compiled) << compiled.error().detail;
@@ -236,7 +238,8 @@ TEST(ViconModuleTest, ABodyNamedAsAnExportEntryIsMalformed) {
 TEST(ViconModuleTest, RecursionStaysRefused) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler compiler{core, vm};
   compiler.withExports();
   const auto compiled = compiler.compileSource("procedure f() f() end; f()");
   ASSERT_FALSE(compiled);
@@ -248,7 +251,8 @@ TEST(ViconModuleTest, RecursionStaysRefused) {
 TEST(ViconModuleTest, ASuspendedProgramCannotBeExported) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler compiler{core, vm};
   compiler.withExports();
   const auto compiled = compiler.compileSource("1 to 3");
   ASSERT_TRUE(compiled);
@@ -266,7 +270,8 @@ TEST(ViconModuleTest, ASuspendedProgramCannotBeExported) {
 TEST(ViconModuleTest, AProgramCompiledWithoutExportsHasNoModule) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler compiler{core, vm};
   const auto compiled = compiler.compileSource("1 to 3");
   ASSERT_TRUE(compiled);
   EXPECT_TRUE(compiled->exports.empty());
