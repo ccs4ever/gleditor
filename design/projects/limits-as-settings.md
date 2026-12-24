@@ -349,10 +349,11 @@ rewrites anyway. The cost of a rename is that a user's edited value reverts to t
 the old row stays in their store as an unread orphan (nothing deletes it until the deferred prune
 pass); the two scheduler rows were never seeded, so only a hand-added row can be orphaned.
 
-**Type and unit.** One schema shape, `integer`, as every neighbour (`system_docs.cpp:884-960`).
-Bytes are bytes, not MiB, as `vortex.call.max_scratch_bytes` is; the notes state the unit and the
-human size at the default ("16 bytes per slot, 16 MiB at the default" is the model,
-`system_docs.cpp:886`). Durations are milliseconds. Booleans are not limits.
+**Type and unit.** One schema shape per row: `integer` as every neighbour
+(`system_docs.cpp:884-960`), or `float` for a real row (§7.11). Bytes are bytes, not MiB, as
+`vortex.call.max_scratch_bytes` is; the notes state the unit and the human size at the default ("16
+bytes per slot, 16 MiB at the default" is the model, `system_docs.cpp:886`). Durations are
+milliseconds. Booleans are not limits.
 
 **Default = current value, behaviour unchanged.** The default lives once, as the member initialiser
 of the struct that holds it (`RuntimeLimits{}` is the model: `runtime_limits.hpp:26`), and the
@@ -1246,8 +1247,8 @@ and turns in the original executor, so they stay two rows (`*_turns`).
 deleted and checkpoint, fetch and resume read the mesh row live.
 
 **Epistemic (owner ruling 2026-12-22).** 44 integer members of `EpistemicLimits` and ten adapter
-bounds (`vagent.max_sources`, `max_candidates`, `epistemic_*`) are registry rows under their
-documented keys; `EpistemicLimits` stays the typed view, `AgentSettings::fromModel` and
+bounds (`vagent.epistemic.max_sources`, `max_candidates`, `epistemic_*`) are registry rows under
+their documented keys; `EpistemicLimits` stays the typed view, `AgentSettings::fromModel` and
 `AdapterLimits::fromModel` read it from `EngineLimits::fromModel`, `validate()` keeps the relations,
 and `ProgramLimits::open` refuses a `--limit` set that breaks one, naming a row. Ranges come from
 the same `kMin*`/`kMax*` constants `validate()` uses, so the settings editor now refuses an
@@ -1267,17 +1268,14 @@ snapshot. Three duplicated an existing row and were deleted, not moved: `vagent.
 for a persisted-format reason. The compiled settle depth and condition fuel are baked into an agent
 when it is instantiated, as they were.
 
-**Real-valued settings left as they are** (owner question pending: real-valued rows). Each is read
-today by `AgentSettings::fromModel` (`agent_executor.cpp`) through `SystemStoreModel::getDouble`,
-except the last, read by `AdapterLimits::fromModel` (`epistemic_adapter.cpp`):
-`vagent.epistemic_suspect_fraction`, `epistemic_time_suspect_fraction`, `epistemic_freeze_majority`,
-`epistemic_gate_suspect_fraction`, `epistemic_gate_fault_fraction`, `epistemic_gate_slow_fraction`,
-`epistemic_clock_repair_fraction`. The non-epistemic real-valued settings `vagent.renew_fraction`,
-`maintain_backoff` and `send_retry_interval` (seconds) are read the same way.
+**Real-valued settings** were left out of this card because the registry held only integers; card
+REALROWS (§7.11) moved them in.
 
 **Dead rows left for card L9's prune pass** (each is a registry row that no code reads):
 `vagent.executor.max_timers`, `max_host_deliveries`, `max_clauses_per_predicate`,
-`max_clauses_per_goal`, `reclaim_deadline` and `max_live_cells`.
+`max_clauses_per_goal`, `reclaim_deadline` and `max_live_cells`. Also for L9: the seconds and
+milliseconds rows for backoff and retry (`vagent.maintain_backoff` and `_ms`,
+`vagent.send_retry_interval` and `_ms`) say the same thing twice.
 
 **Findings.** The turn's scratch allowance is `initial scratch + mesh.actor.max_grant_output_bytes`;
 the executor's upgrade path now reads that row and the local-grant rows instead of literals (no
@@ -1373,3 +1371,53 @@ Tests. `L7LimitsTest.ABencodeDepthRowBitesAndTheStopNamesIt`,
 `StandaloneLimitsTest.ShowLimitsListsTheL7RowsWithTheirDefaults`; `SettingsOutlineTest.*` (three);
 and `LimitsRegistryTest.TheRegistryHoldsExactlyTheMigratedRows` and
 `EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all fifty-five.
+
+### 7.11 Card REALROWS (built 2026-12-23, branch `realrows`)
+
+**Real rows.** A row has one type, integer or real, with default, min and max of that type
+(`limit_row.hpp`: `limitRow<&S::intMember>` and `realRow<&S::doubleMember>`; a real row's default is
+read from the member's initialiser, so it is bit-identical to the number it was). Nothing is scaled
+and nothing is converted silently: an integer row refuses `1.5` (and a whole real such as `64.0`), a
+real row accepts `2` as `2.0`, and an integer too large for a double to say exactly is refused.
+`nan`, `inf` and any text with trailing characters (`0.5x`, `12abc`, `0,5`) are refused everywhere a
+number is read: `--limit`, the settings editor, the store reader. Reading and printing go through
+`limit_number.hpp` (`std::from_chars` and `std::to_chars`), which never consults the locale and
+prints the shortest text that reads back to the same bits; `--show-limits`, `:limits`, the notes'
+`range:` text and every message use it, so a printed limit is the number that was held (`denorm_min`
+prints `5e-324`).
+
+**On-disk shape: unchanged.** A schema's `d.min` and `d.max` cells are scalar value cells, and a
+scalar cell already holds a double (defaults do). A real row stores its bounds as double cells on
+the same two dimensions, under the type `float`; an integer row stores int64 cells as before. No
+dimension, no version bump and no reader change beyond reading a double where an int64 was read.
+`SettingSchemaShape` gained `realBounds` beside `bounds`; the editor, the refresh of stored min/max
+(`refreshBounds`) and `EngineLimits::load` handle both.
+
+**Moved in (12 rows, the old channel deleted).** The seven real-valued epistemic thresholds,
+`vagent.epistemic.suspect_fraction`, `time_suspect_fraction`, `freeze_majority`,
+`gate_suspect_fraction`, `gate_fault_fraction`, `gate_slow_fraction` and `clock_repair_fraction`;
+`vagent.renew_fraction`, `vagent.maintain_backoff` and `vagent.send_retry_interval` (seconds); and,
+because they say the same spacings in milliseconds and were the last integer `vagent.*` settings
+outside the table, `vagent.maintain_backoff_ms` and `vagent.send_retry_interval_ms`. The hand specs,
+the key constants and the `getDouble` reads in `AgentSettings::fromModel` and
+`AdapterLimits::fromModel` are gone. A range open at an end (a fraction above 0, a lease fraction
+below 1) is the inclusive range from the smallest real above 0 or the largest below 1; the relations
+between rows (a gate fault fraction above the suspect fraction) stay in `validate()`. The
+milliseconds win over the seconds when they are not at their default, as before. Defaults, wire
+values and replay: the defaults are the member initialisers, and a seeded store gives them back bit
+for bit (`RealRowsTest.EveryDefaultIsTheCompiledInNumberBitForBit`), so the epistemic wire values
+(`WireValue::real(settings_.epistemic.*)`) are unchanged.
+
+**Rename.** Every `vagent.epistemic_*` key is `vagent.epistemic.*` with no alias (the rows, the
+docs, the user guide, the tests). `vagent.max_sources` and `vagent.max_candidates` are
+epistemic-only limits (members of `EpistemicLimits`), so they are `vagent.epistemic.max_sources` and
+`vagent.epistemic.max_candidates` too. A value saved under an old key stays in the store as a row
+nothing reads; every standalone program warns once at start (`unknownVagentKeys`, on stderr) and
+`xuzz` logs one `xuzz.limits` warning at launch, naming each such `vagent.*` key and never its
+value, and neither changes the store nor guesses the new name. Unknown keys were not reported
+anywhere before.
+
+**`AgentSettings` defaults (merge with BASEFIX).** `compactEvery`, `readyPerMessage`, `sendRetries`,
+`maintainBackoff`, `sendRetryInterval` and `renewFraction` now take their defaults from the registry
+rows, so one source says each value. The only one that differed was `compactEvery` (in-code 64, row
+0, now 0 for an empty store); the others were equal.

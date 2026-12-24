@@ -122,7 +122,7 @@ struct SourceBinding {
   IncarnationPolicy incarnationPolicy{IncarnationPolicy::Fixed};
   std::uint64_t incarnation{1};
   /// The device's clock drift bound in parts per million, when it states one;
-  /// else `vagent.epistemic_clock_drift_ppm`.
+  /// else `vagent.epistemic.clock_drift_ppm`.
   std::optional<std::int64_t> driftPpm;
   std::chrono::steady_clock::duration lifetime{};
   std::vector<std::string> predicates;

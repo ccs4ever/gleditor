@@ -254,13 +254,13 @@ A binding names the principal as 64 hex and one of two trust modes.
 **Wall clock.** A delegated binding needs a synchronised wall clock; otherwise the message refuses
 `ClockUnsynchronised` (Retryable), and the guide recommends pinned mode for such hosts. The adapter
 keeps a high-water mark of the wall clock it has seen (host memory). A wall time more than
-`vagent.epistemic_wall_rollback_ms` behind it also refuses `ClockUnsynchronised` for delegated
+`vagent.epistemic.wall_rollback_ms` behind it also refuses `ClockUnsynchronised` for delegated
 bindings, so an attacker who steers the host's time source cannot roll it back into a stolen key's
 expired window without tripping it. The mark is lost at a restart; the guide states the remaining
 assumption, a trusted time source.
 
 **Cache.** A validated chain is cached by (master fingerprint, `k`, certificate digest) until the
-earlier of `notAfter` and the cache bound (`vagent.epistemic_delegation_cache`). A cache hit skips
+earlier of `notAfter` and the cache bound (`vagent.epistemic.delegation_cache`). A cache hit skips
 only path validation: the active-master lookup in the ledger and the revocation check run on every
 message.
 
@@ -328,9 +328,9 @@ peer that can mint relay identities at will multiplies its fair shares. The guid
 
 ### 3.8 Verification order
 
-1. **Per-peer budget.** A token bucket per `TransportPeer` (`vagent.epistemic_verify_per_peer`, per
+1. **Per-peer budget.** A token bucket per `TransportPeer` (`vagent.epistemic.verify_per_peer`, per
    second) refuses `IngressBackpressure` (Retryable) before any work.
-1. **Shape.** Size against `vagent.epistemic_signed_message_bytes`, envelope decode, closed key
+1. **Shape.** Size against `vagent.epistemic.signed_message_bytes`, envelope decode, closed key
    sets, the body's canonical form, field types and bounds, and the kind's field table. Refusals:
    `OversizeMessage`, `MalformedMessage`, `NonCanonicalMessage`, `UnsupportedKind`.
 1. **Key and binding.** The key is canonical and not small-order, and `sha256hex(k) == issuer`. The
@@ -339,7 +339,7 @@ peer that can mint relay identities at will multiplies its fair shares. The guid
    `AudienceUnavailable`, `UnknownSource`, `UnexpectedCertificate`, `DelegationMissing`.
 1. **Seen-before, unverified (S-10).** A heartbeat or report whose sequence is at or below the host
    floor for its kind, or an observation whose (issuer, incarnation, sequence) is in the issuer's
-   ring of recently verified sequences (bounded by `vagent.epistemic_health_replay_ring`), refuses
+   ring of recently verified sequences (bounded by `vagent.epistemic.health_replay_ring`), refuses
    `StaleSequence` or `Duplicate` without a signature check. This is safe: it refuses only a message
    carrying a header that a verified message has already used, and a forged message with that header
    would have failed anyway.
@@ -380,7 +380,7 @@ and the uncached path validation (to about 300 µs), so a replayed valid message
 A binding's incarnation policy is `fixed` (the operator binds each incarnation, as today) or
 `signed`. Under `signed`, a message advances the bound incarnation only if four conditions hold: it
 is fully verified; it passes step 6's timeliness checks, so a captured old message with a higher
-incarnation is not an advance; the step is at most `vagent.epistemic_incarnation_step` (otherwise
+incarnation is not an advance; the step is at most `vagent.epistemic.incarnation_step` (otherwise
 `IncarnationStep`, NeedsHostAction); and the adapter rebinds every predicate of the principal in its
 table at the new incarnation at once, because a superseding bind unbinds all of the principal's
 lower bindings and each predicate must be bound again (`agent_executor.cpp:3645-3659`), with an
@@ -402,7 +402,7 @@ M(x) = x + \theta,\qquad u_M(x) = u_0 + 10^{-6}\rho\,|x - x_0|,\qquad U = u_a + 
 ```
 
 Here $\theta$ is the offset, $u_0$ its uncertainty at anchor $x_0$, and $\rho$ the device drift
-bound in ppm (the binding's, else `vagent.epistemic_clock_drift_ppm`). `CheckedObservation` carries
+bound in ppm (the binding's, else `vagent.epistemic.clock_drift_ppm`). `CheckedObservation` carries
 the signed times and the mapping as required fields, and `observe` computes $M(a)$ and $U$ and
 classifies, so the classification has one check site. Tests that call `observe` directly supply the
 fields through the ingestion tests' helper.
@@ -410,7 +410,7 @@ fields through the ingestion tests' helper.
 ### 4.2 Mapping kinds and pairing
 
 - **synchronised** (`basis` is `synchronised`). For a wall policy on a synchronised host,
-  $\theta = 0$ and $u_0$ is `vagent.epistemic_wall_sync_uncertainty_ms`. For an `actor_mapped`
+  $\theta = 0$ and $u_0$ is `vagent.epistemic.wall_sync_uncertainty_ms`. For an `actor_mapped`
   policy the host composes it with its own wall-to-steady offset, sampled when the version is
   minted. A step in that offset is exactly what B1 found the arena counting; after 4.3 it can only
   reach uncounted codes.
@@ -424,14 +424,14 @@ fields through the ingestion tests' helper.
 **Challenge rules (S-3).** Pending challenges are keyed by (issuer, incarnation). The reply's issuer
 must match its key, and the nonce is compared in constant time. A challenge is consumed by its first
 accepted reply. An unexpired challenge is **never replaced**: a new trigger within
-`vagent.epistemic_clock_pair_timeout_ms` is ignored, so a relay replaying old messages cannot void
+`vagent.epistemic.clock_pair_timeout_ms` is ignored, so a relay replaying old messages cannot void
 the device's challenge. Only a message verified above the host's floor for its issuer can trigger a
 pairing (a replay below it is refused at step 4 first). A reply that is late, carries an unknown
 nonce or has the wrong issuer refuses `ClockPairUnsolicited`. Triggers are rate-limited by
-`vagent.epistemic_clock_pair_interval_ms`.
+`vagent.epistemic.clock_pair_interval_ms`.
 
 **Re-pairing.** The adapter re-pairs when $u_M$ at the current time reaches
-`vagent.epistemic_clock_repair_fraction` of the smallest `max_uncertainty` among the issuer's
+`vagent.epistemic.clock_repair_fraction` of the smallest `max_uncertainty` among the issuer's
 bindings. Each mapping is a new version, numbered by the host from 1 per (issuer, incarnation,
 epoch) within one `clock_instance`. The newest version is used for every reading of that epoch.
 
@@ -541,11 +541,11 @@ It asserts that `R`, `N`, `health` and `health_fraction` are bit-identical for a
 **[ML] What the split cannot see, and the time-class diagnostic.** A device that claims
 `synchronised` with a wrong clock produces rows 7 and 8, which look like a host fault. The host
 keeps a per-source **time-class fraction** with the estimator's shape, in host memory and at
-half-life `vagent.epistemic_time_class_half_life` (default 32, the health half-life). It is fed by
+half-life `vagent.epistemic.time_class_half_life` (default 32, the health half-life). It is fed by
 rows 4, 7 and 8 only, each sequence at most once through the stream mark. It is not fed by rows 5,
 5a and 6, which every reboot of a `free` device would trip (m2), nor by `StaleSequence`, which a
 relay could fabricate (m2). It logs a WARN when one source's fraction passes
-`vagent.epistemic_time_suspect_fraction` while fewer than `vagent.epistemic_common_cause_sources`
+`vagent.epistemic.time_suspect_fraction` while fewer than `vagent.epistemic.common_cause_sources`
 others do. It is a `SourceHealth` diagnostic, never a reason and never `f`: per the ML answer to
 Q7(b), an evidence-origin reason from it is not adopted.
 
@@ -577,7 +577,7 @@ which the steady clock tracked real time. Two events break that:
   synchronisation.
 
 The agent keeps a **clock lineage**: a list on its `d.epistemic` rank of at most
-`vagent.epistemic_clock_lineage` segments, each
+`vagent.epistemic.clock_lineage` segments, each
 `{instance, start_steady, anchor_steady, anchor_wall, anchor_sync}`. `anchor_wall` and `anchor_sync`
 are absent while the wall clock is unsynchronised, never 0. A segment covers the steady times of its
 instance from `start_steady` up to the next segment's start, so no record needs a segment field:
@@ -684,11 +684,11 @@ with no lineage anchor, pairs it, feeds it readings and asserts it is still latc
 
 A binding may declare `heartbeat_ms` and, per predicate, `data_ms`, `freeze_window_ms` and
 `freeze_min_change`. All are optional device facts. Every duration among them is refused below
-`vagent.epistemic_heartbeat_floor_ms` with `InvalidBinding` (S-13b), so no field can ask for a timer
+`vagent.epistemic.heartbeat_floor_ms` with `InvalidBinding` (S-13b), so no field can ask for a timer
 storm.
 
 A message is **fresh** when it verified, passed step 4 and step 6, and its path lateness $r - M(s)$
-is within `vagent.epistemic_max_path_lateness_ms` plus $\min(u_d + u_M(s),
+is within `vagent.epistemic.max_path_lateness_ms` plus $\min(u_d + u_M(s),
 \text{max\_path\_lateness})$. Clamping the uncertainty stops a device from widening its own
 freshness window with a large `clock_uncertainty`, which heartbeats and reports have no row 3 to
 refuse (S-8). Fresh messages refresh liveness whether direct or relayed. This replaces I3-1's
@@ -721,7 +721,7 @@ ring, and the deadline heap. Heartbeats write the arena only on the transition f
 
 `silent`, `stale` and `frozen` never move `R` or `N`, never add a reason and never change the
 displayed state. `rtHealth` returns them beside the state. A gap above
-`vagent.epistemic_sequence_gap_note` between consecutive verified sequences **of the issuer** (not
+`vagent.epistemic.sequence_gap_note` between consecutive verified sequences **of the issuer** (not
 of a stream, m4) increments a host diagnostic.
 
 ### 5.3 The timer wake
@@ -763,11 +763,11 @@ it excites are those of that predicate whose binding sets `freeze_window_ms` and
 1. At `from + freeze_window_ms`, and every window after that until `until`, the host posts a
    `freeze_check` control item for the declaration. A window shorter than the process dead time
    would flag healthy sensors, so the binding's window must exceed the dead time; the guide says so.
-1. The turn evaluates each excited stream that has at least `vagent.epistemic_freeze_min_readings`
+1. The turn evaluates each excited stream that has at least `vagent.epistemic.freeze_min_readings`
    readings in the window. A stream is a **candidate** if every non-key Float component moved less
    than `freeze_min_change` from the window's first reading.
 1. If at least two streams were evaluated and the candidates are at least
-   `vagent.epistemic_freeze_majority` of them, **no stream is flagged**. The declaration is marked
+   `vagent.epistemic.freeze_majority` of them, **no stream is flagged**. The declaration is marked
    `unconfirmed` (a host diagnostic and a WARN), because the likelier cause is that the actuator did
    not act (I4-D1 7.5's common-cause guard, applied to excitation). Otherwise each candidate is set
    `frozen`, with `frozen_until` set to `until + freeze_window_ms`.
@@ -817,8 +817,8 @@ The actor-wide **vocabulary** lists each code with its reason kind (`degraded` o
 
 **Three bounds, by origin (ML M2).** Operator reasons stay at most `R - 1`
 (`epistemic_emit_health.cpp:297`). Device reasons are at most `Rd`
-(`vagent.epistemic_health_device_reasons`, default 1). **Evidence reasons are at most `Re`**
-(`vagent.epistemic_health_evidence_reasons`), which neither operators nor devices can consume. The
+(`vagent.epistemic.health_device_reasons`, default 1). **Evidence reasons are at most `Re`**
+(`vagent.epistemic.health_evidence_reasons`), which neither operators nor devices can consume. The
 list holds at most `R - 1 + Rd + Re` entries, and the health bound becomes
 
 ```math
@@ -838,7 +838,7 @@ report, raised only by a commit. A report at or below it refuses `StaleSequence`
 at the time of the clear, which the host passes with the action (S-2). A report signed before the
 clear and delivered after it, even within the path bound, cannot re-raise the reason.
 
-**Rate (S-11).** Report commits from one source are at least `vagent.epistemic_report_interval_ms`
+**Rate (S-11).** Report commits from one source are at least `vagent.epistemic.report_interval_ms`
 apart. A report inside the interval refuses `ReportRateLimited` (Retryable; logged, not counted).
 This bounds the audit-sink calls and the epistemic-state version bumps a hostile sensor can cause
 (17).
@@ -932,7 +932,7 @@ refuses.
 
 ### 9.1 Settings (`system://settings`, `defaultSettingSpecs()`)
 
-| Setting (`vagent.epistemic_…`) | Default | Range          | Slice | Why this default                                                           |
+| Setting (`vagent.epistemic.…`) | Default | Range          | Slice | Why this default                                                           |
 | ------------------------------ | ------- | -------------- | ----- | -------------------------------------------------------------------------- |
 | `signed_message_bytes`         | 4096    | 1024 to 65536  | a1    | an observation is under 1 KiB; the ceiling is `kMaxObservationSignedBytes` |
 | `delegation_cache`             | 256     | 16 to 4096     | a1    | two sources per slot of the default `max_sources`                          |

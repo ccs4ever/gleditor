@@ -254,7 +254,7 @@ struct EstimatorMark {              // Ingress::marks, one per stream
   `IngressBackpressure` (`agent_executor.cpp:3779`) adds one to `Charge::passed` iff it counts, the
   stream already has a mark (a first credit on a stream that never committed credits nothing, so one
   dropped reading cannot set the first mark), and its sequence is at most `mark + sequenceGap`
-  (`vagent.epistemic_health_sequence_gap`, default 1,024). It then raises the mark to its sequence.
+  (`vagent.epistemic.health_sequence_gap`, default 1,024). It then raises the mark to its sequence.
   The gap keeps a corrupt counter from lifting the mark far past anything the arena would accept; a
   credit refused by the gap credits nothing and moves nothing (the reading was dropped, and a later
   commit raises the mark itself).
@@ -897,8 +897,8 @@ of the reserved derived names `refusal_fraction`, `rejection_streak`, `fault`; `
 `InvalidHealthRequest` (empty or oversized batch, a missing `Reset` epoch); `UnknownActor`;
 `IngressBackpressure` (the bounds below).
 
-**Bounds (F16).** Two settings: `vagent.epistemic_health_pending` (default 16, the actor total) and
-`vagent.epistemic_health_pending_per_grant` (default 2). A batch is one pending item and one slot
+**Bounds (F16).** Two settings: `vagent.epistemic.health_pending` (default 16, the actor total) and
+`vagent.epistemic.health_pending_per_grant` (default 2). A batch is one pending item and one slot
 against both. `Isolate` and `Reset` have a reserved lane: `Degrade` and `Clear` may hold at most
 `pending - 4` of the total, so a degrade-only holder cannot keep `Isolate` from queueing. A batch
 expands into per-principal `HostEvent`s at `drainPosted`; its slot is released by the last member to
@@ -907,7 +907,7 @@ shows `Pending` until the last member finishes (distributed r3 m4).
 
 **Control priority and the per-wake budget (R3-7).** Control items (source changes and health items)
 have **strict priority** over everything queued for the same actor. A third setting,
-`vagent.epistemic_control_per_wake` (default 32, range 1 to 10^6), is a budget of **turns** one wake
+`vagent.epistemic.control_per_wake` (default 32, range 1 to 10^6), is a budget of **turns** one wake
 may spend on control items, and it yields to **other actors only**: `pumpUntilIdle` round-robins the
 actors, so a capped actor ends its wake and the others run. Every turn of a change counts, settle
 turns included, and a source change (`bindSource` advance, `retireSource`) counts like a health
@@ -1066,7 +1066,7 @@ predecessor's fault and reasons until the host's reset says otherwise, P19 2.1).
 Constants `kHealthFixedCells = 14` (scalars plus headers), `kReasonCells = 16`, `kActionCells = 20`
 are ABI and a test counts a full structure against them. The **bound** of a profile is
 `healthBound = 14 + 16 R + 20 A`, 142 cells at the defaults `R = 3` reasons and `A = 4` actions
-(`vagent.epistemic_health_reasons` in [2, 16], `vagent.epistemic_health_actions` in [2, 64]);
+(`vagent.epistemic.health_reasons` in [2, 16], `vagent.epistemic.health_actions` in [2, 64]);
 `health_cells` holds the cells in use, maintained by the health turn.
 
 - **`fault` is `fault_seq`**, the `seq` of the `isolate` entry that latched the profile; 0 when not

@@ -329,33 +329,9 @@ inline constexpr std::string_view kVagentReadyPerMessage =
     "vagent.executor.ready_per_message";
 inline constexpr std::string_view kVagentCompactEvery =
     "vagent.executor.compact_every";
-inline constexpr std::string_view kVagentMaintainBackoff =
-    "vagent.maintain_backoff";
-inline constexpr std::string_view kVagentMaintainBackoffMs =
-    "vagent.maintain_backoff_ms";
 inline constexpr std::string_view kVagentSendRetries =
     "vagent.executor.send_retries";
-inline constexpr std::string_view kVagentSendRetryInterval =
-    "vagent.send_retry_interval";
-inline constexpr std::string_view kVagentSendRetryIntervalMs =
-    "vagent.send_retry_interval_ms";
-inline constexpr std::string_view kVagentRenewFraction =
-    "vagent.renew_fraction";
 inline constexpr std::string_view kVagentSpawnStamp = "vagent.spawn_stamp";
-inline constexpr std::string_view kVagentEpistemicSuspectFraction =
-    "vagent.epistemic_suspect_fraction";
-inline constexpr std::string_view kVagentEpistemicClockRepairFraction =
-    "vagent.epistemic_clock_repair_fraction";
-inline constexpr std::string_view kVagentEpistemicTimeSuspectFraction =
-    "vagent.epistemic_time_suspect_fraction";
-inline constexpr std::string_view kVagentEpistemicFreezeMajority =
-    "vagent.epistemic_freeze_majority";
-inline constexpr std::string_view kVagentEpistemicGateSuspectFraction =
-    "vagent.epistemic_gate_suspect_fraction";
-inline constexpr std::string_view kVagentEpistemicGateFaultFraction =
-    "vagent.epistemic_gate_fault_fraction";
-inline constexpr std::string_view kVagentEpistemicGateSlowFraction =
-    "vagent.epistemic_gate_slow_fraction";
 inline constexpr std::string_view kVagentTuiBorders = "vagent.tui.borders";
 inline constexpr std::string_view kVagentTuiHistorySize =
     "vagent.tui.history_size";
@@ -835,11 +811,22 @@ struct IntegerBounds {
   bool operator==(const IntegerBounds &) const = default;
 };
 
+/// The inclusive range a real ("float") schema type accepts, stored as double
+/// cells on the same `d.min`/`d.max` dimensions the integer bounds use. A
+/// bound it does not state is absent. Only a float type reads it.
+struct RealBounds {
+  std::optional<double> min;
+  std::optional<double> max;
+  bool operator==(const RealBounds &) const = default;
+};
+
 struct SettingSchemaShape {
   std::vector<std::string> expectedTypes;
   std::vector<CellValue> defaultValues;
   /// One entry per expected type, or fewer: a type past the end is unbounded.
   std::vector<IntegerBounds> bounds;
+  /// The same for a float type; an entry whose type is not float is ignored.
+  std::vector<RealBounds> realBounds;
 };
 
 struct SettingSchema {

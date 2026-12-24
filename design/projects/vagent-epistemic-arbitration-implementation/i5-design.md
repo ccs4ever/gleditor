@@ -237,8 +237,8 @@ identifiers:
 **Caps, horizon and lazy expiry (`DF-2`):**
 
 - **Settings (`epistemic_limits.hpp`):**
-  - `vagent.epistemic_defeater_cap`: default `32`, range `[1, 1024]` per `CalibrationRecord`.
-  - `vagent.epistemic_defeater_global_cap`: default `64`, range `[defeater_cap, 2048]` actor-wide,
+  - `vagent.epistemic.defeater_cap`: default `32`, range `[1, 1024]` per `CalibrationRecord`.
+  - `vagent.epistemic.defeater_global_cap`: default `64`, range `[defeater_cap, 2048]` actor-wide,
     tracked by lazy `3`-cell `EpistemicDefeaterCounter { entries: Int64 }` (`Fate::Carried`) on
     `agent + d.epistemic`.
 - **Effective defeater horizon:** `H_def = max(policy.max_age, policy.feedback_horizon)`. Using the
@@ -880,7 +880,7 @@ ______________________________________________________________________
 
 ### 6.2 `epistemic_limits.hpp`, `EpistemicLimits::validate()`, and `system_docs` (`AV-10`)
 
-| Setting (`vagent.epistemic_…`) | Default | Range / Constraint            | Slice  |
+| Setting (`vagent.epistemic.…`) | Default | Range / Constraint            | Slice  |
 | ------------------------------ | ------- | ----------------------------- | ------ |
 | `defeater_cap`                 | `32`    | Int in `[1, 1024]` per record | `I5-2` |
 | `defeater_global_cap`          | `64`    | Int in `[defeater_cap, 2048]` | `I5-2` |

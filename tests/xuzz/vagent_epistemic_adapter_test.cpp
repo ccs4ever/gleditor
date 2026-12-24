@@ -654,11 +654,11 @@ TEST(VagentEpistemicAdapterSettings, TheFiveSettingsShipWithTheirDefaults) {
 
   auto ver =
       xanadu::setSetting(store, store.primaryCurrentVersion(),
-                         "vagent.epistemic_verify_per_peer", std::int64_t{40});
+                         "vagent.epistemic.verify_per_peer", std::int64_t{40});
   store.repointCurrentVersion(ver);
   ver =
       xanadu::setSetting(store, store.primaryCurrentVersion(),
-                         "vagent.epistemic_incarnation_step", std::int64_t{8});
+                         "vagent.epistemic.incarnation_step", std::int64_t{8});
   store.repointCurrentVersion(ver);
   const auto changed =
       AdapterLimits::fromModel(xanadu::SystemStoreModel::fromStore(store));
@@ -667,7 +667,7 @@ TEST(VagentEpistemicAdapterSettings, TheFiveSettingsShipWithTheirDefaults) {
 
   // One value outside its row's range is refused by the editor.
   EXPECT_ANY_THROW((void)xanadu::setSetting(
-      store, store.primaryCurrentVersion(), "vagent.epistemic_wall_rollback_ms",
+      store, store.primaryCurrentVersion(), "vagent.epistemic.wall_rollback_ms",
       std::int64_t{1}));
 }
 

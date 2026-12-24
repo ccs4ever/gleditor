@@ -172,7 +172,7 @@ identity by choosing a string such as `sensor:gps`.
 
 Limits are actor configuration, represented as system settings and copied into the actor's policy
 snapshot; P19.1 includes `system_docs.cpp` default specs and schemas. Starting defaults are
-`vagent.max_sources = 128` and `vagent.max_candidates = 1024`, with byte/cell/fuel budgets inherited
+`vagent.epistemic.max_sources = 128` and `vagent.epistemic.max_candidates = 1024`, with byte/cell/fuel budgets inherited
 from the actor grant. They are tunable engineering defaults, not mathematical bounds. Admit only a
 complete observation/update within every applicable budget. Exhaustion returns `EpistemicBudget`,
 without publishing a partial ranking or dropping the least convenient contradictory claim.

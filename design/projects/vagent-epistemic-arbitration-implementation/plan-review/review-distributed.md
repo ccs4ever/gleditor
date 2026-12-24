@@ -38,7 +38,7 @@ Problem. I3-4b closes 6.3-26 ("floors survive checkpoint, resume and the horizon
 saying what a floor over verification event IDs is. Spec 6.3 requires an ID that is "globally unique
 from its authenticated issuer", not an ordered one. A floor needs an order. Observations have one
 (`incarnation`, `sequence`; `epistemic_ingress.hpp` `CheckedObservation`); verification events as
-specified have none. A count-bounded window of recent IDs (like `vagent.epistemic_dedup`) is not a
+specified have none. A count-bounded window of recent IDs (like `vagent.epistemic.dedup`) is not a
 floor: once an ID leaves the window, an identical retry is neither "cached outcome" nor "too old".
 
 Evidence. Both existing floors are host or runtime memory and are not checkpointed:

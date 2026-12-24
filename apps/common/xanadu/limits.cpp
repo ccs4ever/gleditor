@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -28,13 +29,56 @@ namespace xanadu {
 
 namespace {
 
+/// The text of one bound, in the form the row's type prints.
+template <class Owner> std::string rangeOf(const LimitRow<Owner> &row) {
+  return row.real ? std::format("{} to {}", formatLimitReal(row.realMin),
+                                formatLimitReal(row.realMax))
+                  : std::format("{} to {}", row.min, row.max);
+}
+
 /// The notes of a row: `Role: <role> (unit: <unit>)[; <cost>]`.
 template <class Owner> std::string notesOf(const LimitRow<Owner> &row) {
   const auto role = row.cost.empty()
                         ? std::format("Role: {} (unit: {})", row.role, row.unit)
                         : std::format("Role: {} (unit: {}); {}", row.role,
                                       row.unit, row.cost);
-  return std::format("{}; range: {} to {}", role, row.min, row.max);
+  return std::format("{}; range: {}", role, rangeOf(row));
+}
+
+/// The registry entry of @p row, reached through @p project, which names the
+/// row's struct inside an `EngineLimits`.
+template <class Owner, class Project>
+LimitEntry entryOf(const LimitRow<Owner> &row, const Project project) {
+  LimitEntry entry{
+      .key          = row.key,
+      .unit         = row.unit,
+      .min          = row.min,
+      .max          = row.max,
+      .fallback     = row.fallback,
+      .real         = row.real,
+      .realMin      = row.realMin,
+      .realMax      = row.realMax,
+      .realFallback = row.realFallback,
+      .notes        = notesOf(row),
+  };
+  if (row.real) {
+    entry.getReal = [project, get = row.getReal](const EngineLimits &limits) {
+      return get(project(limits));
+    };
+    entry.setReal = [project, set = row.setReal](EngineLimits &limits,
+                                                 const double value) {
+      set(project(limits), value);
+    };
+  } else {
+    entry.get = [project, get = row.get](const EngineLimits &limits) {
+      return get(project(limits));
+    };
+    entry.set = [project, set = row.set](EngineLimits &limits,
+                                         const std::int64_t value) {
+      set(project(limits), value);
+    };
+  }
+  return entry;
 }
 
 /// Appends the rows of one subsystem's table, projected through the member of
@@ -44,19 +88,9 @@ template <class Owner, std::size_t N>
 void add(std::vector<LimitEntry> &into, Owner EngineLimits::*const group,
          const std::array<LimitRow<Owner>, N> &rows) {
   for (const auto &row : rows) {
-    into.push_back(LimitEntry{
-        .key      = row.key,
-        .unit     = row.unit,
-        .min      = row.min,
-        .max      = row.max,
-        .fallback = row.fallback,
-        .notes    = notesOf(row),
-        .get      = [group, get = row.get](
-                   const EngineLimits &limits) { return get(limits.*group); },
-        .set = [group, set = row.set](
-                   EngineLimits &limits,
-                   const std::int64_t value) { set(limits.*group, value); },
-    });
+    into.push_back(entryOf(row, [group](auto &&limits) -> decltype(auto) {
+      return (limits.*group);
+    }));
   }
 }
 
@@ -66,23 +100,10 @@ void add(std::vector<LimitEntry> &into, Outer EngineLimits::*const outer,
          Owner Outer::*const group,
          const std::array<LimitRow<Owner>, N> &rows) {
   for (const auto &row : rows) {
-    into.push_back(LimitEntry{
-        .key      = row.key,
-        .unit     = row.unit,
-        .min      = row.min,
-        .max      = row.max,
-        .fallback = row.fallback,
-        .notes    = notesOf(row),
-        .get =
-            [outer, group, get = row.get](const EngineLimits &limits) {
-              return get(limits.*outer.*group);
-            },
-        .set =
-            [outer, group, set = row.set](EngineLimits &limits,
-                                          const std::int64_t value) {
-              set(limits.*outer.*group, value);
-            },
-    });
+    into.push_back(
+        entryOf(row, [outer, group](auto &&limits) -> decltype(auto) {
+          return (limits.*outer.*group);
+        }));
   }
 }
 
@@ -244,16 +265,38 @@ const std::vector<LimitEntry> &registry() {
 }
 
 std::string rangeText(const LimitEntry &entry) {
-  return std::format("{} to {}", entry.min, entry.max);
+  return entry.real ? std::format("{} to {}", formatLimitReal(entry.realMin),
+                                  formatLimitReal(entry.realMax))
+                    : std::format("{} to {}", entry.min, entry.max);
 }
 
-/// Why @p value is not a value of @p entry, or nothing when it is.
+/// Why @p value is not a value of the integer row @p entry, or nothing when it
+/// is.
 std::optional<std::string> refusalOf(const LimitEntry &entry,
                                      const std::int64_t value) {
   if (value < entry.min || value > entry.max) {
     return std::format("{} is outside {}", value, rangeText(entry));
   }
   return std::nullopt;
+}
+
+/// The same for a real row: a value that is not finite is refused first.
+std::optional<std::string> refusalOfReal(const LimitEntry &entry,
+                                         const double value) {
+  if (!std::isfinite(value)) return std::string{"it is not a finite number"};
+  if (value < entry.realMin || value > entry.realMax) {
+    return std::format("{} is outside {}", formatLimitReal(value),
+                       rangeText(entry));
+  }
+  return std::nullopt;
+}
+
+/// An integer as a real, only when the double says it exactly: past 2^53 a
+/// real row would round it, and a limit is never rounded.
+std::optional<double> exactReal(const std::int64_t value) {
+  constexpr std::int64_t kExact = std::int64_t{1} << 53;
+  if (value < -kExact || value > kExact) return std::nullopt;
+  return static_cast<double>(value);
 }
 
 } // namespace
@@ -283,6 +326,27 @@ EngineLimits::Loaded EngineLimits::load(const SystemStoreModel &model) {
   for (const auto &entry : registry()) {
     const auto values = model.getValues(entry.key);
     if (values.empty()) continue;
+    if (entry.real) {
+      // A real row accepts a stored integer (it says the same number) and a
+      // stored real; anything else is not a number.
+      std::optional<double> number;
+      if (const auto *const real = std::get_if<double>(&values.front()))
+        number = *real;
+      else if (const auto *const whole =
+                   std::get_if<std::int64_t>(&values.front()))
+        number = exactReal(*whole);
+      if (!number) {
+        loaded.refused.push_back(
+            {std::string{entry.key}, "it is not a number this row can hold"});
+        continue;
+      }
+      if (const auto why = refusalOfReal(entry, *number)) {
+        loaded.refused.push_back({std::string{entry.key}, *why});
+        continue;
+      }
+      entry.setReal(loaded.limits, *number);
+      continue;
+    }
     const auto *const integer = std::get_if<std::int64_t>(&values.front());
     if (integer == nullptr) {
       loaded.refused.push_back(
@@ -307,31 +371,64 @@ EngineLimits EngineLimits::fromModel(const SystemStoreModel &model) {
   for (const auto &refusal : loaded.refused) {
     const auto fallback =
         findLimit(refusal.key).transform([](const auto entry) {
-          return entry.get().fallback;
+          return entry.get().real ? formatLimitReal(entry.get().realFallback)
+                                  : std::format("{}", entry.get().fallback);
         });
     GLEDITOR_LOG_WARN("xuzz.limits", "ignoring {}: {}; keeping the default {}",
-                      refusal.key, refusal.reason, fallback.value_or(0));
+                      refusal.key, refusal.reason, fallback.value_or("0"));
   }
   return std::move(loaded.limits);
 }
 
 std::expected<void, EngineLimits::Refusal>
-EngineLimits::set(const std::string_view key, const std::int64_t value) {
+EngineLimits::set(const std::string_view key, const LimitValue value) {
   const auto entry = findLimit(key);
   if (!entry) {
     return std::unexpected(Refusal{std::string{key}, "there is no such limit"});
   }
-  if (const auto why = refusalOf(*entry, value)) {
+  const auto &row = entry->get();
+  if (row.real) {
+    // A real row accepts an integer when a double says it exactly.
+    const auto number = std::holds_alternative<double>(value)
+                            ? std::optional{std::get<double>(value)}
+                            : exactReal(std::get<std::int64_t>(value));
+    if (!number) {
+      return std::unexpected(
+          Refusal{std::string{key}, "that integer is too large for a real"});
+    }
+    if (const auto why = refusalOfReal(row, *number)) {
+      return std::unexpected(Refusal{std::string{key}, *why});
+    }
+    row.setReal(*this, *number);
+    return {};
+  }
+  // An integer row never takes a real, whole or not: nothing is converted.
+  const auto *const integer = std::get_if<std::int64_t>(&value);
+  if (integer == nullptr) {
+    return std::unexpected(
+        Refusal{std::string{key}, "this row takes an integer, not a real"});
+  }
+  if (const auto why = refusalOf(row, *integer)) {
     return std::unexpected(Refusal{std::string{key}, *why});
   }
-  entry->get().set(*this, value);
+  row.set(*this, *integer);
   return {};
 }
 
 std::optional<std::int64_t>
 EngineLimits::value(const std::string_view key) const {
-  return findLimit(key).transform(
-      [this](const auto entry) { return entry.get().get(*this); });
+  const auto entry = findLimit(key);
+  if (!entry || entry->get().real) return std::nullopt;
+  return entry->get().get(*this);
+}
+
+std::optional<LimitValue>
+EngineLimits::number(const std::string_view key) const {
+  return findLimit(key).transform([this](const auto found) -> LimitValue {
+    const auto &entry = found.get();
+    return entry.real ? LimitValue{entry.getReal(*this)}
+                      : LimitValue{entry.get(*this)};
+  });
 }
 
 void EngineLimits::apply(zigzag::vortex::WorkerContext &context) const {
@@ -405,16 +502,50 @@ void EngineLimits::apply(
   coordinator.setLimits(orParallel);
 }
 
+std::vector<std::string> unknownVagentKeys(const SystemStoreModel &model) {
+  std::vector<std::string> unknown;
+  if (!model.isValid()) return unknown;
+  const auto known = defaultSettingSpecs(SystemDocKind::Settings);
+  for (const auto &setting : model.settings()) {
+    if (!setting.name.starts_with("vagent.")) continue;
+    const auto &name = setting.name;
+    const bool named = findLimit(name).has_value() ||
+                       std::ranges::any_of(known, [&](const SettingSpec &spec) {
+                         return spec.name == name;
+                       });
+    if (!named) unknown.push_back(name);
+  }
+  std::ranges::sort(unknown);
+  unknown.erase(std::ranges::unique(unknown).begin(), unknown.end());
+  return unknown;
+}
+
+void warnUnknownVagentKeys(const SystemStoreModel &model) {
+  for (const auto &key : unknownVagentKeys(model)) {
+    GLEDITOR_LOG_WARN("xuzz.limits",
+                      "the settings store holds {}, which no limit or "
+                      "setting reads; it is ignored and left as it is",
+                      key);
+  }
+}
+
 std::vector<SettingSpec> seedLimitSpecs() {
   std::vector<SettingSpec> specs;
   specs.reserve(registry().size());
   for (const auto &entry : registry()) {
+    SettingSchemaShape shape =
+        entry.real ? SettingSchemaShape{.expectedTypes = {"float"},
+                                        .defaultValues = {entry.realFallback},
+                                        .realBounds    = {{.min = entry.realMin,
+                                                           .max = entry.realMax}}}
+                   : SettingSchemaShape{
+                         .expectedTypes = {"integer"},
+                         .defaultValues = {entry.fallback},
+                         .bounds = {{.min = entry.min, .max = entry.max}}};
     specs.push_back(SettingSpec{
         .name    = std::string{entry.key},
         .notes   = entry.notes,
-        .schemas = {{.expectedTypes = {"integer"},
-                     .defaultValues = {entry.fallback},
-                     .bounds        = {{.min = entry.min, .max = entry.max}}}},
+        .schemas = {std::move(shape)},
     });
   }
   return specs;

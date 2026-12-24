@@ -73,7 +73,7 @@ implementation slices (`I3-4a`, `I3-4b1`, `I3-4b2`, `I3-4c`, `I5-1b`) and the CL
    - `header.sequence < mirror_low_watermark[incarnation]` refuses `VerificationTooOld` (`0` crypto
      work);
    - Repeated retries of an already-`Settled` sequence inside
-     `vagent.epistemic_verify_reply_cooldown_ms` (default `100 ms`) refuse `IngressBackpressure`
+     `vagent.epistemic.verify_reply_cooldown_ms` (default `100 ms`) refuse `IngressBackpressure`
      (`Retryable`, `0` crypto work), while legitimate `seq >= low_watermark` retries outside the
      cooldown pass through to Step 5 + Step 7 journal cache. The host mirror updates **only** on
      intake/settled commit (never on refusals) and is safely lost on restart/resume.
@@ -481,7 +481,7 @@ when an actor is otherwise idle (`DIST-10`):
   `next_retransmit_turn = turns + min(verify_retransmit_max_delay_turns,`
   `verify_retransmit_base_turns * (1 << min(attempts, 6)))` (`2, 4, 8, 16, 16, ...` turns).
 - **Idle actor wake (`DIST-10`):** `AgentExecutor::earliestDeadline()` and `AgentExecutor::tick()`
-  include a steady-clock fallback poll (`vagent.epistemic_verify_idle_tick_ms`, default `250 ms`)
+  include a steady-clock fallback poll (`vagent.epistemic.verify_idle_tick_ms`, default `250 ms`)
   whenever any live actor has pending `VerifyPendingRecord` or `VerifyQueueEntry` items, ensuring
   retransmit/retry timers make progress even with zero external message traffic.
 - **Load-time invariant (`I4-D2` §2.3):** `EpistemicLimits::validate()` enforces
@@ -643,7 +643,7 @@ All existing `I3-3D` codes (`OversizeMessage`, `MalformedMessage`, `NonCanonical
 
 New settings (defaults validated in `EpistemicLimits::validate()`):
 
-| Setting (`vagent.epistemic_…`)      | Default    | Range / Constraint                              | Slice    |
+| Setting (`vagent.epistemic.…`)      | Default    | Range / Constraint                              | Slice    |
 | ----------------------------------- | ---------- | ----------------------------------------------- | -------- |
 | `verify_window`                     | `16`       | Int in `[1, 128]`, `<= verify_journal_cap`      | `I3-4b1` |
 | `verify_journal_cap`                | `16`       | Int in `[verify_window, 512]`                   | `I3-4b1` |
@@ -661,7 +661,7 @@ New settings (defaults validated in `EpistemicLimits::validate()`):
 | `verify_reply_cooldown_ms`          | `100`      | Int in `[0, 60000]` (S-10 settled reply shield) | `I3-4b1` |
 | `verify_idle_tick_ms`               | `250`      | Int in `[10, 60000]` (idle retransmit/retry)    | `I3-4b2` |
 
-**Cell budget census under `vagent.epistemic_cells = 24,576` (`I4-D2` §9.2 reconciliation):**
+**Cell budget census under `vagent.epistemic.cells = 24,576` (`I4-D2` §9.2 reconciliation):**
 
 | Component                                                    | Cells        | Basis                                                                |
 | ------------------------------------------------------------ | ------------ | -------------------------------------------------------------------- |

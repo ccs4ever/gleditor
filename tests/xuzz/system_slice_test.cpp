@@ -10,12 +10,14 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 
+#include "common/xanadu/limit_number.hpp"
 #include "common/xanadu/limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
@@ -92,27 +94,45 @@ TEST(SystemSliceTest, EveryLimitsRegistryRowIsInTheSettingsSliceWithItsRange) {
   xanadu::initializeSystemStore(store, SystemDocKind::Settings);
   const auto model = SystemStoreModel::fromStore(store);
   ASSERT_TRUE(model.isValid());
+  std::size_t decimals = 0;
   for (const auto &row : xanadu::limitRegistry()) {
     const auto found = model.find(row.key);
     ASSERT_TRUE(found.has_value()) << row.key;
-    EXPECT_EQ(found->value.asInt64(), row.fallback) << row.key;
     ASSERT_FALSE(found->schema.alternatives.empty()) << row.key;
     const auto &shape = found->schema.alternatives.front();
     ASSERT_FALSE(shape.defaultValues.empty()) << row.key;
-    EXPECT_EQ(std::get<std::int64_t>(shape.defaultValues.front()), row.fallback)
-        << row.key;
-    ASSERT_FALSE(shape.bounds.empty()) << row.key;
-    EXPECT_EQ(shape.bounds.front().min, row.min) << row.key;
-    EXPECT_EQ(shape.bounds.front().max, row.max) << row.key;
+    std::string range;
+    if (row.real) {
+      ++decimals;
+      EXPECT_EQ(found->value.asDouble(), row.realFallback) << row.key;
+      ASSERT_TRUE(std::holds_alternative<double>(shape.defaultValues.front()))
+          << row.key;
+      EXPECT_EQ(std::get<double>(shape.defaultValues.front()), row.realFallback)
+          << row.key;
+      ASSERT_FALSE(shape.realBounds.empty()) << row.key;
+      EXPECT_EQ(shape.realBounds.front().min, row.realMin) << row.key;
+      EXPECT_EQ(shape.realBounds.front().max, row.realMax) << row.key;
+      range = xanadu::formatLimitReal(row.realMin) + " to " +
+              xanadu::formatLimitReal(row.realMax);
+    } else {
+      EXPECT_EQ(found->value.asInt64(), row.fallback) << row.key;
+      EXPECT_EQ(std::get<std::int64_t>(shape.defaultValues.front()),
+                row.fallback)
+          << row.key;
+      ASSERT_FALSE(shape.bounds.empty()) << row.key;
+      EXPECT_EQ(shape.bounds.front().min, row.min) << row.key;
+      EXPECT_EQ(shape.bounds.front().max, row.max) << row.key;
+      range = std::to_string(row.min) + " to " + std::to_string(row.max);
+    }
     EXPECT_THAT(found->notes, testing::StartsWith("Role: ")) << row.key;
-    EXPECT_THAT(found->notes, HasSubstr("; range: " + std::to_string(row.min) +
-                                        " to " + std::to_string(row.max)))
+    EXPECT_THAT(found->notes, testing::EndsWith("; range: " + range))
         << row.key;
     const auto dot = row.key.rfind('.');
     ASSERT_NE(dot, std::string_view::npos) << row.key;
     EXPECT_FALSE(found->groupPath.empty()) << row.key;
     EXPECT_EQ(found->leafName, std::string{row.key.substr(dot + 1)}) << row.key;
   }
+  EXPECT_GT(decimals, 0U) << "the registry has decimal rows";
 }
 
 TEST(SystemSliceTest, EveryKeymapBindingIsInTheSliceWithItsNotes) {
@@ -224,29 +244,42 @@ TEST(SystemSliceTest, PouchesAreTheUsersAndAreNotRefreshed) {
       xanadu::refreshSystemStore(store, SystemDocKind::Pouches).has_value());
 }
 
-/// The first registry row, whose notes end in the range text the system wrote.
+/// A registry row, whose notes end in the range text the system wrote.
 struct RangedRow {
   std::string name;
   std::string notes;
   std::string range;
 };
 
-RangedRow rangedRow() {
+RangedRow rowNamed(const std::string_view key) {
   for (const auto &spec :
        xanadu::defaultSettingSpecs(SystemDocKind::Settings)) {
-    if (const auto at = spec.notes.rfind("; range: ");
-        at != std::string::npos) {
-      return {spec.name, spec.notes, spec.notes.substr(at)};
-    }
+    if (spec.name != key) continue;
+    const auto at = spec.notes.rfind("; range: ");
+    EXPECT_NE(at, std::string::npos) << key;
+    return {spec.name, spec.notes, spec.notes.substr(at)};
   }
-  ADD_FAILURE() << "no ranged row";
+  ADD_FAILURE() << "no row " << key;
   return {};
 }
 
-/// A settings store holding only the ranged row, its notes written as
-/// @p written.
-void seedRangedRow(xanadu::Store &store, const std::string &written) {
-  const auto row = rangedRow();
+/// The first integer row and the first decimal row of the registry.
+RangedRow integerRow() {
+  for (const auto &row : xanadu::limitRegistry()) {
+    if (!row.real) return rowNamed(row.key);
+  }
+  return {};
+}
+RangedRow decimalRow() {
+  for (const auto &row : xanadu::limitRegistry()) {
+    if (row.real) return rowNamed(row.key);
+  }
+  return {};
+}
+
+/// A settings store holding only @p row, its notes written as @p written.
+void seedRow(xanadu::Store &store, const RangedRow &row,
+             const std::string &written) {
   store.setSystem(true);
   auto version =
       xanadu::initializeSystemStoreGenesis(store, SystemDocKind::Settings);
@@ -261,8 +294,7 @@ void seedRangedRow(xanadu::Store &store, const std::string &written) {
 }
 
 /// What start-up does for the row: its spec through ensureSetting, once.
-void startUp(xanadu::Store &store) {
-  const auto row = rangedRow();
+void startUp(xanadu::Store &store, const RangedRow &row) {
   for (const auto &spec :
        xanadu::defaultSettingSpecs(SystemDocKind::Settings)) {
     if (spec.name == row.name) {
@@ -274,60 +306,124 @@ void startUp(xanadu::Store &store) {
 
 /// Writes @p written as the row's notes, starts up, and returns the notes
 /// afterwards.
-std::string notesAfterRefresh(const std::string &written) {
-  const auto row = rangedRow();
+std::string notesAfterRefresh(const RangedRow &row,
+                              const std::string &written) {
   xanadu::Store store;
-  seedRangedRow(store, written);
-  startUp(store);
+  seedRow(store, row, written);
+  startUp(store, row);
   return notesOf(store, row.name);
 }
 
-TEST(SystemSliceTest, AUserNoteBeforeTheRangeTextIsKept) {
-  const auto row = rangedRow();
-  EXPECT_EQ(notesAfterRefresh("Mine: why I raised it; range: 1 to 2"),
-            "Mine: why I raised it" + row.range);
+/// The same five situations for any row: user text before, after and around
+/// the range, the range deleted, a stale range.
+void expectNotesKept(const RangedRow &row) {
+  const auto head = row.notes.substr(0, row.notes.rfind("; range: "));
+  EXPECT_EQ(notesAfterRefresh(row, "Mine: why I raised it; range: 1 to 2"),
+            "Mine: why I raised it" + row.range)
+      << row.name;
+  EXPECT_EQ(notesAfterRefresh(row, head + "; range: 1 to 2. And my page 4"),
+            head + row.range + ". And my page 4")
+      << row.name;
+  EXPECT_EQ(notesAfterRefresh(row, "before; range: 0.25 to 2e-05 after"),
+            "before" + row.range + " after")
+      << row.name;
+  EXPECT_EQ(notesAfterRefresh(row, "only my sentence"),
+            "only my sentence" + row.range)
+      << row.name;
+  EXPECT_EQ(notesAfterRefresh(row, head + "; range: 0.5 to 7"), row.notes)
+      << row.name;
+  // Text the system would not have printed is not its range.
+  EXPECT_EQ(notesAfterRefresh(row, "x; range: 0.50 to 1e5"),
+            "x; range: 0.50 to 1e5" + row.range)
+      << row.name;
+  // The range as it stands, with text around it, is not rewritten.
+  const auto current = "mine " + row.range + " and more";
+  EXPECT_EQ(notesAfterRefresh(row, current), current) << row.name;
 }
 
-TEST(SystemSliceTest, AUserNoteAfterTheRangeTextIsKept) {
-  const auto row = rangedRow();
-  EXPECT_EQ(notesAfterRefresh("Role: x; range: 1 to 2. And see also my page 4"),
-            "Role: x" + row.range + ". And see also my page 4");
+TEST(SystemSliceTest, UserNotesAroundAnIntegerRowsRangeTextAreKept) {
+  expectNotesKept(integerRow());
 }
 
-TEST(SystemSliceTest, AUserNoteAroundTheRangeTextIsKept) {
-  const auto row = rangedRow();
-  EXPECT_EQ(notesAfterRefresh("before; range: 1 to 2 after"),
-            "before" + row.range + " after");
-}
-
-TEST(SystemSliceTest, ADeletedRangeTextIsAddedAtTheEndAndNothingElseChanges) {
-  const auto row = rangedRow();
-  EXPECT_EQ(notesAfterRefresh("only my sentence"),
-            "only my sentence" + row.range);
+TEST(SystemSliceTest, UserNotesAroundADecimalRowsRangeTextAreKept) {
+  const auto row = decimalRow();
+  ASSERT_FALSE(row.name.empty());
+  expectNotesKept(row);
 }
 
 TEST(SystemSliceTest, ASentenceThatMentionsRangesIsNotTheGeneratedRangeText) {
-  const auto row = rangedRow();
-  EXPECT_EQ(notesAfterRefresh("see; range: tbd, then; range: 5 to 6 end"),
-            "see; range: tbd, then" + row.range + " end");
-  EXPECT_EQ(notesAfterRefresh("my note; range: wide open"),
-            "my note; range: wide open" + row.range);
+  for (const auto &row : {integerRow(), decimalRow()}) {
+    EXPECT_EQ(
+        notesAfterRefresh(row, "see; range: tbd, then; range: 5 to 6 end"),
+        "see; range: tbd, then" + row.range + " end")
+        << row.name;
+    EXPECT_EQ(notesAfterRefresh(row, "my note; range: wide open"),
+              "my note; range: wide open" + row.range)
+        << row.name;
+  }
 }
 
-TEST(SystemSliceTest, ACurrentRangeWithUserTextAroundItIsNotRewritten) {
-  const auto row  = rangedRow();
-  const auto text = "mine " + row.range + " and more";
+TEST(SystemSliceTest, EveryRegistryRowIsStableOverTenRefreshesInEveryShape) {
   xanadu::Store store;
-  seedRangedRow(store, text);
-  const auto head = store.primaryCurrentVersion();
-  startUp(store);
-  EXPECT_EQ(store.primaryCurrentVersion(), head);
-  EXPECT_EQ(notesOf(store, row.name), text);
+  store.setSystem(true);
+  xanadu::initializeSystemStore(store, SystemDocKind::Settings);
+  const auto model    = SystemStoreModel::fromStore(store);
+  const auto notesDim = store.rebuildManifold(store.primaryCurrentVersion())
+                            .dimensionNamed(xanadu::kDimNotes, store);
+  ASSERT_TRUE(notesDim.has_value());
+  std::map<std::string, xanadu::SettingSpec> specs;
+  for (auto &spec : xanadu::defaultSettingSpecs(SystemDocKind::Settings)) {
+    specs.emplace(spec.name, spec);
+  }
+  const auto write = [&](const zigzag::CellRef master,
+                         const std::string &text) {
+    const auto head = store.primaryCurrentVersion();
+    const auto cell = store.rebuildManifold(head).linked(master, *notesDim);
+    ASSERT_TRUE(cell.has_value());
+    store.repointCurrentVersion(store.setCellText(head, *cell, text));
+  };
+  const auto read = [&](const zigzag::CellRef master) {
+    const auto head   = store.primaryCurrentVersion();
+    const auto folded = store.rebuildManifold(head);
+    return folded.textOf(*folded.linked(master, *notesDim),
+                         static_cast<const xanadu::SpanReader &>(store));
+  };
+  std::size_t checked = 0;
+  for (const auto &row : xanadu::limitRegistry()) {
+    const auto &spec = specs.at(std::string{row.key});
+    const auto entry = model.find(row.key);
+    ASSERT_TRUE(entry.has_value()) << row.key;
+    const auto master = entry->nameCell;
+    const auto cut    = spec.notes.rfind("; range: ");
+    ASSERT_NE(cut, std::string::npos) << row.key;
+    const auto head = spec.notes.substr(0, cut);
+    // What the notes are written as, and what ten refreshes must leave.
+    const std::vector<std::pair<std::string, std::string>> shapes{
+        {spec.notes, spec.notes},
+        {spec.notes + " -- mine, after the range",
+         spec.notes + " -- mine, after the range"},
+        {head + "; range: 3 to 4 -- mine", spec.notes + " -- mine"},
+        {head, spec.notes},
+    };
+    for (const auto &[written, settled] : shapes) {
+      write(master, written);
+      for (int round = 0; round < 10; ++round) {
+        const auto before = store.primaryCurrentVersion();
+        store.repointCurrentVersion(xanadu::ensureSetting(store, before, spec));
+        if (round > 0) {
+          EXPECT_EQ(store.primaryCurrentVersion(), before) << row.key;
+        }
+        EXPECT_EQ(read(master), settled) << row.key << " round " << round;
+      }
+      ++checked;
+    }
+  }
+  EXPECT_EQ(checked, xanadu::limitRegistry().size() * 4);
 }
 
 TEST(SystemSliceTest, ANoteOnASettingTheUserAddedIsNeverTouched) {
   xanadu::Store store;
-  seedRangedRow(store, "x");
+  seedRow(store, integerRow(), "x");
   xanadu::SettingSpec mine{.name  = "mine",
                            .notes = "my own row; range: 1 to 2 (I wrote this)",
                            .schemas   = {{.expectedTypes = {"integer"},
@@ -336,19 +432,22 @@ TEST(SystemSliceTest, ANoteOnASettingTheUserAddedIsNeverTouched) {
   store.repointCurrentVersion(
       xanadu::ensureSetting(store, store.primaryCurrentVersion(), mine));
   EXPECT_EQ(notesOf(store, "user.mine"), mine.notes);
-  startUp(store);
+  startUp(store, integerRow());
   EXPECT_EQ(notesOf(store, "user.mine"), mine.notes);
   // Starting up with the row's own spec again finds nothing to rewrite.
   const auto head = store.primaryCurrentVersion();
-  startUp(store);
+  startUp(store, integerRow());
   EXPECT_EQ(store.primaryCurrentVersion(), head);
 }
 
 TEST(SystemSliceTest, ARegistryRangeThatChangedReachesAnUntouchedNote) {
-  const auto row = rangedRow();
-  const auto at  = row.notes.rfind("; range: ");
-  EXPECT_EQ(notesAfterRefresh(row.notes.substr(0, at) + "; range: 0 to 1"),
-            row.notes);
+  for (const auto &row : {integerRow(), decimalRow()}) {
+    const auto at = row.notes.rfind("; range: ");
+    EXPECT_EQ(
+        notesAfterRefresh(row, row.notes.substr(0, at) + "; range: 0 to 1"),
+        row.notes)
+        << row.name;
+  }
 }
 
 } // namespace

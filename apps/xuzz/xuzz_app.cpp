@@ -49,6 +49,7 @@
 #include "common/ui/walks.hpp"
 #include "common/xanadu/config.hpp"
 #include "common/xanadu/framing.hpp"
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/system_docs.hpp"
@@ -4334,6 +4335,8 @@ int XuzzApp::run(const int argc, char **argv) {
       });
 
   // Apply active system doc configurations at launch
+  xanadu::warnUnknownVagentKeys(xanadu::SystemStoreModel::fromStore(
+      session->systemStore(xanadu::SystemDocKind::Settings)));
   {
     const auto settings = xanadu::SettingsConfig::fromStore(
         session->systemStore(xanadu::SystemDocKind::Settings));
