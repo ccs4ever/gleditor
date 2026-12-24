@@ -87,7 +87,7 @@ struct Imports : AbiFixture {
   void geo() {
     geoId = publishGeo(*this);
     EXPECT_EQ(publishGeo(source), geoId);
-    compiler.emplace(source.core);
+    compiler.emplace(source.core, source.vm);
     // A local solve runs lib:geo on the compiler's VM, which needs VQL's
     // contract executor as the context's VM has it.
     std::ignore = vql::installContractExecutor(compiler->vm());

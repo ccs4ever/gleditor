@@ -122,7 +122,10 @@ struct StdShapeTest : testing::Test {
     const auto entry = abi.entry("std:shape", symbol);
     EXPECT_TRUE(entry.has_value()) << symbol;
     if (!entry) return {};
-    const auto inputs = stdlib.routineInputs(*entry);
+    const auto wings = stdlib.wingParameters(*entry);
+    EXPECT_TRUE(wings.has_value()) << symbol;
+    if (!wings) return {};
+    const auto inputs = wings->inputs;
     EXPECT_EQ(inputs.size(), args.size()) << symbol;
     for (std::size_t at = 0; at < std::min(inputs.size(), args.size()); ++at)
       core.writeValue(inputs[at], 0, std::nullopt, args[at]);
@@ -134,7 +137,7 @@ struct StdShapeTest : testing::Test {
     vm.setCursorOpcode(cursor, std::nullopt);
     ran.cycles = vm.totalCycles() - before;
     if (ran.execution.success)
-      for (const auto out : stdlib.routineOutputs(*entry))
+      for (const auto out : wings->outputs)
         ran.outputs.push_back(core.render(out).value());
     return ran;
   }

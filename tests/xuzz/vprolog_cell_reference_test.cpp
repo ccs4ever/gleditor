@@ -35,7 +35,8 @@ using namespace zigzag::vortex;
 struct Harness {
   ArenaManifold arena;
   VortexCore core{arena};
-  xanadu::vprolog::Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  xanadu::vprolog::Compiler compiler{core, vm};
 
   explicit Harness(const Manifold *base = nullptr) : arena(base) {}
 

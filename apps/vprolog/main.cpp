@@ -594,7 +594,8 @@ int main(int argc, char *argv[]) {
 
   ArenaManifold arena;
   vortex::VortexCore core(arena);
-  Compiler compiler(core);
+  vortex::VortexVM vm(core);
+  Compiler compiler(core, vm);
   applyLimits(compiler, limits.get());
   std::vector<Clause> loadedClauses;
   const auto permascrollPath = program.get<std::string>("--permascroll");

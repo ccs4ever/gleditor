@@ -18,7 +18,8 @@ using namespace zigzag;
 struct CompilerTestHarness {
   ArenaManifold arena;
   vortex::VortexCore core{arena};
-  Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler compiler{core, vm};
 };
 
 TEST(VPrologCompilerTest, LowerAtomsNumbersAndStrings) {
