@@ -151,9 +151,10 @@ TEST_F(VQLNestedEdgeTest, CellsGrowLinearlyWithTheDepth) {
   for (std::size_t at = 2; at < added.size(); ++at)
     EXPECT_EQ(added[at] - added[at - 1], added[at - 1] - added[at - 2])
         << "depth " << at + 1;
-  // A level is a handle, its witness, a rule with its kind, three flags and
-  // dimension box, and the nested box: nine cells, where a copy is 15,015.
-  constexpr std::size_t cellsPerLevel = 9;
+  // A level is a handle, its field and witness, a rule with its kind, three
+  // flags and dimension box, and the nested box: ten cells, where a copy is
+  // over 15,000.
+  constexpr std::size_t cellsPerLevel = 10;
   EXPECT_LE(added[63], 64U * cellsPerLevel + cellsPerLevel);
 }
 

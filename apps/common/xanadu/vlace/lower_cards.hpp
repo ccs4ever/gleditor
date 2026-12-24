@@ -229,9 +229,6 @@ void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
 /// value cell of its own.
 [[nodiscard]] bool buildingModule(LowerContext &ctx);
 
-/// Records that the module being built reads a value through LinkedValue.
-void noteLinkedValue(LowerContext &ctx);
-
 /// The value a module's own or imported value with state stands for in the
 /// running instance: @p slot is a LinkedValue's answer, the instance's own
 /// cell. A blank cell is made a suspended thunk whose code runs the template
@@ -453,6 +450,11 @@ inline constexpr std::string_view preludePath = "std:fun";
 /// build. nullopt for a name no import bound so.
 [[nodiscard]] std::optional<Lowered<Operand>>
 lowerForeignVerb(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// `f (g x)` for two imports: what `g` answers goes to `f` as the cell it is,
+/// so `f` may follow the links it has, as holds and reach of std:shape do.
+/// Nothing when no argument of `f` is such a call.
+[[nodiscard]] std::optional<Lowered<Operand>> lowerHandOver(LowerContext &ctx,
+                                                            const ExprNode &e);
 /// `take n (g x)`, `head (g x)`, `any p (g x)`, `fold f z (g x)` and
 /// `length (g x)`, where g is another frontend's generator: its answers are
 /// read as they come, and it runs only as far as they are needed. Nothing when

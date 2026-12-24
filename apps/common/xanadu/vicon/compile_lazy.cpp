@@ -18,6 +18,7 @@
 #include "common/xanadu/vicon/compiler.hpp"
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <unordered_set>
 
@@ -303,17 +304,91 @@ Compiler::emitDelay(const Expr &e, const SourceLocation loc) {
   return entry;
 }
 
-std::expected<void, CompileFailure> Compiler::finishDelays() {
+void Compiler::closeEnds() {
   // Inside a frame the VM refuses an op with nothing after it, a Fail and a
   // Return too, so each gets a successor that is never reached.
-  if (!delays_.empty())
-    for (std::size_t index = 0, end = minted_.size(); index < end; ++index) {
-      const auto kind = vm_.getOpcodeKind(minted_[index]);
-      if ((kind == OpcodeKind::Fail || kind == OpcodeKind::Return) &&
-          !core_.arena().linked(minted_[index], core_.dims().spin,
-                                zigzag::DimVector::POS))
-        spin(minted_[index], mintOp(OpcodeKind::Nop, "VICON_NEVER"));
+  if (delays_.empty() && functions_.empty()) return;
+  for (std::size_t index = 0, end = minted_.size(); index < end; ++index) {
+    const auto kind = vm_.getOpcodeKind(minted_[index]);
+    if ((kind == OpcodeKind::Fail || kind == OpcodeKind::Return) &&
+        !core_.arena().linked(minted_[index], core_.dims().spin,
+                              zigzag::DimVector::POS))
+      spin(minted_[index], mintOp(OpcodeKind::Nop, "VICON_NEVER"));
+  }
+}
+
+Compiler::WrittenCells
+Compiler::cellsWritten(const std::pair<std::size_t, std::size_t> ops) const {
+  WrittenCells out;
+  for (std::size_t index = ops.first; index < ops.second; ++index) {
+    const CellRef op  = minted_[index];
+    const auto inputs = core_.inputsOf(op);
+    std::ranges::copy(core_.outputsOf(op), std::back_inserter(out.all));
+    if (vm_.getOpcodeKind(op) != OpcodeKind::Value || inputs.size() != 4)
+      continue;
+    out.all.push_back(inputs.front());
+    out.content.push_back(inputs.front());
+  }
+  return out;
+}
+
+std::expected<void, CompileFailure> Compiler::finishFunctions() {
+  for (const auto &function : functions_) {
+    // Every cell the procedure, or one it can reach, writes.
+    std::vector<CellRef> owned;
+    std::vector<CellRef> content;
+    std::unordered_set<CellRef> known;
+    std::unordered_set<CellRef> opened;
+    std::unordered_set<std::string> reached;
+    std::vector<std::string> waiting{function.procedure};
+    while (!waiting.empty()) {
+      const auto name = std::move(waiting.back());
+      waiting.pop_back();
+      if (!reached.insert(name).second) continue;
+      if (const auto ops = procOps_.find(name); ops != procOps_.end()) {
+        const auto cells = cellsWritten(ops->second);
+        for (const CellRef cell : cells.all)
+          if (known.insert(cell).second) owned.push_back(cell);
+        for (const CellRef cell : cells.content)
+          if (opened.insert(cell).second) content.push_back(cell);
+      }
+      const auto &calls = procCalls_[name];
+      waiting.insert(waiting.end(), calls.begin(), calls.end());
     }
+    const auto &parameters = procParams_[function.procedure];
+    const auto made        = zigzag::vortex::abi::solutionFunction(
+        core_, vm_, function.procedure, 0, parameters.size(),
+        [&](zigzag::vortex::RoutineAssembler &as, std::span<const CellRef>,
+            const std::span<const CellRef> arguments) {
+          for (const CellRef cell : owned) as.own(cell);
+          // The body writes the content of its cells, which a frame gives no
+          // cell to write until this op has.
+          if (!content.empty())
+            as.op(OpcodeKind::Force,
+                         std::array{as.zero(),
+                             as.constant(zigzag::vortex::lazyHeldResult |
+                                                zigzag::vortex::lazyKeep)},
+                         content);
+          for (std::size_t i = 0; i < parameters.size(); ++i)
+            as.op(OpcodeKind::Bind,
+                         {as.constant(std::string_view{parameters[i]}), arguments[i]});
+          as.op(OpcodeKind::Call, {procTargets_[function.procedure]});
+          return procResultCells_[function.procedure];
+        });
+    if (!made)
+      return std::unexpected(
+          CompileFailure{.code   = CompileError::UnsupportedConstruct,
+                         .detail = function.procedure +
+                                   " as a function: " + made.error().message,
+                         .loc = function.loc});
+    minted_.insert(minted_.end(), made->instructions.begin(),
+                   made->instructions.end());
+    core_.bindInput(function.create, made->descriptor);
+  }
+  return {};
+}
+
+std::expected<void, CompileFailure> Compiler::finishDelays() {
   for (const auto &delay : delays_) {
     // Every cell the body, or a procedure it can reach, writes.
     std::vector<CellRef> locals = delay->captures;
@@ -324,16 +399,10 @@ std::expected<void, CompileFailure> Compiler::finishDelays() {
     add(delay->out);
     std::unordered_set<CellRef> opened;
     const auto written = [&](const std::pair<std::size_t, std::size_t> range) {
-      for (std::size_t index = range.first; index < range.second; ++index) {
-        const CellRef op  = minted_[index];
-        const auto kind   = vm_.getOpcodeKind(op);
-        const auto inputs = core_.inputsOf(op);
-        std::ranges::for_each(core_.outputsOf(op), add);
-        if (kind != OpcodeKind::Value || inputs.size() != 4) continue;
-        add(inputs.front());
-        if (opened.insert(inputs.front()).second)
-          core_.bindOutput(delay->open, inputs.front());
-      }
+      const auto cells = cellsWritten(range);
+      std::ranges::for_each(cells.all, add);
+      for (const CellRef cell : cells.content)
+        if (opened.insert(cell).second) core_.bindOutput(delay->open, cell);
     };
     written(delay->ops);
     std::unordered_set<std::string> reached;

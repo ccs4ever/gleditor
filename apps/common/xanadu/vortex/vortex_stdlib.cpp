@@ -159,8 +159,10 @@ bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
 
 void VortexStdLib::exportFrame(abi::ModuleInstaller &mod,
                                const std::string_view name,
-                               const CellRef descriptor) {
-  if (auto added = mod.addFrameExport(std::string{name}, descriptor); !added)
+                               const CellRef descriptor,
+                               const std::string_view signature) {
+  if (auto added = mod.addFrameExport(std::string{name}, descriptor, signature);
+      !added)
     throw std::logic_error("installing " + mod.path() + ": " +
                            added.error().message);
 }
@@ -212,7 +214,7 @@ constexpr std::array<InstallerModuleRow, 16> kInstallerModules{{
     {"std:nav",
      "7f3a7797d30f51c03be5fad054e7453d814c56c35d28c73c43f37bbb5d5eb04a"},
     {"std:shape",
-     "e58470e82bbdf9108a6e95a3bbcd75c79744731a20e707dcbbfd27e13b2949ec"},
+     "daeb4f414978035ff85d813b983512004fc13f2904ad913fce7076b339183fb4"},
 }};
 
 } // namespace

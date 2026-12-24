@@ -24,6 +24,8 @@
 
 #include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/tail_position.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -475,7 +477,8 @@ constexpr std::string_view consName     = "Cons";
 constexpr std::string_view nilName      = "Nil";
 
 /// Emits the test of the registers a conversion frame reads: whether @p cell
-/// is a value that crosses as it is, a closure or an unbound variable.
+/// is a value that crosses as it is: a closure, a shape or a path, or an
+/// unbound variable.
 Operand emitCrossesAsIs(LowerContext &ctx, const CellRef cell) {
   const auto isClosure = ctx.newRegister();
   emit(ctx, OpcodeKind::Eq, "#vlace_convert_is_closure",
@@ -484,9 +487,22 @@ Operand emitCrossesAsIs(LowerContext &ctx, const CellRef cell) {
   const auto isVariable = ctx.newRegister();
   emit(ctx, OpcodeKind::IsVar, "#vlace_convert_is_variable", {cell},
        {isVariable.cell});
-  const auto asIs = ctx.newRegister();
+  auto asIs = ctx.newRegister();
   emit(ctx, OpcodeKind::Or, "#vlace_convert_as_is",
        {isClosure.cell, isVariable.cell}, {asIs.cell});
+  // The marker of a shape and of a path is a link to itself.
+  for (const auto marker : {zigzag::vortex::shapeMarkerDimension,
+                            zigzag::vortex::pathMarkerDimension}) {
+    const auto found =
+        emitLinkRead(ctx, cell, ctx.core().findOrMintDimension(marker));
+    const auto marked = ctx.newRegister();
+    emit(ctx, OpcodeKind::SameCell, "#vlace_convert_is_handle",
+         {found.cell, found.cell}, {marked.cell});
+    const auto either = ctx.newRegister();
+    emit(ctx, OpcodeKind::Or, "#vlace_convert_as_is", {asIs.cell, marked.cell},
+         {either.cell});
+    asIs = either;
+  }
   return asIs;
 }
 
@@ -1752,7 +1768,6 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
       const auto ref      = ctx.core().makeReference(value);
       if (!ref)
         return Lowered<Operand>(internalError("a value has no reference"));
-      noteLinkedValue(ctx);
       const auto slot = ctx.newRegister();
       emit(ctx, OpcodeKind::LinkedValue, "#LINKED_VALUE own",
            {intConstant(ctx, zigzag::vortex::kLinkedValueInstance), *ref,

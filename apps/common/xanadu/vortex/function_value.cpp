@@ -63,6 +63,17 @@ void eachCombination(RoutineAssembler &as, const std::span<const CellRef> ports,
 
 } // namespace
 
+SignatureType functionType(const Signature &signature) {
+  SignatureType out{.kind  = SignatureType::Kind::Function,
+                    .name  = {},
+                    .parts = {},
+                    .count = signature.count};
+  for (const auto &parameter : signature.parameters)
+    out.parts.push_back(parameter.several ? SignatureType{} : parameter.type);
+  out.parts.push_back(signature.answer);
+  return out;
+}
+
 Result<FunctionForm> importedFunction(VortexCore &core, VortexVM &vm,
                                       CalleeRequest request,
                                       const SignatureType *expected) {

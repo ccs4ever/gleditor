@@ -21,6 +21,13 @@ namespace xanadu::vpl {
 /// The names of a function's arguments, as APL writes them.
 inline constexpr std::string_view kLeftArgument{"⍺"};
 inline constexpr std::string_view kRightArgument{"⍵"};
+/// The names of the functions it is given, which come before its arguments.
+inline constexpr std::string_view kLeftOperand{"⍺⍺"};
+inline constexpr std::string_view kRightOperand{"⍵⍵"};
+/// Whether @p name is that of a function the program is given.
+[[nodiscard]] constexpr bool isOperandName(const std::string_view name) {
+  return name == kLeftOperand || name == kRightOperand;
+}
 
 enum class TokenKind : std::uint16_t {
   // Literals & Names

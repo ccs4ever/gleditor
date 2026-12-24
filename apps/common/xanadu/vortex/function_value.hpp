@@ -45,6 +45,9 @@ struct FunctionForm {
   ExportKey key;
 };
 
+/// The type of a function whose signature is @p signature.
+[[nodiscard]] SignatureType functionType(const Signature &signature);
+
 /// The import of @p request as a function a program passes on. The signature
 /// the import writes types it, else @p expected, the Function type of the
 /// parameter it goes to, else the one the export publishes; without any, it

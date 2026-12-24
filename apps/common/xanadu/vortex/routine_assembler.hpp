@@ -61,6 +61,9 @@ public:
 
   // -- registers and constants ----------------------------------------------
   CellRef local();
+  /// Makes @p cell, which code the routine enters writes, a register of its
+  /// own: each call has its own, and what is written there goes with it.
+  void own(CellRef cell) { locals_.push_back(cell); }
   CellRef constant(std::int64_t value);
   CellRef constant(double value);
   CellRef constant(std::string_view text);

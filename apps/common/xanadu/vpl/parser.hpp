@@ -9,8 +9,11 @@
 #ifndef COMMON_XANADU_VPL_PARSER_HPP
 #define COMMON_XANADU_VPL_PARSER_HPP
 
+#include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -54,13 +57,17 @@ private:
   std::shared_ptr<AstNode> parsePrimary();
   ImportDeclaration parseImport();
 
-  /// A verb token, or a name an `import` bound as a verb.
+  /// A verb token, or a name that is a verb: one an `import` bound, `⍺⍺` or
+  /// `⍵⍵`.
   [[nodiscard]] bool isVerbAt(std::size_t offset = 0) const;
-  [[nodiscard]] bool isImportedVerb(const Token &token) const;
-  /// An imported verb at the cursor that is applied to its left or right, not
+  [[nodiscard]] bool isNamedVerb(const Token &token) const;
+  /// A named verb at the cursor that is applied to its left or right, not
   /// called as `f[a; b]`, which is a noun.
-  [[nodiscard]] bool isImportedVerbAt(std::size_t offset = 0) const;
+  [[nodiscard]] bool isNamedVerbAt(std::size_t offset = 0) const;
   [[nodiscard]] bool isImportedValue(const Token &token) const;
+
+  /// Notes a call of @p name, when it is `⍺⍺` or `⍵⍵`, with @p arguments.
+  void noteCall(const std::string &name, std::size_t arguments);
 
   std::vector<Token> tokens_;
   std::size_t current_{0};
@@ -68,6 +75,8 @@ private:
   std::unordered_set<std::string> importedVerbs_;
   std::unordered_set<std::string> importedValues_;
   IsValue isValue_;
+  /// How many arguments the calls of `⍺⍺` and of `⍵⍵` pass.
+  std::map<std::string, std::set<std::size_t>> operandCalls_;
 };
 
 } // namespace xanadu::vpl

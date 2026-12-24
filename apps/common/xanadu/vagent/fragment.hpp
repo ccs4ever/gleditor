@@ -84,6 +84,18 @@ struct PendingDelay {
   SourceLocation loc{};
 };
 
+// The function a `def`'s name stands for as a value: a closure whose frame has
+// the cells of every def it reaches, so it is made once they are all emitted
+// (Compiler::finishFunctions), for the CreateClosure that waits for it.
+struct PendingFunction {
+  std::string name;
+  zigzag::CellRef head{};
+  std::vector<Parameter> parameters;
+  Type result{};
+  zigzag::CellRef create{};
+  SourceLocation loc{};
+};
+
 // A closed `let` carried into a deferred `static` eval: the name bound
 // at check time to a literal or a `static` initializer. `manifest` is
 // what the eval binds the name to — a `CellValue` for a literal or
@@ -149,6 +161,8 @@ struct FragmentContext {
   // The bodies of `lazy e`, finished after the member walk. Absent, each
   // statement finishes its own.
   std::vector<PendingDelay> *pendingDelays{};
+  // The `def`s that stand for a function, made after the member walk too.
+  std::vector<PendingFunction> *pendingFunctions{};
   // The module imports' exports by local name (OAF-23): a call of one
   // emits a LinkedCall whose holder lands in `linkSites`.
   const std::map<std::string, zigzag::vortex::abi::ImportTarget, std::less<>>

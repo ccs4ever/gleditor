@@ -301,6 +301,7 @@ CellRef VQLCompiler::registerShape(ShapeLiteral expanded,
   const ShapeDimensions dims = ensureShapeDimensions(core_);
   zigzag::expectWritten(
       arena.link(handle, dims.marker, zigzag::DimVector::POS, handle));
+  zigzag::vortex::markHandleWhole(core_, handle);
   std::size_t rulesLeft = shapeLimits_.maxRules;
   lateTargetMade_       = false;
   fillShapeCells(handle, expanded, dims, mint, 0, rulesLeft);

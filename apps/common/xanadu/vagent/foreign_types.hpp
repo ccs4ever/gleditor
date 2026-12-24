@@ -37,6 +37,10 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
 /// Cell and passes on.
 [[nodiscard]] Type
 signatureType(const zigzag::vortex::abi::SignatureType &type);
+/// What a signature calls a value of type @p type; a type it has no name for
+/// is any value.
+[[nodiscard]] zigzag::vortex::abi::SignatureType
+publishedType(const Type &type);
 
 /// Whether an agent calls @p target as it is and evaluates its value where it
 /// looks at it, instead of through the frame that checks its signature: the

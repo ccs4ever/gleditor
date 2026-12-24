@@ -20,7 +20,19 @@ struct Type {
   bool operator==(const Type &) const = default;
 };
 
+/// The type of a function: its parameters' types, then its result's.
+inline constexpr std::string_view kFunctionType = "->";
+[[nodiscard]] inline bool isFunctionType(const Type &type) {
+  return type.name == kFunctionType && !type.arguments.empty();
+}
+
 [[nodiscard]] inline std::string typeName(const Type &type) {
+  if (isFunctionType(type)) {
+    std::string parameters;
+    for (std::size_t i = 0; i + 1 < type.arguments.size(); ++i)
+      parameters += (i == 0 ? "" : ", ") + typeName(type.arguments[i]);
+    return "(" + parameters + ") -> " + typeName(type.arguments.back());
+  }
   if (type.name == "List" && type.arguments.size() == 1) {
     return "[" + typeName(type.arguments.front()) + "]";
   }

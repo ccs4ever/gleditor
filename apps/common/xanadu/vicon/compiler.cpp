@@ -1307,24 +1307,18 @@ std::expected<CellRef, CompileFailure>
 Compiler::emitFunctionValue(const std::string &name,
                             const abi::SignatureType *expected,
                             const SourceLocation loc) {
-  walksStreams_ = true;
-  auto made     = [&]() -> abi::Result<abi::FunctionForm> {
-    if (const auto request = importRequests_.find(name);
-        request != importRequests_.end())
-      return abi::importedFunction(core_, vm_, request->second, expected);
-    const auto &parameters = procParams_[name];
+  walksStreams_         = true;
+  const CellRef closure = core_.arena().makeCell();
+  const CellRef create  = mintOp(OpcodeKind::CreateClosure, "VICON_FUNCTION");
+  core_.bindOutput(create, closure);
+  spin(create, emitProduceAnswer(closure));
+  const auto request = importRequests_.find(name);
+  if (request == importRequests_.end()) {
     functionProcs_.insert(name);
-    return abi::solutionFunction(
-        core_, vm_, name, 0, parameters.size(),
-        [&](zigzag::vortex::RoutineAssembler &as, std::span<const CellRef>,
-            const std::span<const CellRef> arguments) {
-          for (std::size_t i = 0; i < parameters.size(); ++i)
-            as.op(OpcodeKind::Bind,
-                      {as.constant(std::string_view{parameters[i]}), arguments[i]});
-          as.op(OpcodeKind::Call, {procTargets_[name]});
-          return procResultCells_[name];
-        });
-  }();
+    functions_.push_back({.procedure = name, .create = create, .loc = loc});
+    return create;
+  }
+  auto made = abi::importedFunction(core_, vm_, request->second, expected);
   if (!made)
     return fail(CompileError::UnsupportedConstruct,
                 name + " as a function: " + made.error().message, loc);
@@ -1333,11 +1327,7 @@ Compiler::emitFunctionValue(const std::string &name,
   if (made->holder)
     links_.push_back(
         {.holder = *made->holder, .id = made->id, .key = made->key});
-  const CellRef closure = core_.arena().makeCell();
-  const CellRef create  = mintOp(OpcodeKind::CreateClosure, "VICON_FUNCTION");
   core_.bindInput(create, made->descriptor);
-  core_.bindOutput(create, closure);
-  spin(create, emitProduceAnswer(closure));
   return create;
 }
 
@@ -1498,6 +1488,7 @@ Compiler::compile(const Program &program) {
   delays_.clear();
   delay_ = nullptr;
   functionProcs_.clear();
+  functions_.clear();
   procResultCells_.clear();
   killGuards_.clear();
   imports_.clear();
@@ -1562,6 +1553,9 @@ Compiler::compile(const Program &program) {
     procEntries_[decl.name] = *body;
   }
 
+  closeEnds();
+  if (auto finished = finishFunctions(); !finished)
+    return std::unexpected(finished.error());
   if (auto finished = finishDelays(); !finished)
     return std::unexpected(finished.error());
 

@@ -292,6 +292,19 @@ private:
   /// Closes the frames of every `delay` once each procedure is emitted: a
   /// frame saves the cells of the procedures its expression can reach.
   std::expected<void, CompileFailure> finishDelays();
+  /// Makes the functions of functions_, each a frame that owns what its
+  /// procedure writes, so that code of another module may run it.
+  std::expected<void, CompileFailure> finishFunctions();
+  /// Gives every op that ends a path a successor, as an op of a frame needs.
+  void closeEnds();
+  struct WrittenCells {
+    std::vector<zigzag::CellRef> all;
+    /// Those whose content is written in place.
+    std::vector<zigzag::CellRef> content;
+  };
+  /// The cells the ops of @p ops, a range of minted_, write.
+  [[nodiscard]] WrittenCells
+  cellsWritten(std::pair<std::size_t, std::size_t> ops) const;
   template <typename Emit>
   std::expected<zigzag::CellRef, CompileFailure>
   withProduce(const zigzag::CellRef out, const zigzag::CellRef cont,
@@ -400,6 +413,14 @@ private:
     SourceLocation loc;
   };
   std::vector<std::unique_ptr<Delay>> delays_;
+  /// A procedure as a value: the CreateClosure that finishFunctions() gives
+  /// its descriptor, once every procedure is emitted.
+  struct Function {
+    std::string procedure;
+    zigzag::CellRef create{zigzag::noCell};
+    SourceLocation loc;
+  };
+  std::vector<Function> functions_;
   /// The one being emitted, if any.
   Delay *delay_{nullptr};
   /// name -> the cell the body's produce writes before returning.

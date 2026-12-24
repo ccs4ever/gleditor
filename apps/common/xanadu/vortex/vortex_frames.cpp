@@ -3,6 +3,7 @@
  * @brief Versioned frame descriptors and cursor-owned activation storage.
  */
 #include "common/xanadu/vortex/closure_witness.hpp"
+#include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 #include "common/xanadu/vortex/vortex_frame_journal.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -857,117 +858,12 @@ VortexVM *VortexVM::setRunEndHook(const RunEndHook &hook) {
 
 namespace {
 
-/// Whether @p cell is a value whose content alone does not say it: a term
-/// with arguments, or an unbound variable.
-[[nodiscard]] bool isStructured(VortexCore &core, const CellRef cell) {
-  if (core.vlog().isUnbound(cell)) return true;
-  if (!core.arena().linked(cell, core.dims().grab, DimVector::POS))
-    return false;
-  const auto functor = core.render(cell);
-  return !functor || std::holds_alternative<std::string>(*functor);
-}
-
 /// What a call passes for the argument cell @p cell: the value it holds, or
 /// a reference to the term or variable it is.
 [[nodiscard]] CellValue argumentValue(VortexCore &core, const CellRef cell) {
   const CellRef bound = core.vlog().deref(cell);
   if (isStructured(core, bound)) return CellReference{.cell = bound};
   return core.render(bound).value_or(CellValue{Absent{}});
-}
-
-/// The cell that holds the value of @p cell, through the variables bound to it
-/// and a lazy value already evaluated; nothing for one that is not.
-[[nodiscard]] std::optional<CellRef>
-valueCell(const VortexVM &vm, VortexCore &core, const CellRef cell) {
-  const auto held = vm.settledValue(core.vlog().deref(cell));
-  return held ? std::optional{core.vlog().deref(*held)} : std::nullopt;
-}
-
-/// The term at @p root, copied, with what its lazy parts gave; nothing when it
-/// reaches itself (the copy would not end) or a part is not evaluated.
-[[nodiscard]] std::shared_ptr<const KeptTerm>
-copyTerm(const VortexVM &vm, VortexCore &core, const CellRef root) {
-  auto &arena     = core.arena();
-  const auto vlog = core.vlog();
-  if (!arena.contains(root)) return nullptr;
-  auto kept        = std::make_shared<KeptTerm>();
-  const auto first = valueCell(vm, core, root);
-  if (!first) return nullptr;
-  std::vector<CellRef> cells{*first};
-  kept->nodes.emplace_back();
-  const std::size_t bound = arena.cellCount() + 1;
-  for (std::size_t at = 0; at < cells.size(); ++at) {
-    arena.consumeWork();
-    const CellRef cell = cells[at];
-    if (vlog.isUnbound(cell)) {
-      kept->nodes[at].variable = cell;
-      continue;
-    }
-    kept->nodes[at].value = core.render(cell).value_or(CellValue{Absent{}});
-    for (const CellRef position : vlog.argumentsOf(cell)) {
-      if (cells.size() > bound) return nullptr;
-      kept->nodes[at].args.push_back(cells.size());
-      const auto part = valueCell(vm, core, position);
-      if (!part) return nullptr;
-      cells.push_back(*part);
-      kept->nodes.emplace_back();
-      if (const auto field = vlog.fieldNameOf(position))
-        kept->nodes.back().field = std::string{*field};
-    }
-  }
-  return kept;
-}
-
-/// copyTerm of a term with arguments or an unbound variable; nothing for a
-/// value that its content alone says.
-[[nodiscard]] std::shared_ptr<const KeptTerm>
-keepTerm(const VortexVM &vm, VortexCore &core, const CellRef root) {
-  if (!core.arena().contains(root)) return nullptr;
-  const auto held = valueCell(vm, core, root);
-  if (!held || !isStructured(core, *held)) return nullptr;
-  return copyTerm(vm, core, *held);
-}
-
-/// @p kept as fresh cells: its root.
-[[nodiscard]] CellRef mintTerm(VortexCore &core, const KeptTerm &kept) {
-  auto &arena = core.arena();
-  auto vlog   = core.vlog();
-  std::vector<CellRef> made(kept.nodes.size(), noCell);
-  std::unordered_map<CellRef, CellRef> variables;
-  // Every argument stands after its term, so from the last to the first each
-  // term finds its arguments made.
-  for (std::size_t at = kept.nodes.size(); at-- > 0;) {
-    arena.consumeWork();
-    const auto &node = kept.nodes[at];
-    if (!node.value) {
-      const auto [known, fresh] = variables.try_emplace(node.variable, noCell);
-      if (fresh) known->second = vlog.makeVar();
-      made[at] = known->second;
-      continue;
-    }
-    if (node.args.empty()) {
-      made[at] = arena.makeCell();
-      core.writeValue(made[at], 0, std::nullopt, *node.value);
-      continue;
-    }
-    std::vector<zigzag::Argument> args;
-    args.reserve(node.args.size());
-    for (const std::size_t arg : node.args)
-      args.push_back(
-          {.value = made[arg],
-           .name  = kept.nodes[arg].field
-                        ? std::optional<std::string_view>{*kept.nodes[arg].field}
-                        : std::nullopt});
-    const auto *functor = std::get_if<std::string>(&*node.value);
-    const auto record   = vlog.makeRecord(
-        functor != nullptr ? std::string_view{*functor} : std::string_view{},
-        std::span<const zigzag::Argument>{args});
-    if (!record) throw std::runtime_error("a kept term cannot be made again");
-    made[at] = *record;
-    if (functor == nullptr)
-      core.writeValue(made[at], 0, std::nullopt, *node.value);
-  }
-  return made.front();
 }
 
 } // namespace
@@ -1047,12 +943,13 @@ ExecutionResult VortexVM::executeKeep(const CellRef opcode,
     return refuse("has no Collect open on its cursor", FaultKind::Unsupported);
   Collection &collection = found->second.back();
   auto &arena            = core_.arena();
+  const auto since       = choiceStack_[collection.base].mark;
   bool cyclic            = false;
   const auto keep        = [&](const CellRef cell) {
     arena.consumeWork();
     ++collection.count;
     if (collection.kind == CollectionKind::Terms) {
-      auto term = copyTerm(*this, core_, cell);
+      auto term = copyTerm(*this, core_, cell, since);
       cyclic    = cyclic || !term;
       collection.values.emplace_back(CellReference{.cell = cell});
       collection.terms.emplace(collection.values.size() - 1, std::move(term));
@@ -1061,7 +958,7 @@ ExecutionResult VortexVM::executeKeep(const CellRef opcode,
     if (collection.kind != CollectionKind::Cells) return;
     collection.values.emplace_back(CellReference{.cell = cell});
     collection.epochs.push_back(arena.epochOfCell(cell));
-    if (auto term = keepTerm(*this, core_, cell))
+    if (auto term = keepTerm(*this, core_, cell, since))
       collection.terms.emplace(collection.values.size() - 1, std::move(term));
     const auto held = valueCell(*this, core_, cell);
     std::optional<CellValue> fallback =
@@ -1419,7 +1316,7 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
       for (std::size_t index = 0; index < done.values.size(); ++index) {
         arena.consumeWork();
         if (done.kind == CollectionKind::Terms) {
-          cells.push_back(mintTerm(core_, *done.terms.at(index)));
+          cells.push_back(mintTerm(*this, core_, *done.terms.at(index)));
           continue;
         }
         const auto &value = done.values[index];
@@ -1431,7 +1328,7 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
           }
           if (const auto term = done.terms.find(index);
               term != done.terms.end()) {
-            cells.push_back(mintTerm(core_, *term->second));
+            cells.push_back(mintTerm(*this, core_, *term->second));
             continue;
           }
           // A cell made after the sentinel is gone with everything else made
@@ -1534,12 +1431,13 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
         found->second.back().base >= done.base)
       return fail("its collection is lost", FaultKind::Internal);
     auto &collection = found->second.back();
+    const auto since = choiceStack_[collection.base].mark;
     for (const auto &value : values) {
       arena.consumeWork();
       std::optional<std::uint64_t> epoch;
       if (const auto *reference = std::get_if<CellReference>(&value)) {
         epoch = arena.epochOfCell(reference->cell);
-        if (auto term = keepTerm(*this, core_, reference->cell))
+        if (auto term = keepTerm(*this, core_, reference->cell, since))
           collection.terms.emplace(collection.values.size(), std::move(term));
       }
       collection.values.push_back(value);

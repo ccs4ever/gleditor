@@ -336,8 +336,10 @@ Token Lexer::scanSymbolOrGlyph() {
         .kind = TokenKind::OuterProduct, .text = "∘.", .location = loc};
   }
 
-  // The arguments of a program that is a function: names, not verbs.
-  for (const auto argument : {kLeftArgument, kRightArgument})
+  // What a program that is a function is given: names, not verbs. The longer
+  // ones start with the shorter.
+  for (const auto argument :
+       {kLeftOperand, kRightOperand, kLeftArgument, kRightArgument})
     if (matchUtf8(argument)) {
       Token name{
           .kind = TokenKind::Identifier, .text = argument, .location = loc};

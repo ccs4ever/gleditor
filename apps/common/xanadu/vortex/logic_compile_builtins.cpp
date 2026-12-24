@@ -701,16 +701,17 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     const auto actual = ctx.stdlib.deref(args[i]);
     if (!actual) throw LogicRefusal("argument of " + site + " is not a cell");
     CellRef value{};
-    if (foreign.predicate) {
+    const bool function =
+        i < foreign.parameters.size() &&
+        foreign.parameters[i].kind == abi::SignatureType::Kind::Function;
+    if (function && (!foreign.predicate || !ctx.stdlib.isVar(*actual))) {
+      value =
+          emitFunctionValue(ctx, scope, chain, *actual, foreign.parameters[i]);
+    } else if (foreign.predicate) {
       value = emitTerm(ctx, scope, chain, *actual);
       // The frame of a signed call looks at an argument it has a type for.
       if (i < foreign.lazyFormals.size() && !foreign.lazyFormals[i])
         value = emitForced(ctx, scope, chain, value, true);
-    } else if (i < foreign.parameters.size() &&
-               foreign.parameters[i].kind ==
-                   abi::SignatureType::Kind::Function) {
-      value =
-          emitFunctionValue(ctx, scope, chain, *actual, foreign.parameters[i]);
     } else if (ctx.lazy && ctx.stdlib.isVar(*actual) &&
                i < foreign.lazyFormals.size() && foreign.lazyFormals[i]) {
       // A lazy value goes over as it is where the callee takes one.

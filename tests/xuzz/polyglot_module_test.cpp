@@ -801,9 +801,7 @@ TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
 TEST(PolyglotModuleTest, FrontendsMakeAndUseShapesAndPaths) {
   // A shape is a value of the shared VM: each language makes one with
   // std:shape and asks it of a cell. iota's cells are linked along d.step.
-  // The other three are not here yet: VLACE and VPL copy the value out of a
-  // cell they are answered, so a shape is refused by name where they pass it
-  // on, and VAgent does not hand on the links of a cell.
+  // language_pairs_test.cpp has every pair of languages.
   Polyglot f;
   const std::vector<abi::Value> four{abi::Value{std::int64_t{4}}};
   const std::vector<std::int64_t> yes{1};

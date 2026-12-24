@@ -742,15 +742,19 @@ CellRef VPLCompiler::compileImportedArgument(const std::string &verb,
   const auto found = importedVerbs_.find(verb);
   // A signature says which argument is a function to call, and an import's
   // name stands for one there.
+  const zigzag::vortex::abi::SignatureType *function = nullptr;
   if (found != importedVerbs_.end())
     if (const auto &signature = found->second.forArguments(count).signature;
         signature && index < signature->parameters.size() &&
         signature->parameters[index].type.kind ==
             zigzag::vortex::abi::SignatureType::Kind::Function)
-      if (const auto *name = nameAlone(argument);
-          name != nullptr && importRequests_.contains(name->name()))
-        return compileNamedFunction(name->name(),
-                                    signature->parameters[index].type);
+      function = &signature->parameters[index].type;
+  if (function != nullptr)
+    if (const auto *name = nameAlone(argument);
+        name != nullptr && importRequests_.contains(name->name()))
+      return compileNamedFunction(name->name(), *function);
+  if (const auto *own = dynamic_cast<const VerbExpr *>(&argument))
+    return compileVerbFunction(own->verb(), function);
   if (found != importedVerbs_.end() && found->second.link.predicate())
     if (const auto *name = dynamic_cast<const IdentifierExpr *>(&argument);
         name != nullptr && name->name() == zigzag::vortex::abi::kOpenArgument) {
@@ -758,12 +762,19 @@ CellRef VPLCompiler::compileImportedArgument(const std::string &verb,
       emitOutput(emitOp(OpcodeKind::MakeVar, "#OPEN_ARGUMENT"), open);
       return open;
     }
+  // What one import answers straight to another keeps its cell and its links.
+  // A lazy answer is read, as compileNode does.
+  if (const auto called = compileImportedCall(argument, 0, true)) {
+    if (!lazyLists_.contains(*called)) return *called;
+    LowerContext ctx(*this);
+    return lower::readLazyList(ctx, *called, std::nullopt);
+  }
   return requireCompiledCell(compileNode(argument));
 }
 
 std::optional<CellRef>
-VPLCompiler::compileImportedCall(const AstNode &node,
-                                 const std::int64_t limit) {
+VPLCompiler::compileImportedCall(const AstNode &node, const std::int64_t limit,
+                                 const bool handOver) {
   const AstNode *verb = nullptr;
   std::vector<const AstNode *> arguments;
   if (const auto *monadic = dynamic_cast<const MonadicExpr *>(&node)) {
@@ -779,17 +790,21 @@ VPLCompiler::compileImportedCall(const AstNode &node,
       arguments.push_back(argument.get());
   }
   const auto *name = dynamic_cast<const IdentifierExpr *>(verb);
-  if (name == nullptr || !importedVerbs_.contains(name->name()))
+  if (name == nullptr ||
+      (!importedVerbs_.contains(name->name()) && !isOperandName(name->name())))
     return std::nullopt;
   if (std::ranges::contains(arguments, nullptr))
-    throw std::invalid_argument("VPL imported verb " + name->name() +
+    throw std::invalid_argument("VPL verb " + name->name() +
                                 " is called with an argument missing");
   std::vector<CellRef> operands;
   for (std::size_t index = 0; index < arguments.size(); ++index)
     operands.push_back(compileImportedArgument(
         name->name(), index, arguments.size(), *arguments[index]));
   LowerContext ctx(*this);
-  return lower::lowerImportedCall(ctx, name->name(), operands, limit);
+  // `⍺⍺` alone is the function itself, to pass on or answer; `⍺⍺[]` calls it.
+  if (dynamic_cast<const IndexingExpr *>(&node) == nullptr && operands.empty())
+    if (const auto given = ctx.operand(name->name())) return given;
+  return lower::lowerImportedCall(ctx, name->name(), operands, limit, handOver);
 }
 
 std::optional<CellRef> VPLCompiler::compileFirst(const AstNode &node,
@@ -1105,7 +1120,8 @@ CompilationResult VPLCompiler::compile(const Program &program,
   while (!result.success && version_ &&
          skippedVersions_.insert(*version_).second &&
          skippedVersions_.size() <
-             (std::size_t{1} << program.arguments().size()))
+             (std::size_t{1} << std::ranges::count(program.arguments(), false,
+                                                   &ProgramArgument::function)))
     result = compileOnce(program, options);
   return result;
 }
@@ -1143,6 +1159,7 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
   cellDependencies_.clear();
   assignedBindings_.clear();
   enclosedCells_.clear();
+  handedOver_.clear();
   dimensionValues_.clear();
   varEnclosed_.clear();
   varDimensionValues_.clear();
@@ -1263,7 +1280,7 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
     std::optional<zigzag::vortex::abi::ModuleBuilder> module;
     if (options.module)
       module = recordModule(*options.module, viewFields.value(), cells,
-                            program.arguments().size());
+                            program.arguments());
     else
       cursor = linkAsExecutable(entryOp_.value());
 

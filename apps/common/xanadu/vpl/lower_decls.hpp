@@ -143,6 +143,18 @@ public:
     const auto *axes = axesOf(cell);
     return axes == nullptr ? 0U : axes->size();
   }
+  /// Makes @p cell stand for @p answer, which only another call takes: the
+  /// cells themselves, not copies of their values.
+  void handOver(zigzag::CellRef cell, const HandedOver answer) const {
+    compiler_.handedOver_.insert_or_assign(cell, answer);
+  }
+  /// The answer handOver() made @p cell stand for.
+  [[nodiscard]] std::optional<HandedOver>
+  handedOver(zigzag::CellRef cell) const {
+    const auto found = compiler_.handedOver_.find(cell);
+    return found == compiler_.handedOver_.end() ? std::nullopt
+                                                : std::optional{found->second};
+  }
   [[nodiscard]] bool isEnclosed(zigzag::CellRef cell) const {
     return compiler_.enclosedCells_.contains(cell);
   }
@@ -174,6 +186,14 @@ public:
   importedVerb(const std::string &name) const {
     const auto found = compiler_.importedVerbs_.find(name);
     return found == compiler_.importedVerbs_.end() ? nullptr : &found->second;
+  }
+  /// The cell of the function a caller passed as @p name, `⍺⍺` or `⍵⍵`;
+  /// nothing for another name, or in a program no other calls.
+  [[nodiscard]] std::optional<zigzag::CellRef>
+  operand(const std::string &name) const {
+    if (!isOperandName(name)) return std::nullopt;
+    const auto found = compiler_.varBindings_.find(name);
+    return found == compiler_.varBindings_.end() ? std::nullopt : found->second;
   }
   /// True when the compilation builds a module, whose calls link.
   [[nodiscard]] bool buildingModule() const noexcept {
@@ -369,13 +389,23 @@ zigzag::CellRef readLazyList(LowerContext &ctx, zigzag::CellRef list,
                              std::optional<zigzag::CellRef> count,
                              std::string_view tooFew = {});
 /// `f`, `f x`, `x f y` and `f[a; b; c]` for a verb `f` an `import` bound
-/// (OAF-23 step 2): each argument passes as a stream of its cells, left first,
+/// (OAF-23 step 2), or a function a caller passed as `⍺⍺` or `⍵⍵`: each
+/// argument passes as a stream of its cells, left first,
 /// and several answers become a fresh rank on d.1. @p limit, where it is not
-/// zero, is how many answers the callee is asked for.
+/// zero, is how many answers the callee is asked for. With @p handOver the
+/// answer is another call's argument, and one cell is passed as it is.
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         std::span<const CellRef> operands,
-                        std::int64_t limit = 0);
-/// `f¨ x`, `f/ x` and `f\\ x` for an imported verb: a call per cell.
+                        std::int64_t limit = 0, bool handOver = false);
+/// A call of the function a register names, its answers a fresh rank on d.1.
+/// @p name is what a message calls it.
+CellRef lowerFunctionCall(LowerContext &ctx, const std::string &name,
+                          CellRef function, std::span<const CellRef> operands);
+/// `v[a; b]` for a single value @p value that holds a function: a call of it.
+/// The run stops when it holds anything else.
+CellRef lowerHeldCall(LowerContext &ctx, CellRef value,
+                      std::span<const CellRef> operands);
+/// `f¨ x`, `f/ x` and `f\\ x` for a named verb: a call per cell.
 Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
                         CellRef operand);
 Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
@@ -388,10 +418,11 @@ CellRef importedPairAnswer(LowerContext &ctx, const std::string &name,
 /// matrix's rows as lists. The program's own run skips them. An enclosed
 /// @p view yields its one list either way.
 ViewCells emitViewCells(LowerContext &ctx, CellRef view);
-/// A module's program that reads `⍺` or `⍵` is a function of them, called as
-/// a Generator whose arguments are the inputs of its entry. Each holds one
-/// value, or a list, which is a rank: the program is compiled once for each
-/// shape of its arguments, and the call takes the one that fits.
+/// A module's program that reads `⍺⍺`, `⍵⍵`, `⍺` or `⍵` is a function of them,
+/// called as a Generator whose arguments are the inputs of its entry. The
+/// first two hold a function to call. Each of the others holds one value, or a
+/// list, which is a rank: the program is compiled once for each shape of these
+/// arguments, and the call takes the one that fits.
 class FunctionBody {
 public:
   FunctionBody(LowerContext &ctx, std::size_t arguments);

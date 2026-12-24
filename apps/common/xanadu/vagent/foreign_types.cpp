@@ -139,9 +139,43 @@ Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
                ? kPassedOn
                : Type{"List", {element}};
   }
+  case Kind::Function: {
+    Type function{std::string{kFunctionType}, {}};
+    for (const auto &part : type.parts)
+      function.arguments.push_back(signatureType(part));
+    // Several answers are kept as one list, as an import's are.
+    if (type.count == zigzag::vortex::abi::AnswerCount::Any)
+      function.arguments.back() = signatureType({.kind  = Kind::List,
+                                                 .name  = {},
+                                                 .parts = {type.parts.back()},
+                                                 .count = {}});
+    return function;
+  }
   default:
     return kPassedOn;
   }
+}
+
+zigzag::vortex::abi::SignatureType publishedType(const Type &type) {
+  using zigzag::vortex::abi::SignatureType;
+  using Kind = SignatureType::Kind;
+  if (type.name == "Int") return {.kind = Kind::Int, .name = {}, .parts = {}};
+  if (type.name == "Float")
+    return {.kind = Kind::Float, .name = {}, .parts = {}};
+  if (type.name == "Bool") return {.kind = Kind::Bool, .name = {}, .parts = {}};
+  if (type.name == "Str") return {.kind = Kind::Str, .name = {}, .parts = {}};
+  if (type.name == "List" && type.arguments.size() == 1)
+    return {.kind  = Kind::List,
+            .name  = {},
+            .parts = {publishedType(type.arguments.front())}};
+  if (isFunctionType(type)) {
+    SignatureType function{
+        .kind = Kind::Function, .name = {}, .parts = {}, .count = {}};
+    for (const auto &part : type.arguments)
+      function.parts.push_back(publishedType(part));
+    return function;
+  }
+  return {};
 }
 
 bool callsLazily(const zigzag::vortex::VortexCore &core,
@@ -163,7 +197,8 @@ bool callsLazily(const zigzag::vortex::VortexCore &core,
   };
   for (const auto &parameter : target.signature->parameters)
     if (!takes(parameter.type)) return false;
-  return signatureType(target.signature->answer) != kPassedOn ||
+  const auto answer = signatureType(target.signature->answer);
+  return (answer != kPassedOn && !isFunctionType(answer)) ||
          foreignSignature(core, target).sameAs.has_value();
 }
 
