@@ -407,12 +407,7 @@ protected:
   void TearDown() override { applyEverything(xanadu::EngineLimits{}); }
 };
 
-// What one unit of a row costs, and that its max keeps the budget. A row whose
-// default already costs more than the budget says so here and is held to the
-// share of the whole stack named below instead.
-constexpr double kOverBudgetShare = 0.75;
-const std::vector<std::string> kOverBudgetRows{
-    "vagent.check.max_expression_depth"};
+// What one unit of a row costs, and that its max keeps the budget.
 
 std::int64_t bytesPerUnit(const Case &c) {
   constexpr std::int64_t kLow = 40, kHigh = 120;
@@ -443,14 +438,8 @@ TEST_F(NativeStackLimits, EveryRowsMaxKeepsTheStackBudget) {
     const auto perUnit = bytesPerUnit(c);
     const auto atMax =
         static_cast<double>(perUnit) * static_cast<double>(entry->get().max);
-    const bool over = std::ranges::contains(kOverBudgetRows, c.row);
-    if (over)
-      EXPECT_LE(atMax,
-                kOverBudgetShare * static_cast<double>(kNativeStackBytes))
-          << c.row << " at " << perUnit << " B/unit";
-    else
-      EXPECT_LE(atMax, static_cast<double>(kNativeStackBudgetBytes))
-          << c.row << " at " << perUnit << " B/unit, max " << entry->get().max;
+    EXPECT_LE(atMax, static_cast<double>(kNativeStackBudgetBytes))
+        << c.row << " at " << perUnit << " B/unit, max " << entry->get().max;
     std::printf("%-24s %-38s %6lld B/unit  max %6lld  -> %5.2f MiB\n",
                 c.name.c_str(), c.row.c_str(), static_cast<long long>(perUnit),
                 static_cast<long long>(entry->get().max), atMax / 1048576.0);
@@ -613,13 +602,9 @@ TEST_F(NativeStackLimits,
     SCOPED_TRACE(row.key);
     const auto entry = xanadu::findLimit(row.key);
     ASSERT_TRUE(entry) << row.key;
-    const bool over =
-        std::ranges::contains(kOverBudgetRows, std::string{row.key});
     const auto atMax = static_cast<double>(row.bytesPerLevel) *
                        static_cast<double>(entry->get().max);
-    EXPECT_LE(atMax,
-              over ? kOverBudgetShare * static_cast<double>(kNativeStackBytes)
-                   : static_cast<double>(kNativeStackBudgetBytes))
+    EXPECT_LE(atMax, static_cast<double>(kNativeStackBudgetBytes))
         << row.key << " at " << row.bytesPerLevel << " B/level, max "
         << entry->get().max << " (" << row.why << ")";
     EXPECT_LE(entry->get().fallback, entry->get().max) << "default above max";

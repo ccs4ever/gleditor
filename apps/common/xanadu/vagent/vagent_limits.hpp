@@ -219,7 +219,7 @@ inline constexpr std::array kCheckLimitRows{
     limitRow<&CheckBounds::maxExpressionDepth>(
         limit::kCheckMaxExpressionDepth, "levels",
         "expression nesting the checker and resolver accept", "",
-        nativeDepthBounds(22528, CheckBounds{}.maxExpressionDepth)),
+        nativeDepthBounds(4096)),
     limitRow<&CheckBounds::maxExpressionNodes>(
         limit::kCheckMaxExpressionNodes, "nodes",
         "expression nodes in one program"),

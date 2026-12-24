@@ -543,9 +543,10 @@ sites run languages (`mesh_jobs`, `mesh_host`, `VortexWorkerPool`). The **margin
 **budget** is `kNativeStackBudgetBytes` = 4 MiB. A native row's `max` is `budget / bytesPerLevel`
 (`nativeDepthBounds`), where `bytesPerLevel` is the worst frame set one unit of the row costs at
 `-O3`, measured by running the deepest input on a thread whose stack was filled with a canary and
-reading how much of it was touched, rounded up (§7.12). A row whose default alone costs more than
-the budget keeps its default as its `max` and is listed in §7.12 with the share of the 8 MiB it
-takes (held to 75%); today that is one row.
+reading how much of it was touched, rounded up (§7.12). A row that bounds hostile input (peers,
+mail, packages, lenses) never gets a `max` above its old one: `nativeDepthBounds` takes a ceiling,
+and the budget can only lower it. A row whose default alone costs more than the budget would keep
+its default as its `max`; today none does.
 
 **What holds it.** `tests/xuzz/native_stack_limits_test.cpp` fails when a unit costs more than
 `budget / max`, when a row at its `max` crashes on the main thread (8 MiB limit) or on an 8 MiB
@@ -1502,15 +1503,15 @@ times `max`, against the 4 MiB budget).
 | `vagent.parse.max_depth`               | paren                    |   2321 |     5120 |     256 |   int64 |     819 | 1.81 MiB |
 | `vagent.compile.max_depth`             | `1 + 1 + ...`            |   4145 |     5120 |     256 |   int64 |     819 | 3.24 MiB |
 | `vagent.runtime.parse_max_nesting`     | paren                    |    493 |     2304 |     200 |   int64 |    1820 | 0.86 MiB |
-| `swarm.bencode.max_depth`              | `llll...`                |    561 |     1024 |     128 |     512 |    4096 | 2.19 MiB |
+| `swarm.bencode.max_depth`              | `llll...`                |    561 |     1024 |     128 |     512 |     512 | 0.27 MiB |
 | `lens.union.max_nesting` (new)         | `union:union:...`        |    497 |     1024 |      64 |       - |    4096 | 1.94 MiB |
 | `config.json.max_nesting` (new)        | `[[[...]]]`, `{"a":...}` |    305 |     2048 |      64 |       - |    2048 | 0.60 MiB |
-| `vagent.check.max_expression_depth`    | `1 + 1 + ...`, `- - -`   |  18593 |    22528 |     256 |   int64 |     256 | 4.54 MiB |
+| `vagent.check.max_expression_depth`    | `1 + 1 + ...`, `- - -`   |   2017 |     4096 |     256 |   int64 |    1024 | 2.00 MiB |
 
-`vagent.check.max_expression_depth` is the one row whose default costs more than the budget:
-`Checker::infer` alone has an 18 KiB frame, so 256 levels take 4.5 MiB, 57% of the 8 MiB stack. Its
-`max` is its default, so a setting cannot add to it, and the test holds it to 75% of the stack. See
-the owner question below.
+`Checker::infer` used to have an 18 KiB frame, so the default 256 levels took 4.5 MiB. Its arms are
+now `[[gnu::noinline]]` members (`inferBinary`, `inferIf`, ...) and the arms take `Context &`, so
+`infer` is a 744 B dispatcher; the deepest arm on a recursive path is `call` (3240 B), so the row
+declares 4096 B a level. Checker behaviour and diagnostics are unchanged.
 
 **Rows bounded from the object code, not from an input** (this build has no GMime, and no source
 text reaches the others; `kStaticRows` in the test pins the numbers): `vql.contract.max_nesting`
@@ -1518,12 +1519,12 @@ text reaches the others; `kStaticRows` in the test pins the numbers): `vql.contr
 `vql.shape.max_follow_depth` 512 (`returnsShapeGiven`, a 56 B frame; a self-calling `def` walks it
 to the row), `vagent.check.max_declaration_depth` 6144 (`Checker::declaration`, a 4.5 KiB frame),
 `vagent.check.max_type_depth` 2048, `vagent.check.max_expansion_depth` 24576,
-`mesh.syntax.max_artifact_nesting` 2048 (bencode decode, 504 B, and the artifact walk),
+`mesh.syntax.max_artifact_nesting` (bencode decode, 504 B, and the artifact walk; ceiling 128),
 `mesh.result.max_vpl_enclosure` 1024 (`vplCell`, 520 B; the VM allows one level of enclosure today,
-so no source reaches the row) and `evidence.mime.max_depth` 8192 (GMime builds the tree in C; our
-visit is 16 B of locals a level). Their old maxes were int64 or four times the default
-(`swarm.bencode.max_depth` 512, `mesh.syntax.max_artifact_nesting` 128, `evidence.mime.max_depth`
-96); the new ones are what the budget holds, so a few rise.
+so no source reaches the row) and `evidence.mime.max_depth` (GMime builds the tree in C; our visit
+is 16 B of locals a level; ceiling 96). The three that bound peer, package or mail input keep their
+old maxes as ceilings (`swarm.bencode.max_depth` 512, `mesh.syntax.max_artifact_nesting` 128,
+`evidence.mime.max_depth` 96): L4 may lower a max or set one where there was none, never raise it.
 
 **Parsers that had no bound, now with a row.** Each default is far above the deepest nest in this
 repository's sources, samples and tests (a bracket-depth scan: VQL 6, VPL 2, vprolog 2, vicon 3,
@@ -1569,10 +1570,6 @@ lost the row on the way out; the vagent scalar compiler reported a depth stop un
 
 **For the owner.**
 
-1. `vagent.check.max_expression_depth`: 256 levels cost 4.5 MiB (the `infer` frame). Either lower
-   the default to 192 (3.4 MiB, inside the budget; a behaviour change for a program of 193 to 256
-   levels, of which this repository has none) or split `infer` so the cold arms are out of line (a
-   code change in the checker). Left at 256 here.
 1. The wasm build (emscripten stack about 64 KiB) cannot run any of this and is not supported by the
    rule. Say if it must be.
 1. A `StackThread` is POSIX only; on a platform without `pthread_attr_setstacksize` it falls back to

@@ -114,7 +114,7 @@ TEST(MeshLimitsTest, TheCompiledDefaultsAreTheSeededDefaults) {
 TEST(MeshLimitsTest, AnEditedValueIsRefusedOutOfRange) {
   xanadu::EngineLimits limits;
   EXPECT_FALSE(limits.set("mesh.actor.max_actors", 0));
-  EXPECT_FALSE(limits.set("mesh.syntax.max_artifact_nesting", 2049));
+  EXPECT_FALSE(limits.set("mesh.syntax.max_artifact_nesting", 129));
   EXPECT_TRUE(limits.set("mesh.actor.max_actors", 3));
   EXPECT_EQ(limits.value("mesh.actor.max_actors"),
             std::optional<std::int64_t>{3});

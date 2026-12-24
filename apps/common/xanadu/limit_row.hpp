@@ -98,14 +98,19 @@ hostileBounds(const std::int64_t fallback,
 /// @p defaultDepth is the row's own default, for a row whose default already
 /// costs more than the budget: its `max` is the default, so no setting adds to
 /// it, and the test holds it to the whole stack instead of the budget. §3.5
-/// lists every such row.
+/// lists every such row. @p ceiling is a max the row already had (four times
+/// the default for a recursion over hostile input): the stack budget may only
+/// lower a max, never raise one.
 [[nodiscard]] consteval LimitBounds
 nativeDepthBounds(const std::int64_t bytesPerLevel,
-                  const std::int64_t defaultDepth = 0) {
+                  const std::int64_t defaultDepth = 0,
+                  const std::int64_t ceiling = std::numeric_limits<std::int64_t>::max()) {
   return {.min = 1,
-          .max = std::max(static_cast<std::int64_t>(kNativeStackBudgetBytes) /
-                              bytesPerLevel,
-                          defaultDepth)};
+          .max = std::min(ceiling,
+                          std::max(static_cast<std::int64_t>(
+                                       kNativeStackBudgetBytes) /
+                                       bytesPerLevel,
+                                   defaultDepth))};
 }
 
 namespace detail {

@@ -355,13 +355,88 @@ private:
                     std::vector<std::string> &coveredConstructors,
                     bool &hasWildcard);
   Type infer(const Expr &expression, Environment &env, Context context);
+  [[gnu::noinline]] Type inferInteger(const Expr &expression, Environment &env,
+                                      Context &context);
+  [[gnu::noinline]] Type inferUnary(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferBinary(const Expr &expression, Environment &env,
+                                     Context &context);
+  [[gnu::noinline]] Type inferIndex(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferBlock(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferLet(const Expr &expression, Environment &env,
+                                  Context &context);
+  [[gnu::noinline]] Type inferMap(const Expr &expression, Environment &env,
+                                  Context &context);
+  [[gnu::noinline]] Type inferMatch(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferCells(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferRecord(const Expr &expression, Environment &env,
+                                     Context &context);
+  [[gnu::noinline]] Type inferIdentifier(const Expr &expression,
+                                         Environment &env, Context &context);
+  [[gnu::noinline]] Type inferRange(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferField(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferTuple(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferList(const Expr &expression, Environment &env,
+                                   Context &context);
+  [[gnu::noinline]] Type inferWhile(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferForBelieves(const Expr &expression,
+                                          Environment &env, Context &context);
+  [[gnu::noinline]] Type inferBelieves(const Expr &expression, Environment &env,
+                                       Context &context);
+  [[gnu::noinline]] Type inferFindAll(const Expr &expression, Environment &env,
+                                      Context &context);
+  [[gnu::noinline]] Type inferTell(const Expr &expression, Environment &env,
+                                   Context &context);
+  [[gnu::noinline]] Type inferBelieve(const Expr &expression, Environment &env,
+                                      Context &context);
+  [[gnu::noinline]] Type inferSpawn(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferAchieve(const Expr &expression, Environment &env,
+                                      Context &context);
+  [[gnu::noinline]] Type inferDrop(const Expr &expression, Environment &env,
+                                   Context &context);
+  [[gnu::noinline]] Type inferInstall(const Expr &expression, Environment &env,
+                                      Context &context);
+  [[gnu::noinline]] Type inferUninstall(const Expr &expression,
+                                        Environment &env, Context &context);
+  [[gnu::noinline]] Type inferReturn(const Expr &expression, Environment &env,
+                                     Context &context);
+  [[gnu::noinline]] Type inferYield(const Expr &expression, Environment &env,
+                                    Context &context);
+  [[gnu::noinline]] Type inferConsume(const Expr &expression, Environment &env,
+                                      Context &context);
+  [[gnu::noinline]] Type inferSplice(const Expr &expression, Environment &env,
+                                     Context &context);
+  [[gnu::noinline]] Type inferIf(const Expr &expression, Environment &env,
+                                 Context &context);
+  [[gnu::noinline]] Type inferFor(const Expr &expression, Environment &env,
+                                  Context &context);
+  [[gnu::noinline]] Type inferEmit(const Expr &expression, Environment &env,
+                                   Context &context);
+  [[gnu::noinline]] Type inferAsk(const Expr &expression, Environment &env,
+                                  Context &context);
+  [[gnu::noinline]] Type inferAwaitTerm(const Expr &expression,
+                                        Environment &env, Context &context);
+  [[gnu::noinline]] Type inferCode(const Expr &expression, Environment &env,
+                                   Context &context);
+  [[gnu::noinline]] Type inferStatic(const Expr &expression, Environment &env,
+                                     Context &context);
   Type condition(const Expr &expression, Environment &env, Context context);
   Type place(const Expr &expression, Environment &env, Context context);
-  Type term(const Expr &expression, Environment &env, Context context,
-            bool bind);
-  Type call(const Expr &expression, Environment &env, Context context);
-  Type construct(const Expr &expression, Environment &env, Context context,
-                 DeclKind kind, Type result);
+  [[gnu::noinline]] Type term(const Expr &expression, Environment &env,
+                              Context context, bool bind);
+  [[gnu::noinline]] Type call(const Expr &expression, Environment &env,
+                              Context context);
+  [[gnu::noinline]] Type construct(const Expr &expression, Environment &env,
+                                   Context context, DeclKind kind, Type result);
   void arguments(const Expr &call, const std::vector<Type> &types,
                  Environment &env, Context context);
   void deadline(const Expr *expression, Environment &env, Context context,
@@ -1518,7 +1593,7 @@ Checker::MetaForm Checker::metaForm(const Expr &callee) const {
 }
 
 Type Checker::metaRun(const Expr &expression, Environment &env,
-                      Context context) {
+                      [[maybe_unused]] Context context) {
   // §6.1's `run(c, [args])` — the only call whose argument list is
   // heterogeneous, which is why it is a special form: each element
   // types on its own, and a statically-known fragment checks arity
@@ -1582,7 +1657,7 @@ Type Checker::metaRun(const Expr &expression, Environment &env,
 }
 
 Type Checker::metaReify(const Expr &expression, Environment &env,
-                        Context context) {
+                        [[maybe_unused]] Context context) {
   const auto argc = expression.children.size() - 1;
   require(argc == 1, DiagnosticCode::TypeMismatch,
           "reify takes exactly one fragment", expression.loc);
@@ -1837,7 +1912,7 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
 }
 
 Type Checker::condition(const Expr &expression, Environment &env,
-                        Context context) {
+                        [[maybe_unused]] Context context) {
   context.pure        = true;
   context.stageEffect = false;
   context.suspend     = false;
@@ -1901,7 +1976,7 @@ Type Checker::construct(const Expr &expression, Environment &env,
   return result;
 }
 Type Checker::recover(const Expr &expression, Type value, Environment &env,
-                      Context context) {
+                      [[maybe_unused]] Context context) {
   if (!expression.recovery) return value;
   auto recoveryEnv        = copyEnvironment(env, expression.loc);
   recoveryEnv["cause"]    = {named("Str"), false, context.depth};
@@ -2232,7 +2307,7 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
 }
 
 Type Checker::infer(const Expr &expression, Environment &env, Context context) {
-  const auto child = [&](std::size_t index, Context mode) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
     if (index >= expression.children.size()) {
       report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
              expression.loc);
@@ -2241,22 +2316,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return infer(*expression.children[index], env, mode);
   };
   switch (expression.kind) {
-  case ExprKind::Integer: {
-    auto text = expression.text;
-    std::erase(text, '_');
-    const bool hex = text.starts_with("0x") || text.starts_with("0X");
-    std::uint64_t value{};
-    const auto parsed =
-        std::from_chars(text.data() + (hex ? 2 : 0), text.data() + text.size(),
-                        value, hex ? 16 : 10);
-    require(parsed.ec == std::errc{} &&
-                parsed.ptr == text.data() + text.size() &&
-                value <= static_cast<std::uint64_t>(
-                             std::numeric_limits<std::int64_t>::max()),
-            DiagnosticCode::TypeMismatch,
-            "integer literal is outside the Int range", expression.loc);
-    return named("Int");
-  }
+  case ExprKind::Integer:
+    return inferInteger(expression, env, context);
   case ExprKind::Float:
     return named("Float");
   case ExprKind::String:
@@ -2268,891 +2329,96 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Unit:
     return unit;
   case ExprKind::Identifier:
-  case ExprKind::LogicVariable: {
-    auto found = env.find(expression.text);
-    if (found != env.end()) return read(found->second.type);
-    report(DiagnosticCode::UnknownName,
-           "unknown name '" + std::string(displayName(expression.text)) + "'",
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::Unary: {
-    if (expression.text == "-" && expression.children.size() == 1 &&
-        expression.children.front()->kind == ExprKind::Integer) {
-      auto text = expression.children.front()->text;
-      std::erase(text, '_');
-      const bool hexadecimal = text.starts_with("0x") || text.starts_with("0X");
-      std::uint64_t magnitude{};
-      const auto parsed = std::from_chars(text.data() + (hexadecimal ? 2 : 0),
-                                          text.data() + text.size(), magnitude,
-                                          hexadecimal ? 16 : 10);
-      if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
-          magnitude == static_cast<std::uint64_t>(
-                           std::numeric_limits<std::int64_t>::max()) +
-                           1U)
-        return named("Int");
-    }
-    if (expression.text == "not") {
-      auto local = copyEnvironment(env, expression.loc);
-      if (!expression.children.empty())
-        infer(*expression.children.front(), local, operand(context));
-      return unit;
-    }
-    auto value = child(0, operand(context));
-    if (expression.text == "-") {
-      require(numeric(value) || value.name == "Duration" || value == unknown,
-              DiagnosticCode::TypeMismatch,
-              "unary '-' requires a numeric value or Duration", expression.loc);
-      return value;
-    }
-    if (expression.text == "*") {
-      require(value.name == "List" || value.name == "Map" ||
-                  value.name == "Str" || value == unknown,
-              DiagnosticCode::TypeMismatch,
-              "size requires a string, list or map", expression.loc);
-      return named("Int");
-    }
-    if (expression.text == "!") {
-      if (value.name == "Str") return value;
-      if (value.name == "List" && value.arguments.size() == 1)
-        return value.arguments.front();
-      report(DiagnosticCode::TypeMismatch,
-             "generation '!' requires a string or list, got " + typeName(value),
-             expression.loc);
-      return unknown;
-    }
-    report(DiagnosticCode::InvalidDeclaration, "unknown unary operator",
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::Binary: {
-    if (expression.children.size() != 2) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "binary expression needs two operands", expression.loc);
-      return unknown;
-    }
-    const auto &leftExpr  = *expression.children[0];
-    const auto &rightExpr = *expression.children[1];
-    if (expression.text == ":=" || expression.text == "<-") {
-      actionAllowed(expression, context);
-      if (expression.text == ":=")
-        require(context.bounded, DiagnosticCode::InvalidPosition,
-                "':=' is allowed only in a bounded position; use '<-' inside "
-                "search",
-                expression.loc);
-      auto target = place(leftExpr, env, context);
-      auto rhs    = operand(context);
-      rhs.bounded = context.bounded && directWaitPosition(rightExpr);
-      rhs.suspend = context.suspend && rhs.bounded && expression.text == ":=";
-      expectType(infer(rightExpr, env, rhs), target, rightExpr.loc);
-      return unit;
-    }
-    if (expression.text == "|") {
-      auto leftEnv  = copyEnvironment(env, expression.loc);
-      auto rightEnv = copyEnvironment(env, expression.loc);
-      auto left     = infer(leftExpr, leftEnv, operand(context));
-      auto right    = infer(rightExpr, rightEnv, operand(context));
-      if (left == bottom) {
-        env = std::move(rightEnv);
-        return right;
-      }
-      if (right == bottom) {
-        env = std::move(leftEnv);
-        return left;
-      }
-      for (const auto &[name, binding] : leftEnv) {
-        resolutionWork(expression.loc);
-        auto other = rightEnv.find(name);
-        if (!env.contains(name) && other != rightEnv.end() &&
-            binding.type == other->second.type)
-          env[name] = binding;
-      }
-      expectType(right, left, rightExpr.loc);
-      return left;
-    }
-    auto left  = infer(leftExpr, env, operand(context));
-    auto right = infer(rightExpr, env, operand(context));
-    if (expression.text == "&") return right;
-    if (comparison(expression.text)) {
-      if (left.name == "MicroVersion" || right.name == "MicroVersion") {
-        expectType(right, left, rightExpr.loc);
-        return right;
-      }
-      expectType(right, left, rightExpr.loc);
-      if (expression.text != "==" && expression.text != "!=") {
-        require(numeric(left) || left.name == "Str" || left.name == "Time" ||
-                    left.name == "Duration" || left.name == "MicroVersion" ||
-                    left == unknown,
-                DiagnosticCode::TypeMismatch,
-                "ordered comparisons require numeric, Str, Time, Duration or "
-                "MicroVersion operands",
-                expression.loc);
-      }
-      return right;
-    }
-    if (expression.text == "?") {
-      expectType(left, named("Str"), leftExpr.loc);
-      return right;
-    }
-    if (expression.text == "++") {
-      require(left.name == "Str" || left.name == "List" || left == unknown,
-              DiagnosticCode::TypeMismatch, "'++' requires strings or lists",
-              expression.loc);
-      expectType(right, left, rightExpr.loc);
-      return left;
-    }
-    if ((expression.text == "+" || expression.text == "-") &&
-        left.name == "Time" && right.name == "Duration")
-      return left;
-    if (expression.text == "-" && left.name == "Time" && right.name == "Time")
-      return named("Duration");
-    require(numeric(left) || left.name == "Duration" || left == unknown,
-            DiagnosticCode::TypeMismatch,
-            "arithmetic requires numeric operands", expression.loc);
-    expectType(right, left, rightExpr.loc);
-    if (expression.text == "%") expectType(left, named("Int"), leftExpr.loc);
-    return left;
-  }
+  case ExprKind::LogicVariable:
+    return inferIdentifier(expression, env, context);
+  case ExprKind::Unary:
+    return inferUnary(expression, env, context);
+  case ExprKind::Binary:
+    return inferBinary(expression, env, context);
   case ExprKind::Range:
-    for (const auto &item : expression.children)
-      expectType(infer(*item, env, operand(context)), named("Int"), item->loc);
-    // A range value is the inclusive Int sequence it denotes — the same
-    // List<Int> a materialized `[lo..hi]` would be, so indexing, slicing
-    // and nested `for` all reuse the list rules. `for i in a..b` still
-    // binds Int through the List branch; the `<range>` pseudo-type is
-    // gone now that ranges are first-class values.
-    return list(named("Int"));
+    return inferRange(expression, env, context);
   case ExprKind::Call:
     return call(expression, env, context);
-  case ExprKind::Index: {
-    if (expression.children.size() >= 2 &&
-        isLiteralZero(*expression.children[1])) {
-      report(DiagnosticCode::InvalidPosition,
-             "Index 0 is invalid in 1-based indexing; indices start at 1",
-             expression.children[1]->loc);
-    }
-    auto value = child(0, operand(context));
-    auto index = child(1, operand(context));
-    // `coll[start..end]` — a two-child Range index is a slice, not a
-    // scalar position: its bounds were already required Int by Range's
-    // own infer. Str slices to Str and List<T>/CellList to the same
-    // List<T>; map and tuple slicing still refuse.
-    if (expression.children[1]->kind == ExprKind::Range &&
-        expression.children[1]->children.size() == 2) {
-      if (value.name == "Str" ||
-          (value.name == "List" && value.arguments.size() == 1))
-        return value;
-      report(DiagnosticCode::TypeMismatch,
-             "range indexing (slicing) supports Str and List only",
-             expression.loc);
-      return unknown;
-    }
-    if (value.name == "List" && value.arguments.size() == 1) {
-      expectType(index, named("Int"), expression.loc);
-      return read(value.arguments.front());
-    }
-    if (value.name == "Str") {
-      expectType(index, named("Int"), expression.loc);
-      return value;
-    }
-    if (value.name == "Map" && value.arguments.size() == 2) {
-      // A key with no entry fails the index.
-      expectType(index, value.arguments.front(), expression.loc);
-      return read(value.arguments[1]);
-    }
-    report(DiagnosticCode::TypeMismatch,
-           "indexing requires a list, string or map", expression.loc);
-    return unknown;
-  }
-  case ExprKind::Field: {
-    auto base = child(0, operand(context));
-    if (auto type = fieldType(base, expression.text)) return read(*type);
-    report(DiagnosticCode::UnknownName,
-           "unknown field '" + expression.text + "' on " + typeName(base),
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::Block: {
-    auto local = copyEnvironment(env, expression.loc);
-    ++context.depth;
-    Type result = unit;
-    for (std::size_t i = 0; i < expression.children.size(); ++i) {
-      auto statement = context;
-      statement.discard =
-          context.discard || i + 1 != expression.children.size();
-      statement.stageEffect = context.bounded && context.body == Body::Handler;
-      statement.suspend =
-          context.bounded && context.body == Body::Plan && !context.beliefLoop;
-      result = infer(*expression.children[i], local, statement);
-    }
-    return result;
-  }
-  case ExprKind::Let: {
-    if (expression.text.empty() && expression.children.size() >= 2) {
-      auto rhsVal = infer(*expression.children[1], env, operand(context));
-      if (isRefutablePattern(*expression.children[0])) {
-        require(expression.recovery != nullptr, DiagnosticCode::TypeMismatch,
-                "Refutable pattern in let binding requires else clause",
-                expression.loc);
-        if (expression.recovery) {
-          auto recoveryType = infer(*expression.recovery, env, context);
-          require(expressionDiverges(*expression.recovery) ||
-                      recoveryType == bottom,
-                  DiagnosticCode::TypeMismatch,
-                  "else clause in refutable let must diverge",
-                  expression.recovery->loc);
-        }
-      }
-      std::vector<std::string> covered;
-      bool wildcard = false;
-      checkPattern(*expression.children[0], rhsVal, env, context, covered,
-                   wildcard);
-      return unit;
-    }
-    require(snake(expression.text) && expression.text != "_",
-            DiagnosticCode::InvalidIdentifier,
-            "local names must be snake_case and cannot be '_'", expression.loc);
-    reservedName(expression.text, expression.loc);
-    auto rhs    = operand(context);
-    rhs.bounded = context.bounded && !expression.children.empty() &&
-                  directWaitPosition(*expression.children.front());
-    rhs.suspend = context.suspend && rhs.bounded;
-    if (expression.annotation) {
-      validateType(*expression.annotation, expression.loc);
-      // The annotation is the initializer's expected type — literals
-      // that need one (empty Map/List) read it from result.
-      rhs.result = *expression.annotation;
-    }
-    auto value = child(0, rhs);
-    if (expression.annotation) {
-      if (value == absent) {
-        // `let x: T := none` declares an emptiable local.
-        value = emptiable(*expression.annotation);
-      } else {
-        expectType(value, *expression.annotation, expression.loc);
-        value = *expression.annotation;
-      }
-    } else if (value == absent || (value.name == "List" &&
-                                   value.arguments == std::vector<Type>{any})) {
-      report(DiagnosticCode::TypeMismatch,
-             "none and an empty list require a local type annotation",
-             expression.loc);
-    }
-    auto previous = env.find(expression.text);
-    require(previous == env.end() || previous->second.depth != context.depth,
-            DiagnosticCode::DuplicateName,
-            "duplicate local '" + expression.text + "'", expression.loc);
-    // §5.5's rewritten closedness: a `let` name is closed for `static`
-    // operands exactly when its initializer mints a compile-time-
-    // manifest cell the deferred eval's overlay resolves through — a
-    // scalar literal, a `static`, or an alias of an already-closed
-    // name. A composite or call initializer is a runtime value: legal
-    // to bind, but the name stays unavailable to staged evaluation.
-    const auto *init  = expression.children.empty()
-                            ? nullptr
-                            : expression.children.front().get();
-    const auto closed = init && [&] {
-      switch (init->kind) {
-      case ExprKind::Static:
-      case ExprKind::Integer:
-      case ExprKind::Float:
-      case ExprKind::String:
-      case ExprKind::Unit:
-        return true;
-      case ExprKind::Identifier: {
-        const auto found = env.find(init->text);
-        return found != env.end() && found->second.closed &&
-               !found->second.unvalued;
-      }
-      default:
-        return false;
-      }
-    }();
-    env[expression.text] = {value, true, context.depth, closed};
-    return unit;
-  }
-  case ExprKind::Tuple: {
-    std::vector<Type> elements;
-    for (const auto &childExpr : expression.children) {
-      elements.push_back(infer(*childExpr, env, operand(context)));
-    }
-    return Type{"Tuple", std::move(elements)};
-  }
-  case ExprKind::Map: {
-    if (expression.children.empty()) {
-      if (context.result && context.result->name == "Map" &&
-          context.result->arguments.size() == 2) {
-        return *context.result;
-      }
-      // An empty literal with no expected Map<K,V> would silently
-      // synthesize Map<any,any> — `any` key/value types defeat the
-      // {Str,Int,Cell} key-domain check, so require the annotation.
-      report(DiagnosticCode::TypeMismatch,
-             "empty map literal requires an expected Map<K, V> type",
-             expression.loc);
-      return Type{"Map", {any, any}};
-    }
-    Type keyType = any;
-    Type valType = any;
-    for (std::size_t i = 0; i + 1 < expression.children.size(); i += 2) {
-      auto k = infer(*expression.children[i], env, operand(context));
-      auto v = infer(*expression.children[i + 1], env, operand(context));
-      if (keyType == any)
-        keyType = k;
-      else
-        expectType(k, keyType, expression.children[i]->loc);
-
-      if (valType == any)
-        valType = v;
-      else
-        expectType(v, valType, expression.children[i + 1]->loc);
-    }
-    if (keyType != any && keyType != unknown) {
-      require(mapKeyType(keyType.name), DiagnosticCode::TypeMismatch,
-              "map key type must be Str, Int or Cell, got " + typeName(keyType),
-              expression.children[0]->loc);
-    }
-    if (valType != any && valType != unknown && valType != bottom) {
-      if (const auto category = deferredMapValueCategory(valType.name);
-          !category.empty()) {
-        report(DiagnosticCode::TypeMismatch,
-               "map value type '" + typeName(valType) + "' is deferred (" +
-                   std::string(category) + ")",
-               expression.children[1]->loc);
-      }
-    }
-    return Type{"Map", {keyType, valType}};
-  }
-  case ExprKind::Match: {
-    if (expression.children.empty()) {
-      report(DiagnosticCode::InvalidDeclaration, "empty match expression",
-             expression.loc);
-      return unknown;
-    }
-    auto targetType = infer(*expression.children[0], env, operand(context));
-    Type resultType = bottom;
-    std::vector<std::string> coveredConstructors;
-    bool hasUnguardedWildcard = false;
-
-    for (std::size_t i = 1; i < expression.children.size(); ++i) {
-      const auto &armExpr = *expression.children[i];
-      if (armExpr.kind != ExprKind::MatchArm || armExpr.children.empty()) {
-        continue;
-      }
-      auto armEnv = copyEnvironment(env, armExpr.loc);
-      std::vector<std::string> armCovered;
-      bool armWildcard = false;
-      checkPattern(*armExpr.children[0], targetType, armEnv, context,
-                   armCovered, armWildcard);
-
-      if (armExpr.guard) {
-        condition(*armExpr.guard, armEnv, operand(context));
-      } else {
-        if (armWildcard) hasUnguardedWildcard = true;
-        for (const auto &c : armCovered) coveredConstructors.push_back(c);
-      }
-
-      Type bodyType = unit;
-      if (armExpr.children.size() > 1 && armExpr.children[1]) {
-        bodyType = infer(*armExpr.children[1], armEnv, context);
-      }
-      if (resultType == bottom) {
-        resultType = bodyType;
-      } else if (bodyType != bottom) {
-        expectType(bodyType, resultType, armExpr.loc);
-      }
-    }
-
-    if (!hasUnguardedWildcard) {
-      if (targetType != unknown && targetType != bottom) {
-        report(DiagnosticCode::TypeMismatch,
-               "Non-exhaustive match; missing wildcard or variable arm",
-               expression.loc);
-      }
-    }
-
-    return resultType == bottom ? unit : resultType;
-  }
-  case ExprKind::List: {
-    Type element = any;
-    for (const auto &item : expression.children) {
-      auto value = infer(*item, env, operand(context));
-      if (element == any)
-        element = value;
-      else
-        expectType(value, element, item->loc);
-    }
-    return list(element);
-  }
-  case ExprKind::Cells: {
-    const auto path = parseCellsPath(expression.text, expression.loc);
-    if (!path) {
-      report(path.error().code, path.error().detail, expression.loc);
-      return unknown;
-    }
-    if (path->mutating) actionAllowed(expression, context);
-    if (path->anchor.kind == CellsPath::Anchor::Kind::Variable) {
-      const auto &name   = path->anchor.variable;
-      const auto binding = env.find(name);
-      if (binding == env.end()) {
-        report(DiagnosticCode::UnknownName,
-               "cells anchor '$" + name + "' is not bound", expression.loc);
-      } else {
-        expectType(read(binding->second.type), named("Cell"), expression.loc);
-      }
-    }
-    return list(named("Cell"));
-  }
-  case ExprKind::Record: {
-    auto *decl = global(expression.text);
-    if (!decl ||
-        (decl->kind != DeclKind::Record && decl->kind != DeclKind::Event)) {
-      report(DiagnosticCode::UnknownName,
-             "unknown record/event type '" + expression.text + "'",
-             expression.loc);
-      return unknown;
-    }
-    std::map<std::string, Type> fields;
-    std::set<std::string> visited;
-    for (const Decl *current = decl;
-         current && visited.insert(current->name).second;) {
-      resolutionWork(expression.loc);
-      for (const auto &field : current->parameters) {
-        resolutionWork(field.loc);
-        fields[field.name] = field.type;
-      }
-      current = current->kind == DeclKind::Event && !current->names.empty()
-                    ? global(current->names.front())
-                    : nullptr;
-    }
-    std::set<std::string> supplied;
-    require(expression.names.size() == expression.children.size(),
-            DiagnosticCode::InvalidDeclaration,
-            "record field names and values do not match", expression.loc);
-    for (std::size_t i = 0;
-         i < expression.names.size() && i < expression.children.size(); ++i) {
-      auto actual      = infer(*expression.children[i], env, operand(context));
-      const auto &name = expression.names[i];
-      require(supplied.insert(name).second, DiagnosticCode::DuplicateName,
-              "duplicate record field '" + name + "'", expression.loc);
-      if (auto found = fields.find(name); found != fields.end())
-        expectType(actual, found->second, expression.children[i]->loc);
-      else
-        report(DiagnosticCode::UnknownName,
-               "unknown or implicit record field '" + name + "'",
-               expression.loc);
-    }
-    for (const auto &[name, type] : fields) {
-      (void)type;
-      require(supplied.contains(name), DiagnosticCode::TypeMismatch,
-              "missing record field '" + name + "'", expression.loc);
-    }
-    return named(expression.text);
-  }
-  case ExprKind::If: {
-    auto testEnv = copyEnvironment(env, expression.loc);
-    if (!expression.children.empty())
-      condition(*expression.children[0], testEnv, operand(context));
-    auto thenEnv  = testEnv;
-    auto thenType = expression.children.size() > 1
-                        ? infer(*expression.children[1], thenEnv, context)
-                        : unknown;
-    if (expression.children.size() < 3) {
-      expectType(thenType, unit, expression.loc);
-      return unit;
-    }
-    auto elseEnv  = copyEnvironment(env, expression.loc);
-    auto elseType = infer(*expression.children[2], elseEnv, context);
-    if (context.discard) return unit;
-    if (thenType == bottom) return elseType;
-    if (elseType == bottom) return thenType;
-    expectType(elseType, thenType, expression.loc);
-    return thenType;
-  }
-  case ExprKind::While: {
-    auto local = copyEnvironment(env, expression.loc);
-    if (!expression.children.empty())
-      condition(*expression.children[0], local, operand(context));
-    if (expression.children.size() > 1)
-      infer(*expression.children[1], local, context);
-    return unit;
-  }
-  case ExprKind::For: {
-    auto iterable = child(0, operand(context));
-    auto local    = copyEnvironment(env, expression.loc);
-    const bool isMap =
-        (iterable.name == "Map" && iterable.arguments.size() == 2);
-    Type element = iterable.name == "<range>" ? named("Int")
-                   : iterable.name == "List" && iterable.arguments.size() == 1
-                       ? iterable.arguments.front()
-                   : isMap ? iterable.arguments.front()
-                           : unknown;
-    require(element != unknown || iterable == unknown,
-            DiagnosticCode::TypeMismatch,
-            "for-in requires a list, map or range, not an individual generated "
-            "value",
-            expression.loc);
-    if (expression.names.size() == 2) {
-      require(isMap || iterable == unknown, DiagnosticCode::TypeMismatch,
-              "destructuring loop variables (k, v) requires a Map",
-              expression.loc);
-      Type keyType = isMap ? iterable.arguments[0] : unknown;
-      Type valType = isMap ? iterable.arguments[1] : unknown;
-      if (expression.names[0] != "_") {
-        require(snake(expression.names[0]), DiagnosticCode::InvalidIdentifier,
-                "loop binding must be snake_case", expression.loc);
-        reservedName(expression.names[0], expression.loc);
-        local[expression.names[0]] = {keyType, true, context.depth + 1};
-      }
-      if (expression.names[1] != "_") {
-        require(snake(expression.names[1]), DiagnosticCode::InvalidIdentifier,
-                "loop binding must be snake_case", expression.loc);
-        reservedName(expression.names[1], expression.loc);
-        local[expression.names[1]] = {valType, true, context.depth + 1};
-      }
-    } else if (expression.binding && *expression.binding != "_") {
-      require(snake(*expression.binding), DiagnosticCode::InvalidIdentifier,
-              "loop binding must be snake_case", expression.loc);
-      reservedName(*expression.binding, expression.loc);
-      local[*expression.binding] = {element, true, context.depth + 1};
-    }
-    if (expression.children.size() > 1)
-      infer(*expression.children[1], local, context);
-    return unit;
-  }
-  case ExprKind::ForBelieves: {
-    auto local = copyEnvironment(env, expression.loc);
-    if (!expression.children.empty())
-      term(*expression.children[0], local, context, true);
-    context.beliefLoop = true;
-    context.suspend    = false;
-    if (expression.children.size() > 1)
-      infer(*expression.children[1], local, context);
-    return unit;
-  }
+  case ExprKind::Index:
+    return inferIndex(expression, env, context);
+  case ExprKind::Field:
+    return inferField(expression, env, context);
+  case ExprKind::Block:
+    return inferBlock(expression, env, context);
+  case ExprKind::Let:
+    return inferLet(expression, env, context);
+  case ExprKind::Tuple:
+    return inferTuple(expression, env, context);
+  case ExprKind::Map:
+    return inferMap(expression, env, context);
+  case ExprKind::Match:
+    return inferMatch(expression, env, context);
+  case ExprKind::List:
+    return inferList(expression, env, context);
+  case ExprKind::Cells:
+    return inferCells(expression, env, context);
+  case ExprKind::Record:
+    return inferRecord(expression, env, context);
+  case ExprKind::If:
+    return inferIf(expression, env, context);
+  case ExprKind::While:
+    return inferWhile(expression, env, context);
+  case ExprKind::For:
+    return inferFor(expression, env, context);
+  case ExprKind::ForBelieves:
+    return inferForBelieves(expression, env, context);
   case ExprKind::Term:
     return term(expression, env, context, true);
   case ExprKind::Believes:
-    if (!expression.children.empty())
-      term(*expression.children[0], env, context, true);
-    if (expression.scope)
-      expectType(infer(*expression.scope, env, operand(context)),
-                 named("Agent"), expression.scope->loc);
-    return unit;
-  case ExprKind::FindAll: {
-    auto local = copyEnvironment(env, expression.loc);
-    if (expression.children.size() > 1)
-      term(*expression.children[1], local, context, true);
-    auto value = expression.children.empty()
-                     ? unknown
-                     : infer(*expression.children[0], local, operand(context));
-    return list(value);
-  }
-  case ExprKind::Emit: {
-    actionAllowed(expression, context);
-    auto value = child(0, operand(context));
-    require(event(value.name) || value == unknown, DiagnosticCode::TypeMismatch,
-            "emit requires an event value", expression.loc);
-    if (expression.scope)
-      expectType(infer(*expression.scope, env, operand(context)),
-                 named("Space"), expression.scope->loc);
-    if (expression.recipients) {
-      auto target = infer(*expression.recipients, env, operand(context));
-      require(deliveryTarget(target, "Agent"), DiagnosticCode::TypeMismatch,
-              "recipients must be an Agent or list of Agents",
-              expression.recipients->loc);
-    }
-    return unit;
-  }
+    return inferBelieves(expression, env, context);
+  case ExprKind::FindAll:
+    return inferFindAll(expression, env, context);
+  case ExprKind::Emit:
+    return inferEmit(expression, env, context);
   case ExprKind::Tell:
   case ExprKind::Untell:
-    actionAllowed(expression, context);
-    expectDelivery(child(0, operand(context)), "Agent", expression.loc);
-    if (expression.children.size() > 1)
-      term(*expression.children[1], env, context, false);
-    return unit;
+    return inferTell(expression, env, context);
   case ExprKind::Believe:
   case ExprKind::Forget:
   case ExprKind::Revise:
-    actionAllowed(expression, context);
-    if (!expression.children.empty())
-      term(*expression.children[0], env, context,
-           expression.kind == ExprKind::Forget);
-    return unit;
+    return inferBelieve(expression, env, context);
   case ExprKind::Spawn:
-    actionAllowed(expression, context);
-    if (expression.scope)
-      expectType(infer(*expression.scope, env, operand(context)),
-                 named("Space"), expression.scope->loc);
-    return construct(expression, env, context, DeclKind::Agent, named("Agent"));
+    return inferSpawn(expression, env, context);
   case ExprKind::Adopt:
     actionAllowed(expression, context);
     return construct(expression, env, context, DeclKind::Goal,
                      named("Intention"));
   case ExprKind::Achieve:
-    actionAllowed(expression, context);
-    require(context.body == Body::Plan && context.suspend && context.bounded &&
-                !context.beliefLoop,
-            DiagnosticCode::InvalidPosition,
-            "achieve is a plan suspension statement", expression.loc);
-    if (expression.recipients)
-      expectDelivery(infer(*expression.recipients, env, operand(context)),
-                     "Agent", expression.recipients->loc);
-    deadline(expression.deadline.get(), env, context,
-             expression.recipients != nullptr);
-    return recover(expression,
-                   construct(expression, env, context, DeclKind::Goal, unit),
-                   env, context);
-  case ExprKind::Ask: {
-    actionAllowed(expression, context);
-    require(context.body == Body::Plan && context.suspend && context.bounded &&
-                !context.beliefLoop,
-            DiagnosticCode::InvalidPosition,
-            "ask is a plan suspension statement", expression.loc);
-    deadline(expression.deadline.get(), env, context, true);
-    if (expression.children.empty() ||
-        expression.children[0]->kind != ExprKind::Call ||
-        expression.children[0]->children.empty()) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "ask requires a peer.question(args) call", expression.loc);
-      return unknown;
-    }
-    const auto &invocation = *expression.children[0];
-    const auto &callee     = *invocation.children[0];
-    if (callee.kind != ExprKind::Field || callee.children.empty()) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "ask requires a peer.question(args) call", expression.loc);
-      return unknown;
-    }
-    expectDelivery(infer(*callee.children[0], env, operand(context)), "Agent",
-                   callee.loc);
-    const auto *question = global(callee.text);
-    if (!question || question->kind != DeclKind::Question) {
-      report(DiagnosticCode::UnknownName,
-             "unknown question '" + callee.text + "'", callee.loc);
-      return unknown;
-    }
-    signatureWork(*question);
-    std::vector<Type> types;
-    for (const auto &parameter : question->parameters)
-      types.push_back(parameter.type);
-    arguments(invocation, types, env, context);
-    return recover(expression, question->result.value_or(unit), env, context);
-  }
+    return inferAchieve(expression, env, context);
+  case ExprKind::Ask:
+    return inferAsk(expression, env, context);
   case ExprKind::AwaitTerm:
-  case ExprKind::AwaitEvent: {
-    actionAllowed(expression, context);
-    require(context.body == Body::Plan && context.suspend && context.bounded &&
-                !context.beliefLoop,
-            DiagnosticCode::InvalidPosition,
-            "await is a plan suspension statement", expression.loc);
-    deadline(expression.deadline.get(), env, context, true);
-    Type result = unit;
-    if (expression.kind == ExprKind::AwaitTerm) {
-      if (!expression.children.empty())
-        term(*expression.children[0], env, context, true);
-    } else {
-      require(event(expression.text), DiagnosticCode::UnknownName,
-              "unknown awaited event '" + expression.text + "'",
-              expression.loc);
-      result = named(expression.text);
-      if (expression.binding) {
-        reservedName(*expression.binding, expression.loc);
-        env[*expression.binding] = {result, true, context.depth};
-      }
-    }
-    if (expression.guard) condition(*expression.guard, env, operand(context));
-    return recover(expression, result, env, context);
-  }
+  case ExprKind::AwaitEvent:
+    return inferAwaitTerm(expression, env, context);
   case ExprKind::Drop:
   case ExprKind::Stop:
-    actionAllowed(expression, context);
-    expectDelivery(child(0, operand(context)),
-                   expression.kind == ExprKind::Drop ? "Intention" : "Agent",
-                   expression.loc);
-    return unit;
+    return inferDrop(expression, env, context);
   case ExprKind::Install:
   case ExprKind::Mount:
-    actionAllowed(expression, context);
-    return construct(expression, env, context,
-                     expression.kind == ExprKind::Install ? DeclKind::Skill
-                                                          : DeclKind::Behavior,
-                     unit);
+    return inferInstall(expression, env, context);
   case ExprKind::Uninstall:
-  case ExprKind::Unmount: {
-    actionAllowed(expression, context);
-    const auto *decl = global(expression.text);
-    require(decl && decl->kind == (expression.kind == ExprKind::Uninstall
-                                       ? DeclKind::Skill
-                                       : DeclKind::Behavior),
-            DiagnosticCode::UnknownName,
-            "unknown skill/behavior '" + expression.text + "'", expression.loc);
-    return unit;
-  }
+  case ExprKind::Unmount:
+    return inferUninstall(expression, env, context);
   case ExprKind::Return:
-    require(context.bounded &&
-                (context.body == Body::Method || context.body == Body::Answer),
-            DiagnosticCode::InvalidPosition,
-            "return belongs to a bounded method/answer position",
-            expression.loc);
-    if (context.returns)
-      context.returns->push_back(
-          expression.children.empty() ? unit : child(0, operand(context)));
-    else if (context.result)
-      expectType(expression.children.empty() ? unit
-                                             : child(0, operand(context)),
-                 *context.result, expression.loc);
-    return bottom;
+    return inferReturn(expression, env, context);
   case ExprKind::Yield:
-    actionAllowed(expression, context);
-    require(context.body == Body::Plan && context.suspend && context.bounded &&
-                !context.beliefLoop,
-            DiagnosticCode::InvalidPosition,
-            "yield is a plan suspension statement", expression.loc);
-    return unit;
+    return inferYield(expression, env, context);
   case ExprKind::Consume:
   case ExprKind::Terminate:
-    actionAllowed(expression, context);
-    require(context.bounded, DiagnosticCode::InvalidPosition,
-            "consume/terminate requires a bounded statement position",
-            expression.loc);
-    return unit;
+    return inferConsume(expression, env, context);
   case ExprKind::Fail:
     return bottom;
-  case ExprKind::Code: {
-    // §5.2/§7.1: a code"…" literal is a pure Code<T> value; T is the body's
-    // checked result type, computed at the literal's position under the
-    // checker's own env walk (still the scope truth until phase 2's
-    // stamp-honoring). The record lookup keys on the literal's
-    // SourceLocation plus stamp ordinal, so cloneExpr'd copies share it.
-    const FragmentKey key{expression.loc, expression.stamp
-                                              ? expression.stamp->ordinal
-                                              : std::nullopt};
-    const auto found = fragments_.find(key);
-    if (found == fragments_.end()) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "code\"…\" literal has no fragment-table record; the expand "
-             "stage must run before check",
-             expression.loc);
-      return unknown;
-    }
-    const auto &record = found->second;
-    const auto &parsed = record.body;
-    if (!parsed.body) return unknown; // expand already reported the body
-    // Every loc in the record is literal-relative; pushing the literal's
-    // own loc makes report() qualify body diagnostics in the
-    // src:m:l:c+o:c convention (§5.1), nesting included.
-    innerLiterals_.push_back(expression.loc);
-    envRecords_.push_back(&record.env);
-    // The body binds its declared CodeParams in a copy of the literal's
-    // env — writable locals, same as let-bound names — and checks as
-    // ordinary code in the literal's own position mask, with the fragment
-    // body kind so `return` and the suspension forms stay refused (§5.1,
-    // M6) no matter which position the literal sits in.
-    auto local = copyEnvironment(env, expression.loc);
-    // §5.3's env records: each cap$N alias resolves to the binding its
-    // captured name resolves to here — the env record is the
-    // materialized content of the stamped identity the renamed
-    // Identifier carries. The alias is a read-only capture (a splice is
-    // never a place) and unvalued for `static` operands; a captured name
-    // that is itself an alias resolves transitively, so seeding repeats
-    // until no record remains unresolved.
-    for (bool seeded = true; seeded;) {
-      seeded = false;
-      for (const auto &[alias, captured] : record.env) {
-        if (const auto capturedIt = local.find(captured);
-            capturedIt != local.end()) {
-          // The cells"…" $-anchor spelling names the same capture —
-          // vql's $var charset is [alnum_], so expand rewrites anchors
-          // to cap_N while identifiers read cap$N (§5.3).
-          const std::string *names[] = {&alias, nullptr};
-          std::string anchor         = alias;
-          const auto dollar          = anchor.find('$');
-          if (dollar != std::string::npos) {
-            anchor[dollar] = '_';
-            names[1]       = &anchor;
-          }
-          for (const auto *name : names) {
-            if (!name || local.contains(*name)) continue;
-            local[*name] = {capturedIt->second.type, false, context.depth + 1,
-                            false, true};
-            seeded       = true;
-          }
-        }
-      }
-    }
-    auto &info  = fragmentInfo_[key];
-    info.arity  = parsed.parameters.size();
-    info.closed = record.closed;
-    std::set<std::string> names;
-    for (const auto &parameter : parsed.parameters) {
-      validateType(parameter.type, parameter.loc);
-      require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
-              "parameter/field names must be snake_case", parameter.loc);
-      reservedName(parameter.name, parameter.loc);
-      if (isReservedDescriptorParamName(parameter.name)) {
-        report(DiagnosticCode::InvalidIdentifier,
-               "parameter name '" + parameter.name +
-                   "' is reserved for fragment descriptor metadata (P2)",
-               parameter.loc);
-      }
-      require(
-          names.insert(parameter.name).second, DiagnosticCode::DuplicateName,
-          "duplicate code parameter '" + parameter.name + "'", parameter.loc);
-      local[parameter.name] = {parameter.type, true, context.depth + 1, false,
-                               true};
-    }
-    auto bodyContext        = context;
-    bodyContext.body        = Body::Fragment;
-    bodyContext.suspend     = false;
-    bodyContext.stageEffect = false;
-    bodyContext.result      = std::nullopt;
-    bodyContext.returns     = nullptr;
-    bodyContext.discard     = false;
-    auto result             = infer(*parsed.body, local, bodyContext);
-    // A body that can never produce (always fails) types as Code<()>.
-    info.result = result == bottom ? unit : result;
-    info.pure   = pureBody(*parsed.body, context.owner);
-    envRecords_.pop_back();
-    innerLiterals_.pop_back();
-    return {"Code", {info.result}};
-  }
+  case ExprKind::Code:
+    return inferCode(expression, env, context);
   case ExprKind::Splice:
-    // The pipeline refuses every splice in expand, so check never meets
-    // one; a direct check() on an unexpanded tree gets the same named
-    // refusal — the env-walk fallback keeps old callers working, it does
-    // not revive forms that must not reach lowering.
-    report(DiagnosticCode::Unsupported,
-           "'splice' is refused by the expand stage", expression.loc);
-    return unknown;
-  case ExprKind::Static: {
-    // §5.5 staged evaluation — the only compile-time eval. Four
-    // refusals: the operand must be pureBody-pure, carry no
-    // arena-reading *form* or non-closed name, produce a
-    // literal-expressible scalar, and embed no not-closed fragment.
-    if (expression.children.size() != 1 || !expression.children.front()) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "'static' requires exactly one operand", expression.loc);
-      return unknown;
-    }
-    const auto &operandExpr = *expression.children.front();
-    // The operand is re-verified in the site's own position mask —
-    // `static` is legal anywhere a pure value is, and the operand
-    // keeps the site's obligations.
-    auto value = infer(operandExpr, env, operand(context));
-    require(pureBody(operandExpr, context.owner),
-            DiagnosticCode::ImpureCondition, "'static' operand must be pure",
-            operandExpr.loc);
-    auto closedEnv = copyEnvironment(env, expression.loc);
-    (void)staticClosed(operandExpr, closedEnv, context.owner, true);
-    require(value == unknown || literalExpressible(value),
-            DiagnosticCode::TypeMismatch,
-            "'static' result must be a literal-expressible scalar (Int, "
-            "Float, Str or ()), not " +
-                typeName(value),
-            expression.loc);
-    return value;
-  }
+    return inferSplice(expression, env, context);
+  case ExprKind::Static:
+    return inferStatic(expression, env, context);
   case ExprKind::MicroVersionLiteral:
     return named("MicroVersion");
   default:
@@ -3161,6 +2427,1377 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   report(DiagnosticCode::InvalidDeclaration, "unknown expression kind",
          expression.loc);
   return unknown;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferIdentifier(const Expr &expression, Environment &env,
+                         [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto found = env.find(expression.text);
+  if (found != env.end()) return read(found->second.type);
+  report(DiagnosticCode::UnknownName,
+         "unknown name '" + std::string(displayName(expression.text)) + "'",
+         expression.loc);
+  return unknown;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferRange(const Expr &expression,
+                                           Environment &env,
+                                           [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  for (const auto &item : expression.children)
+    expectType(infer(*item, env, operand(context)), named("Int"), item->loc);
+  // A range value is the inclusive Int sequence it denotes — the same
+  // List<Int> a materialized `[lo..hi]` would be, so indexing, slicing
+  // and nested `for` all reuse the list rules. `for i in a..b` still
+  // binds Int through the List branch; the `<range>` pseudo-type is
+  // gone now that ranges are first-class values.
+  return list(named("Int"));
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferField(const Expr &expression,
+                                           Environment &env,
+                                           [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto base = child(0, operand(context));
+  if (auto type = fieldType(base, expression.text)) return read(*type);
+  report(DiagnosticCode::UnknownName,
+         "unknown field '" + expression.text + "' on " + typeName(base),
+         expression.loc);
+  return unknown;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferTuple(const Expr &expression,
+                                           Environment &env,
+                                           [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  std::vector<Type> elements;
+  for (const auto &childExpr : expression.children) {
+    elements.push_back(infer(*childExpr, env, operand(context)));
+  }
+  return Type{"Tuple", std::move(elements)};
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferList(const Expr &expression,
+                                          Environment &env,
+                                          [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  Type element = any;
+  for (const auto &item : expression.children) {
+    auto value = infer(*item, env, operand(context));
+    if (element == any)
+      element = value;
+    else
+      expectType(value, element, item->loc);
+  }
+  return list(element);
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferWhile(const Expr &expression,
+                                           Environment &env,
+                                           [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto local = copyEnvironment(env, expression.loc);
+  if (!expression.children.empty())
+    condition(*expression.children[0], local, operand(context));
+  if (expression.children.size() > 1)
+    infer(*expression.children[1], local, context);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferForBelieves(const Expr &expression, Environment &env,
+                          [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto local = copyEnvironment(env, expression.loc);
+  if (!expression.children.empty())
+    term(*expression.children[0], local, context, true);
+  context.beliefLoop = true;
+  context.suspend    = false;
+  if (expression.children.size() > 1)
+    infer(*expression.children[1], local, context);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferBelieves(const Expr &expression, Environment &env,
+                       [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (!expression.children.empty())
+    term(*expression.children[0], env, context, true);
+  if (expression.scope)
+    expectType(infer(*expression.scope, env, operand(context)), named("Agent"),
+               expression.scope->loc);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferFindAll(const Expr &expression, Environment &env,
+                      [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto local = copyEnvironment(env, expression.loc);
+  if (expression.children.size() > 1)
+    term(*expression.children[1], local, context, true);
+  auto value = expression.children.empty()
+                   ? unknown
+                   : infer(*expression.children[0], local, operand(context));
+  return list(value);
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferTell(const Expr &expression,
+                                          Environment &env,
+                                          [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  expectDelivery(child(0, operand(context)), "Agent", expression.loc);
+  if (expression.children.size() > 1)
+    term(*expression.children[1], env, context, false);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferBelieve(const Expr &expression, Environment &env,
+                      [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  if (!expression.children.empty())
+    term(*expression.children[0], env, context,
+         expression.kind == ExprKind::Forget);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferSpawn(const Expr &expression,
+                                           Environment &env,
+                                           [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  if (expression.scope)
+    expectType(infer(*expression.scope, env, operand(context)), named("Space"),
+               expression.scope->loc);
+  return construct(expression, env, context, DeclKind::Agent, named("Agent"));
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferAchieve(const Expr &expression, Environment &env,
+                      [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  require(context.body == Body::Plan && context.suspend && context.bounded &&
+              !context.beliefLoop,
+          DiagnosticCode::InvalidPosition,
+          "achieve is a plan suspension statement", expression.loc);
+  if (expression.recipients)
+    expectDelivery(infer(*expression.recipients, env, operand(context)),
+                   "Agent", expression.recipients->loc);
+  deadline(expression.deadline.get(), env, context,
+           expression.recipients != nullptr);
+  return recover(expression,
+                 construct(expression, env, context, DeclKind::Goal, unit), env,
+                 context);
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferDrop(const Expr &expression,
+                                          Environment &env,
+                                          [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  expectDelivery(child(0, operand(context)),
+                 expression.kind == ExprKind::Drop ? "Intention" : "Agent",
+                 expression.loc);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferInstall(const Expr &expression, Environment &env,
+                      [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  return construct(expression, env, context,
+                   expression.kind == ExprKind::Install ? DeclKind::Skill
+                                                        : DeclKind::Behavior,
+                   unit);
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferUninstall(const Expr &expression, Environment &env,
+                        [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  const auto *decl = global(expression.text);
+  require(decl && decl->kind == (expression.kind == ExprKind::Uninstall
+                                     ? DeclKind::Skill
+                                     : DeclKind::Behavior),
+          DiagnosticCode::UnknownName,
+          "unknown skill/behavior '" + expression.text + "'", expression.loc);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferReturn(const Expr &expression,
+                                            Environment &env,
+                                            [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  require(context.bounded &&
+              (context.body == Body::Method || context.body == Body::Answer),
+          DiagnosticCode::InvalidPosition,
+          "return belongs to a bounded method/answer position", expression.loc);
+  if (context.returns)
+    context.returns->push_back(
+        expression.children.empty() ? unit : child(0, operand(context)));
+  else if (context.result)
+    expectType(expression.children.empty() ? unit : child(0, operand(context)),
+               *context.result, expression.loc);
+  return bottom;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferYield(const Expr &expression,
+                                           Environment &env,
+                                           [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  require(context.body == Body::Plan && context.suspend && context.bounded &&
+              !context.beliefLoop,
+          DiagnosticCode::InvalidPosition,
+          "yield is a plan suspension statement", expression.loc);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type
+Checker::inferConsume(const Expr &expression, Environment &env,
+                      [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  require(context.bounded, DiagnosticCode::InvalidPosition,
+          "consume/terminate requires a bounded statement position",
+          expression.loc);
+  return unit;
+}
+
+/// An arm of `infer` kept out of line so the frame a recursion through
+/// `infer` stays small (design/projects/limits-as-settings.md §7.12).
+[[gnu::noinline]] Type Checker::inferSplice(const Expr &expression,
+                                            Environment &env,
+                                            [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  // The pipeline refuses every splice in expand, so check never meets
+  // one; a direct check() on an unexpanded tree gets the same named
+  // refusal — the env-walk fallback keeps old callers working, it does
+  // not revive forms that must not reach lowering.
+  report(DiagnosticCode::Unsupported, "'splice' is refused by the expand stage",
+         expression.loc);
+  return unknown;
+}
+
+/// The `Integer` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type
+Checker::inferInteger(const Expr &expression, Environment &env,
+                      [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto text = expression.text;
+  std::erase(text, '_');
+  const bool hex = text.starts_with("0x") || text.starts_with("0X");
+  std::uint64_t value{};
+  const auto parsed =
+      std::from_chars(text.data() + (hex ? 2 : 0), text.data() + text.size(),
+                      value, hex ? 16 : 10);
+  require(parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
+              value <= static_cast<std::uint64_t>(
+                           std::numeric_limits<std::int64_t>::max()),
+          DiagnosticCode::TypeMismatch,
+          "integer literal is outside the Int range", expression.loc);
+  return named("Int");
+}
+
+/// The `Unary` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferUnary(const Expr &expression,
+                                           Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (expression.text == "-" && expression.children.size() == 1 &&
+      expression.children.front()->kind == ExprKind::Integer) {
+    auto text = expression.children.front()->text;
+    std::erase(text, '_');
+    const bool hexadecimal = text.starts_with("0x") || text.starts_with("0X");
+    std::uint64_t magnitude{};
+    const auto parsed = std::from_chars(text.data() + (hexadecimal ? 2 : 0),
+                                        text.data() + text.size(), magnitude,
+                                        hexadecimal ? 16 : 10);
+    if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
+        magnitude == static_cast<std::uint64_t>(
+                         std::numeric_limits<std::int64_t>::max()) +
+                         1U)
+      return named("Int");
+  }
+  if (expression.text == "not") {
+    auto local = copyEnvironment(env, expression.loc);
+    if (!expression.children.empty())
+      infer(*expression.children.front(), local, operand(context));
+    return unit;
+  }
+  auto value = child(0, operand(context));
+  if (expression.text == "-") {
+    require(numeric(value) || value.name == "Duration" || value == unknown,
+            DiagnosticCode::TypeMismatch,
+            "unary '-' requires a numeric value or Duration", expression.loc);
+    return value;
+  }
+  if (expression.text == "*") {
+    require(value.name == "List" || value.name == "Map" ||
+                value.name == "Str" || value == unknown,
+            DiagnosticCode::TypeMismatch, "size requires a string, list or map",
+            expression.loc);
+    return named("Int");
+  }
+  if (expression.text == "!") {
+    if (value.name == "Str") return value;
+    if (value.name == "List" && value.arguments.size() == 1)
+      return value.arguments.front();
+    report(DiagnosticCode::TypeMismatch,
+           "generation '!' requires a string or list, got " + typeName(value),
+           expression.loc);
+    return unknown;
+  }
+  report(DiagnosticCode::InvalidDeclaration, "unknown unary operator",
+         expression.loc);
+  return unknown;
+}
+
+/// The `Binary` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferBinary(const Expr &expression,
+                                            Environment &env,
+                                            Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (expression.children.size() != 2) {
+    report(DiagnosticCode::InvalidDeclaration,
+           "binary expression needs two operands", expression.loc);
+    return unknown;
+  }
+  const auto &leftExpr  = *expression.children[0];
+  const auto &rightExpr = *expression.children[1];
+  if (expression.text == ":=" || expression.text == "<-") {
+    actionAllowed(expression, context);
+    if (expression.text == ":=")
+      require(context.bounded, DiagnosticCode::InvalidPosition,
+              "':=' is allowed only in a bounded position; use '<-' inside "
+              "search",
+              expression.loc);
+    auto target = place(leftExpr, env, context);
+    auto rhs    = operand(context);
+    rhs.bounded = context.bounded && directWaitPosition(rightExpr);
+    rhs.suspend = context.suspend && rhs.bounded && expression.text == ":=";
+    expectType(infer(rightExpr, env, rhs), target, rightExpr.loc);
+    return unit;
+  }
+  if (expression.text == "|") {
+    auto leftEnv  = copyEnvironment(env, expression.loc);
+    auto rightEnv = copyEnvironment(env, expression.loc);
+    auto left     = infer(leftExpr, leftEnv, operand(context));
+    auto right    = infer(rightExpr, rightEnv, operand(context));
+    if (left == bottom) {
+      env = std::move(rightEnv);
+      return right;
+    }
+    if (right == bottom) {
+      env = std::move(leftEnv);
+      return left;
+    }
+    for (const auto &[name, binding] : leftEnv) {
+      resolutionWork(expression.loc);
+      auto other = rightEnv.find(name);
+      if (!env.contains(name) && other != rightEnv.end() &&
+          binding.type == other->second.type)
+        env[name] = binding;
+    }
+    expectType(right, left, rightExpr.loc);
+    return left;
+  }
+  auto left  = infer(leftExpr, env, operand(context));
+  auto right = infer(rightExpr, env, operand(context));
+  if (expression.text == "&") return right;
+  if (comparison(expression.text)) {
+    if (left.name == "MicroVersion" || right.name == "MicroVersion") {
+      expectType(right, left, rightExpr.loc);
+      return right;
+    }
+    expectType(right, left, rightExpr.loc);
+    if (expression.text != "==" && expression.text != "!=") {
+      require(numeric(left) || left.name == "Str" || left.name == "Time" ||
+                  left.name == "Duration" || left.name == "MicroVersion" ||
+                  left == unknown,
+              DiagnosticCode::TypeMismatch,
+              "ordered comparisons require numeric, Str, Time, Duration or "
+              "MicroVersion operands",
+              expression.loc);
+    }
+    return right;
+  }
+  if (expression.text == "?") {
+    expectType(left, named("Str"), leftExpr.loc);
+    return right;
+  }
+  if (expression.text == "++") {
+    require(left.name == "Str" || left.name == "List" || left == unknown,
+            DiagnosticCode::TypeMismatch, "'++' requires strings or lists",
+            expression.loc);
+    expectType(right, left, rightExpr.loc);
+    return left;
+  }
+  if ((expression.text == "+" || expression.text == "-") &&
+      left.name == "Time" && right.name == "Duration")
+    return left;
+  if (expression.text == "-" && left.name == "Time" && right.name == "Time")
+    return named("Duration");
+  require(numeric(left) || left.name == "Duration" || left == unknown,
+          DiagnosticCode::TypeMismatch, "arithmetic requires numeric operands",
+          expression.loc);
+  expectType(right, left, rightExpr.loc);
+  if (expression.text == "%") expectType(left, named("Int"), leftExpr.loc);
+  return left;
+}
+
+/// The `Index` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferIndex(const Expr &expression,
+                                           Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (expression.children.size() >= 2 &&
+      isLiteralZero(*expression.children[1])) {
+    report(DiagnosticCode::InvalidPosition,
+           "Index 0 is invalid in 1-based indexing; indices start at 1",
+           expression.children[1]->loc);
+  }
+  auto value = child(0, operand(context));
+  auto index = child(1, operand(context));
+  // `coll[start..end]` — a two-child Range index is a slice, not a
+  // scalar position: its bounds were already required Int by Range's
+  // own infer. Str slices to Str and List<T>/CellList to the same
+  // List<T>; map and tuple slicing still refuse.
+  if (expression.children[1]->kind == ExprKind::Range &&
+      expression.children[1]->children.size() == 2) {
+    if (value.name == "Str" ||
+        (value.name == "List" && value.arguments.size() == 1))
+      return value;
+    report(DiagnosticCode::TypeMismatch,
+           "range indexing (slicing) supports Str and List only",
+           expression.loc);
+    return unknown;
+  }
+  if (value.name == "List" && value.arguments.size() == 1) {
+    expectType(index, named("Int"), expression.loc);
+    return read(value.arguments.front());
+  }
+  if (value.name == "Str") {
+    expectType(index, named("Int"), expression.loc);
+    return value;
+  }
+  if (value.name == "Map" && value.arguments.size() == 2) {
+    // A key with no entry fails the index.
+    expectType(index, value.arguments.front(), expression.loc);
+    return read(value.arguments[1]);
+  }
+  report(DiagnosticCode::TypeMismatch,
+         "indexing requires a list, string or map", expression.loc);
+  return unknown;
+}
+
+/// The `Block` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferBlock(const Expr &expression,
+                                           Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto local = copyEnvironment(env, expression.loc);
+  ++context.depth;
+  Type result = unit;
+  for (std::size_t i = 0; i < expression.children.size(); ++i) {
+    auto statement    = context;
+    statement.discard = context.discard || i + 1 != expression.children.size();
+    statement.stageEffect = context.bounded && context.body == Body::Handler;
+    statement.suspend =
+        context.bounded && context.body == Body::Plan && !context.beliefLoop;
+    result = infer(*expression.children[i], local, statement);
+  }
+  return result;
+}
+
+/// The `Let` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferLet(const Expr &expression,
+                                         Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (expression.text.empty() && expression.children.size() >= 2) {
+    auto rhsVal = infer(*expression.children[1], env, operand(context));
+    if (isRefutablePattern(*expression.children[0])) {
+      require(expression.recovery != nullptr, DiagnosticCode::TypeMismatch,
+              "Refutable pattern in let binding requires else clause",
+              expression.loc);
+      if (expression.recovery) {
+        auto recoveryType = infer(*expression.recovery, env, context);
+        require(expressionDiverges(*expression.recovery) ||
+                    recoveryType == bottom,
+                DiagnosticCode::TypeMismatch,
+                "else clause in refutable let must diverge",
+                expression.recovery->loc);
+      }
+    }
+    std::vector<std::string> covered;
+    bool wildcard = false;
+    checkPattern(*expression.children[0], rhsVal, env, context, covered,
+                 wildcard);
+    return unit;
+  }
+  require(snake(expression.text) && expression.text != "_",
+          DiagnosticCode::InvalidIdentifier,
+          "local names must be snake_case and cannot be '_'", expression.loc);
+  reservedName(expression.text, expression.loc);
+  auto rhs    = operand(context);
+  rhs.bounded = context.bounded && !expression.children.empty() &&
+                directWaitPosition(*expression.children.front());
+  rhs.suspend = context.suspend && rhs.bounded;
+  if (expression.annotation) {
+    validateType(*expression.annotation, expression.loc);
+    // The annotation is the initializer's expected type — literals
+    // that need one (empty Map/List) read it from result.
+    rhs.result = *expression.annotation;
+  }
+  auto value = child(0, rhs);
+  if (expression.annotation) {
+    if (value == absent) {
+      // `let x: T := none` declares an emptiable local.
+      value = emptiable(*expression.annotation);
+    } else {
+      expectType(value, *expression.annotation, expression.loc);
+      value = *expression.annotation;
+    }
+  } else if (value == absent || (value.name == "List" &&
+                                 value.arguments == std::vector<Type>{any})) {
+    report(DiagnosticCode::TypeMismatch,
+           "none and an empty list require a local type annotation",
+           expression.loc);
+  }
+  auto previous = env.find(expression.text);
+  require(previous == env.end() || previous->second.depth != context.depth,
+          DiagnosticCode::DuplicateName,
+          "duplicate local '" + expression.text + "'", expression.loc);
+  // §5.5's rewritten closedness: a `let` name is closed for `static`
+  // operands exactly when its initializer mints a compile-time-
+  // manifest cell the deferred eval's overlay resolves through — a
+  // scalar literal, a `static`, or an alias of an already-closed
+  // name. A composite or call initializer is a runtime value: legal
+  // to bind, but the name stays unavailable to staged evaluation.
+  const auto *init =
+      expression.children.empty() ? nullptr : expression.children.front().get();
+  const auto closed = init && [&] {
+    switch (init->kind) {
+    case ExprKind::Static:
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::Unit:
+      return true;
+    case ExprKind::Identifier: {
+      const auto found = env.find(init->text);
+      return found != env.end() && found->second.closed &&
+             !found->second.unvalued;
+    }
+    default:
+      return false;
+    }
+  }();
+  env[expression.text] = {value, true, context.depth, closed};
+  return unit;
+}
+
+/// The `Map` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferMap(const Expr &expression,
+                                         Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (expression.children.empty()) {
+    if (context.result && context.result->name == "Map" &&
+        context.result->arguments.size() == 2) {
+      return *context.result;
+    }
+    // An empty literal with no expected Map<K,V> would silently
+    // synthesize Map<any,any> — `any` key/value types defeat the
+    // {Str,Int,Cell} key-domain check, so require the annotation.
+    report(DiagnosticCode::TypeMismatch,
+           "empty map literal requires an expected Map<K, V> type",
+           expression.loc);
+    return Type{"Map", {any, any}};
+  }
+  Type keyType = any;
+  Type valType = any;
+  for (std::size_t i = 0; i + 1 < expression.children.size(); i += 2) {
+    auto k = infer(*expression.children[i], env, operand(context));
+    auto v = infer(*expression.children[i + 1], env, operand(context));
+    if (keyType == any)
+      keyType = k;
+    else
+      expectType(k, keyType, expression.children[i]->loc);
+
+    if (valType == any)
+      valType = v;
+    else
+      expectType(v, valType, expression.children[i + 1]->loc);
+  }
+  if (keyType != any && keyType != unknown) {
+    require(mapKeyType(keyType.name), DiagnosticCode::TypeMismatch,
+            "map key type must be Str, Int or Cell, got " + typeName(keyType),
+            expression.children[0]->loc);
+  }
+  if (valType != any && valType != unknown && valType != bottom) {
+    if (const auto category = deferredMapValueCategory(valType.name);
+        !category.empty()) {
+      report(DiagnosticCode::TypeMismatch,
+             "map value type '" + typeName(valType) + "' is deferred (" +
+                 std::string(category) + ")",
+             expression.children[1]->loc);
+    }
+  }
+  return Type{"Map", {keyType, valType}};
+}
+
+/// The `Match` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferMatch(const Expr &expression,
+                                           Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  if (expression.children.empty()) {
+    report(DiagnosticCode::InvalidDeclaration, "empty match expression",
+           expression.loc);
+    return unknown;
+  }
+  auto targetType = infer(*expression.children[0], env, operand(context));
+  Type resultType = bottom;
+  std::vector<std::string> coveredConstructors;
+  bool hasUnguardedWildcard = false;
+
+  for (std::size_t i = 1; i < expression.children.size(); ++i) {
+    const auto &armExpr = *expression.children[i];
+    if (armExpr.kind != ExprKind::MatchArm || armExpr.children.empty()) {
+      continue;
+    }
+    auto armEnv = copyEnvironment(env, armExpr.loc);
+    std::vector<std::string> armCovered;
+    bool armWildcard = false;
+    checkPattern(*armExpr.children[0], targetType, armEnv, context, armCovered,
+                 armWildcard);
+
+    if (armExpr.guard) {
+      condition(*armExpr.guard, armEnv, operand(context));
+    } else {
+      if (armWildcard) hasUnguardedWildcard = true;
+      for (const auto &c : armCovered) coveredConstructors.push_back(c);
+    }
+
+    Type bodyType = unit;
+    if (armExpr.children.size() > 1 && armExpr.children[1]) {
+      bodyType = infer(*armExpr.children[1], armEnv, context);
+    }
+    if (resultType == bottom) {
+      resultType = bodyType;
+    } else if (bodyType != bottom) {
+      expectType(bodyType, resultType, armExpr.loc);
+    }
+  }
+
+  if (!hasUnguardedWildcard) {
+    if (targetType != unknown && targetType != bottom) {
+      report(DiagnosticCode::TypeMismatch,
+             "Non-exhaustive match; missing wildcard or variable arm",
+             expression.loc);
+    }
+  }
+
+  return resultType == bottom ? unit : resultType;
+}
+
+/// The `Cells` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferCells(const Expr &expression,
+                                           Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  const auto path = parseCellsPath(expression.text, expression.loc);
+  if (!path) {
+    report(path.error().code, path.error().detail, expression.loc);
+    return unknown;
+  }
+  if (path->mutating) actionAllowed(expression, context);
+  if (path->anchor.kind == CellsPath::Anchor::Kind::Variable) {
+    const auto &name   = path->anchor.variable;
+    const auto binding = env.find(name);
+    if (binding == env.end()) {
+      report(DiagnosticCode::UnknownName,
+             "cells anchor '$" + name + "' is not bound", expression.loc);
+    } else {
+      expectType(read(binding->second.type), named("Cell"), expression.loc);
+    }
+  }
+  return list(named("Cell"));
+}
+
+/// The `Record` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferRecord(const Expr &expression,
+                                            Environment &env,
+                                            Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto *decl = global(expression.text);
+  if (!decl ||
+      (decl->kind != DeclKind::Record && decl->kind != DeclKind::Event)) {
+    report(DiagnosticCode::UnknownName,
+           "unknown record/event type '" + expression.text + "'",
+           expression.loc);
+    return unknown;
+  }
+  std::map<std::string, Type> fields;
+  std::set<std::string> visited;
+  for (const Decl *current = decl;
+       current && visited.insert(current->name).second;) {
+    resolutionWork(expression.loc);
+    for (const auto &field : current->parameters) {
+      resolutionWork(field.loc);
+      fields[field.name] = field.type;
+    }
+    current = current->kind == DeclKind::Event && !current->names.empty()
+                  ? global(current->names.front())
+                  : nullptr;
+  }
+  std::set<std::string> supplied;
+  require(expression.names.size() == expression.children.size(),
+          DiagnosticCode::InvalidDeclaration,
+          "record field names and values do not match", expression.loc);
+  for (std::size_t i = 0;
+       i < expression.names.size() && i < expression.children.size(); ++i) {
+    auto actual      = infer(*expression.children[i], env, operand(context));
+    const auto &name = expression.names[i];
+    require(supplied.insert(name).second, DiagnosticCode::DuplicateName,
+            "duplicate record field '" + name + "'", expression.loc);
+    if (auto found = fields.find(name); found != fields.end())
+      expectType(actual, found->second, expression.children[i]->loc);
+    else
+      report(DiagnosticCode::UnknownName,
+             "unknown or implicit record field '" + name + "'", expression.loc);
+  }
+  for (const auto &[name, type] : fields) {
+    (void)type;
+    require(supplied.contains(name), DiagnosticCode::TypeMismatch,
+            "missing record field '" + name + "'", expression.loc);
+  }
+  return named(expression.text);
+}
+
+/// The `If` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferIf(const Expr &expression,
+                                        Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto testEnv = copyEnvironment(env, expression.loc);
+  if (!expression.children.empty())
+    condition(*expression.children[0], testEnv, operand(context));
+  auto thenEnv  = testEnv;
+  auto thenType = expression.children.size() > 1
+                      ? infer(*expression.children[1], thenEnv, context)
+                      : unknown;
+  if (expression.children.size() < 3) {
+    expectType(thenType, unit, expression.loc);
+    return unit;
+  }
+  auto elseEnv  = copyEnvironment(env, expression.loc);
+  auto elseType = infer(*expression.children[2], elseEnv, context);
+  if (context.discard) return unit;
+  if (thenType == bottom) return elseType;
+  if (elseType == bottom) return thenType;
+  expectType(elseType, thenType, expression.loc);
+  return thenType;
+}
+
+/// The `For` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferFor(const Expr &expression,
+                                         Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  auto iterable    = child(0, operand(context));
+  auto local       = copyEnvironment(env, expression.loc);
+  const bool isMap = (iterable.name == "Map" && iterable.arguments.size() == 2);
+  Type element     = iterable.name == "<range>" ? named("Int")
+                     : iterable.name == "List" && iterable.arguments.size() == 1
+                         ? iterable.arguments.front()
+                     : isMap ? iterable.arguments.front()
+                             : unknown;
+  require(element != unknown || iterable == unknown,
+          DiagnosticCode::TypeMismatch,
+          "for-in requires a list, map or range, not an individual generated "
+          "value",
+          expression.loc);
+  if (expression.names.size() == 2) {
+    require(isMap || iterable == unknown, DiagnosticCode::TypeMismatch,
+            "destructuring loop variables (k, v) requires a Map",
+            expression.loc);
+    Type keyType = isMap ? iterable.arguments[0] : unknown;
+    Type valType = isMap ? iterable.arguments[1] : unknown;
+    if (expression.names[0] != "_") {
+      require(snake(expression.names[0]), DiagnosticCode::InvalidIdentifier,
+              "loop binding must be snake_case", expression.loc);
+      reservedName(expression.names[0], expression.loc);
+      local[expression.names[0]] = {keyType, true, context.depth + 1};
+    }
+    if (expression.names[1] != "_") {
+      require(snake(expression.names[1]), DiagnosticCode::InvalidIdentifier,
+              "loop binding must be snake_case", expression.loc);
+      reservedName(expression.names[1], expression.loc);
+      local[expression.names[1]] = {valType, true, context.depth + 1};
+    }
+  } else if (expression.binding && *expression.binding != "_") {
+    require(snake(*expression.binding), DiagnosticCode::InvalidIdentifier,
+            "loop binding must be snake_case", expression.loc);
+    reservedName(*expression.binding, expression.loc);
+    local[*expression.binding] = {element, true, context.depth + 1};
+  }
+  if (expression.children.size() > 1)
+    infer(*expression.children[1], local, context);
+  return unit;
+}
+
+/// The `Emit` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferEmit(const Expr &expression,
+                                          Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  auto value = child(0, operand(context));
+  require(event(value.name) || value == unknown, DiagnosticCode::TypeMismatch,
+          "emit requires an event value", expression.loc);
+  if (expression.scope)
+    expectType(infer(*expression.scope, env, operand(context)), named("Space"),
+               expression.scope->loc);
+  if (expression.recipients) {
+    auto target = infer(*expression.recipients, env, operand(context));
+    require(deliveryTarget(target, "Agent"), DiagnosticCode::TypeMismatch,
+            "recipients must be an Agent or list of Agents",
+            expression.recipients->loc);
+  }
+  return unit;
+}
+
+/// The `Ask` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferAsk(const Expr &expression,
+                                         Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  require(context.body == Body::Plan && context.suspend && context.bounded &&
+              !context.beliefLoop,
+          DiagnosticCode::InvalidPosition, "ask is a plan suspension statement",
+          expression.loc);
+  deadline(expression.deadline.get(), env, context, true);
+  if (expression.children.empty() ||
+      expression.children[0]->kind != ExprKind::Call ||
+      expression.children[0]->children.empty()) {
+    report(DiagnosticCode::InvalidDeclaration,
+           "ask requires a peer.question(args) call", expression.loc);
+    return unknown;
+  }
+  const auto &invocation = *expression.children[0];
+  const auto &callee     = *invocation.children[0];
+  if (callee.kind != ExprKind::Field || callee.children.empty()) {
+    report(DiagnosticCode::InvalidDeclaration,
+           "ask requires a peer.question(args) call", expression.loc);
+    return unknown;
+  }
+  expectDelivery(infer(*callee.children[0], env, operand(context)), "Agent",
+                 callee.loc);
+  const auto *question = global(callee.text);
+  if (!question || question->kind != DeclKind::Question) {
+    report(DiagnosticCode::UnknownName,
+           "unknown question '" + callee.text + "'", callee.loc);
+    return unknown;
+  }
+  signatureWork(*question);
+  std::vector<Type> types;
+  for (const auto &parameter : question->parameters)
+    types.push_back(parameter.type);
+  arguments(invocation, types, env, context);
+  return recover(expression, question->result.value_or(unit), env, context);
+}
+
+/// The `AwaitTerm` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type
+Checker::inferAwaitTerm(const Expr &expression, Environment &env,
+                        [[maybe_unused]] Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  actionAllowed(expression, context);
+  require(context.body == Body::Plan && context.suspend && context.bounded &&
+              !context.beliefLoop,
+          DiagnosticCode::InvalidPosition,
+          "await is a plan suspension statement", expression.loc);
+  deadline(expression.deadline.get(), env, context, true);
+  Type result = unit;
+  if (expression.kind == ExprKind::AwaitTerm) {
+    if (!expression.children.empty())
+      term(*expression.children[0], env, context, true);
+  } else {
+    require(event(expression.text), DiagnosticCode::UnknownName,
+            "unknown awaited event '" + expression.text + "'", expression.loc);
+    result = named(expression.text);
+    if (expression.binding) {
+      reservedName(*expression.binding, expression.loc);
+      env[*expression.binding] = {result, true, context.depth};
+    }
+  }
+  if (expression.guard) condition(*expression.guard, env, operand(context));
+  return recover(expression, result, env, context);
+}
+
+/// The `Code` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferCode(const Expr &expression,
+                                          Environment &env, Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  // §5.2/§7.1: a code"…" literal is a pure Code<T> value; T is the body's
+  // checked result type, computed at the literal's position under the
+  // checker's own env walk (still the scope truth until phase 2's
+  // stamp-honoring). The record lookup keys on the literal's
+  // SourceLocation plus stamp ordinal, so cloneExpr'd copies share it.
+  const FragmentKey key{expression.loc, expression.stamp
+                                            ? expression.stamp->ordinal
+                                            : std::nullopt};
+  const auto found = fragments_.find(key);
+  if (found == fragments_.end()) {
+    report(DiagnosticCode::InvalidDeclaration,
+           "code\"…\" literal has no fragment-table record; the expand "
+           "stage must run before check",
+           expression.loc);
+    return unknown;
+  }
+  const auto &record = found->second;
+  const auto &parsed = record.body;
+  if (!parsed.body) return unknown; // expand already reported the body
+  // Every loc in the record is literal-relative; pushing the literal's
+  // own loc makes report() qualify body diagnostics in the
+  // src:m:l:c+o:c convention (§5.1), nesting included.
+  innerLiterals_.push_back(expression.loc);
+  envRecords_.push_back(&record.env);
+  // The body binds its declared CodeParams in a copy of the literal's
+  // env — writable locals, same as let-bound names — and checks as
+  // ordinary code in the literal's own position mask, with the fragment
+  // body kind so `return` and the suspension forms stay refused (§5.1,
+  // M6) no matter which position the literal sits in.
+  auto local = copyEnvironment(env, expression.loc);
+  // §5.3's env records: each cap$N alias resolves to the binding its
+  // captured name resolves to here — the env record is the
+  // materialized content of the stamped identity the renamed
+  // Identifier carries. The alias is a read-only capture (a splice is
+  // never a place) and unvalued for `static` operands; a captured name
+  // that is itself an alias resolves transitively, so seeding repeats
+  // until no record remains unresolved.
+  for (bool seeded = true; seeded;) {
+    seeded = false;
+    for (const auto &[alias, captured] : record.env) {
+      if (const auto capturedIt = local.find(captured);
+          capturedIt != local.end()) {
+        // The cells"…" $-anchor spelling names the same capture —
+        // vql's $var charset is [alnum_], so expand rewrites anchors
+        // to cap_N while identifiers read cap$N (§5.3).
+        const std::string *names[] = {&alias, nullptr};
+        std::string anchor         = alias;
+        const auto dollar          = anchor.find('$');
+        if (dollar != std::string::npos) {
+          anchor[dollar] = '_';
+          names[1]       = &anchor;
+        }
+        for (const auto *name : names) {
+          if (!name || local.contains(*name)) continue;
+          local[*name] = {capturedIt->second.type, false, context.depth + 1,
+                          false, true};
+          seeded       = true;
+        }
+      }
+    }
+  }
+  auto &info  = fragmentInfo_[key];
+  info.arity  = parsed.parameters.size();
+  info.closed = record.closed;
+  std::set<std::string> names;
+  for (const auto &parameter : parsed.parameters) {
+    validateType(parameter.type, parameter.loc);
+    require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
+            "parameter/field names must be snake_case", parameter.loc);
+    reservedName(parameter.name, parameter.loc);
+    if (isReservedDescriptorParamName(parameter.name)) {
+      report(DiagnosticCode::InvalidIdentifier,
+             "parameter name '" + parameter.name +
+                 "' is reserved for fragment descriptor metadata (P2)",
+             parameter.loc);
+    }
+    require(names.insert(parameter.name).second, DiagnosticCode::DuplicateName,
+            "duplicate code parameter '" + parameter.name + "'", parameter.loc);
+    local[parameter.name] = {parameter.type, true, context.depth + 1, false,
+                             true};
+  }
+  auto bodyContext        = context;
+  bodyContext.body        = Body::Fragment;
+  bodyContext.suspend     = false;
+  bodyContext.stageEffect = false;
+  bodyContext.result      = std::nullopt;
+  bodyContext.returns     = nullptr;
+  bodyContext.discard     = false;
+  auto result             = infer(*parsed.body, local, bodyContext);
+  // A body that can never produce (always fails) types as Code<()>.
+  info.result = result == bottom ? unit : result;
+  info.pure   = pureBody(*parsed.body, context.owner);
+  envRecords_.pop_back();
+  innerLiterals_.pop_back();
+  return {"Code", {info.result}};
+}
+
+/// The `Static` arm of `infer`, out of line so the frame a recursion
+/// through `infer` holds stays small (design/projects/limits-as-settings.md
+/// §7.12).
+[[gnu::noinline]] Type Checker::inferStatic(const Expr &expression,
+                                            Environment &env,
+                                            Context &context) {
+  [[maybe_unused]] const auto child = [&](std::size_t index, Context mode) {
+    if (index >= expression.children.size()) {
+      report(DiagnosticCode::InvalidDeclaration, "malformed expression tree",
+             expression.loc);
+      return unknown;
+    }
+    return infer(*expression.children[index], env, mode);
+  };
+  // §5.5 staged evaluation — the only compile-time eval. Four
+  // refusals: the operand must be pureBody-pure, carry no
+  // arena-reading *form* or non-closed name, produce a
+  // literal-expressible scalar, and embed no not-closed fragment.
+  if (expression.children.size() != 1 || !expression.children.front()) {
+    report(DiagnosticCode::InvalidDeclaration,
+           "'static' requires exactly one operand", expression.loc);
+    return unknown;
+  }
+  const auto &operandExpr = *expression.children.front();
+  // The operand is re-verified in the site's own position mask —
+  // `static` is legal anywhere a pure value is, and the operand
+  // keeps the site's obligations.
+  auto value = infer(operandExpr, env, operand(context));
+  require(pureBody(operandExpr, context.owner), DiagnosticCode::ImpureCondition,
+          "'static' operand must be pure", operandExpr.loc);
+  auto closedEnv = copyEnvironment(env, expression.loc);
+  (void)staticClosed(operandExpr, closedEnv, context.owner, true);
+  require(value == unknown || literalExpressible(value),
+          DiagnosticCode::TypeMismatch,
+          "'static' result must be a literal-expressible scalar (Int, "
+          "Float, Str or ()), not " +
+              typeName(value),
+          expression.loc);
+  return value;
 }
 
 void Checker::goalConditions(const Decl &decl, const Decl *owner) {

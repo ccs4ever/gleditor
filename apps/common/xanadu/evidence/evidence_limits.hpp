@@ -369,7 +369,7 @@ inline constexpr std::array kMimeLimitRows{
         "each level is native recursion, so the most a setting may name is "
         "what "
         "the native-stack budget holds",
-        kJobRule, xanadu::nativeDepthBounds(8192)),
+        kJobRule, xanadu::nativeDepthBounds(8192, 0, 96)),
     xanadu::limitRow<&MimeParseLimits::maxDecodedBytes>(
         evidence_key::mime_maxDecodedBytes, "bytes",
         "bytes one message may decode to across all its parts", kJobRule,

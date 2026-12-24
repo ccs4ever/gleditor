@@ -221,7 +221,7 @@ inline constexpr std::array kBencodeLimitRows{
         "deeper input is refused",
         "read at each decode; each level is native recursion, so the most a "
         "setting may name is what the native-stack budget holds",
-        nativeDepthBounds(1024)),
+        nativeDepthBounds(1024, 0, 512)),
 };
 
 /// Every swarm limit in force for the process.
