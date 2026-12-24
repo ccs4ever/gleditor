@@ -1903,6 +1903,11 @@ TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
               "  def nth(i: Int): Int { let xs := nats(1)\n xs[i] }\n"
               "  def sum(i: Int): Int { let xs := nats(1)\n"
               "    xs[i] + xs[i + 1] }\n"
+              "  def either(i: Int): Int {\n"
+              "    (if i > 1 then nats(10) else nats(20))[i] }\n"
+              "  def held(i: Int): Int {\n"
+              "    let xs := if i > 1 then nats(10) else nats(20)\n"
+              "    xs[0] + xs[i] }\n"
               "  on Boot { }\n}\n");
   const auto at = f.instantiate(agent);
   std::vector<std::int64_t> read;
@@ -1916,6 +1921,13 @@ TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
   EXPECT_EQ(
       f.call(agent, at, "lib:agent", "sum", {abi::Value{std::int64_t{2}}}),
       std::vector<std::int64_t>{7});
+  // A list may come out of a conditional.
+  const auto pick = [&](const std::string &name, const std::int64_t i) {
+    return f.call(agent, at, "lib:agent", name, {abi::Value{i}});
+  };
+  EXPECT_EQ(pick("either", 2), std::vector<std::int64_t>{12});
+  EXPECT_EQ(pick("either", 1), std::vector<std::int64_t>{21});
+  EXPECT_EQ(pick("held", 3), std::vector<std::int64_t>{23});
 }
 
 TEST(PolyglotLazyTest, VplReadsTheStartOfAnEndlessVlaceList) {
