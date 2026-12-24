@@ -125,7 +125,8 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
       zigzag::vortex::abi::collectVouchList(arena, programRoot, extra);
   auto promoted = zigzag::promote(
       lineage, lineage.latest(), arena, programRoot,
-      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
+      zigzag::PromotionBudget{.keepsTexts = true, .relocatedHandles = slots},
+      extra);
   if (!promoted) {
     return std::unexpected("seedProgramImage: " +
                            zigzag::toString(promoted.error()));
@@ -247,6 +248,7 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   // never Values and carry no edge-drops, so they stay additive.
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
+  budget.keepsTexts     = true;
   budget.commitShadowed = commitPolicy;
   // The same vouching for every operand slot the agent's walk meets: the
   // collector from the agent and its durable shadows. This promote is the
