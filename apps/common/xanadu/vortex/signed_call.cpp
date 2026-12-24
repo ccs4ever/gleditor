@@ -141,7 +141,8 @@ private:
     as_.op(OpcodeKind::Link, {cell, dimension, as_.one()}, {out});
     return out;
   }
-  /// Goes to @p otherwise unless @p cell is a list: `[]`, or a pair.
+  /// Goes to @p otherwise unless @p cell is a list: `[]`, or a pair, which has
+  /// two fields.
   void requireList(const CellRef cell, const Label otherwise) {
     const Label pair   = as_.label();
     const Label known  = as_.label();
@@ -151,6 +152,10 @@ private:
                      otherwise);
     as_.jump(known).placeLabel(pair);
     as_.branchUnless(test(OpcodeKind::Eq, cell, as_.constant(kPair)),
+                     otherwise);
+    const CellRef tail = next(fieldsOf(cell), core_.dims().step);
+    as_.branchUnless(as_.present(tail), otherwise);
+    as_.branchUnless(negated(as_.present(next(tail, core_.dims().step))),
                      otherwise);
     as_.placeLabel(known);
   }

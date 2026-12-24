@@ -196,6 +196,8 @@ TEST_F(CallShapeTest, AListIsOneOfSeveralValuesOrHoldsThem) {
       {"[[1, 2], [3]]", "2"},
       {"[]", "1"},
       {"[a]", "error: argument 1 is not [Int]"},
+      // A pair has two fields, so this is no list.
+      {"'.'([1], [], [2])", "error: argument 1 is not [Int]"},
       {"[[1], [b]]", "error: argument 1 is not [Int]"},
       {"7", "error: argument 1 is not [Int]"},
   };
@@ -340,12 +342,14 @@ TEST_F(CallShapeTest, AVplProgramOfItsArgumentsIsAFunction) {
 TEST_F(CallShapeTest, AVplProgramThatSetsItsArgumentsHasNone) {
   add("set.vpl", "⍵ ← 42\n⍵ + 1\n");
   add("late.vpl", "⍵ ← ⍵ + 1\n⍵ × 2\n");
-  for (const auto *name : {"set", "late"})
+  add("alias.vpl", "import 'lib:lists' (inc as ⍵ 'Int -> Int')\n⍵ 6\n");
+  for (const auto *name : {"set", "late", "alias"})
     ASSERT_NO_FATAL_FAILURE(file(std::string{"lib:"} + name));
   constexpr Case kCases[]{
       {Frontend::Vicon, "import \"lib:set\" (main)\nmain()\n", "43"},
       {Frontend::Vpl, "import 'lib:set' (main)\nmain + 1\n", "44"},
       {Frontend::Vicon, "import \"lib:late\" (main)\nmain(4)\n", "10"},
+      {Frontend::Vicon, "import \"lib:alias\" (main)\nmain()\n", "7"},
   };
   expectAll(kCases);
 }

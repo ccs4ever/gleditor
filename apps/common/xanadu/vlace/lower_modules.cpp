@@ -500,10 +500,11 @@ foreignValue(lower::LowerContext &ctx, const std::string &name,
              std::span<const lower::Operand> values, const SourceLocation loc) {
   auto result = emitForeignCall(ctx, name, foreign, values, false, loc);
   if (!result) return result;
-  if (answersWithStream(ctx.vm(), foreign.target.link))
-    return lower::listOfStream(ctx, *result, loc);
-  // A signature says that the answer is a function to call.
   const auto &signature = foreign.target.signature;
+  if (answersWithStream(ctx.vm(), foreign.target.link))
+    return lower::listOfStream(ctx, *result, loc,
+                               signature ? &signature->answer : nullptr);
+  // A signature says that the answer is a function to call.
   auto value =
       signature && signature->answer.kind == abi::SignatureType::Kind::Function
           ? lower::receiveFunction(ctx, *result, signature->answer, loc)

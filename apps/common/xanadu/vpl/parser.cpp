@@ -217,7 +217,9 @@ std::shared_ptr<Program> Parser::parseProgram() {
   std::vector<ProgramArgument> arguments;
   for (const auto argument :
        {kLeftOperand, kRightOperand, kLeftArgument, kRightArgument}) {
-    if (!readsUnset(argument)) continue;
+    // An import may take one of these names, which is then its verb.
+    if (importedVerbs_.contains(std::string{argument}) || !readsUnset(argument))
+      continue;
     auto &given = arguments.emplace_back(std::string{argument},
                                          isOperandName(argument), std::nullopt);
     if (const auto calls = operandCalls_.find(given.name);

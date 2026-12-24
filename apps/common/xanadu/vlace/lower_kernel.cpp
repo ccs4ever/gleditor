@@ -1909,7 +1909,8 @@ Lowered<Operand> fromForeign(LowerContext &ctx, const Operand value,
 }
 
 Lowered<Operand> listOfStream(LowerContext &ctx, const Operand stream,
-                              const SourceLocation loc) {
+                              const SourceLocation loc,
+                              const SignatureType *element) {
   auto nil = makeTerm(ctx, "Nil", {}, loc);
   if (!nil) return nil;
   const auto acc = ctx.newRegister();
@@ -1925,7 +1926,11 @@ Lowered<Operand> listOfStream(LowerContext &ctx, const Operand stream,
   emit(ctx, OpcodeKind::IteratorNext, "#vlace_foreign_result_item",
        {iterator.cell}, {item.cell, present.cell});
   ctx.branchIfFalse(present, done);
-  auto value = fromForeign(ctx, Operand(item.cell, Evaluation::Whnf), loc);
+  const Operand given(item.cell, Evaluation::Whnf);
+  auto value =
+      element != nullptr && element->kind == SignatureType::Kind::Function
+          ? receiveFunction(ctx, given, *element, loc)
+          : fromForeign(ctx, given, loc);
   if (!value) return value;
   const std::array fields{*value, Operand(acc.cell, Evaluation::Whnf)};
   auto cons = makeTerm(ctx, "Cons", fields, loc);
@@ -2257,6 +2262,10 @@ Lowered<Operand> receive(LowerContext &ctx, const Operand value,
              : fromForeign(ctx, value, loc);
 }
 
+Lowered<CellRef> passedCallable(LowerContext &ctx, const SignatureType &type,
+                                SourceLocation loc);
+Operand passedClosure(LowerContext &ctx, CellRef callable, CellRef function);
+
 /// What buildCallable makes callable, and how a call of it goes.
 struct CallableSpec {
   std::string name;
@@ -2268,8 +2277,8 @@ struct CallableSpec {
   bool performs{false};
   /// A list is one answer, not its elements.
   bool wholeList{false};
-  /// The type of a function it answers, which goes to the caller as one that
-  /// passFunction() made; null where the answer is anything else.
+  /// The type of a function it answers, or of each of several, which goes to
+  /// the caller as passFunction() makes one; null where it answers no function.
   const SignatureType *answersFunction{nullptr};
 };
 
@@ -2357,10 +2366,10 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   }
   auto result = toWhnf(ctx, callee, loc);
   if (!result) return std::unexpected(result.error());
-  if (spec.answersFunction != nullptr) {
-    result = passFunction(ctx, *result, *spec.answersFunction, loc);
-    if (!result) return std::unexpected(result.error());
-  }
+  auto passed = Lowered<CellRef>(zigzag::noCell);
+  if (spec.answersFunction != nullptr)
+    passed = passedCallable(ctx, *spec.answersFunction, loc);
+  if (!passed) return std::unexpected(passed.error());
 
   // The answer, as the call's mode operand asks for it (ext.lazy). A caller
   // that says nothing of it gets a value evaluated fully first, up to the
@@ -2393,7 +2402,7 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
     const CellRef top    = ctx.mintLabel("#vlace_callable_list");
     const CellRef notRow = ctx.mintLabel("#vlace_callable_nil");
     const CellRef one    = ctx.mintLabel("#vlace_callable_one");
-    if (spec.wholeList || spec.answersFunction != nullptr) ctx.jumpTo(one);
+    if (spec.wholeList) ctx.jumpTo(one);
     ctx.placeLabel(top);
     ctx.branchIfFalse(equals(current.cell, CellValue{std::string{"Cons"}}),
                       notRow);
@@ -2431,7 +2440,8 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   const auto term = lazyTermFrame(ctx);
   if (!term) return std::unexpected(term.error());
   const auto lazily = [&](const CellRef cell) {
-    if (spec.answersFunction != nullptr) return cell;
+    if (spec.answersFunction != nullptr)
+      return passedClosure(ctx, *passed, cell).cell;
     const auto made = ctx.newRegister();
     emit(ctx, OpcodeKind::InvokeFrame, "#vlace_callable_term",
          {term->frame, cell}, {made.cell});
@@ -2484,7 +2494,8 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   // A scalar goes as the cell it is, which spares a list of them a frame call
   // for each; anything else as another frontend's term.
   const auto give = [&](const CellRef cell) {
-    if (spec.answersFunction != nullptr) return append(cell);
+    if (spec.answersFunction != nullptr)
+      return append(passedClosure(ctx, *passed, cell).cell);
     const CellRef plain = ctx.mintLabel("#vlace_callable_plain");
     const CellRef given = ctx.mintLabel("#vlace_callable_given");
     ctx.branchIfFalse(emitLinkRead(ctx, cell, grab), plain);
@@ -2592,7 +2603,7 @@ Lowered<Operand> receiveFunction(LowerContext &ctx, const Operand function,
         // a stream.
         const auto answers = singleStream(c, answer.cell);
         if (type.count != zigzag::vortex::abi::AnswerCount::One)
-          return listOfStream(c, answers, loc);
+          return listOfStream(c, answers, loc, &type.parts.back());
         auto values = c.newRegister();
         if (type.parts.back().kind == SignatureType::Kind::List) {
           const auto lists = listArgument(c, answers.cell);
@@ -2623,27 +2634,45 @@ Lowered<Operand> receiveFunction(LowerContext &ctx, const Operand function,
   return applyOperand(ctx, *apply, function, loc);
 }
 
+namespace {
+
+/// The code that every function passed as one of @p type runs: the function
+/// itself is what its closure captures.
+Lowered<CellRef> passedCallable(LowerContext &ctx, const SignatureType &type,
+                                const SourceLocation loc) {
+  using Kind         = SignatureType::Kind;
+  const auto &answer = type.parts.back();
+  const bool one     = type.count == zigzag::vortex::abi::AnswerCount::One;
+  return buildCallable(
+      ctx,
+      {.name       = "a function passed to another language",
+       .parameters = std::span{type.parts}.first(type.parts.size() - 1),
+       .function   = {},
+       .performs   = false,
+       .wholeList =
+           one && (answer.kind == Kind::List || answer.kind == Kind::Function),
+       .answersFunction = answer.kind == Kind::Function ? &answer : nullptr},
+      loc);
+}
+
+/// @p function as a value for another language, which @p callable runs.
+Operand passedClosure(LowerContext &ctx, const CellRef callable,
+                      const CellRef function) {
+  const auto captured = singleStream(ctx, function);
+  const auto closure  = ctx.newRegister();
+  emit(ctx, OpcodeKind::CreateClosure, "#vlace_passed_function",
+       {callable, captured.cell}, {closure.cell});
+  return Operand(closure.cell, Evaluation::Whnf);
+}
+
+} // namespace
+
 Lowered<Operand> passFunction(LowerContext &ctx, const Operand function,
                               const SignatureType &type,
                               const SourceLocation loc) {
-  const auto &answer = type.parts.back();
-  const auto made    = buildCallable(
-      ctx,
-      {.name       = "a function passed to another language",
-          .parameters = std::span{type.parts}.first(type.parts.size() - 1),
-          .function   = {},
-          .performs   = false,
-          .wholeList  = answer.kind == SignatureType::Kind::List &&
-                       type.count == zigzag::vortex::abi::AnswerCount::One,
-          .answersFunction =
-           answer.kind == SignatureType::Kind::Function ? &answer : nullptr},
-      loc);
+  const auto made = passedCallable(ctx, type, loc);
   if (!made) return std::unexpected(made.error());
-  const auto captured = singleStream(ctx, function.cell);
-  const auto closure  = ctx.newRegister();
-  emit(ctx, OpcodeKind::CreateClosure, "#vlace_passed_function",
-       {*made, captured.cell}, {closure.cell});
-  return Operand(closure.cell, Evaluation::Whnf);
+  return passedClosure(ctx, *made, function.cell);
 }
 
 void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {

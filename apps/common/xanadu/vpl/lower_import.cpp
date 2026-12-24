@@ -383,7 +383,16 @@ void forEachElement(LowerContext &ctx, CellRef term, CellRef otherwise,
                       computed(ctx, OpcodeKind::Eq, "#IMPORT_LIST_IS_PAIR",
                                {at, textConstant(ctx, kPair)}),
                       otherwise, "#IMPORT_LIST_IF_PAIR");
-  const auto next = emit::aliasRegister(ctx, linked(ctx, fields, dims.step));
+  // A pair has two fields: its element and the rest of the list.
+  const auto tail = linked(ctx, fields, dims.step);
+  emit::branchIfFalse(ctx, emit::namesCell(ctx, tail), otherwise,
+                      "#IMPORT_LIST_IF_TAIL");
+  emit::branchIfFalse(
+      ctx,
+      computed(ctx, OpcodeKind::Not, "#IMPORT_LIST_IS_TWO",
+               {emit::namesCell(ctx, linked(ctx, tail, dims.step))}),
+      otherwise, "#IMPORT_LIST_IF_TWO");
+  const auto next = emit::aliasRegister(ctx, tail);
   body(computed(ctx, OpcodeKind::Deref, "#IMPORT_ELEMENT", {fields}));
   copyRegister(ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_TAIL", {next}),
                at, "#IMPORT_LIST_STEP");

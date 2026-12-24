@@ -284,13 +284,25 @@ TEST_F(FunctionValueTest, VplPassesItsOwnVerbs) {
 TEST_F(FunctionValueTest, AVlaceFunctionMayAnswerOneOfSeveralArguments) {
   add("host.icn", "procedure use(make) g := make(1)\ng(2, 3) end\n"
                   "procedure run(f) f() + 1 end\n"
-                  "procedure seven() 7 end\n0\n");
+                  "procedure seven() 7 end\n"
+                  "procedure each(make) g := make(1)\ng(2) end\n"
+                  "procedure inc(x) x + 1 end\nprocedure dbl(x) x * 2 end\n"
+                  "procedure both(n) inc | dbl end\n0\n");
   ASSERT_NO_FATAL_FAILURE(file("lib:host"));
   constexpr Case kCases[]{
       {Frontend::Vlace,
        "import \"lib:host\" (use \"(Int -> (Int Int -> Int)) -> Int\");\n"
        "use (fn a b c => a * 100 + b * 10 + c)\n",
        "123"},
+      // Or several of them, each a function.
+      {Frontend::Vlace,
+       "import \"lib:host\" (each \"(Int -> (Int -> Int)*) -> Int*\");\n"
+       "each (fn n => [fn x => x + n, fn x => x * 10])\n",
+       ".(3, .(20, []))"},
+      {Frontend::Vlace,
+       "import \"lib:host\" (both \"Int -> (Int -> Int)*\");\n"
+       "import \"lib:big\" (map);\nmap (fn f => f 7) (both 1)\n",
+       ".(8, .(14, []))"},
       // A function of no arguments.
       {Frontend::Vlace,
        "import \"lib:host\" (run \"(-> Int) -> Int\", seven \"-> Int\");\n"

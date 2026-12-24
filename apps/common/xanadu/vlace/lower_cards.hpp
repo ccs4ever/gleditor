@@ -216,9 +216,11 @@ passFunction(LowerContext &ctx, Operand function,
 [[nodiscard]] Lowered<Operand> fromForeign(LowerContext &ctx, Operand value,
                                            SourceLocation loc);
 /// The items of @p stream as a VLACE list, in stream order: walked from its
-/// end, each consed onto what is built so far.
-[[nodiscard]] Lowered<Operand> listOfStream(LowerContext &ctx, Operand stream,
-                                            SourceLocation loc);
+/// end, each consed onto what is built so far. Each is of type @p element,
+/// where it is known: a function takes a form of its own.
+[[nodiscard]] Lowered<Operand>
+listOfStream(LowerContext &ctx, Operand stream, SourceLocation loc,
+             const zigzag::vortex::abi::SignatureType *element = nullptr);
 /// A fresh unbound variable, what `_` passes to an imported predicate.
 [[nodiscard]] Lowered<Operand> openArgument(LowerContext &ctx);
 /// Binds @p name to @p thunk, an exported global of another module, as a
