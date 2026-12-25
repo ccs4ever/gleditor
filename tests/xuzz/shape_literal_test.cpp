@@ -168,6 +168,15 @@ TEST_F(ShapeLiteralTest, AShapeStandsInAShape) {
   }
 }
 
+TEST_F(ShapeLiteralTest, ARuleGoesOnOverLines) {
+  const auto vql = vqlShape("{ +d.tag: 2, !d.x, +d.y ?: 7 }");
+  for (const auto &writer : kWriters) {
+    const auto lines =
+        braces(writer, {"\n+d.tag\n:\n2\n", "\n!d.x\n", "\n+d.y\n?: 7\n"});
+    EXPECT_THAT(shapesOf(writer.language, lines), Contains(vql)) << writer.name;
+  }
+}
+
 TEST_F(ShapeLiteralTest, ADimensionIsAValue) {
   // Without a sign, or with +, it is the dimension's own cell; - and ~ give
   // the way along it too, as a path of one step.

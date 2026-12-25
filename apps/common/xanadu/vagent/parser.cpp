@@ -821,6 +821,7 @@ struct Parser::ShapeSyntax {
   SourceLocation loc{parser.peek().loc};
 
   bool take(const ShapeMark mark) {
+    parser.layout();
     switch (mark) {
     case ShapeMark::All:
       return take({TokenKind::Star});
@@ -838,6 +839,7 @@ struct Parser::ShapeSyntax {
     return false;
   }
   std::optional<std::string> dimension() {
+    parser.layout();
     if (!parser.at(TokenKind::Dimension)) return std::nullopt;
     return parser.take().text;
   }

@@ -445,6 +445,7 @@ struct Parser::ShapeSyntax {
   bool named{false};
 
   bool take(const ShapeMark mark) {
+    parser.skipNewlines();
     switch (mark) {
     case ShapeMark::All:
       return parser.peek().text == "*" && take(TokenKind::Times);
@@ -468,6 +469,7 @@ struct Parser::ShapeSyntax {
     return parser.advance().stringValue;
   }
   std::expected<Expr, Error> value() {
+    parser.skipNewlines();
     auto out = parser.parseSubExpr();
     if (!out) return std::unexpected(error("a shape rule lacks its value"));
     return out;
