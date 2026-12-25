@@ -356,7 +356,9 @@ time.
 `{ e1; e2 }` is a block. Braces are a shape literal instead, `{ +d.step: 2, !d.tag }`, when they
 open with a dimension, `!` and a dimension, `*` or `!*`, or when a comma follows their first
 expression, `{ s, !d.tag }`: no block does either. `{}` stays the empty block, and `{!*}` is the
-empty shape. The rules, and `d.x`, `-d.x` and `~d.x` as values, are in
+empty shape. `view(c, { d.x <=> d.y, +d.n := size })` sees `c` through a shape: a pivot goes along
+another dimension, and `:=` names a procedure that takes the cell, or gives a literal value. The
+rules, and `d.x`, `-d.x` and `~d.x` as values, are in
 `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`). A value is any expression, and a generator
 there makes a shape for each result, so `every holds(c, { +d.step: 1 to 3 })` tests three. A line
 that begins with a signed dimension begins a new statement. A variable may be called `d`.

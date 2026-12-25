@@ -1256,7 +1256,8 @@ signature of its own it takes the one its module publishes, and otherwise every 
 answer is an `Int`. A list, a tuple or a constructor is a `Cell` to an agent, which it can keep and
 hand to another call; `std:term` takes one apart. `got := odd_of(4) else 9` is 9 when the call
 answers nothing. A call may stand in an `if`, where whatever the callee changed is undone once it
-has answered.
+has answered. The condition may also call a `def` that makes such a call, as long as the `def`
+changes nothing the agent holds.
 
 A call that takes a function is given a name, of an import or of a `def`: `twice(inc, 5)`. An agent
 can hold and call one too. Its type is written `(Int) -> Int`, with the types of the arguments in
@@ -1271,9 +1272,28 @@ agent Doubler {
 ```
 
 A local, a parameter and the result of a `def` may be a function; a field, an event or a message may
-not, because a function goes with the turn that made it. A `def` that changes something, such as a
-field, cannot be passed on: what it changes would be undone as soon as its caller had the answer. A
-condition does not call a function it was given.
+not, because a function goes with the turn that made it. A condition may call one,
+`if f(x) > 5 then …`, and undoes what it changed once it has answered.
+
+A `def` that gives a field a value may be passed on too, and the field keeps it:
+
+```vagent
+agent Counter {
+  var sum: Int := 10
+  def twice(f: (Int) -> Int, x: Int): Int { f(f(x)) }
+  def add(x: Int): Int { sum := sum + x
+    sum }
+  on Initialize { twice(add, 1) }
+}
+```
+
+`twice` calls `add` two times, the second time with the answer of the first, and `sum` ends at 22. It
+does so too where `twice` is another module's, in any language: the field keeps its value even where
+the caller backtracks past the call, as text that a function printed stays printed. Only a turn that fails leaves the field as it was. This holds for a field
+that has a number, a `Bool` or a string. A `def` that makes cells or gives a field a list is still
+refused, and so is one that changes anything where a condition or an answer would pass it on. A list
+that comes back from a call given a function is worked out in full, so that every change is made
+before the agent goes on.
 
 A function another module answers may give several answers, `(Int -> Int*)` in the import's
 signature. A call of it is the list of them, and it goes on only to an import that takes such a
@@ -1290,6 +1310,15 @@ agent Sorter {
   def wanted(color: Str): Cell { { +d.tag: color, !d.done } }
 }
 ```
+
+A shape can also say how a cell is seen. `view(first, { d.next <=> d.due, +d.late := lateness })`
+leaves `first` as it is and answers a view of it, a `Cell` too. A step along `d.next` from the view
+goes along `d.due`, and one along `d.late` calls the def `lateness` with the cell. `reach` and
+`cells"$seen/+d.next"` follow it, and so does a function of another module that is given the view.
+
+A field may start with one, `var wanted: Cell := { +d.tag: "red" }`, which the agent's first turn
+makes before anything else in it runs. A skill's field may too, and is made when the skill is
+installed.
 
 The name `d` is kept for dimensions, so no variable, parameter or method can have it.
 
@@ -1866,9 +1895,10 @@ an executing vagent binary.
 | `vagent.compact_every`       | 64 turns       | Dead-link-run compaction, not whole-arena garbage collection.                           |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
-by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank
-appends may walk linearly. A thousand intentions or repeated large list copies can therefore cost
-more than source size suggests. Keep event payloads small and bound conversation/state growth.
+by the actor grant at at most 32 KiB. The code of the modules an agent imports does not count,
+however large they are. Lists and maps are copied when stored, and queries/rank appends may walk
+linearly. A thousand intentions or repeated large list copies can therefore cost more than source
+size suggests. Keep event payloads small and bound conversation/state growth.
 
 Initial peers share one owner. The host holds the delegated key/capability issuer; an agent cannot
 sign its own unlimited child grants. Authenticate transport identities rather than trusting a name
@@ -1995,7 +2025,7 @@ today. Most runtime stories in this guide teach the specified language for the f
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                           |
 | Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                         |
-| Internal Vortex compiler                 | It compiles expressions over scalars, lists and cells, with `if`, `for` and `while`. Not yet: `![…]`, `findall`, `for believes`, `return`, `Opt` values, string scanning, computed arguments of `emit`, `believe` and `adopt`, and a skill's method without its capacity.                                        |
+| Internal Vortex compiler                 | It compiles expressions over scalars, lists and cells, with `if`, `for` and `while`. Not yet: `![…]`, `findall`, `for believes`, `return`, `Opt` values, string scanning, computed arguments of `emit`, `believe` and `adopt`, a `cells` path from a local, and a skill's method without its capacity.           |
 | Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form. |
 | REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                       |
 | Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                      |

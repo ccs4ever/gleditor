@@ -10,8 +10,10 @@
 #define COMMON_XANADU_VPL_AST_HPP
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -308,13 +310,28 @@ struct ProgramArgument {
   std::optional<std::size_t> arity;
 };
 
+/// A function written in braces, `{⍺ + ⍵ × n}`: one expression over its
+/// arguments and what the names of the program hold where it stands.
+struct WrittenFunction {
+  std::shared_ptr<AstNode> body;
+  /// Whether it reads `⍺`, and so takes two arguments.
+  bool dyadic{false};
+  /// Every other name in it.
+  std::set<std::string> names;
+};
+/// They stand in the tree as an IdentifierExpr of their name
+/// (isWrittenFunction).
+using WrittenFunctions = std::map<std::string, WrittenFunction, std::less<>>;
+
 class Program final : public AstNode {
 public:
   Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions,
           std::vector<ImportDeclaration> imports = {},
-          std::vector<ProgramArgument> arguments = {})
+          std::vector<ProgramArgument> arguments = {},
+          WrittenFunctions functions             = {})
       : AstNode(loc), expressions_(std::move(expressions)),
-        imports_(std::move(imports)), arguments_(std::move(arguments)) {}
+        imports_(std::move(imports)), arguments_(std::move(arguments)),
+        functions_(std::move(functions)) {}
 
   [[nodiscard]] const std::vector<std::shared_ptr<AstNode>> &
   expressions() const noexcept {
@@ -328,6 +345,9 @@ public:
   [[nodiscard]] const std::vector<ProgramArgument> &arguments() const noexcept {
     return arguments_;
   }
+  [[nodiscard]] const WrittenFunctions &functions() const noexcept {
+    return functions_;
+  }
 
   void accept(AstVisitor &visitor) const override;
 
@@ -335,6 +355,7 @@ private:
   std::vector<std::shared_ptr<AstNode>> expressions_;
   std::vector<ImportDeclaration> imports_;
   std::vector<ProgramArgument> arguments_;
+  WrittenFunctions functions_;
 };
 
 class AstVisitor {

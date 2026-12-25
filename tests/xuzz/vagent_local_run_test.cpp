@@ -280,6 +280,48 @@ TEST_F(VagentJobTest, AnAgentsDefGivesAnotherLanguageAList) {
       "Tuple(.(4, .(5, [])), .(1, .(2, .(3, []))), 11)");
 }
 
+// A list and a loop in a `def` that another language calls, and in a condition.
+TEST_F(VagentJobTest, APassedDefLoopsAndALoopTestsACallOut) {
+  add("tw.vlace", "twice f x = f (f x);\n");
+  file("lib:tw");
+  const auto fields = [&](const std::string_view body) {
+    return plain(
+        ask(Frontend::Vagent,
+            std::format("import lib:tw (twice \"(Int -> Int) Int -> Int\")\n"
+                        "agent A {{\n  var got: Int := 0\n  var sum: Int := 0\n"
+                        "  def grow(x: Int): Int {{\n"
+                        "    for n in [1, x] do sum := sum + n\n"
+                        "    while sum < 10 do sum := sum + 1\n"
+                        "    [sum, 0][0]\n  }}\n"
+                        "  def next(x: Int): Int {{ x + 1 }}\n"
+                        "  def limit(): Int {{ [1, 4][1] }}\n"
+                        "  on Initialize {{\n    {}\n  }}\n}}\n",
+                        body)));
+  };
+  EXPECT_EQ(fields("got := twice(grow, 2)"), "21 sum=21");
+  EXPECT_EQ(fields("while limit() > got do got := got + 1"), "4 sum=0");
+  EXPECT_EQ(fields("while twice(next, got) < 7 do got := got + 1"), "5 sum=0");
+}
+
+// A path from a view of a shape gives a list of cells like any other.
+TEST_F(VagentJobTest, AnAgentLoopsOverTheCellsOfAView) {
+  EXPECT_THAT(
+      plain(ask(Frontend::Vagent,
+                "import std:shape (apply \"_ _ -> _\", view)\n"
+                "import sys:array (iota \"Int -> _\")\n"
+                "agent A {\n  var got: Int := 0\n"
+                "  var seen: Cell := { +d.tag: 1 }\n"
+                "  on Initialize {\n"
+                "    seen := view(apply(iota(1), { +d.due: 5 }), "
+                "{ d.next <=> d.due })\n"
+                "    for c in cells\"$seen/+d.next\" do got := got + 1\n"
+                "    let all := cells\"$seen/+d.next\"\n"
+                "    for c in all do got := got + 10\n"
+                "    if all[0] == all[0] then got := got + 100\n"
+                "  }\n}\n")),
+      testing::StartsWith("111"));
+}
+
 TEST_F(VagentJobTest, ADefThatCannotRunIsNotImported) {
   add("odd.vagent", "module lib:odd\nagent A {\n"
                     "  def odd(n: Int): Opt<Int> { none }\n}\n");

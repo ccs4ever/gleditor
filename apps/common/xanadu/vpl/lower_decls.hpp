@@ -187,14 +187,27 @@ public:
     const auto found = compiler_.importedVerbs_.find(name);
     return found == compiler_.importedVerbs_.end() ? nullptr : &found->second;
   }
-  /// The cell of the function a caller passed as @p name, `⍺⍺` or `⍵⍵`;
-  /// nothing for another name, or in a program no other calls.
+  /// The cell of the function a caller passed as @p name, `⍺⍺` or `⍵⍵`, or of
+  /// the one written in braces, made for a call with @p arguments where that is
+  /// known; nothing for another name, or in a program no other calls.
   [[nodiscard]] std::optional<zigzag::CellRef>
-  operand(const std::string &name) const {
+  operand(const std::string &name,
+          const std::optional<std::size_t> arguments = std::nullopt) const {
+    if (isWrittenFunction(name))
+      return compiler_.compileWritten(name, arguments);
     if (!isOperandName(name)) return std::nullopt;
     const auto found = compiler_.varBindings_.find(name);
     return found == compiler_.varBindings_.end() ? std::nullopt : found->second;
   }
+  /// What the function in braces that @p cell holds answers; nullptr where it
+  /// is not known to hold one.
+  [[nodiscard]] const WrittenAnswers *
+  writtenAnswers(const zigzag::CellRef cell) const {
+    const auto found = compiler_.writtenValues_.find(cell);
+    return found == compiler_.writtenValues_.end() ? nullptr : &found->second;
+  }
+  /// Whether what is compiled now is the body of a function in braces.
+  [[nodiscard]] bool inWritten() const noexcept { return compiler_.inWritten_; }
   /// True when the compilation builds a module, whose calls link.
   [[nodiscard]] bool buildingModule() const noexcept {
     return compiler_.buildingModule_;
@@ -371,6 +384,23 @@ Maybe lowerScrubMonadic(LowerContext &ctx, const MonadicExpr &expr,
 Maybe lowerMonadicArithmeticOnRank(LowerContext &ctx, const MonadicExpr &expr,
                                    CellRef rCell); // V6
 
+/// What a function in braces takes with it of the value @p cell of the name
+/// @p name: a stream of one value, a list for a vector and a list of rows for a
+/// matrix.
+CellRef capturedStream(LowerContext &ctx, const std::string &name,
+                       CellRef cell);
+/// The value of @p name inside such a function, from the cell @p held it was
+/// given in, with as many axes as it had outside.
+CellRef capturedValue(LowerContext &ctx, const std::string &name, CellRef held,
+                      std::size_t valence);
+/// The value of an array that is the function @p function.
+CellRef functionValue(LowerContext &ctx, CellRef function);
+/// @p cells, whose values are known only as the program runs, as one rank along
+/// @p dimension. In a function each call has cells of its own, so they are
+/// linked as it runs.
+CellRef rankOfCells(LowerContext &ctx, std::span<const CellRef> cells,
+                    zigzag::DimRef dimension);
+
 // ---------------------------------------------------------------------------
 // Monadic custom verbs (expr.hasCustomVerb()).
 // ---------------------------------------------------------------------------
@@ -399,8 +429,11 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         std::int64_t limit = 0, bool handOver = false);
 /// A call of the function a register names, its answers a fresh rank on d.1.
 /// @p name is what a message calls it.
+/// @p written, where the function is one in braces, says what it answers: it
+/// takes a vector whole, as APL's do, and any other one value of it at a time.
 CellRef lowerFunctionCall(LowerContext &ctx, const std::string &name,
-                          CellRef function, std::span<const CellRef> operands);
+                          CellRef function, std::span<const CellRef> operands,
+                          const WrittenAnswers *written = nullptr);
 /// `v[a; b]` for a single value @p value that holds a function: a call of it.
 /// The run stops when it holds anything else.
 CellRef lowerHeldCall(LowerContext &ctx, CellRef value,
@@ -425,7 +458,8 @@ ViewCells emitViewCells(LowerContext &ctx, CellRef view);
 /// arguments, and the call takes the one that fits.
 class FunctionBody {
 public:
-  FunctionBody(LowerContext &ctx, std::size_t arguments);
+  /// @p called says that it is only ever entered by a call, for its cells.
+  FunctionBody(LowerContext &ctx, std::size_t arguments, bool called = false);
   /// Starts the version for arguments that are lists where @p ranks says so,
   /// and answers the value of each argument.
   [[nodiscard]] std::vector<CellRef>
@@ -434,11 +468,19 @@ public:
   void end(CellRef result);
   /// Ends the function, after the last version.
   [[nodiscard]] ViewCells finish();
+  /// Ends it as a subroutine that a frame of this program calls, and answers
+  /// the stream it leaves its answers in.
+  [[nodiscard]] CellRef finishCall();
+  /// The cells its arguments are given in.
+  [[nodiscard]] const std::vector<CellRef> &arguments() const noexcept {
+    return arguments_;
+  }
 
 private:
   LowerContext &ctx_;
   std::vector<CellRef> arguments_;
   CellRef wanted_;
+  bool called_;
   CellRef answers_;
   CellRef yield_;
   CellRef next_;
@@ -519,6 +561,9 @@ CellRef lowerConjunctionDyadic(LowerContext &ctx, const DyadicExpr &expr,
 // ---------------------------------------------------------------------------
 // Other forms.
 // ---------------------------------------------------------------------------
+/// The value of @p dimensions, as a program that did not write them has it.
+CellRef dimensionValue(LowerContext &ctx,
+                       std::vector<zigzag::DirectedDim> dimensions);
 /// A bare dimension `d.1`. A dimension value has no cells, so this returns an
 /// alias register (emit::aliasRegister of a cleared register) on which it calls
 /// ctx.setDimensionValues({dimension, POS}). Today: throws

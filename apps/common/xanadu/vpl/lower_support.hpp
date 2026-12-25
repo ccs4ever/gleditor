@@ -516,10 +516,12 @@ inline Minting beginResult(LowerContext &ctx, zigzag::DimRef dimension) {
 }
 
 inline zigzag::CellRef mintValue(LowerContext &ctx, const Minting &result,
-                                 zigzag::CellRef number) {
+                                 zigzag::CellRef number,
+                                 const zigzag::vortex::CopyOrigin origin =
+                                     zigzag::vortex::CopyOrigin::Keep) {
   const auto fresh = emit::mintAfter(ctx, result.tail, result.dimension,
                                      zigzag::DimVector::POS);
-  emit::copyValue(ctx, number, fresh);
+  emit::copyValue(ctx, number, fresh, origin);
   return fresh;
 }
 
@@ -589,7 +591,9 @@ inline void beginRow(LowerContext &ctx, Lattice &lattice) {
 }
 
 inline void mintInRow(LowerContext &ctx, const Lattice &lattice,
-                      zigzag::CellRef value) {
+                      zigzag::CellRef value,
+                      const zigzag::vortex::CopyOrigin origin =
+                          zigzag::vortex::CopyOrigin::Keep) {
   using zigzag::vortex::OpcodeKind;
   constexpr auto kPosward =
       static_cast<std::int64_t>(zigzag::toSign(zigzag::DimVector::POS));
@@ -598,7 +602,7 @@ inline void mintInRow(LowerContext &ctx, const Lattice &lattice,
   const auto later   = emit::mintLabel(ctx, "#MATRIX_LATER_COLUMN");
   const auto done    = emit::mintLabel(ctx, "#MATRIX_CELL_DONE");
   emit::branchIfFalse(ctx, isFirst, later, "#MATRIX_IF_FIRST");
-  emit::copyValue(ctx, value, lattice.rowHead);
+  emit::copyValue(ctx, value, lattice.rowHead, origin);
   const auto firstDone = emit::mintLabel(ctx, "#MATRIX_FIRST_DONE");
   emit::branchIfFalse(ctx, lattice.hasAbove, firstDone, "#MATRIX_FIRST_ALONE");
   copyRegister(ctx, lattice.aboveHead, lattice.aboveCursor,
@@ -609,7 +613,7 @@ inline void mintInRow(LowerContext &ctx, const Lattice &lattice,
   emit::placeLabel(ctx, later);
   const auto cell = emit::mintAfter(ctx, lattice.rowTail, lattice.across,
                                     zigzag::DimVector::POS);
-  emit::copyValue(ctx, value, cell);
+  emit::copyValue(ctx, value, cell, origin);
   emit::branchIfFalse(ctx, lattice.hasAbove, done, "#MATRIX_NO_ABOVE");
   const auto step = ctx.emitOp(OpcodeKind::Link, "#MATRIX_ABOVE_STEP");
   ctx.emitInput(step, lattice.aboveCursor);

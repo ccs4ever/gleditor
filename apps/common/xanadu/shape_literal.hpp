@@ -69,7 +69,8 @@ enum class ShapeMark : std::uint8_t {
   Not,      ///< `!` before a dimension
   Value,    ///< `:`
   Default,  ///< `?:`
-  Computed, ///< `:=`, which VQL alone has
+  Computed, ///< `:=`
+  Pivot,    ///< `<=>`
 };
 
 /// The routines of std:shape the literals of one program call, each under a
@@ -83,6 +84,10 @@ public:
   }
   [[nodiscard]] static std::string local(const std::string_view routine) {
     return "{" + std::string{routine} + "}";
+  }
+  /// Whether a call of @p name is one that a literal is written as.
+  [[nodiscard]] static bool isLocal(const std::string_view name) {
+    return name.starts_with('{');
   }
   /// The routines another program part calls, too.
   void add(const ShapeRoutines &other) {
@@ -121,6 +126,7 @@ typename Syntax::Expr dimensionValue(Syntax &syntax, std::string written) {
 ///   - `std::optional<std::string> dimension()`: takes a dimension literal
 ///     when it comes next, its sign too;
 ///   - `std::expected<Expr, Error> value()`: an expression of the language;
+///   - `static bool plain(const Expr &)`: whether it is a literal scalar;
 ///   - `Expr text(std::string)`: a text literal;
 ///   - `Expr call(std::string_view routine, std::vector<Expr>)`;
 ///   - `Error error(std::string message)`.
@@ -146,10 +152,36 @@ readShapeRule(Syntax &syntax) {
     return syntax.value();
   }
   const std::string rule = (negated ? "!" : "") + *written;
-  if (syntax.take(ShapeMark::Computed))
+  const bool pivots      = syntax.take(ShapeMark::Pivot);
+  const bool computes    = !pivots && syntax.take(ShapeMark::Computed);
+  if (negated && (pivots || computes))
     return refuse("the shape rule '" + rule +
-                  "' takes its value after ':'; only VQL has computed "
-                  "dimensions");
+                  "' says there is no link, so it " +
+                  (pivots ? "goes along no other dimension" : "has no value"));
+  if (pivots) {
+    const auto to = syntax.dimension();
+    if (!to)
+      return refuse("the shape rule '" + rule +
+                    " <=>' goes along another dimension, written after it");
+    for (const auto &each : {*written, *to})
+      if (each.starts_with('-') || each.starts_with('~'))
+        return refuse(
+            "a pivot names two dimensions, not a way along either: '" + each +
+            "'");
+    return call("pivot", syntax.text(*written), syntax.text(*to));
+  }
+  if (computes) {
+    if (written->starts_with('~'))
+      return refuse("the shape rule '" + rule +
+                    "' goes both ways; a computed dimension goes one");
+    auto answer = syntax.value();
+    if (!answer) return answer;
+    // A name alone may be a function's, so only a literal is known for a value
+    // that every cell has.
+    const bool constant = Syntax::plain(*answer);
+    return call(constant ? "constant" : "computed", syntax.text(*written),
+                std::move(*answer));
+  }
   const bool fallback = syntax.take(ShapeMark::Default);
   if (!fallback && !syntax.take(ShapeMark::Value))
     return call(negated ? "lacks" : "has", syntax.text(*written));

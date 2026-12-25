@@ -305,6 +305,17 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
       return value == noCell ? CellValue{Absent{}}
                              : core_.render(value).value_or(Absent{});
     };
+    // A scalar that is a copy stays one, and so does the copy of what a lazy
+    // value came to.
+    const auto origin = [&]() -> std::optional<CellRef> {
+      if (named == noCell || compound) return std::nullopt;
+      if (const auto original = core_.originOf(named)) return original;
+      if (run->items.empty()) return std::nullopt;
+      if (run->namesOrigin) return named;
+      return run->heldResult && lazyCell(heldValue(run->items.front()))
+                 ? std::optional{named}
+                 : std::nullopt;
+    }();
     for (const CellRef to : outputs) {
       clearTypedRegister(to);
       cellReferences_.erase(to);
@@ -313,11 +324,13 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
           core_.setReference(to, named);
         else
           core_.writeValue(to, 0, std::nullopt, content());
+        if (origin && *origin != to) core_.setOrigin(to, *origin);
       } else if (compound) {
         cellReferences_[to] = named;
       } else {
         const CellRef own = arena.makeCell();
         core_.writeValue(own, 0, std::nullopt, content());
+        if (origin) core_.setOrigin(own, *origin);
         cellReferences_[to] = own;
       }
     }
@@ -364,13 +377,14 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
         return {};
       }
     } else {
-      constexpr std::int64_t held = lazyHeldOperand | lazyHeldResult | lazyKeep;
-      const auto raw              = core_.arena().asInt64(inputs[1]);
+      constexpr std::int64_t held =
+          lazyHeldOperand | lazyHeldResult | lazyKeep | lazyNamesOrigin;
+      const auto raw  = core_.arena().asInt64(inputs[1]);
       const auto mode = raw ? std::optional{*raw & ~held} : std::nullopt;
       if (mode != static_cast<std::int64_t>(LazyMode::Propagate) &&
           mode != static_cast<std::int64_t>(LazyMode::Trap))
         return fail("takes mode 0 (a failure fails here) or 1 (it is a "
-                    "fault), and may add 2, 4 and 8 to it");
+                    "fault), and may add 2, 4, 8 and 16 to it");
       if (outputs.size() > 1 && (*raw & lazyKeep) == 0)
         return fail("gives several results only as it keeps a value (8)");
       if (iteratorSlots_.contains(inputs[0]))
@@ -378,6 +392,7 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
       run->trap        = mode == static_cast<std::int64_t>(LazyMode::Trap);
       run->heldOperand = (*raw & lazyHeldOperand) != 0;
       run->heldResult  = (*raw & lazyHeldResult) != 0;
+      run->namesOrigin = (*raw & lazyNamesOrigin) != 0;
       run->stream      = streamSlots_.contains(inputs[0]);
       run->items       = resultCells(inputs[0]);
       if ((*raw & lazyKeep) != 0) {

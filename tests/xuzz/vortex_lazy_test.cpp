@@ -249,11 +249,13 @@ TEST(VortexLazyTest, AKeptFunctionsLazyPartsHaveTheirNamesAndTheirCode) {
   const auto function = r.vm.makeClosureValue(
       holder, std::vector<std::vector<CellRef>>{{*record}});
   ASSERT_TRUE(function) << function.error().message;
-  const auto kept = copyTerm(r.vm, r.core, *function, since);
-  ASSERT_TRUE(kept);
+  KeptCells cells;
+  const auto kept = keepAnswer(r.vm, r.core, *function, since, cells);
+  ASSERT_TRUE(kept.term);
   ASSERT_TRUE(r.arena.release(since));
 
-  const auto made = r.vm.closureValue(mintTerm(r.vm, r.core, *kept));
+  const auto made = r.vm.closureValue(
+      mintAnswer(r.vm, r.core, kept, mintCells(r.vm, r.core, cells)));
   ASSERT_TRUE(made);
   const auto again = made->captures.at(0).at(0);
   std::vector<CellRef> lazies{before};

@@ -757,6 +757,8 @@ struct Parser::ShapeSyntax {
       return take("?:");
     case ShapeMark::Computed:
       return take(":=");
+    case ShapeMark::Pivot:
+      return take("<=>");
     }
     return false;
   }
@@ -765,6 +767,11 @@ struct Parser::ShapeSyntax {
     return std::string{parser.advance().text};
   }
   std::expected<Expr, Error> value() { return parser.parseExpr(); }
+  static bool plain(const Expr &value) {
+    const auto *name = std::get_if<ECtor>(&value->node);
+    return std::holds_alternative<ELiteral>(value->node) ||
+           (name != nullptr && (name->name == "True" || name->name == "False"));
+  }
   [[nodiscard]] Expr text(std::string text) const {
     return makeExpr(ELiteral{.lit = {.kind      = LiteralKind::String,
                                      .textValue = std::move(text)}},

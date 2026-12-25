@@ -100,8 +100,8 @@ TEST_F(VQLDynamicViewDefaultTest, WhatAViewDefaultCannotMeanRefusesByName) {
                              testing::HasSubstr("bidirectional")));
   EXPECT_THAT(refusalOf("$task{+d.status ?: \"a\", +d.status := \"b\"}"),
               testing::HasSubstr("same signed dimension"));
-  EXPECT_THAT(refusalOf("$task{d.1 <=> d.owner, +d.status ?: $task}"),
-              testing::HasSubstr("literal"));
+  // A default is read where the view is made, so any value will do.
+  engine.execute("$task{d.1 <=> d.owner, +d.status ?: $task}");
 }
 
 } // namespace

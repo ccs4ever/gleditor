@@ -74,6 +74,14 @@ public:
     }
   }
 
+  /// The view of a dimension value, or of several joined: no cells, and each
+  /// dimension as an axis.
+  static VplView makeDimensions(std::vector<zigzag::DirectedDim> dimensions) {
+    VplView v{std::nullopt, std::move(dimensions)};
+    v.isDimensions_ = true;
+    return v;
+  }
+
   /// Construct a scalar numeric view (valence 0).
   static VplView
   makeScalar(double val, bool isFloat = false,
@@ -192,6 +200,8 @@ public:
     return this;
   }
 
+  /// Whether the axes are the value itself (makeDimensions).
+  [[nodiscard]] bool isDimensions() const noexcept { return isDimensions_; }
   [[nodiscard]] bool isEnclosed() const noexcept { return isEnclosed_; }
   [[nodiscard]] const std::shared_ptr<VplView> &enclosedView() const noexcept {
     return enclosedView_;
@@ -496,6 +506,7 @@ private:
   std::vector<zigzag::CellRef> dependencies_;
   bool isRagged_{false};
 
+  bool isDimensions_{false};
   bool isEnclosed_{false};
   std::shared_ptr<VplView> enclosedView_{nullptr};
 

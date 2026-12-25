@@ -125,9 +125,7 @@ protected:
                          imports(module, name, "twice", type),
                          open(module, " "));
     case Frontend::Vpl:
-      // A program of arrays has verbs and imports to pass, no functions of
-      // its own.
-      return std::format("{}\nimport 'lib:up' (triple)\ntwice[triple; 5{}]\n",
+      return std::format("{}\ntwice[{{⍵ × 3}}; 5{}]\n",
                          imports(module, name, "twice", type, '\''),
                          open(module, "; "));
     default:
@@ -159,12 +157,10 @@ protected:
     add("path.vql", "def adder($n) := \\($x) $x + $n;");
     add("icon.icn", "procedure two(x) x + 2 end\n"
                     "procedure adder(n) two end\n0\n");
-    // Vprolog and VPL make no function: they answer the one they are given.
-    add("logic.pl", ":- import(\"lib:big\", [as(adder, made)]).\n"
-                    "adder(N, F) :- made(N, F).\n");
+    add("logic.pl", ":- signature(adder(int, (int -> int))).\n"
+                    "adder(N, plus(N)).\nplus(N, X, Y) :- Y is X + N.\n");
     add("big.vlace", "adder n = fn x => x + n;\n");
-    add("array.vpl", "import 'lib:big' (adder 'Int -> (Int -> Int)')\n"
-                     "adder ⍵\n");
+    add("array.vpl", "n ← ⍵\n{⍵ + n}\n");
     add("agent.vagent", "module lib:agent\nevent Boot\nagent A {\n"
                         "  def two(x: Int): Int { x + 2 }\n"
                         "  def adder(n: Int): (Int) -> Int { two }\n"

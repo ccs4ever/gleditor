@@ -129,7 +129,7 @@ ShapeLiteral VQLCompiler::shapeOfVariable(const std::string &name) {
       other = true;
       continue;
     }
-    appendShapeRules(result, shapeOfHandle(cell, name));
+    appendShapeRules(result, withHeldAnswers(shapeOfHandle(cell, name), cell));
     known = true;
   }
   if (!known)
@@ -143,6 +143,27 @@ ShapeLiteral VQLCompiler::shapeOfVariable(const std::string &name) {
                 "' is bound to a mix of shape handles and other values; a "
                 "shape cannot be taken from part of a stream");
   return result;
+}
+
+ShapeLiteral VQLCompiler::withHeldAnswers(ShapeLiteral shape,
+                                          const CellRef handle) const {
+  const auto dims = findShapeDimensions(core_);
+  if (!dims) return shape;
+  const auto &arena = core_.arena();
+  // The cells and the table are written from the same rules in the same order.
+  auto rule = arena.linked(handle, dims->rule, zigzag::DimVector::POS);
+  for (ShapeRule &entry : shape.rules) {
+    if (!rule) break;
+    if (auto *computed = std::get_if<VirtualDimensionDefRule>(&entry.rule);
+        computed && !computed->held) {
+      if (ruleIsAnswered(*rule))
+        computed->held = *rule;
+      else
+        computed->detached = true;
+    }
+    rule = arena.linked(*rule, dims->rule, zigzag::DimVector::POS);
+  }
+  return shape;
 }
 
 const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
@@ -351,13 +372,21 @@ ShapeLiteral VQLCompiler::staticShapeOfCall(const FunctionInvocation &call) {
     streamBindings_[name] = {handle};
     varBindings_[name]    = handle;
   }
+  // What a computed rule of the body names is the function's own scope.
+  const auto detached = [](ShapeLiteral shape) {
+    for (ShapeRule &entry : shape.rules)
+      if (auto *computed = std::get_if<VirtualDimensionDefRule>(&entry.rule))
+        computed->detached = true;
+    return shape;
+  };
   // A literal body expands; a body that names a parameter or calls another
   // shape-returning definition resolves in the scope just bound.
-  if (const auto *literal = shapeBody(definition)) return expandShape(*literal);
+  if (const auto *literal = shapeBody(definition))
+    return detached(expandShape(*literal));
   const auto &expression =
       *std::get<std::shared_ptr<ValueExpr>>(definition.body);
   if (auto resolved = resolveShapeValue(expression))
-    return std::move(*resolved);
+    return detached(std::move(*resolved));
   throw TypeContractError("function '" + call.name +
                           "' did not return a Shape value");
 }

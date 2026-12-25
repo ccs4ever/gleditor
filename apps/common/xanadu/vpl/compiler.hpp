@@ -140,6 +140,13 @@ struct ViewCells {
 };
 
 class LowerContext;
+namespace lower {
+class FunctionBody;
+}
+
+/// How many axes the answer of a function in braces has, by the version of it
+/// that a call enters (compileVersions); nothing for one that does not compile.
+using WrittenAnswers = std::vector<std::optional<std::size_t>>;
 
 /// What one import answers straight to another.
 struct HandedOver {
@@ -249,9 +256,31 @@ private:
   /// The program as a function of its arguments, one version for each shape
   /// of them.
   ViewCells compileFunction(const Program &program);
-  /// The version compileFunction is compiling, and those that do not compile.
-  std::optional<std::size_t> version_;
-  std::set<std::size_t> skippedVersions_;
+  /// The function @p name, which the program writes in braces, for a call with
+  /// @p arguments or, without them, with as many as it reads.
+  zigzag::CellRef compileWritten(const std::string &name,
+                                 std::optional<std::size_t> arguments);
+  /// Compiles @p body once for each version of the function @p name: each of
+  /// its @p names a list where the version says so, which only those in
+  /// @p shaped may be. Every version starts from what the names of the program
+  /// hold now, and leaves them so.
+  WrittenAnswers
+  compileVersions(const std::string &name, lower::FunctionBody &body,
+                  const std::vector<std::string> &names,
+                  const std::vector<std::size_t> &shaped,
+                  gleditor::cpp26::function_ref<zigzag::CellRef()> result);
+  /// The version compileVersions is compiling, by the names and numbers of the
+  /// functions around it, and those that do not compile, with why the last did
+  /// not.
+  std::string version_;
+  std::set<std::string> skippedVersions_;
+  std::string refusal_;
+  /// The functions the program writes in braces, and whether one's body is
+  /// being compiled.
+  const WrittenFunctions *written_{nullptr};
+  bool inWritten_{false};
+  /// The values that are such a function, and what each answers.
+  std::unordered_map<zigzag::CellRef, WrittenAnswers> writtenValues_;
   /// The cell of argument @p index of a call of the named verb @p verb with
   /// @p count of them: a fresh unbound variable for the `_` a call of a
   /// predicate leaves open, and a function for the name of an import where the

@@ -29,6 +29,7 @@
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace xanadu::vagent {
 namespace {
@@ -164,6 +165,67 @@ private:
   zigzag::vortex::VortexVM &vm_;
 };
 
+/// Makes the modules @p program imports ready for a turn, which is a plain run
+/// that may call into them, before it and outside its marks; why one may not be
+/// called, if so.
+std::optional<std::string>
+prepareImports(zigzag::vortex::WorkerContext &context, const Program &program) {
+  for (const auto &import : program.imports)
+    if (const auto module =
+            zigzag::vortex::abi::findModuleByPath(context.core, import.path))
+      if (auto refused = context.vm.preparePlainImage(*module)) return refused;
+  return std::nullopt;
+}
+
+/// A program lowered over the dimensions a store has filed.
+struct Compiled {
+  Compiled(const zigzag::Manifold *fold, const xanadu::Store *lineage)
+      : context(fold, lineage) {}
+  WorkerContext context;
+  CompileArtifacts artifacts;
+  LoweredImage image;
+};
+
+std::expected<std::unique_ptr<Compiled>, std::vector<LocalRunError>>
+compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
+            const std::string_view source, const LocalRunOptions &options) {
+  auto out      = std::make_unique<Compiled>(&filed.fold, &lineage);
+  auto &context = out->context;
+  if (options.compileSetup) options.compileSetup(context);
+  const bool importing = static_cast<bool>(options.imports.provide);
+  if (importing)
+    if (auto provided = options.imports.provide(context.core); !provided)
+      return refused(provided.error());
+  // compileArtifacts, not plain compile, because a code"..." literal inside a
+  // body emits through the expansion's fragment table, and runFile lowers what
+  // check only reads.
+  const auto resolver = moduleImports(context.vm);
+  auto artifacts =
+      compileArtifacts(source, {}, importing ? &resolver : nullptr);
+  if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
+  auto image = lowerProgram(artifacts->program, context.core, context.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  if (!image) return std::unexpected(diagnostics(image.error()));
+  out->artifacts = *std::move(artifacts);
+  out->image     = *std::move(image);
+  return out;
+}
+
+/// The names of the dimensions @p core made itself, but for those the engine
+/// keeps for its own cells, which no program can name.
+std::vector<std::string>
+unfiledDimensions(const zigzag::vortex::VortexCore &core) {
+  std::vector<std::string> out;
+  for (const auto dim : zigzag::vortex::abi::dimensionRank(core)) {
+    if (!zigzag::isEphemeral(dim)) continue;
+    auto name = core.arena().textOf(dim);
+    if (!name.starts_with("d.vortex.") &&
+        name != zigzag::runtimeObjectClaimDimensionName)
+      out.push_back(std::move(name));
+  }
+  return out;
+}
+
 } // namespace
 
 std::expected<LocalRun, std::vector<LocalRunError>>
@@ -178,35 +240,37 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   zigzag::ArenaManifold stage;
   auto filed = fileDimensionVocabulary(lineage, stage, {});
   if (!filed) return refused(filed.error());
-  WorkerContext compile{&filed->fold, &lineage};
-  if (options.compileSetup) options.compileSetup(compile);
+  auto compiled = compileOver(lineage, *filed, source, options);
+  if (!compiled) return std::unexpected(std::move(compiled.error()));
+  // A dimension only the program or a module it imports names is no filed cell
+  // yet, and the name would find another cell once the program runs: a step
+  // written `d.b` would not see what a value called "d.b" linked. The names
+  // are known now, so they are filed and the program is compiled over them.
+  if (const auto names = unfiledDimensions((*compiled)->context.core);
+      !names.empty()) {
+    const std::vector<std::string_view> views(names.begin(), names.end());
+    compiled->reset();
+    filed = fileDimensionNames(lineage, filed->head, views);
+    if (!filed) return refused(filed.error());
+    compiled = compileOver(lineage, *filed, source, options);
+    if (!compiled) return std::unexpected(std::move(compiled.error()));
+  }
+  auto &compile        = (*compiled)->context;
+  auto &artifacts      = (*compiled)->artifacts;
+  auto &image          = (*compiled)->image;
   const bool importing = static_cast<bool>(options.imports.provide);
-  if (importing)
-    if (auto provided = options.imports.provide(compile.core); !provided)
-      return refused(provided.error());
-  // compileArtifacts — not plain compile — because a code"…" literal
-  // inside a body emits through the expansion's fragment table, and
-  // runFile lowers what check only reads.
-  const auto resolver = moduleImports(compile.vm);
-  auto artifacts =
-      compileArtifacts(source, {}, importing ? &resolver : nullptr);
-  if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
-
-  const auto &vmSetup = options.vmSetup;
-  auto image = lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                            &artifacts->expansion, &artifacts->fragmentInfo);
-  if (!image) return std::unexpected(diagnostics(image.error()));
+  const auto &vmSetup  = options.vmSetup;
   // A body the compiler cannot lower does nothing when it runs, which would
   // read as an answer.
-  if (!image->unlowered.empty()) {
+  if (!image.unlowered.empty()) {
     std::vector<Diagnostic> found;
-    for (const auto &gap : image->unlowered) {
+    for (const auto &gap : image.unlowered) {
       found.push_back(gap.why);
       found.back().detail = "cannot be run yet: " + gap.why.detail;
     }
     return std::unexpected(diagnostics(found));
   }
-  auto loaded = loadAgentImage(&filed->fold, &lineage, compile.core, *image,
+  auto loaded = loadAgentImage(&filed->fold, &lineage, compile.core, image,
                                vmSetup, options.imports);
   if (!loaded) return refused(loaded.error());
   auto &host     = *loaded;
@@ -279,17 +343,10 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
             adapter.spawnOutcome(ctx, request, result);
           outcomes.erase(pending);
         }
-        // A turn is a plain run: the modules it may call into are made ready
-        // before it, outside its marks.
         if (importing)
-          for (const auto &import : artifacts->program.imports) {
-            const auto module =
-                zigzag::vortex::abi::findModuleByPath(ctx.core, import.path);
-            if (!module) continue;
-            if (const auto refused = ctx.vm.preparePlainImage(*module)) {
-              if (options.turnFailed) options.turnFailed(*refused);
-              return std::unexpected(ActorError::ExecutionFailed);
-            }
+          if (const auto refused = prepareImports(ctx, artifacts.program)) {
+            if (options.turnFailed) options.turnFailed(*refused);
+            return std::unexpected(ActorError::ExecutionFailed);
           }
         TurnConsole console(ctx.vm, static_cast<bool>(options.output));
         std::string thrown;

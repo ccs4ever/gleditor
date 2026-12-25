@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vortex/shape_frames.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -243,6 +244,11 @@ public:
   // record through; only emissions inside a fragment or statement
   // image append — `static` eval residue is not program code.
   void recordProgramOp(zigzag::CellRef op) { programOps_.push_back(op); }
+  /// The frames that step through a view of a cell (shape_frames.hpp), made as
+  /// the program first needs them.
+  std::optional<zigzag::vortex::ShapeFrames> &shapeFrames() {
+    return shapeFrames_;
+  }
   void noteEmissionStart() {
     if (!imageFloorSet_) {
       imageFloor_    = core_.arena().cellCount();
@@ -266,6 +272,7 @@ private:
   zigzag::vortex::VortexVM &vm_;
   ScalarCompilerLimits limits_;
   std::vector<zigzag::CellRef> programOps_;
+  std::optional<zigzag::vortex::ShapeFrames> shapeFrames_;
   std::size_t imageFloor_{0};
   bool imageFloorSet_{false};
 };

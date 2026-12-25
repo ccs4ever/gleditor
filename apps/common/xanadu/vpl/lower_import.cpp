@@ -69,7 +69,30 @@ Parser::IsValue importedValues(const zigzag::vortex::VortexVM &vm) {
 void VPLCompiler::resolveImports(const Program &program) {
   importedVerbs_.clear();
   importRequests_.clear();
-  for (const auto &declaration : program.imports()) {
+  auto declarations = program.imports();
+  // What another language gets for a dimension with a '-' is made by a routine,
+  // which the program imports when it writes one, not when an earlier program
+  // did.
+  const auto isNegward = [](const auto &named) {
+    return std::ranges::any_of(named.second,
+                               [](const zigzag::DirectedDim &each) {
+                                 return each.dir == zigzag::DimVector::NEG;
+                               });
+  };
+  if (!declarations.empty() &&
+      std::ranges::any_of(varDimensionValues_, isNegward)) {
+    ShapeRoutines routines;
+    const auto step = routines.use("step");
+    if (std::ranges::none_of(declarations, [&](const auto &declaration) {
+          return std::ranges::any_of(declaration.names, [&](const auto &name) {
+            return name.local == step;
+          });
+        }))
+      declarations.push_back({.modulePath = std::string{shapeModulePath},
+                              .names      = routines.imports(),
+                              .location   = declarations.front().location});
+  }
+  for (const auto &declaration : declarations) {
     for (const auto &imported : declaration.names) {
       const auto &name = imported.local;
       const abi::CalleeRequest request{.path     = declaration.modulePath,
@@ -122,6 +145,7 @@ zigzag::CellRef VPLCompiler::functionOf(const abi::FunctionForm &form) {
 namespace {
 
 using zigzag::CellRef;
+using zigzag::vortex::CopyOrigin;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::RoutineAssembler;
 
@@ -240,6 +264,7 @@ constexpr std::string_view kCalledValue = "in the value before [";
 
 /// What a message calls the verb @p name.
 std::string verbText(const std::string &name) {
+  if (isWrittenFunction(name)) return "function in braces";
   return (isOperandName(name) || name == kCalledValue ? "function "
                                                       : "imported verb ") +
          name;
@@ -263,8 +288,18 @@ void append(LowerContext &ctx, CellRef item, CellRef stream) {
   ctx.emitOutput(op, stream);
 }
 
+// The one output of the op `kind` over `in`, in a fresh register.
+CellRef computed(LowerContext &ctx, OpcodeKind kind, std::string_view label,
+                 std::initializer_list<CellRef> in) {
+  const auto op = ctx.emitOp(kind, label);
+  for (const CellRef cell : in) ctx.emitInput(op, cell);
+  const auto out = ctx.core().arena().makeCell();
+  ctx.emitOutput(op, out);
+  return out;
+}
+
 /// append() of what a cell of an array is to another language: the term it
-/// stands for, or itself.
+/// stands for, the cell it was copied from (vortex/origin.hpp), or itself.
 void appendCell(LowerContext &ctx, CellRef cell, CellRef stream) {
   if (!ctx.mayHoldTerms()) {
     append(ctx, cell, stream);
@@ -278,18 +313,9 @@ void appendCell(LowerContext &ctx, CellRef cell, CellRef stream) {
   append(ctx, term, stream);
   emit::branchAlways(ctx, done, "#IMPORT_PASS_DONE");
   emit::placeLabel(ctx, plain);
-  append(ctx, cell, stream);
+  append(ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_PASS_ORIGINAL", {cell}),
+         stream);
   emit::placeLabel(ctx, done);
-}
-
-// The one output of the op `kind` over `in`, in a fresh register.
-CellRef computed(LowerContext &ctx, OpcodeKind kind, std::string_view label,
-                 std::initializer_list<CellRef> in) {
-  const auto op = ctx.emitOp(kind, label);
-  for (const CellRef cell : in) ctx.emitInput(op, cell);
-  const auto out = ctx.core().arena().makeCell();
-  ctx.emitOutput(op, out);
-  return out;
 }
 
 CellRef textConstant(LowerContext &ctx, const std::string_view text) {
@@ -440,11 +466,13 @@ void mintAnswer(LowerContext &ctx, const std::string &name,
   // A list that turns out to have no end after some elements is a term of its
   // own; no language makes one, so its elements stand before it.
   forEachElement(ctx, item, single, [&](CellRef element) {
-    std::ignore = mintValue(ctx, result, heldAs(ctx, name, element));
+    std::ignore =
+        mintValue(ctx, result, heldAs(ctx, name, element), CopyOrigin::Name);
   });
   emit::branchAlways(ctx, done, "#IMPORT_LIST_SPREAD");
   emit::placeLabel(ctx, single);
-  std::ignore = mintValue(ctx, result, heldAs(ctx, name, item));
+  std::ignore =
+      mintValue(ctx, result, heldAs(ctx, name, item), CopyOrigin::Name);
   emit::placeLabel(ctx, done);
 }
 
@@ -477,7 +505,7 @@ CellRef matrixOfStream(LowerContext &ctx, const std::string &name,
   forEachElement(ctx, rows, broken, [&](CellRef row) {
     beginRow(ctx, lattice);
     forEachElement(ctx, row, broken, [&](CellRef item) {
-      mintInRow(ctx, lattice, heldAs(ctx, name, item));
+      mintInRow(ctx, lattice, heldAs(ctx, name, item), CopyOrigin::Name);
     });
     const auto later = emit::mintLabel(ctx, "#IMPORT_LATER_ROW");
     const auto known = emit::mintLabel(ctx, "#IMPORT_WIDTH_KNOWN");
@@ -700,6 +728,8 @@ AnswerShape shapeOf(LowerContext &ctx, const abi::ImportTarget &target) {
 struct Verb {
   const abi::ImportTarget *target{nullptr};
   CellRef function{zigzag::noCell};
+  /// What a function in braces answers.
+  const WrittenAnswers *written{nullptr};
 };
 
 /// The function that the cell @p value of an array holds; the run stops with
@@ -727,12 +757,13 @@ CellRef functionIn(LowerContext &ctx, const CellRef value,
 
 Verb callee(LowerContext &ctx, const std::string &name,
             const std::size_t arguments) {
-  if (const auto given = ctx.operand(name))
+  if (const auto given = ctx.operand(name, arguments))
     return {.target   = nullptr,
             .function = functionIn(ctx, *given,
                                    "VPL: " + name +
                                        " is a function to call, and the "
-                                       "caller passed another value")};
+                                       "caller passed another value"),
+            .written  = ctx.writtenAnswers(*given)};
   const auto *imported = ctx.importedVerb(name);
   if (imported == nullptr)
     refuse(isOperandName(name)
@@ -752,7 +783,7 @@ Verb callee(LowerContext &ctx, const std::string &name,
   if (link.resultPorts != 1)
     refuseImport(name, "returns " + std::to_string(link.resultPorts) +
                            " results; a verb returns one");
-  return {.target = &target, .function = zigzag::noCell};
+  return {.target = &target, .function = zigzag::noCell, .written = nullptr};
 }
 
 /// The answers of the function @p function for a stream for each argument, in
@@ -1028,8 +1059,17 @@ CellRef foldStream(LowerContext &ctx, const std::string &name, const Verb &verb,
 CellRef inFreshCell(LowerContext &ctx, CellRef value) {
   const auto cell = computed(ctx, OpcodeKind::BoxScalar, "#IMPORT_CELL",
                              {textConstant(ctx, "")});
-  emit::copyValue(ctx, value, cell);
+  emit::copyValue(ctx, value, cell, CopyOrigin::Name);
   return cell;
+}
+
+/// The one value in @p answers, in a cell of its own.
+CellRef onlyAnswer(LowerContext &ctx, const std::string &name,
+                   const CellRef answers) {
+  const auto [item, held] = firstOf(ctx, answers);
+  assertCell(ctx, held, "#IMPORT_ANSWER_THERE",
+             "VPL " + verbText(name) + " answered nothing");
+  return inFreshCell(ctx, heldAs(ctx, name, item));
 }
 
 /// The one value in @p answers, whole and lazy: held in a cell, and read as far
@@ -1046,7 +1086,8 @@ CellRef heldLazily(LowerContext &ctx, const std::string &name,
   ctx.emitInputConstant(
       hold, static_cast<std::int64_t>(zigzag::vortex::LazyMode::Trap) |
                 zigzag::vortex::lazyHeldOperand |
-                zigzag::vortex::lazyHeldResult);
+                zigzag::vortex::lazyHeldResult |
+                zigzag::vortex::lazyNamesOrigin);
   ctx.emitOutput(hold, held);
   ctx.markLazyList(held, name);
   emit::mergeRankInputDependencies(ctx, held, operands);
@@ -1125,7 +1166,8 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
                       single, "#LAZY_LIST_IF_LIST");
   // An array holds what an element is, so all of it is evaluated.
   force(OpcodeKind::ForceDeep, "#LAZY_LIST_ELEMENT", head, element);
-  std::ignore = mintValue(ctx, result, heldAs(ctx, verb, element));
+  std::ignore =
+      mintValue(ctx, result, heldAs(ctx, verb, element), CopyOrigin::Name);
   took();
   // The tail is evaluated only for another element.
   if (left)
@@ -1144,7 +1186,8 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
                       single, "#LAZY_LIST_IF_NIL");
   emit::branchAlways(ctx, end, "#LAZY_LIST_NIL");
   emit::placeLabel(ctx, single);
-  std::ignore = mintValue(ctx, result, heldAs(ctx, verb, current));
+  std::ignore =
+      mintValue(ctx, result, heldAs(ctx, verb, current), CopyOrigin::Name);
   took();
   emit::placeLabel(ctx, end);
   if (left)
@@ -1159,12 +1202,34 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
 
 CellRef lowerFunctionCall(LowerContext &ctx, const std::string &name,
                           const CellRef function,
-                          const std::span<const CellRef> operands) {
+                          const std::span<const CellRef> operands,
+                          const WrittenAnswers *const written) {
+  // A handed on answer is a stream already.
+  const auto isVector = [&](const CellRef operand) {
+    return ctx.valenceOf(operand) == 1 && !ctx.isEnclosed(operand) &&
+           !ctx.handedOver(operand);
+  };
   std::vector<CellRef> actuals;
-  for (const CellRef operand : operands)
-    actuals.push_back(argumentStream(ctx, name, operand));
-  return rankOfStream(ctx, name, answersOf(ctx, name, function, actuals),
-                      operands);
+  std::size_t version = 0;
+  for (std::size_t index = 0; index < operands.size(); ++index) {
+    const CellRef operand = operands[index];
+    const auto given      = argumentStream(ctx, name, operand);
+    const bool whole      = written != nullptr && isVector(operand);
+    actuals.push_back(whole ? streamOfOne(ctx, listOf(ctx, given)) : given);
+    if (whole || ctx.valenceOf(operand) > 1 || ctx.isEnclosed(operand))
+      version |= std::size_t{1} << index;
+  }
+  const auto answers = answersOf(ctx, name, function, actuals);
+  const bool one     = std::ranges::none_of(operands, [&](const CellRef each) {
+    return ctx.handedOver(each).has_value();
+  });
+  if (written != nullptr && one && version < written->size() &&
+      (*written)[version]) {
+    const auto valence = *(*written)[version];
+    if (valence == 0) return onlyAnswer(ctx, name, answers);
+    if (valence == 2) return matrixOfStream(ctx, name, answers, operands);
+  }
+  return rankOfStream(ctx, name, answers, operands);
 }
 
 CellRef lowerHeldCall(LowerContext &ctx, const CellRef value,
@@ -1175,7 +1240,7 @@ CellRef lowerHeldCall(LowerContext &ctx, const CellRef value,
           ctx, value,
           "VPL brackets after a single value call the function it holds, "
           "and this one holds no function to call"),
-      operands);
+      operands, ctx.writtenAnswers(value));
 }
 
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
@@ -1183,7 +1248,7 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         const std::int64_t limit, const bool handOver) {
   const auto verb = callee(ctx, name, operands.size());
   if (verb.target == nullptr)
-    return lowerFunctionCall(ctx, name, verb.function, operands);
+    return lowerFunctionCall(ctx, name, verb.function, operands, verb.written);
   const auto &target = *verb.target;
   const auto &link   = target.link;
   const auto isOne   = [&](const CellRef operand) {
@@ -1230,10 +1295,7 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
     return shape.type.parts.front().kind == Kind::List
                ? matrixOfStream(ctx, name, answers, operands)
                : rankOfStream(ctx, name, answers, operands);
-  const auto [item, held] = firstOf(ctx, answers);
-  assertCell(ctx, held, "#IMPORT_ANSWER_THERE",
-             "VPL " + verbText(name) + " answered nothing");
-  return inFreshCell(ctx, heldAs(ctx, name, item));
+  return onlyAnswer(ctx, name, answers);
 }
 
 Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
@@ -1253,7 +1315,7 @@ Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
     walkAxis(ctx, operand, operand, 0, extents, [&](const CellRef row) {
       beginRow(ctx, lattice);
       walkAxis(ctx, operand, row, 1, extents, [&](const CellRef item) {
-        mintInRow(ctx, lattice, answered(item));
+        mintInRow(ctx, lattice, answered(item), CopyOrigin::Name);
       });
       endRow(ctx, lattice);
     });
@@ -1267,7 +1329,7 @@ Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
     return inFreshCell(ctx, answered(firstOf(ctx, items).first));
   const auto result = beginResult(ctx, ctx.resolveDimension(kResultDimension));
   forEachIn(ctx, items, [&](CellRef item) {
-    std::ignore = mintValue(ctx, result, answered(item));
+    std::ignore = mintValue(ctx, result, answered(item), CopyOrigin::Name);
   });
   return finishRank(ctx, result, std::array{operand});
 }
@@ -1287,7 +1349,8 @@ Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
   forEachIn(ctx, items, [&](CellRef item) {
     append(ctx, item, prefix);
     std::ignore = mintValue(
-        ctx, result, heldAs(ctx, name, foldStream(ctx, name, verb, prefix)));
+        ctx, result, heldAs(ctx, name, foldStream(ctx, name, verb, prefix)),
+        CopyOrigin::Name);
   });
   return finishRank(ctx, result, std::array{operand});
 }
@@ -1453,9 +1516,11 @@ ViewCells emitViewCells(LowerContext &ctx, const CellRef view) {
   return cells;
 }
 
-FunctionBody::FunctionBody(LowerContext &ctx, const std::size_t arguments)
-    : ctx_(ctx), wanted_(ctx.core().arena().makeScalarCell(kNothingWanted)),
-      answers_(freshStream(ctx, "#VIEW_CELLS")),
+FunctionBody::FunctionBody(LowerContext &ctx, const std::size_t arguments,
+                           const bool called)
+    : ctx_(ctx), wanted_(ctx.core().arena().makeScalarCell(
+                     called ? kCellsWanted : kNothingWanted)),
+      called_(called), answers_(freshStream(ctx, "#VIEW_CELLS")),
       yield_(emit::mintLabel(ctx, "#FUNCTION_ANSWERS")), next_(zigzag::noCell) {
   for (std::size_t index = 0; index < arguments; ++index)
     arguments_.push_back(ctx.core().arena().makeCell());
@@ -1479,7 +1544,11 @@ std::vector<CellRef> FunctionBody::begin(const std::vector<std::string> &names,
 }
 
 void FunctionBody::end(const CellRef result) {
-  answerCall(ctx_, result, wanted_, answers_);
+  // A call of a function in braces answers a matrix as the list of its rows.
+  const auto wanted = called_ && ctx_.valenceOf(result) > 1
+                          ? ctx_.core().arena().makeScalarCell(kListWanted)
+                          : wanted_;
+  answerCall(ctx_, result, wanted, answers_);
   emit::branchAlways(ctx_, yield_, "#FUNCTION_ANSWERED");
   emit::placeLabel(ctx_, next_);
 }
@@ -1488,6 +1557,50 @@ ViewCells FunctionBody::finish() {
   stopRun(ctx_, "VPL: this function takes no arguments of these shapes");
   emit::placeLabel(ctx_, yield_);
   return yieldAnswers(ctx_, wanted_, answers_, arguments_);
+}
+
+CellRef FunctionBody::finishCall() {
+  stopRun(ctx_, "VPL: this function takes no arguments of these shapes");
+  emit::placeLabel(ctx_, yield_);
+  ctx_.emitOp(OpcodeKind::Return, "#FUNCTION_RETURNS");
+  return answers_;
+}
+
+CellRef capturedStream(LowerContext &ctx, const std::string &name,
+                       const CellRef cell) {
+  if (ctx.isEnclosed(cell) || ctx.valenceOf(cell) > 2)
+    refuse("VPL: a function in braces keeps the value of a name that holds one "
+           "value, a vector or a matrix, and " +
+           name + " holds another array");
+  if (!ctx.isRank(cell)) return streamOfOne(ctx, inFreshCell(ctx, cell));
+  const auto cells = argumentStream(ctx, name, cell);
+  return ctx.valenceOf(cell) > 1 ? cells : streamOfOne(ctx, listOf(ctx, cells));
+}
+
+CellRef capturedValue(LowerContext &ctx, const std::string &name,
+                      const CellRef held, const std::size_t valence) {
+  if (valence == 0) return inFreshCell(ctx, heldAs(ctx, name, held));
+  return valence == 1 ? rankOfStream(ctx, name, termStream(ctx, held), {})
+                      : matrixOfStream(ctx, name, streamOfOne(ctx, held), {});
+}
+
+CellRef functionValue(LowerContext &ctx, const CellRef function) {
+  return inFreshCell(ctx, heldAs(ctx, std::string{kWrittenFunction}, function));
+}
+
+CellRef rankOfCells(LowerContext &ctx, const std::span<const CellRef> cells,
+                    const zigzag::DimRef dimension) {
+  auto first = cells.front();
+  if (ctx.inWritten()) {
+    const auto result = beginResult(ctx, dimension);
+    for (const CellRef cell : cells) std::ignore = mintValue(ctx, result, cell);
+    first = endResult(ctx, result);
+  } else {
+    zigzag::expectWritten(ctx.core().arena().linkChain(
+        std::vector(cells.begin(), cells.end()), dimension, DimVector::POS));
+  }
+  ctx.rankAxes()[first] = {DirectedDim{dimension, DimVector::POS}};
+  return first;
 }
 
 } // namespace lower

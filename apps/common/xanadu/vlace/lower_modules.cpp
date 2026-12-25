@@ -30,6 +30,7 @@
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/signed_call.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vlace {
@@ -890,6 +891,12 @@ bool isImportedView(LowerContext &ctx, const std::string_view name) {
   return found != foreign.end() && found->second.view;
 }
 
+bool viewsMayBeMet(LowerContext &ctx) {
+  const auto &state = modules(ctx);
+  return state.building || !state.foreign.empty() ||
+         zigzag::vortex::findViewDimensions(ctx.core());
+}
+
 Lowered<Operand> lowerPredicate(LowerContext &ctx, const std::string_view name,
                                 const std::span<const Operand> args,
                                 const SourceLocation loc) {
@@ -1360,8 +1367,15 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
                        exported.kind == abi::SymbolKind::Fragment ||
                        exported.kind == abi::SymbolKind::PredicateSet ||
                        exported.kind == abi::SymbolKind::View)) {
-          if (!imported.signature.empty()) {
-            const auto signature = abi::parseSignature(imported.signature);
+          const auto target = abi::findImportTarget(
+              vm_, import->modulePath, abi::ExportKey{*name}, "this program");
+          const auto signature = [&] -> std::optional<abi::Signature> {
+            if (imported.signature.empty())
+              return target ? abi::declaredSignature(*target) : std::nullopt;
+            auto written = abi::parseSignature(imported.signature);
+            return written ? std::optional{*std::move(written)} : std::nullopt;
+          }();
+          if (!imported.signature.empty() || signature) {
             if (!signature) continue;
             const auto scheme = schemeOf(*signature);
             if (auto declared =
@@ -1373,8 +1387,6 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
               return std::unexpected(typeError(declared.error()));
             continue;
           }
-          const auto target = abi::findImportTarget(
-              vm_, import->modulePath, abi::ExportKey{*name}, "this program");
           if (!target) continue;
           if (target->link.predicate()) {
             checker.declarePredicate(bound, target->link.maxFormals);
