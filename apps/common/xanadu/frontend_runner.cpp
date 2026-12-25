@@ -563,7 +563,7 @@ public:
   void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
                 std::string_view source,
                 EvaluationBudget budget) const override {
-    bool downed = false;
+    std::optional<std::string> downed;
     // The agent runs in contexts of its own, each given the modules it
     // imports from the job's snapshot.
     vagent::ImportedModules imports;
@@ -586,14 +586,19 @@ public:
          .maxCells        = budget.maxCells,
          .maxOutputBytes  = budget.maxOutputBytes,
          .maxSolutions    = budget.maxSolutions,
-         .turnFailed      = [&downed](std::string_view) { downed = true; }});
+         .turnFailed =
+             [&downed](const std::string_view why) {
+               if (!downed) downed.emplace(why);
+             }});
     if (!run) {
       std::string detail;
       for (const auto &error : run.error())
         detail += (detail.empty() ? "" : "; ") + error.detail;
       throw std::runtime_error(detail);
     }
-    if (downed) throw std::runtime_error("a VAgent turn failed (actor down)");
+    if (downed)
+      throw std::runtime_error("a VAgent turn failed (actor down)" +
+                               (downed->empty() ? "" : ": " + *downed));
     for (const auto &var : run->vars) {
       const CellRef record = context.arena.makeCell(var.key);
       // A reference names a cell in the agent's own arena, which is gone

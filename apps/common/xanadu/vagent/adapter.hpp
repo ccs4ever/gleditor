@@ -236,6 +236,11 @@ public:
       const std::expected<zigzag::vortex::mesh::ActorPid,
                           zigzag::vortex::mesh::ActorError> &result) const;
 
+  /// What the last turn's executor says of it (VagentExecutor::fault, notes).
+  [[nodiscard]] const VagentExecutor &executor() const noexcept {
+    return executor_;
+  }
+
 private:
   VagentExecutor executor_;
   // Keyed by the pair, not a joined string: "a.b"+"c" and "a"+"b.c" are two

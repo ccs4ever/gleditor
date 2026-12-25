@@ -1334,8 +1334,10 @@ std::optional<Fit> vagentFit(const std::string_view source,
   std::vector<OpRow> rows;
   for (const CellRef op : image->ops)
     rows.push_back({.op = op, .ordinal = ctx.arena.asInt64(op)});
-  const ExtensionRegistry none;
-  auto checked = checkOpcodeProfile(rows, image->path, profile(opcodes), none);
+  // A list is read with the opcodes of lazy values.
+  ExtensionRegistry lazy;
+  lazy.enable(std::string{kLazyExtension});
+  auto checked = checkOpcodeProfile(rows, image->path, profile(opcodes), lazy);
   if (checked) return Fit{rows.size(), std::nullopt};
   return Fit{rows.size(), std::move(checked.error())};
 }

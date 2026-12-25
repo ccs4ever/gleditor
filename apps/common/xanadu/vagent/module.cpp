@@ -302,6 +302,9 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   if (!runtime) return std::unexpected(describe("runtime", runtime.error()));
   (*runtime)->registerPayloadSchema(std::string{kDeclarationsPayload},
                                     kDeclarationsPayloadVersion);
+  // A list is read with the opcodes of lazy values, in a program that imports
+  // nothing too.
+  (*runtime)->enableExtension(std::string{zigzag::vortex::kLazyExtension});
   if (imports.enable) imports.enable(**runtime);
   // The hook stays in the base after this call, so it writes through a slot
   // it shares rather than a local.

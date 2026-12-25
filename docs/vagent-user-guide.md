@@ -507,10 +507,13 @@ agent Loops {
 }
 ```
 
-After one Run, total is 8. `1 to 3` would visit the same three integers, including both endpoints. A
-bounded `let x := ![1, 2, 3]` instead takes only the first generated element. There is no `every`
-loop, `break`, or `next`; express early termination with a `while` condition or split work into
-goals.
+After one Run, total is 8: `vagent run loops.vagent --send Run` shows it. `1 to 3` would visit the
+same three integers, including both endpoints. `[4, 5][1]` is 5, counting from 0, and an index past
+the end fails the statement. A list holds numbers, strings, Bools or lists of them; a local, a
+parameter or a result can be a list, and `vagent run` does not yet keep one in a field. A bounded
+`let x := ![1, 2, 3]` instead takes only the first generated element, which `vagent run` does not
+compile yet. There is no `every` loop, `break`, or `next`; express early termination with a `while`
+condition or split work into goals.
 
 An ordinary `def` call returns within the same turn. Its last expression gives its value; an
 explicit bounded `return` can exit early. Preconditions and postconditions are pure:
@@ -1074,10 +1077,12 @@ agent Scaling {
 }
 ```
 
-The fields become 4 and 6. Installing Triple removes the conflicting Double skill first. A skill can
-implement several capacities, with one shared field frame; replacement removes the conflicting skill
-whole rather than splitting its capacities. Uninstalling does not resurrect an earlier skill. A
-skill may use other capacities and has `on install`/`on uninstall` lifecycle blocks.
+The fields become 4 and 6. `vagent run` compiles a skill's method only with its capacity in front
+and as a statement of its own, `first := Scale.adjust(2)`; it refuses the shorter call above.
+Installing Triple removes the conflicting Double skill first. A skill can implement several
+capacities, with one shared field frame; replacement removes the conflicting skill whole rather than
+splitting its capacities. Uninstalling does not resurrect an earlier skill. A skill may use other
+capacities and has `on install`/`on uninstall` lifecycle blocks.
 
 An effect method is different from these ordinary calls:
 
@@ -1911,6 +1916,8 @@ trace does not claim to reconstruct whole-node timing or crash-safe exactly-once
 | A condition containing a Bool is rejected        | Compare it explicitly with true/false; a Bool value is not a success test.                                   |
 | A fallback always succeeds                       | Parenthesize alternation on the right of comparisons.                                                        |
 | A state write vanished                           | Identify whether a branch, statement, handler or whole turn failed. `:=` does not bypass outer rollback.     |
+| `vagent run` says "cannot be run yet"            | The source is valid, but the compiler has no code for the part at that line, so nothing of it is run.        |
+| `vagent run` says a body failed                  | A statement of that handler or plan failed, such as an index past a list's end, and what it did is undone.   |
 | The goal fails without trying to wait            | No applicable untried plan remained. Put an await inside a plan or design a bounded re-adoption policy.      |
 | An achievement plan ends but the goal fails      | Its `succeed when` did not hold. A plan's end is sufficient only for perform.                                |
 | A maintain restorer repeatedly fails             | Verify seeded self beliefs, real device outcomes and drop/retry policy; belief events do not reset back-off. |
@@ -1988,12 +1995,16 @@ today. Most runtime stories in this guide teach the specified language for the f
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                           |
 | Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                         |
-| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                     |
+| Internal Vortex compiler                 | It compiles expressions over scalars, lists and cells, with `if`, `for` and `while`. Not yet: `![…]`, `findall`, `for believes`, `return`, `Opt` values, string scanning, computed arguments of `emit`, `believe` and `adopt`, and a skill's method without its capacity.                                        |
 | Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form. |
 | REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                       |
 | Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                      |
 | Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                 |
 | Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                  |
+
+`vagent run` refuses a program with a part that has no compiled form, and names its line and column;
+so does a mesh job, and so does an import of a `def` that has none. A turn that fails says why, and
+a handler or plan body that fails is reported as undone.
 
 Use the implementation's tests and progress record to determine which stage has passed its gates. Do
 not infer that a feature executes because its syntax is accepted. In particular, static checking
