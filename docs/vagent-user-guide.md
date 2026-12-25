@@ -254,6 +254,9 @@ Every delivered event also exposes these implicit fields, which a declaration ca
 | `time: Time`         | The turn's time.                                   |
 | `ordinal: Int`       | Emitter's emission counter.                        |
 
+`vagent run` fills `source` and `ordinal`. Code that reads `space` or `time` is refused until the
+runtime keeps them.
+
 A handler's bracketed guard is a test before the body. It must be **pure**: it cannot change state
 or stage actions, including through helpers it calls. Numeric comparisons such as `a.severity > 5`
 succeed when they match; the next section explains this success test in detail. Priority sorts
@@ -537,8 +540,11 @@ agent Limits {
 
 Set with value 9 stores 5. Set with value -2 fails the precondition and leaves the previous field
 unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
-language exception that stops the actor. Since `store` writes a field, it is not callable from a
-pure condition or an answer. The purity restriction follows calls transitively.
+language exception that stops the actor. The contract that a capacity gives a method is checked on
+each call of it too, whichever skill provides the method. Since `store` writes a field, it is not
+callable from a pure condition or an answer. The purity restriction follows calls transitively.
+
+A `def` may call itself, or another that calls it back, and each call has its own locals.
 
 ### Values computed only when they are used
 
@@ -2025,7 +2031,7 @@ today. Most runtime stories in this guide teach the specified language for the f
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                           |
 | Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                         |
-| Internal Vortex compiler                 | It compiles expressions over scalars, lists and cells, with `if`, `for` and `while`. Not yet: `![…]`, `findall`, `for believes`, `return`, `Opt` values, string scanning, computed arguments of `emit`, `believe` and `adopt`, a `cells` path from a local, and a skill's method without its capacity.           |
+| Internal Vortex compiler                 | It compiles expressions over scalars, lists and cells, with `if`, `for` and `while`. Not yet: `![…]`, `findall`, `for believes`, `return`, `Opt` values, string scanning, computed arguments of `emit`, `believe` and `adopt`, a `cells` path from a local, an event's `space` and `time`, and `==` between records.           |
 | Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form. |
 | REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                       |
 | Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                      |

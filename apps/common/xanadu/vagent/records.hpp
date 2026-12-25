@@ -78,6 +78,11 @@ inline constexpr std::string_view declarationDimensionName = "d.decl";
 /// They are empty while no skill of the capacity is installed.
 inline constexpr std::string_view kInstallSlots = "installSlots";
 
+/// The record of a handler's clause that says where it stands in its source:
+/// the handlers of an event and of what it extends are on ranks of their own.
+/// Only a program where that happens has it.
+inline constexpr std::string_view kClausePosition = "position";
+
 [[nodiscard]] inline DimRef declarationDim(VortexCore &core) {
   return core.findOrMintDimension(declarationDimensionName);
 }

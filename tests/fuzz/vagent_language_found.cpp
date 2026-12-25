@@ -257,6 +257,37 @@ agent A {
 })",
        .sends  = kGo,
        .right  = {{"n", n(2123)}}},
+      {.name   = "BaseHandlerFirst",
+       .what   = "a handler of an extended event runs after those of the event, "
+                 "though it is declared first",
+       .source = R"(event Seen
+event Go extends Seen
+agent A {
+  var n: Int := 0
+  on Seen { n := 1 }
+  on Go { consume }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1)}}},
+      {.name   = "GuardedWait",
+       .what   = "a wait for a fact that is there already forgets its guard",
+       .source = R"(event Go
+predicate at(x: Int)
+goal Work() perform
+agent A {
+  var n: Int := 0
+  var gate: Int := 0
+  on Go {
+    believe at(1)
+    adopt Work()
+  }
+  plan only for Work {
+    await at(1) [gate > 5] within 5s
+    n := 1
+  }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
       {.name   = "FieldNamedStopped",
        .what   = "a field named like a mark of the runtime's own stops the agent",
        .source = R"(event Go

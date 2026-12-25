@@ -266,6 +266,20 @@ struct Lowerer {
     }
   }
 
+  /// Whether an event may have handlers on more than one rank: on its own and
+  /// on one of an event that it extends.
+  bool severalRanks() const {
+    const auto handlesAny = [](const Decl &owner) {
+      return std::ranges::any_of(owner.members, [](const auto &member) {
+        return member.kind == DeclKind::Handler && member.name == "Event";
+      });
+    };
+    return std::ranges::any_of(program.declarations, [&](const Decl &decl) {
+      return (decl.kind == DeclKind::Event && !decl.names.empty()) ||
+             handlesAny(decl);
+    });
+  }
+
   /// Each goal by its name, as it was declared first.
   std::map<std::string, const Decl *, std::less<>> goals_;
 
@@ -1362,6 +1376,12 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
     return noCell;
   }
   const auto clause = mintClause(host, clauseName, *test, *body, decl.priority);
+  if (decl.kind == DeclKind::Handler && severalRanks())
+    if (const auto rec = varsRecord(arena, core, clause, kClausePosition, true))
+      zigzag::expectWritten(arena.link(
+          *rec, dims().values, DimVector::POS,
+          arena.makeScalarCell(
+              static_cast<std::int64_t>(image.clauses.size()))));
   // A body with statement-position verbs gets the segment spine
   // alongside its spin head — the executor prefers +d.step when the
   // rank is non-empty (§3.8).

@@ -1114,7 +1114,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto sym =
               eventSymbolNamed(arena, core, programRoot, arena.textOf(event)))
         beliefForm = StepMarks::has(arena, *sym, marks.predicate);
-      if (beliefForm && meta.believes(arena.textOf(event), event)) return true;
+      // With a guard, the wake below tests the facts there are.
+      if (beliefForm && field("guard") == noCell &&
+          meta.believes(arena.textOf(event), event))
+        return true;
       if (const auto rec =
               varsRecord(arena, core, intention, "awaitEvent", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
@@ -1781,6 +1784,28 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (const auto n = arena.asInt64(*v)) return *n;
       return 0;
     };
+    // The clauses of one source stand together, each event's in its order;
+    // a clause that was learned comes after those that were declared.
+    const auto positionOf = [&](CellRef clause) -> std::int64_t {
+      if (const auto rec =
+              varsRecord(arena, core, clause, kClausePosition, false))
+        if (const auto v =
+                arena.linked(*rec, core.dims().values, DimVector::POS))
+          if (const auto n = arena.asInt64(*v)) return *n;
+      return std::numeric_limits<std::int64_t>::max();
+    };
+    if (names.size() > 1)
+      for (auto from = clauses.begin(); from != clauses.end();) {
+        const auto to = std::ranges::find_if(
+            from, clauses.end(), [owner = from->second](const auto &each) {
+              return each.second != owner;
+            });
+        std::ranges::stable_sort(from, to, std::ranges::less{},
+                                 [&](const auto &each) {
+                                   return positionOf(each.first);
+                                 });
+        from = to;
+      }
     std::stable_sort(clauses.begin(), clauses.end(),
                      [&](const auto &a, const auto &b) {
                        return priorityOf(a.first) > priorityOf(b.first);
