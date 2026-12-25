@@ -6,9 +6,11 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -168,6 +170,46 @@ TEST(ArenaTrailSinceTest, NamesEachOlderCellWrittenSinceThePosition) {
 TEST(ArenaTrailSinceTest, APositionPastTheEndIsEmpty) {
   Fixture f;
   EXPECT_TRUE(f.arena.trailSince(1000).empty());
+}
+
+/// The journal has every write, the undo of one, and a second one to a cell it
+/// ends on, which its reader may have read to.
+TEST(ArenaWriteJournalTest, HasEveryWriteAndEveryUndo) {
+  Fixture f;
+  const auto m      = f.arena.mark();
+  const auto made   = f.arena.makeScalarCell(std::int64_t{3});
+  const auto writes = f.arena.watchWrites();
+  auto since        = [&, read = writes->end()]() mutable {
+    const std::vector<zigzag::CellRef> cells{
+        writes->cells.begin() +
+            static_cast<std::ptrdiff_t>(read - writes->dropped),
+        writes->cells.end()};
+    read = writes->end();
+    return cells;
+  };
+  const auto write = [&](const zigzag::CellRef cell, const std::uint64_t bits) {
+    zigzag::expectWritten(
+        f.arena.setValueBits(cell, xanadu::ValueKind::Int64, bits));
+  };
+  EXPECT_TRUE(since().empty());
+  // A cell made under the mark is not on the trail.
+  write(made, 4);
+  EXPECT_EQ(since(), std::vector{made});
+  write(made, 5);
+  EXPECT_EQ(since(), std::vector{made});
+  zigzag::expectWritten(f.arena.link(f.older, f.dim, DimVector::POS, made));
+  EXPECT_TRUE(std::ranges::contains(since(), f.older));
+  ASSERT_TRUE(f.arena.release(m));
+  EXPECT_TRUE(std::ranges::contains(since(), f.older));
+}
+
+TEST(ArenaWriteJournalTest, StartsOverPastItsBound) {
+  zigzag::WriteJournal journal;
+  for (std::size_t at = 0; at <= zigzag::WriteJournal::kMaxEntries; ++at)
+    journal.add(zigzag::CellRef{1});
+  EXPECT_EQ(journal.dropped, zigzag::WriteJournal::kMaxEntries);
+  EXPECT_EQ(journal.cells.size(), 1U);
+  EXPECT_EQ(journal.end(), zigzag::WriteJournal::kMaxEntries + 1);
 }
 
 } // namespace

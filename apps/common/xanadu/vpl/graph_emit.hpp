@@ -236,9 +236,13 @@ CellRef countedLoop(LowerContext &ctx, CellRef count,
  * result). If `to` is absent at run time the Value op is a silent no-op:
  * nothing is written and nothing fails (verified on the VM), and the helper
  * emits no guard, so a caller that needs the cell must mint it first. Allocates
- * one opcode; clobbers only the target cell's value.
+ * one opcode; clobbers only the target cell's value. In a program that can
+ * hold another language's values the copy names the cell it was made from as
+ * `origin` says (vortex/origin.hpp).
  */
-void copyValue(LowerContext &ctx, CellRef from, CellRef to);
+void copyValue(
+    LowerContext &ctx, CellRef from, CellRef to,
+    zigzag::vortex::CopyOrigin origin = zigzag::vortex::CopyOrigin::Keep);
 
 /* A register that is true when `slot` names a cell, whatever its value. */
 [[nodiscard]] CellRef namesCell(LowerContext &ctx, CellRef slot);

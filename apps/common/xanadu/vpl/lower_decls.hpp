@@ -561,6 +561,9 @@ CellRef lowerConjunctionDyadic(LowerContext &ctx, const DyadicExpr &expr,
 // ---------------------------------------------------------------------------
 // Other forms.
 // ---------------------------------------------------------------------------
+/// The value of @p dimensions, as a program that did not write them has it.
+CellRef dimensionValue(LowerContext &ctx,
+                       std::vector<zigzag::DirectedDim> dimensions);
 /// A bare dimension `d.1`. A dimension value has no cells, so this returns an
 /// alias register (emit::aliasRegister of a cleared register) on which it calls
 /// ctx.setDimensionValues({dimension, POS}). Today: throws

@@ -105,7 +105,7 @@ struct VqlViewEpochGraphTest : testing::Test {
 
 constexpr const char *sourceReused = "source cell was released and its number "
                                      "reused";
-constexpr const char *viewReused   = "view cell was released and its number "
+constexpr const char *shapeReused  = "shape cell was released and its number "
                                      "reused";
 
 // A handle named by a variable is seen while compiling and refused where a def
@@ -123,10 +123,10 @@ TEST_F(VqlViewEpochGraphTest, AReusedSourceNumberRefusesOnEveryBlindRoute) {
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(sourceReused)) << route;
 }
 
-TEST_F(VqlViewEpochGraphTest, AReusedViewNumberRefusesOnEveryBlindRoute) {
+TEST_F(VqlViewEpochGraphTest, AReusedShapeNumberRefusesOnEveryBlindRoute) {
   repoint("d.vortex.of", reusedNumber());
   for (const auto &[route, query] : blindRoutes)
-    EXPECT_THAT(refusalOf(query), testing::HasSubstr(viewReused)) << route;
+    EXPECT_THAT(refusalOf(query), testing::HasSubstr(shapeReused)) << route;
 }
 
 TEST_F(VqlViewEpochGraphTest, ANumberNamingNoCellSaysSoOnEveryBlindRoute) {
@@ -210,7 +210,7 @@ rebuildHandle(zigzag::ArenaManifold &arena, VQLEngine &engine,
   const auto rebuilt = arena.makeCell("rebuilt");
   zigzag::expectWritten(
       arena.link(rebuilt, dims.marker, false, box(ends->source)));
-  zigzag::expectWritten(arena.link(rebuilt, dims.of, false, box(ends->view)));
+  zigzag::expectWritten(arena.link(rebuilt, dims.of, false, box(ends->shape)));
   ASSERT_TRUE(arena
                   .unlink(source, engine.resolveDimension("d.held"),
                           zigzag::DimVector::POS)
@@ -289,7 +289,7 @@ TEST_F(VqlViewEpochGraphTest, TheWitnessOfAMintedHandleIsItsCellsEpochs) {
         << what;
     EXPECT_EQ(arena.asInt64(*second),
               std::optional{static_cast<std::int64_t>(
-                  arena.epochOfCell(parts->view).value())})
+                  arena.epochOfCell(parts->shape).value())})
         << what;
   };
   const auto carried = engine.execute("##{ d.1 <=> d.priority }");
@@ -307,13 +307,13 @@ TEST_F(VqlViewEpochGraphTest, WrappingAHandleWritesNoOlderCell) {
   const auto edges = [&](const zigzag::CellRef cell) {
     return arena.dimensionsOf(cell).size();
   };
-  const auto viewEdges   = edges(parts->view);
+  const auto viewEdges   = edges(parts->shape);
   const auto sourceEdges = edges(parts->source);
   const auto before      = std::pair{arena.cellCount(), arena.deadLinks()};
   const auto read        = executor.execute("$task/+d.held/+d.1/+d.1/value()");
   ASSERT_TRUE(read.has_value()) << read.error().message;
   EXPECT_FALSE(executor.programRetainedBecause());
-  EXPECT_EQ(edges(parts->view), viewEdges);
+  EXPECT_EQ(edges(parts->shape), viewEdges);
   EXPECT_EQ(edges(parts->source), sourceEdges);
   EXPECT_EQ(std::pair(arena.cellCount(), arena.deadLinks()), before);
 }

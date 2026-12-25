@@ -238,20 +238,19 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
           QueryRefusal(QueryErrorCategory::Unsupported, dims.error().message));
   try {
     return compileOnce(query, options, false);
-  } catch (const ViewDimensionsNeededEarlier &) {
+  } catch (const ViewsMetLater &) {
     // A step was compiled without its guard before the first view was made, so
-    // it would have walked that view's handles as plain cells. Compile again
-    // with the view dimensions named first; the failed attempt's cells are the
-    // program's and go with it.
-    GLEDITOR_LOG_DEBUG("vql.compile",
-                       "recompiling with the view dimensions named first");
+    // it would have walked that view as a plain cell. Compile again with every
+    // step guarded; the failed attempt's cells are the program's and go with
+    // it.
+    GLEDITOR_LOG_DEBUG("vql.compile", "recompiling with steps that ask first");
     return compileOnce(query, options, true);
   }
 }
 
 CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
                                            const CompilationOptions &options,
-                                           const bool nameViewDimensions) {
+                                           const bool viewsMet) {
   zigzag::vortex::AssemblyTransaction transaction(vm_);
   remainingContractEmissions_ = options.maxContractEmissions;
   maxNamedFrameVariants_      = options.limits.maxNamedFrameVariants;
@@ -282,10 +281,12 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   runtimeLensSlots_.clear();
   guardSteps_        = false;
   viewGuardsSkipped_ = false;
-  viewDimensions_.reset();
+  viewsMet_          = viewsMet || viewsMayBeMet(query);
+  viewMarker_.reset();
+  shapeFrames_.reset();
+  shapeFrameOps_ = 0;
+  answeredRules_.clear();
   pathDimensions_.reset();
-  viewRoutines_.reset();
-  if (nameViewDimensions) viewDimensions_ = ensureViewDimensions(core_);
   for (const auto &[name, cells] : options.initialBindings) {
     constantCells_.insert(cells.begin(), cells.end());
     sessionCells_.insert(cells.begin(), cells.end());
@@ -301,8 +302,6 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   reusableFrameDefinitions_.clear();
   frameFreeCaptureNames_.clear();
   frameRefusalReasons_.clear();
-  frameViewSteps_.clear();
-  frameCallees_.clear();
   frameStaticHandles_.clear();
   frameSelfLambdas_.clear();
   readOnlyDefinitions_.clear();
@@ -629,6 +628,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
     refuseShapeCells(stream, shapeUse.consumes
                                  ? shapeUse.use
                                  : "a path anchor, a source or a step");
+  if (path.anchor.kind == AnchorKind::Variable) refuseForeignViews(stream);
   // A predicate filters into fresh program cells, so a handle in front of it
   // would reach the steps as a plain cell with the view dropped.
   if (!path.anchorPredicates.empty()) {

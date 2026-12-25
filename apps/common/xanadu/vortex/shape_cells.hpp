@@ -46,6 +46,15 @@
  *  - a d.vortex.to cell holding a `$name` that was not bound where the shape
  *    was made, which is a binder and not a read.
  *
+ * Two kinds of rule say how a view of a cell is stepped through
+ * (view_cells.hpp) and are read by nothing that tests or copies a cell:
+ *
+ *  - a pivot, whose d.vortex.to cell holds the name of the dimension a step
+ *    goes along instead, with a d.vortex.dim edge of its own to it;
+ *  - a computed rule, which carries one d.vortex.fn edge to a reference to the
+ *    function that answers it, or, where its answer is the same for every cell,
+ *    that value on d.vortex.target.
+ *
  * Nothing says whether a target is a test value or an assignment value: the
  * literal is the same in both uses and the consumer chooses the reading. A
  * handle and each nested shape cell carry the release epoch they were minted
@@ -73,10 +82,12 @@ inline constexpr std::string_view shapeNestedDimension = "d.vortex.nested";
 inline constexpr std::string_view shapeLateDimension   = "d.vortex.late";
 /// A rule's path target: rule -> the path cell it shares (path_cells.hpp).
 inline constexpr std::string_view shapeViaDimension = "d.vortex.via";
+/// A computed rule's function: rule -> one reference to the function, a
+/// closure any language made, which is given a cell and answers its value.
+inline constexpr std::string_view shapeFunctionDimension = "d.vortex.fn";
 
-/// A shape rule's kind, in the text of its kind cell. Pivot and computed rules
-/// keep the view kinds (viewKindPivot, viewKindComputed): they are the same
-/// rules, and a shape value may hold them before it is used as a view.
+/// A shape rule's kind, in the text of its kind cell. The two kinds only a
+/// view reads (viewKindPivot, viewKindComputed) are in view_cells.hpp.
 inline constexpr std::string_view shapeKindDim      = "dim";
 inline constexpr std::string_view shapeKindWildcard = "wildcard";
 inline constexpr std::string_view shapeKindNested   = "nested";
@@ -99,6 +110,7 @@ struct ShapeDimensions {
   zigzag::DimRef nested{};
   zigzag::DimRef late{};
   zigzag::DimRef via{};
+  zigzag::DimRef fn{};
   zigzag::DimRef dim{};
   zigzag::DimRef epoch{};
 };

@@ -154,6 +154,8 @@ struct Context {
   // An `if` or `while` test, which may call another module.
   bool test{false};
   bool readonly{false};
+  // The value a field of an agent, a skill or a behavior starts with.
+  bool starts{false};
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
@@ -1526,13 +1528,16 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
            *signature->imported->sameAs < given.size())
     signature->result = read(given[*signature->imported->sameAs]);
   // A condition may ask another module, itself or through a def that changes
-  // nothing of its own: the call is undone once it answers.
-  const bool undone =
-      context.test &&
-      (signature->imported != nullptr ||
-       (signature->declaration != nullptr && !signature->effect &&
-        changesNothing(*signature->declaration)));
-  if ((context.pure || context.readonly) && !signature->pure && !undone)
+  // nothing of its own: the call is undone once it answers. A literal makes
+  // cells of its own and changes no other, so a field may start as one.
+  const bool allowed =
+      (context.test &&
+       (signature->imported != nullptr ||
+        (signature->declaration != nullptr && !signature->effect &&
+         changesNothing(*signature->declaration)))) ||
+      (signature->imported != nullptr && context.starts &&
+       isLiteralCall(expression));
+  if ((context.pure || context.readonly) && !signature->pure && !allowed)
     report(DiagnosticCode::ImpureCondition,
            "called method is not transitively pure", expression.loc);
   if (signature->effect) {
@@ -3006,7 +3011,8 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     env[parameter.name] = {parameter.type, true, 1};
   switch (decl.kind) {
   case DeclKind::Field:
-    context.pure = true;
+    context.pure   = true;
+    context.starts = owner != nullptr;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
                  decl.result.value_or(unknown), decl.loc);

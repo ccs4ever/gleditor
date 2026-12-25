@@ -474,6 +474,11 @@ struct Parser::ShapeSyntax {
       return take(TokenKind::Default);
     case ShapeMark::Computed:
       return parser.peek().text == ":=" && take(TokenKind::Assign);
+    case ShapeMark::Pivot:
+      // `<=` and `>` are verbs elsewhere, which a rule's dimension has none of.
+      return parser.check(TokenKind::Disclose, 1) &&
+             parser.peek().text == "<=" && take(TokenKind::LessEqual) &&
+             take(TokenKind::Disclose);
     }
     return false;
   }
@@ -487,6 +492,9 @@ struct Parser::ShapeSyntax {
     auto out = parser.parseSubExpr();
     if (!out) return std::unexpected(error("a shape rule lacks its value"));
     return out;
+  }
+  static bool plain(const Expr &value) {
+    return dynamic_cast<const ScalarExpr *>(value.get()) != nullptr;
   }
   [[nodiscard]] Expr text(std::string text) const {
     return std::make_shared<ScalarExpr>(location, std::move(text));
@@ -580,8 +588,10 @@ bool Parser::isFunctionAt(const std::size_t open) const {
       if (kind == TokenKind::Semicolon || kind == TokenKind::Colon ||
           kind == TokenKind::Default || kind == TokenKind::Bang)
         return false;
-      if (kind == TokenKind::Dimension && at + 1 < end &&
-          tokens_[at + 1].text == ":=")
+      if (kind == TokenKind::Dimension && at + 2 < end &&
+          (tokens_[at + 1].text == ":=" ||
+           (tokens_[at + 1].text == "<=" &&
+            tokens_[at + 2].kind == TokenKind::Disclose)))
         return false;
     }
     if (first == nullptr) first = &tokens_[at];

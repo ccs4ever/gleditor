@@ -327,7 +327,10 @@ private:
 
   /// The produce contract: `Value produceOut_ := src; Jump produceCont_`.
   /// Emits the two-op fragment and returns its entry.
-  zigzag::CellRef emitProduce(zigzag::CellRef srcCell);
+  /// The value names the cell it was copied from as @p origin says.
+  zigzag::CellRef emitProduce(
+      zigzag::CellRef srcCell,
+      zigzag::vortex::CopyOrigin origin = zigzag::vortex::CopyOrigin::Keep);
   /// The produce of an imported call that is itself an argument of one.
   zigzag::CellRef emitHandOver(zigzag::CellRef srcCell);
   /// emitExpr under a produce context ({out, cont}) that differs from the

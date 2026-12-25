@@ -181,9 +181,10 @@ bool isClosedTraversalFunctorDefault(const ValueExpr &value,
 class DefinitionScanner {
 public:
   DefinitionScanner(TraversalBudget &budget, const DefinitionIndex &definitions,
-                    const ClosedDefaultIndex &closedDefaults)
+                    const ClosedDefaultIndex &closedDefaults,
+                    const std::unordered_set<std::string> *imports = nullptr)
       : budget_(budget), definitions_(definitions),
-        closedDefaults_(closedDefaults) {}
+        closedDefaults_(closedDefaults), imports_(imports) {}
 
   std::optional<std::string> scan(const DefDeclaration &definition) {
     tick(0);
@@ -743,6 +744,18 @@ private:
         tick(0);
         continue;
       }
+      // Another module's routine reads a shape as the cells it is, which one
+      // body can hold for every call of it.
+      if (const auto *shape =
+              std::get_if<std::shared_ptr<ShapeLiteral>>(&argument.kind);
+          shape && *shape && imports_ && imports_->contains(call.name) &&
+          !staticFunctorProgramMode_ && isBodyShape(**shape)) {
+        pointer(*shape, depth + 2,
+                [&](const ShapeLiteral &rules, const std::size_t childDepth) {
+                  bodyShape(rules, scope, childDepth);
+                });
+        continue;
+      }
       ordinaryArgumentValue(argument, scope, depth + 2,
                             ordinaryPathPosition && !literalPosition);
     }
@@ -826,11 +839,67 @@ private:
       refuse("store slice anchors are not reusable frame bodies");
   }
 
+  /// Whether the cells of @p shape are the same for every run of a body but for
+  /// what answers its computed rules, which a run makes for itself.
+  static bool isBodyShape(const ShapeLiteral &shape,
+                          const bool nested = false) {
+    const auto plain = [](const std::shared_ptr<ValueExpr> &value) {
+      return value && std::holds_alternative<ScalarLiteral>(value->kind);
+    };
+    return std::ranges::all_of(shape.rules, [&](const ShapeRule &entry) {
+      if (std::holds_alternative<ShapeWildcard>(entry.rule) ||
+          std::holds_alternative<DimensionPivotRule>(entry.rule))
+        return true;
+      if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule))
+        return plain(fallback->expr);
+      if (std::holds_alternative<VirtualDimensionDefRule>(entry.rule))
+        return !nested;
+      const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
+      if (!rule) return false;
+      if (!rule->targetValue || plain(rule->targetValue)) return true;
+      const auto *inner =
+          std::get_if<std::shared_ptr<ShapeLiteral>>(&rule->targetValue->kind);
+      return inner && *inner && isBodyShape(**inner, true);
+    });
+  }
+
+  /// The parts of a shape isBodyShape() holds for that a run evaluates.
+  void bodyShape(const ShapeLiteral &shape, const Scope &scope,
+                 const std::size_t depth) {
+    readOnlyCandidate_ = false;
+    sequence(shape.rules, depth + 1,
+             [&](const ShapeRule &rule, const std::size_t childDepth) {
+               const auto *computed =
+                   std::get_if<VirtualDimensionDefRule>(&rule.rule);
+               if (!computed || !computed->expr ||
+                   std::holds_alternative<ScalarLiteral>(computed->expr->kind))
+                 return;
+               if (std::holds_alternative<std::shared_ptr<PathLambda>>(
+                       computed->expr->kind)) {
+                 value(*computed->expr, scope, childDepth);
+                 return;
+               }
+               // The expression is the body of a function of the cell.
+               pathLambda(PathLambda{.params = {LambdaParam{.target = true}},
+                                     .body   = computed->expr},
+                          scope, childDepth, true);
+             });
+  }
+
   void projectionShape(const ShapeLiteral &shape, const Scope &scope,
                        const std::size_t depth) {
     // A projection writes: it links its rules' targets into the projected
     // cell, so a definition that applies one is not read-only.
     readOnlyCandidate_ = false;
+    if (!staticFunctorProgramMode_ && isBodyShape(shape) &&
+        std::ranges::any_of(shape.rules, [](const ShapeRule &entry) {
+          return std::holds_alternative<DimensionPivotRule>(entry.rule) ||
+                 std::holds_alternative<VirtualDimensionDefRule>(entry.rule);
+        })) {
+      // A view: what answers its computed rules is made at each run.
+      bodyShape(shape, scope, depth);
+      return;
+    }
     shapeLiteral(shape, scope, depth, true);
     if (!isStaticShapeProjectionSyntax(shape))
       refuse("shape projection is outside the native frame subset");
@@ -1706,6 +1775,7 @@ private:
   TraversalBudget &budget_;
   const DefinitionIndex &definitions_;
   const ClosedDefaultIndex &closedDefaults_;
+  const std::unordered_set<std::string> *imports_;
   std::unordered_map<std::string, std::size_t> functorFormalIndicesByName_;
   std::unordered_map<std::size_t, std::vector<Scope>> functorApplicationScopes_;
   std::unordered_set<std::string> shadowedFunctorFormalNames_;
@@ -1782,9 +1852,15 @@ analyzeFrameEligibility(const QueryExpression &query,
         }
       }
     }
+    std::unordered_set<std::string> imported;
+    for (const auto &declaration : query.imports)
+      for (const auto &name : declaration.names) {
+        budget.tick(1);
+        imported.insert(name.local);
+      }
     for (const auto &definition : query.defs) {
-      DefinitionScanner scanner(budget, definitionsByName,
-                                closedDefaultIndices);
+      DefinitionScanner scanner(budget, definitionsByName, closedDefaultIndices,
+                                &imported);
       const auto reason = scanner.scan(definition);
       freeCaptureSets.emplace(definition.name, scanner.freeCaptureNames());
       requiredDefaultCaptureSets.emplace(

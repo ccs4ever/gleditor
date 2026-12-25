@@ -6,6 +6,7 @@
 #include "common/xanadu/vagent/kept_values.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vortex/function_value.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 #include <algorithm>
@@ -1670,10 +1671,14 @@ private:
       // alias's text is never the +d.name.
       if (ownerRefs_.contains(&expression)) {
         const auto field = capFieldRefs_.find(&expression);
-        return findOp(ownerCell(),
-                      field != capFieldRefs_.end() ? field->second
-                                                   : expression.text,
-                      output, continuation);
+        const std::string name =
+            field != capFieldRefs_.end() ? field->second : expression.text;
+        if (types_.at(&expression) != Scalar::Cell)
+          return findOp(ownerCell(), name, output, continuation);
+        // #FIND answers the cell a Cell names. The reader wants the reference.
+        const auto found = temporary();
+        return findOp(ownerCell(), name, found,
+                      copyValue(output, found, continuation, false));
       }
       const auto source = resolved(expression);
       // A lazy name is evaluated by its first reader, which leaves the value
@@ -2016,6 +2021,37 @@ private:
     }
   }
 
+  /// Whether a Cell of this agent may be a view of a shape: one was made in
+  /// this core, or another module gives or takes cells here.
+  [[nodiscard]] bool viewsMayBeMet() const {
+    return (fragments_ && fragments_->imports &&
+            !fragments_->imports->empty()) ||
+           (fragments_ && fragments_->methods &&
+            std::ranges::any_of(
+                *fragments_->methods,
+                [](const auto &method) {
+                  return std::ranges::any_of(
+                      method.second.parameters, [](const Parameter &parameter) {
+                        return scalarType(parameter.type) == Scalar::Cell;
+                      });
+                })) ||
+           zigzag::vortex::findViewDimensions(core_);
+  }
+
+  /// The frame that steps from a cell or a view, one for the whole program.
+  /// What a `static` operand runs is no part of the program.
+  CellRef cellListFrame() {
+    const bool ofProgram = recordOps_ && compiler_;
+    auto &frames         = ofProgram ? compiler_->shapeFrames() : shapeFrames_;
+    if (!frames) frames.emplace(core_, vm_, "vagent");
+    const auto known      = frames->instructions().size();
+    const auto descriptor = frames->list();
+    if (ofProgram)
+      for (std::size_t i = known; i < frames->instructions().size(); ++i)
+        compiler_->recordProgramOp(frames->instructions()[i]);
+    return descriptor;
+  }
+
   CellRef emitCells(const Expr &expression, CellRef output,
                     CellRef continuation) {
     const auto &path = paths_.at(&expression);
@@ -2060,6 +2096,34 @@ private:
     for (std::size_t i = 0; i < path.steps.size(); ++i) {
       const auto &step = path.steps[i];
       if (!step.create) {
+        // Only a binding may name a view: an agent cannot write its cell id.
+        if (follow && viewsMayBeMet()) {
+          const auto from  = temporary();
+          const auto start = mint(OpcodeKind::CellOfReference);
+          subjectSlot(start);
+          bindOut(start, from);
+          ops.push_back(start);
+          const auto head = temporary();
+          const auto into = mint(OpcodeKind::CellOfReference);
+          bindIn(into, reference(output));
+          bindOut(into, head);
+          ops.push_back(into);
+          const auto way = [this](const bool neg) {
+            return scalar(std::int64_t{neg ? -1 : 1});
+          };
+          const auto list = mint(OpcodeKind::InvokeFrame);
+          bindIn(list, cellListFrame());
+          bindIn(list, from);
+          bindIn(list, textCell(step.dim));
+          bindIn(list, way(step.neg));
+          bindIn(list, textCell(step.filterDim));
+          bindIn(list, step.hasFilter ? way(step.filterNeg)
+                                      : scalar(std::int64_t{0}));
+          bindIn(list, head);
+          bindOut(list, output);
+          ops.push_back(list);
+          continue;
+        }
         const auto op = mint(OpcodeKind::Linked);
         subjectSlot(op);
         bindIn(op, dimConstant(step.dim));
@@ -3289,6 +3353,7 @@ private:
   // a list of them.
   std::unordered_set<const Expr *> severalCalls_;
   std::optional<CellRef> listFrame_;
+  std::optional<zigzag::vortex::ShapeFrames> shapeFrames_;
   // The arguments that are an import's name, passed on as the function it is.
   // Preflight says which: a block's locals, which may have the same name, are
   // out of scope when its code is emitted.

@@ -835,6 +835,8 @@ struct Parser::ShapeSyntax {
       return take({TokenKind::Scan, TokenKind::Colon});
     case ShapeMark::Computed:
       return take({TokenKind::Assign});
+    case ShapeMark::Pivot:
+      return take({TokenKind::LessEqual, TokenKind::Greater});
     }
     return false;
   }
@@ -844,6 +846,14 @@ struct Parser::ShapeSyntax {
     return parser.take().text;
   }
   std::expected<Expr, Error> value() { return parser.expression(); }
+  static bool plain(const Expr &value) {
+    // A sign before a number, or a `not` before a truth value.
+    if (value->kind == ExprKind::Unary &&
+        (value->text == "-" || value->text == "not"))
+      return plain(value->children.front());
+    return value->kind == ExprKind::Integer || value->kind == ExprKind::Float ||
+           value->kind == ExprKind::String || value->kind == ExprKind::Boolean;
+  }
   [[nodiscard]] Expr text(std::string text) const {
     return parser.make(ExprKind::String, loc, std::move(text));
   }

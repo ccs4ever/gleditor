@@ -52,16 +52,20 @@ enum class LazyMode : std::int64_t {
 /// Added to a LazyMode in the same operand, by a language whose variables hold
 /// a value as a cell's own content (Vicon, VAgent), and so hold a term or a
 /// lazy value as a reference to it. With lazyHeldOperand an operand that holds
-/// such a reference stands for what it names; with lazyHeldResult the result
-/// is written the same way: a scalar as itself, anything else as a reference.
-/// With lazyKeep nothing is evaluated: the result is the operand as it is, a
-/// scalar in a cell of its own, for a use the operand's cell does not outlive.
-/// It may have several results, each given the value. With lazyHeldResult that
-/// is how a frame opens the locals that ops write the content of: a frame's
-/// locals start as registers that name no cell.
+/// such a reference stands for what it names; with lazyHeldResult the result is
+/// written the same way: a scalar as itself, anything else as a reference. With
+/// lazyKeep nothing is evaluated: the result is the operand as it is, a scalar
+/// in a cell of its own, for a use the operand's cell does not outlive. It may
+/// have several results, each given the value. With lazyHeldResult that is how
+/// a frame opens the locals that ops write the content of: a frame's locals
+/// start as registers that name no cell. With lazyNamesOrigin beside
+/// lazyHeldResult, a scalar written as itself also names the cell it was in
+/// (origin.hpp), as a value another language answered; one that a lazy value
+/// came to does so anyway. Beside lazyKeep, the fresh cell of a scalar does.
 inline constexpr std::int64_t lazyHeldOperand = 2;
 inline constexpr std::int64_t lazyHeldResult  = 4;
 inline constexpr std::int64_t lazyKeep        = 8;
+inline constexpr std::int64_t lazyNamesOrigin = 16;
 
 /// A cell that is a lazy value.
 struct LazyCell {

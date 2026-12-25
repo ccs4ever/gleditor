@@ -7,8 +7,9 @@
  *
  *  - `n ⍳ d.k` appends N cells (values 1..N) after the tail of H's rank along
  *    d.k and yields a register holding the first of them; the oracle did the
- *    same. `⍳ n` does the same behind a private anchor cell on d.1, so each
- *    site owns a chain of its own.
+ *    same. `n ⍳ -d.k` appends them before its head, the first nearest H. `⍳ n`
+ * does the same behind a private anchor cell on d.1, so each site owns a chain
+ * of its own.
  *  - `⍴ A` mints a rank of valence(A) cells on d.1 whose values are the
  *    extents of A along its axes; a valence is static, an extent is walked.
  *
@@ -64,31 +65,31 @@ std::int64_t asValue(DimVector direction) {
 }
 
 // Link read form: the cell after `from`, or an absent register.
-CellRef readNext(LowerContext &ctx, CellRef from, DimRef dimension) {
+CellRef readNext(LowerContext &ctx, CellRef from, DirectedDim axis) {
   const auto read = ctx.emitOp(OpcodeKind::Link, "#IOTA_FIRST");
   ctx.emitInput(read, from);
-  ctx.emitInput(read, dimension);
-  ctx.emitInputConstant(read, asValue(DimVector::POS));
+  ctx.emitInput(read, axis.dim);
+  ctx.emitInputConstant(read, asValue(axis.dir));
   const auto out = ctx.core().arena().makeCell();
   ctx.emitOutput(read, out);
   return out;
 }
 
-// Appends `count` cells valued 1..count after the tail of the rank that
-// starts at `anchor` on `dimension`; returns a register for the first one.
+// Appends `count` cells valued 1..count after the end, along `axis`, of the
+// rank that `anchor` is on; returns a register for the first one.
 CellRef mintIota(LowerContext &ctx, CellRef count, CellRef anchor,
-                 DimRef dimension) {
+                 DirectedDim axis) {
   auto &arena = ctx.core().arena();
   // A non-integer computed count is not checked yet (open item).
   assertNotNegative(ctx, count, "#IOTA_NONNEGATIVE", kIotaNegativeRuntime);
   // The destination rank is open at its tail by design: no stop.
   const auto tail =
-      emit::extreme(ctx, anchor, dimension, DimVector::POS, std::nullopt);
+      emit::extreme(ctx, anchor, axis.dim, axis.dir, std::nullopt);
   // The register `tail` is advanced by every mint, so the old tail is kept
   // to find the first new cell afterwards.
   const auto before = emit::aliasRegister(ctx, tail);
   emit::countedLoop(ctx, count, [&](CellRef index) {
-    const auto fresh = emit::mintAfter(ctx, tail, dimension, DimVector::POS);
+    const auto fresh = emit::mintAfter(ctx, tail, axis.dim, axis.dir);
     // An Add writes a plain integer; a Value/Link output could turn the number
     // into a cell reference once it equals a live cell id.
     const auto number = arena.makeCell();
@@ -98,12 +99,12 @@ CellRef mintIota(LowerContext &ctx, CellRef count, CellRef anchor,
     ctx.emitOutput(step, number);
     emit::copyValue(ctx, number, fresh);
   });
-  return readNext(ctx, before, dimension);
+  return readNext(ctx, before, axis);
 }
 
-CellRef finishIota(LowerContext &ctx, CellRef first, DimRef dimension,
+CellRef finishIota(LowerContext &ctx, CellRef first, DirectedDim axis,
                    CellRef count) {
-  ctx.rankAxes()[first] = {DirectedDim{dimension, DimVector::POS}};
+  ctx.rankAxes()[first] = {axis};
   const std::array inputs{count};
   emit::mergeRankInputDependencies(ctx, first, inputs);
   return first;
@@ -135,11 +136,11 @@ CellRef compileCount(LowerContext &ctx, const std::shared_ptr<AstNode> &node) {
 } // namespace
 
 Maybe lowerIotaMonadic(LowerContext &ctx, const MonadicExpr &expr) {
-  const auto count     = compileCount(ctx, expr.right());
-  const auto dimension = ctx.resolveDimension(kDefaultDimension);
-  const auto anchor    = ctx.core().arena().makeCell();
-  return finishIota(ctx, mintIota(ctx, count, anchor, dimension), dimension,
-                    count);
+  const auto count = compileCount(ctx, expr.right());
+  const DirectedDim axis{ctx.resolveDimension(kDefaultDimension),
+                         DimVector::POS};
+  const auto anchor = ctx.core().arena().makeCell();
+  return finishIota(ctx, mintIota(ctx, count, anchor, axis), axis, count);
 }
 
 Maybe lowerRhoMonadic(LowerContext &ctx, const MonadicExpr &expr) {
@@ -154,9 +155,10 @@ Maybe lowerRhoMonadic(LowerContext &ctx, const MonadicExpr &expr) {
   // A scalar has no axes to measure, so its shape is an empty rank-1 array:
   // a register no link reaches, which the executor reads as length zero.
   if (axes == nullptr || axes->empty()) {
-    const auto dimension = ctx.resolveDimension(kDefaultDimension);
-    const auto empty = readNext(ctx, ctx.core().arena().makeCell(), dimension);
-    ctx.rankAxes()[empty] = {DirectedDim{dimension, DimVector::POS}};
+    const DirectedDim axis{ctx.resolveDimension(kDefaultDimension),
+                           DimVector::POS};
+    const auto empty      = readNext(ctx, ctx.core().arena().makeCell(), axis);
+    ctx.rankAxes()[empty] = {axis};
     return empty;
   }
 
@@ -190,11 +192,12 @@ CellRef lowerIotaDyadic(LowerContext &ctx, const DyadicExpr &expr) {
   const auto *dimExpr =
       expr.right() ? dynamic_cast<const DimensionExpr *>(expr.right().get())
                    : nullptr;
-  if (dimExpr == nullptr || dimExpr->negward()) refuse(kIotaDimension);
-  const auto count     = compileCount(ctx, expr.left());
-  const auto dimension = ctx.resolveDimension(dimExpr->name());
-  return finishIota(ctx, mintIota(ctx, count, ctx.core().home(), dimension),
-                    dimension, count);
+  if (dimExpr == nullptr) refuse(kIotaDimension);
+  const auto count = compileCount(ctx, expr.left());
+  const DirectedDim axis{ctx.resolveDimension(dimExpr->name()),
+                         dimExpr->negward() ? DimVector::NEG : DimVector::POS};
+  return finishIota(ctx, mintIota(ctx, count, ctx.core().home(), axis), axis,
+                    count);
 }
 
 } // namespace xanadu::vpl::lower

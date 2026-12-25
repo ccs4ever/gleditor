@@ -128,7 +128,9 @@ one overloaded primitive, `link`, distinguished by whether a `target` was passed
      `[offset, offset + length)` of the clone rank's master and returns **`cell`**, so a path can
      carry on through a write — `$path/value("foo")/d.bar%`. A write lands on the **clone rank's
      master**, which is what every cell on that rank reads, so one write is instantly visible from
-     all of them with nothing copied and nothing aliased.
+     all of them with nothing copied and nothing aliased. A write of the whole content may take one
+     operand more, which has the cell name the one the content was copied from (`origin.hpp`, §7.2
+     `std:shape`); any other write lets go of it.
 
    **Why one primitive rather than `get` and `set`.** `link` earns its single-primitive status
    because read, allocate, break and literal-target all answer one question — *which cell is on the
@@ -1126,19 +1128,24 @@ section specifies:
    | `has_value(dim, value)`                                 | ... that leads to this value, to a cell of this shape or by this path | `{ +d.x: v }`             |
    | `lacks(dim)`                                            | the shape of a cell with no such link either way                      | `{ !d.x }`                |
    | `fallback(dim, value)`                                  | a link that `apply` makes only where there is none                    | `{ +d.x ?: v }`           |
+   | `pivot(dim, dim)`                                       | in a view, the first dimension goes along the second                  | `{ d.x <=> d.y }`         |
+   | `computed(dim, function)`                               | in a view, a step there answers the function of the cell              | `{ +d.x := f }`           |
+   | `constant(dim, value)`                                  | ... or this value                                                     | `{ +d.x := 3 }`           |
    | `combine(shape, shape)`                                 | the shape with the rules of both, in order                            | `{ $a, $b }`              |
    | `wildcard("*")`, `wildcard("!*")`                       | the shape that keeps any link, or that allows none                    | `{ * }`, `{ !* }`         |
    | `open(shape)`, `exact(shape)`                           | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
    | `dimension(dim)`                                        | the dimension's own cell                                              |                           |
    | `step(dim)`                                             | a path of one step                                                    | `/+d.x`                   |
    | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
-   | `join(path, path)`                                      | the path of the steps of both                                         | `/+d.x/+d.y`              |
+   | `join(path, path)`                                      | the path of the steps of both; a dimension is one step                | `/+d.x/+d.y`              |
    | `holds(cell, shape)`                                    | whether the cell has the shape                                        | `[$s]`                    |
    | `select(cells, shape)`                                  | those of the cells that have it                                       | `$cells[$s]`              |
    | `first(cell, shape, dim)`                               | the first cell after it along `dim` that has it                       |                           |
    | `apply(cells, shape)`                                   | the cells, given the links the shape names                            | `apply_shape`             |
    | `project(cells, shape)`                                 | copies of the cells with the links the shape keeps                    | `project`                 |
-   | `reach(cells, path)`                                    | the cells the path leads to from them                                 | `$cells/$p`               |
+   | `reach(cells, path)`                                    | the cells the path, or one step of a dimension, leads to from them    | `$cells/$p`               |
+   | `view(cell, shape)`                                     | the cell seen through the shape                                       | `$c{ ... }`               |
+   | `source(cell)`                                          | the cell a view is over, through any others; another cell is itself   |                           |
 
    A shape or path never changes once made: `combine` and `join` copy what they are given. What a
    shape says of a cell is decided by the opcodes `ShapeHolds`, `ApplyShape`, `ShapeProject` and
@@ -1146,12 +1153,50 @@ section specifies:
    own is held to the VM's (`VortexVM::setShapeLimits`, from the settings `vortex.shape.max_rules`,
    `vortex.shape.max_depth` and `vortex.path.max_steps`).
 
-   A shape and a path are passed on whole by every language. A cell that `apply` or `project`
-   answers keeps its links where the call is itself the argument of another. A name of Vicon, VLACE
-   or VPL keeps the value of the cell and not its links, so there `reach(apply(c, s), p)` finds what
-   `s` added and `d := apply(c, s)` followed by `reach(d, p)` does not. In VLACE, import `apply`
-   with the signature `"_ _ -> _"`, which answers the cell and not a list. In Vprolog, go on with
-   the cell `apply` answers, not with the one it was given.
+   A shape and a path are passed on whole by every language, and so is a cell with its links. Vicon,
+   VLACE and VPL keep a value in a cell of their own; one that is a copy of what a call answered
+   names that cell on `+d.vortex.origin`, by a reference (`origin.hpp`), and a call gets the cell
+   named and not the copy. So `d := apply(c, s)` followed by `reach(d, p)` finds what `s` added, in
+   a variable, a parameter, an element of an array or a list alike. A name that is given another
+   value, or a value computed from it (`d + 0`), stands for no cell but its own; so does a copy
+   whose original has been given another value since. In VLACE, import `apply` with the signature
+   `"_ _ -> _"`, which answers the cell and not a list. A call of a Vicon or Vprolog routine that
+   collects every answer undoes what the routine did, and makes the cells it answers again with
+   their links; what it changed about a cell that was there before, such as `apply(c, s)` of its
+   parameter `c`, stays undone.
+
+   **Views.** `view(c, s)` answers a cell of its own that holds the value of `c`, and names `c` and
+   `s` on `+d.vortex.view` and `+d.vortex.of` (`view_cells.hpp`). It gives `c` no link and copies
+   none, so a later change of `c` shows in it. A step from a view asks its shape first:
+
+   - A pivot, `d.x <=> d.y`, goes along `d.y` when asked for `d.x`, the way it was asked. It is one
+     way: `d.y` itself is seen only when a rule shows it.
+   - A computed rule, `+d.x := f`, calls `f` with the cell the view is over at each step, and
+     nothing is kept. An `f` that answers nothing gives no cell, and one that answers twice is
+     refused. `f` may be a function of any language.
+   - `+d.x ?: v` shows the link of the cell, or a fresh copy of `v` where it has none.
+   - `+d.x` shows a link and `!d.x` hides one, either way. The last rule about a dimension decides,
+     so `+d.x` after a pivot or a function of `d.x` shows the cell's own link again. A shape with
+     either of the two, or with a default, hides every dimension it does not name, unless `*` keeps
+     them. `+d.x: v` is refused, as a view writes nothing.
+
+   The cells a step reaches are seen through the same shape, but for a computed value and a default,
+   which are no part of what the view is over. A view over a view asks both. `reach`, `first`,
+   `select`, `holds` and `along`, VQL's paths, VLACE's `linked` and VAgent's `cells"..."` all step
+   so; VPL's own axis verbs do not, so VPL uses `reach`. `holds` and `select` cannot say of a view
+   what `*`, `!*` or the empty shape ask, which other links it has, and refuse them by name. VQL's
+   writes and VLACE's `setLink` go to the cell below, along the dimension a pivot leads to, and
+   `setLink` links to the cell below one that was reached; a write to a computed or a hidden
+   dimension is refused. `apply` and `project` work on a cell's own links, of which a view has none,
+   so they refuse one by name: they are given `source(v)`. The edits of `std:zigzag` act on the cell
+   they are given, whichever it is. A view that a call answers may outlive what the call made: it
+   takes the cell it is over with it, links and all. These steps are frames (`shape_frames.hpp`)
+   that the library installs and that a compiler puts into its own program, so there is one text of
+   them.
+
+   A mask does not count what a cell carries for others' sake: the link of a logic variable bound to
+   it, and a copy's to its original. So `{!*}` is true of a cell only a Vprolog variable names, and
+   a closed `apply` leaves the variable bound.
 
    **Literals.** The other five languages write a shape in braces and a dimension by its name, as
    VQL does. A literal is calls of this library, which the parser puts there, so it needs no import
@@ -1168,15 +1213,28 @@ section specifies:
    The rules are `+d.x`, `-d.x` and `~d.x` (a link that way, or either way), `!d.x` (no link), `*`
    and `!*`, `+d.x: v` (a link to a value, a shape or a path's end) and `+d.x ?: v` (what `apply`
    links where there is nothing). An expression that is no rule is a shape whose rules are added, so
-   `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. A pivot (`<=>`) and a computed dimension
-   (`:=`) are VQL's alone; another language computes the value, `+d.n: n + 1`.
+   `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. `d.x <=> d.y` is a pivot and `+d.x := f` a
+   computed dimension. They are for a view: elsewhere a pivot is refused, and a computed rule stands
+   for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links it. In
+   the shape of a neighbour, `f` is asked of the neighbour.
+   What follows `:=` is a function of the cell, or a literal value:
+
+   | Language | A view, with `total` a function of the program                   |
+   | -------- | ---------------------------------------------------------------- |
+   | VQL      | `$t{ d.1 <=> d.priority, +d.total := ./+d.spent/value() + 1 }`   |
+   | Vicon    | `view(t, { d.1 <=> d.priority, +d.total := total })`             |
+   | Vprolog  | `view(T, { d.1 <=> d.priority, +d.total := total }, V)`          |
+   | VLACE    | `view t { d.1 <=> d.priority, +d.total := fn c => total c + 1 }` |
+   | VPL      | `view[t; { d.1 <=> d.priority; +d.total := {1 + total ⍵} }]`     |
+   | VAgent   | `view(t, { d.1 <=> d.priority, +d.total := total })`             |
 
    Outside braces `d.x`, and `+d.x`, is the dimension's own cell. `-d.x` and `~d.x` are a path of
    one step, which holds that cell and the way along it, so `reach(c, -d.x)` and `join` take them as
-   they are and each routine above takes them as a dimension. The name follows `d.` directly, and a
-   sign the `d`. Only in VAgent is `d` itself reserved; elsewhere a variable may still be called
-   that. `shape_literal.hpp` reads the rules for all five, and each language's own document says
-   where its grammar meets them.
+   they are and each routine above takes them as a dimension. The other way round, `reach` and
+   `join` take a dimension for the path of one step along it: `reach(c, d.x)`. The name follows `d.`
+   directly, and a sign the `d`. Only in VAgent is `d` itself reserved; elsewhere a variable may
+   still be called that. `shape_literal.hpp` reads the rules for all five, and each language's own
+   document says where its grammar meets them.
 
    VQL writes out the rules of a shape it saw being made. Any other, such as one the library or
    another language made, is tested by its cells when the query runs: `[$s]`, `[f(x)]` and the
@@ -1254,7 +1312,8 @@ VortexVM incorporates eight dedicated logic opcodes implementing the Vlog instru
 1. **`#MAKE_TERM` (`OpcodeKind::MakeTerm`)**: Constructs a compound term cell with functor and
    arguments chained along `+d.grab` and `+d.step`. Clones repeated or pre-linked variables along
    `d.clone` to prevent spatial link collisions.
-1. **`#DEREF` (`OpcodeKind::Deref`)**: Resolves the clone master along `-d.clone`.
+1. **`#DEREF` (`OpcodeKind::Deref`)**: Answers what the input cell stands for: the clone master
+   along `-d.clone`, or the cell that one was copied from (`origin.hpp`, `std:shape` in §7.2).
 1. **`#CHOICE` (`OpcodeKind::Choice`)**: Takes an arena snapshot (`mark()`) and pushes a choice
    point frame recording the alternative target opcode.
 1. **`#FAIL` (`OpcodeKind::Fail`)**: Triggers immediate backtracking to the most recent choice

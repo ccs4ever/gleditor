@@ -30,6 +30,7 @@
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/signed_call.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vlace {
@@ -888,6 +889,12 @@ bool isImportedView(LowerContext &ctx, const std::string_view name) {
   const auto &foreign = modules(ctx).foreign;
   const auto found    = foreign.find(name);
   return found != foreign.end() && found->second.view;
+}
+
+bool viewsMayBeMet(LowerContext &ctx) {
+  const auto &state = modules(ctx);
+  return state.building || !state.foreign.empty() ||
+         zigzag::vortex::findViewDimensions(ctx.core());
 }
 
 Lowered<Operand> lowerPredicate(LowerContext &ctx, const std::string_view name,

@@ -69,7 +69,30 @@ Parser::IsValue importedValues(const zigzag::vortex::VortexVM &vm) {
 void VPLCompiler::resolveImports(const Program &program) {
   importedVerbs_.clear();
   importRequests_.clear();
-  for (const auto &declaration : program.imports()) {
+  auto declarations = program.imports();
+  // What another language gets for a dimension with a '-' is made by a routine,
+  // which the program imports when it writes one, not when an earlier program
+  // did.
+  const auto isNegward = [](const auto &named) {
+    return std::ranges::any_of(named.second,
+                               [](const zigzag::DirectedDim &each) {
+                                 return each.dir == zigzag::DimVector::NEG;
+                               });
+  };
+  if (!declarations.empty() &&
+      std::ranges::any_of(varDimensionValues_, isNegward)) {
+    ShapeRoutines routines;
+    const auto step = routines.use("step");
+    if (std::ranges::none_of(declarations, [&](const auto &declaration) {
+          return std::ranges::any_of(declaration.names, [&](const auto &name) {
+            return name.local == step;
+          });
+        }))
+      declarations.push_back({.modulePath = std::string{shapeModulePath},
+                              .names      = routines.imports(),
+                              .location   = declarations.front().location});
+  }
+  for (const auto &declaration : declarations) {
     for (const auto &imported : declaration.names) {
       const auto &name = imported.local;
       const abi::CalleeRequest request{.path     = declaration.modulePath,
@@ -122,6 +145,7 @@ zigzag::CellRef VPLCompiler::functionOf(const abi::FunctionForm &form) {
 namespace {
 
 using zigzag::CellRef;
+using zigzag::vortex::CopyOrigin;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::RoutineAssembler;
 
@@ -264,8 +288,18 @@ void append(LowerContext &ctx, CellRef item, CellRef stream) {
   ctx.emitOutput(op, stream);
 }
 
+// The one output of the op `kind` over `in`, in a fresh register.
+CellRef computed(LowerContext &ctx, OpcodeKind kind, std::string_view label,
+                 std::initializer_list<CellRef> in) {
+  const auto op = ctx.emitOp(kind, label);
+  for (const CellRef cell : in) ctx.emitInput(op, cell);
+  const auto out = ctx.core().arena().makeCell();
+  ctx.emitOutput(op, out);
+  return out;
+}
+
 /// append() of what a cell of an array is to another language: the term it
-/// stands for, or itself.
+/// stands for, the cell it was copied from (vortex/origin.hpp), or itself.
 void appendCell(LowerContext &ctx, CellRef cell, CellRef stream) {
   if (!ctx.mayHoldTerms()) {
     append(ctx, cell, stream);
@@ -279,18 +313,9 @@ void appendCell(LowerContext &ctx, CellRef cell, CellRef stream) {
   append(ctx, term, stream);
   emit::branchAlways(ctx, done, "#IMPORT_PASS_DONE");
   emit::placeLabel(ctx, plain);
-  append(ctx, cell, stream);
+  append(ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_PASS_ORIGINAL", {cell}),
+         stream);
   emit::placeLabel(ctx, done);
-}
-
-// The one output of the op `kind` over `in`, in a fresh register.
-CellRef computed(LowerContext &ctx, OpcodeKind kind, std::string_view label,
-                 std::initializer_list<CellRef> in) {
-  const auto op = ctx.emitOp(kind, label);
-  for (const CellRef cell : in) ctx.emitInput(op, cell);
-  const auto out = ctx.core().arena().makeCell();
-  ctx.emitOutput(op, out);
-  return out;
 }
 
 CellRef textConstant(LowerContext &ctx, const std::string_view text) {
@@ -441,11 +466,13 @@ void mintAnswer(LowerContext &ctx, const std::string &name,
   // A list that turns out to have no end after some elements is a term of its
   // own; no language makes one, so its elements stand before it.
   forEachElement(ctx, item, single, [&](CellRef element) {
-    std::ignore = mintValue(ctx, result, heldAs(ctx, name, element));
+    std::ignore =
+        mintValue(ctx, result, heldAs(ctx, name, element), CopyOrigin::Name);
   });
   emit::branchAlways(ctx, done, "#IMPORT_LIST_SPREAD");
   emit::placeLabel(ctx, single);
-  std::ignore = mintValue(ctx, result, heldAs(ctx, name, item));
+  std::ignore =
+      mintValue(ctx, result, heldAs(ctx, name, item), CopyOrigin::Name);
   emit::placeLabel(ctx, done);
 }
 
@@ -478,7 +505,7 @@ CellRef matrixOfStream(LowerContext &ctx, const std::string &name,
   forEachElement(ctx, rows, broken, [&](CellRef row) {
     beginRow(ctx, lattice);
     forEachElement(ctx, row, broken, [&](CellRef item) {
-      mintInRow(ctx, lattice, heldAs(ctx, name, item));
+      mintInRow(ctx, lattice, heldAs(ctx, name, item), CopyOrigin::Name);
     });
     const auto later = emit::mintLabel(ctx, "#IMPORT_LATER_ROW");
     const auto known = emit::mintLabel(ctx, "#IMPORT_WIDTH_KNOWN");
@@ -1032,7 +1059,7 @@ CellRef foldStream(LowerContext &ctx, const std::string &name, const Verb &verb,
 CellRef inFreshCell(LowerContext &ctx, CellRef value) {
   const auto cell = computed(ctx, OpcodeKind::BoxScalar, "#IMPORT_CELL",
                              {textConstant(ctx, "")});
-  emit::copyValue(ctx, value, cell);
+  emit::copyValue(ctx, value, cell, CopyOrigin::Name);
   return cell;
 }
 
@@ -1059,7 +1086,8 @@ CellRef heldLazily(LowerContext &ctx, const std::string &name,
   ctx.emitInputConstant(
       hold, static_cast<std::int64_t>(zigzag::vortex::LazyMode::Trap) |
                 zigzag::vortex::lazyHeldOperand |
-                zigzag::vortex::lazyHeldResult);
+                zigzag::vortex::lazyHeldResult |
+                zigzag::vortex::lazyNamesOrigin);
   ctx.emitOutput(hold, held);
   ctx.markLazyList(held, name);
   emit::mergeRankInputDependencies(ctx, held, operands);
@@ -1138,7 +1166,8 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
                       single, "#LAZY_LIST_IF_LIST");
   // An array holds what an element is, so all of it is evaluated.
   force(OpcodeKind::ForceDeep, "#LAZY_LIST_ELEMENT", head, element);
-  std::ignore = mintValue(ctx, result, heldAs(ctx, verb, element));
+  std::ignore =
+      mintValue(ctx, result, heldAs(ctx, verb, element), CopyOrigin::Name);
   took();
   // The tail is evaluated only for another element.
   if (left)
@@ -1157,7 +1186,8 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
                       single, "#LAZY_LIST_IF_NIL");
   emit::branchAlways(ctx, end, "#LAZY_LIST_NIL");
   emit::placeLabel(ctx, single);
-  std::ignore = mintValue(ctx, result, heldAs(ctx, verb, current));
+  std::ignore =
+      mintValue(ctx, result, heldAs(ctx, verb, current), CopyOrigin::Name);
   took();
   emit::placeLabel(ctx, end);
   if (left)
@@ -1285,7 +1315,7 @@ Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
     walkAxis(ctx, operand, operand, 0, extents, [&](const CellRef row) {
       beginRow(ctx, lattice);
       walkAxis(ctx, operand, row, 1, extents, [&](const CellRef item) {
-        mintInRow(ctx, lattice, answered(item));
+        mintInRow(ctx, lattice, answered(item), CopyOrigin::Name);
       });
       endRow(ctx, lattice);
     });
@@ -1299,7 +1329,7 @@ Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
     return inFreshCell(ctx, answered(firstOf(ctx, items).first));
   const auto result = beginResult(ctx, ctx.resolveDimension(kResultDimension));
   forEachIn(ctx, items, [&](CellRef item) {
-    std::ignore = mintValue(ctx, result, answered(item));
+    std::ignore = mintValue(ctx, result, answered(item), CopyOrigin::Name);
   });
   return finishRank(ctx, result, std::array{operand});
 }
@@ -1319,7 +1349,8 @@ Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
   forEachIn(ctx, items, [&](CellRef item) {
     append(ctx, item, prefix);
     std::ignore = mintValue(
-        ctx, result, heldAs(ctx, name, foldStream(ctx, name, verb, prefix)));
+        ctx, result, heldAs(ctx, name, foldStream(ctx, name, verb, prefix)),
+        CopyOrigin::Name);
   });
   return finishRank(ctx, result, std::array{operand});
 }

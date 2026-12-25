@@ -126,7 +126,9 @@ CellRef lowerOuterProductDyadic(LowerContext &ctx, const DyadicExpr &,
                 imported
                     ? importedPairAnswer(ctx, imported->name(), lItem, rItem)
                     : emitScalarDyadic(ctx, verbExpr->verb(), *scalarVerb,
-                                       lItem, rItem));
+                                       lItem, rItem),
+                imported ? zigzag::vortex::CopyOrigin::Name
+                         : zigzag::vortex::CopyOrigin::Keep);
     });
     endRow(ctx, lattice);
   });

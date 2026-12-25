@@ -214,6 +214,13 @@ struct ModuleGate {
                                                 const ModuleDimensions &dims,
                                                 CellRef module);
 
+/// The type a fragment's parameter record names for one that takes a cell: a
+/// caller gives a reference to it, and the links of the cell come along.
+inline constexpr std::string_view cellParameterType = "Cell";
+/// Which parameters of the fragment @p head are of that type, in order.
+[[nodiscard]] std::vector<bool> cellParameters(const VortexCore &core,
+                                               CellRef head);
+
 /// The fragment head an export's entry names: the entry itself when it
 /// carries the `+d.values` descriptor RunCall reads (§9.1 form C).
 [[nodiscard]] Result<RoutineDescriptor> deriveFragment(const VortexCore &core,

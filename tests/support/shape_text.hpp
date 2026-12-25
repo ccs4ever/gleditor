@@ -69,6 +69,10 @@ shapeRules(const zigzag::vortex::VortexCore &core,
           zigzag::vortex::readDimensionEdge(arena, dims->dim, rule, "a rule")
               ? " edge"
               : " broken";
+    if (const auto to = arena.linked(rule, dims->to, DimVector::POS))
+      line += " to " + arena.textOf(*to) +
+              (arena.linked(*to, dims->dim, DimVector::POS) ? " edge" : "");
+    if (arena.linked(rule, dims->fn, DimVector::POS)) line += " function";
     if (const auto inner = zigzag::vortex::nestedShapeOf(arena, *dims, rule)) {
       line += " {";
       for (const auto &nested : shapeRules(core, inner->shape))

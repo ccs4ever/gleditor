@@ -500,9 +500,9 @@ TEST_F(VQLReclaimViewTest,
   const auto held = engine.getVariable("v").front();
   const auto now  = viewEndsOf(arena, *dims, held);
   ASSERT_TRUE(now.has_value());
-  // The view the handle names moved with it: the box was rewritten, and the
+  // The shape the view names moved with it: the box was rewritten, and the
   // witness taken for the cell's new epoch rather than the old one.
-  EXPECT_NE(now->view, parts->view);
+  EXPECT_NE(now->shape, parts->shape);
   EXPECT_EQ(arena.textOf(now->source), "task");
   EXPECT_TRUE(viewHandleIsFresh(arena, *dims, held, *now));
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "low");

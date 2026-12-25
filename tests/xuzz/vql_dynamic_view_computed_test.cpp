@@ -1,6 +1,6 @@
-// Q-VIEW-B: a computed dimension of a dynamic view is lowered into the step
-// taken on the view's handle, so it is evaluated against the source each time
-// the view is traversed. What cannot be lowered refuses by name.
+// Q-VIEW-B: a computed dimension of a dynamic view is a function of the cell,
+// kept with the view, so it is evaluated against the source each time the view
+// is traversed, by whoever steps through it.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -93,15 +93,15 @@ TEST_F(VQLDynamicViewComputedTest, LiteralAndCountExpressionsLower) {
   EXPECT_EQ(arena.asInt64(count.front()), 2);
 }
 
-TEST_F(VQLDynamicViewComputedTest, ComputedCellIsAFreshCopyNotASourceCell) {
-  bindView("v", "{ +d.first := ./+d.owner }");
+TEST_F(VQLDynamicViewComputedTest, AComputedStepLeavesTheView) {
+  bindView("v", "{ +d.first := ./+d.owner, d.1 <=> d.priority }");
   const auto reached = engine.execute("$v/+d.first");
   ASSERT_EQ(reached.size(), 1u);
   EXPECT_EQ(arena.textOf(reached.front()), "Alice");
-  // The oracle answers a fresh cell holding the value, never the linked cell,
-  // so a walk from it would find none of the source's links; the lowering
-  // refuses that walk instead of answering it.
-  expectRefusal("$v/+d.first/+d.priority", "after computed dimension");
+  // What the function answers is no part of the view: a step from it is a
+  // step from that cell.
+  engine.execute("$task/+d.owner/+d.1%\"desk\"");
+  EXPECT_EQ(textsOf("$v/+d.first/+d.1/value()"), "desk");
 }
 
 TEST_F(VQLDynamicViewComputedTest, OtherRulesStillApplyAroundAComputedOne) {
@@ -152,27 +152,27 @@ TEST_F(VQLDynamicViewComputedTest, EagerAssignmentCannotMixWithAComputedRule) {
                 "cannot be mixed with a pivot or computed rule");
 }
 
-TEST_F(VQLDynamicViewComputedTest, ExpressionsOutsideTheStaticSubsetRefuse) {
-  engine.setVariable("other", engine.execute("$task"));
-  expectRefusal("$task{ +d.l := $other/value() }",
-                "cannot be compiled to Vortex: its path does not start at the "
-                "source cell");
-  expectRefusal("$task{ +d.l := ./+d.priority[./value() = \"high\"]/value() }",
-                "a step of its path carries a predicate");
-  expectRefusal("$task{ +d.l := ./+d.priority%\"x\" }",
-                "a step of its path is not a read along a plain dimension");
+TEST_F(VQLDynamicViewComputedTest, AnyExpressionOfTheCellAnswers) {
+  engine.setVariable("other", engine.execute("$task/+d.owner"));
+  const auto computed = [&](const std::string &expression) {
+    return textsOf("$task{ +d.l := " + expression + " }/+d.l/value()");
+  };
+  EXPECT_EQ(computed("$other/value()"), "Alice");
+  EXPECT_EQ(computed("./+d.priority[./value() = \"high\"]/value()"), "high");
+  for (const std::string expression : {"1 + 2", "./+d.priority/count() + 1"}) {
+    const auto sum = engine.execute("$task{ +d.l := " + expression + " }/+d.l");
+    ASSERT_EQ(sum.size(), 1u) << expression;
+    EXPECT_EQ(arena.asInt64(sum.front()), 3) << expression;
+  }
+  EXPECT_EQ(computed("\\(.) ./+d.owner/value()"), "Alice");
   expectRefusal("$task{ +d.l := ./+d.priority/first() }",
-                "function first() is not value() or count()");
-  expectRefusal("$task{ +d.l := ./+d.priority/$other }",
-                "a step of its path is not a read along a plain dimension");
-  expectRefusal("$task{ +d.l := 1 + 2 }",
-                "its expression is not a literal or a path");
+                "'first' is not compiled to Vortex yet");
 }
 
-TEST_F(VQLDynamicViewComputedTest, RulesThatNestOrReferenceViewsRefuse) {
+TEST_F(VQLDynamicViewComputedTest, ARuleMayReadAnotherView) {
   bindView("inner", "{ +d.a := ./value() }");
-  expectRefusal("$task{ +d.b := $inner/+d.a/value() }",
-                "its path does not start at the source cell");
+  EXPECT_EQ(textsOf("$task{ +d.b := $inner/+d.a/value() }/+d.b/value()"),
+            "task");
 }
 
 TEST_F(VQLDynamicViewComputedTest,
@@ -192,28 +192,29 @@ TEST_F(VQLDynamicViewComputedTest, ComputedRulesRefuseInStaticProjections) {
                 "lowered");
 }
 
-TEST_F(VQLDynamicViewComputedTest, StepsOnAComputedResultRefuseNotWalkWrong) {
-  bindView("v", "{ +d.label := ./value() }");
-  // The oracle gives a fresh plain cell; a following write must not land on a
-  // program-owned or source cell.
-  expectRefusal("$v/+d.label/+d.x%\"y\"",
-                "a step after computed dimension 'd.label'");
+TEST_F(VQLDynamicViewComputedTest, AWritePastAComputedStepIsOnTheCellAnswered) {
+  bindView("v", "{ +d.first := ./+d.owner, +d.n := 1 + 1 }");
+  engine.execute("$v/+d.first/+d.x%\"y\"");
+  EXPECT_EQ(textsOf("$task/+d.owner/+d.x/value()"), "y");
+  // A value made for the answer is no cell of the source.
+  engine.execute("$v/+d.n/+d.x%\"z\"");
+  EXPECT_TRUE(engine.execute("$task/+d.x").empty());
 }
 
-TEST_F(VQLDynamicViewComputedTest, AComputedViewHandleOfAnotherEngineRefuses) {
+TEST_F(VQLDynamicViewComputedTest, AViewOfAnotherEngineComputes) {
   VQLEngine other{engine.core()};
   other.setVariable("task", source);
   const auto view = other.execute("$task{ +d.label := ./value() }");
   ASSERT_EQ(view.size(), 1u);
   engine.setVariable("v", view);
-  expectRefusal("$v/+d.label/value()", "dynamic view handle");
+  EXPECT_EQ(textsOf("$v/+d.label/value()"), "task");
 }
 
 TEST_F(VQLDynamicViewComputedTest, FailedProjectionLeavesNoHandleOrMark) {
   // The first rule is lowerable and the second is not: nothing of the first
   // may be minted before the refusal.
-  expectRefusal("$task{ +d.l := ./value(), +d.m := $nope/value() }",
-                "its path does not start at the source cell");
+  expectRefusal("$task{ +d.l := ./value(), +d.m := $nope }",
+                "names $nope, which is not bound");
 }
 
 TEST_F(VQLDynamicViewComputedTest, APathAnsweringTwoCellsFailsAtRunTimeByName) {

@@ -469,6 +469,10 @@ lowerBoundedForm(LowerContext &ctx, const ExprNode &e);
 /// Whether an `import` bound under @p name a VPL view, which is a value: the
 /// list of the cells it presents, read by a linked call when it is used.
 [[nodiscard]] bool isImportedView(LowerContext &ctx, std::string_view name);
+
+/// Whether a cell this program steps from may be a view of a shape: one was
+/// made in this core, or another module gives or takes cells here.
+[[nodiscard]] bool viewsMayBeMet(LowerContext &ctx);
 /// The linked call of the imported predicate @p name with every argument in
 /// @p args, an open one as an unbound variable: the list of its answers.
 [[nodiscard]] Lowered<Operand> lowerPredicate(LowerContext &ctx,

@@ -1296,8 +1296,10 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
     if (!arena.contains(slots.front()))
       return fail("ShapeHolds output slot is missing");
 
-    const auto candidate = resolveCell(inputs, {}, cellReferences_, 0, arena);
+    auto candidate = resolveCell(inputs, {}, cellReferences_, 0, arena);
     if (!candidate) return fail("ShapeHolds candidate is not a cell reference");
+    // An element of another language's list may be a copy.
+    candidate         = core_.originOf(*candidate).value_or(*candidate);
     const auto handle = handleCellOf(OpcodeKind::ShapeHolds, inputs);
     const auto limits = shapeCeilings(inputs);
     if (!handle)
@@ -1607,7 +1609,17 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
         throw std::logic_error(std::string{name} +
                                " encountered an unmapped local dimension");
       }
-      const auto rule          = rules.find(dimension);
+      const auto rule = rules.find(dimension);
+      // A logic variable bound to a cell links to it, and a copy to what names
+      // its original (origin.hpp); neither is a link of the value.
+      const auto isBookkeeping = [&](const EffectiveLinkNeighbor &neighbor) {
+        if (dimension == core_.originDimension()) return true;
+        if (dimension != core_.dims().clone) return false;
+        const auto *const cell = std::get_if<CellRef>(&neighbor);
+        const DimRef vars      = core_.dims().vars;
+        return cell != nullptr && (arena.linked(*cell, vars, DimVector::NEG) ||
+                                   arena.linked(*cell, vars, DimVector::POS));
+      };
       const auto planDirection = [&](const DimVector direction,
                                      const auto &neighbor,
                                      const std::uint8_t bit) {
@@ -1622,6 +1634,7 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
           // `{}` false on a cell with no user links.
           return;
         }
+        if (rule == rules.end() && isBookkeeping(*neighbor)) return;
         const bool keep =
             rule != rules.end() ? (rule->second & bit) != 0 : *defaultKeep;
         if (!keep) removals.push_back({dimension, direction});
@@ -4090,10 +4103,24 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (c) {
         if (repl) {
           WriteFault fault = WriteFault::None;
-          const auto res   = core_.writeValue(*c, *off, len, *repl, &fault);
+          // A copy of the whole value (origin.hpp).
+          const auto keeps =
+              inputs.size() >= 5 && *off == 0 && len.value_or(-1) < 0
+                  ? checkedValueIndex(inputs[4])
+                  : std::nullopt;
+          const auto from = keeps ? resolveCell(inCells, {}, cellReferences_, 3,
+                                                core_.arena())
+                                  : std::nullopt;
+          const auto origin = from ? core_.originOf(*from) : std::nullopt;
+          const auto res    = core_.writeValue(*c, *off, len, *repl, &fault);
           if (fault == WriteFault::OpcodeKind) {
             return kindImmutabilityFault();
           }
+          if (res && origin)
+            core_.setOrigin(*c, *origin);
+          else if (res && from && *from != inCells[3] &&
+                   *keeps == std::to_underlying(CopyOrigin::Name))
+            core_.setOrigin(*c, *from);
           outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
                                    : absentAnswer());
         } else {
@@ -4254,6 +4281,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       CellRef varCell     = core_.arena().makeCell(varName);
       CellRef valCell     = core_.arena().makeCell();
       core_.writeValue(valCell, 0, std::nullopt, inputs[1]);
+      if (const auto from = resolveCell(inputsOf(opcode), {}, cellReferences_,
+                                        1, core_.arena()))
+        if (const auto origin = core_.originOf(*from))
+          core_.setOrigin(valCell, *origin);
       zigzag::expectWritten(
           core_.arena().link(varCell, core_.dims().values, false, valCell));
 
@@ -4285,14 +4316,12 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         return arena.textOf(var) == varName &&
                zigzag::step(arena, var, core_.dims().values).has_value();
       };
-      outputs.push_back(
+      const auto held =
           zigzag::firstOf(zigzag::rankAfter(arena, *cursor, core_.dims().vars) |
                           std::views::filter(bound))
-              .and_then(zigzag::hop(arena, core_.dims().values))
-              .transform([this](const CellRef value) {
-                return core_.render(value).value();
-              })
-              .value_or(CellValue{false}));
+              .and_then(zigzag::hop(arena, core_.dims().values));
+      outputs.push_back(held ? core_.render(*held).value() : CellValue{false});
+      if (held) resolvedOrigin_ = core_.originOf(*held);
     }
     break;
   }
@@ -4514,8 +4543,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     const auto c =
         resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
     if (c) {
-      auto vlog = core_.vlog();
-      outputs.emplace_back(static_cast<std::int64_t>(vlog.deref(*c)));
+      // What the cell stands for: the value a variable is bound to, or the
+      // cell a copy was made from (origin.hpp).
+      const CellRef bound = core_.vlog().deref(*c);
+      outputs.emplace_back(
+          static_cast<std::int64_t>(core_.originOf(bound).value_or(bound)));
     } else {
       outputs.emplace_back(absentAnswer());
     }
@@ -5449,6 +5481,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return execRes;
     }
 
+    const auto origin = std::exchange(resolvedOrigin_, std::nullopt);
     // Structural reads and value reads return cell handles. Preserve identity
     // so later operations consume the target cell, not the result slot.
     if (publication == OutputPublication::Executor) {
@@ -5487,6 +5520,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           return kindImmutabilityFault(*op);
         }
       }
+      if (origin && !outCells.empty())
+        core_.setOrigin(outCells.front(), *origin);
     }
 
     // 6. Output Parameter Postprocessing (-d.grab -> +d.spin)

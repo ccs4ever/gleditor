@@ -37,6 +37,7 @@
 #include "common/xanadu/vlace/render_error.hpp"
 #include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/vortex/kept_term.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace::lower {
@@ -871,6 +872,9 @@ std::optional<Lowered<ValuePtr>> readbackData(Compiler &compiler,
   const auto &dims  = core.dims();
   const auto head   = arena.linked(cell, dims.grab, DimVector::POS);
   if (!head) return std::nullopt;
+  // A view reads as the cell it is over.
+  if (const CellRef seen = zigzag::vortex::viewedCell(core, cell); seen != cell)
+    return readbackCell(compiler, seen);
   auto value  = std::make_shared<Value>();
   value->cell = cell;
   if (const auto kind = zigzag::vortex::handleKind(core, cell)) {

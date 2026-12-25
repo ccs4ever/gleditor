@@ -205,14 +205,17 @@ routine that takes one value of an argument (`std:term`'s, say) refuses an array
 `¨` calls it for.
 
 **Dimensions and shapes.** `d.x` is an axis to a verb of this language and the dimension's own cell
-to an imported one. `-d.x` is the axis walked negward (`H ⍴ -d.1`), and to an imported verb the
-dimension with that way along it; `~d.x`, either way, is no axis and serves an imported verb alone.
-The sign stands directly before the `d`. Braces hold a shape, `holds[c; { +d.step: 2; !d.tag }]`,
-with `;` between its rules because `,` is catenate; a value is a whole expression,
-`{ +d.n: 1 + 1 }`. The rules are in `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`). Braces
-hold a shape where one of `;`, `:`, `?:` and `!` stands directly in them, or a dimension or `*`
-alone; around a lone number or string they are refused, and around any other expression they are a
-function.
+to an imported one. `-d.x` is the axis walked negward (`H ⍴ -d.1`; `3 ⍳ -d.x` puts its cells before
+the head of the rank), and to an imported verb the dimension with that way along it, also when the
+name that holds it was given it by an earlier program; `~d.x`, either way, is no axis and serves an
+imported verb alone. The sign stands directly before the `d`. Braces hold a shape,
+`holds[c; { +d.step: 2; !d.tag }]`, with `;` between its rules because `,` is catenate; a value is a
+whole expression, `{ +d.n: 1 + 1 }`. The rules are in `vortex-hyperstructural-runtime.md` §7.2
+(`std:shape`). Braces hold a shape where one of `;`, `:`, `?:`, `:=`, `<=>` and `!` stands directly
+in them, or a dimension or `*` alone; around a lone number or string they are refused, and around
+any other expression they are a function. So `view[c; { d.x <=> d.y; +d.n := {1 + size ⍵} }]` has a
+function after `:=`; an imported verb's name or a literal value may stand there too. The axis verbs
+of this language step along a cell's own links and not through a view: `reach[v; d.x]` does.
 
 **`\` and `⌸` write.** A scan mints a cell per intermediate and `⌸` links every group member onto a
 clone rank, so both appear in hypertime. APL trains the instinct that these are cheap traversals;
@@ -453,6 +456,7 @@ Editorial changes that alter no normative text bump neither.
 | 1.0     | *this* | 2026-09-11 | Initial specification: views, the rank/valence collision, the glyph set, and the four places the analogy breaks. |
 | 1.1     | *this* | 2026-12-24 | `⍺⍺` and `⍵⍵`, functions a caller passes; a verb alone as an argument; brackets that call a held function.       |
 | 1.2     | *this* | 2026-12-24 | `-d.x` and `~d.x`; shapes in braces.                                                                             |
-| 1.3     | *this* | 2026-12-25 | Functions in braces, `{⍺ + ⍵ × n}`.                                                                              |
+| 1.3     | *this* | 2026-12-25 | `n ⍳ -d.x`; a name keeps a dimension from program to program, and the links of a cell a call answered.           |
+| 1.4     | *this* | 2026-12-25 | Functions in braces, `{⍺ + ⍵ × n}`.                                                                              |
 
 [toc-01]: #1-the-collision-and-the-terminology-that-survives-it

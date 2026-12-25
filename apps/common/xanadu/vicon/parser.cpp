@@ -314,6 +314,8 @@ struct Parser::ShapeSyntax {
         return {TokenKind::Scan, TokenKind::Colon};
       case ShapeMark::Computed:
         return {TokenKind::Assign};
+      case ShapeMark::Pivot:
+        return {TokenKind::LessEqual, TokenKind::Greater};
       }
       return {};
     }();
@@ -328,6 +330,9 @@ struct Parser::ShapeSyntax {
     return std::string{parser.advance().text};
   }
   std::expected<Expr, Error> value() { return parser.parseExpr(); }
+  static bool plain(const Expr &value) {
+    return std::holds_alternative<ELiteral>(value->node);
+  }
   [[nodiscard]] Expr text(std::string text) const {
     ELiteral literal;
     literal.kind = ELiteral::Kind::Str;

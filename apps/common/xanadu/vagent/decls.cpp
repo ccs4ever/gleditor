@@ -1020,6 +1020,9 @@ struct Lowerer {
   CellRef behaviorDesc_{noCell};
   CellRef usesTarget_{noCell};
   std::vector<CellRef> creationSteps_;
+  // `x := e` for each field of the agent that starts with a shape or a
+  // dimension literal, which only running code can make.
+  std::vector<std::unique_ptr<Expr>> startingValues_;
   // The declaring owner's field set while a skill/behavior lowers its
   // members — emitHead stamps it onto each member head's info so the
   // emitter resolves the names on the runtime owner. Empty everywhere
@@ -1374,6 +1377,19 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     for (const auto &member : decl.members)
       if (member.kind != DeclKind::Field) lowerDecl(member, true);
     context.methods = prevMethods;
+    // The fields have their values before any member form runs (§8.3).
+    if (!startingValues_.empty()) {
+      Expr assignments;
+      assignments.kind     = ExprKind::Block;
+      assignments.loc      = decl.loc;
+      assignments.children = std::exchange(startingValues_, {});
+      if (const auto head =
+              emitHead(decl, assignments, {},
+                       std::format("{}:fields", label(decl.name)), Type{"()"}))
+        creationSteps_.insert(creationSteps_.begin(), *head);
+      else
+        errors.push_back(head.error());
+    }
     context.kept.clear();
     // §8.5's creation order materializes as a spine: the `install`/
     // `behavior` members' host steps sit on a $create clause the
@@ -2113,6 +2129,20 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                           .closed  = {}});
         break;
       default:
+        if (makesLiteral(init)) {
+          auto place   = std::make_unique<Expr>();
+          place->kind  = ExprKind::Identifier;
+          place->text  = name;
+          place->loc   = init.loc;
+          auto assign  = std::make_unique<Expr>();
+          assign->kind = ExprKind::Binary;
+          assign->text = ":=";
+          assign->loc  = init.loc;
+          assign->children.push_back(std::move(place));
+          assign->children.push_back(cloneExpr(init));
+          startingValues_.push_back(std::move(assign));
+          break;
+        }
         image.stubbed.push_back(name);
         break;
       }
