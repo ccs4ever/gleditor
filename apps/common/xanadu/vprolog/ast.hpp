@@ -71,6 +71,10 @@ struct Reference {
 struct Compound {
   std::string functor;
   std::vector<Term> args;
+  /// A shape or dimension literal: what the routine functor of std:shape
+  /// answers for the arguments, which the compiler calls before the goal that
+  /// holds the literal (shape_literals.hpp).
+  bool literal{false};
 
   [[nodiscard]] bool operator==(const Compound &other) const;
 };
@@ -144,7 +148,8 @@ struct Term {
 };
 
 inline bool Compound::operator==(const Compound &other) const {
-  return functor == other.functor && args == other.args;
+  return functor == other.functor && args == other.args &&
+         literal == other.literal;
 }
 
 inline bool List::operator==(const List &other) const {

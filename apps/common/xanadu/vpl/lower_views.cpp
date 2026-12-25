@@ -224,7 +224,8 @@ CellRef lowerTransposeDyadic(LowerContext &ctx, const DyadicExpr &expr,
 CellRef lowerDimension(LowerContext &ctx, const DimensionExpr &expr) {
   const auto value = clearedRegister(ctx);
   ctx.setDimensionValues(
-      value, {DirectedDim{ctx.resolveDimension(expr.name()), DimVector::POS}});
+      value, {DirectedDim{ctx.resolveDimension(expr.name()),
+                          expr.negward() ? DimVector::NEG : DimVector::POS}});
   return value;
 }
 

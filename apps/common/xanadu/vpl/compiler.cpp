@@ -162,7 +162,8 @@ void formatASTNode(std::ostringstream &oss, const AstNode &node,
       }
     }
   } else if (const auto *dim = dynamic_cast<const DimensionExpr *>(&node)) {
-    oss << "DimensionExpr: " << dim->name() << "\n";
+    oss << "DimensionExpr: " << (dim->negward() ? "-" : "") << dim->name()
+        << "\n";
   } else if (const auto *id = dynamic_cast<const IdentifierExpr *>(&node)) {
     oss << "IdentifierExpr: " << id->name() << "\n";
   } else if (const auto *vb = dynamic_cast<const VerbExpr *>(&node)) {

@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/module_signature.hpp"
 
@@ -190,6 +191,8 @@ struct CodeBody {
   std::optional<std::string> label;
   std::vector<Parameter> parameters;
   ExprPtr body;
+  /// What the body's shape and dimension literals call of std:shape.
+  ShapeRoutines literals;
 };
 
 struct Contract {

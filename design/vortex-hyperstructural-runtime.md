@@ -1116,26 +1116,28 @@ section specifies:
    is a value, a cell whose rules are cells on `d.vortex.*` dimensions (`shape_cells.hpp`). VQL
    writes `{ +d.tag: "red" }` and another language calls `has_value("d.tag", "red")`: the cells are
    the same, so each uses a shape the other made. A dimension is written as VQL writes it, its name
-   with `+` (which may be left out), `-` or `~` before it, or is the dimension's own cell. Every
-   routine takes a fixed number of arguments.
+   with `+` (which may be left out), `-` or `~` before it, or is the dimension's own cell, or a path
+   of one step along it, which says the way too. Every routine takes a fixed number of arguments.
 
-   | Routine                                                   | What it answers                                                       | In VQL                    |
-   | --------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------- |
-   | `has(dim)`                                                | the shape of a cell with that link                                    | `{ +d.x }`                |
-   | `has_value(dim, value)`                                   | ... that leads to this value, to a cell of this shape or by this path | `{ +d.x: v }`             |
-   | `lacks(dim)`                                              | the shape of a cell with no such link either way                      | `{ !d.x }`                |
-   | `fallback(dim, value)`                                    | a link that `apply` makes only where there is none                    | `{ +d.x ?: v }`           |
-   | `combine(shape, shape)`                                   | the shape with the rules of both, in order                            | `{ $a, $b }`              |
-   | `open(shape)`, `exact(shape)`                             | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
-   | `step(dim)`                                               | a path of one step                                                    | `/+d.x`                   |
-   | `step_at(dim, place)`, `step_between(dim, first, last)`   | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
-   | `join(path, path)`                                        | the path of the steps of both                                         | `/+d.x/+d.y`              |
-   | `holds(cell, shape)`                                      | whether the cell has the shape                                        | `[$s]`                    |
-   | `select(cells, shape)`                                    | those of the cells that have it                                       | `$cells[$s]`              |
-   | `first(cell, shape, dim)`                                 | the first cell after it along `dim` that has it                       |                           |
-   | `apply(cells, shape)`                                     | the cells, given the links the shape names                            | `apply_shape`             |
-   | `project(cells, shape)`                                   | copies of the cells with the links the shape keeps                    | `project`                 |
-   | `reach(cells, path)`                                      | the cells the path leads to from them                                 | `$cells/$p`               |
+   | Routine                                                 | What it answers                                                       | In VQL                    |
+   | ------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------- |
+   | `has(dim)`                                              | the shape of a cell with that link                                    | `{ +d.x }`                |
+   | `has_value(dim, value)`                                 | ... that leads to this value, to a cell of this shape or by this path | `{ +d.x: v }`             |
+   | `lacks(dim)`                                            | the shape of a cell with no such link either way                      | `{ !d.x }`                |
+   | `fallback(dim, value)`                                  | a link that `apply` makes only where there is none                    | `{ +d.x ?: v }`           |
+   | `combine(shape, shape)`                                 | the shape with the rules of both, in order                            | `{ $a, $b }`              |
+   | `wildcard("*")`, `wildcard("!*")`                       | the shape that keeps any link, or that allows none                    | `{ * }`, `{ !* }`         |
+   | `open(shape)`, `exact(shape)`                           | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
+   | `dimension(dim)`                                        | the dimension's own cell                                              |                           |
+   | `step(dim)`                                             | a path of one step                                                    | `/+d.x`                   |
+   | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
+   | `join(path, path)`                                      | the path of the steps of both                                         | `/+d.x/+d.y`              |
+   | `holds(cell, shape)`                                    | whether the cell has the shape                                        | `[$s]`                    |
+   | `select(cells, shape)`                                  | those of the cells that have it                                       | `$cells[$s]`              |
+   | `first(cell, shape, dim)`                               | the first cell after it along `dim` that has it                       |                           |
+   | `apply(cells, shape)`                                   | the cells, given the links the shape names                            | `apply_shape`             |
+   | `project(cells, shape)`                                 | copies of the cells with the links the shape keeps                    | `project`                 |
+   | `reach(cells, path)`                                    | the cells the path leads to from them                                 | `$cells/$p`               |
 
    A shape or path never changes once made: `combine` and `join` copy what they are given. What a
    shape says of a cell is decided by the opcodes `ShapeHolds`, `ApplyShape`, `ShapeProject` and
@@ -1143,10 +1145,37 @@ section specifies:
    own is held to the VM's (`VortexVM::setShapeLimits`, from the settings `vortex.shape.max_rules`,
    `vortex.shape.max_depth` and `vortex.path.max_steps`).
 
-   A language can use them once it passes a cell on whole. VQL, Vprolog and Vicon do (Vicon where
-   one imported routine's answer is another's argument). VLACE and VPL still copy the value out of
-   the cell they are answered, so a shape is refused by name there. VAgent hands a shape on, but not
-   the links of a cell it is answered.
+   A shape and a path are passed on whole by every language. A cell that `apply` or `project`
+   answers keeps its links where the call is itself the argument of another. A name of Vicon, VLACE
+   or VPL keeps the value of the cell and not its links, so there `reach(apply(c, s), p)` finds what
+   `s` added and `d := apply(c, s)` followed by `reach(d, p)` does not. In VLACE, import `apply`
+   with the signature `"_ _ -> _"`, which answers the cell and not a list. In Vprolog, go on with
+   the cell `apply` answers, not with the one it was given.
+
+   **Literals.** The other five languages write a shape in braces and a dimension by its name, as
+   VQL does. A literal is calls of this library, which the parser puts there, so it needs no import
+   and makes the cells VQL makes:
+
+   | Language | A shape                               | What stands between rules |
+   | -------- | ------------------------------------- | ------------------------- |
+   | Vicon    | `holds(c, { +d.step: 2, !d.tag })`    | `,`                       |
+   | Vprolog  | `holds(C, { +d.step: 2, !d.tag }, Y)` | `,`                       |
+   | VLACE    | `holds c { +d.step: 2, !d.tag }`      | `,`                       |
+   | VPL      | `holds[c; { +d.step: 2; !d.tag }]`    | `;`, as `,` is catenate   |
+   | VAgent   | `holds(c, { +d.step: 2, !d.tag })`    | `,`                       |
+
+   The rules are `+d.x`, `-d.x` and `~d.x` (a link that way, or either way), `!d.x` (no link), `*`
+   and `!*`, `+d.x: v` (a link to a value, a shape or a path's end) and `+d.x ?: v` (what `apply`
+   links where there is nothing). An expression that is no rule is a shape whose rules are added, so
+   `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. A pivot (`<=>`) and a computed dimension
+   (`:=`) are VQL's alone; another language computes the value, `+d.n: n + 1`.
+
+   Outside braces `d.x`, and `+d.x`, is the dimension's own cell. `-d.x` and `~d.x` are a path of
+   one step, which holds that cell and the way along it, so `reach(c, -d.x)` and `join` take them as
+   they are and each routine above takes them as a dimension. The name follows `d.` directly, and a
+   sign the `d`. Only in VAgent is `d` itself reserved; elsewhere a variable may still be called
+   that. `shape_literal.hpp` reads the rules for all five, and each language's own document says
+   where its grammar meets them.
 
    VQL writes out the rules of a shape it saw being made. Any other, such as one the library or
    another language made, is tested by its cells when the query runs: `[$s]`, `[f(x)]` and the

@@ -51,6 +51,7 @@ ______________________________________________________________________
   - [5.3 Limitation `\`, `every`, and iterating a generator to exhaustion][toc-05]
   - [5.4 `break`, `next`, and goal-directed loops](#54-break-next-and-goal-directed-loops)
   - [5.5 `delay`](#55-delay)
+  - [5.6 Braces: a block or a shape](#56-braces-a-block-or-a-shape)
 - [6. String scanning](#6-string-scanning)
   - [6.1 `?` is a cursor on a `d.scan` rank](#61--is-a-cursor-on-a-dscan-rank)
   - [6.2 Matching functions move the cursor and backtrack with it][toc-06]
@@ -272,10 +273,11 @@ ______________________________________________________________________
 ### 5.1 `if`/`then`/`else`, `while`, `until`, `every`
 
 The compiler emits each one inline: it resumes a sub-expression's generator and reacts to whether a
-result came back. The `std:goal` exports of the same names are the forms another language calls: each
-takes its sub-expressions as **functions of no arguments**, which succeed by answering a cell and fail
-by answering none, and answers when the whole structure has run (`if` with the chosen arm's first
-result, `while` and `until` with how often the body ran, `every` with a list of all the results):
+result came back. The `std:goal` exports of the same names are the forms another language calls:
+each takes its sub-expressions as **functions of no arguments**, which succeed by answering a cell
+and fail by answering none, and answers when the whole structure has run (`if` with the chosen arm's
+first result, `while` and `until` with how often the body ran, `every` with a list of all the
+results):
 
 - **`if e1 then e2 else e3`**: resume `e1` once. If it produced a result, run `e2`; else run `e3`.
   The result of the `if` is the result of whichever arm ran. With no `else`, a failing `e1` makes
@@ -348,6 +350,16 @@ another language's export too, when that export reads the parameter lazily; else
 evaluated before the call. A VLACE list comes to Vicon as a generator of its elements, each computed
 when Vicon asks for it, and `!x` gives the elements of a list, or the fields of a term, one at a
 time.
+
+### 5.6 Braces: a block or a shape
+
+`{ e1; e2 }` is a block. Braces are a shape literal instead, `{ +d.step: 2, !d.tag }`, when they
+open with a dimension, `!` and a dimension, `*` or `!*`, or when a comma follows their first
+expression, `{ s, !d.tag }`: no block does either. `{}` stays the empty block, and `{!*}` is the
+empty shape. The rules, and `d.x`, `-d.x` and `~d.x` as values, are in
+`vortex-hyperstructural-runtime.md` §7.2 (`std:shape`). A value is any expression, and a generator
+there makes a shape for each result, so `every holds(c, { +d.step: 1 to 3 })` tests three. A line
+that begins with a signed dimension begins a new statement. A variable may be called `d`.
 
 ______________________________________________________________________
 

@@ -26,6 +26,7 @@ enum class TokenKind : std::uint8_t {
   RealLiteral,    ///< e.g. 3.14, 1e-3
   StringLiteral,  ///< e.g. "text" (double-quoted)
   CsetLiteral,    ///< e.g. 'abc' (single-quoted cset)
+  Dimension,      ///< e.g. d.step, -d.step (shape_literal.hpp)
 
   // Delimiters
   OpenParen,    ///< "("

@@ -84,6 +84,12 @@ private:
   ExprPtr postfix(ExprPtr base, TokenKind *lastSuffix = nullptr);
   ExprPtr operand();
   ExprPtr block();
+  struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
+  /// `{ … }` as an operand: a shape when it opens with a shape rule or a comma
+  /// follows its first expression, a block otherwise.
+  ExprPtr braces();
+  ExprPtr shape();
+  [[nodiscard]] bool opensShape() const;
   ExprPtr list();
   ExprPtr record(Token name);
   ExprPtr action(Token keyword);
@@ -106,6 +112,7 @@ private:
   bool significantNewlines_{false};
   bool allowRecord_{true};
   bool allowScan_{true};
+  ShapeRoutines literals_;
 };
 
 } // namespace xanadu::vagent

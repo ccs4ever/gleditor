@@ -688,6 +688,11 @@ void Checker::reservedName(std::string_view name, SourceLocation loc) {
                "namespace",
            loc);
   }
+  if (name == "d")
+    report(DiagnosticCode::InvalidIdentifier,
+           "'d' is reserved: d.NAME is the dimension of that name; "
+           "declarations and bindings may not shadow it",
+           loc);
   if (name == "splice" || name == "static" || name == "lazy" ||
       name == "force" ||
       (metaImported_ && (name == "run" || name == "value_of"))) {
@@ -811,7 +816,10 @@ void Checker::parameters(const Decl &decl) {
     validateType(parameter.type, parameter.loc, decl.kind == DeclKind::Method);
     require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
             "parameter/field names must be snake_case", parameter.loc);
-    reservedName(parameter.name, parameter.loc);
+    // `x.d` reads a field d; only a variable of that name is reserved.
+    if (parameter.name != "d" ||
+        (decl.kind != DeclKind::Record && decl.kind != DeclKind::Event))
+      reservedName(parameter.name, parameter.loc);
     require(names.insert(parameter.name).second, DiagnosticCode::DuplicateName,
             "duplicate parameter/field '" + parameter.name + "'",
             parameter.loc);

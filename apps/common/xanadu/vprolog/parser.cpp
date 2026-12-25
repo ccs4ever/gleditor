@@ -4,7 +4,10 @@
  */
 #include "common/xanadu/vprolog/parser.hpp"
 
+#include <initializer_list>
 #include <sstream>
+
+#include "common/xanadu/shape_literal.hpp"
 
 namespace xanadu::vprolog {
 
@@ -336,7 +339,10 @@ Term Parser::parsePrimary() {
     return parseList();
   case TokenKind::OpenParen:
     return parseParenthesized();
+  case TokenKind::Dimension:
+    return dimensionTerm(tok);
   case TokenKind::OpenBrace: {
+    if (inShape()) return parseShape();
     Term inner = parseTerm(1200);
     expect(TokenKind::CloseBrace, "Expected '}' after block term");
     return Term(Compound{.functor = "{}", .args = {inner}});
@@ -360,6 +366,100 @@ Term Parser::parsePrimary() {
                          "'",
                      tok.loc);
   }
+}
+
+// -- Shape literals ----------------------------------------------------------
+
+struct Parser::ShapeSyntax {
+  using Expr  = Term;
+  using Error = ParseError;
+
+  Parser &parser;
+  SourceLocation loc;
+
+  bool take(const ShapeMark mark) {
+    switch (mark) {
+    case ShapeMark::All:
+      return take({TokenKind::Star});
+    case ShapeMark::Nothing:
+      return take({TokenKind::Cut, TokenKind::Star});
+    case ShapeMark::Not:
+      return take({TokenKind::Cut});
+    case ShapeMark::Value:
+      return take({TokenKind::Colon});
+    case ShapeMark::Default:
+      return take({TokenKind::Default});
+    case ShapeMark::Computed:
+      return take({TokenKind::ColonEqual});
+    }
+    return false;
+  }
+  std::optional<std::string> dimension() {
+    if (!parser.peek().is(TokenKind::Dimension)) return std::nullopt;
+    return std::string{parser.advance().text};
+  }
+  std::expected<Expr, Error> value() { return parser.parseTerm(999); }
+  static Expr text(std::string text) { return String{std::move(text)}; }
+  static Expr call(const std::string_view routine, std::vector<Expr> args) {
+    return Compound{.functor = std::string{routine},
+                    .args    = std::move(args),
+                    .literal = true};
+  }
+  [[nodiscard]] Error error(const std::string &message) const {
+    return {message, loc};
+  }
+
+private:
+  bool take(const std::initializer_list<TokenKind> kinds) {
+    Lexer ahead = parser.lexer_;
+    for (const auto kind : kinds)
+      if (!ahead.nextToken().is(kind)) return false;
+    parser.lexer_ = std::move(ahead);
+    return true;
+  }
+};
+
+Term Parser::dimensionTerm(const Token &token) {
+  ShapeSyntax syntax{*this, token.loc};
+  return dimensionValue(syntax, std::string{token.text});
+}
+
+bool Parser::inShape() const {
+  Lexer ahead       = lexer_;
+  std::size_t depth = 1;
+  Token token       = ahead.nextToken();
+  for (bool opens = true; depth > 0;) {
+    if (token.is(TokenKind::EndOfFile) || token.is(TokenKind::Error))
+      return false;
+    Token next = ahead.nextToken();
+    if (opens && (token.is(TokenKind::Dimension) ||
+                  (token.is(TokenKind::Star) && endsTerm(next.kind)) ||
+                  (token.is(TokenKind::Cut) && (next.is(TokenKind::Dimension) ||
+                                                next.is(TokenKind::Star)))))
+      return true;
+    if (token.is(TokenKind::OpenParen) || token.is(TokenKind::OpenBracket) ||
+        token.is(TokenKind::OpenBrace))
+      ++depth;
+    if (token.is(TokenKind::CloseParen) || token.is(TokenKind::CloseBracket) ||
+        token.is(TokenKind::CloseBrace))
+      --depth;
+    opens = depth == 1 && token.is(TokenKind::Comma);
+    token = std::move(next);
+  }
+  return false;
+}
+
+Term Parser::parseShape() {
+  ShapeSyntax syntax{*this, peek().loc};
+  std::vector<Term> rules;
+  do {
+    syntax.loc = peek().loc;
+    auto rule  = readShapeRule(syntax);
+    if (!rule) throw ParseError(rule.error());
+    rules.push_back(std::move(*rule));
+  } while (match(TokenKind::Comma));
+  expect(TokenKind::CloseBrace, "Expected ',' or '}' after a shape rule");
+  return combinedShape(syntax, std::move(rules));
 }
 
 std::vector<Term> Parser::parseArgumentList() {

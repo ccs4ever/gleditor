@@ -7,6 +7,7 @@
 #include <cctype>
 #include <limits>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vprolog {
@@ -29,6 +30,14 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "String";
   case TokenKind::CellReference:
     return "CellReference";
+  case TokenKind::Dimension:
+    return "Dimension";
+  case TokenKind::Colon:
+    return ":";
+  case TokenKind::Default:
+    return "?:";
+  case TokenKind::ColonEqual:
+    return ":=";
   case TokenKind::OpenParen:
     return "(";
   case TokenKind::CloseParen:
@@ -196,7 +205,14 @@ Token Lexer::nextToken() {
 
   const SourceLocation startLoc = currentLocation();
   const std::size_t startPos    = pos_;
-  const char c                  = advanceChar().value();
+  if (const auto length = dimensionLiteralLength(source_.substr(pos_));
+      length != 0) {
+    while (pos_ < startPos + length) advanceChar();
+    return Token{.kind = TokenKind::Dimension,
+                 .text = source_.substr(startPos, length),
+                 .loc  = startLoc};
+  }
+  const char c = advanceChar().value();
 
   // Delimiters
   switch (c) {
@@ -270,10 +286,22 @@ Token Lexer::nextToken() {
                    .text = source_.substr(startPos, 2),
                    .loc  = startLoc};
     }
-    break;
+    if (match('=')) {
+      return Token{.kind = TokenKind::ColonEqual,
+                   .text = source_.substr(startPos, 2),
+                   .loc  = startLoc};
+    }
+    return Token{.kind = TokenKind::Colon,
+                 .text = source_.substr(startPos, 1),
+                 .loc  = startLoc};
   case '?':
     if (match('-')) {
       return Token{.kind = TokenKind::Query,
+                   .text = source_.substr(startPos, 2),
+                   .loc  = startLoc};
+    }
+    if (match(':')) {
+      return Token{.kind = TokenKind::Default,
                    .text = source_.substr(startPos, 2),
                    .loc  = startLoc};
     }

@@ -26,6 +26,7 @@ enum class TokenKind : std::uint8_t {
   FloatLiteral,   ///< e.g. 3.14159
   StringLiteral,  ///< e.g. "text"
   CellReference,  ///< e.g. #42, a cell of the arena named by number
+  Dimension,      ///< e.g. d.step, -d.step (shape_literal.hpp)
 
   // Delimiters
   OpenParen,    ///< "("
@@ -38,6 +39,11 @@ enum class TokenKind : std::uint8_t {
   Dot,          ///< "." (clause / query terminator)
   Pipe,         ///< "|" (list head/tail divider)
   Semicolon,    ///< ";" (disjunction)
+
+  // What a shape literal's rules use beside a dimension
+  Colon,      ///< ":" (the value a rule links)
+  Default,    ///< "?:" (the value a rule links where there is none)
+  ColonEqual, ///< ":=" (VQL's computed dimension, refused by name)
 
   // Operators & Control
   Neck,           ///< ":-" (rule neck)

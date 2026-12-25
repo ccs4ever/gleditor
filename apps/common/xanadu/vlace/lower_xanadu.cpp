@@ -14,14 +14,17 @@
 #include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 
 namespace xanadu::vlace::lower {
 
 namespace {
 
 constexpr std::string_view xanaduBuiltinNames[] = {
-    "makeText", "makeDim",     "dimensionNamed", "setLink",        "cellText",
-    "linked",   "childrenAll", "words",          "__vlace_char_at"};
+    "makeText",        "makeDim",       "dimensionNamed", "setLink",
+    "cellText",        "linked",        "childrenAll",    "words",
+    "__vlace_char_at", dimensionBuiltin};
 
 class BlockSwap {
 public:
@@ -111,6 +114,103 @@ Lowered<Operand> unwrapCell(LowerContext &ctx, Operand wrapped,
   auto out = ctx.newRegister();
   ctx.emitOutput(op, out.cell);
   return Operand(out.cell, Evaluation::Whnf);
+}
+
+/// The Dim of the dimension @p dimension. The term's d.vortex.dim edge is a
+/// reference to the dimension's own cell, which is what another language gets
+/// for the term (toTermFrameDescriptor).
+Lowered<Operand> makeDimTerm(LowerContext &ctx, const zigzag::CellRef dimension,
+                             const SourceLocation loc) {
+  auto term = makeTerm(ctx, "Dim", {emitMakeReference(ctx, dimension)}, loc);
+  if (!term) return term;
+  emit(ctx, zigzag::vortex::OpcodeKind::Link, "#vlace_dim_edge",
+       {term->cell,
+        ctx.core().findOrMintDimension(zigzag::vortex::dimensionEdgeDimension),
+        ctx.emitConstant(zigzag::vortex::CellValue{std::int64_t{1}}).cell,
+        emitMakeReference(ctx, dimension).cell});
+  return term;
+}
+
+/// A dimension and the way along it, 1 or -1.
+struct Signed {
+  Operand dimension;
+  Operand way;
+};
+
+/// What a Dim names: a term of makeDim's, a path of one step (`-d.x`), or the
+/// dimension another language gave, whose text is its name. Fails the run,
+/// naming @p verb, for a path that is no single step one way.
+Lowered<Signed> unwrapDimension(LowerContext &ctx, const Operand wrapped,
+                                const std::string_view verb,
+                                const SourceLocation loc) {
+  using zigzag::vortex::OpcodeKind;
+  auto &core        = ctx.core();
+  const auto forced = forceOperand(ctx, wrapped, loc);
+  if (!forced) return std::unexpected(forced.error());
+  const Signed out{.dimension = ctx.newRegister(), .way = ctx.newRegister()};
+  const auto one =
+      ctx.emitConstant(zigzag::vortex::CellValue{std::int64_t{1}}).cell;
+  const auto zero =
+      ctx.emitConstant(zigzag::vortex::CellValue{std::int64_t{0}}).cell;
+  const auto along = [&](const zigzag::CellRef from,
+                         const std::string_view dimension) {
+    return emitLinkRead(ctx, from, core.findOrMintDimension(dimension));
+  };
+  const auto there = [&](const Operand cell) {
+    const auto test = ctx.newRegister();
+    emit(ctx, OpcodeKind::SameCell, "#vlace_dim_there", {cell.cell, cell.cell},
+         {test.cell});
+    return test;
+  };
+  const auto notPath = ctx.mintLabel("#vlace_dim_not_path");
+  const auto named   = ctx.mintLabel("#vlace_dim_named");
+  const auto refused = ctx.mintLabel("#vlace_dim_refused");
+  const auto text    = ctx.mintLabel("#vlace_dim_text");
+  const auto done    = ctx.mintLabel("#vlace_dim_done");
+
+  ctx.branchIfFalse(
+      there(along(forced->cell, zigzag::vortex::pathMarkerDimension)), notPath);
+  const auto step   = along(forced->cell, zigzag::vortex::pathStepDimension);
+  const auto either = [&](const Operand left, const Operand right) {
+    const auto test = ctx.newRegister();
+    emit(ctx, OpcodeKind::Or, "#vlace_dim_more", {left.cell, right.cell},
+         {test.cell});
+    return test;
+  };
+  const auto more = either(
+      either(there(along(step.cell, zigzag::vortex::pathStepDimension)),
+             there(along(step.cell, zigzag::vortex::pathClampDimension))),
+      along(step.cell, zigzag::vortex::viewBidirDimension));
+  ctx.branchIfFalse(more, named);
+  ctx.jumpTo(refused);
+  ctx.placeLabel(named);
+  emit(ctx, OpcodeKind::Add, "#vlace_dim_way",
+       {along(step.cell, zigzag::vortex::viewDirDimension).cell, zero},
+       {out.way.cell});
+  emit(ctx, OpcodeKind::CellOfReference, "#vlace_dim_of_step",
+       {along(step.cell, zigzag::vortex::dimensionEdgeDimension).cell},
+       {out.dimension.cell});
+  ctx.jumpTo(done);
+  ctx.placeLabel(refused);
+  ctx.emitRuntimeFailure(CompileError::InvalidArgument, loc,
+                         std::string{verb} +
+                             ": a link goes one step one way along a "
+                             "dimension, as d.x or -d.x does");
+
+  ctx.placeLabel(notPath);
+  emit(ctx, OpcodeKind::Add, "#vlace_dim_way", {one, zero}, {out.way.cell});
+  const auto edge = along(forced->cell, zigzag::vortex::dimensionEdgeDimension);
+  ctx.branchIfFalse(there(edge), text);
+  emit(ctx, OpcodeKind::CellOfReference, "#vlace_dim_of_term", {edge.cell},
+       {out.dimension.cell});
+  ctx.jumpTo(done);
+  ctx.placeLabel(text);
+  requireDimensionName(ctx, *forced, verb, loc);
+  emit(ctx, OpcodeKind::DimByName, "#vlace_dim_of_text",
+       {forced->cell, ctx.emitConstant(zigzag::vortex::CellValue{true}).cell},
+       {out.dimension.cell});
+  ctx.placeLabel(done);
+  return out;
 }
 
 Lowered<zigzag::CellRef> buildFrameLevel(LowerContext &ctx, std::size_t arity,
@@ -257,7 +357,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
         loc);
   }
 
-  if (name == "makeDim") {
+  if (name == "makeDim" || name == dimensionBuiltin) {
     return buildNativeClosure(
         ctx, 1,
         [loc](LowerContext &c,
@@ -270,8 +370,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           c.emitInput(op, c.emitConstant(zigzag::vortex::CellValue{true}).cell);
           auto dimRefReg = c.newRegister();
           c.emitOutput(op, dimRefReg.cell);
-          return makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)},
-                          loc);
+          return makeDimTerm(c, dimRefReg.cell, loc);
         },
         loc);
   }
@@ -298,8 +397,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           const auto done    = c.mintLabel("#dim_done");
           c.branchIfFalse(dimRefReg, elseArm);
 
-          auto dimTerm =
-              makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)}, loc);
+          auto dimTerm = makeDimTerm(c, dimRefReg.cell, loc);
           if (!dimTerm) return dimTerm;
           auto someTerm = makeTerm(c, "Some", {*dimTerm}, loc);
           if (!someTerm) return someTerm;
@@ -342,17 +440,15 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
               std::span<const Operand> args) -> Lowered<Operand> {
           auto fromInner = unwrapCell(c, args[0], loc);
           if (!fromInner) return fromInner;
-          auto dimInner = unwrapCell(c, args[1], loc);
-          if (!dimInner) return dimInner;
+          auto dimInner = unwrapDimension(c, args[1], "setLink", loc);
+          if (!dimInner) return std::unexpected(dimInner.error());
           auto toInner = unwrapCell(c, args[2], loc);
           if (!toInner) return toInner;
 
           auto op = c.emitOp(zigzag::vortex::OpcodeKind::Link, "#setLink");
           c.emitInput(op, fromInner->cell);
-          c.emitInput(op, dimInner->cell);
-          c.emitInput(
-              op,
-              c.emitConstant(zigzag::vortex::CellValue{std::int64_t{1}}).cell);
+          c.emitInput(op, dimInner->dimension.cell);
+          c.emitInput(op, dimInner->way.cell);
           c.emitInput(op, toInner->cell);
           auto linkOut = c.newRegister();
           c.emitOutput(op, linkOut.cell);
@@ -369,15 +465,13 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
               std::span<const Operand> args) -> Lowered<Operand> {
           auto fromInner = unwrapCell(c, args[0], loc);
           if (!fromInner) return fromInner;
-          auto dimInner = unwrapCell(c, args[1], loc);
-          if (!dimInner) return dimInner;
+          auto dimInner = unwrapDimension(c, args[1], "linked", loc);
+          if (!dimInner) return std::unexpected(dimInner.error());
 
           auto op = c.emitOp(zigzag::vortex::OpcodeKind::Link, "#linked");
           c.emitInput(op, fromInner->cell);
-          c.emitInput(op, dimInner->cell);
-          c.emitInput(
-              op,
-              c.emitConstant(zigzag::vortex::CellValue{std::int64_t{1}}).cell);
+          c.emitInput(op, dimInner->dimension.cell);
+          c.emitInput(op, dimInner->way.cell);
           auto neighbor = c.newRegister();
           c.emitOutput(op, neighbor.cell);
 

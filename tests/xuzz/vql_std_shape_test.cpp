@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../support/shape_text.hpp"
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
@@ -191,52 +192,11 @@ struct StdShapeTest : testing::Test {
     return cells("first", {refTo(anchor), shape, text("d.items")});
   }
 
-  /// What the rule rank of @p handle says, for a comparison of two shapes made
-  /// by different makers.
-  std::vector<std::string> rulesOf(const CellRef handle) {
-    std::vector<std::string> out;
-    const auto dims = shapeDims();
-    const auto part = [&](const CellRef rule, const zigzag::DimRef along) {
-      const auto cell = arena.linked(rule, along, DimVector::POS);
-      return cell ? arena.textOf(*cell) : std::string{"-"};
-    };
-    for (const CellRef rule : zigzag::rankAfter(arena, handle, dims.rule)) {
-      std::string line = arena.textOf(rule);
-      for (const auto along :
-           {dims.kind, dims.neg, dims.bidir, dims.dir, dims.target})
-        line += " " + part(rule, along);
-      if (arena.linked(rule, dims.dim, DimVector::POS))
-        line += readDimensionEdge(arena, dims.dim, rule, "a rule") ? " edge"
-                                                                   : " broken";
-      if (const auto inner = nestedShapeOf(arena, dims, rule)) {
-        line += " {";
-        for (const auto &nested : rulesOf(inner->shape)) line += nested + ";";
-        line += "}";
-      }
-      if (const auto via = arena.linked(rule, dims.via, DimVector::POS))
-        line += " via " + stepsOf(*via);
-      out.push_back(line);
-    }
-    return out;
+  [[nodiscard]] std::vector<std::string> rulesOf(const CellRef handle) const {
+    return test_support::shapeRules(core, handle);
   }
-  std::string stepsOf(const CellRef path) {
-    const auto dims  = findPathDimensions(core);
-    const auto steps = readPath(arena, *dims, path, 64);
-    if (!steps) return steps.error().message;
-    std::string out;
-    for (const auto &step : *steps) {
-      out += "/";
-      out += step.bidirectional                 ? "~"
-             : step.direction == DimVector::POS ? "+"
-                                                : "-";
-      out += step.dimension;
-      if (step.clamp) {
-        out += "[" + std::to_string(step.clamp->start);
-        if (step.clamp->end) out += "," + std::to_string(*step.clamp->end);
-        out += "]";
-      }
-    }
-    return out;
+  [[nodiscard]] std::string stepsOf(const CellRef path) const {
+    return test_support::pathSteps(core, path);
   }
   static CellRef cellOf(const CellValue &value) {
     return std::get<CellReference>(value).cell;
@@ -289,8 +249,8 @@ TEST_F(StdShapeTest, EachMakerWritesTheRuleVqlWrites) {
 }
 
 TEST_F(StdShapeTest, OpenAndExactReplaceTheWildcardOfTheShapeTheyAreGiven) {
-  const auto tagged = made(
-      "combine", {made("has", {text("d.tag")}), made("lacks", {text("d.sub")})});
+  const auto tagged      = made("combine", {made("has", {text("d.tag")}),
+                                            made("lacks", {text("d.sub")})});
   const auto exactOfOpen = made("exact", {made("open", {tagged})});
   const auto openOfExact = made("open", {made("exact", {tagged})});
   const auto written     = [&](const std::string &shape) {
@@ -306,7 +266,6 @@ TEST_F(StdShapeTest, OpenAndExactReplaceTheWildcardOfTheShapeTheyAreGiven) {
   EXPECT_EQ(holds(a, openOfExact), true);
   EXPECT_EQ(holds(lone, openOfExact), true);
 }
-
 
 TEST_F(StdShapeTest, CombiningLeavesEachShapeAsItWas) {
   const auto inner  = made("has", {text("d.sub")});
@@ -435,8 +394,8 @@ TEST_F(StdShapeTest, AStepKeepsAWholeDoubleBoundAsAnInteger) {
 }
 
 TEST_F(StdShapeTest, AStepRefusesADoubleBoundNoInt64Holds) {
-  const double beyond = -static_cast<double>(
-      std::numeric_limits<std::int64_t>::min());
+  const double beyond =
+      -static_cast<double>(std::numeric_limits<std::int64_t>::min());
   for (const double bad :
        {2.5, -0.5, beyond, -beyond * 2, std::numeric_limits<double>::infinity(),
         -std::numeric_limits<double>::infinity(),

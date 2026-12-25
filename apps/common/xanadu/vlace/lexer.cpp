@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "common/xanadu/shape_literal.hpp"
+
 namespace xanadu::vlace {
 
 namespace {
@@ -308,6 +310,17 @@ Token Lexer::scanOperatorOrSymbol() {
     break;
   }
 
+  // `!-d.x` in a shape denies the link `-d.x` names, and `?:` gives a default.
+  if (c == '!' && dimensionLiteralLength(source().substr(start + 1)) != 0) {
+    advanceChar();
+    return makeToken(TokenKind::Operator, source().substr(start, 1), loc);
+  }
+  if (c == '?' && peekChar(1) == ':') {
+    advanceChar();
+    advanceChar();
+    return makeToken(TokenKind::Operator, source().substr(start, 2), loc);
+  }
+
   // A lone underscore is the wildcard; an underscore starting a longer run is
   // an identifier (handled by scanIdentifierOrKeyword, not here).
   if (isOpChar(c)) {
@@ -335,6 +348,14 @@ Token Lexer::nextToken() {
   }
   const char c = peekChar().value();
 
+  if (const auto length = dimensionLiteralLength(source().substr(loc.offset));
+      length != 0) {
+    while (position() < loc.offset + length) {
+      advanceChar();
+    }
+    return makeToken(TokenKind::Dimension, source().substr(loc.offset, length),
+                     loc);
+  }
   if (c == '_' && !isIdentCont(peekChar(1))) {
     advanceChar();
     return makeToken(TokenKind::Underscore, source().substr(loc.offset, 1),
@@ -394,6 +415,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "StringLiteral";
   case TokenKind::CharLiteral:
     return "CharLiteral";
+  case TokenKind::Dimension:
+    return "Dimension";
   case TokenKind::KwLet:
     return "let";
   case TokenKind::KwLetrec:

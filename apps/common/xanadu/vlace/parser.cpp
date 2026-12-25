@@ -241,8 +241,10 @@ bool Parser::atExprStart() const {
   case TokenKind::FloatLiteral:
   case TokenKind::StringLiteral:
   case TokenKind::CharLiteral:
+  case TokenKind::Dimension:
   case TokenKind::OpenParen:
   case TokenKind::OpenBracket:
+  case TokenKind::OpenBrace:
   case TokenKind::KwLet:
   case TokenKind::KwLetrec:
   case TokenKind::KwIf:
@@ -329,6 +331,12 @@ std::expected<Program, ParseError> Parser::parseProgram() {
     prog.result = std::move(*e);
     match(TokenKind::Semicolon);
     break;
+  }
+  if (!literals_.empty()) {
+    prog.decls.insert(prog.decls.begin(),
+                      ImportDecl{.modulePath = std::string{shapeModulePath},
+                                 .alias      = {},
+                                 .names      = literals_.imports()});
   }
   return prog;
 }
@@ -710,8 +718,10 @@ std::expected<Expr, ParseError> Parser::parseApp() {
     case TokenKind::FloatLiteral:
     case TokenKind::StringLiteral:
     case TokenKind::CharLiteral:
+    case TokenKind::Dimension:
     case TokenKind::OpenParen:
     case TokenKind::OpenBracket:
+    case TokenKind::OpenBrace:
     case TokenKind::Underscore:
       break;
     default:
@@ -722,6 +732,88 @@ std::expected<Expr, ParseError> Parser::parseApp() {
     if (!arg) return std::unexpected(arg.error());
     fn = makeExpr(EApp{.fn = std::move(*fn), .arg = std::move(*arg)}, loc);
   }
+}
+
+// -- Shape literals ----------------------------------------------------------
+
+struct Parser::ShapeSyntax {
+  using Expr  = vlace::Expr;
+  using Error = ParseError;
+
+  Parser &parser;
+  SourceLocation loc{parser.cur_.loc};
+
+  bool take(const ShapeMark mark) {
+    switch (mark) {
+    case ShapeMark::All:
+      return take("*");
+    case ShapeMark::Nothing:
+      return take("!*");
+    case ShapeMark::Not:
+      return take("!");
+    case ShapeMark::Value:
+      return take(":");
+    case ShapeMark::Default:
+      return take("?:");
+    case ShapeMark::Computed:
+      return take(":=");
+    }
+    return false;
+  }
+  std::optional<std::string> dimension() {
+    if (!parser.check(TokenKind::Dimension)) return std::nullopt;
+    return std::string{parser.advance().text};
+  }
+  std::expected<Expr, Error> value() { return parser.parseExpr(); }
+  [[nodiscard]] Expr text(std::string text) const {
+    return makeExpr(ELiteral{.lit = {.kind      = LiteralKind::String,
+                                     .textValue = std::move(text)}},
+                    loc);
+  }
+  Expr call(const std::string_view routine, std::vector<Expr> arguments) const {
+    // `d.x` is a Dim, as makeDim makes one.
+    auto out = makeExpr(EVar{.name = routine == "dimension"
+                                         ? std::string{dimensionBuiltin}
+                                         : parser.literals_.use(routine)},
+                        loc);
+    for (auto &argument : arguments)
+      out =
+          makeExpr(EApp{.fn = std::move(out), .arg = std::move(argument)}, loc);
+    return out;
+  }
+  [[nodiscard]] Error error(std::string message) const {
+    return {.code   = CompileError::UnexpectedToken,
+            .detail = std::move(message),
+            .loc    = loc};
+  }
+
+private:
+  bool take(const std::string_view symbol) {
+    if (!parser.check(TokenKind::Operator) || parser.cur_.text != symbol)
+      return false;
+    parser.advance();
+    return true;
+  }
+};
+
+std::expected<Expr, ParseError> Parser::parseShape() {
+  ShapeSyntax syntax{*this};
+  const SourceLocation loc = syntax.loc;
+  advance(); // {
+  if (check(TokenKind::CloseBrace))
+    return std::unexpected(syntax.error(std::string{emptyShapeMessage}));
+  std::vector<Expr> rules;
+  do {
+    syntax.loc = cur_.loc;
+    auto rule  = readShapeRule(syntax);
+    if (!rule) return rule;
+    rules.push_back(std::move(*rule));
+  } while (match(TokenKind::Comma));
+  if (auto close = expect(TokenKind::CloseBrace, ", or } after a shape rule");
+      !close)
+    return std::unexpected(close.error());
+  syntax.loc = loc;
+  return combinedShape(syntax, std::move(rules));
 }
 
 Expr Parser::desugarList(std::vector<Expr> elems, SourceLocation loc) {
@@ -802,6 +894,20 @@ std::expected<Expr, ParseError> Parser::parseAtom() {
     }
     return err(CompileError::UnexpectedToken, "expected ) or , in parentheses",
                cur_.loc);
+  }
+  case TokenKind::Dimension: {
+    ShapeSyntax syntax{*this};
+    return dimensionValue(syntax, *syntax.dimension());
+  }
+  case TokenKind::OpenBrace: {
+    const NestingScope scope(depth_);
+    if (scope.exceeded()) {
+      return err(CompileError::BudgetExhausted,
+                 "expression nesting exceeds " +
+                     std::to_string(maxParseNesting) + " levels",
+                 loc);
+    }
+    return parseShape();
   }
   case TokenKind::OpenBracket: {
     advance();

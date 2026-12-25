@@ -49,6 +49,12 @@ private:
   Term parseList();
   Term parseParenthesized();
   std::vector<Term> parseArgumentList();
+  struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
+  /// Whether the braces just opened hold a shape: an item of theirs opens with
+  /// a dimension or a wildcard. `{A, B}` stays the term it is.
+  [[nodiscard]] bool inShape() const;
+  Term parseShape();
+  Term dimensionTerm(const Token &token);
 
   Token advance();
   Token peek();

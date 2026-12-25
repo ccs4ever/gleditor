@@ -2196,7 +2196,7 @@ TEST(VagentExecutorTest, RemoteAchieveAdoptsReceiverSideAndCompletes) {
               "goal Outer() perform\n"
               "agent A {\n"
               "  on Tick { adopt Outer() }\n"
-              "  plan d for Deliver { emit ChildDone{} }\n"
+              "  plan deliver for Deliver { emit ChildDone{} }\n"
               "  plan o for Outer { achieve Deliver() by self within 9s;\n"
               "                     emit Done{} }\n"
               "}");
@@ -2249,7 +2249,7 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
               "agent A {\n"
               "  var child: Opt<Agent> := none\n"
               "  on Boot { child := spawn A(); adopt Outer() }\n"
-              "  plan d for Deliver { emit ChildDone{} }\n"
+              "  plan deliver for Deliver { emit ChildDone{} }\n"
               "  plan o for Outer { achieve Deliver() by child within 9s;\n"
               "                     emit Done{} }\n"
               "}");

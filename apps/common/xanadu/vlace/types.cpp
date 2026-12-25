@@ -163,6 +163,7 @@ TypeChecker::TypeChecker() {
   const auto tyDim      = tycon("Dim");
   builtins_["makeText"] = Scheme{.vars = {}, .body = tyFun(tyStr(), tyCell)};
   builtins_["makeDim"]  = Scheme{.vars = {}, .body = tyFun(tyStr(), tyDim)};
+  builtins_[std::string{dimensionBuiltin}] = builtins_["makeDim"];
   builtins_["dimensionNamed"] =
       Scheme{.vars = {}, .body = tyFun(tyStr(), tyOption(tyDim))};
   builtins_["setLink"] = Scheme{

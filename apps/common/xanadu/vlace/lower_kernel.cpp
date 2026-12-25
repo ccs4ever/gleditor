@@ -506,6 +506,20 @@ Operand emitCrossesAsIs(LowerContext &ctx, const CellRef cell) {
   return asIs;
 }
 
+/// The reference to the dimension the evaluated value in @p cell names, when it
+/// is a Dim (makeDimTerm); absent for any other value.
+Operand emitDimensionEdge(LowerContext &ctx, const CellRef cell) {
+  return emitLinkRead(
+      ctx, cell,
+      ctx.core().findOrMintDimension(zigzag::vortex::dimensionEdgeDimension));
+}
+Operand emitDimensionOf(LowerContext &ctx, const Operand edge) {
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::CellOfReference, "#vlace_convert_dimension",
+       {edge.cell}, {out.cell});
+  return out;
+}
+
 /// A fresh cell in @p out holding a copy of the scalar @p value names.
 void emitScalarCopy(LowerContext &ctx, const CellRef value, const Operand out) {
   const auto fresh = ctx.newRegister();
@@ -640,6 +654,13 @@ Lowered<LayerFrame> lazyTermFrame(LowerContext &ctx) {
         ctx.branchIfFalse(emitCrossesAsIs(ctx, value.cell), made);
         ctx.jumpTo(asIs);
         ctx.placeLabel(made);
+        // A Dim is the dimension's own cell elsewhere.
+        const auto notDim = ctx.mintLabel("#vlace_lazy_term_not_dimension");
+        const auto edge   = emitDimensionEdge(ctx, value.cell);
+        ctx.branchIfFalse(there(edge), notDim);
+        emitCopyReference(ctx, emitDimensionOf(ctx, edge), result);
+        ctx.jumpTo(ret);
+        ctx.placeLabel(notDim);
         // A constructor's rank opens with a header holding its length.
         const auto header = emitLinkRead(ctx, value.cell, grab);
         ctx.branchIfFalse(there(header), asIs);
@@ -914,6 +935,15 @@ Lowered<CellRef> toTermFrameDescriptor(LowerContext &ctx) {
   ctx.jumpTo(ret);
 
   ctx.placeLabel(convert);
+  const auto notDim = ctx.mintLabel("#vlace_to_term_not_dimension");
+  const auto edge   = emitDimensionEdge(ctx, value.cell);
+  ctx.branchIfFalse(test(OpcodeKind::SameCell, edge.cell, edge.cell), notDim);
+  // A Dim is the dimension's own cell elsewhere.
+  emitCopyReference(ctx, emitDimensionOf(ctx, edge), value);
+  ctx.branchIfFalse(attached, direct);
+  wrap(value.cell, made);
+  ctx.jumpTo(attach);
+  ctx.placeLabel(notDim);
   const auto header = emitLinkRead(ctx, value.cell, grab);
   ctx.branchIfFalse(header, scalar);
   emit(ctx, OpcodeKind::Sub, "#vlace_to_term_arity", {header.cell, one},
@@ -960,7 +990,15 @@ Lowered<CellRef> toTermFrameDescriptor(LowerContext &ctx) {
        {*reserved, slot.cell}, {field.cell});
   const auto position = ctx.newRegister();
   emitCopyReference(ctx, field, position);
-  ctx.branchIfFalse(emitCrossesAsIs(ctx, field.cell), fresh);
+  // A value that crosses as it is, or a dimension, may be linked elsewhere.
+  const auto shared =
+      test(OpcodeKind::Or, emitCrossesAsIs(ctx, field.cell).cell, [&] {
+        const auto whole = emitForce(ctx, OpcodeKind::Force,
+                                     "#vlace_to_term_field_whole", slot.cell);
+        const auto of    = emitDimensionEdge(ctx, whole.cell);
+        return test(OpcodeKind::SameCell, of.cell, of.cell).cell;
+      }());
+  ctx.branchIfFalse(shared, fresh);
   wrap(field.cell, position);
   ctx.placeLabel(fresh);
   follow(position.cell);

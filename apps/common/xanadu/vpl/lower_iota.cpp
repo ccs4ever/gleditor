@@ -193,7 +193,7 @@ CellRef lowerIotaDyadic(LowerContext &ctx, const DyadicExpr &expr) {
   const auto *dimExpr =
       expr.right() ? dynamic_cast<const DimensionExpr *>(expr.right().get())
                    : nullptr;
-  if (dimExpr == nullptr) refuse(kIotaDimension);
+  if (dimExpr == nullptr || dimExpr->negward()) refuse(kIotaDimension);
   const auto count     = compileCount(ctx, expr.left());
   const auto dimension = ctx.resolveDimension(dimExpr->name());
   return finishIota(ctx, mintIota(ctx, count, ctx.core().home(), dimension),

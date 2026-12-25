@@ -85,15 +85,19 @@ private:
 
 class DimensionExpr final : public AstNode {
 public:
-  DimensionExpr(SourceLocation loc, std::string name)
-      : AstNode(loc), name_(std::move(name)) {}
+  DimensionExpr(SourceLocation loc, std::string name, bool negward = false)
+      : AstNode(loc), name_(std::move(name)), negward_(negward) {}
 
+  /// The dimension's name, without a sign.
   [[nodiscard]] const std::string &name() const noexcept { return name_; }
+  /// Whether it is written `-d.x`: the dimension and the way against it.
+  [[nodiscard]] bool negward() const noexcept { return negward_; }
 
   void accept(AstVisitor &visitor) const override;
 
 private:
   std::string name_;
+  bool negward_;
 };
 
 class IdentifierExpr final : public AstNode {

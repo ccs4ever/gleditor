@@ -17,7 +17,7 @@ bool isAssignToken(TokenKind k) noexcept { return k == TokenKind::Assign; }
 bool isNounToken(TokenKind k) noexcept {
   return k == TokenKind::Number || k == TokenKind::String ||
          k == TokenKind::Dimension || k == TokenKind::Identifier ||
-         k == TokenKind::LParen;
+         k == TokenKind::LParen || k == TokenKind::LBrace;
 }
 
 /// ASCII `<` and `>` lex as Enclose and Disclose, the monadic meaning in the
@@ -226,6 +226,10 @@ std::shared_ptr<Program> Parser::parseProgram() {
         calls != operandCalls_.end() && calls->second.size() == 1)
       given.arity = *calls->second.begin();
   }
+  if (!literals_.empty())
+    imports_.push_back({.modulePath = std::string{shapeModulePath},
+                        .names      = literals_.imports(),
+                        .location   = loc});
   return std::make_shared<Program>(loc, std::move(stmts), std::move(imports_),
                                    std::move(arguments));
 }
@@ -236,7 +240,8 @@ std::shared_ptr<AstNode> Parser::parseStatement() { return parseSubExpr(); }
 
 std::shared_ptr<AstNode> Parser::parseSubExpr() {
   if (isAtEnd() || check(TokenKind::Newline) || check(TokenKind::Semicolon) ||
-      check(TokenKind::RParen) || check(TokenKind::RBracket)) {
+      check(TokenKind::RParen) || check(TokenKind::RBracket) ||
+      check(TokenKind::RBrace)) {
     return nullptr;
   }
 
@@ -428,6 +433,115 @@ std::shared_ptr<AstNode> Parser::parseNounStrand() {
   return std::make_shared<VectorExpr>(loc, std::move(strand));
 }
 
+// -- Shape literals ----------------------------------------------------------
+
+struct Parser::ShapeSyntax {
+  using Expr  = std::shared_ptr<AstNode>;
+  using Error = std::runtime_error;
+
+  Parser &parser;
+  SourceLocation location{parser.peek().location};
+  /// Whether a rule named a dimension or a wildcard.
+  bool named{false};
+
+  bool take(const ShapeMark mark) {
+    parser.skipNewlines();
+    switch (mark) {
+    case ShapeMark::All:
+      return parser.peek().text == "*" && take(TokenKind::Times);
+    case ShapeMark::Nothing:
+      return parser.check(TokenKind::Times, 1) && take(TokenKind::Bang) &&
+             take(TokenKind::Times);
+    case ShapeMark::Not:
+      return take(TokenKind::Bang);
+    case ShapeMark::Value:
+      return take(TokenKind::Colon);
+    case ShapeMark::Default:
+      return take(TokenKind::Default);
+    case ShapeMark::Computed:
+      return parser.peek().text == ":=" && take(TokenKind::Assign);
+    }
+    return false;
+  }
+  std::optional<std::string> dimension() {
+    if (!parser.check(TokenKind::Dimension)) return std::nullopt;
+    named = true;
+    return parser.advance().stringValue;
+  }
+  std::expected<Expr, Error> value() {
+    parser.skipNewlines();
+    auto out = parser.parseSubExpr();
+    if (!out) return std::unexpected(error("a shape rule lacks its value"));
+    return out;
+  }
+  [[nodiscard]] Expr text(std::string text) const {
+    return std::make_shared<ScalarExpr>(location, std::move(text));
+  }
+  [[nodiscard]] Expr call(const std::string_view routine,
+                          std::vector<Expr> arguments) const {
+    return std::make_shared<IndexingExpr>(
+        location,
+        std::make_shared<IdentifierExpr>(location,
+                                         parser.literals_.use(routine)),
+        std::move(arguments));
+  }
+  [[nodiscard]] Error error(const std::string &message) const {
+    return Error(message + " at line " + std::to_string(location.line) +
+                 ", column " + std::to_string(location.column));
+  }
+
+private:
+  bool take(const TokenKind kind) {
+    named = named || kind == TokenKind::Times;
+    return parser.match(kind);
+  }
+};
+
+void Parser::skipNewlines() {
+  while (match(TokenKind::Newline)) {
+  }
+}
+
+std::shared_ptr<AstNode> Parser::parseDimension() {
+  ShapeSyntax syntax{*this};
+  std::string written = *syntax.dimension();
+  // Either way along a dimension is no axis, only a step of a path.
+  if (written.starts_with('~'))
+    return dimensionValue(syntax, std::move(written));
+  const bool negward = written.starts_with('-');
+  // What another language gets for it, which has no axes.
+  if (negward) literals_.use("step");
+  if (negward || written.starts_with('+')) written.erase(0, 1);
+  return std::make_shared<DimensionExpr>(syntax.location, std::move(written),
+                                         negward);
+}
+
+std::shared_ptr<AstNode> Parser::parseShape() {
+  ShapeSyntax syntax{*this};
+  const auto location = syntax.location;
+  advance(); // {
+  skipNewlines();
+  if (check(TokenKind::RBrace))
+    throw syntax.error(std::string{emptyShapeMessage});
+  std::vector<std::shared_ptr<AstNode>> rules;
+  do {
+    skipNewlines();
+    syntax.location = peek().location;
+    auto rule       = readShapeRule(syntax);
+    if (!rule) throw rule.error();
+    rules.push_back(std::move(*rule));
+    skipNewlines();
+  } while (match(TokenKind::Semicolon));
+  syntax.location = peek().location;
+  if (!match(TokenKind::RBrace))
+    throw syntax.error("Expected ';' or '}' after a shape rule");
+  syntax.location = location;
+  if (!syntax.named && rules.size() == 1)
+    throw syntax.error("Braces hold a shape, and this one names no dimension "
+                       "and no wildcard");
+  return combinedShape(syntax, std::move(rules));
+}
+
 std::shared_ptr<AstNode> Parser::parsePrimary() {
   if (isAtEnd()) {
     return nullptr;
@@ -448,10 +562,8 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
     return std::make_shared<ScalarExpr>(tok.location, tok.stringValue);
   }
 
-  if (tok.kind == TokenKind::Dimension) {
-    advance();
-    return std::make_shared<DimensionExpr>(tok.location, tok.stringValue);
-  }
+  if (tok.kind == TokenKind::Dimension) return parseDimension();
+  if (tok.kind == TokenKind::LBrace) return parseShape();
 
   if (tok.kind == TokenKind::Identifier && isImportedValue(tok)) {
     advance();

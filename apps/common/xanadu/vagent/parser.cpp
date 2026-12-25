@@ -4,6 +4,8 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <initializer_list>
+#include <iterator>
 #include <string>
 #include <utility>
 
@@ -279,6 +281,10 @@ std::expected<Program, Diagnostic> Parser::parseProgram() {
       program.declarations.push_back(declaration(Context::Top));
       layout();
     }
+    if (!literals_.empty())
+      program.imports.push_back({.path    = std::string{shapeModulePath},
+                                 .alias   = {},
+                                 .symbols = literals_.imports()});
     return program;
   } catch (const Diagnostic &diagnostic) {
     return std::unexpected(diagnostic);
@@ -369,6 +375,7 @@ std::expected<CodeBody, Diagnostic> Parser::codeBody() {
     if (!at(TokenKind::EndOfFile)) {
       fail("unexpected input after a code body expression");
     }
+    result.literals = std::move(literals_);
     return result;
   } catch (const Diagnostic &diagnostic) {
     return std::unexpected(diagnostic);
@@ -794,11 +801,138 @@ ExprPtr Parser::block() {
     result->children.push_back(std::move(statement));
     if (!at(TokenKind::CloseBrace) && !at(TokenKind::Newline) &&
         !at(TokenKind::Semicolon)) {
-      fail("expected newline or ';' between statements");
+      fail(at(TokenKind::Colon) || at(TokenKind::Comma) || at(TokenKind::Scan)
+               ? "expected newline or ';' between statements; a shape in a "
+                 "body has braces of its own"
+               : "expected newline or ';' between statements");
     }
     separators();
   }
   return finish(std::move(result));
+}
+
+// -- Shape literals ----------------------------------------------------------
+
+struct Parser::ShapeSyntax {
+  using Expr  = ExprPtr;
+  using Error = Diagnostic;
+
+  Parser &parser;
+  SourceLocation loc{parser.peek().loc};
+
+  bool take(const ShapeMark mark) {
+    parser.layout();
+    switch (mark) {
+    case ShapeMark::All:
+      return take({TokenKind::Star});
+    case ShapeMark::Nothing:
+      return take({TokenKind::Bang, TokenKind::Star});
+    case ShapeMark::Not:
+      return take({TokenKind::Bang});
+    case ShapeMark::Value:
+      return take({TokenKind::Colon});
+    case ShapeMark::Default:
+      return take({TokenKind::Scan, TokenKind::Colon});
+    case ShapeMark::Computed:
+      return take({TokenKind::Assign});
+    }
+    return false;
+  }
+  std::optional<std::string> dimension() {
+    parser.layout();
+    if (!parser.at(TokenKind::Dimension)) return std::nullopt;
+    return parser.take().text;
+  }
+  std::expected<Expr, Error> value() { return parser.expression(); }
+  [[nodiscard]] Expr text(std::string text) const {
+    return parser.make(ExprKind::String, loc, std::move(text));
+  }
+  Expr call(const std::string_view routine, std::vector<Expr> arguments) const {
+    auto out = parser.make(ExprKind::Call, loc);
+    out->children.push_back(
+        parser.make(ExprKind::Identifier, loc, parser.literals_.use(routine)));
+    std::ranges::move(arguments, std::back_inserter(out->children));
+    return parser.finish(std::move(out));
+  }
+  [[nodiscard]] Error error(std::string message) const {
+    return {DiagnosticCode::Syntax, std::move(message), loc, {}};
+  }
+
+private:
+  bool take(const std::initializer_list<TokenKind> kinds) {
+    std::size_t ahead = 0;
+    for (const auto kind : kinds)
+      if (parser.peek(ahead++).kind != kind) return false;
+    parser.position_ += kinds.size();
+    return true;
+  }
+};
+
+bool Parser::opensShape() const {
+  std::size_t at   = 1;
+  const auto after = [&](std::size_t from) {
+    while (peek(from).kind == TokenKind::Newline) ++from;
+    return from;
+  };
+  at = after(at);
+  // `{ *x }` and `{ !xs }` are blocks of a prefixed expression.
+  const auto wildcard = [&](const std::size_t star) {
+    const auto next = peek(after(star + 1)).kind;
+    return peek(star).kind == TokenKind::Star &&
+           (next == TokenKind::Comma || next == TokenKind::CloseBrace);
+  };
+  if (peek(at).kind == TokenKind::Dimension || wildcard(at) ||
+      (peek(at).kind == TokenKind::Bang &&
+       (peek(at + 1).kind == TokenKind::Dimension || wildcard(at + 1))))
+    return true;
+  for (std::size_t depth = 0;; ++at) {
+    switch (peek(at).kind) {
+    case TokenKind::OpenParen:
+    case TokenKind::OpenBracket:
+    case TokenKind::OpenBrace:
+      ++depth;
+      break;
+    case TokenKind::CloseParen:
+    case TokenKind::CloseBracket:
+    case TokenKind::CloseBrace:
+      if (depth == 0) return false;
+      --depth;
+      break;
+    case TokenKind::Comma:
+      if (depth == 0) return true;
+      break;
+    case TokenKind::Newline:
+    case TokenKind::Semicolon:
+      if (depth == 0) return false;
+      break;
+    case TokenKind::EndOfFile:
+      return false;
+    default:
+      break;
+    }
+  }
+}
+
+ExprPtr Parser::braces() { return opensShape() ? shape() : block(); }
+
+ExprPtr Parser::shape() {
+  Depth depth(*this);
+  ShapeSyntax syntax{*this};
+  const auto open = take();
+  Mode newlines(significantNewlines_, false);
+  Mode records(allowRecord_, true);
+  Mode scans(allowScan_, true);
+  std::vector<ExprPtr> rules;
+  do {
+    layout();
+    syntax.loc = peek().loc;
+    auto rule  = readShapeRule(syntax);
+    if (!rule) throw rule.error();
+    rules.push_back(std::move(*rule));
+  } while (accept(TokenKind::Comma));
+  expect(TokenKind::CloseBrace, "',' or '}' after a shape rule");
+  syntax.loc = open.loc;
+  return combinedShape(syntax, std::move(rules));
 }
 
 ExprPtr Parser::expression(int minimum) {
@@ -986,16 +1120,24 @@ ExprPtr Parser::primary() {
     // §5.1: code"…" keeps the decoded inner text raw — expand runs
     // parseCodeBody per literal, so a malformed body is a diagnostic at
     // the literal's own position, not a parse error here.
-    if (prefix == "code")
+    if (prefix == "code") {
+      // Its shape literals call what the program imports for its own.
+      if (const auto body = parseCodeBody(token.stringValue, limits_))
+        literals_.add(body->literals);
       return make(ExprKind::Code, token.loc, token.stringValue);
+    }
     fail("unknown string prefix '" + std::string(prefix) +
          "' (supported: cells, code)");
   }
   case TokenKind::DurationLiteral:
     take();
     return make(ExprKind::Duration, token.loc, token.text);
+  case TokenKind::Dimension: {
+    ShapeSyntax syntax{*this};
+    return dimensionValue(syntax, *syntax.dimension());
+  }
   case TokenKind::OpenBrace:
-    return block();
+    return braces();
   case TokenKind::OpenBracket:
     return list();
   case TokenKind::OpenParen: {
@@ -1105,6 +1247,11 @@ ExprPtr Parser::primary() {
   if (token.kind == TokenKind::Identifier || token.text == "self") {
     take();
     layout();
+    if (token.text == "d")
+      throw Diagnostic{DiagnosticCode::InvalidIdentifier,
+                       "'d' is reserved: d.NAME is the dimension of that name",
+                       token.loc,
+                       {}};
     if (pascalCase(token.text) && allowRecord_ && at(TokenKind::OpenBrace))
       return record(token);
     return make(ExprKind::Identifier, token.loc, token.text);

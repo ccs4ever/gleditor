@@ -139,6 +139,14 @@ TEST_F(ModuleHostTest, EveryProgramReachesTheStandardLibraryUnasked) {
                   "ask(Y) :- length([a, b], Y).\n")
                   .output,
               HasSubstr("Y = 2."));
+  // A shape literal is calls of the library that no import names.
+  const std::string agent = "module app:ask\nagent Ask {\n"
+                            "  var seen: Int := 0\n"
+                            "  on Initialize {\n"
+                            "    let shape := { +d.step: 2, !d.tag }\n"
+                            "    seen := 42\n  }\n}\n";
+  EXPECT_THAT(run("vagent", "check", agent).output, HasSubstr(": checked"));
+  EXPECT_THAT(run("vagent", "run", agent).output, HasSubstr("var seen = 42"));
 }
 
 TEST_F(ModuleHostTest, WhatAModuleWritesIsPrintedByEveryProgram) {

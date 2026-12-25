@@ -4,6 +4,8 @@
 #include <iterator>
 #include <string>
 
+#include "common/xanadu/module_host.hpp"
+#include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/token.hpp"
 
@@ -14,8 +16,11 @@ TEST(VagentGuideTest, EveryCompleteSourceExampleParsesAndChecks) {
   ASSERT_TRUE(input.is_open());
   const std::string guide{std::istreambuf_iterator<char>(input), {}};
   const std::string opening = "```vagent\n";
-  std::size_t position      = 0;
-  std::size_t examples      = 0;
+  const auto modules        = xanadu::ProgramModules::open({}, {});
+  ASSERT_TRUE(modules) << modules.error();
+  const auto imports   = xanadu::vagent::moduleImports(modules->vm());
+  std::size_t position = 0;
+  std::size_t examples = 0;
   while ((position = guide.find(opening, position)) != std::string::npos) {
     const auto start = position + opening.size();
     const auto end   = guide.find("\n```", start);
@@ -25,7 +30,7 @@ TEST(VagentGuideTest, EveryCompleteSourceExampleParsesAndChecks) {
     // compile() runs the same parse → resolve → expand → check pipeline as
     // `vagent check`, so a guide example is verified exactly as the CLI
     // verifies it — including the metaprogramming expansion stage.
-    auto result = xanadu::vagent::compile(source);
+    auto result = xanadu::vagent::compile(source, {}, &imports);
     if (!result) {
       std::string errors;
       for (const auto &diagnostic : result.error()) {

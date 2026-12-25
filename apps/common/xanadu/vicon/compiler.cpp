@@ -1629,6 +1629,7 @@ Compiler::compileExpression(std::string_view source) {
                        .loc    = expr.error().loc});
   }
   Program program;
+  program.imports = parser.literalImports();
   program.statements.push_back(std::move(*expr));
   return compile(program);
 }
