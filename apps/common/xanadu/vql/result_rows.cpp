@@ -7,7 +7,7 @@
 namespace xanadu {
 
 std::vector<ResultRow>
-vqlResultRows(const MultiStoreCoordinator &coordinator,
+vqlResultRows(MultiStoreCoordinator &coordinator,
               const std::vector<zigzag::CellRef> &results) {
   std::vector<ResultRow> rows;
   rows.reserve(results.size());
@@ -17,7 +17,8 @@ vqlResultRows(const MultiStoreCoordinator &coordinator,
     // Absence is the lack of a cell, so it promotes to no row; writing "false"
     // or "absent" would make a present cell of it.
     if (std::holds_alternative<zigzag::vortex::Absent>(*value)) continue;
-    ResultRow row{.text = zigzag::vortex::resultText(*value)};
+    ResultRow row{.text = zigzag::vortex::compoundText(coordinator.core(), cell)
+                              .value_or(zigzag::vortex::resultText(*value))};
     // A value that is a cell is stored as a reference to it; its "#N" spelling
     // is display only and stays on the text output.
     if (const auto *named = std::get_if<zigzag::vortex::CellReference>(&*value))

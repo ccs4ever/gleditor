@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/xanadu/vlace/token.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 
 namespace xanadu::vlace {
 
@@ -237,7 +238,9 @@ struct ValueDecl { ///< f p... = e  (desugars to f = fn p... => e)
 struct ImportDecl {
   std::string modulePath;           ///< "std:fun"
   std::optional<std::string> alias; ///< as C
-  std::vector<std::string> names;   ///< selective; empty = all
+  /// Selective; empty = all. A name may be written
+  /// `add as plus "Int Int -> Int"` (vortex/module_signature.hpp).
+  std::vector<zigzag::vortex::abi::ImportedName> names;
 };
 
 enum class Fixity : std::uint8_t { Left, Right, None };

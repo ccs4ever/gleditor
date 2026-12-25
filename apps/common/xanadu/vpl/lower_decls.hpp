@@ -59,8 +59,12 @@ public:
   [[nodiscard]] bool isLazyList(zigzag::CellRef cell) const {
     return compiler_.lazyLists_.contains(cell);
   }
-  void markLazyList(zigzag::CellRef cell) const {
-    compiler_.lazyLists_.insert(cell);
+  void markLazyList(zigzag::CellRef cell, std::string verb) const {
+    compiler_.lazyLists_.insert_or_assign(cell, std::move(verb));
+  }
+  /// The verb that answered the lazy list @p cell.
+  [[nodiscard]] const std::string &lazyListVerb(zigzag::CellRef cell) const {
+    return compiler_.lazyLists_.at(cell);
   }
 
   // Emission. emitOp appends to the instruction chain at once; mintOpcode
@@ -139,6 +143,18 @@ public:
     const auto *axes = axesOf(cell);
     return axes == nullptr ? 0U : axes->size();
   }
+  /// Makes @p cell stand for @p answer, which only another call takes: the
+  /// cells themselves, not copies of their values.
+  void handOver(zigzag::CellRef cell, const HandedOver answer) const {
+    compiler_.handedOver_.insert_or_assign(cell, answer);
+  }
+  /// The answer handOver() made @p cell stand for.
+  [[nodiscard]] std::optional<HandedOver>
+  handedOver(zigzag::CellRef cell) const {
+    const auto found = compiler_.handedOver_.find(cell);
+    return found == compiler_.handedOver_.end() ? std::nullopt
+                                                : std::optional{found->second};
+  }
   [[nodiscard]] bool isEnclosed(zigzag::CellRef cell) const {
     return compiler_.enclosedCells_.contains(cell);
   }
@@ -154,11 +170,30 @@ public:
                           std::vector<zigzag::DirectedDim> dims) const {
     compiler_.dimensionValues_[cell] = std::move(dims);
   }
+  /// Whether a cell of an array may stand for another language's term: the
+  /// program imports, or goes on from one that may have.
+  [[nodiscard]] bool mayHoldTerms() const noexcept {
+    return compiler_.mayHoldTerms_;
+  }
+  /// compileNode() of @p node, asking an imported verb it calls for its first
+  /// @p limit answers only.
+  std::optional<zigzag::CellRef> compileFirst(const AstNode &node,
+                                              std::int64_t limit) const {
+    return compiler_.compileFirst(node, limit);
+  }
   /// The export an `import` bound to `name`, or nullptr.
   [[nodiscard]] const zigzag::vortex::abi::ImportTarget *
   importedVerb(const std::string &name) const {
     const auto found = compiler_.importedVerbs_.find(name);
     return found == compiler_.importedVerbs_.end() ? nullptr : &found->second;
+  }
+  /// The cell of the function a caller passed as @p name, `⍺⍺` or `⍵⍵`;
+  /// nothing for another name, or in a program no other calls.
+  [[nodiscard]] std::optional<zigzag::CellRef>
+  operand(const std::string &name) const {
+    if (!isOperandName(name)) return std::nullopt;
+    const auto found = compiler_.varBindings_.find(name);
+    return found == compiler_.varBindings_.end() ? std::nullopt : found->second;
   }
   /// True when the compilation builds a module, whose calls link.
   [[nodiscard]] bool buildingModule() const noexcept {
@@ -353,14 +388,61 @@ Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr); // V7
 zigzag::CellRef readLazyList(LowerContext &ctx, zigzag::CellRef list,
                              std::optional<zigzag::CellRef> count,
                              std::string_view tooFew = {});
-/// `f`, `f x` and `x f y` for a verb `f` an `import` bound (OAF-23 step 2):
-/// each argument passes as a stream of its cells, left first, and a stream
-/// result becomes a fresh rank on d.1.
+/// `f`, `f x`, `x f y` and `f[a; b; c]` for a verb `f` an `import` bound
+/// (OAF-23 step 2), or a function a caller passed as `⍺⍺` or `⍵⍵`: each
+/// argument passes as a stream of its cells, left first,
+/// and several answers become a fresh rank on d.1. @p limit, where it is not
+/// zero, is how many answers the callee is asked for. With @p handOver the
+/// answer is another call's argument, and one cell is passed as it is.
 Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
-                        std::span<const CellRef> operands);
-/// Emits, at the end of a module's program, the Generator that yields the
-/// cells @p view presents, in its order. The program's own run skips it.
+                        std::span<const CellRef> operands,
+                        std::int64_t limit = 0, bool handOver = false);
+/// A call of the function a register names, its answers a fresh rank on d.1.
+/// @p name is what a message calls it.
+CellRef lowerFunctionCall(LowerContext &ctx, const std::string &name,
+                          CellRef function, std::span<const CellRef> operands);
+/// `v[a; b]` for a single value @p value that holds a function: a call of it.
+/// The run stops when it holds anything else.
+CellRef lowerHeldCall(LowerContext &ctx, CellRef value,
+                      std::span<const CellRef> operands);
+/// `f¨ x`, `f/ x` and `f\\ x` for a named verb: a call per cell.
+Maybe lowerImportedEach(LowerContext &ctx, const std::string &name,
+                        CellRef operand);
+Maybe lowerImportedFold(LowerContext &ctx, const std::string &name,
+                        CellRef operand, bool scan);
+/// The value a cell of `a ∘.f b` holds for one pair.
+CellRef importedPairAnswer(LowerContext &ctx, const std::string &name,
+                           CellRef left, CellRef right);
+/// Emits, at the end of a module's program, the Generators that yield the
+/// cells @p view presents, in its order, and the list they make with a
+/// matrix's rows as lists. The program's own run skips them. An enclosed
+/// @p view yields its one list either way.
 ViewCells emitViewCells(LowerContext &ctx, CellRef view);
+/// A module's program that reads `⍺⍺`, `⍵⍵`, `⍺` or `⍵` is a function of them,
+/// called as a Generator whose arguments are the inputs of its entry. The
+/// first two hold a function to call. Each of the others holds one value, or a
+/// list, which is a rank: the program is compiled once for each shape of these
+/// arguments, and the call takes the one that fits.
+class FunctionBody {
+public:
+  FunctionBody(LowerContext &ctx, std::size_t arguments);
+  /// Starts the version for arguments that are lists where @p ranks says so,
+  /// and answers the value of each argument.
+  [[nodiscard]] std::vector<CellRef>
+  begin(const std::vector<std::string> &names, const std::vector<bool> &ranks);
+  /// Ends it with its result, whose cells are the call's answers.
+  void end(CellRef result);
+  /// Ends the function, after the last version.
+  [[nodiscard]] ViewCells finish();
+
+private:
+  LowerContext &ctx_;
+  std::vector<CellRef> arguments_;
+  CellRef wanted_;
+  CellRef answers_;
+  CellRef yield_;
+  CellRef next_;
+};
 Maybe lowerOuterProductMonadic(LowerContext &ctx, const MonadicExpr &expr,
                                const ConjunctionExpr &conjunction); // V9
 /// Every other conjunction: RankOp (⍤), Key (⌸), ...

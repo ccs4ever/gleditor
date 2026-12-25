@@ -1428,8 +1428,8 @@ to start at, and where the callee's turn ends (a wing generator's yield `Halt`, 
 cursor, as a live image call in the cell table `imageCalls_`, which choice points snapshot like the
 other restored tables, so backtracking into a callee's choice point makes its call live again. A
 callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth` allows,
-counted together with activation frames; code from an image that is still running is not entered
-again. An argument may hold several values, or none (amended 2026-12-23, owner's choice): the callee
+counted together with activation frames; code from an image that is still running is entered again
+only by a call that collects its answers (below). An argument may hold several values, or none (amended 2026-12-23, owner's choice): the callee
 is called once for each combination of the arguments' values, the last argument's varying fastest,
 as goal-directed evaluation resumes its last generator first. The combinations still to run wait on
 a choice point whose alternative is the call's op, which the callee's exhaustion lands on; they are
@@ -1526,6 +1526,12 @@ predicate. VPL can write one or two arguments. An agent leaves at most one open 
 with no answer does. Anywhere but in an argument of an imported predicate `_` keeps what it meant,
 which in VLACE is a refusal.
 
+An import may write a signature with one argument fewer than the predicate has: its last argument is
+then the answer, and no call writes `_` for it. `twice(F, X, Y)` as `"(Int -> Int) Int -> Int"` is
+called `twice(f, 5)`. A Vprolog importer still writes the answer as the last argument, and its
+signature is how it passes a predicate of its own to another module's: a name alone means the
+callee's own predicate.
+
 A predicate takes a lazy value in every position and evaluates it where one of its clauses needs it
 (§18.6): a predicate another module calls is always compiled for that, since any language may call
 it later. What a solution gave an open argument is evaluated whole before it is answered, unless the
@@ -1546,10 +1552,10 @@ a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.
 - **VLACE** converts at the call, both as caller and as callee: an evaluated constructor value is
   the term of its name and fields, and a term is the constructor of its name and arity (`Cons` and
   `Nil` are `.` and `[]`). A nullary constructor other than `Nil` crosses as its name and comes back
-  as a string, since a term of no arguments is an atom. An unbound variable inside a value has no
-  VLACE value and stops the run. A closure crosses as it is.
-- **VPL** spreads a list into its rank. Any other compound answer, a list inside a list and an
-  unbound variable stop the run, where a copy would leave only the functor's name.
+  as a string, since a term of no arguments is an atom. An unbound variable and a closure cross
+  as they are.
+- **VPL** spreads a list into its rank and holds any other compound answer, and a list inside a
+  list, as an enclosed box. An unbound variable stops the run.
 - Where the callee takes a lazy value, VLACE converts it a layer at a time, as it is read, and a
   lazy term passed to a VLACE function becomes a lazy value there in the same way (§18.6).
 - **VQL and Vicon** have no constructors: an answer is the term's cell, and VQL reads its parts by
@@ -1606,12 +1612,119 @@ can still import the `std:` modules, and an import of any other says which optio
 desktop app's Vortex host (`VortexHost`) is not one of these programs yet: it still needs a setting
 for the folder and a way to ask for a grant.
 
-**Calls from under a guard** (found 2026-12-24, not lifted). A VQL `def` with a typed parameter
-keeps a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an
-atomic mutation group. A callee whose own code writes cells, as Vicon and VLACE code does, therefore
-fails when such a `def` calls it, with "guarded source mutation requires an atomic mutation group".
-The same `def` with an untyped parameter calls it. The rule is the VM's and is older than linked
-calls.
+**Calls from under a guard** (found and lifted 2026-12-24). A VQL `def` with a typed parameter keeps
+a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an
+atomic mutation group. Code of another language writes its own cells as it works, so an imported
+call is one mutation group: the guards are checked when it ends. A call that hands its answers back
+one at a time outlives the call, which a group cannot, so it stays outside.
+
+**Signatures** (added 2026-12-24). An export may publish what it takes and answers as one optional
+payload, `abi.signature`, and an import may write the same text after a name:
+
+```text
+import "lib:geo" (add as plus "Int Int -> Int")
+```
+
+A signature is the parameters' types, an arrow and the answer's. A type is `Int`, `Float`, `Bool`,
+`Str`, a list `[T]`, a tuple `(T, U)`, a constructor type by its name, a function `(T U -> V)` or
+`(-> V)`, or `_` for any value. `T*` as a parameter takes every value of the argument in one call;
+any other parameter is one value, and the callee runs once for each. The answer is `T` for exactly
+one, `T?` for at most one, and `T*` for all of them. One list passed to a `T*` is its values, unless
+it is a `T` itself: `[1, 2]` is one value of `[Int]*`, and `[[1, 2], [3]]` two. An agent, which
+takes one answer from a call, has `T*` as a list, with an answer that is a list as one element of
+it. An export that publishes one is refused at compile time to an import that contradicts it; what
+the import writes is checked in each call, and a value of another type stops the run and names the
+argument. The check is a frame of the importing program (`signed_call.hpp`) made of core opcodes, so
+it needs no extension. A module that publishes no signature keeps its id. VQL and VLACE publish
+theirs from the types the source has.
+
+`as` renames an import in every language, so two modules may export one name. Without a signature
+the importer's own habits hold, as the table above has them.
+
+**Compound values** (added 2026-12-24). A list, a tuple and a constructor cross as the term they
+are. VPL holds one as an enclosed box, and a matrix as a list of rows. A Vicon variable holds a
+reference to it. VAgent holds a list of numbers, texts or such lists as a `List<T>`, which `xs[i]`
+and `for` read, and any other in a `Cell`. `std:term` takes a term apart and makes one (`name`,
+`arity`, `arg`, `args`, `make`, `list`) for the languages with no syntax for it. An unbound variable
+inside a term goes through VLACE as it is; VLACE can pass it on and not look inside.
+
+**What a VPL and a VLACE module export** (amended 2026-12-24). A VPL program that reads `⍺` or `⍵`
+at its top level before it sets them is a function of them, exported as `main`. A view has a second
+generator beside `main.cells`, `main.list`, which answers the whole view as one nested list; an
+import whose signature answers a list calls it. A VLACE constant is a function of no arguments, read
+from the calling instance's own copy.
+
+**Agents** (amended 2026-12-24). A call in an agent's condition is kept out of the run by a
+`Collect` limited to one answer, so what the callee changed is undone and the condition stays pure.
+`f(x) else v` is `v` when the call answers nothing. Several open arguments of a predicate answer a
+tuple.
+
+**Code that is running may be entered again** by a call that collects its answers (amended
+2026-12-24; it was refused before). An image keeps its state in its own cells. A collecting call's
+sentinel puts back every cell its callee wrote, and the callee's inputs are written after the
+sentinel, so the code that waits finds its cells as it left them. A call that hands its answers back
+one at a time leaves its writes standing, so it is still refused into a running image. The frame
+depth budget bounds how deep the calls nest.
+
+**Functions as values** (added 2026-12-24). A function crosses as a closure of the VM applied under
+`ClosureCallMode::Explicit`: a stream of values for each argument in, a stream of every answer out
+(`function_value.hpp`). It needs no opcode of its own, since `CreateClosure` and `ApplyClosure` are
+what a VQL closure already is.
+
+| Language | Passes                                                                  | Calls one it was given              |
+| -------- | ----------------------------------------------------------------------- | ----------------------------------- |
+| VQL      | a lambda; the name of a `def` or an import, where a signature takes one | `$f($x)`                            |
+| VLACE    | any function                                                            | as any function, curried            |
+| Vicon    | the name of a procedure or an import, which a variable may hold         | `f(x)`, with `f` a variable         |
+| Vprolog  | a predicate's name, or a goal that lacks its last arguments             | `call(F, X, Y)`, `maplist(F, L, M)` |
+| VPL      | the name of an import, `map[f; 1 2 3]`; a verb alone, `fold[+; 0; v]`   | `⍺⍺ ⍵`, `⍺ ⍺⍺ ⍵`, `⍺⍺¨ ⍵`, `f[x]`   |
+| VAgent   | the name of an import, or of a `def` that changes nothing               | `f(x)`, with `f: (Int) -> Int`      |
+
+A signature says which parameter is a function; VLACE publishes it from the type it inferred. A
+predicate passed where the function answers a `Bool` may say so by holding or failing. Code that
+answers by backtracking is collected inside the call, so a callback may enter the very program that
+is waiting for it. A function names cells of the run that made it. It is no value to print, store or
+send to another peer, and it goes when the run ends.
+
+**Functions in VPL and VAgent** (added 2026-12-24). `⍺⍺` and `⍵⍵` in a VPL module are functions its
+caller passes, as they are the operands of an APL operator, and come before `⍺` and `⍵` in its
+parameters: `⍺⍺ ⍺⍺ ⍵` exported as `main` is called `main(f, x)`. They stand wherever an imported
+verb may: with one argument or two, in brackets, under `¨`, `/`, `\` and `∘.`, and alone, to pass on
+or answer. An answer of several values is a rank, and under an adverb one answer is the element and
+several are a list. Such a module publishes a signature, with a function parameter for each, when
+every call of one passes as many arguments. Brackets after a single value call the function it
+holds, `(adder 2)[5]`, since a single value has nothing to index.
+
+An agent writes the type of a function as `(Int, Int) -> Int`. A local holds one, a `def` takes and
+answers one, and nothing that outlives the turn stores one. The name of a `def` or an import is that
+function wherever a value may stand. What a function changes is undone when a caller that collects
+its answers has them, so a `def` that sets a field, tells or emits is refused as a value.
+
+**A function, a shape or a path as an answer** (added 2026-12-24). A collecting call undoes its
+callee, and with it the cells of a closure, a shape or a path the callee made. `Keep` and the
+collecting `LinkedCall` copy these out as they do a term, a closure with what it captured, and make
+them again (`kept_term.hpp`); one that was there before the call stays the cell it is.
+
+**Shapes and paths in every language** (added 2026-12-24). A shape or a path is a value a language
+passes whole: its handle has a `+d.grab` link to itself, which is how each of them already told a
+term or a closure from a number. `std:shape` publishes signatures, so an agent has a `Bool` from
+`holds` and a `Cell` from the rest. A routine that follows the links of a cell needs the cell and
+not a copy of its value, so what one import answers straight to another, `holds (iota 4) s`, goes as
+the cell it is in every language; a name bound to it in between holds its value in VLACE, VPL and
+Vicon.
+
+**Mesh jobs** (added 2026-12-24). A worker runs a source job in a module context over the job's
+snapshot, so a program there may import any module the snapshot holds. A module it does not hold, or
+one that is revoked, is refused by name; the job's cycle limit counts the callees' steps too. A
+compound answer crosses whole in every language, an agent's variable that holds nothing reads apart
+from one that holds an empty text, a shape or a path reads as `<shape>` or `<path>`, and a function
+is refused as a result. The messages between peers
+are as they were.
+
+**Texts in a stored module** (fixed 2026-12-24). A store takes a new cell's text for the value it
+spells, so a module's text `"42"`, or an export named `yes`, came back from one as a number or a
+truth value. A promote of a program (`PromotionBudget::keepsTexts`) states such a text again as
+text, and the module keeps its id.
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`, `Data`, a
 `View` with no cells to call, a routine that takes captures, and an image routine with an optional
@@ -2490,6 +2603,12 @@ refused where the compiler can see it: in the expression, and in Vprolog and VQL
 Vprolog's library reads as much as it needs: a type test evaluates the outermost layer, and a
 comparison, `sort`, `findall`'s template and printing evaluate all of the term, since the shared
 compare rules and the host's output service see values alone.
+
+**Under a signature.** The frame that checks a signature (§9.3) looks at each argument it has a type
+for, so an argument stays unevaluated through it only where the signature says `_` and the callee
+reads that formal lazily. It asks for its answer in full. VAgent signs a call by the signature an
+export publishes, but calls a VLACE export as it is where it has a type for all the signature says,
+so an endless list stays readable there.
 
 ### 18.7 VLACE's bounded forms over a foreign generator
 

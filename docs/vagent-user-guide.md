@@ -1246,6 +1246,38 @@ written in VAgent has to open with the `module` line that its importers use. Wha
 writes is printed once the turn that called it has finished, and a turn that fails prints nothing.
 An export that reads input fails the turn, since an agent is told things by events.
 
+An import may be renamed and typed: `import lib:geo (add as plus "Int Int -> Int")`. Without a
+signature of its own it takes the one its module publishes, and otherwise every argument and the
+answer is an `Int`. A list, a tuple or a constructor is a `Cell` to an agent, which it can keep and
+hand to another call; `std:term` takes one apart. `got := odd_of(4) else 9` is 9 when the call
+answers nothing. A call may stand in an `if`, where whatever the callee changed is undone once it
+has answered.
+
+A call that takes a function is given a name, of an import or of a `def`: `twice(inc, 5)`. An agent
+can hold and call one too. Its type is written `(Int) -> Int`, with the types of the arguments in
+the parentheses:
+
+```vagent
+agent Doubler {
+  def apply(f: (Int) -> Int, x: Int): Int { f(x) }
+  def double(x: Int): Int { x + x }
+  def eight(): Int { apply(double, 4) }
+}
+```
+
+A local, a parameter and the result of a `def` may be a function; a field, an event or a message may
+not, because a function goes with the turn that made it. A `def` that changes something, such as a
+field, cannot be passed on: what it changes would be undone as soon as its caller had the answer. A
+condition does not call a function it was given.
+
+A function another module answers may give several answers, `(Int -> Int*)` in the import's signature.
+A call of it is the list of them, and it goes on only to an import that takes such a function. It is
+no `(Int) -> List<Int>`, which answers one list, and the checker refuses one for the other. The name
+of an import stands for whichever of the two the place wants.
+
+Shapes of `std:shape` are `Cell`s to an agent: `holds(first, has_value("d.tag", "red"))` is a
+`Bool`.
+
 `vagent run` builds the program's module and loads it in process: it finishes, publishes and
 instantiates the module in a module-ABI context, then registers the instance's agent. It does not
 publish the module to a store or a package, and it provides no artifact loading or native binding

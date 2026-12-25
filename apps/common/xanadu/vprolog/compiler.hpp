@@ -42,8 +42,10 @@ public:
   /// A directive `:- import("path", [name, ...]).` makes each name, a
   /// Routine or Generator export of the module at path taking n arguments,
   /// the predicate name/(n+1), whose last argument is each item of its
-  /// answer (OAF-23); an unknown module or name, a varying arity or a clash
-  /// with a predicate of this program refuses with LogicRefusal.
+  /// answer (OAF-23). `as(name, local)` in the list renames it, and
+  /// `as(name, local, "Int -> Int")` gives its signature. An unknown module or
+  /// name, a varying arity or a clash with a predicate of this program refuses
+  /// with LogicRefusal.
   void compileProgram(const Program &program);
 
   /// Compiles a single fact or rule clause and adds it to the predicate
@@ -86,6 +88,14 @@ public:
   std::vector<zigzag::vortex::LogicSolution>
   solve(const CompiledQuery &query, std::size_t maxSolutions = 100);
 
+  /// Hands every solution of @p query to @p onSolution, which answers whether
+  /// to go on, up to @p maxSolutions. Refuses as solve() does.
+  void
+  eachSolution(const CompiledQuery &query,
+               const std::function<bool(const zigzag::vortex::LogicSolution &)>
+                   &onSolution,
+               std::size_t maxSolutions);
+
   /// True when @p query has a solution.
   bool solveOnce(const CompiledQuery &query);
 
@@ -117,6 +127,8 @@ private:
     zigzag::vortex::logic::PredicateKey key;
     zigzag::vortex::abi::ImportTarget target;
     zigzag::vortex::logic::ForeignPredicate predicate;
+    /// The name as the directive wrote it, with any signature.
+    zigzag::vortex::abi::ImportedName written;
   };
   std::vector<Import> imports_;
   /// A clause or query of this program has a name the library defines.

@@ -127,6 +127,79 @@ VQLCompiler::queueModuleExports(const CompilationOptions::ModuleBuild &build) {
   return frames;
 }
 
+namespace {
+
+/// The signature of a def's type: one value, `Stream<T>` several, `T?` at most
+/// one. A type a signature has no name for is any value.
+struct TypedValues {
+  abi::SignatureType type;
+  abi::AnswerCount count{abi::AnswerCount::One};
+};
+TypedValues valuesOf(const TypeExpr &declared) {
+  using Kind                = abi::SignatureType::Kind;
+  constexpr auto kAnyValues = abi::AnswerCount::Any;
+  if (declared.unionType.members.size() != 1)
+    return {.type = {}, .count = kAnyValues};
+  const auto &member = declared.unionType.members.front();
+  if (const auto *grouped =
+          std::get_if<std::shared_ptr<TypeExpr>>(&member.kind);
+      grouped != nullptr && *grouped && !member.isOptional)
+    return valuesOf(**grouped);
+  if (const auto *generic = std::get_if<GenericType>(&member.kind)) {
+    if (generic->name != "Stream" || generic->args.size() != 1 ||
+        !generic->args.front())
+      return {.type = {}, .count = kAnyValues};
+    return {.type = valuesOf(*generic->args.front()).type, .count = kAnyValues};
+  }
+  TypedValues out{.type  = {},
+                  .count = member.isOptional ? abi::AnswerCount::AtMostOne
+                                             : abi::AnswerCount::One};
+  if (const auto *basic = std::get_if<BasicType>(&member.kind))
+    switch (basic->kind) {
+    case BasicType::Kind::Int:
+      out.type.kind = Kind::Int;
+      break;
+    case BasicType::Kind::Float:
+      out.type.kind = Kind::Float;
+      break;
+    case BasicType::Kind::String:
+      out.type.kind = Kind::Str;
+      break;
+    case BasicType::Kind::Bool:
+      out.type.kind = Kind::Bool;
+      break;
+    default:
+      break;
+    }
+  return out;
+}
+
+/// The signature a def publishes: one whose every parameter and answer is
+/// typed. A parameter that may be absent takes several values.
+std::optional<abi::Signature> signatureOf(const DefDeclaration &definition) {
+  if (!definition.returnType) return std::nullopt;
+  abi::Signature out;
+  for (const auto &parameter : definition.params) {
+    if (!parameter.type || parameter.isVariadic || parameter.defaultValue)
+      return std::nullopt;
+    // The def itself checks a lazy value, when it reads one.
+    if (parameter.isLazy) {
+      out.parameters.emplace_back();
+      continue;
+    }
+    auto values = valuesOf(*parameter.type);
+    out.parameters.push_back(
+        {.type    = std::move(values.type),
+         .several = values.count != abi::AnswerCount::One});
+  }
+  auto answer = valuesOf(*definition.returnType);
+  out.answer  = std::move(answer.type);
+  out.count   = answer.count;
+  return out;
+}
+
+} // namespace
+
 abi::ModuleBuilder
 VQLCompiler::recordModule(const CompilationOptions &options,
                           const std::vector<CellRef> &frames) {
@@ -202,6 +275,8 @@ VQLCompiler::recordModule(const CompilationOptions &options,
                        .definition     = entry,
                        .routine        = {},
                        .frameSignature = true};
+    if (const auto signature = signatureOf(definition))
+      record.payloads.push_back(abi::signaturePayload(core_, *signature));
     std::vector<bool> lazyFormals;
     for (const auto &parameter : definition.params)
       lazyFormals.push_back(parameter.isLazy);

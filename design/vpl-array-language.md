@@ -174,6 +174,19 @@ enclosed value refuses by name, and an outer product with an empty operand refus
 view with no origin cannot carry the other axis's extent. A reversed axis travels with the box.
 Indices must be whole numbers on one axis, and `⍸` accepts only 0 and 1 (cards V9–V11).
 
+**Programs as functions, and functions as operands.** A module's program that reads `⍺` or `⍵`
+before it sets them is a function of them, and one that reads `⍺⍺` or `⍵⍵` is an operator: these are
+functions its caller passes, in whatever language they are written, and come first among its
+parameters. They are applied as an imported verb is (`⍺⍺ ⍵`, `⍺ ⍺⍺ ⍵`, `⍺⍺[a;b;c]`, `⍺⍺¨ ⍵`,
+`⍺⍺/ ⍵`, `⍺⍺\ ⍵`, `⍺ ∘.⍺⍺ ⍵`), and alone each is the function itself, to pass on. A verb alone between
+the brackets of a call is that verb as a function, `fold[+; 0; v]`, and brackets after a single
+value call the function it holds. The rest is in `vortex-module-abi-extensions.md` §9.3.
+
+An imported verb or a given function under `¨` is called for each cell, of a matrix too, whose rows
+the result keeps, and once for what a box holds. A fold or a scan of one takes a vector. A library
+routine that takes one value of an argument (`std:term`'s, say) refuses an array of several, which
+`¨` calls it for.
+
 **`\` and `⌸` write.** A scan mints a cell per intermediate and `⌸` links every group member onto a
 clone rank, so both appear in hypertime. APL trains the instinct that these are cheap traversals;
 here they are weaves, and §4.3 and §4.7 are about that.
@@ -411,5 +424,6 @@ Editorial changes that alter no normative text bump neither.
 | version | commit | date       | change                                                                                                           |
 | ------- | ------ | ---------- | ---------------------------------------------------------------------------------------------------------------- |
 | 1.0     | *this* | 2026-09-11 | Initial specification: views, the rank/valence collision, the glyph set, and the four places the analogy breaks. |
+| 1.1     | *this* | 2026-12-24 | `⍺⍺` and `⍵⍵`, functions a caller passes; a verb alone as an argument; brackets that call a held function.       |
 
 [toc-01]: #1-the-collision-and-the-terminology-that-survives-it

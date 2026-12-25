@@ -251,7 +251,7 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     const auto *function = std::get_if<FunctionInvocation>(&step.selector);
     const auto *runtimeCall =
         std::get_if<std::shared_ptr<RuntimeClosureInvocation>>(&step.selector);
-    const auto *dimension   = std::get_if<SignedDimensionStep>(&step.selector);
+    const auto *dimension = std::get_if<SignedDimensionStep>(&step.selector);
     const bool userCall = function && (definitions_.contains(function->name) ||
                                        isImported(function->name));
     const bool rootUserCall = allowInitialEmptyCall && stepIndex == 0 &&

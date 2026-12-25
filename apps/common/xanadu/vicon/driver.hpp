@@ -55,8 +55,8 @@ public:
   /// Drive the generator to exhaustion, projecting each result to text
   /// through render() at the arena boundary. On a VM whose host offers no
   /// output, what the program writes goes to @p sink too, in its place among
-  /// the results and without the new line that ends it. `cpp26::function_ref` because
-  /// the sink is called and not kept (spec §8.2).
+  /// the results and without the new line that ends it. `cpp26::function_ref`
+  /// because the sink is called and not kept (spec §8.2).
   Driver &every(gleditor::cpp26::function_ref<void(std::string_view)> sink);
 
   /// Convenience: compile and drive to exhaustion, collecting rendered

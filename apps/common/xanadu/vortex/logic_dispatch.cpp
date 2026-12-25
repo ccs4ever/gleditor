@@ -28,8 +28,8 @@ CompileContext makeCompileContext(VortexCore &core, VortexVM &vm,
                                   std::span<const CellRef> customPredicates,
                                   std::size_t maxCycles) {
   CompileContext ctx{core, vm, stdlib};
-  ctx.store               = stdlib.boundStore();
-  ctx.maxCycles           = maxCycles;
+  ctx.store     = stdlib.boundStore();
+  ctx.maxCycles = maxCycles;
   ctx.candidatePredicates.assign(customPredicates.begin(),
                                  customPredicates.end());
   ctx.lazy              = core.thunkDimension().has_value();

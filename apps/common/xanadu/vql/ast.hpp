@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/xanadu/scanner_base.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/range_clamp.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -371,6 +372,8 @@ struct PathExpression {
   /// A bare named or runtime-closure invocation at the path root. This keeps
   /// its one-shot call control distinct from an explicitly rooted context walk.
   bool isInvocationRoot{false};
+  /// No anchor is written, as in `d.child` and unlike `./d.child`.
+  bool implicitContext{false};
   /// `#[...]`: predicates on the anchor's own cells, before any step.
   std::vector<BooleanExpr> anchorPredicates;
   std::optional<ShapeLiteral>
@@ -602,10 +605,11 @@ struct DefDeclaration {
 
 /// `import "path" (name, ...);` (OAF-23 step 2): each name is an export of
 /// the module current at the path, a Routine or Generator, called as a def
-/// is. The list is never empty: a query names what it calls.
+/// is. The list is never empty: a query names what it calls. A name may be
+/// written `add as plus "Int Int -> Int"` (vortex/module_signature.hpp).
 struct ImportDeclaration {
   std::string modulePath;
-  std::vector<std::string> names;
+  std::vector<zigzag::vortex::abi::ImportedName> names;
   ::xanadu::SourceLocation loc{};
 };
 

@@ -614,13 +614,20 @@ function, and a generator a curried function to the list of its answers. A Vprol
 too, and a call that writes all its arguments out may leave any of them open with `_`: `likes 1 _`
 is the list of what 1 likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`.
 `_` is an expression only there. A VPL view is a value, the list of the cells it presents.
-Constructor values cross as logic terms and come back as constructors of the same name and arity.
+Constructor values cross as logic terms and come back as constructors of the same name and arity. An unbound
+variable inside an answer is a value that vlace can only pass on.
 
 An argument stays unevaluated where the export reads that parameter lazily, as every predicate does,
 and is evaluated before the call elsewhere. `take n`, `head`, `any p`, `fold f z` and `length`
 applied directly to a call of a generator ask it for its answers one at a time and stop when they
 have what they need, so `take 20 (seqn 100000000)` takes twenty steps; any other use of the call
 builds the list first. `fold` keeps every answer while it runs.
+
+A name may be renamed and given a signature, `import "lib:geo" (add as plus "Int Int -> Int")`; the
+call is then typed by it, and `T` as the answer is one value where a bare import answers a list. A
+function may be passed where the signature takes one, `each (fn x => x * 2) 3`, and an exported
+function whose parameter is one is called with a function of any language. A constant is exported as
+a function of no arguments.
 
 ______________________________________________________________________
 

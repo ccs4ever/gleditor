@@ -233,6 +233,8 @@ driverEvaluate(const Program &prog, DriverResult partial,
                                        .loc    = e.loc,
                                        .phase  = std::string(phase)});
   };
+  // Rendering a lazy value runs more of the program.
+  const zigzag::vortex::VortexVM::RunGroup group{vm};
   auto value = evaluateStaged(
       compiler, [&prog](LowerContext &ctx) { return lowerProgram(ctx, prog); });
   if (!value)

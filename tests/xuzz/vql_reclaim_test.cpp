@@ -143,7 +143,8 @@ TEST_F(VQLReclaimTest, ALowTriggerCollectsAfterEveryQueryAndResultsFollow) {
     EXPECT_FALSE(
         staleShapeReason(arena, shapeDims(), result.front()).has_value());
   }
-  EXPECT_LE(arena.cellCount(), baseline + 8);
+  // The one shape held: its handle, field and witness, and its rule's cells.
+  EXPECT_LE(arena.cellCount(), baseline + 9);
 }
 
 TEST_F(VQLReclaimTest, AHeldHandleResolvesAfterTheCellsUnderItAreCollected) {
@@ -531,8 +532,11 @@ TEST_F(VQLReclaimTest, AContextCellFromAnEarlierQueryKeepsItsNumberUnderChurn) {
   EXPECT_FALSE(staleShapeReason(arena, dims, context).has_value())
       << "the context cell kept its number and still is the handle";
   EXPECT_GT(engine.reclaimFloor(), context & ~zigzag::ephemeralBit);
-  EXPECT_LE(arena.cellCount(),
-            (context & ~zigzag::ephemeralBit) + 1 + 10 + trigger + 2 * 10);
+  // The context cell links to cells of its own past the floor, which stops the
+  // first collection: the floor settles above what the trigger let grow, and
+  // later ones hold the arena to the trigger over that.
+  EXPECT_LE(arena.cellCount(), (context & ~zigzag::ephemeralBit) + 1 +
+                                   (trigger + 10) + (trigger + 2 * 10));
 }
 
 TEST_F(VQLReclaimTest, WithoutTheContextRouteTheSameCellMoves) {

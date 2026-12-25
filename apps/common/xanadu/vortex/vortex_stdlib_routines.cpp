@@ -1,8 +1,8 @@
 /**
  * @file vortex_stdlib_routines.cpp
  * @brief The library routines that are Vortex code: sys:array,
- *        std:functional, std:list, std:nav and std:zigzag, and std:goal's
- *        bang and its loops.
+ *        std:functional, std:list, std:term, std:nav and std:zigzag, and
+ *        std:goal's bang and its loops.
  *
  * Each is a frame (routine_assembler.hpp), so a program in any language calls
  * it while it runs, by a linked call or by applying it. An argument and an
@@ -569,7 +569,7 @@ void answerDifference(RoutineAssembler &as, const CellRef a, const CellRef b,
 void VortexStdLib::buildTermOrder(abi::ModuleInstaller &mod) {
   const CellRef compare = termOrder();
   exportFrame(mod, "compare", compare);
-  buildTermRoutines(mod, compare);
+  buildKeyOrder(mod, compare);
 }
 
 CellRef VortexStdLib::termOrder() {
@@ -711,31 +711,31 @@ CellRef VortexStdLib::termOrder() {
   return as.finish();
 }
 
-// Between a term and a list as the languages pass one: a term's arguments and
-// a Prolog list's values as a stream, and back. With them a Prolog list is
-// the argument of any std:list routine.
-void VortexStdLib::buildTermRoutines(abi::ModuleInstaller &mod,
-                                     const CellRef compare) {
+// Terms for every language: a constructor, a tuple and a list as another
+// language passes one is a logic term, which these make and take apart. A
+// term's arguments and a list's values cross as a stream, so a list made here
+// is the argument of any std:list routine and the other way round.
+void VortexStdLib::buildTermModule(abi::ModuleInstaller &mod) {
   const CellRef grab = core_.dims().grab;
   const CellRef step = core_.dims().step;
   const auto routine = [&](const std::string_view name, const auto &body) {
-    RoutineAssembler as(core_, vm_, "std:logic " + std::string{name});
+    RoutineAssembler as(core_, vm_, "std:term " + std::string{name});
     body(as);
     exportFrame(mod, name, as.finish());
   };
-  // arguments: term -> its arguments, none for a variable, number or text
-  routine("arguments", [&](RoutineAssembler &as) {
-    const CellRef term  = as.argument();
-    const CellRef out   = as.listResult();
-    const CellRef bound = as.local();
-    const CellRef first = as.local();
-    as.op(OpcodeKind::Deref, {term}, {bound});
-    as.op(OpcodeKind::Link, {bound, grab, as.one()}, {first});
-    as.forEachFrom(first, step, as.one(),
-                   [&](const CellRef item) { as.append(out, item); });
-  });
-  // make_term: name, list -> the term of that name over the list's values
-  routine("make_term", [](RoutineAssembler &as) {
+  // The cell @p term stands for, and its first argument.
+  const auto opened = [&](RoutineAssembler &as, const CellRef term) {
+    struct Opened {
+      CellRef cell;
+      CellRef first;
+    };
+    const Opened out{.cell = as.local(), .first = as.local()};
+    as.op(OpcodeKind::Deref, {term}, {out.cell});
+    as.op(OpcodeKind::Link, {out.cell, grab, as.one()}, {out.first});
+    return out;
+  };
+  // make: name, list -> the term of that name over the list's values
+  routine("make", [](RoutineAssembler &as) {
     const CellRef name = as.argument();
     const CellRef list = as.listArgument();
     const CellRef out  = as.result();
@@ -743,9 +743,57 @@ void VortexStdLib::buildTermRoutines(abi::ModuleInstaller &mod,
     as.op(OpcodeKind::ScalarToText, {name}, {text});
     as.op(OpcodeKind::MakeTerm, {text, list}, {out});
   });
-  // list_items: a Prolog list -> its values; a list with an open end or a
+  // name: term -> its name; of a value that is no term, the value's text
+  routine("name", [&](RoutineAssembler &as) {
+    const CellRef term = as.argument();
+    const CellRef out  = as.result();
+    const CellRef cell = as.local();
+    const CellRef open = as.local();
+    const CellRef test = as.local();
+    as.op(OpcodeKind::Deref, {term}, {cell});
+    as.op(OpcodeKind::IsVar, {cell}, {open});
+    as.op(OpcodeKind::Not, {open}, {test});
+    as.require(test, "instantiation error: an unbound variable has no name");
+    as.op(OpcodeKind::ScalarToText, {cell}, {out});
+  });
+  // arity: term -> how many arguments it has
+  routine("arity", [&](RoutineAssembler &as) {
+    const CellRef term  = as.argument();
+    const CellRef out   = as.result();
+    const CellRef count = counter(as);
+    as.forEachFrom(opened(as, term).first, step, as.one(),
+                   [&](CellRef) { increment(as, count); });
+    as.op(OpcodeKind::BoxScalar, {count}, {out});
+  });
+  // arg: n, term -> its argument at place n, counted from 1; none past the end
+  routine("arg", [&](RoutineAssembler &as) {
+    const CellRef n    = as.argument();
+    const CellRef term = as.argument();
+    const CellRef out  = as.result();
+    const CellRef i    = counter(as);
+    const CellRef here = as.local();
+    const auto done    = as.label();
+    as.forEachFrom(opened(as, term).first, step, as.one(),
+                   [&](const CellRef item) {
+                     const auto next = as.label();
+                     increment(as, i);
+                     as.op(OpcodeKind::Eq, {i, n}, {here});
+                     as.branchUnless(here, next);
+                     as.op(OpcodeKind::Deref, {item}, {out});
+                     as.jump(done).placeLabel(next);
+                   });
+    as.placeLabel(done);
+  });
+  // args: term -> its arguments, none for a variable, number or text
+  routine("args", [&](RoutineAssembler &as) {
+    const CellRef term = as.argument();
+    const CellRef out  = as.listResult();
+    as.forEachFrom(opened(as, term).first, step, as.one(),
+                   [&](const CellRef item) { as.append(out, item); });
+  });
+  // items: a list term -> its values; a list with an open end or a
   // term that is none stops the run
-  routine("list_items", [&](RoutineAssembler &as) {
+  routine("items", [&](RoutineAssembler &as) {
     const CellRef list  = as.argument();
     const CellRef out   = as.listResult();
     const CellRef at    = as.local();
@@ -775,8 +823,8 @@ void VortexStdLib::buildTermRoutines(abi::ModuleInstaller &mod,
     as.op(OpcodeKind::Link, {head, step, as.one()}, {at});
     as.jump(again).placeLabel(done);
   });
-  // make_list: list -> the Prolog list of its values
-  routine("make_list", [](RoutineAssembler &as) {
+  // list: list -> the one list term of its values
+  routine("list", [](RoutineAssembler &as) {
     const CellRef list = as.listArgument();
     const CellRef out  = as.result();
     const CellRef made = as.local();
@@ -789,6 +837,17 @@ void VortexStdLib::buildTermRoutines(abi::ModuleInstaller &mod,
         },
         /*reversed=*/true);
   });
+}
+
+// The compare rules Prolog's keysort passes std:list's sort.
+void VortexStdLib::buildKeyOrder(abi::ModuleInstaller &mod,
+                                 const CellRef compare) {
+  const CellRef grab = core_.dims().grab;
+  const auto routine = [&](const std::string_view name, const auto &body) {
+    RoutineAssembler as(core_, vm_, "std:logic " + std::string{name});
+    body(as);
+    exportFrame(mod, name, as.finish());
+  };
   // compare_keys and compare_keys_down: the standard order of the keys of two
   // Key-Value pairs, and its reverse
   const auto byKey = [&](const std::string_view name, const bool down) {

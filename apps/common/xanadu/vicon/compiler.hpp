@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "common/xanadu/vicon/ast.hpp"
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -183,6 +184,31 @@ private:
     return *plumbing_;
   }
 
+  /// What a call enters, once it is resolved.
+  struct Callee {
+    /// The opcode of the call, and what names its callee: a descriptor, a link
+    /// or, for a function the program holds, the closure.
+    zigzag::vortex::OpcodeKind op{zigzag::vortex::OpcodeKind::ApplyClosure};
+    zigzag::CellRef target{zigzag::noCell};
+    std::string label;
+    /// The call takes a frame's operands, and which ports take a cell; or it
+    /// takes a closure's.
+    std::optional<std::vector<bool>> cellPorts;
+    /// A descriptor to make the closure from first.
+    std::optional<zigzag::CellRef> closureDescriptor;
+    /// The variable that holds the closure.
+    std::string variable;
+    bool answersStream{true};
+    /// `_` leaves an argument of a predicate open.
+    bool predicate{false};
+    /// The callee reads what form of answer the call takes (ext.lazy).
+    bool lazyAnswers{false};
+    /// Which arguments may go to it unevaluated.
+    std::vector<bool> takesLazy;
+    /// The type of each parameter, where a signature says.
+    std::vector<zigzag::vortex::abi::SignatureType> parameters;
+  };
+
   std::expected<zigzag::CellRef, CompileFailure> emitExpr(const Expr &e);
   std::expected<zigzag::CellRef, CompileFailure>
   emitLiteral(const ELiteral &lit);
@@ -202,6 +228,28 @@ private:
   std::expected<zigzag::CellRef, CompileFailure>
   emitImportedCall(const ECall &c,
                    const zigzag::vortex::abi::ImportTarget &target);
+  /// The call of @p callee, a frame or a closure (@p fn: whether it is a
+  /// value the program holds, already in a register), with @p args, and the
+  /// walk of its answer.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitApplication(const ECall &c, const Callee &callee);
+  /// A call of the function the variable @p c names holds.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitFunctionCall(const ECall &c);
+  /// Produces the function called @p name, a procedure or an import, as a
+  /// value another language can call; @p expected is the type of the parameter
+  /// it goes to.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitFunctionValue(const std::string &name,
+                    const zigzag::vortex::abi::SignatureType *expected,
+                    SourceLocation loc);
+  /// Whether @p name written alone is a function and no variable.
+  [[nodiscard]] bool namesFunction(const std::string &name) const;
+  /// emitDeliver for the value a call answered, which may be a term or lazy:
+  /// that is held by reference, any other value by its content.
+  zigzag::CellRef emitProduceAnswer(zigzag::CellRef item);
+  /// The op that holds the answer @p answer in @p held as a variable does.
+  zigzag::CellRef emitHold(zigzag::CellRef answer, zigzag::CellRef held);
   /// Resolves every name of @p program's imports on this core.
   std::expected<void, CompileFailure> resolveImports(const Program &program);
   std::expected<zigzag::CellRef, CompileFailure> emitScan(const EBinary &s);
@@ -244,6 +292,19 @@ private:
   /// Closes the frames of every `delay` once each procedure is emitted: a
   /// frame saves the cells of the procedures its expression can reach.
   std::expected<void, CompileFailure> finishDelays();
+  /// Makes the functions of functions_, each a frame that owns what its
+  /// procedure writes, so that code of another module may run it.
+  std::expected<void, CompileFailure> finishFunctions();
+  /// Gives every op that ends a path a successor, as an op of a frame needs.
+  void closeEnds();
+  struct WrittenCells {
+    std::vector<zigzag::CellRef> all;
+    /// Those whose content is written in place.
+    std::vector<zigzag::CellRef> content;
+  };
+  /// The cells the ops of @p ops, a range of minted_, write.
+  [[nodiscard]] WrittenCells
+  cellsWritten(std::pair<std::size_t, std::size_t> ops) const;
   template <typename Emit>
   std::expected<zigzag::CellRef, CompileFailure>
   withProduce(const zigzag::CellRef out, const zigzag::CellRef cont,
@@ -325,6 +386,12 @@ private:
   std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> procOps_;
   /// name -> the procedures it calls.
   std::unordered_map<std::string, std::vector<std::string>> procCalls_;
+  /// The procedures the program holds as function values.
+  std::unordered_set<std::string> functionProcs_;
+  /// The procedures that call a function a variable holds.
+  std::unordered_set<std::string> functionCallers_;
+  /// The procedure whose body is being emitted, if any.
+  std::optional<std::string> emitting_;
   /// The procedures that write.
   std::unordered_set<std::string> procWrites_;
   /// Whether the program being compiled can meet a lazy value.
@@ -344,16 +411,35 @@ private:
     /// The names in the expression, each in a cell of the frame.
     std::unordered_map<std::string, zigzag::CellRef> names;
     std::vector<std::string> calls;
+    /// Whether it calls a function a variable holds.
+    bool callsFunctions{false};
     std::pair<std::size_t, std::size_t> ops;
     SourceLocation loc;
   };
   std::vector<std::unique_ptr<Delay>> delays_;
+  /// A procedure as a value: the CreateClosure that finishFunctions() gives
+  /// its descriptor, once every procedure is emitted.
+  struct Function {
+    std::string procedure;
+    zigzag::CellRef create{zigzag::noCell};
+    SourceLocation loc;
+  };
+  std::vector<Function> functions_;
   /// The one being emitted, if any.
   Delay *delay_{nullptr};
   /// name -> the cell the body's produce writes before returning.
   std::unordered_map<std::string, zigzag::CellRef> procResultCells_;
   /// name -> the export an `import` binds it to.
   std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget> imports_;
+  /// name -> how that import was asked for, to bind it again as a function
+  /// value.
+  std::unordered_map<std::string, zigzag::vortex::abi::CalleeRequest>
+      importRequests_;
+  /// Every parameter and every name the program assigns.
+  std::unordered_set<std::string> variables_;
+  /// Whether the program calls an import or a function value, or makes one: it
+  /// then walks streams under Vicon's choice points.
+  bool walksStreams_{false};
   /// The next imported call hands its answer over instead of copying it.
   bool handOver_{false};
   /// The link sites of the program being compiled withExports().

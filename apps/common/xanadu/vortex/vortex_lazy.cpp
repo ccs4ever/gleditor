@@ -92,20 +92,24 @@ CellRef VortexVM::heldValue(const CellRef cell) const {
   if (!named || !core_.arena().contains(*named)) return cell;
   const bool term =
       core_.arena().linked(*named, core_.dims().grab, DimVector::POS) &&
-      !getOpcodeKind(*named) && !isClosureValueRoot(core_, *named);
+      !getOpcodeKind(*named);
   return term || lazyCell(*named) ? *named : cell;
 }
 
 CellRef VortexVM::makeLazy(const CellRef code) {
-  auto &arena        = core_.arena();
-  const DimRef dim   = core_.mintThunkDimension();
-  const CellRef lazy = arena.makeScalarCell(lazySuspended);
+  const CellRef lazy = core_.arena().makeScalarCell(lazySuspended);
+  linkLazyCode(lazy, code);
+  return lazy;
+}
+
+void VortexVM::linkLazyCode(const CellRef lazy, const CellRef code) {
+  auto &arena      = core_.arena();
+  const DimRef dim = core_.mintThunkDimension();
   // A link evicts what its far end held, so a closure another lazy value
   // already names is named through a reference cell.
   const bool taken    = arena.linked(code, dim, DimVector::NEG).has_value();
   const CellRef named = taken ? core_.makeReference(code).value_or(code) : code;
   zigzag::expectWritten(arena.link(lazy, dim, DimVector::POS, named));
-  return lazy;
 }
 
 void VortexVM::settleLazy(const std::span<const CellRef> chain,

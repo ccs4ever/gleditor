@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/token.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 
 namespace xanadu::vagent {
 
@@ -19,7 +20,30 @@ struct Type {
   bool operator==(const Type &) const = default;
 };
 
+/// The type of a function: its parameters' types, then its result's.
+inline constexpr std::string_view kFunctionType = "->";
+/// The type of a function of another language that gives several answers, which
+/// a call takes as the list its result is. An agent holds one and passes it
+/// on, but writes no such type.
+inline constexpr std::string_view kSeveralFunctionType = "->*";
+[[nodiscard]] inline bool isFunctionType(const Type &type) {
+  return (type.name == kFunctionType || type.name == kSeveralFunctionType) &&
+         !type.arguments.empty();
+}
+
 [[nodiscard]] inline std::string typeName(const Type &type) {
+  if (isFunctionType(type)) {
+    std::string parameters;
+    for (std::size_t i = 0; i + 1 < type.arguments.size(); ++i)
+      parameters += (i == 0 ? "" : ", ") + typeName(type.arguments[i]);
+    const auto &result = type.arguments.back();
+    if (type.name != kSeveralFunctionType)
+      return "(" + parameters + ") -> " + typeName(result);
+    return "(" + parameters + ") -> " +
+           typeName(result.arguments.empty() ? result
+                                             : result.arguments.front()) +
+           "*";
+  }
   if (type.name == "List" && type.arguments.size() == 1) {
     return "[" + typeName(type.arguments.front()) + "]";
   }
@@ -233,7 +257,9 @@ struct Decl {
 struct Import {
   std::string path;
   std::optional<std::string> alias;
-  std::vector<std::string> symbols;
+  /// The names it lists, each perhaps `add as plus "Int Int -> Int"`
+  /// (vortex/module_signature.hpp).
+  std::vector<zigzag::vortex::abi::ImportedName> symbols;
   SourceLocation loc{};
 };
 

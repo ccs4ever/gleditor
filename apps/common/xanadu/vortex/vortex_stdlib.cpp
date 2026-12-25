@@ -82,12 +82,14 @@ bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
           abi::ModuleDim::Kind)]);
   // The edges a cell carries, but for the module's own records: they reach
   // an entry by reference, except the exporting symbol's +d.values link,
-  // which only a published copy has.
+  // which only a published copy has. The one rank of variables (d.vars) is
+  // no content either: a copy joins it in an order of its own.
   const auto edgesOf = [&](const CellRef cell) {
     std::vector<std::tuple<DimRef, bool, CellRef>> out;
     for (const auto &edge : arena.dimensionsOf(cell)) {
       const auto name = arena.textOf(edge.dim);
-      if (name == "d.dims" || name == "d.stdlib" || name == "d.symbols")
+      if (name == "d.dims" || name == "d.stdlib" || name == "d.symbols" ||
+          name == "d.vars")
         continue;
       if (edge.pos != noCell) out.emplace_back(edge.dim, true, edge.pos);
       if (edge.neg != noCell &&
@@ -103,8 +105,7 @@ bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
   };
   // One lockstep walk over both copies, shared by every routine of the
   // bootstrap, so each cell is paired once. It follows an edge only where
-  // both copies have it: a rank the library shares with later writers
-  // (d.vars) runs on past its last library cell in the base alone.
+  // both copies have it.
   std::vector<std::pair<CellRef, CellRef>> stack{{own, mirror}};
   while (!stack.empty()) {
     const auto [a, b] = stack.back();
@@ -158,8 +159,10 @@ bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
 
 void VortexStdLib::exportFrame(abi::ModuleInstaller &mod,
                                const std::string_view name,
-                               const CellRef descriptor) {
-  if (auto added = mod.addFrameExport(std::string{name}, descriptor); !added)
+                               const CellRef descriptor,
+                               const std::string_view signature) {
+  if (auto added = mod.addFrameExport(std::string{name}, descriptor, signature);
+      !added)
     throw std::logic_error("installing " + mod.path() + ": " +
                            added.error().message);
 }
@@ -177,7 +180,7 @@ namespace {
 // bootstrap installs them and its idempotence check looks for them by path
 // and id. The UI, bridge and application catalogs are their hosts'
 // (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
-constexpr std::array<InstallerModuleRow, 15> kInstallerModules{{
+constexpr std::array<InstallerModuleRow, 16> kInstallerModules{{
     {"std:contract",
      "e9b987bee0722a82bbbe67d5c83d4373e08e90d5a1865d7ad8620944bf9fe874"},
     {"std:pipeline",
@@ -191,7 +194,7 @@ constexpr std::array<InstallerModuleRow, 15> kInstallerModules{{
     {"std:string",
      "07d9c61ebb80485938ec10beaab5e380118d91e0a77eed69e3c11dd45f94d542"},
     {"std:logic",
-     "f9d6c1a001de8492fd83759b23fcac8ac1ef241fa05536c954360aa076ec6499"},
+     "7950735dcf3f3454432b6f6ca1b8614a32b11da5dc8154f14bbbe28332642722"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
@@ -200,6 +203,8 @@ constexpr std::array<InstallerModuleRow, 15> kInstallerModules{{
      "dcb315ab08692afe4ef6bee34e4471a48d2b5115a09dcb8dd57c46a56f9fd122"},
     {"std:list",
      "f060edc0c82663eb969c735e5515c96e057f6e88a427eea17725cb016135b306"},
+    {"std:term",
+     "1597192c9aeab83f38bcfc9546f7d670f9316ae3e623b40fa048556259b0abc9"},
     {"std:vql",
      "931faa1fb16c9f8909817159c10939557d9a8bb67200e1d00bdf194b1ed2fbbb"},
     {"std:zigzag",
@@ -209,7 +214,7 @@ constexpr std::array<InstallerModuleRow, 15> kInstallerModules{{
     {"std:nav",
      "7f3a7797d30f51c03be5fad054e7453d814c56c35d28c73c43f37bbb5d5eb04a"},
     {"std:shape",
-     "e58470e82bbdf9108a6e95a3bbcd75c79744731a20e707dcbbfd27e13b2949ec"},
+     "daeb4f414978035ff85d813b983512004fc13f2904ad913fce7076b339183fb4"},
 }};
 
 } // namespace
@@ -261,6 +266,7 @@ void VortexStdLib::bootstrap() {
   buildArrayModule(module("sys:array"));
   buildListModule(module("std:list"));
   buildOrderRoutines(module("std:list"));
+  buildTermModule(module("std:term"));
   buildQueryModule(module("std:vql"));
   buildZigzagModule(module("std:zigzag"));
   buildGCModule(module("std:gc"));

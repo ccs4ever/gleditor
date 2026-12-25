@@ -417,12 +417,21 @@ std::expected<ImportDecl, ParseError> Parser::parseImportDecl() {
            cur_.kind != TokenKind::EndOfFile) {
       if (cur_.kind == TokenKind::Identifier ||
           cur_.kind == TokenKind::Constructor) {
-        imp.names.emplace_back(cur_.text);
+        auto &imported = imp.names.emplace_back(std::string{cur_.text});
         advance();
+        if (match(TokenKind::KwAs)) {
+          auto local = expect(TokenKind::Identifier, "a name after 'as'");
+          if (!local) return std::unexpected(local.error());
+          imported.local = std::string{local->text};
+        }
+        if (cur_.kind == TokenKind::StringLiteral) {
+          imported.signature = cur_.stringValue;
+          advance();
+        }
       } else if (match(TokenKind::OpenParen)) {
         // (op) form
         if (cur_.kind == TokenKind::Operator || cur_.kind == TokenKind::Dot) {
-          imp.names.emplace_back(cur_.text);
+          imp.names.emplace_back(std::string{cur_.text});
           advance();
         }
         if (!match(TokenKind::CloseParen)) {

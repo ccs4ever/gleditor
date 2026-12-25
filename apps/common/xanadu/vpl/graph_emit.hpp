@@ -240,6 +240,20 @@ CellRef countedLoop(LowerContext &ctx, CellRef count,
  */
 void copyValue(LowerContext &ctx, CellRef from, CellRef to);
 
+/* A register that is true when `slot` names a cell, whatever its value. */
+[[nodiscard]] CellRef namesCell(LowerContext &ctx, CellRef slot);
+
+/* A cell of an array can stand for a term another language answered (a tuple,
+ * a constructor, a list inside a list), which VPL has no value for: its text is
+ * the term's name, and d.vpl.term leads to the term. copyValue copies that too
+ * where a program can hold one (LowerContext::mayHoldTerms).
+ *
+ * heldTerm gives a register naming the term a cell stands for, absent for any
+ * other cell; holdTerm makes a cell stand for one. */
+inline constexpr std::string_view kTermDimension = "d.vpl.term";
+[[nodiscard]] CellRef heldTerm(LowerContext &ctx, CellRef cell);
+void holdTerm(LowerContext &ctx, CellRef cell, CellRef term);
+
 /**
  * CopyCellRefs `source` into a fresh register and returns it, so a static view
  * over an existing origin gets a graph CellRef of its own (rankAxes_ keys do

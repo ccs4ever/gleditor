@@ -505,7 +505,10 @@ int main(int argc, char *argv[]) {
       for (zigzag::CellRef c : results) {
         const auto val = coordinator.core().render(c);
         if (!val) continue;
-        if (std::holds_alternative<std::string>(*val)) {
+        if (const auto term =
+                zigzag::vortex::compoundText(coordinator.core(), c)) {
+          std::cout << *term << "\n";
+        } else if (std::holds_alternative<std::string>(*val)) {
           std::cout << std::get<std::string>(*val) << "\n";
         } else if (std::holds_alternative<double>(*val)) {
           std::cout << std::get<double>(*val) << "\n";

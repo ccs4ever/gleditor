@@ -15,6 +15,8 @@
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 
 namespace xanadu::vagent {
@@ -83,6 +85,7 @@ struct Lowerer {
   // after the member walk, when every `def` head is linked.
   std::vector<PendingStatic> pendingStatics;
   std::vector<PendingDelay> pendingDelays;
+  std::vector<PendingFunction> pendingFunctions;
   std::uint64_t ordinal{0};
 
   // Name-keyed indexes gathered during the walk: module symbols (so a
@@ -102,15 +105,16 @@ struct Lowerer {
           ScalarCompilerLimits limits, const Program &program_)
       : core(core_), vm(vm_), compiler(core, vm, std::move(limits)),
         arena(core.arena()), program(program_) {
-    context.fragments      = &fragments;
-    context.meta           = &metas;
-    context.info           = &infos;
-    context.bindings       = &bindings;
-    context.pendingStatics = &pendingStatics;
-    context.pendingDelays  = &pendingDelays;
-    context.module         = program.module;
-    context.imports        = &imports;
-    context.linkSites      = &image.linkSites;
+    context.fragments        = &fragments;
+    context.meta             = &metas;
+    context.info             = &infos;
+    context.bindings         = &bindings;
+    context.pendingStatics   = &pendingStatics;
+    context.pendingDelays    = &pendingDelays;
+    context.pendingFunctions = &pendingFunctions;
+    context.module           = program.module;
+    context.imports          = &imports;
+    context.linkSites        = &image.linkSites;
   }
 
   [[nodiscard]] const auto &dims() const { return core.dims(); }
@@ -1970,6 +1974,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         core.writeValue(holder, 0, std::nullopt, CellValue{init.text});
         break;
       case ExprKind::None:
+        // An empty cell would read as an empty text.
+        zigzag::expectWritten(arena.setAbsent(holder));
         break;
       case ExprKind::Static:
         // §5.5's staged seed: the operand defers to the member-walk
@@ -2000,20 +2006,117 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
   }
 }
 
+/// The signature a `def` publishes: every one is typed.
+zigzag::vortex::abi::Signature signatureOf(const Decl &method) {
+  zigzag::vortex::abi::Signature out;
+  for (const auto &parameter : method.parameters)
+    out.parameters.push_back(
+        {.type = publishedType(parameter.type), .several = false});
+  if (!method.result) {
+    out.count = zigzag::vortex::abi::AnswerCount::Any;
+  } else if (method.result->name == "Opt" &&
+             method.result->arguments.size() == 1) {
+    out.answer = publishedType(method.result->arguments.front());
+    out.count  = zigzag::vortex::abi::AnswerCount::AtMostOne;
+  } else {
+    out.answer = publishedType(*method.result);
+  }
+  return out;
+}
+
 /// The checker's catalogs, not modules: an import of one adds no callee.
 bool isCatalogImport(const std::string_view path) {
   return path == "std:agent" || path == "std:goal" || path == "std:meta";
 }
 
+/// What an agent takes an export that publishes no signature for: any values
+/// in, and an Int or nothing back.
+zigzag::vortex::abi::Signature intAnswer(const std::size_t arity) {
+  using zigzag::vortex::abi::SignatureType;
+  return {.parameters =
+              std::vector<zigzag::vortex::abi::SignatureParameter>(arity),
+          .answer = {.kind = SignatureType::Kind::Int, .name = {}, .parts = {}},
+          .count  = zigzag::vortex::abi::AnswerCount::AtMostOne};
+}
+
+/// The callee of an imported name. A call takes one answer, typed: under the
+/// signature the import wrote, or else the one the export publishes.
+zigzag::vortex::abi::Result<zigzag::vortex::abi::BoundImport>
+importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+             const std::string &path, zigzag::vortex::abi::ImportedName symbol,
+             const std::string &caller) {
+  if (symbol.signature.empty()) {
+    const auto found = zigzag::vortex::abi::findImportTarget(
+        vm, path, zigzag::vortex::abi::ExportKey{symbol.name}, caller);
+    if (!found) return std::unexpected(found.error());
+    const auto &link = found->link;
+    if (callsLazily(core, *found)) {
+      auto target = *found;
+      target.signature.reset();
+      return zigzag::vortex::abi::BoundImport{.target       = std::move(target),
+                                              .instructions = {},
+                                              .holder       = std::nullopt,
+                                              .id           = {},
+                                              .key          = {}};
+    }
+    if (found->signature)
+      symbol.signature = zigzag::vortex::abi::signatureText(*found->signature);
+    else if (!link.predicate() && !link.variadic &&
+             link.minFormals == link.maxFormals)
+      // The checker types such a call an Int, so an answer that is none stops
+      // the turn and says so.
+      symbol.signature =
+          zigzag::vortex::abi::signatureText(intAnswer(link.maxFormals));
+  }
+  return zigzag::vortex::abi::bindImport(
+      core, vm,
+      {.path           = path,
+       .imported       = std::move(symbol),
+       .building       = true,
+       .mode           = zigzag::vortex::abi::AnswerMode::Keep,
+       .cellForOne     = true,
+       .listForSeveral = true,
+       .caller         = caller});
+}
+
+/// An export the checker types by @p signature.
+ImportedExport signedExport(zigzag::vortex::abi::Signature signature,
+                            const bool predicate, const bool pure) {
+  return {.parameters =
+              std::vector<Type>(signature.parameters.size(), Type{"Any", {}}),
+          .result       = Type{"Any", {}},
+          .pure         = pure,
+          .predicate    = predicate,
+          .otherArities = {},
+          .signature    = std::move(signature)};
+}
+
 } // namespace
 
 ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
-  return [&vm](const std::string_view path, const std::string_view key)
+  return [&vm](const std::string_view path,
+               const zigzag::vortex::abi::ImportedName &imported)
              -> std::expected<ImportedExport, std::string> {
-    auto target = zigzag::vortex::abi::findImportTarget(
-        vm, std::string{path}, zigzag::vortex::abi::ExportKey{std::string{key}},
+    const auto &key = imported.name;
+    auto target     = zigzag::vortex::abi::findImportTarget(
+        vm, std::string{path}, zigzag::vortex::abi::ExportKey{key},
         "this agent");
     if (!target) return std::unexpected(target.error().message);
+    if (!imported.signature.empty()) {
+      auto signature = zigzag::vortex::abi::parseSignature(imported.signature);
+      if (!signature) return std::unexpected(signature.error());
+      // A predicate whose answer the signature leaves out is called as a
+      // function.
+      const auto count = signature->parameters.size();
+      const bool predicate =
+          target->link.predicate() &&
+          target->forArguments(count).link.minFormals == count;
+      return signedExport(*std::move(signature), predicate,
+                          foreignSignature(vm.core(), *target).pure);
+    }
+    if (target->signature && !callsLazily(vm.core(), *target))
+      return signedExport(*std::move(target->signature), false,
+                          foreignSignature(vm.core(), *target).pure);
     const auto &link = target->link;
     if (link.variadic || link.minFormals != link.maxFormals)
       return std::unexpected(
@@ -2025,6 +2128,7 @@ ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
     ImportedExport exported{.parameters = std::move(signature.parameters),
                             .result     = std::move(signature.result),
                             .pure       = signature.pure,
+                            .sameAs     = signature.sameAs,
                             .predicate  = link.predicate()};
     for (const auto &overload : target->overloads)
       exported.otherArities.push_back(overload.link.maxFormals);
@@ -2062,10 +2166,10 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
     if (isCatalogImport(imported.path)) continue;
     // A module import (OAF-23): each name a callee on this core, linked to
     // the module's dependency when the image is built.
-    for (const auto &key : imported.symbols) {
-      auto target = zigzag::vortex::abi::findImportTarget(
-          vm, imported.path, zigzag::vortex::abi::ExportKey{key},
-          lowerer.image.path);
+    for (const auto &symbol : imported.symbols) {
+      const auto &key = symbol.local;
+      auto target =
+          importTarget(core, vm, imported.path, symbol, lowerer.image.path);
       if (!target) {
         lowerer.errors.push_back(
             Diagnostic{DiagnosticCode::InvalidDeclaration,
@@ -2074,7 +2178,12 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
                        imported.loc});
         continue;
       }
-      lowerer.imports.insert_or_assign(key, std::move(*target));
+      for (const CellRef op : target->instructions)
+        lowerer.compiler.recordProgramOp(op);
+      if (target->holder)
+        lowerer.image.linkSites.push_back(
+            {.holder = *target->holder, .id = target->id, .key = target->key});
+      lowerer.imports.insert_or_assign(key, std::move(target->target));
     }
   }
   if (!lowerer.errors.empty())
@@ -2085,6 +2194,10 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   // `var` seeds evaluate order-independently against the full image.
   // The body of each `lazy e` needs the whole program too: the cells of every
   // def it reaches are its frame's.
+  if (lowerer.errors.empty())
+    if (auto made = lowerer.compiler.finishFunctions(lowerer.pendingFunctions);
+        !made)
+      lowerer.errors.push_back(std::move(made.error()));
   if (lowerer.errors.empty())
     if (auto done = lowerer.compiler.finishDelays(lowerer.pendingDelays); !done)
       lowerer.errors.push_back(std::move(done.error()));
@@ -2097,6 +2210,10 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   image.ops   = lowerer.compiler.programOps();
   for (const auto &[name, target] : lowerer.methods)
     image.methods.emplace_back(name, target.head);
+  for (const auto &decl : program.declarations)
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method)
+        image.signatures.emplace(member.name, signatureOf(member));
   // The Initializer's graph (module.hpp): one status op and its Halt. An
   // agent's creation runs in its first turn, where the executor interprets
   // the $create steps the VM cannot run, so the ABI initializer only

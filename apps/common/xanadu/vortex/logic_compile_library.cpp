@@ -21,11 +21,13 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/routine_assembler.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace zigzag::vortex::logic {
 
@@ -238,7 +240,7 @@ void emitFindall(CompileContext &ctx, FrameScope &scope, Chain &chain,
   failNow(ctx, scope, chain);
   placeLabel(ctx, chain, end);
   const CellRef made = callRoutine(
-      ctx, scope, chain, routine(ctx, "std:logic", "make_list"), {kept}, false);
+      ctx, scope, chain, routine(ctx, "std:term", "list"), {kept}, false);
   emitUnifyOrFail(ctx, scope, chain, emitTerm(ctx, scope, chain, args[2]),
                   made);
 }
@@ -320,16 +322,15 @@ void emitSortBy(CompileContext &ctx, FrameScope &scope, Chain &chain,
                 const CellRef rule, const CellRef list, const CellRef sorted,
                 const bool unique) {
   CellRef items =
-      callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "list_items"),
+      callRoutine(ctx, scope, chain, routine(ctx, "std:term", "items"),
                   {wholeTerm(ctx, scope, chain, list)}, true);
   items = callRoutine(ctx, scope, chain, routine(ctx, "std:list", "sort"),
                       {rule, items}, true);
   if (unique)
     items = callRoutine(ctx, scope, chain, routine(ctx, "std:list", "unique"),
                         {rule, items}, true);
-  const CellRef made =
-      callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "make_list"),
-                  {items}, false);
+  const CellRef made = callRoutine(
+      ctx, scope, chain, routine(ctx, "std:term", "list"), {items}, false);
   emitUnifyOrFail(ctx, scope, chain, emitTerm(ctx, scope, chain, sorted), made);
 }
 
@@ -352,7 +353,7 @@ void emitFunctor(CompileContext &ctx, FrameScope &scope, Chain &chain,
       op(ctx, scope, chain, OpcodeKind::BoxScalar,
          {op(ctx, scope, chain, OpcodeKind::ScalarToText, {term})});
   const CellRef parts = callRoutine(
-      ctx, scope, chain, routine(ctx, "std:logic", "arguments"), {term}, true);
+      ctx, scope, chain, routine(ctx, "std:term", "args"), {term}, true);
   const CellRef arity = callRoutine(
       ctx, scope, chain, routine(ctx, "std:list", "length"), {parts}, false);
   emitUnifyOrFail(ctx, scope, chain, emitTerm(ctx, scope, chain, args[1]),
@@ -367,10 +368,9 @@ void emitArguments(CompileContext &ctx, FrameScope &scope, Chain &chain,
   const CellRef term =
       boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, args[0]));
   const CellRef parts = callRoutine(
-      ctx, scope, chain, routine(ctx, "std:logic", "arguments"), {term}, true);
-  const CellRef made =
-      callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "make_list"),
-                  {parts}, false);
+      ctx, scope, chain, routine(ctx, "std:term", "args"), {term}, true);
+  const CellRef made = callRoutine(
+      ctx, scope, chain, routine(ctx, "std:term", "list"), {parts}, false);
   emitUnifyOrFail(ctx, scope, chain, emitTerm(ctx, scope, chain, args[1]),
                   made);
 }
@@ -378,12 +378,12 @@ void emitArguments(CompileContext &ctx, FrameScope &scope, Chain &chain,
 void emitMake(CompileContext &ctx, FrameScope &scope, Chain &chain,
               const std::span<const CellRef> args) {
   const CellRef items =
-      callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "list_items"),
+      callRoutine(ctx, scope, chain, routine(ctx, "std:term", "items"),
                   {wholeTerm(ctx, scope, chain, args[1])}, true);
   const CellRef name =
       boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, args[0]));
   const CellRef made =
-      callRoutine(ctx, scope, chain, routine(ctx, "std:logic", "make_term"),
+      callRoutine(ctx, scope, chain, routine(ctx, "std:term", "make"),
                   {name, items}, false);
   emitUnifyOrFail(ctx, scope, chain, emitTerm(ctx, scope, chain, args[2]),
                   made);
@@ -544,9 +544,38 @@ void emitSearch(CompileContext &ctx, FrameScope &scope, Chain &chain,
              unknown);
 }
 
+/// call/N of a function another language made: its arguments but the last,
+/// which takes each answer in turn.
+void emitApplyFunction(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                       const CellRef function, const std::size_t extras) {
+  ctx.usesStreams = true;
+  std::vector<CellRef> inputs{
+      function,
+      constant(ctx, chain,
+               static_cast<std::int64_t>(ClosureCallMode::Explicit)),
+      emitStreamOf(ctx, scope, chain, std::nullopt),
+      constant(ctx, chain, static_cast<std::int64_t>(extras - 1))};
+  for (std::size_t i = 1; i < extras; ++i) {
+    inputs.push_back(text(ctx, chain, ""));
+    inputs.push_back(emitStreamOf(
+        ctx, scope, chain,
+        emitBooleanArgument(
+            ctx, scope, chain,
+            emitForced(ctx, scope, chain, *argumentPort(scope, i), true))));
+  }
+  const CellRef answer = newLocal(ctx, scope);
+  const std::array<CellRef, 1> outputs{answer};
+  appendOp(ctx, chain, OpcodeKind::ApplyClosure, inputs, outputs);
+  // One reading for a function that answers a cell and one that answers many.
+  const CellRef item =
+      emitEachItem(ctx, scope, chain, emitStreamOf(ctx, scope, chain, answer));
+  emitUnifyAnswer(ctx, scope, chain, *argumentPort(scope, extras), item, false);
+  emitFrameReturn(ctx, scope, chain);
+}
+
 void emitCallBody(CompileContext &ctx, FrameScope &scope, Chain &chain,
                   const std::size_t extras) {
-  scope.callsTerms = true;
+  scope.callsTerms    = true;
   const CellRef goal  = boundTerm(ctx, scope, chain, *argumentPort(scope, 0));
   const Label unknown = newLabel(ctx);
   const Label bound   = newLabel(ctx);
@@ -555,9 +584,19 @@ void emitCallBody(CompileContext &ctx, FrameScope &scope, Chain &chain,
   raise(ctx, chain,
         text(ctx, chain, "instantiation error: call of an unbound variable"));
   placeLabel(ctx, chain, bound);
+  if (extras > 0) {
+    const Label named = newLabel(ctx);
+    emitBranchUnless(
+        ctx, chain,
+        op(ctx, scope, chain, OpcodeKind::Eq,
+           {goal, text(ctx, chain, zigzag::runtimeObjectProbeText)}),
+        named);
+    emitApplyFunction(ctx, scope, chain, goal, extras);
+    placeLabel(ctx, chain, named);
+  }
   const CellRef name  = op(ctx, scope, chain, OpcodeKind::ScalarToText, {goal});
   const CellRef parts = callRoutine(
-      ctx, scope, chain, routine(ctx, "std:logic", "arguments"), {goal}, true);
+      ctx, scope, chain, routine(ctx, "std:term", "args"), {goal}, true);
   const CellRef arity = callRoutine(
       ctx, scope, chain, routine(ctx, "std:list", "length"), {parts}, false);
   const auto keys = callable(ctx, extras);
@@ -641,6 +680,85 @@ void emitPredicateSort(CompileContext &ctx, FrameScope &scope, Chain &chain,
 }
 
 } // namespace
+
+CellRef emitFunctionValue(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                          const CellRef goal, const abi::SignatureType &type) {
+  const std::size_t arity = type.parts.size() - 1;
+  const bool boolean = type.parts.back().kind == abi::SignatureType::Kind::Bool;
+  // A Boolean function may be a predicate that says so by holding.
+  bool holds = false;
+  if (boolean && !ctx.stdlib.isVar(goal))
+    if (const auto name = ctx.stdlib.functorOf(goal)) {
+      const std::size_t held = ctx.stdlib.argumentsOf(goal).size();
+      holds                  = std::ranges::contains(callable(ctx, arity),
+                                                     PredicateKey{*name, held + arity}) &&
+              !std::ranges::contains(callable(ctx, arity + 1),
+                                     PredicateKey{*name, held + arity + 1});
+    }
+  const CellRef frame = callFrame(ctx, holds ? arity : arity + 1);
+  auto made           = abi::solutionFunction(
+      ctx.core, ctx.vm, "a predicate as a function", 1, arity,
+      [&](RoutineAssembler &as, const std::span<const CellRef> captured,
+          const std::span<const CellRef> arguments) {
+        std::vector<CellRef> inputs{frame, captured.front()};
+        inputs.insert(inputs.end(), arguments.begin(), arguments.end());
+        const CellRef answer = as.local();
+        const auto done      = as.label();
+        const auto other     = as.label();
+        const auto say       = [&](const bool truth) {
+          as.op(OpcodeKind::BoxScalar, {as.truth(truth)}, {answer});
+        };
+        if (holds) {
+          const CellRef depth = as.local();
+          as.op(OpcodeKind::ChoiceDepth, {}, {depth});
+          as.op(OpcodeKind::Choice, {other.op});
+          as.op(OpcodeKind::InvokeFrame, inputs, {});
+          as.op(OpcodeKind::Cut, {depth});
+          say(true);
+          as.jump(done).placeLabel(other);
+          say(false);
+          as.placeLabel(done);
+          return answer;
+        }
+        as.op(OpcodeKind::MakeVar, {}, {answer});
+        inputs.push_back(answer);
+        as.op(OpcodeKind::InvokeFrame, inputs, {});
+        if (ctx.lazy) {
+          // Its caller is promised no value that is not evaluated yet.
+          const CellRef whole = as.local();
+          as.op(OpcodeKind::ForceDeep,
+                          {answer,
+                 as.constant(static_cast<std::int64_t>(LazyMode::Propagate))},
+                          {whole});
+          as.copyRef(whole, answer);
+        }
+        if (!boolean) return answer;
+        // Vprolog writes truth as an atom.
+        const CellRef truth = as.local();
+        const CellRef word  = as.local();
+        const CellRef test  = as.local();
+        as.op(OpcodeKind::Deref, {answer}, {word});
+        as.copyRef(word, truth);
+        for (const bool value : {true, false}) {
+          const auto next = as.label();
+          as.op(OpcodeKind::Eq,
+                          {word, as.constant(value ? std::string_view{"true"}
+                                                   : std::string_view{"false"})},
+                          {test});
+          as.branchUnless(test, next);
+          as.op(OpcodeKind::BoxScalar, {as.truth(value)}, {truth});
+          as.placeLabel(next);
+        }
+        return truth;
+      });
+  if (!made)
+    throw LogicRefusal("a predicate as a function: " + made.error().message);
+  ctx.usesStreams = true;
+  return op(
+      ctx, scope, chain, OpcodeKind::CreateClosure,
+      {made->descriptor,
+       emitStreamOf(ctx, scope, chain, emitTerm(ctx, scope, chain, goal))});
+}
 
 void emitCall(CompileContext &ctx, FrameScope &scope, Chain &chain,
               const CellRef goal, const std::span<const CellRef> extras,

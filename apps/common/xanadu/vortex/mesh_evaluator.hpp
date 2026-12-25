@@ -2,6 +2,7 @@
 #define COMMON_XANADU_VORTEX_MESH_EVALUATOR_HPP
 
 #include <expected>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -90,7 +91,8 @@ struct VortexProgram {
 sealVortexProgram(const VortexProgram &program, SyntaxLimits limits = {});
 
 struct EvaluatedValue {
-  std::unique_ptr<WorkerContext> context;
+  /// Keeps alive whatever the context runs in, a module context included.
+  std::shared_ptr<WorkerContext> context;
   CellRef root;
 };
 
@@ -152,10 +154,24 @@ public:
                         EvaluationBudget budget) const = 0;
 };
 
+/// Makes the context a source job runs in, over the job's snapshot and its
+/// reader (either may be null); or why it cannot.
+using JobContextFactory =
+    std::function<std::expected<std::shared_ptr<WorkerContext>, std::string>(
+        const Manifold *snapshot, const xanadu::SpanReader *reader)>;
+
 /// The source routes a host admits, by tag. An empty table evaluates sealed
 /// artifacts only; a job for a tag with no route is refused by name.
 class SourceRoutes {
 public:
+  /// Source jobs run in the contexts @p factory makes, whose code may call
+  /// the modules of the job's snapshot; without one, in a bare WorkerContext.
+  /// A sealed artifact holds no calls into modules and always runs in a bare
+  /// one.
+  SourceRoutes *runIn(JobContextFactory factory);
+  [[nodiscard]] const JobContextFactory &contexts() const noexcept {
+    return contexts_;
+  }
   /// Installs or replaces the route for `frontend`. `Frontend::Vortex` is the
   /// core's own artifact route and cannot be replaced.
   SourceRoutes *install(Frontend frontend,
@@ -164,6 +180,7 @@ public:
 
 private:
   std::map<Frontend, std::shared_ptr<const SourceFrontend>> routes_;
+  JobContextFactory contexts_;
 };
 
 /// Evaluate immutable source in a private arena. The snapshot and its reader

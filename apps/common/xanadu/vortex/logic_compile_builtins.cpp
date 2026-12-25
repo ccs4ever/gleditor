@@ -122,7 +122,7 @@ void emitRaise(CompileContext &ctx, Chain &chain, std::string message) {
 [[nodiscard]] CellRef emitVariableLeaf(CompileContext &ctx, FrameScope &scope,
                                        Chain &chain, CellRef variable,
                                        const std::string &site) {
-  const CellRef slot    = variableSlot(ctx, scope, chain, variable);
+  const CellRef slot = variableSlot(ctx, scope, chain, variable);
   const CellRef bound =
       emitForced(ctx, scope, chain,
                  op1(ctx, scope, chain, OpcodeKind::Deref, slot), false);
@@ -540,12 +540,10 @@ constexpr std::string_view kFalseAtom = "false";
   return std::nullopt;
 }
 
-/// Vprolog has no Boolean: `true` and `false` are atoms. An argument that is
-/// one of them is passed as the Boolean the other languages mean by it, and
-/// anything else as it is.
-[[nodiscard]] CellRef emitBooleanArgument(CompileContext &ctx,
-                                          FrameScope &scope, Chain &chain,
-                                          const CellRef value) {
+} // namespace
+
+CellRef emitBooleanArgument(CompileContext &ctx, FrameScope &scope,
+                            Chain &chain, const CellRef value) {
   const CellRef passed = newLocal(ctx, scope);
   const std::array<CellRef, 1> out{passed};
   const Label done = newLabel(ctx);
@@ -565,6 +563,8 @@ constexpr std::string_view kFalseAtom = "false";
   placeLabel(ctx, chain, done);
   return passed;
 }
+
+namespace {
 
 /// A stream of the values of @p value where a routine takes a list: the
 /// elements of a Prolog list, or the one value anything else is.
@@ -619,8 +619,8 @@ constexpr std::string_view kFalseAtom = "false";
   return stream;
 }
 
-/// Unifies @p target with an answer from another language: a Boolean is the
-/// atom Vprolog writes it as.
+} // namespace
+
 void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const CellRef target, const CellRef item,
                      const bool mayBeLazy) {
@@ -650,7 +650,37 @@ void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
   placeLabel(ctx, chain, done);
 }
 
-} // namespace
+CellRef emitStreamOf(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const std::optional<CellRef> value) {
+  const CellRef stream = newLocal(ctx, scope);
+  const std::array<CellRef, 1> out{stream};
+  appendOp(ctx, chain, OpcodeKind::StreamClear, {}, out);
+  if (value) {
+    const std::array<CellRef, 1> in{*value};
+    appendOp(ctx, chain, OpcodeKind::StreamAppend, in, out);
+  }
+  return stream;
+}
+
+CellRef emitEachItem(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const CellRef answer) {
+  // The relation goal's retry, over the answer's iterator: it advances
+  // before the choice point, so a retry takes the next item.
+  const CellRef iterator = newLocal(ctx, scope);
+  const std::array<CellRef, 1> answerIn{answer};
+  const std::array<CellRef, 1> iteratorOut{iterator};
+  appendOp(ctx, chain, OpcodeKind::StreamBegin, answerIn, iteratorOut);
+  const Label next = newLabel(ctx);
+  placeLabel(ctx, chain, next);
+  const CellRef item    = newLocal(ctx, scope);
+  const CellRef present = newLocal(ctx, scope);
+  const std::array<CellRef, 1> iteratorIn{iterator};
+  const std::array<CellRef, 2> itemOut{item, present};
+  appendOp(ctx, chain, OpcodeKind::IteratorNext, iteratorIn, itemOut);
+  emitFailUnless(ctx, scope, chain, present);
+  emitChoice(ctx, chain, next);
+  return item;
+}
 
 void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const PredicateKey &key, const CellRef goal) {
@@ -661,14 +691,7 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                        " has no argument for its answer");
   const std::string site = render(ctx, goal);
   const auto streamOf    = [&](const std::optional<CellRef> value) {
-    const CellRef stream = newLocal(ctx, scope);
-    const std::array<CellRef, 1> out{stream};
-    appendOp(ctx, chain, OpcodeKind::StreamClear, {}, out);
-    if (value) {
-      const std::array<CellRef, 1> in{*value};
-      appendOp(ctx, chain, OpcodeKind::StreamAppend, in, out);
-    }
-    return stream;
+    return emitStreamOf(ctx, scope, chain, value);
   };
 
   std::vector<CellRef> actuals;
@@ -678,8 +701,17 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     const auto actual = ctx.stdlib.deref(args[i]);
     if (!actual) throw LogicRefusal("argument of " + site + " is not a cell");
     CellRef value{};
-    if (foreign.predicate) {
+    const bool function =
+        i < foreign.parameters.size() &&
+        foreign.parameters[i].kind == abi::SignatureType::Kind::Function;
+    if (function && (!foreign.predicate || !ctx.stdlib.isVar(*actual))) {
+      value =
+          emitFunctionValue(ctx, scope, chain, *actual, foreign.parameters[i]);
+    } else if (foreign.predicate) {
       value = emitTerm(ctx, scope, chain, *actual);
+      // The frame of a signed call looks at an argument it has a type for.
+      if (i < foreign.lazyFormals.size() && !foreign.lazyFormals[i])
+        value = emitForced(ctx, scope, chain, value, true);
     } else if (ctx.lazy && ctx.stdlib.isVar(*actual) &&
                i < foreign.lazyFormals.size() && foreign.lazyFormals[i]) {
       // A lazy value goes over as it is where the callee takes one.
@@ -719,9 +751,10 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
     // A routine's stream port takes a list; a function's takes its values.
     const bool listPort = i < foreign.cellPorts.size() && !cellPort;
-    actuals.push_back(cellPort   ? value
-                      : listPort ? emitListItems(ctx, scope, chain, value)
-                                 : streamOf(value));
+    actuals.push_back(cellPort ? value
+                      : listPort && !foreign.whole
+                          ? emitListItems(ctx, scope, chain, value)
+                          : streamOf(value));
   }
 
   const CellRef answer =
@@ -778,23 +811,8 @@ void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   // A predicate has bound the goal's variables itself.
   if (foreign.predicate) return;
 
-  CellRef item = answer;
-  if (foreign.streamAnswer) {
-    // The relation goal's retry, over the answer's iterator: it advances
-    // before the choice point, so a retry takes the next item.
-    const CellRef iterator = newLocal(ctx, scope);
-    const std::array<CellRef, 1> iteratorOut{iterator};
-    appendOp(ctx, chain, OpcodeKind::StreamBegin, answerOut, iteratorOut);
-    const Label next = newLabel(ctx);
-    placeLabel(ctx, chain, next);
-    item                  = newLocal(ctx, scope);
-    const CellRef present = newLocal(ctx, scope);
-    const std::array<CellRef, 1> iteratorIn{iterator};
-    const std::array<CellRef, 2> itemOut{item, present};
-    appendOp(ctx, chain, OpcodeKind::IteratorNext, iteratorIn, itemOut);
-    emitFailUnless(ctx, scope, chain, present);
-    emitChoice(ctx, chain, next);
-  }
+  const CellRef item =
+      foreign.streamAnswer ? emitEachItem(ctx, scope, chain, answer) : answer;
   const CellRef target = emitTerm(ctx, scope, chain, args.back());
   emitUnifyAnswer(ctx, scope, chain, target, item,
                   foreign.lazyAnswers && ctx.lazy);

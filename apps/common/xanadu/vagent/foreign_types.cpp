@@ -58,13 +58,28 @@ std::optional<Scheme> readScheme(std::string_view &text, const int depth) {
   }
 }
 
-Type typeOf(const Scheme &scheme) {
+/// The type of a value an agent has none for: it holds the value in a Cell and
+/// passes it on.
+const Type kPassedOn{"<any>", {}};
+
+/// Whether @p scheme is a type variable, which starts with a small letter.
+bool isVariable(const Scheme &scheme) {
+  return scheme.arguments.empty() && scheme.name.front() >= 'a' &&
+         scheme.name.front() <= 'z';
+}
+
+/// The type here of a value of type @p scheme, or @p otherwise for one an agent
+/// has no type for.
+Type typeOf(const Scheme &scheme, const Type &otherwise) {
+  if (scheme.name == "Int" || scheme.name == "Bool")
+    return Type{std::string{scheme.name}, {}};
   if (scheme.name == "Float") return Type{"Float", {}};
   if (scheme.name == "String") return Type{"Str", {}};
-  if (scheme.name == "Bool") return Type{"Bool", {}};
-  if (scheme.name == "List" && scheme.arguments.size() == 1)
-    return Type{"List", {typeOf(scheme.arguments.front())}};
-  return Type{"Int", {}};
+  if (scheme.name == "List" && scheme.arguments.size() == 1) {
+    auto element = typeOf(scheme.arguments.front(), kPassedOn);
+    if (element != kPassedOn) return Type{"List", {std::move(element)}};
+  }
+  return otherwise;
 }
 
 } // namespace
@@ -73,9 +88,9 @@ ForeignSignature
 foreignSignature(const zigzag::vortex::VortexCore &core,
                  const zigzag::vortex::abi::ImportTarget &target) {
   namespace abi = zigzag::vortex::abi;
-  ForeignSignature out{
-      .parameters = std::vector<Type>(target.link.maxFormals, Type{"Int", {}}),
-      .result     = Type{"Int", {}}};
+  ForeignSignature out{.parameters =
+                           std::vector<Type>(target.link.maxFormals, kPassedOn),
+                       .result = Type{"Int", {}}};
   const auto dims   = abi::findModuleDimensions(core);
   const auto module = abi::findModuleByPath(core, target.path);
   if (!dims || !module) return out;
@@ -88,16 +103,110 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
   const auto scheme      = readScheme(rest, 0);
   if (!scheme) return out;
   const Scheme *at = &*scheme;
+  std::vector<std::string_view> variables;
   for (Type &parameter : out.parameters) {
     if (at->name != "->" || at->arguments.size() != 2) return out;
-    parameter = typeOf(at->arguments[0]);
+    const Scheme &type = at->arguments[0];
+    variables.push_back(isVariable(type) ? type.name : std::string_view{});
+    parameter = typeOf(type, kPassedOn);
     at        = &at->arguments[1];
   }
-  out.result = typeOf(*at);
+  out.result = typeOf(*at, Type{"Int", {}});
+  if (isVariable(*at))
+    if (const auto same = std::ranges::find(variables, at->name);
+        same != variables.end())
+      out.sameAs = static_cast<std::size_t>(same - variables.begin());
   constexpr std::array<std::string_view, 5> plain{"Int", "Float", "String",
                                                   "Bool", "List"};
   out.pure = std::ranges::contains(plain, at->name);
   return out;
+}
+
+Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
+  using Kind = zigzag::vortex::abi::SignatureType::Kind;
+  switch (type.kind) {
+  case Kind::Int:
+    return Type{"Int", {}};
+  case Kind::Float:
+    return Type{"Float", {}};
+  case Kind::Bool:
+    return Type{"Bool", {}};
+  case Kind::Str:
+    return Type{"Str", {}};
+  case Kind::List: {
+    const auto element = signatureType(type.parts.front());
+    return element == kPassedOn || element.name == "Bool"
+               ? kPassedOn
+               : Type{"List", {element}};
+  }
+  case Kind::Function: {
+    Type function{std::string{kFunctionType}, {}};
+    for (const auto &part : type.parts)
+      function.arguments.push_back(signatureType(part));
+    // Several answers are kept as one list, as an import's are.
+    if (type.count == zigzag::vortex::abi::AnswerCount::Any) {
+      function.name             = kSeveralFunctionType;
+      function.arguments.back() = signatureType({.kind  = Kind::List,
+                                                 .name  = {},
+                                                 .parts = {type.parts.back()},
+                                                 .count = {}});
+    }
+    return function;
+  }
+  default:
+    return kPassedOn;
+  }
+}
+
+zigzag::vortex::abi::SignatureType publishedType(const Type &type) {
+  using zigzag::vortex::abi::SignatureType;
+  using Kind = SignatureType::Kind;
+  if (type.name == "Int") return {.kind = Kind::Int, .name = {}, .parts = {}};
+  if (type.name == "Float")
+    return {.kind = Kind::Float, .name = {}, .parts = {}};
+  if (type.name == "Bool") return {.kind = Kind::Bool, .name = {}, .parts = {}};
+  if (type.name == "Str") return {.kind = Kind::Str, .name = {}, .parts = {}};
+  if (type.name == "List" && type.arguments.size() == 1)
+    return {.kind  = Kind::List,
+            .name  = {},
+            .parts = {publishedType(type.arguments.front())}};
+  if (isFunctionType(type)) {
+    SignatureType function{
+        .kind = Kind::Function, .name = {}, .parts = {}, .count = {}};
+    for (const auto &part : type.arguments)
+      function.parts.push_back(publishedType(part));
+    if (type.name == kSeveralFunctionType) {
+      function.count = zigzag::vortex::abi::AnswerCount::Any;
+      if (auto &answer = function.parts.back(); answer.kind == Kind::List)
+        answer = SignatureType{answer.parts.front()};
+    }
+    return function;
+  }
+  return {};
+}
+
+bool callsLazily(const zigzag::vortex::VortexCore &core,
+                 const zigzag::vortex::abi::ImportTarget &target) {
+  using Kind = zigzag::vortex::abi::SignatureType::Kind;
+  if (!target.link.lazyAnswers) return false;
+  if (!target.signature) return true;
+  const auto takes = [](this const auto &self, const auto &type) -> bool {
+    switch (type.kind) {
+    case Kind::Function:
+    case Kind::Named:
+    case Kind::Tuple:
+      return false;
+    case Kind::List:
+      return self(type.parts.front());
+    default:
+      return true;
+    }
+  };
+  for (const auto &parameter : target.signature->parameters)
+    if (!takes(parameter.type)) return false;
+  const auto answer = signatureType(target.signature->answer);
+  return (answer != kPassedOn && !isFunctionType(answer)) ||
+         foreignSignature(core, target).sameAs.has_value();
 }
 
 } // namespace xanadu::vagent

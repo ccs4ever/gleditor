@@ -1,10 +1,12 @@
 #include "common/xanadu/frontend_runner.hpp"
 
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/source_budget.hpp"
 #include "common/xanadu/vagent/lexer.hpp"
 #include "common/xanadu/vagent/local_run.hpp"
@@ -14,6 +16,8 @@
 #include "common/xanadu/vlace/lexer.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/types.hpp"
+#include "common/xanadu/vortex/kept_term.hpp"
+#include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/lexer.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -22,6 +26,7 @@
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace xanadu::frontend_runner {
 namespace {
@@ -32,6 +37,7 @@ using mesh::EvaluationBudget;
 using mesh::Frontend;
 using mesh::ResultBuilder;
 using mesh::SyntaxLimits;
+namespace abi = zigzag::vortex::abi;
 
 template <class Lexer>
 std::expected<void, std::string> checkTokens(std::string_view source,
@@ -40,8 +46,72 @@ std::expected<void, std::string> checkTokens(std::string_view source,
       source, {.tokens = limits.tokens, .nesting = limits.nesting});
 }
 
-std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
-                               CellRef metadata, std::size_t depth = 0) {
+/// Refuses a function: it names cells of the run that made it.
+void requirePortable(const std::string_view text) {
+  if (text == zigzag::runtimeObjectProbeText)
+    throw std::runtime_error("a function is not a portable result");
+}
+
+/// How an answer that is a shape or a path reads: what it is made of are cells
+/// of the run that made it.
+std::string shownHandle(const std::string_view kind) {
+  return std::format("<{}>", kind);
+}
+
+// Resolution rolls the arena back after each solution, so retaining a CellRef
+// from the callback would retain a dangling name. Capture values before undo.
+struct LogicValue {
+  zigzag::vortex::CellValue value;
+  std::vector<LogicValue> arguments;
+};
+LogicValue captureLogic(VortexCore &core, VortexStdLib &stdlib, CellRef ref,
+                        std::unordered_set<CellRef> &active, std::size_t &cells,
+                        std::size_t limit) {
+  auto &arena = core.arena();
+  arena.consumeWork();
+  if (++cells > limit || active.size() >= 512)
+    throw std::runtime_error("term result cell budget exhausted");
+  const auto dereferenced = stdlib.deref(ref);
+  if (!dereferenced) {
+    throw std::runtime_error("term result refers to an invalid cell");
+  }
+  ref = *dereferenced;
+  requirePortable(arena.textOf(ref));
+  if (const auto kind = zigzag::vortex::handleKind(core, ref))
+    return {.value = shownHandle(*kind), .arguments = {}};
+  if (!active.insert(ref).second)
+    throw std::runtime_error("a cyclic term result is not portable");
+  LogicValue result{.value = core.render(ref).value(), .arguments = {}};
+  const auto args = stdlib.argumentsOf(ref);
+  if (!args.empty()) {
+    const auto functor = stdlib.functorOf(ref);
+    if (!functor) {
+      throw std::runtime_error("term result has an invalid functor cell");
+    }
+    result.value = *functor;
+    for (auto arg : args)
+      result.arguments.push_back(
+          captureLogic(core, stdlib, arg, active, cells, limit));
+  }
+  active.erase(ref);
+  return result;
+}
+CellRef materializeLogic(ResultBuilder &builder, const LogicValue &v) {
+  auto root    = makeValueCell(builder.arena(), v.value);
+  CellRef tail = root;
+  for (const auto &arg : v.arguments) {
+    auto record = builder.arena().makeCell();
+    builder.link(tail, builder.arguments(), record);
+    builder.linkValue(record, materializeLogic(builder, arg));
+    tail = record;
+  }
+  return root;
+}
+
+std::optional<CellRef> vplCell(WorkerContext &context, ResultBuilder &builder,
+                               const vpl::VplView &view, CellRef metadata,
+                               const std::size_t maxCells,
+                               std::size_t depth = 0) {
   auto &arena = builder.arena();
   arena.consumeWork();
   if (depth >= 64)
@@ -53,7 +123,8 @@ std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
     auto enclosed = arena.makeCell("d.mesh.enclosed");
     auto nested   = arena.makeCell("vpl:view");
     builder.link(box, enclosed, nested);
-    auto value = vplCell(builder, *view.enclosedView(), nested, depth + 1);
+    auto value = vplCell(context, builder, *view.enclosedView(), nested,
+                         maxCells, depth + 1);
     if (value) builder.linkValue(nested, *value);
     return box;
   }
@@ -88,65 +159,40 @@ std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
       axisTail = axis;
     }
   }
+  std::size_t captured = 0;
+  const auto termAt    = [&](const CellRef cell) -> std::optional<CellRef> {
+    const auto term = vpl::heldTermOf(context.core, cell);
+    if (!term) return std::nullopt;
+    std::unordered_set<CellRef> active;
+    return materializeLogic(builder,
+                               captureLogic(context.core, context.stdlib, *term,
+                                            active, captured, maxCells));
+  };
   if (shown.isScalar()) {
-    if (shown.isString()) return arena.makeCell(shown.scalarString());
+    if (const auto cell = shown.origin())
+      if (const auto kind = zigzag::vortex::handleKind(context.core, *cell))
+        return arena.makeCell(shownHandle(*kind));
+    if (const auto cell = shown.origin())
+      if (const auto term = termAt(*cell)) return term;
+    if (shown.isString()) {
+      requirePortable(shown.scalarString());
+      return arena.makeCell(shown.scalarString());
+    }
     if (shown.isFloat()) return arena.makeScalarCell(shown.scalarFloat());
     return arena.makeScalarCell(shown.scalarInt());
   }
+  // An element that stands for a term has it as its value on the wire.
+  for (const CellRef element : shown.collectCells(arena))
+    if (const auto term = termAt(element)) builder.linkValue(element, *term);
   return shown.origin();
 }
 
-// Resolution rolls the arena back after each solution, so retaining a CellRef
-// from the callback would retain a dangling name. Capture values before undo.
-struct LogicValue {
-  CellValue value;
-  std::vector<LogicValue> arguments;
-};
-LogicValue captureLogic(vprolog::Compiler &compiler, CellRef ref,
-                        std::unordered_set<CellRef> &active, std::size_t &cells,
-                        std::size_t limit) {
-  auto &arena = compiler.core().arena();
-  arena.consumeWork();
-  if (++cells > limit || active.size() >= 512)
-    throw std::runtime_error("Prolog result cell budget exhausted");
-  const auto dereferenced = compiler.stdlib().deref(ref);
-  if (!dereferenced) {
-    throw std::runtime_error("Prolog result refers to an invalid cell");
-  }
-  ref = *dereferenced;
-  if (!active.insert(ref).second)
-    throw std::runtime_error("Cyclic Prolog result is not portable");
-  LogicValue result{.value     = compiler.core().render(ref).value(),
-                    .arguments = {}};
-  const auto args = compiler.stdlib().argumentsOf(ref);
-  if (!args.empty()) {
-    const auto functor = compiler.stdlib().functorOf(ref);
-    if (!functor) {
-      throw std::runtime_error("Prolog result has an invalid functor cell");
-    }
-    result.value = *functor;
-    for (auto arg : args)
-      result.arguments.push_back(
-          captureLogic(compiler, arg, active, cells, limit));
-  }
-  active.erase(ref);
-  return result;
-}
-CellRef materializeLogic(ResultBuilder &builder, const LogicValue &v) {
-  auto root    = makeValueCell(builder.arena(), v.value);
-  CellRef tail = root;
-  for (const auto &arg : v.arguments) {
-    auto record = builder.arena().makeCell();
-    builder.link(tail, builder.arguments(), record);
-    builder.linkValue(record, materializeLogic(builder, arg));
-    tail = record;
-  }
-  return root;
-}
+/// The copy of each constructor already copied out, by the arena cell it was
+/// read from: a value read twice is two objects over one cell.
+using LaceCells = std::unordered_map<CellRef, CellRef>;
 
 CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
-                        vlace::ValuePtr raw,
-                        std::unordered_map<const vlace::Value *, CellRef> &seen,
+                        vlace::ValuePtr raw, LaceCells &seen,
                         std::size_t depth = 0) {
   builder.arena().consumeWork();
   if (depth >= 512)
@@ -155,8 +201,9 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
   if (!forced) throw std::runtime_error(forced.error().detail);
   const auto &v = *forced;
   if (!v) throw std::runtime_error("Empty Vlace result");
-  if (auto found = seen.find(v.get()); found != seen.end())
-    return found->second;
+  if (v->cell)
+    if (const auto found = seen.find(*v->cell); found != seen.end())
+      return found->second;
   using Kind = vlace::Value::Kind;
   switch (v->kind) {
   case Kind::Int:
@@ -172,7 +219,7 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
       throw std::runtime_error(
           "Effect or partial constructor is not a portable result");
     auto root = builder.arena().makeCell(v->tag);
-    seen.emplace(v.get(), root);
+    if (v->cell) seen.emplace(*v->cell, root);
     // VLACE builds Cell and Dim over a reference to the cell (never its
     // number as data), so the capability is a Reference value.
     if ((v->tag == "Cell" || v->tag == "Dim") && v->args.size() == 1) {
@@ -211,7 +258,8 @@ public:
     vpl::Executor executor(context.core, context.vm);
     auto execution = executor.execute(source, budget.maxCycles);
     if (!execution) throw std::runtime_error(execution.error().message);
-    if (auto value = vplCell(result, execution->view, result.root()))
+    if (auto value = vplCell(context, result, execution->view, result.root(),
+                             budget.maxCells))
       result.append(tail, *value);
   }
 };
@@ -232,9 +280,28 @@ public:
     vql::QueryExecutor executor(engine, context.vm,
                                 {.mode      = vql::QueryExecutionMode::Vortex,
                                  .maxCycles = budget.maxCycles});
+    const CellRef before = ephemeralBit | context.arena.cellCount();
     const auto execution = executor.execute(source);
     if (!execution) throw std::runtime_error(execution.error().message);
-    for (auto value : *execution) result.append(tail, value);
+    std::size_t captured = 0;
+    for (const CellRef value : *execution) {
+      requirePortable(context.arena.textOf(value));
+      if (const auto kind = zigzag::vortex::handleKind(context.core, value)) {
+        result.append(tail, context.arena.makeCell(shownHandle(*kind)));
+        continue;
+      }
+      // A term the query made, as a call answers one, crosses whole; any
+      // other cell is named.
+      if (value < before || context.stdlib.argumentsOf(value).empty()) {
+        result.append(tail, value);
+        continue;
+      }
+      std::unordered_set<CellRef> active;
+      result.append(
+          tail, materializeLogic(
+                    result, captureLogic(context.core, context.stdlib, value,
+                                         active, captured, budget.maxCells)));
+    }
   }
 };
 
@@ -263,8 +330,8 @@ public:
       queried    = true;
       auto query = compiler.compileQuery(clause);
       compiler.stdlib().setLogicCycleBudget(budget.maxCycles);
-      compiler.stdlib().solve(
-          query.goals,
+      compiler.eachSolution(
+          query,
           [&](const LogicSolution &solution) {
             if (solutions.size() >= budget.maxSolutions)
               throw std::runtime_error("Prolog solution budget exhausted");
@@ -274,14 +341,14 @@ public:
               const auto bound = solution.varMap.find(ref);
               row.push_back(
                   {name,
-                   captureLogic(compiler,
+                   captureLogic(context.core, compiler.stdlib(),
                                 bound == solution.varMap.end() ? ref
                                                                : bound->second,
                                 active, capturedCells, budget.maxCells)});
             }
             return true;
           },
-          compiler.customPredicates(), budget.maxSolutions + 1);
+          budget.maxSolutions + 1);
     }
     if (!queried)
       throw std::runtime_error(
@@ -319,9 +386,11 @@ public:
       throw std::runtime_error(declared.error().detail);
     auto type = checker.checkProgram(*program);
     if (!type) throw std::runtime_error(type.error().detail);
+    // Copying a lazy value out runs more of the program.
+    const VortexVM::RunGroup group{context.vm};
     auto value = compiler.evaluateProgram(*program);
     if (!value) throw std::runtime_error(value.error().detail);
-    std::unordered_map<const vlace::Value *, CellRef> seen;
+    LaceCells seen;
     result.append(tail, materializeLace(result, compiler, *value, seen));
   }
 };
@@ -361,7 +430,24 @@ public:
       vm.setStreamOwner(entry);
     vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp());
     std::size_t cycles = budget.maxCycles;
-    std::vector<CellValue> results;
+    std::vector<LogicValue> results;
+    std::size_t captured = 0;
+    // A term, or any cell the generator made, is gone once it is backtracked
+    // out of, so it is captured whole; a cell that was there before is named.
+    const CellRef before = ephemeralBit | context.arena.cellCount();
+    const auto capture   = [&](const CellRef cell) -> LogicValue {
+      auto value      = context.core.render(cell);
+      const auto *ref = value ? std::get_if<CellReference>(&*value) : nullptr;
+      const CellRef named = ref != nullptr ? ref->cell : cell;
+      if (!value) throw std::runtime_error("Vicon result has no value");
+      requirePortable(context.arena.textOf(named));
+      if (context.stdlib.argumentsOf(named).empty() &&
+          (ref == nullptr || (named & ephemeralBit) == 0 || named < before))
+        return {.value = std::move(*value), .arguments = {}};
+      std::unordered_set<CellRef> active;
+      return captureLogic(context.core, context.stdlib, named, active, captured,
+                            budget.maxCells);
+    };
     // What the program writes is a result in its place, as its value.
     std::ignore = vm.setHostService(
         std::string{zigzag::vortex::kOutputService},
@@ -369,8 +455,8 @@ public:
             -> zigzag::vortex::HostAnswer {
           if (results.size() >= budget.maxSolutions)
             return std::unexpected("Vicon result budget exhausted");
-          if (auto value = request.core.render(request.arguments.front()))
-            results.push_back(std::move(*value));
+          if (request.core.render(request.arguments.front()))
+            results.push_back(capture(request.arguments.front()));
           return std::nullopt;
         });
     for (;;) {
@@ -383,22 +469,15 @@ public:
       if (vm.getCursorOpcode(entry) != program->haltOp) break;
       if (results.size() >= budget.maxSolutions)
         throw std::runtime_error("Vicon result budget exhausted");
-      auto value = context.core.render(program->resultCell);
-      if (!value) throw std::runtime_error("Vicon result has no value");
-      results.push_back(std::move(*value));
+      results.push_back(capture(program->resultCell));
       if (cycles == 0) throw std::runtime_error(std::string{maxCyclesMessage});
       vm.setCursorOpcode(entry, program->failOp);
     }
     vm.clearChoicePoints();
     vm.setCursorOpcode(entry, std::nullopt);
-    for (const auto &value : results) {
-      // A cell the generator made is gone once it is backtracked out of.
-      if (const auto *ref = std::get_if<CellReference>(&value);
-          ref && !context.arena.contains(ref->cell))
-        throw std::runtime_error(
-            "Vicon result refers to a cell its generator made");
-      result.append(tail, makeValueCell(context.arena, value));
-    }
+    if (program->importing) vm.setStreamOwner(std::nullopt);
+    for (const auto &value : results)
+      result.append(tail, materializeLogic(result, value));
   }
 };
 
@@ -474,6 +553,9 @@ private:
 /// left.
 class VagentRoute final : public mesh::SourceFrontend {
 public:
+  explicit VagentRoute(std::shared_ptr<abi::RevocationList> revocations)
+      : revocations_(std::move(revocations)) {}
+
   std::expected<void, std::string>
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<VagentTokens>(source, limits);
@@ -482,15 +564,29 @@ public:
                 std::string_view source,
                 EvaluationBudget budget) const override {
     bool downed = false;
-    auto run    = vagent::runLocally(
+    // The agent runs in contexts of its own, each given the modules it
+    // imports from the job's snapshot.
+    vagent::ImportedModules imports;
+    if (!importsOf(ModuleLanguage::Vagent, source).empty())
+      imports = modulesOn(context.core, ModuleLanguage::Vagent, source,
+                          RuntimeLimits{}.moduleMaxClosureCells);
+    // A module withdrawn from the job's calls is withdrawn from the agent's.
+    if (imports.enable && revocations_)
+      imports.enable = [enable = std::move(imports.enable),
+                        this](abi::Runtime &runtime) {
+        enable(runtime);
+        runtime.setRevocations(revocations_);
+      };
+    auto run = vagent::runLocally(
         source,
         {.vmSetup =
-                [](VortexVM &vm) { return vql::installContractExecutor(vm); },
-            .maxInstructions = budget.maxCycles,
-            .maxCells        = budget.maxCells,
-            .maxOutputBytes  = budget.maxOutputBytes,
-            .maxSolutions    = budget.maxSolutions,
-            .turnFailed      = [&downed](std::string_view) { downed = true; }});
+             [](VortexVM &vm) { return vql::installContractExecutor(vm); },
+         .imports         = std::move(imports),
+         .maxInstructions = budget.maxCycles,
+         .maxCells        = budget.maxCells,
+         .maxOutputBytes  = budget.maxOutputBytes,
+         .maxSolutions    = budget.maxSolutions,
+         .turnFailed      = [&downed](std::string_view) { downed = true; }});
     if (!run) {
       std::string detail;
       for (const auto &error : run.error())
@@ -507,22 +603,63 @@ public:
       result.append(tail, record);
     }
   }
+
+private:
+  std::shared_ptr<abi::RevocationList> revocations_;
 };
+
+/// The module context a source job runs in, and what it borrows. Each job has
+/// a runtime of its own: what a runtime keeps about a snapshot is keyed by
+/// the snapshot's address, which a later job's may reuse.
+struct JobModules {
+  abi::ContextBase base;
+  std::unique_ptr<abi::Runtime> runtime;
+  std::unique_ptr<abi::Context> context;
+};
+
+mesh::JobContextFactory
+moduleContexts(std::shared_ptr<abi::RevocationList> revocations) {
+  return [revocations = std::move(revocations)](
+             const Manifold *snapshot, const xanadu::SpanReader *reader)
+             -> std::expected<std::shared_ptr<WorkerContext>, std::string> {
+    auto job = std::make_shared<JobModules>();
+    // A callee may check a VQL contract whatever language calls it.
+    job->base = {.manifold = snapshot, .reader = reader, .setup = [](auto &vm) {
+                   return vql::installContractExecutor(vm);
+                 }};
+    auto runtime = abi::Runtime::create({});
+    if (!runtime) return std::unexpected(runtime.error().message);
+    job->runtime = std::move(*runtime);
+    enableModuleCalls(*job->runtime);
+    if (revocations) job->runtime->setRevocations(revocations);
+    // The program is compiled and run in the context's own arena.
+    auto context = job->runtime->createContext(
+        {.base = &job->base, .grantToPlainRun = {}, .hostUsesArena = true});
+    if (!context) return std::unexpected(context.error().message);
+    job->context = std::move(*context);
+    auto &worker = abi::workerOf(*job->context);
+    return std::shared_ptr<WorkerContext>{std::move(job), &worker};
+  };
+}
 
 } // namespace
 
 const mesh::SourceRoutes &sourceRoutes() {
-  static const mesh::SourceRoutes routes = [] {
-    mesh::SourceRoutes table;
-    table.install(Frontend::Vpl, std::make_shared<VplRoute>())
-        ->install(Frontend::Vquery, std::make_shared<VqueryRoute>())
-        ->install(Frontend::Vprolog, std::make_shared<VprologRoute>())
-        ->install(Frontend::Vlace, std::make_shared<VlaceRoute>())
-        ->install(Frontend::Vicon, std::make_shared<ViconRoute>())
-        ->install(Frontend::Vagent, std::make_shared<VagentRoute>());
-    return table;
-  }();
+  static const mesh::SourceRoutes routes = sourceRoutes(nullptr);
   return routes;
+}
+
+mesh::SourceRoutes
+sourceRoutes(std::shared_ptr<abi::RevocationList> revocations) {
+  mesh::SourceRoutes table;
+  table.install(Frontend::Vpl, std::make_shared<VplRoute>())
+      ->install(Frontend::Vquery, std::make_shared<VqueryRoute>())
+      ->install(Frontend::Vprolog, std::make_shared<VprologRoute>())
+      ->install(Frontend::Vlace, std::make_shared<VlaceRoute>())
+      ->install(Frontend::Vicon, std::make_shared<ViconRoute>())
+      ->install(Frontend::Vagent, std::make_shared<VagentRoute>(revocations))
+      ->runIn(moduleContexts(std::move(revocations)));
+  return table;
 }
 
 std::expected<mesh::EvaluatedValue, std::string>

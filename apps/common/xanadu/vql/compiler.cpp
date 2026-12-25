@@ -330,7 +330,7 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   pendingLinkSites_.clear();
 
   try {
-    const auto resultCell     = compileQuery(query);
+    const auto resultCell = compileQuery(query);
     settleLazyBindings(options);
     const auto exportedFrames = options.module
                                     ? queueModuleExports(*options.module)

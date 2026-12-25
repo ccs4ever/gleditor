@@ -888,7 +888,16 @@ std::expected<ImportDecl, ParseFailure> Parser::parseImport() {
     auto name = expect(TokenKind::Identifier, ParseError::UnexpectedToken,
                        "an imported name");
     if (!name) return std::unexpected(name.error());
-    decl.names.emplace_back(name->text);
+    auto &imported = decl.names.emplace_back(std::string{name->text});
+    if (peek().kind == TokenKind::Identifier && peek().text == "as") {
+      advance();
+      auto local = expect(TokenKind::Identifier, ParseError::UnexpectedToken,
+                          "a name after 'as'");
+      if (!local) return std::unexpected(local.error());
+      imported.local = std::string{local->text};
+    }
+    if (peek().kind == TokenKind::StringLiteral)
+      imported.signature = advance().stringValue;
     if (!accept(TokenKind::Comma)) break;
   }
   auto cp = expect(TokenKind::CloseParen, ParseError::UnbalancedParen,

@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
@@ -122,6 +123,7 @@ mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
 
   const CellRef path = arena.makeCell();
   zigzag::expectWritten(arena.link(path, dims.marker, DimVector::POS, path));
+  markHandleWhole(core, path);
   if (const auto box = arena.mintWitness(path))
     zigzag::expectWritten(arena.link(path, dims.epoch, false, *box));
   CellRef previous = path;

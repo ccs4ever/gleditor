@@ -3542,6 +3542,13 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
                  : xanadu::scalarValue(from.asInt64(arena).value_or(0)).text);
 
     xanadu::MicroversionId minted = out.version;
+    // Such a text is stated again as one, like a labelled scalar's value.
+    if (budget.keepsTexts && xanadu::ValueKind::None == kind &&
+        !holdsAbsentTag && spans.size() == 1 &&
+        xanadu::inferTextValue(from.textOf(arena)).kind !=
+            xanadu::ValueKind::None)
+      labelled.emplace_back(arena, 0);
+
     if (labelledScalar) {
       if (spans.front().scroll == xanadu::scratchScroll)
         minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));

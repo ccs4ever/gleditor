@@ -115,6 +115,12 @@ Result<LinkSite> readLinkSite(const VortexCore &core,
                 .callerPath = arena.textOf(*module),
                 .target     = *target,
                 .key        = ExportKey{arena.textOf(binding)}};
+  if (const auto alias =
+          arena.linked(binding, dims[ModuleDim::Alias], DimVector::POS))
+    site.localAlias = arena.textOf(*alias);
+  if (const auto signature =
+          arena.linked(binding, dims[ModuleDim::Signature], DimVector::POS))
+    site.signature = arena.textOf(*signature);
   if (const auto arity =
           arena.linked(binding, dims[ModuleDim::Arity], DimVector::POS)) {
     const auto value = arena.asInt64(*arity);
@@ -350,6 +356,18 @@ Result<ResolvedLink> resolveCallee(const VortexVM &vm,
 
 } // namespace
 
+Result<std::optional<Signature>>
+publishedSignature(const VortexCore &core, const ModuleDimensions &dims,
+                   const CellRef symbol) {
+  const auto text = payloadRoot(core, dims, symbol, kSignaturePayload);
+  if (!text) return std::optional<Signature>{};
+  auto read = parseSignature(core.arena().textOf(*text));
+  if (!read)
+    return std::unexpected(
+        fault(FaultKind::Malformed, "the export's " + read.error()));
+  return std::optional{*std::move(read)};
+}
+
 Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
                                        const ModuleDimensions &dims,
                                        const CellRef module,
@@ -363,7 +381,6 @@ Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
       link->lazyFormals.push_back(letter == 'l');
   return link;
 }
-
 Result<ImportTarget> findImportTarget(const VortexVM &vm,
                                       const ModulePath &path,
                                       const ExportKey &key,
@@ -383,8 +400,14 @@ Result<ImportTarget> findImportTarget(const VortexVM &vm,
   const auto targetOf = [&](const ExportKey &named) -> Result<ImportTarget> {
     auto link = resolveCallTarget(vm, *dims, *module, named, caller);
     if (!link) return std::unexpected(std::move(link.error()));
-    return ImportTarget{
-        .link = *link, .id = *id, .path = path, .key = named, .overloads = {}};
+    auto signature = publishedSignature(core, *dims, link->symbol);
+    if (!signature) return std::unexpected(std::move(signature.error()));
+    return ImportTarget{.link      = *link,
+                        .id        = *id,
+                        .path      = path,
+                        .key       = named,
+                        .overloads = {},
+                        .signature = *std::move(signature)};
   };
   const auto *name = std::get_if<std::string>(&key);
   if (name == nullptr) return targetOf(key);
@@ -427,20 +450,28 @@ ImportTarget::forArguments(const std::size_t arguments) const noexcept {
 std::string viewCellsKey(const std::string_view name) {
   return std::string{name} + ".cells";
 }
+std::string viewListKey(const std::string_view name) {
+  return std::string{name} + ".list";
+}
 
 namespace {
 
-/// Whether a linked call of @p module's code, or of a module such a call
-/// enters, runs image code. A link that does not resolve is left to the call
-/// that meets it.
-bool reachesImageCode(const VortexVM &vm, const ModuleDimensions &dims,
-                      const CellRef module) {
+/// Whether @p module's code runs only in an instance: it, or a module its
+/// linked calls enter, calls image code or reads a value with state. A link
+/// that does not resolve is left to the call that meets it.
+bool needsInstance(const VortexVM &vm, const ModuleDimensions &dims,
+                   const CellRef module) {
   std::vector<CellRef> pending{module};
   std::unordered_set<CellRef> seen;
   while (!pending.empty()) {
     const CellRef next = pending.back();
     pending.pop_back();
     if (!seen.insert(next).second) continue;
+    if (std::ranges::any_of(valueSitesOf(vm.core(), dims, next),
+                            [](const auto &site) {
+                              return (site.flags & kLinkedValueInstance) != 0;
+                            }))
+      return true;
     for (const CellRef site : linkSitesOf(vm.core(), dims, next)) {
       const auto link = resolveLink(vm, dims, site, nullptr);
       if (!link) continue;
@@ -455,7 +486,7 @@ bool reachesImageCode(const VortexVM &vm, const ModuleDimensions &dims,
 
 Result<void> preparePlainCall(VortexVM &vm, const ImportTarget &target) {
   const auto dims = findModuleDimensions(vm.core());
-  if (!dims || !reachesImageCode(vm, *dims, target.link.module)) return {};
+  if (!dims || !needsInstance(vm, *dims, target.link.module)) return {};
   if (auto refused = vm.preparePlainImage(target.link.module))
     return std::unexpected(
         fault(FaultKind::Unsupported,

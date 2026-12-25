@@ -276,10 +276,11 @@ TEST_F(VQLShapeVariableTest,
   // the session has not held, so nothing is interned, and the one it rebinds
   // away from leaves its cells in the middle of the arena where no mark spans
   // them. Until the arena has grown by the collection trigger that is a rate:
-  // a handle, its witness, five cells for its one rule and one for its literal
-  // target. The bound above the trigger is the footprint test below.
+  // a handle, its field and its witness, five cells for its one rule and one
+  // for its literal target. The bound above the trigger is the footprint test
+  // below.
   constexpr int rounds                              = 25;
-  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 1 + 5 + 1;
+  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 2 + 5 + 1;
   (void)engine.execute("let $n := 1 return $n");
   const auto scalarBefore = arena.cellCount();
   for (int round = 0; round < rounds; ++round)
@@ -300,7 +301,7 @@ TEST_F(VQLShapeVariableTest, DistinctShapesPerQueryHaveABoundedFootprint) {
   // RECLAIM R-C turns the rate above into a bound: the arena is held to the
   // live set plus the trigger, however many queries ran.
   constexpr std::size_t trigger                     = 40;
-  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 1 + 5 + 1;
+  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 2 + 5 + 1;
   engine.setShapeLimits({.reclaimTriggerCells = trigger});
   (void)engine.execute("let $s := { +d.n: 0 } return $s");
   (void)engine.execute("let $s := { +d.n: 1 } return $s");

@@ -1376,17 +1376,24 @@ private:
   // A binding has references iff an Identifier or LogicVariable still
   // carries its (scope, source-name) pair — cap$N aliases resolve to
   // their captured names so renamed uses count too.
+  // What a call names is a def or an import before it is a local, so it has no
+  // pair: @p called has it by its name alone.
   void collectRefs(const Expr &node,
-                   std::set<std::pair<std::uint64_t, std::string>> &refs) {
+                   std::set<std::pair<std::uint64_t, std::string>> &refs,
+                   std::set<std::string, std::less<>> &called) {
+    if (node.kind == ExprKind::Call && !node.children.empty() &&
+        node.children.front() &&
+        node.children.front()->kind == ExprKind::Identifier)
+      called.insert(node.children.front()->text);
     if ((node.kind == ExprKind::Identifier ||
          node.kind == ExprKind::LogicVariable) &&
         node.stamp && node.stamp->ordinal)
       refs.emplace(node.stamp->scope, std::string(sourceName(node)));
     for (const auto &child : node.children)
-      if (child) collectRefs(*child, refs);
+      if (child) collectRefs(*child, refs, called);
     for (const ExprPtr *meta : {&node.scope, &node.recipients, &node.deadline,
                                 &node.guard, &node.recovery})
-      if (*meta) collectRefs(**meta, refs);
+      if (*meta) collectRefs(**meta, refs, called);
   }
 
   // §5.4: a let binding left dead by full substitution is erased — and
@@ -1397,20 +1404,22 @@ private:
   void sweepDeadLets() {
     for (;;) {
       std::set<std::pair<std::uint64_t, std::string>> refs;
+      std::set<std::string, std::less<>> called;
       const auto collectDecl = [&](this auto &&collectDecl,
                                    const Decl &decl) -> void {
         for (const ExprPtr *slot : {&decl.initializer, &decl.body, &decl.guard,
                                     &decl.trigger, &decl.deadline})
-          if (*slot) collectRefs(**slot, refs);
+          if (*slot) collectRefs(**slot, refs, called);
         for (const auto &contract : decl.contracts)
-          if (contract.condition) collectRefs(*contract.condition, refs);
+          if (contract.condition)
+            collectRefs(*contract.condition, refs, called);
         for (const auto &clause : decl.goalClauses)
-          if (clause.condition) collectRefs(*clause.condition, refs);
+          if (clause.condition) collectRefs(*clause.condition, refs, called);
         for (const auto &member : decl.members) collectDecl(member);
       };
       for (const auto &decl : program_.declarations) collectDecl(decl);
       for (const auto &[key, record] : fragments_)
-        if (record.body.body) collectRefs(*record.body.body, refs);
+        if (record.body.body) collectRefs(*record.body.body, refs, called);
       std::vector<std::pair<std::pair<std::uint64_t, std::string>, Expr *>>
           dead;
       for (const auto &[key, let] : lets_) {
@@ -1432,6 +1441,10 @@ private:
             let->children.front()->kind == ExprKind::Code ||
             let->children.front()->kind == ExprKind::Identifier;
         if (!candidate || !let->stamp) continue;
+        // `let f := double` holds a function that a call of `f` calls.
+        if (let->children.front()->kind == ExprKind::Identifier &&
+            called.contains(let->text))
+          continue;
         if (!refs.contains({let->stamp->scope, let->text}))
           dead.push_back({key, let});
       }
@@ -1489,7 +1502,8 @@ private:
       if (imported.path != "std:meta") continue;
       const bool selected =
           imported.symbols.empty() ||
-          std::ranges::find(imported.symbols, name) != imported.symbols.end();
+          std::ranges::contains(imported.symbols, name,
+                                &zigzag::vortex::abi::ImportedName::name);
       const bool qualified =
           !qualifier || *qualifier == imported.alias.value_or("std:meta");
       if (selected && qualified) return true;

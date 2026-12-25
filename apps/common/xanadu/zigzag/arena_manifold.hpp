@@ -385,6 +385,10 @@ constexpr ShadowCommit &operator&=(ShadowCommit &a,
 
 struct PromotionBudget {
   std::uint32_t maxOps{65536}; ///< reachable-cell bound (NOT an op count)
+  /// Whether a text that spells a value stays text. A store takes a new
+  /// cell's text for the value it spells ("42", "yes"), which suits what a
+  /// user typed. A program means the text, and its name in a module's id.
+  bool keepsTexts{false};
   /// Per-cell emission policy for shadowed persistent cells.
   /// std::nullopt (the default) is the legacy additive-everything path,
   /// bit-identical to the behavior before this field existed. When set, it

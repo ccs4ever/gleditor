@@ -150,10 +150,14 @@ CellRef RoutineAssembler::constant(const std::string_view text) {
   return core_.arena().makeCell(text);
 }
 
+CellRef RoutineAssembler::truth(const bool value) {
+  return core_.arena().makeScalarCell(value);
+}
+
 CellRef RoutineAssembler::emit(const OpcodeKind kind,
-                               const std::initializer_list<CellRef> inputs,
-                               const std::initializer_list<CellRef> outputs) {
-  const CellRef made = vm_.mintOpcode(kind, name_);
+                               const std::span<const CellRef> inputs,
+                               const std::span<const CellRef> outputs) {
+  const CellRef made = instructions_.emplace_back(vm_.mintOpcode(kind, name_));
   for (const CellRef input : inputs) core_.bindInput(made, input);
   for (const CellRef output : outputs) core_.bindOutput(made, output);
   return made;
@@ -169,8 +173,8 @@ void RoutineAssembler::chain(const CellRef instruction) {
 }
 
 CellRef RoutineAssembler::op(const OpcodeKind kind,
-                             const std::initializer_list<CellRef> inputs,
-                             const std::initializer_list<CellRef> outputs) {
+                             const std::span<const CellRef> inputs,
+                             const std::span<const CellRef> outputs) {
   const CellRef made = emit(kind, inputs, outputs);
   chain(made);
   return made;

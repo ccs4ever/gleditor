@@ -678,6 +678,10 @@ SourceRoutes::install(Frontend frontend,
   routes_.insert_or_assign(frontend, std::move(route));
   return this;
 }
+SourceRoutes *SourceRoutes::runIn(JobContextFactory factory) {
+  contexts_ = std::move(factory);
+  return this;
+}
 const SourceFrontend *SourceRoutes::find(Frontend frontend) const {
   const auto found = routes_.find(frontend);
   return found == routes_.end() ? nullptr : found->second.get();
@@ -712,8 +716,15 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
   if (auto valid = checkSource(routes, frontend, source, syntax); !valid)
     return std::unexpected(valid.error());
   try {
-    auto context = std::make_unique<WorkerContext>(snapshot, reader);
-    auto &arena  = context->arena;
+    std::shared_ptr<WorkerContext> context;
+    if (frontend != Frontend::Vortex && routes.contexts()) {
+      auto made = routes.contexts()(snapshot, reader);
+      if (!made) return std::unexpected(std::move(made.error()));
+      context = std::move(*made);
+    } else {
+      context = std::make_shared<WorkerContext>(snapshot, reader);
+    }
+    auto &arena = context->arena;
     // The budget is what the program may add: the library's own cells and
     // text do not count against it.
     const auto genesis = arena.cellCount();

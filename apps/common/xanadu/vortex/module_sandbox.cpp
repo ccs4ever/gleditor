@@ -272,10 +272,10 @@ checkOpcodeProfile(const std::span<const OpRow> ops, const std::string &path,
     if (!op.service.empty() &&
         std::ranges::find(profile.services, op.service) ==
             profile.services.end())
-      return std::unexpected(
-          refused(RefusalReason::ServiceForbidden,
-                  where() + " asks for the host's service " + op.service +
-                      ", which the profile does not list"));
+      return std::unexpected(refused(RefusalReason::ServiceForbidden,
+                                     where() + " asks for the host's service " +
+                                         op.service +
+                                         ", which the profile does not list"));
     if (!op.service.empty() || !row->requiresService.empty()) {
       const std::string service{op.service.empty() ? row->requiresService
                                                    : op.service};

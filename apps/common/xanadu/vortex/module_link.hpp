@@ -23,6 +23,7 @@
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_revocation.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace zigzag::vortex {
@@ -37,6 +38,10 @@ struct LinkSite {
   ModulePath callerPath;
   ModuleId target;
   ExportKey key;
+  /// The name the importer calls it by, and the signature it wrote, when the
+  /// row records them.
+  std::optional<std::string> localAlias{};
+  std::optional<std::string> signature{};
 };
 
 /// Reads @p binding as a binding row of a module's dependency record.
@@ -86,7 +91,7 @@ struct ResolvedLink {
   /// kLazyFormalsPayload.
   std::vector<bool> lazyFormals;
   [[nodiscard]] bool takesLazy(const std::size_t formal) const {
-    return lazyAnswers || predicate() ||
+    return lazyAnswers || (predicate() && image) ||
            (formal < lazyFormals.size() && lazyFormals[formal]);
   }
   [[nodiscard]] bool predicate() const noexcept {
@@ -111,6 +116,10 @@ inline constexpr std::string_view kOpenArgument{"_"};
 /// exports a view under `name` exports its cells, in the order the view
 /// presents them, as this Generator of no arguments.
 [[nodiscard]] std::string viewCellsKey(std::string_view name);
+/// The key of the Generator that answers the same cells as one list, a
+/// matrix's rows each a list of their own: what an import whose signature asks
+/// for a list calls instead.
+[[nodiscard]] std::string viewListKey(std::string_view name);
 
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
 /// (none: nothing is revoked). Unresolved{LinkDetail} for a module that is
@@ -142,6 +151,11 @@ resolveCallTarget(const VortexVM &vm, const ModuleDimensions &dims,
                   CellRef module, const ExportKey &key,
                   const std::string &caller);
 
+/// The signature the export @p symbol publishes (kSignaturePayload), or none.
+[[nodiscard]] Result<std::optional<Signature>>
+publishedSignature(const VortexCore &core, const ModuleDimensions &dims,
+                   CellRef symbol);
+
 /// A frontend's `import`: the current module at @p path on the compiling
 /// core and its export @p key as a callee (a source-level import of a
 /// Routine or Generator, OAF-23 step 2). A module build links it with
@@ -157,6 +171,13 @@ struct ImportTarget {
   ExportKey key;
   /// The predicates of the same name at other arities, by ascending arity.
   std::vector<ImportTarget> overloads;
+  /// What the export publishes about its arguments and answers, or, for the
+  /// target of a signed import, what the import wrote.
+  std::optional<Signature> signature{};
+  /// The descriptor is a frame of the importing program itself, a signed
+  /// call's (signed_call.hpp): entered with InvokeFrame, with no link site,
+  /// in a module build as in a plain run.
+  bool local{false};
   /// The predicate a call of @p arguments arguments means, or this target.
   [[nodiscard]] const ImportTarget &
   forArguments(std::size_t arguments) const noexcept;

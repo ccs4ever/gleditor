@@ -24,6 +24,7 @@
 
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 namespace xanadu::vlace::lower {
@@ -168,28 +169,36 @@ exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 exportFunctionValue(LowerContext &ctx, std::string_view name,
                     SourceLocation loc);
 
-/// How a callable's parameter takes the values a call passes it.
-enum class ParameterShape : std::uint8_t {
-  /// One value: the function is called for each.
-  Value,
-  /// A list: every value is an element of one list, unless they are lists.
-  List,
-};
 /// The closure descriptor of a callable form of the top-level function
 /// @p name, for another frontend's call (§11.6, amended 2026-12-23): it takes
-/// one argument per entry of @p shapes, each a stream of evaluated values,
+/// one argument per entry of @p parameters, each a stream of evaluated values,
 /// applies the function to each combination of them, the last argument's
 /// varying fastest, and answers a stream of the results in order: a list's
 /// elements, each evaluated fully, and any other value, evaluated fully, as
-/// one item. A parameter of a list type takes several values as one list.
+/// one item. A parameter of a list type takes several values as one list, and
+/// one of a function type a function of another language (receiveFunction);
+/// for any other each value is one call.
 /// With @p performs an IO action the function answers is performed in the
 /// call, through the host's services, and what it answers is the answer.
 /// Each argument arrives through fromForeign and each answer leaves through
 /// toForeign's shape.
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportCallable(LowerContext &ctx, std::string_view name,
-               std::span<const ParameterShape> shapes, bool performs,
-               SourceLocation loc);
+               std::span<const zigzag::vortex::abi::SignatureType> parameters,
+               bool performs, SourceLocation loc);
+/// @p function, a function another language hands over (function_value.hpp),
+/// as a curried VLACE function of @p type: a call of it converts each argument
+/// as toForeign does and the answer as fromForeign does.
+[[nodiscard]] Lowered<Operand>
+receiveFunction(LowerContext &ctx, Operand function,
+                const zigzag::vortex::abi::SignatureType &type,
+                SourceLocation loc);
+/// The VLACE function @p function as one of @p type that another language can
+/// call: receiveFunction's inverse.
+[[nodiscard]] Lowered<Operand>
+passFunction(LowerContext &ctx, Operand function,
+             const zigzag::vortex::abi::SignatureType &type,
+             SourceLocation loc);
 /// The IO actions that are neither text nor sequencing: a VLACE run performs
 /// them itself (performEffectLeaf).
 [[nodiscard]] std::span<const std::string_view> effectLeafNames();
@@ -206,6 +215,12 @@ exportCallable(LowerContext &ctx, std::string_view name,
 /// inverse: a term with arguments is the constructor of its name.
 [[nodiscard]] Lowered<Operand> fromForeign(LowerContext &ctx, Operand value,
                                            SourceLocation loc);
+/// The items of @p stream as a VLACE list, in stream order: walked from its
+/// end, each consed onto what is built so far. Each is of type @p element,
+/// where it is known: a function takes a form of its own.
+[[nodiscard]] Lowered<Operand>
+listOfStream(LowerContext &ctx, Operand stream, SourceLocation loc,
+             const zigzag::vortex::abi::SignatureType *element = nullptr);
 /// A fresh unbound variable, what `_` passes to an imported predicate.
 [[nodiscard]] Lowered<Operand> openArgument(LowerContext &ctx);
 /// Binds @p name to @p thunk, an exported global of another module, as a
@@ -215,9 +230,6 @@ void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
 /// reads values through LinkedValue, never a cell of another module or a
 /// value cell of its own.
 [[nodiscard]] bool buildingModule(LowerContext &ctx);
-
-/// Records that the module being built reads a value through LinkedValue.
-void noteLinkedValue(LowerContext &ctx);
 
 /// The value a module's own or imported value with state stands for in the
 /// running instance: @p slot is a LinkedValue's answer, the instance's own
@@ -440,6 +452,11 @@ inline constexpr std::string_view preludePath = "std:fun";
 /// build. nullopt for a name no import bound so.
 [[nodiscard]] std::optional<Lowered<Operand>>
 lowerForeignVerb(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// `f (g x)` for two imports: what `g` answers goes to `f` as the cell it is,
+/// so `f` may follow the links it has, as holds and reach of std:shape do.
+/// Nothing when no argument of `f` is such a call.
+[[nodiscard]] std::optional<Lowered<Operand>> lowerHandOver(LowerContext &ctx,
+                                                            const ExprNode &e);
 /// `take n (g x)`, `head (g x)`, `any p (g x)`, `fold f z (g x)` and
 /// `length (g x)`, where g is another frontend's generator: its answers are
 /// read as they come, and it runs only as far as they are needed. Nothing when

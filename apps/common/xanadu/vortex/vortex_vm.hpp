@@ -624,19 +624,9 @@ using ImageCallStack = std::vector<ImageCall>;
 /// The functor of the term that answers several open arguments together,
 /// which is also VLACE's tuple.
 inline constexpr std::string_view kTupleTermFunctor{"Tuple"};
-/// A term copied out of the arena, so that it can be made again
-/// after backtracking has released it: the root first, every argument after
-/// the term it belongs to. An unbound variable holds no value and is named by
-/// the cell it was, so one that occurs twice stays one variable.
-struct KeptTerm {
-  struct Node {
-    std::optional<CellValue> value;
-    CellRef variable{noCell};
-    std::optional<std::string> field;
-    std::vector<std::size_t> args;
-  };
-  std::vector<Node> nodes;
-};
+/// A value copied out of the arena, so that it can be made again after
+/// backtracking has released it (kept_term.hpp).
+struct KeptTerm;
 /// Collect's modes: the kept cells, how many were kept, or a copy of each
 /// kept cell as the term it was when it was kept, its unbound variables fresh.
 inline constexpr std::int64_t kCollectCells = 0;
@@ -1322,12 +1312,14 @@ public:
     /// A predicate call: see ImageCall::solution and ImageCall::open.
     bool solution{false};
     std::vector<CellRef> open{};
+    /// The arguments are the entry's inputs, which the VM writes.
+    bool takesInputs{false};
   };
   /// The context checks a call into image code (the link, the calling
-  /// instance's image, its sandbox), writes @p arguments to the callee's
-  /// inputs, and answers the plan. None installed makes such a call refuse
-  /// by name. @p lazyAnswer: the call takes an answer that is lazy, or holds
-  /// lazy parts, as it is (callAnswerLazy).
+  /// instance's image, its sandbox), makes ready what @p arguments need, and
+  /// answers the plan. None installed makes such a call refuse by name.
+  /// @p lazyAnswer: the call takes an answer that is lazy, or holds lazy
+  /// parts, as it is (callAnswerLazy).
   using ImageLinkPlanner =
       std::function<std::expected<ImageCallPlan, ImageLinkFailure>(
           CellRef binding, const std::vector<CellValue> &arguments,
@@ -1362,6 +1354,19 @@ public:
   /// Called when an outermost run() returns (one not nested in a step).
   using RunEndHook = std::function<void()>;
   VortexVM *setRunEndHook(const RunEndHook &hook);
+  /// While one stands, the runs made under it end together, when it goes: for
+  /// a caller that reads a run's answer by running more code, as VLACE's lazy
+  /// values need.
+  class RunGroup {
+  public:
+    explicit RunGroup(VortexVM &vm);
+    RunGroup(const RunGroup &)            = delete;
+    RunGroup &operator=(const RunGroup &) = delete;
+    ~RunGroup();
+
+  private:
+    VortexVM &vm_;
+  };
   /// How many LinkedCallEach calls into image code are running on @p cursor.
   [[nodiscard]] std::size_t imageCallDepth(CellRef cursor) const noexcept;
   /// The lazy value @p cell is, seen through the variables bound to it, or
@@ -1373,13 +1378,16 @@ public:
   /// cell itself, or a finished lazy value's memo. nullopt for a lazy value
   /// that has not been evaluated, and for one that holds no or many values.
   [[nodiscard]] std::optional<CellRef> settledValue(CellRef cell) const;
-  /// What @p cell stands for in a language that holds a term or a lazy value
-  /// as a reference in a cell of its own (lazyHeldOperand): the one it names,
-  /// or @p cell itself.
+  /// What @p cell stands for in a language that holds a term, a function or a
+  /// lazy value as a reference in a cell of its own (lazyHeldOperand): the one
+  /// it names, or @p cell itself.
   [[nodiscard]] CellRef heldValue(CellRef cell) const;
   /// A fresh suspended lazy value whose body is the closure @p code, which
   /// takes no argument: what Delay makes.
   [[nodiscard]] CellRef makeLazy(CellRef code);
+  /// Gives @p lazy, a cell with no body yet, the body @p code, which other lazy
+  /// values may have too.
+  void linkLazyCode(CellRef lazy, CellRef code);
   /// How many times a Force ran a body whose value it had already remembered
   /// once, and backtracking had taken back; and how many bodies ran at all.
   /// The measure of what undoing memos costs (design, rule 6).

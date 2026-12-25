@@ -125,14 +125,16 @@ TEST(VlaceModuleTest, AModuleExportsALazyValueAsATemplate) {
   ASSERT_TRUE(info);
   ASSERT_EQ(info->exports.size(), 2U);
   for (const auto &exported : info->exports) {
-    EXPECT_EQ(exported.kind, abi::SymbolKind::Data);
+    EXPECT_EQ(exported.kind, abi::SymbolKind::Generator);
     EXPECT_TRUE(std::ranges::any_of(exported.payloads, [](const auto &payload) {
       return payload.namespaceId == "vlace.value";
     }));
   }
+  // `first` reads xs, and what the other languages call reads each.
   const auto sites = abi::valueSitesOf(f.core, *dims, *built);
-  ASSERT_EQ(sites.size(), 1U);
-  EXPECT_EQ(sites.front().flags, zigzag::vortex::kLinkedValueInstance);
+  EXPECT_FALSE(sites.empty());
+  for (const auto &site : sites)
+    EXPECT_EQ(site.flags, zigzag::vortex::kLinkedValueInstance);
 }
 
 // An importing module builds: it reads each imported value through a
@@ -160,9 +162,9 @@ TEST(VlaceModuleTest, AnImportingModuleLinksTheValuesItUses) {
 }
 
 // Another frontend's code is called as a function of its arity (OAF-23); a
-// VQL def that takes no argument has nothing to apply, so an import of it is
-// refused by name, whole-module or selective.
-TEST(VlaceModuleTest, AnImportRefusesCodeThatTakesNoArgument) {
+// VQL def that takes no argument is the value it answers, a list like any other
+// VQL answer.
+TEST(VlaceModuleTest, CodeThatTakesNoArgumentIsImportedAsItsAnswers) {
   Vlace f;
   vql::VQLCompiler vql(f.core, f.vm);
   vql::CompilationOptions options;
@@ -175,14 +177,7 @@ TEST(VlaceModuleTest, AnImportRefusesCodeThatTakesNoArgument) {
   ASSERT_TRUE(built) << built.error().message;
   ASSERT_TRUE(abi::publishModule(f.core, built->module));
 
-  for (const auto *source :
-       {"import \"lib:vqlgen\";\n1", "import \"lib:vqlgen\" (seven);\n1"}) {
-    SCOPED_TRACE(source);
-    const auto refused = f.run(source);
-    EXPECT_TRUE(refused.starts_with("ERR:NotExportable")) << refused;
-    EXPECT_NE(refused.find("seven"), std::string::npos) << refused;
-    EXPECT_NE(refused.find("at least 1"), std::string::npos) << refused;
-  }
+  EXPECT_EQ(f.run("import \"lib:vqlgen\" (seven);\nseven"), "[7]");
 }
 
 TEST(VlaceModuleTest, ThePreludeHasOneModuleIdOnEveryCore) {

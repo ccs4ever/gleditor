@@ -43,6 +43,7 @@
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/reclaim_roots.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace zigzag::vortex::abi {
@@ -1164,9 +1165,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                                                 " arguments",
                                      .kind  = FaultKind::Malformed,
                                      .steps = 0});
-    for (std::size_t i = 0; i < args.size(); ++i)
-      core().writeValue(inputs[i], 0, std::nullopt, args[i]);
-    plan.entry = image.entry;
+    // The VM writes the arguments to the entry's inputs once the call has
+    // begun.
+    plan.takesInputs = true;
+    plan.entry       = image.entry;
     if (image.yield) {
       plan.stop   = ImageCallStop::Yield;
       plan.stopOp = image.yield->halt;
@@ -1194,15 +1196,47 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         if (!site) return std::move(site.error());
         auto resolved = resolveLink(vm(), *dims, binding, snapshot.get());
         if (!resolved) return std::move(resolved.error());
-        const std::string &name = keyName(site->key);
-        auto predicate          = logic::foreignPredicateOf(
-            vm(), *resolved, site->callerPath + " imports " + name);
+        const std::string name  = site->localAlias.value_or(keyName(site->key));
+        const std::string label = site->callerPath + " imports " + name;
+        if (site->signature) {
+          // The frame of the call is made with the goals that use it.
+          const auto holder = core().makeReference(binding);
+          if (!holder)
+            return fault(FaultKind::Malformed,
+                         label + ", whose binding has no reference");
+          auto published = publishedSignature(core(), *dims, resolved->symbol);
+          if (!published) return std::move(published.error());
+          auto made = signLink(core(), vm(),
+                               {.link     = *resolved,
+                                .holder   = *holder,
+                                .exported = *std::move(published),
+                                .name     = label},
+                               *site->signature);
+          if (!made) return std::move(made.error());
+          resolved = made->link;
+        }
+        auto predicate = logic::foreignPredicateOf(vm(), *resolved, label);
         if (!predicate)
           return fault(FaultKind::Unsupported,
                        site->callerPath + " imports " + name +
                            ", which takes a varying argument list or answers "
                            "on more than one port");
-        predicate->binding = binding;
+        if (site->signature)
+          predicate->whole = true;
+        else
+          predicate->binding = binding;
+        std::optional<Signature> signature;
+        if (site->signature) {
+          if (auto written = parseSignature(*site->signature))
+            signature = std::move(*written);
+        } else if (auto published =
+                       publishedSignature(core(), *dims, resolved->symbol)) {
+          signature = std::move(*published);
+        }
+        if (signature)
+
+          for (auto &parameter : signature->parameters)
+            predicate->parameters.push_back(std::move(parameter.type));
         context.foreign.insert_or_assign(logic::foreignKey(name, *resolved),
                                          std::move(*predicate));
       }
@@ -3988,8 +4022,7 @@ std::optional<Fault> Context::Impl::checkSandboxClosure(const SetRef &set,
     const auto ops = opEnumeration(core(), *dims, entry.module);
     std::vector<OpRow> rows;
     rows.reserve(ops.size());
-    for (const CellRef op : ops)
-      rows.push_back(opRowOf(core(), op));
+    for (const CellRef op : ops) rows.push_back(opRowOf(core(), op));
     auto reached =
         checkOpcodeProfile(rows, entry.path, state.profile, shared->extensions);
     if (!reached) return std::move(reached.error());
@@ -4284,7 +4317,7 @@ Context::publish(const std::optional<ModuleSetHandle> base,
     const auto before    = impl.pinned();
     Region region{.lo = before, .hi = before, .modules = {}};
     for (const auto index : records) {
-      auto &record   = std::get<ModuleRecord>(impl.slots[index].payload);
+      auto &record = std::get<ModuleRecord>(impl.slots[index].payload);
       if (auto refusal = impl.linkRefusalOf(record.module))
         return std::unexpected(std::move(*refusal));
       auto published = publishModule(impl.core(), record.module);
@@ -4955,8 +4988,7 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
     {
       std::vector<OpRow> rows;
       rows.reserve(ops_.size());
-      for (const CellRef op : ops_)
-        rows.push_back(opRowOf(*source_, op));
+      for (const CellRef op : ops_) rows.push_back(opRowOf(*source_, op));
       if (auto refusal = checkOpcodeRows(rows, path_, extensions_, services_))
         return std::unexpected(std::move(*refusal));
       // ext.targets: the declaration is read from the builder's own cells.
@@ -5184,8 +5216,7 @@ Context::verifyAndLink(const PackageView &package,
     {
       std::vector<OpRow> rows;
       rows.reserve(ops.size());
-      for (const CellRef op : ops)
-        rows.push_back(opRowOf(impl.core(), op));
+      for (const CellRef op : ops) rows.push_back(opRowOf(impl.core(), op));
       if (auto refusal =
               checkOpcodeRows(rows, path, info->extensions, info->services))
         return std::unexpected(std::move(*refusal));

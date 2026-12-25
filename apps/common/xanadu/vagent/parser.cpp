@@ -263,7 +263,13 @@ std::expected<Program, Diagnostic> Parser::parseProgram() {
       imported.path = modulePath();
       if (acceptWord("as")) imported.alias = identifier().text;
       if (accept(TokenKind::OpenParen)) {
-        if (!at(TokenKind::CloseParen)) imported.symbols = identifierList();
+        for (bool more = !at(TokenKind::CloseParen); more;
+             more      = accept(TokenKind::Comma)) {
+          auto &symbol = imported.symbols.emplace_back(identifier().text);
+          if (acceptWord("as")) symbol.local = identifier().text;
+          if (at(TokenKind::StringLiteral))
+            symbol.signature = take().stringValue;
+        }
         expect(TokenKind::CloseParen, "')' after imported symbols");
       }
       program.imports.push_back(std::move(imported));
@@ -390,8 +396,19 @@ Type Parser::type() {
     return result;
   }
   if (accept(TokenKind::OpenParen)) {
-    expect(TokenKind::CloseParen, "')' in the unit type");
-    return Type{"()", {}};
+    // `()` is the unit type, and `(A, B) -> C` that of a function.
+    Type function{std::string{kFunctionType}, {}};
+    if (!at(TokenKind::CloseParen)) {
+      function.arguments.push_back(type());
+      while (accept(TokenKind::Comma)) function.arguments.push_back(type());
+    }
+    expect(TokenKind::CloseParen, "')' in the type");
+    if (function.arguments.empty() && !at(TokenKind::Minus))
+      return Type{"()", {}};
+    expect(TokenKind::Minus, "'->' after a function's parameter types");
+    expect(TokenKind::Greater, "'->' after a function's parameter types");
+    function.arguments.push_back(type());
+    return function;
   }
   Type result{identifier().text, {}};
   if (accept(TokenKind::Less)) {

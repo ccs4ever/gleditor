@@ -1145,8 +1145,8 @@ section specifies:
 
    A language can use them once it passes a cell on whole. VQL, Vprolog and Vicon do (Vicon where
    one imported routine's answer is another's argument). VLACE and VPL still copy the value out of
-   the cell they are answered, and VAgent passes an imported routine whole numbers only, so a shape
-   is refused by name there.
+   the cell they are answered, so a shape is refused by name there. VAgent hands a shape on, but not
+   the links of a cell it is answered.
 
    VQL writes out the rules of a shape it saw being made. Any other, such as one the library or
    another language made, is tested by its cells when the query runs: `[$s]`, `[f(x)]` and the
@@ -1260,8 +1260,10 @@ The standard library exports the `std:logic` module off `d.stdlib`:
     below zero, zero or above zero.
   - `std:logic/compare_keys` and `std:logic/compare_keys_down`: the same rule on the keys of two
     `Key-Value` pairs, and its reverse.
-  - `std:logic/arguments`, `std:logic/make_term`, `std:logic/list_items` and `std:logic/make_list`:
-    a term's arguments or a Prolog list as a list of values, and back.
+  - `std:term` holds what any language needs to make a term and take one apart, a constructor, a
+    tuple and a list of another language included: `make(name, values)`, `name(term)`,
+    `arity(term)`, `arg(n, term)` counted from 1, `args(term)`, `list(values)` and `items(list)`.
+    Values and arguments cross as a stream, so each is the argument of any `std:list` routine.
 
 The rest of Prolog's library is the module `std:prolog`: Prolog clauses
 (`apps/common/xanadu/vprolog/library.cpp`) the Vprolog compiler publishes on a core the first time a

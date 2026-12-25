@@ -78,6 +78,13 @@ void forEachChild(const Expr &expr, const Visit &visit) {
       expr.node);
 }
 
+/// Calls @p visit with @p expr and with every expression in it.
+template <typename Visit>
+void eachExpression(const Expr &expr, const Visit &visit) {
+  visit(expr);
+  forEachChild(expr, [&](const Expr &child) { eachExpression(child, visit); });
+}
+
 } // namespace xanadu::vicon
 
 #endif // COMMON_XANADU_VICON_AST_WALK_HPP
