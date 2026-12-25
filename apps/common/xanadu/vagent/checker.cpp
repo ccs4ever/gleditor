@@ -1196,8 +1196,13 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner,
     if (expression.children.empty()) return false;
     auto callee = function(*expression.children.front(), owner, false);
     if (calls && (!callee || callee->imported)) break;
-    // A def of the agent is judged by its name, below.
-    if (calls && callee && callee->declaration != nullptr) break;
+    // A def of the agent is judged by its name, below, and a capacity's method
+    // by the skills that implement it, as anywhere.
+    if (const auto &name = *expression.children.front();
+        calls && callee && callee->declaration != nullptr &&
+        name.kind == ExprKind::Identifier &&
+        member(owner, name.text, DeclKind::Method) == callee->declaration)
+      break;
     if (!callee || !callee->pure || callee->effect) return false;
     break;
   }

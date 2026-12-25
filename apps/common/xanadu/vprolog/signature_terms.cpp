@@ -120,6 +120,9 @@ abi::SignatureType typeOf(const Term &term) {
 } // namespace
 
 abi::Signature signatureOf(const Compound &head) {
+  if (head.args.empty())
+    refuse(Term{head}, "has no type; write one for each argument, the last "
+                       "one the answer");
   abi::Signature out;
   for (std::size_t i = 0; i + 1 < head.args.size(); ++i)
     out.parameters.push_back({.type = typeOf(head.args[i]), .several = false});
