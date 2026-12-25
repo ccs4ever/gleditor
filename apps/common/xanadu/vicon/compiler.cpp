@@ -39,6 +39,7 @@ namespace xanadu::vicon {
 
 using zigzag::CellRef;
 using zigzag::vortex::CellValue;
+using zigzag::vortex::CopyOrigin;
 using zigzag::vortex::OpcodeKind;
 namespace abi = zigzag::vortex::abi;
 
@@ -145,7 +146,7 @@ void Compiler::spin(CellRef from, CellRef to) {
       core_.arena().link(from, core_.dims().spin, zigzag::DimVector::POS, to));
 }
 
-CellRef Compiler::emitProduce(CellRef srcCell) {
+CellRef Compiler::emitProduce(CellRef srcCell, const CopyOrigin origin) {
   // Value out := src (whole-content write), then Jump to the op the current
   // continuation names. Landing on plumbing().haltOp suspends; landing on
   // another fragment continues inline.
@@ -156,6 +157,12 @@ CellRef Compiler::emitProduce(CellRef srcCell) {
   core_.bindInput(prod, plumbing().zero);
   core_.bindInput(prod, plumbing().negOne);
   core_.bindInput(prod, srcCell);
+  // A program that neither calls a module nor is one has nobody to pass a
+  // copy on to.
+  if (exports_ || !imports_.empty())
+    core_.bindInput(prod, origin == CopyOrigin::Keep
+                              ? plumbing().one
+                              : mintScalar(std::to_underlying(origin)));
   core_.bindInput(susp, opref(plumbing().produceCont));
   return prod;
 }
@@ -1115,6 +1122,14 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
     return value;
   };
 
+  // A copy of what a call answered goes as the cell it was made from
+  // (vortex/origin.hpp).
+  const auto original = [&](const CellRef value) {
+    const CellRef made = core_.arena().makeCell();
+    emit(OpcodeKind::Deref, "VICON_CALL_ORIGINAL", {value}, {made});
+    return made;
+  };
+
   // Argument @p index, which @p cell holds, as the callee takes it. `_` passes
   // its variable as it is.
   const auto isOpen = [&](const std::size_t index) {
@@ -1140,7 +1155,7 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
       const CellRef whole = core_.arena().makeCell();
       emit(OpcodeKind::ForceDeep, "VICON_IMPORT_WHOLE",
            {cell, mintScalar(zigzag::vortex::lazyHeldOperand)}, {whole});
-      return whole;
+      return original(whole);
     }
     if (answersStraight(index)) return cell;
     // A value goes by a name of its own, no identifier, which reads a
@@ -1148,7 +1163,7 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
     const std::string name = "#argument " + std::to_string(index + 1);
     emit(OpcodeKind::Bind, "VICON_CALL_ARG",
          {core_.arena().makeCell(name), cell}, {});
-    return read(name);
+    return original(read(name));
   };
 
   std::vector<CellRef> argCells;
@@ -1262,7 +1277,7 @@ CellRef Compiler::emitHold(const CellRef answer, const CellRef held) {
   // The answer may be a term, or hold values not evaluated yet.
   const CellRef hold = mintOp(OpcodeKind::Force, "VICON_IMPORT_HOLD");
   core_.bindInput(hold, answer);
-  core_.bindInput(hold, mintScalar(kHeld));
+  core_.bindInput(hold, mintScalar(kHeld | zigzag::vortex::lazyNamesOrigin));
   core_.bindOutput(hold, held);
   return hold;
 }
@@ -1296,7 +1311,7 @@ CellRef Compiler::emitProduceAnswer(const CellRef item) {
   core_.bindInput(term, opref(refer));
   spin(link, same);
   spin(same, term);
-  spin(term, emitProduce(item));
+  spin(term, emitProduce(item, CopyOrigin::Name));
   spin(refer, emitProduce(box));
   return link;
 }

@@ -40,6 +40,7 @@ using zigzag::vortex::ClosureCallMode;
 using zigzag::vortex::ClosureDescriptorSpec;
 using zigzag::vortex::ClosureFrameInput;
 using zigzag::vortex::ClosureInputSource;
+using zigzag::vortex::CopyOrigin;
 using zigzag::vortex::FrameDescriptorSpec;
 using zigzag::vortex::FramePort;
 using zigzag::vortex::FramePortKind;
@@ -523,13 +524,23 @@ Operand emitDimensionOf(LowerContext &ctx, const Operand edge) {
 }
 
 /// A fresh cell in @p out holding a copy of the scalar @p value names.
-void emitScalarCopy(LowerContext &ctx, const CellRef value, const Operand out) {
+void emitScalarCopy(LowerContext &ctx, const CellRef value, const Operand out,
+                    const CopyOrigin origin = CopyOrigin::Keep) {
   const auto fresh = ctx.newRegister();
   emit(ctx, OpcodeKind::BoxScalar, "#vlace_convert_cell",
        {ctx.emitConstant(CellValue{std::string{}}).cell}, {fresh.cell});
   emit(ctx, OpcodeKind::Value, "#vlace_convert_copy",
-       {fresh.cell, intConstant(ctx, 0), intConstant(ctx, -1), value});
+       {fresh.cell, intConstant(ctx, 0), intConstant(ctx, -1), value,
+        intConstant(ctx, std::to_underlying(origin))});
   emitCopyReference(ctx, fresh, out);
+}
+
+/// The cell that @p value was copied from (vortex/origin.hpp), or itself: what
+/// another module gets for it.
+Operand emitOriginal(LowerContext &ctx, const CellRef value) {
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::Deref, "#vlace_convert_original", {value}, {out.cell});
+  return Operand(out.cell, Evaluation::Whnf);
 }
 
 /// `out := a suspended lazy value of what @p closure makes of the cell in
@@ -1140,8 +1151,8 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   emitScalarCopy(ctx, text(nilName), made);
   ctx.jumpTo(headed);
   ctx.placeLabel(notNil);
-  emitScalarCopy(ctx, value.cell, made);
   ctx.branchIfFalse(test(OpcodeKind::Gt, count.cell, zero), plain);
+  emitScalarCopy(ctx, value.cell, made);
 
   // A VLACE term's rank opens with a header holding its length.
   ctx.placeLabel(headed);
@@ -1151,7 +1162,10 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   const auto header = ctx.newRegister();
   emitScalarCopy(ctx, length.cell, header);
   emitLinkWrite(ctx, made.cell, grab, header.cell);
+  ctx.jumpTo(attach);
+
   ctx.placeLabel(plain);
+  emitScalarCopy(ctx, value.cell, made, CopyOrigin::Name);
 
   ctx.placeLabel(attach);
   ctx.branchIfFalse(attached, root);
@@ -1923,7 +1937,7 @@ Lowered<Operand> toForeign(LowerContext &ctx, const Operand value,
   const auto term = ctx.newRegister();
   emit(ctx, OpcodeKind::InvokeFrame, "#vlace_foreign_term",
        {*toTerm, whole.cell}, {term.cell});
-  return Operand(term.cell, Evaluation::Whnf);
+  return emitOriginal(ctx, term.cell);
 }
 
 Lowered<Operand> toForeignLazily(LowerContext &ctx, const Operand value) {
@@ -2545,7 +2559,8 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
     append(made.cell);
     ctx.jumpTo(given);
     ctx.placeLabel(plain);
-    append(cell);
+    // A copy goes as the cell it was made from (origin.hpp).
+    append(emitOriginal(ctx, cell).cell);
     ctx.placeLabel(given);
   };
   if (auto done = walk([&](const CellRef head) { give(head); },

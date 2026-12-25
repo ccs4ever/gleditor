@@ -324,7 +324,7 @@ Compiler::cellsWritten(const std::pair<std::size_t, std::size_t> ops) const {
     const CellRef op  = minted_[index];
     const auto inputs = core_.inputsOf(op);
     std::ranges::copy(core_.outputsOf(op), std::back_inserter(out.all));
-    if (vm_.getOpcodeKind(op) != OpcodeKind::Value || inputs.size() != 4)
+    if (vm_.getOpcodeKind(op) != OpcodeKind::Value || inputs.size() < 4)
       continue;
     out.all.push_back(inputs.front());
     out.content.push_back(inputs.front());

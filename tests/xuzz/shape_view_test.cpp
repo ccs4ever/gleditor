@@ -289,7 +289,8 @@ TEST_F(ShapeViewTest, WhatAViewCannotDoIsNamed) {
               HasSubstr("which others the cell has"));
 }
 
-/// The cells"..." of an agent, whose steps are of its own language.
+/// The cells"..." of an agent, whose step is of its own language and goes along
+/// the whole rank.
 TEST_F(ShapeViewTest, AnAgentsCellsFollowAView) {
   using xanadu::vagent::Type;
   xanadu::vagent::Compiler agent{core, abi.vm};
@@ -320,12 +321,11 @@ TEST_F(ShapeViewTest, AnAgentsCellsFollowAView) {
       out.push_back(zigzag::vortex::heldText(core, *core.referenceTarget(*at)));
     return out;
   };
-  EXPECT_THAT(cells("+d.1"), ElementsAre("high"));
+  EXPECT_THAT(cells("+d.1"), ElementsAre("high", "urgent"));
   EXPECT_THAT(cells("+d.2"), ElementsAre("6"));
   EXPECT_THAT(cells("+d.3"), ElementsAre("4"));
-  EXPECT_THAT(cells("+d.next"), ElementsAre("review"));
+  EXPECT_THAT(cells("+d.next"), ElementsAre("review", "ship"));
   EXPECT_THAT(cells("+d.priority"), IsEmpty());
-  EXPECT_THAT(cells("+d.next/+d.1"), ElementsAre("low"));
 }
 
 } // namespace

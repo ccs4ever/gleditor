@@ -844,8 +844,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// argument may be lazy: it is evaluated whole for a caller that did not ask
   /// for a lazy answer, and the solution fails when that does.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planPredicate(const ImageTarget &target, const std::vector<CellValue> &args,
-                const bool lazyAnswer) {
+  planPredicate(const ImageTarget &target,
+                const std::vector<ImageArgument> &args, const bool lazyAnswer) {
     const auto &key  = std::get<PredicateKey>(target.blame.key);
     const auto frame = target.member->predicateFrames.find(key);
     if (frame == target.member->predicateFrames.end())
@@ -860,15 +860,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     VortexVM::ImageCallPlan plan;
     std::vector<CellRef> inputs{frame->second};
-    for (const auto &arg : args) {
-      const auto *reference = std::get_if<CellReference>(&arg);
+    for (const auto &[value, from] : args) {
+      const auto *reference = std::get_if<CellReference>(&value);
       // A Boolean is the atom Vprolog writes it as.
-      const auto *truth = std::get_if<bool>(&arg);
+      const auto *truth = std::get_if<bool>(&value);
       const CellRef term =
           reference != nullptr ? reference->cell
           : truth != nullptr
               ? mintCellValue(CellValue{std::string{*truth ? "true" : "false"}})
-              : mintCellValue(arg);
+              : mintCellValue(value);
+      if (from) core().setOrigin(term, *from);
       inputs.push_back(term);
       if (reference != nullptr && holdsVariable(term))
         plan.open.push_back(term);
@@ -1116,7 +1117,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// standing until the caller backtracks past the call; a LinkedCall
   /// collects every answer, and its sentinel undoes the callee's writes.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planImageLink(const CellRef binding, const std::vector<CellValue> &args,
+  planImageLink(const CellRef binding, const std::vector<ImageArgument> &args,
                 const bool lazyAnswer) {
     using Failure = VortexVM::ImageLinkFailure;
     auto target   = imageTarget(binding, args.size());
@@ -1148,7 +1149,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       callee.entryDimension = *entryDim;
       Actuals actuals;
       for (const auto &arg : args) {
-        actuals.perFormal.push_back({arg});
+        actuals.perFormal.push_back({arg.value});
         actuals.supplied.push_back(true);
       }
       const Trampoline t = fragmentTrampoline(callee, actuals);
@@ -5501,7 +5502,7 @@ Runtime::createContext(const ContextOptions &options) noexcept {
         });
     w.vm.setImageLinkPlanner([weak = std::weak_ptr<Context::Impl>(impl)](
                                  const CellRef binding,
-                                 const std::vector<CellValue> &arguments,
+                                 const std::vector<ImageArgument> &arguments,
                                  const bool lazyAnswer)
                                  -> std::expected<VortexVM::ImageCallPlan,
                                                   VortexVM::ImageLinkFailure> {

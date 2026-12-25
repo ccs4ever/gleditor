@@ -85,6 +85,10 @@ public:
   [[nodiscard]] static std::string local(const std::string_view routine) {
     return "{" + std::string{routine} + "}";
   }
+  /// Whether a call of @p name is one that a literal is written as.
+  [[nodiscard]] static bool isLocal(const std::string_view name) {
+    return name.starts_with('{');
+  }
   /// The routines another program part calls, too.
   void add(const ShapeRoutines &other) {
     used_.insert(other.used_.begin(), other.used_.end());

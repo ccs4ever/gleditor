@@ -639,14 +639,18 @@ VPLCompiler::compileIdentifier(const IdentifierExpr &expr) {
           dims != varDimensionValues_.end()) {
         dimensionValues_[*it->second] = dims->second;
       }
+    } else if (const auto dims = varDimensionValues_.find(expr.name());
+               dims != varDimensionValues_.end()) {
+      // A dimension value of an earlier program.
+      LowerContext ctx(*this);
+      return lower::dimensionValue(ctx, dims->second);
     } else if (const auto axes = varAxes_.find(expr.name());
                axes != varAxes_.end() && !axes->second.empty()) {
-      // A binding with axes and no cell is an empty array or a dimension
-      // value from an earlier program; the two look alike once stored.
+      // A binding with axes and no cell is an empty array.
       throw std::invalid_argument(
           "VPL variable '" + expr.name() +
-          "' holds an empty array or a dimension value from an earlier "
-          "program, which the VM cannot reuse across programs");
+          "' holds an empty array from an earlier program, which the VM cannot "
+          "reuse across programs");
     }
     return it->second;
   }
@@ -1191,6 +1195,11 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
       } else {
         cell = emitConstant(binding.scalarInt());
       }
+    }
+    if (binding.isDimensions()) {
+      varBindings_[name].reset();
+      varDimensionValues_[name] = binding.axes();
+      continue;
     }
     varBindings_[name]                    = cell;
     varAxes_[name]                        = binding.axes();

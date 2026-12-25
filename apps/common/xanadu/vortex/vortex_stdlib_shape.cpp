@@ -20,6 +20,7 @@
  * `-` for the other way or `~` for either. Its own cell, whose text is that
  * name, serves as well, and so does a path of one step, which is a dimension
  * and a way along it in one value (`-d.x` in the languages that write one).
+ * `reach` takes a dimension for the path of one step along it.
  * Every routine takes a fixed number of arguments, so a language that has no
  * optional ones can import it.
  */
@@ -132,6 +133,33 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
 
   // What views need too.
   ShapeFrames shared(core_, vm_, "std:shape");
+
+  // The path given: one, or a dimension, which is the path of one whole step
+  // along it. What is neither is given back for its reader to refuse.
+  const CellRef aPath = assembled("path", [&](RoutineAssembler &as,
+                                              ShapeWriter &write) {
+    const CellRef given  = write.value(as.argument());
+    const CellRef out    = as.result();
+    const CellRef number = as.local();
+    const CellRef empty  = as.local();
+    const CellRef other  = as.local();
+    const auto done      = as.label();
+    as.copyRef(given, out);
+    as.op(OpcodeKind::IsNumber, {given}, {number});
+    // A shape's handle holds no text.
+    as.op(OpcodeKind::Eq, {given, as.constant(std::string_view{})}, {empty});
+    as.op(OpcodeKind::Or,
+          {as.present(write.neighbour(given, path.marker)), number}, {other});
+    as.op(OpcodeKind::Or, {other, empty}, {other});
+    const CellRef names = as.local();
+    as.op(OpcodeKind::Not, {other}, {names});
+    as.branchUnless(names, done);
+    const CellRef whole = write.handle(path.marker);
+    write.link(whole, path.step, along(as, given));
+    as.copyRef(whole, out);
+    as.placeLabel(done);
+  });
+
   const auto copyPath = [&](RoutineAssembler &as, ShapeWriter &write,
                             const CellRef given) {
     return shared.copyPath(as, write, given);
@@ -400,7 +428,8 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     const CellRef tail = as.local();
     as.copyRef(made, tail);
     for (const CellRef each : both) {
-      const CellRef given = write.value(each);
+      const CellRef given = as.local();
+      as.op(OpcodeKind::InvokeFrame, {aPath, each}, {given});
       write.requireHandle(given, path.marker, notPath);
       as.op(OpcodeKind::InvokeFrame, {shared.copySteps(), given, tail}, {tail});
     }
@@ -514,7 +543,8 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
       });
   // apply: cells, shape -> the cells, given the links the shape names
   // project: cells, shape -> copies of them with the links the shape keeps
-  // reach: cells, path -> the cells the path leads to from them
+  // reach: cells, path -> the cells the path leads to from them; a dimension
+  // is a path of one step
   const auto each = [&](const std::string_view name, const OpcodeKind kind) {
     routine(name, "_* _ -> _*", [&](RoutineAssembler &as, ShapeWriter &write) {
       const CellRef cells = as.listArgument();
@@ -529,6 +559,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
         as.op(kind, {only, with}, {made});
       };
       if (kind == OpcodeKind::ApplyPath) {
+        as.op(OpcodeKind::InvokeFrame, {aPath, given}, {given});
         const CellRef seen = as.falsity();
         as.forEachIn(cells, [&](const CellRef cell) {
           as.op(OpcodeKind::Or, {seen, shared.isView(as, write, cell)}, {seen});

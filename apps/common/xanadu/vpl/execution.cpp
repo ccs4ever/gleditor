@@ -62,7 +62,7 @@ VplView makeView(std::optional<zigzag::CellRef> cell, const ViewFacts &facts,
   auto &arena = core.arena();
   // A dimension is compile-time structure: no cells, only the axes.
   if (facts.dimensionValues != nullptr && facts.dimensionValues->has_value()) {
-    return VplView{std::nullopt, **facts.dimensionValues};
+    return VplView::makeDimensions(**facts.dimensionValues);
   }
   // An empty array has axes and no origin: its register was cleared.
   if (!cell) {
