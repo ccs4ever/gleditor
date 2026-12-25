@@ -35,6 +35,7 @@ TokenKind dyadicKindOf(const Token &verb) noexcept {
 
 /// What a message calls the verb @p name.
 std::string verbText(const std::string_view name) {
+  if (isWrittenFunction(name)) return "a function in braces";
   return (isOperandName(name) ? "the function " : "the imported verb ") +
          std::string(name);
 }
@@ -85,7 +86,7 @@ bool Parser::isAtEnd() const {
 
 bool Parser::isNamedVerb(const Token &token) const {
   return token.kind == TokenKind::Identifier &&
-         (isOperandName(token.text) ||
+         (isOperandName(token.text) || isWrittenFunction(token.text) ||
           importedVerbs_.contains(std::string(token.text)));
 }
 
@@ -99,6 +100,9 @@ bool Parser::isVerbAt(std::size_t offset) const {
 }
 
 bool Parser::isNamedVerbAt(std::size_t offset) const {
+  if (check(TokenKind::LBrace, offset) && isFunctionAt(current_ + offset))
+    return !check(TokenKind::LBracket,
+                  closingBrace(current_ + offset) + 1 - current_);
   return isNamedVerb(peek(offset)) && !isImportedValue(peek(offset)) &&
          !check(TokenKind::LBracket, offset + 1);
 }
@@ -155,8 +159,16 @@ bool Parser::readsUnset(const std::string_view name) const {
   // value, so the first place that names it decides, or the value given there.
   std::size_t begin = 0;
   std::size_t end   = tokens_.size();
+  // A function in braces has arguments of its own.
+  const bool own        = name == kLeftArgument || name == kRightArgument;
+  const auto inFunction = [&](const std::size_t at) {
+    return own && std::ranges::any_of(functionTokens_, [&](const auto &tokens) {
+             return tokens.first <= at && at < tokens.second;
+           });
+  };
   while (true) {
-    while (begin < end && tokens_[begin].text != name) ++begin;
+    while (begin < end && (tokens_[begin].text != name || inFunction(begin)))
+      ++begin;
     if (begin == end) return false;
     if (begin + 1 == end || !isAssignToken(tokens_[begin + 1].kind))
       return true;
@@ -231,7 +243,7 @@ std::shared_ptr<Program> Parser::parseProgram() {
                         .names      = literals_.imports(),
                         .location   = loc});
   return std::make_shared<Program>(loc, std::move(stmts), std::move(imports_),
-                                   std::move(arguments));
+                                   std::move(arguments), std::move(functions_));
 }
 
 std::shared_ptr<AstNode> Parser::parseExpression() { return parseSubExpr(); }
@@ -296,7 +308,7 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
     if (isAtEnd()) {
       return nullptr;
     }
-    Token verbTok = advance();
+    Token verbTok = takeVerb();
     std::shared_ptr<AstNode> verb;
     if (isNamedVerb(verbTok)) {
       verb = std::make_shared<IdentifierExpr>(verbTok.location,
@@ -334,7 +346,7 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   }
 
   // Standard verb
-  Token verbTok = advance();
+  Token verbTok = takeVerb();
   std::shared_ptr<AstNode> customVerb;
 
   // A named verb is called with one argument (monadic) or two (dyadic, the
@@ -390,7 +402,9 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   }
   if (!right) {
     throw std::runtime_error("Missing right operand for " +
-                             std::string(verbTok.text));
+                             (isWrittenFunction(verbTok.text)
+                                  ? verbText(verbTok.text)
+                                  : std::string(verbTok.text)));
   }
 
   if (customVerb && isNamedVerb(verbTok))
@@ -542,6 +556,118 @@ std::shared_ptr<AstNode> Parser::parseShape() {
   return combinedShape(syntax, std::move(rules));
 }
 
+// -- Functions in braces -----------------------------------------------------
+
+std::size_t Parser::closingBrace(const std::size_t open) const {
+  std::size_t depth = 0;
+  for (std::size_t at = open; at < tokens_.size(); ++at) {
+    if (tokens_[at].kind == TokenKind::LBrace) ++depth;
+    if (tokens_[at].kind == TokenKind::RBrace && --depth == 0) return at;
+  }
+  return tokens_.size();
+}
+
+bool Parser::isFunctionAt(const std::size_t open) const {
+  const auto end     = closingBrace(open);
+  std::size_t inside = 0;
+  std::size_t count  = 0;
+  const Token *first = nullptr;
+  for (std::size_t at = open + 1; at < end; ++at) {
+    const auto kind = tokens_[at].kind;
+    if (kind == TokenKind::Newline) continue;
+    if (inside == 0) {
+      // What only the rules of a shape have.
+      if (kind == TokenKind::Semicolon || kind == TokenKind::Colon ||
+          kind == TokenKind::Default || kind == TokenKind::Bang)
+        return false;
+      if (kind == TokenKind::Dimension && at + 1 < end &&
+          tokens_[at + 1].text == ":=")
+        return false;
+    }
+    if (first == nullptr) first = &tokens_[at];
+    ++count;
+    if (kind == TokenKind::LParen || kind == TokenKind::LBracket) ++inside;
+    if ((kind == TokenKind::RParen || kind == TokenKind::RBracket) &&
+        inside != 0)
+      --inside;
+    if (kind == TokenKind::LBrace) at = closingBrace(at);
+  }
+  // `{d.x}` and `{*}` are shapes too, and one value alone is neither.
+  return first != nullptr &&
+         (count > 1 || first->kind == TokenKind::Identifier);
+}
+
+std::string_view Parser::parseFunction() {
+  const auto open     = current_;
+  const auto end      = closingBrace(open);
+  const auto location = peek().location;
+  const auto refuse   = [&](const std::string &why) {
+    throw std::runtime_error("a function in braces " + why + ", at line " +
+                               std::to_string(location.line) + ", column " +
+                               std::to_string(location.column));
+  };
+  if (end == tokens_.size()) refuse("lacks its '}'");
+  WrittenFunction out;
+  std::size_t inner = open;
+  for (std::size_t at = open + 1; at < end; ++at) {
+    const auto &token = tokens_[at];
+    if (isAssignToken(token.kind))
+      refuse("is one expression, which gives no name a value");
+    if (token.kind == TokenKind::Quad || token.kind == TokenKind::QuadRead ||
+        token.kind == TokenKind::QuadSplit)
+      refuse("reads and prints nothing");
+    if (token.kind == TokenKind::LBrace && at > inner && isFunctionAt(at))
+      inner = closingBrace(at);
+    if (token.kind != TokenKind::Identifier) continue;
+    if (token.text != kLeftArgument && token.text != kRightArgument)
+      out.names.emplace(token.text);
+    // The arguments of a function inside it are that one's.
+    else if (at > inner && token.text == kLeftArgument)
+      out.dyadic = true;
+  }
+  advance(); // {
+  skipNewlines();
+  out.body = parseSubExpr();
+  skipNewlines();
+  if (!out.body) refuse("lacks its expression");
+  if (current_ != end) refuse("is one expression");
+  advance(); // }
+  functionTokens_.emplace_back(open, end + 1);
+  return functions_
+      .insert_or_assign(std::string{kWrittenFunction} +
+                            std::to_string(location.line) + ":" +
+                            std::to_string(location.column),
+                        std::move(out))
+      .first->first;
+}
+
+Token Parser::takeVerb() {
+  if (!check(TokenKind::LBrace) || !isFunctionAt(current_)) return advance();
+  Token out{.kind = TokenKind::Identifier, .text = {}};
+  out.location    = peek().location;
+  out.text        = parseFunction();
+  out.stringValue = std::string{out.text};
+  return out;
+}
+
+std::shared_ptr<AstNode> Parser::parseBrackets(std::shared_ptr<AstNode> node,
+                                               const std::string *name) {
+  const auto location = node->location();
+  for (; match(TokenKind::LBracket); name = nullptr) {
+    std::vector<std::shared_ptr<AstNode>> indices;
+    if (!check(TokenKind::RBracket)) {
+      indices.push_back(parseSubExpr());
+      while (match(TokenKind::Semicolon)) indices.push_back(parseSubExpr());
+    }
+    match(TokenKind::RBracket);
+    // Brackets after the first are on what the call answers.
+    if (name != nullptr) noteCall(*name, indices.size());
+    node = std::make_shared<IndexingExpr>(location, std::move(node),
+                                          std::move(indices));
+  }
+  return node;
+}
+
 std::shared_ptr<AstNode> Parser::parsePrimary() {
   if (isAtEnd()) {
     return nullptr;
@@ -563,7 +689,13 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
   }
 
   if (tok.kind == TokenKind::Dimension) return parseDimension();
-  if (tok.kind == TokenKind::LBrace) return parseShape();
+  if (tok.kind == TokenKind::LBrace) {
+    if (!isFunctionAt(current_)) return parseShape();
+    const std::string name{parseFunction()};
+    // A call of it, as only brackets after it make it a noun.
+    return parseBrackets(std::make_shared<IdentifierExpr>(tok.location, name),
+                         &name);
+  }
 
   if (tok.kind == TokenKind::Identifier && isImportedValue(tok)) {
     advance();
@@ -580,25 +712,9 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
 
   if (tok.kind == TokenKind::Identifier) {
     advance();
-    std::shared_ptr<AstNode> node =
-        std::make_shared<IdentifierExpr>(tok.location, tok.stringValue);
-
-    // Check for Indexing: target[index; index...]
-    for (bool named = true; match(TokenKind::LBracket); named = false) {
-      std::vector<std::shared_ptr<AstNode>> indices;
-      if (!check(TokenKind::RBracket)) {
-        indices.push_back(parseSubExpr());
-        while (match(TokenKind::Semicolon)) {
-          indices.push_back(parseSubExpr());
-        }
-      }
-      match(TokenKind::RBracket);
-      // Brackets after the first are on what the call answers.
-      if (named) noteCall(tok.stringValue, indices.size());
-      node = std::make_shared<IndexingExpr>(tok.location, node,
-                                            std::move(indices));
-    }
-    return node;
+    return parseBrackets(
+        std::make_shared<IdentifierExpr>(tok.location, tok.stringValue),
+        &tok.stringValue);
   }
 
   if (match(TokenKind::LParen)) {

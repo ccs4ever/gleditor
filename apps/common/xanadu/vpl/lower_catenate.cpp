@@ -98,12 +98,11 @@ CellRef lowerCatenateDyadic(LowerContext &ctx, const DyadicExpr &expr) {
     const auto c1 = ctx.core().arena().makeCell();
     emit::copyValue(ctx, *lCell, c0);
     emit::copyValue(ctx, *rCell, c1);
-    zigzag::expectWritten(ctx.core().arena().link(c0, dim, DimVector::POS, c1));
     ctx.cellDependencies()[c0] = ctx.rankDependenciesOf(*lCell);
     ctx.cellDependencies()[c1] = ctx.rankDependenciesOf(*rCell);
-    ctx.rankAxes()[c0]         = {DirectedDim{dim, DimVector::POS}};
-    emit::mergeRankInputDependencies(ctx, c0, std::array{*lCell, *rCell});
-    return c0;
+    const auto first           = rankOfCells(ctx, std::array{c0, c1}, dim);
+    emit::mergeRankInputDependencies(ctx, first, std::array{*lCell, *rCell});
+    return first;
   }
 
   // Every case mints fresh cells. The spec's glyph table (vpl-array-language.md

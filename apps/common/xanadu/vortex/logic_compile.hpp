@@ -553,6 +553,12 @@ void emitNegation(CompileContext &ctx, FrameScope &scope, Chain &chain,
 /// own `$` goals.
 [[nodiscard]] bool isLibraryGoal(const PredicateKey &key);
 
+/// '$function'(Goal, Arity, Boolean, Function): Function is Goal as a function
+/// of Arity arguments, which answers a Boolean when Boolean is 1
+/// (emitFunctionValue), or Goal itself when it is a function already. Vprolog
+/// writes it into the clauses of a predicate that declares such an answer.
+inline constexpr std::string_view kMakeFunction = "$function";
+
 /// Emits @p goal (one for which isLibraryGoal is true).
 void emitLibraryGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      const PredicateKey &key, CellRef goal);

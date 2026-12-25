@@ -687,9 +687,10 @@ absent value.
 | `input-ended` | nothing                                                   | whether no more input is left             |
 
 The host offers a service by its name (`VortexVM::setHostService`) and may offer any others it
-likes. No frontend has a switch in the VM: Vicon's `write`, Vprolog's `writeln/1` and VLACE's
-performed `IO` actions are the same request, and a new language or a new host needs no new opcode.
-The rules are:
+likes. An agent's turn offers two of its own, `agent-keep` and `agent-kept`, for the fields that a
+`def` called back by another language changes (`vortex-module-abi-extensions.md` §9.3). No frontend
+has a switch in the VM: Vicon's `write`, Vprolog's `writeln/1` and VLACE's performed `IO` actions
+are the same request, and a new language or a new host needs no new opcode. The rules are:
 
 - **It reaches the same host from any depth.** A call into another module runs on the calling
   cursor, so a request made by a Vicon procedure that a VQL function calls from a VPL program goes

@@ -180,10 +180,7 @@ Maybe lowerRhoMonadic(LowerContext &ctx, const MonadicExpr &expr) {
     emit::copyValue(ctx, extent, cell);
     cells.push_back(cell);
   }
-  zigzag::expectWritten(
-      ctx.core().arena().linkChain(cells, dimension, zigzag::DimVector::POS));
-  const auto head      = cells.front();
-  ctx.rankAxes()[head] = {DirectedDim{dimension, DimVector::POS}};
+  const auto head = rankOfCells(ctx, cells, dimension);
   const std::array inputs{operand};
   emit::mergeRankInputDependencies(ctx, head, inputs);
   return head;

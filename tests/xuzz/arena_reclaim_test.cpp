@@ -92,6 +92,27 @@ TEST_F(ArenaReclaimTest, DeadCellsAreDroppedAndSurvivorsCloseTheGap) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST_F(ArenaReclaimTest, TextThatNoLimitCountsStaysSo) {
+  const auto root  = arena.makeCell("root");
+  const auto dead  = arena.makeCell("dead text");
+  const auto start = arena.scratchEnd();
+  const auto code  = arena.makeCell("code");
+  (void)arena.makeCell("dead code");
+  arena.exemptScratch(start);
+  const auto last = arena.makeCell("last");
+  ASSERT_TRUE(arena.link(root, rank, DimVector::POS, code));
+  ASSERT_TRUE(arena.link(code, rank, DimVector::POS, last));
+  const auto counted = arena.scratchBytes();
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
+  ASSERT_TRUE(done.has_value());
+  EXPECT_FALSE(done->moved.contains(dead));
+  EXPECT_EQ(arena.textOf(done->moved.at(code)), "code");
+  EXPECT_EQ(arena.textOf(done->moved.at(last)), "last");
+  EXPECT_EQ(arena.scratchEnd() - arena.scratchBytes(), 4u);
+  EXPECT_EQ(arena.scratchBytes(), counted - 9);
+}
+
 TEST_F(ArenaReclaimTest, CellsBelowTheFirstChangeKeepTheirEpoch) {
   const auto early = arena.makeCell("early");
   const auto root  = arena.makeCell("root");

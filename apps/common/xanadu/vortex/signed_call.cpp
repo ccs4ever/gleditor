@@ -598,13 +598,20 @@ private:
 
 namespace {
 
-/// The signature an import writes, once the export it names agrees to it.
+/// The signature an import writes, once the export it names, called by
+/// @p link, agrees to it.
 Result<Signature> agreedSignature(const std::string_view text,
-                                  const std::optional<Signature> &exported) {
+                                  std::optional<Signature> exported,
+                                  const ResolvedLink &link) {
   auto signature = parseSignature(text);
   if (!signature)
     return std::unexpected(
         fault(FaultKind::Unsupported, std::move(signature.error())));
+  // A predicate declares its answer apart from its arguments; an import may
+  // pass that one open among them.
+  if (exported && link.predicate() &&
+      signature->parameters.size() == exported->parameters.size() + 1)
+    exported->parameters.emplace_back();
   if (exported)
     if (const auto conflict = signatureConflict(*exported, *signature))
       return std::unexpected(
@@ -670,7 +677,7 @@ Result<ListFrame> listFrame(VortexCore &core, VortexVM &vm) {
 Result<SignedLink> signLink(VortexCore &core, VortexVM &vm,
                             const SignedCallee &callee,
                             const std::string_view signature) {
-  auto agreed = agreedSignature(signature, callee.exported);
+  auto agreed = agreedSignature(signature, callee.exported, callee.link);
   if (!agreed) return std::unexpected(std::move(agreed.error()));
   return assembleSigned(core, vm, callee, *std::move(agreed), {});
 }
@@ -695,24 +702,35 @@ Result<ImportTarget> findSignedTarget(const VortexVM &vm,
                                         : found->forArguments(count + 1);
 }
 
+std::optional<Signature> declaredSignature(const ImportTarget &target) {
+  return target.link.predicate() && target.overloads.empty() ? target.signature
+                                                             : std::nullopt;
+}
+
 Result<BoundImport> bindImport(VortexCore &core, VortexVM &vm,
                                const CalleeRequest &request) {
   const auto &imported = request.imported;
-  const auto written   = parseSignature(imported.signature);
-  auto found           = !imported.signature.empty() && written
-                             ? findSignedTarget(vm, request.path, imported.name, *written,
-                                                request.caller)
-                             : findImportTarget(vm, request.path,
-                                                ExportKey{imported.name}, request.caller);
+  auto text            = imported.signature;
+  if (text.empty())
+    if (const auto named = findImportTarget(
+            vm, request.path, ExportKey{imported.name}, request.caller))
+      if (const auto declared = declaredSignature(*named))
+        text = signatureText(*declared);
+  const auto written = parseSignature(text);
+  auto found         = !text.empty() && written
+                           ? findSignedTarget(vm, request.path, imported.name, *written,
+                                              request.caller)
+                           : findImportTarget(vm, request.path,
+                                              ExportKey{imported.name}, request.caller);
   if (!found) return std::unexpected(std::move(found.error()));
   auto target = *std::move(found);
-  if (imported.signature.empty())
+  if (text.empty())
     return BoundImport{.target       = std::move(target),
                        .instructions = {},
                        .holder       = std::nullopt,
                        .id           = {},
                        .key          = {}};
-  auto signature = agreedSignature(imported.signature, target.signature);
+  auto signature = agreedSignature(text, target.signature, target.link);
   if (!signature) return std::unexpected(std::move(signature.error()));
   AnswerForm form{.mode = request.mode, .cellForOne = request.cellForOne};
   if (request.listForSeveral && signature->count == AnswerCount::Any) {
