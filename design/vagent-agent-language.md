@@ -2835,7 +2835,8 @@ ______________________________________________________________________
 - **Stopped senders** are forgotten by `forgetSender` when the adapter learns of the stop (P14); a
   late duplicate from one is then processed once more.
 - **32 KiB of strings per turn.** The scratch budget per turn is the grant's `maxOutputBytes`, at
-  most 32 KiB; a turn that builds more is a hard failure with cause `fuel`.
+  most 32 KiB; a turn that builds more is a hard failure with cause `fuel`. The text of the code of
+  the modules it imports does not count (`ArenaManifold::exemptScratch`; amended 2026-12-25).
 - **Single-owner societies** until U-A2.
 - **Fuzzing.** The parser, the program loader, the event decoder, the outbox drain and host
   deliveries are new input surfaces and get `tests/fuzz/` targets.

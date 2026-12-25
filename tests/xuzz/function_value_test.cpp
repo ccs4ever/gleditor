@@ -520,6 +520,35 @@ TEST_F(FunctionValueTest, AnAgentKeepsWhatAFunctionItPassedChanged) {
               testing::HasSubstr("'grow' makes cells or changes a list"));
 }
 
+TEST_F(FunctionValueTest, TheCodeOfALargeModuleIsNoPartOfWhatAnAgentMakes) {
+  // Its code alone is far more text than an agent's turn may make.
+  std::string source;
+  for (int i = 0; i < 40; ++i)
+    source += std::format(
+        ":- signature(large{0}(int, int)).\n"
+        "large{0}(X, Y) :- X > {0}, member(Z, [X, {0}]), Y is Z * 2 + {0}.\n"
+        "large{0}(X, {0}) :- X =< {0}.\n",
+        i);
+  add("large.pl", source);
+  ASSERT_NO_FATAL_FAILURE(file("lib:large"));
+  const auto got = [&](const std::string_view body) {
+    return plain(ask(
+        Frontend::Vagent,
+        std::format("module app:ask\nimport lib:large (large1, large39)\n"
+                    "agent Ask {{\n  var got: Int := 0\n"
+                    "  var said: Str := \"0123456789abcdef\"\n"
+                    "  def longer(): Int {{ said := said ++ said\n    1 }}\n"
+                    "  on Initialize {{ {} }}\n}}\n",
+                    body)));
+  };
+  EXPECT_THAT(got("got := large1(5) + large39(5)"), testing::StartsWith("50 "));
+  // What it makes itself still counts.
+  std::string much;
+  for (int i = 0; i < 12; ++i) much += "longer()\n    ";
+  EXPECT_THAT(got(much + "got := large1(5)"),
+              testing::HasSubstr("a VAgent turn failed"));
+}
+
 TEST_F(FunctionValueTest, WhatASkillChangesStopsADefFromBeingPassed) {
   const auto got = [&](const std::string_view skill,
                        const std::string_view body) {
