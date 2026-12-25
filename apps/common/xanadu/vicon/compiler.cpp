@@ -157,9 +157,12 @@ CellRef Compiler::emitProduce(CellRef srcCell, const CopyOrigin origin) {
   core_.bindInput(prod, plumbing().zero);
   core_.bindInput(prod, plumbing().negOne);
   core_.bindInput(prod, srcCell);
-  core_.bindInput(prod, origin == CopyOrigin::Keep
-                            ? plumbing().one
-                            : mintScalar(std::to_underlying(origin)));
+  // A program that neither calls a module nor is one has nobody to pass a
+  // copy on to.
+  if (exports_ || !imports_.empty())
+    core_.bindInput(prod, origin == CopyOrigin::Keep
+                              ? plumbing().one
+                              : mintScalar(std::to_underlying(origin)));
   core_.bindInput(susp, opref(plumbing().produceCont));
   return prod;
 }

@@ -77,6 +77,11 @@ struct Imports : AbiFixture {
   /// Runs @p source as a plain VPL program and reads its cells as integers.
   std::optional<std::vector<std::int64_t>> run(const std::string &source) {
     Executor executor(core, vm);
+    return run(executor, source);
+  }
+  /// The same, with the names the earlier programs of @p executor gave.
+  std::optional<std::vector<std::int64_t>> run(Executor &executor,
+                                               const std::string &source) {
     const auto result = executor.execute(source);
     EXPECT_TRUE(result) << result.error().message;
     if (!result) return std::nullopt;
@@ -112,6 +117,21 @@ TEST(VPLImportTest, ADyadicCallPassesTheLeftArgumentFirst) {
   f.geo();
   EXPECT_EQ(f.run("import 'lib:geo' (add)\n20 add 22"),
             std::vector<std::int64_t>{42});
+}
+
+/// A name keeps a dimension, and the way along it, for the programs after the
+/// one that wrote it.
+TEST(VPLImportTest, ALaterProgramPassesADimensionAnEarlierOneNamed) {
+  Imports f;
+  Executor executor(f.core, f.vm);
+  ASSERT_TRUE(executor.execute("w ← -d.back\nv ← d.on"));
+  EXPECT_EQ(f.run(executor, "import 'std:shape' (apply reach)\n"
+                            "reach[apply[1; { -d.back: 7 }]; w]"),
+            std::vector<std::int64_t>{7});
+  EXPECT_EQ(f.run(executor, "import 'std:shape' (apply reach)\n"
+                            "reach[apply[1; { +d.on: 8 }]; v]"),
+            std::vector<std::int64_t>{8});
+  EXPECT_EQ(f.run(executor, "+/ 3 ⍳ -d.back"), std::vector<std::int64_t>{6});
 }
 
 TEST(VPLImportTest, OneImportNamesSeveralVerbs) {

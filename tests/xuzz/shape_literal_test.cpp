@@ -571,7 +571,22 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
       "event Next\nagent Ask {\n  var got: Bool := false\n"
        "  var kept: Cell := { +d.step: 2 }\n  on Initialize { emit Next{} }\n"
        "  on Next { got := holds(iota(4), kept) }\n}");
-  const auto bare = truth("def s(v: Int): Cell { +d.step: v }", "true");
+  // So may a skill's, which its members then read and write.
+  const auto skill = [](const std::string_view first) {
+    return withLibrary(
+        Frontend::Vagent,
+        std::format("capacity Look {{ def seen(): Bool }}\n"
+                    "skill Eye implements Look {{\n"
+                    "  var kept: Cell := {{ +d.step: 2 }}\n"
+                    "  def seen(): Bool {{ {} holds(iota(4), kept) }}\n}}\n"
+                    "agent Ask {{\n  var got: Bool := false\n"
+                    "  install Eye()\n  uses Look\n"
+                    "  on Initialize {{ got := Look.seen() }}\n}}",
+                    first));
+  };
+  const auto owned   = skill("");
+  const auto rewrote = skill("kept := { +d.step: 3 }\n");
+  const auto bare    = truth("def s(v: Int): Cell { +d.step: v }", "true");
   const Case cases[]{
       {agent, answered, "true"},
       {agent, lines, "true"},
@@ -581,6 +596,8 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
       {agent, starts, "true kept"},
       {agent, along, "7 way"},
       {agent, later, "true kept"},
+      {agent, owned, "true"},
+      {agent, rewrote, "false"},
       {agent, named,
        "error: 7:23: InvalidIdentifier: 'd' is reserved: d.NAME is the "
        "dimension of that name; declarations and bindings may not shadow it"},

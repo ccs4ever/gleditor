@@ -1287,7 +1287,8 @@ agent Sorter {
 ```
 
 A field may start with one, `var wanted: Cell := { +d.tag: "red" }`, which the agent's first turn
-makes before anything else in it runs.
+makes before anything else in it runs. A skill's field may too, and is made when the skill is
+installed.
 
 The name `d` is kept for dimensions, so no variable, parameter or method can have it.
 

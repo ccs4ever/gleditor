@@ -1675,10 +1675,14 @@ private:
       // alias's text is never the +d.name.
       if (ownerRefs_.contains(&expression)) {
         const auto field = capFieldRefs_.find(&expression);
-        return findOp(ownerCell(),
-                      field != capFieldRefs_.end() ? field->second
-                                                   : expression.text,
-                      output, continuation);
+        const std::string name =
+            field != capFieldRefs_.end() ? field->second : expression.text;
+        if (types_.at(&expression) != Scalar::Cell)
+          return findOp(ownerCell(), name, output, continuation);
+        // #FIND answers the cell a Cell names. The reader wants the reference.
+        const auto found = temporary();
+        return findOp(ownerCell(), name, found,
+                      copyValue(output, found, continuation, false));
       }
       const auto source = resolved(expression);
       // A lazy name is evaluated by its first reader, which leaves the value
