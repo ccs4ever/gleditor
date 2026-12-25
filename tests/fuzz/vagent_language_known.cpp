@@ -1,0 +1,243 @@
+/**
+ * @file vagent_language_known.cpp
+ * @brief The faults of VAgent that are known and still there, each as the
+ *        smallest program that shows it.
+ */
+#include <cstdint>
+#include <vector>
+
+#include "vagent_language.hpp"
+
+namespace xanadu::vagent::fuzz {
+namespace {
+
+Value n(const std::int64_t value) { return Value{value}; }
+
+} // namespace
+
+const std::vector<KnownFault> &knownFaults() {
+  static const std::vector<Sent> kGo{{.event = "Go"}};
+  static const std::vector<Sent> kTwice{{.event = "Go"}, {.event = "Go"}};
+  static const std::vector<KnownFault> kFaults{
+      // -- Code that the compiler leaves out without a word
+      // --------------------
+      {.name   = "Requires",
+       .what   = "a def's requires is not checked",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def store(value: Int) requires value >= 0 { n := value }
+  on Go { store(-2) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
+      {.name   = "Ensures",
+       .what   = "a def's ensures is not checked",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def store(value: Int) ensures n >= 0 { n := value }
+  on Go { store(-2) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
+      {.name   = "CapacityRequires",
+       .what   = "the requires of a capacity's method is not checked",
+       .source = R"(event Go
+capacity Scale { def adjust(value: Int): Int requires value >= 100 }
+skill Double implements Scale { def adjust(value: Int): Int { value * 2 } }
+agent A {
+  uses Scale
+  install Double()
+  var n: Int := 0
+  on Go { n := Scale.adjust(3) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
+      {.name   = "Extends",
+       .what   = "a handler of an event does not hear the ones that extend it",
+       .source = R"(event Seen
+event Go extends Seen
+agent A {
+  var n: Int := 0
+  on Seen { n := 1 }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1)}}},
+      {.name   = "EmitLocal",
+       .what   = "emit of a local sends an event with the local's name",
+       .source = R"(event Go
+event Out
+agent A {
+  var n: Int := 0
+  on Go {
+    let made := Out{}
+    emit made
+  }
+  on Out { n := 1 }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1)}}},
+      {.name   = "Key",
+       .what   = "revise takes the facts with other keys away too",
+       .source = R"(event Go
+predicate at(key who: Int, x: Int)
+agent A {
+  var n: Int := 0
+  on Go {
+    believe at(1, 1)
+    revise at(2, 1)
+  }
+  on -at(?who, ?x) { n := n + 1 }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
+      {.name = "BehaviorFieldFromCall",
+       .what = "a behavior's field that starts from a skill's method is unset",
+       .source = R"(event Go
+event Out
+capacity Num { def seven(): Int }
+skill Seven implements Num { def seven(): Int { 7 } }
+behavior B {
+  uses Num
+  var amount: Int := Num.seven()
+  on Go [amount == 7] { emit Out{} }
+}
+agent A {
+  uses Num
+  install Seven()
+  behavior B()
+  var n: Int := 0
+  on Out { n := 1 }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1)}}},
+      {.name   = "BehaviorFieldGivenCall",
+       .what   = "what a skill's method gives a behavior's field goes to the "
+                 "agent's record",
+       .source = R"(event Go
+event Out
+capacity Num { def seven(): Int }
+skill Seven implements Num { def seven(): Int { 7 } }
+behavior B {
+  uses Num
+  var amount: Int := 0
+  on Go { amount := Num.seven() }
+  on Go [amount == 7] { emit Out{} }
+}
+agent A {
+  uses Num
+  install Seven()
+  behavior B()
+  var n: Int := 0
+  on Out { n := 1 }
+})",
+       .sends  = kTwice,
+       .right  = {{"n", n(1)}}},
+      // -- What a run does otherwise than the design says
+      // -----------------------
+      {.name   = "SameFactAgain",
+       .what   = "believing what is believed already raises its event again",
+       .source = R"(event Go
+predicate at(x: Int)
+agent A {
+  var n: Int := 0
+  on Go { believe at(1) }
+  on +at(?x) { n := n + 1 }
+})",
+       .sends  = kTwice,
+       .right  = {{"n", n(1)}}},
+      {.name   = "InstallAgain",
+       .what   = "a handler that installs a skill stops the agent when it runs "
+                 "for the second time",
+       .source = R"(event Go
+capacity Num { def seven(): Int }
+skill Seven implements Num { def seven(): Int { 7 } }
+agent A {
+  var n: Int := 0
+  on Go {
+    install Seven()
+    n := n + 1
+  }
+})",
+       .sends  = kTwice,
+       .right  = {{"n", n(2)}}},
+      {.name   = "MethodFails",
+       .what   = "a skill's method that fails stops the agent, not the handler",
+       .source = R"(event Go
+event Next
+capacity Num { def bad(): Int }
+skill Bad implements Num { def bad(): Int { 7 / 0 } }
+agent A {
+  uses Num
+  install Bad()
+  var n: Int := 0
+  var got: Int := 0
+  on Go { got := Num.bad() }
+  on Next { n := 1 }
+})",
+       .sends  = {{.event = "Go"}, {.event = "Next"}},
+       .right  = {{"n", n(1)}}},
+      {.name   = "HandlerFailsLate",
+       .what   = "a handler that fails after an emit has sent the event",
+       .source = R"(event Go
+event Out
+agent A {
+  var n: Int := 0
+  on Go {
+    emit Out{}
+    fail
+  }
+  on Out { n := 1 }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
+      {.name   = "PlanFails",
+       .what   = "a goal whose only plan fails counts as achieved",
+       .source = R"(event Go
+goal Work() perform
+agent A {
+  var n: Int := 0
+  on Go { adopt Work() }
+  on GoalAchieved { n := 1 }
+  plan only for Work { fail }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(0)}}},
+      {.name   = "PlanKeeps",
+       .what   = "a plan that fails loses what its earlier statements did",
+       .source = R"(event Go
+goal Work() perform
+agent A {
+  var n: Int := 0
+  on Go { adopt Work() }
+  plan only for Work {
+    n := 1
+    fail
+  }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1)}}},
+      {.name   = "MixedPlan",
+       .what   = "a goal whose plan has a verb after a plain statement never "
+                 "ends",
+       .source = R"(event Go
+event Out
+goal Work() perform
+agent A {
+  var n: Int := 0
+  var done: Int := 0
+  on Go { adopt Work() }
+  on GoalAchieved { done := 1 }
+  plan only for Work {
+    n := 1
+    emit Out{}
+  }
+})",
+       .sends  = kGo,
+       .right  = {{"done", n(1)}}},
+  };
+  return kFaults;
+}
+
+} // namespace xanadu::vagent::fuzz

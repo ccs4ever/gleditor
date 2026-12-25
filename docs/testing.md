@@ -37,6 +37,33 @@ network namespaces and needs the `veth` kernel module. If it ends with
 `xvfb-run -s "-screen 0 1024x768x24" ./tools/compare-backends.sh` for the backend image and picking
 comparison.
 
+## The VAgent fuzzer
+
+`vagent-fuzz` looks for VAgent programs that do something other than the design says without saying
+so, such as code that the compiler leaves out:
+
+```sh
+make -j$(nproc) vagent-fuzz
+./build/vagent-fuzz --seconds 300 --jobs $(nproc)  # new programs, each run and checked
+./build/vagent-fuzz --new --seed 5000 --count 2000 # only what no known fault explains
+./build/vagent-fuzz --show 87                      # one seed's program, and what comes of it
+./build/vagent-fuzz agent.vagent                   # words of a file that make no difference
+```
+
+Each seed is one valid program that uses a few of the language's features. The fuzzer runs it as
+`vagent run` does and compares the agent's fields and events with a model of
+[the design](../design/vagent-agent-language.md) that shares no code with the compiler. A program
+that the compiler refuses with a reason is not a fault. It makes the first program of each kind of
+fault as small as it can and prints it. Given a file, it compiles the file again with one word
+changed at a time, and lists the words for which the module stays the same: nothing after the
+checker reads them. A type that only the checker needs is listed too, and is no fault.
+
+`tests/fuzz/vagent_language_known.cpp` lists the faults that are known and still there. `xuzz_test`
+runs them and 16 programs that avoid them (`VagentLanguage*`). When a change mends a listed fault,
+its test fails; take the fault from the list, and its feature from `kFaulty` in
+`tests/fuzz/vagent_language.cpp`, so that generated programs cover it from then on. A new construct
+needs a case in the generator, the writer and the model.
+
 ## Binary fixtures
 
 Binary sample stores live under `tests/samples/xudu/` and `tests/samples/xuzz/`. When an operation

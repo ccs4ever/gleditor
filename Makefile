@@ -708,6 +708,11 @@ TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp tests/support/scratch_dir.cpp
 LIB_TEST_SRCS    += $(TEST_SUPPORT_SRCS)
 ZIGZAG_TEST_SRCS += $(TEST_SUPPORT_SRCS)
 XUZZ_TEST_SRCS   += $(TEST_SUPPORT_SRCS)
+# The VAgent language fuzzer: its programs, its model and its checks, which
+# xuzz_test and vagent-fuzz share.
+VAGENT_LANGUAGE_SRCS := $(addprefix tests/fuzz/,vagent_language.cpp vagent_language_model.cpp vagent_language_check.cpp vagent_language_known.cpp)
+XUZZ_TEST_SRCS   += $(VAGENT_LANGUAGE_SRCS)
+VAGENT_FUZZ_OBJS := $(call obj,tools/vagent-fuzz.cpp $(VAGENT_LANGUAGE_SRCS))
 LIB_TEST_OBJS   := $(call obj,$(LIB_TEST_SRCS))
 ZIGZAG_TEST_OBJS := $(call obj,$(ZIGZAG_TEST_SRCS))
 XUZZ_TEST_OBJS  := $(call obj,$(XUZZ_TEST_SRCS))
@@ -814,7 +819,7 @@ ALL_OBJS := $(sort $(LIB_OBJS) $(GLEDITOR_OBJS) $(XUDU_CORE_OBJS) $(XUZZ_OBJS) \
 	$(ZIGZAG_CORE_OBJS) $(ZIGZAG_TEST_OBJS) $(COMMON_UI_OBJS) \
 	$(LIB_TEST_OBJS) $(XUDU_TEST_OBJS) $(XUZZ_TEST_OBJS) $(SWARM_PEER_OBJS) \
 	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VAGENT_OBJS) \
-	$(UI_TEXT_BASELINE_OBJS) $(VQL_RANK_BENCH_OBJS) $(LINK_STRESS_OBJS) $(SPIKE_OBJS))
+	$(UI_TEXT_BASELINE_OBJS) $(VQL_RANK_BENCH_OBJS) $(LINK_STRESS_OBJS) $(SPIKE_OBJS) $(VAGENT_FUZZ_OBJS))
 ALL_OBJ_DIRS := $(sort $(OBJDIR)/ $(OBJDIR)/tmp/ $(dir $(ALL_OBJS)))
 DEPS := $(sort $(patsubst %.o,%.dep,$(ALL_OBJS)))
 JFILES := $(sort $(patsubst %.o,%.j,$(ALL_OBJS)))
@@ -1218,6 +1223,11 @@ $(OBJDIR)/vicon: $(VICON_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJD
 .PHONY: viconc
 viconc: $(OBJDIR)/viconc
 $(OBJDIR)/viconc: $(VICONC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vagent-fuzz
+vagent-fuzz: $(OBJDIR)/vagent-fuzz
+$(OBJDIR)/vagent-fuzz: $(VAGENT_FUZZ_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vagent vagent_frontend_test vagent_syntax_test vagent_runtime_test test/vagent-frontend test/vagent-syntax test/vagent-runtime
