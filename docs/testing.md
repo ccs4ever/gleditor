@@ -45,7 +45,7 @@ so, such as code that the compiler leaves out:
 ```sh
 make -j$(nproc) vagent-fuzz
 ./build/vagent-fuzz --seconds 300 --jobs $(nproc)  # new programs, each run and checked
-./build/vagent-fuzz --new --seed 5000 --count 2000 # only what no known fault explains
+./build/vagent-fuzz --seed 5000 --count 2000       # the programs of 2000 seeds
 ./build/vagent-fuzz --show 87                      # one seed's program, and what comes of it
 ./build/vagent-fuzz agent.vagent                   # words of a file that make no difference
 ```
@@ -58,11 +58,9 @@ fault as small as it can and prints it. Given a file, it compiles the file again
 changed at a time, and lists the words for which the module stays the same: nothing after the
 checker reads them. A type that only the checker needs is listed too, and is no fault.
 
-`tests/fuzz/vagent_language_known.cpp` lists the faults that are known and still there. `xuzz_test`
-runs them and 16 programs that avoid them (`VagentLanguage*`). When a change mends a listed fault,
-its test fails; take the fault from the list, and its feature from `kFaulty` in
-`tests/fuzz/vagent_language.cpp`, so that generated programs cover it from then on. A new construct
-needs a case in the generator, the writer and the model.
+`xuzz_test` runs 16 of its programs and `tests/fuzz/vagent_language_found.cpp`, which has the
+smallest program for each fault found so far (`VagentLanguage*`). Add one there with the change that
+mends a fault. A new construct needs a case in the generator, the writer and the model.
 
 ## Binary fixtures
 

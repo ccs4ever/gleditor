@@ -104,6 +104,11 @@ inline CellRef makeValueCell(ArenaManifold &arena, const CellValue &value) {
       value);
 }
 
+/// The rank on a fragment's descriptor of the registers that its body reads
+/// after code it calls. RunCall keeps what they hold on the frame it pushes and
+/// Return gives it back, so a body may call itself.
+inline constexpr std::string_view bodyLocalsDimensionName = "d.fragment-locals";
+
 /**
  * @brief System dimension coordinates minted deterministically off home.
  */

@@ -85,7 +85,7 @@ eventSymbolNamed(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
 [[nodiscard]] std::optional<xanadu::identity::ActorPid>
 memberPidKey(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
              CellRef member) {
-  const auto rec = varsRecord(arena, core, member, "pid", false);
+  const auto rec = varsRecord(arena, core, member, "$pid", false);
   return rec ? readPid(arena, core, *rec) : std::nullopt;
 }
 
@@ -437,7 +437,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // (genesis notes remote members; intentions never carry one).
   const auto remoteMemberRef = [&](CellRef cell) {
     return cell != noCell &&
-           varsRecord(arena, core, cell, "pid", false).has_value();
+           varsRecord(arena, core, cell, "$pid", false).has_value();
   };
   // A payload term's labelled argument — the wire payload's
   // `status`/`cause` fields.
@@ -925,8 +925,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                       target);
           return true;
         }
-      if (flagged("stopped") || flagged("destroying")) return true;
-      if (const auto rec = varsRecord(arena, core, target, "destroying", true))
+      if (flagged("$stopped") || flagged("$destroying")) return true;
+      if (const auto rec = varsRecord(arena, core, target, "$destroying", true))
         zigzag::expectWritten(
             arena.link(*rec, core.dims().values, DimVector::POS,
                        arena.makeScalarCell(std::int64_t{1})));
@@ -1405,7 +1405,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                         arena.linked(*h, core.dims().values, DimVector::POS)) {
                   CellRef argCell = noCell;
                   if (const auto p =
-                          varsRecord(arena, core, frame, "params", false))
+                          varsRecord(arena, core, frame, "$params", false))
                     if (const auto pv = arena.linked(*p, core.dims().values,
                                                      DimVector::POS))
                       argCell = referentOf(arena, *pv).value_or(noCell);
@@ -1537,7 +1537,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // The marshaled call term stays on the frame — `on uninstall`
       // replays it for its own parameter binding. By reference: the step holds
       // the term itself, for the next time it runs.
-      if (const auto rec = varsRecord(arena, core, frame, "params", true))
+      if (const auto rec = varsRecord(arena, core, frame, "$params", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                          DimVector::POS,
                                          refCell(arena, core, payload)));
@@ -1833,8 +1833,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (const auto flag = arena.asInt64(*v)) return *flag != 0;
     return false;
   };
-  const auto agentStopped    = flagOn("stopped");
-  const auto agentDestroying = flagOn("destroying");
+  const auto agentStopped    = flagOn("$stopped");
+  const auto agentDestroying = flagOn("$destroying");
 
   // §8.5's creation order lands the member asserts at image time, so
   // the first exec turn is where `on Initialize` runs — once, ahead
@@ -1929,7 +1929,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // Whether the drain just ran `on Destroy` or nothing was queued, a
   // destroying agent is done at this boundary.
   if (agentDestroying)
-    if (const auto rec = varsRecord(arena, core, agent, "stopped", true))
+    if (const auto rec = varsRecord(arena, core, agent, "$stopped", true))
       zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                        arena.makeScalarCell(std::int64_t{1})));
 
@@ -3285,7 +3285,7 @@ void VagentExecutor::childStopping(zigzag::ArenaManifold &arena,
   // The member's own `on Destroy` runs the same handler a `stop`
   // would trigger — queued, not raised, so it dispatches inside the
   // member's own settle.
-  if (const auto rec = varsRecord(arena, core, member, "destroying", true))
+  if (const auto rec = varsRecord(arena, core, member, "$destroying", true))
     zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                      arena.makeScalarCell(std::int64_t{1})));
   queueAdapterPercept(
@@ -3335,7 +3335,7 @@ void VagentExecutor::stoppedByParent(zigzag::ArenaManifold &arena,
   // sequence the in-turn verb runs locally runs here on the real
   // agent — `destroying` parks every phase but the pending drain,
   // where the queued Destroy dispatches under the member's own settle.
-  if (const auto rec = varsRecord(arena, core, agent, "destroying", true))
+  if (const auto rec = varsRecord(arena, core, agent, "$destroying", true))
     zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                      arena.makeScalarCell(std::int64_t{1})));
   queueAdapterPercept(

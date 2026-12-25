@@ -149,7 +149,7 @@ TEST(VagentAdapterTest, PidIsCellsAndSeparatorLookalikesDoNotConfuseIt) {
   EXPECT_FALSE(h.adapter.memberForPid(h.ctx, right).has_value());
 
   // The record's value is a cell whose parts are cells on their own dims.
-  const auto rec = varsRecord(arena, core, *member, "pid", false);
+  const auto rec = varsRecord(arena, core, *member, "$pid", false);
   ASSERT_TRUE(rec);
   const auto holder = arena.linked(*rec, core.dims().values, DimVector::POS);
   ASSERT_TRUE(holder);
@@ -810,7 +810,7 @@ TEST(VagentAdapterTest, MemberStoppingRaisesOnceAndDestroysTheMember) {
   // ChildStopping raised once.
   h.adapter.memberStopping(h.ctx, image->agentCell, *member, "lease");
   h.adapter.memberStopping(h.ctx, image->agentCell, *member, "lease");
-  const auto flag = varsRecord(arena, core, *member, "destroying", false);
+  const auto flag = varsRecord(arena, core, *member, "$destroying", false);
   ASSERT_TRUE(flag);
   const auto fv = arena.linked(*flag, core.dims().values, DimVector::POS);
   ASSERT_TRUE(fv);

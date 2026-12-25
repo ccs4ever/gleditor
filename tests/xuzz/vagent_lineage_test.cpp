@@ -515,7 +515,7 @@ TEST(VagentLineageTest, PidCellsSurviveRegenesis) {
   const auto agent = a0.makeCell("agent");
   writeLineageShape(a0, core0, agent);
   const xanadu::identity::ActorPid pid{"n1:2", "3:c", 7, 9};
-  const auto rec = varsRecord(a0, core0, agent, "pid", true);
+  const auto rec = varsRecord(a0, core0, agent, "$pid", true);
   ASSERT_TRUE(rec);
   writePid(a0, core0, *rec, pid);
 
@@ -523,7 +523,7 @@ TEST(VagentLineageTest, PidCellsSurviveRegenesis) {
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
   auto &a1 = c1->context->arena;
   const auto rec1 =
-      varsRecord(a1, c1->context->core, c1->agentCell, "pid", false);
+      varsRecord(a1, c1->context->core, c1->agentCell, "$pid", false);
   ASSERT_TRUE(rec1) << "the pid record did not fold";
   EXPECT_EQ(readPid(a1, c1->context->core, *rec1), pid);
 }

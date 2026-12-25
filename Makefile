@@ -710,7 +710,7 @@ ZIGZAG_TEST_SRCS += $(TEST_SUPPORT_SRCS)
 XUZZ_TEST_SRCS   += $(TEST_SUPPORT_SRCS)
 # The VAgent language fuzzer: its programs, its model and its checks, which
 # xuzz_test and vagent-fuzz share.
-VAGENT_LANGUAGE_SRCS := $(addprefix tests/fuzz/,vagent_language.cpp vagent_language_model.cpp vagent_language_check.cpp vagent_language_known.cpp)
+VAGENT_LANGUAGE_SRCS := $(addprefix tests/fuzz/,vagent_language.cpp vagent_language_model.cpp vagent_language_check.cpp vagent_language_found.cpp)
 XUZZ_TEST_SRCS   += $(VAGENT_LANGUAGE_SRCS)
 VAGENT_FUZZ_OBJS := $(call obj,tools/vagent-fuzz.cpp $(VAGENT_LANGUAGE_SRCS))
 LIB_TEST_OBJS   := $(call obj,$(LIB_TEST_SRCS))

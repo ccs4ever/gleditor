@@ -2432,8 +2432,85 @@ private:
     fragment.resultType = type == Scalar::List && rich != resultTypes_.end()
                               ? std::optional{rich->second}
                               : resultType(type);
+    fragment.locals     = readAfterCalls(entry, {output, produced});
     body_               = nullptr;
     return fragment;
+  }
+
+  /// Whether an op of this kind may run code that is not in the graph it is in.
+  static bool runsOtherCode(const OpcodeKind kind) {
+    switch (kind) {
+    case OpcodeKind::RunCall:
+    case OpcodeKind::ApplyClosure:
+    case OpcodeKind::LinkedCall:
+    case OpcodeKind::LinkedCallEach:
+    case OpcodeKind::LinkedValue:
+    case OpcodeKind::Collect:
+    case OpcodeKind::HostRequest:
+    case OpcodeKind::Force:
+    case OpcodeKind::ForceDeep:
+    case OpcodeKind::UnifyLazy: return true;
+    default: return false;
+    }
+  }
+
+  /// This body's own cells that the graph from @p entry writes and reads after
+  /// an op that may run it again, in the order they are first read, but for
+  /// @p published, which the caller reads.
+  std::vector<CellRef>
+  readAfterCalls(const CellRef entry,
+                 const std::set<CellRef> &published) const {
+    const auto &arena    = core_.arena();
+    const auto &dims     = core_.dims();
+    const auto masterOf  = [&](const CellRef cell) {
+      return arena.cloneMaster(cell, dims.clone).value_or(cell);
+    };
+    const auto reachable = [&](std::vector<CellRef> pending) {
+      std::vector<CellRef> out;
+      std::unordered_set<CellRef> seen;
+      while (!pending.empty()) {
+        const auto op = pending.back();
+        pending.pop_back();
+        if (!vm_.getOpcodeKind(op) || !seen.insert(op).second) continue;
+        out.push_back(op);
+        if (const auto next = arena.linked(op, dims.spin, zigzag::DimVector::POS))
+          pending.push_back(*next);
+        std::ranges::copy(core_.inputsOf(op), std::back_inserter(pending));
+      }
+      return out;
+    };
+    std::unordered_set<CellRef> written;
+    std::vector<CellRef> after;
+    for (const auto op : reachable({entry})) {
+      const auto kind   = *vm_.getOpcodeKind(op);
+      const auto inputs = core_.inputsOf(op);
+      std::ranges::for_each(core_.outputsOf(op), [&](const CellRef cell) {
+        written.insert(masterOf(cell));
+      });
+      if (kind == OpcodeKind::Value && inputs.size() >= 4)
+        written.insert(masterOf(inputs.front()));
+      if (!runsOtherCode(kind)) continue;
+      if (const auto next = arena.linked(op, dims.spin, zigzag::DimVector::POS))
+        after.push_back(*next);
+      std::ranges::copy(inputs, std::back_inserter(after));
+    }
+    std::vector<CellRef> out;
+    std::unordered_set<CellRef> taken;
+    const auto take = [&](const CellRef cell) {
+      const auto master = masterOf(cell);
+      if (written.contains(master) && own_.contains(master) &&
+          !published.contains(master) && taken.insert(master).second)
+        out.push_back(master);
+    };
+    for (const auto op : reachable(std::move(after)))
+      for (const auto input : core_.inputsOf(op)) {
+        take(input);
+        // The rank a call reads its arguments from.
+        for (auto cell = arena.linked(input, dims.grab, zigzag::DimVector::POS); cell;
+             cell      = arena.linked(*cell, dims.step, zigzag::DimVector::POS))
+          take(*cell);
+      }
+    return out;
   }
 
   // §5.3's frame-local overlay for a nested code"…" literal — the

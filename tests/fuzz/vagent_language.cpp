@@ -51,25 +51,18 @@ enum class Feature : std::uint8_t {
   Staged,
   MidBodyInstalls,
   EventLocals,
+  BareSkillCalls,
+  OwnDefsInSkills,
+  Recursion,
   // The compiler refuses these today. They are rare, so that what refuses
   // them does not refuse most programs, and there, so that they are checked on
   // the day that it takes them.
-  BareSkillCalls,
-  OwnDefsInSkills,
   Returns,
   ComputedFields,
   NestedVerbs,
 };
-constexpr auto kFirstRare = Feature::BareSkillCalls;
+constexpr auto kFirstRare = Feature::Returns;
 constexpr auto kFeatures  = static_cast<std::size_t>(Feature::NestedVerbs) + 1;
-/// Those with a fault that vagent_language_known.cpp lists. One goes from here
-/// when its fault does.
-constexpr std::array kFaulty{
-    Feature::Contracts,   Feature::Extends,         Feature::BeliefHandlers,
-    Feature::Keys,        Feature::MixedPlans,      Feature::Failure,
-    Feature::EventLocals, Feature::MidBodyInstalls, Feature::BehaviorCalls,
-};
-
 Node literal(Value value, std::string label = {}) {
   const auto type = std::holds_alternative<std::int64_t>(value)  ? Type::Int
                     : std::holds_alternative<std::string>(value) ? Type::Str
@@ -96,6 +89,8 @@ struct Callable {
   std::string capacity;
   std::size_t arguments{0};
   Type result{Type::Int};
+  /// Whether it calls itself as often as its first argument says.
+  bool counts{false};
 };
 
 /// What the code being made up can name.
@@ -111,14 +106,10 @@ struct Scope {
 
 class Generator {
 public:
-  Generator(Choices &choices, const Faults faults) : choices_(choices) {
+  explicit Generator(Choices &choices) : choices_(choices) {
     for (std::size_t i = 0; i < kFeatures; ++i)
       if (choices_.chance(i < static_cast<std::size_t>(kFirstRare) ? 25 : 3))
         features_.insert(static_cast<Feature>(i));
-    if (faults == Faults::Any) return;
-    for (const auto feature : kFaulty) features_.erase(feature);
-    // A method that fails stops the agent.
-    if (uses(Feature::Skills)) features_.erase(Feature::Division);
   }
 
   Node program() {
@@ -174,8 +165,8 @@ private:
     return constant(type);
   }
 
-  /// A value with no effect, which may have several results or none only
-  /// where the program uses such things.
+  /// A value, which may have several results or none only where the program
+  /// uses such things. The calls in it are those that @p scope has.
   Node value(const Scope &scope, const Type type, const int depth) {
     if (depth <= 0 || type == Type::Bool) return leaf(scope, type);
     if (type == Type::Str) {
@@ -183,6 +174,8 @@ private:
       return binary(Kind::Arithmetic, "++", value(scope, type, depth - 1),
                     leaf(scope, type), type);
     }
+    if (choices_.chance(10))
+      if (auto made = call(scope, type)) return *std::move(made);
     switch (choices_.below(7)) {
     case 1:
     case 2:
@@ -235,7 +228,9 @@ private:
     return out;
   }
 
-  Node condition(const Scope &scope, const int depth) {
+  /// A condition calls nothing, since what its calls do is undone.
+  Node condition(Scope scope, const int depth) {
+    scope.calls.clear();
     if (depth > 0 && choices_.chance(25)) {
       const auto kind =
           std::array{Kind::And, Kind::Or, Kind::Not}[choices_.below(3)];
@@ -269,26 +264,26 @@ private:
   // -- Statements
   // ---------------------------------------------------------------
 
-  /// A call that may stand as the right side of `:=`, or as a statement.
   std::optional<Node> call(const Scope &scope, const Type result) {
     std::vector<const Callable *> known;
     for (const auto &callable : scope.calls)
-      if (callable.result == result &&
-          (callable.capacity.empty() || scope.verbs ||
-           uses(Feature::NestedVerbs)))
-        known.push_back(&callable);
+      if (callable.result == result) known.push_back(&callable);
     if (known.empty()) return std::nullopt;
     const auto &callee = *pick(known);
     const bool skill   = !callee.capacity.empty();
-    const bool bare    = skill && uses(Feature::BareSkillCalls);
+    const bool bare =
+        skill && uses(Feature::BareSkillCalls) && choices_.chance(60);
     Node out{.kind  = skill && !bare ? Kind::SkillCall : Kind::Call,
              .name  = callee.name,
              .other = callee.capacity,
              .type  = result};
+    auto within = scope;
+    if (choices_.chance(70)) within.calls.clear();
     for (std::size_t i = 0; i < callee.arguments; ++i)
-      out.kids.push_back(skill && !bare && !uses(Feature::ComputedFields)
-                             ? constant(Type::Int)
-                             : value(scope, Type::Int, 1));
+      out.kids.push_back(
+          i == 0 && callee.counts
+              ? integer(static_cast<std::int64_t>(choices_.below(4)))
+              : value(within, Type::Int, 1));
     return out;
   }
 
@@ -322,9 +317,6 @@ private:
   }
 
   static bool isVerb(const Node &node) {
-    if (node.kind == Kind::Assign || node.kind == Kind::Let ||
-        node.kind == Kind::Statement)
-      return node.kids.front().kind == Kind::SkillCall;
     return node.kind >= Kind::Consume && node.kind <= Kind::Adopt;
   }
 
@@ -521,8 +513,36 @@ private:
     predicates_.push_back(std::move(predicate));
   }
 
+  /// A call of the def @p name in its own body, once less often than it was
+  /// called: `if p0 > 0 then name(p0 - 1, ...)`.
+  Node again(const std::string &name, const Scope &scope,
+             const std::size_t parameters, const Type result) {
+    const Node left{.kind = Kind::Name, .name = "p0", .type = Type::Int};
+    Node out{.kind = Kind::Call, .name = name, .type = result};
+    out.kids.push_back(
+        binary(Kind::Arithmetic, "-", left, integer(1), Type::Int));
+    for (std::size_t i = 1; i < parameters; ++i)
+      out.kids.push_back(value(scope, Type::Int, 1));
+    auto more = binary(Kind::Compare, ">", left, integer(0));
+    if (result == Type::Int) {
+      Node either{.kind = Kind::Conditional, .type = result};
+      either.kids.push_back(std::move(more));
+      either.kids.push_back(std::move(out));
+      either.kids.push_back(leaf(scope, result));
+      return either;
+    }
+    Node statement{.kind = Kind::Statement};
+    statement.kids.push_back(std::move(out));
+    Node then{.kind = Kind::Block};
+    then.kids.push_back(std::move(statement));
+    Node test{.kind = Kind::If};
+    test.kids.push_back(std::move(more));
+    test.kids.push_back(std::move(then));
+    return test;
+  }
+
   Node def(const std::string &name, Scope scope, const std::size_t parameters,
-           const Type result, const bool contracts) {
+           const Type result, const bool contracts, const bool counts = false) {
     Node out{.kind = Kind::Def, .name = name, .type = result};
     scope.verbs = false;
     scope.def   = result == Type::Int; // `return` takes a value
@@ -542,6 +562,25 @@ private:
           out.kids.push_back(std::move(clause));
         }
     auto body = block(scope, 1, 3);
+    if (counts) {
+      auto calls = again(name, outside, parameters, result);
+      if (result == Type::Int) {
+        Node held{.kind = Kind::Let,
+                  .name = std::format("v{}", locals_++),
+                  .type = result};
+        held.kids.push_back(std::move(calls));
+        scope.variables.push_back({.name = held.name, .writable = false});
+        outside.variables.push_back({.name = held.name, .writable = false});
+        calls = std::move(held);
+      }
+      body.kids.push_back(std::move(calls));
+      if (choices_.chance(60))
+        std::ranges::move(block(scope, 1, 2).kids,
+                          std::back_inserter(body.kids));
+      else if (result != Type::Int)
+        body.kids.push_back({.kind = Kind::Statement,
+                             .kids = {{.kind = Kind::Literal}}});
+    }
     if (result == Type::Int) {
       Node last{.kind = Kind::Statement};
       last.kids.push_back(value(outside, Type::Int, 2));
@@ -586,9 +625,13 @@ private:
         }
       }
       if (uses(Feature::OwnDefsInSkills)) {
+        const bool counts = uses(Feature::Recursion);
         skill.kids.push_back(
-            def("h0", scope, 1, Type::Int, uses(Feature::Contracts)));
-        scope.calls.push_back({.name = "h0", .capacity = {}, .arguments = 1});
+            def("h0", scope, 1, Type::Int, uses(Feature::Contracts), counts));
+        scope.calls.push_back({.name      = "h0",
+                               .capacity  = {},
+                               .arguments = 1,
+                               .counts    = counts});
       }
       skill.kids.push_back(
           def("m0", scope, 1, Type::Int, uses(Feature::Contracts)));
@@ -720,17 +763,14 @@ private:
       const auto name       = std::format("f{}", i);
       const auto parameters = choices_.below(3);
       const auto result     = choices_.chance(70) ? Type::Int : Type::Unit;
-      auto within           = scope;
-      std::erase_if(within.calls, [&](const Callable &callable) {
-        return !callable.capacity.empty() && !uses(Feature::NestedVerbs) &&
-               !uses(Feature::BareSkillCalls);
-      });
-      out.kids.push_back(
-          def(name, within, parameters, result, uses(Feature::Contracts)));
+      const bool counts = parameters > 0 && uses(Feature::Recursion);
+      out.kids.push_back(def(name, scope, parameters, result,
+                             uses(Feature::Contracts), counts));
       scope.calls.push_back({.name      = name,
                              .capacity  = {},
                              .arguments = parameters,
-                             .result    = result});
+                             .result    = result,
+                             .counts    = counts});
     }
     if (uses(Feature::Extends)) {
       out.kids.push_back(field("base", integer(0)));
@@ -1185,8 +1225,8 @@ private:
 
 } // namespace
 
-Node generate(Choices &choices, const Faults faults) {
-  return Generator{choices, faults}.program();
+Node generate(Choices &choices) {
+  return Generator{choices}.program();
 }
 
 std::string sourceOf(const Node &program) { return Writer{}.program(program); }

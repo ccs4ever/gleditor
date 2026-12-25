@@ -137,6 +137,9 @@ struct FragmentBody {
   std::vector<EmissionLink> links;
   std::vector<EmissionLiteral> literals;
   std::vector<EmissionCapture> captures;
+  /// The cells the body reads after code it calls, which may be the body
+  /// itself.
+  std::vector<zigzag::CellRef> locals;
 };
 
 // A code"…" body ready for the scalar Emitter: declared parameters

@@ -32,17 +32,15 @@ using namespace xanadu::vagent::fuzz;
 
 constexpr std::string_view kUsage =
     "usage: vagent-fuzz [--seed N] [--count N] [--seconds N] [--jobs N]\n"
-    "                   [--new]\n"
-    "       vagent-fuzz [--new] --show N\n"
+    "       vagent-fuzz --show N\n"
     "       vagent-fuzz FILE...\n"
     "\n"
     "Makes COUNT programs from SEED on, for SECONDS at most if given, runs\n"
     "each, and holds what it does against the design. One example is shown\n"
-    "for each kind of fault, made as small as it gets. --new leaves out what\n"
-    "has a fault that is known (tests/fuzz/vagent_language_known.cpp), so all\n"
-    "it finds is new. --show prints the program of one seed and what comes of\n"
-    "it. With FILEs, it looks for words in them that the compiler does not\n"
-    "read: with another in its place, the program is still the same.\n"
+    "for each kind of fault, made as small as it gets. --show prints the\n"
+    "program of one seed and what comes of it. With FILEs, it looks for words\n"
+    "in them that the compiler does not read: with another in its place, the\n"
+    "program is still the same.\n"
     "The exit code is 1 if a fault or such a word was found.\n";
 
 struct Options {
@@ -50,7 +48,6 @@ struct Options {
   std::uint64_t count{1000};
   std::uint64_t seconds{0}; ///< to draw programs for; 0 = no limit
   unsigned jobs{4};
-  Faults faults{Faults::Any};
   std::optional<std::uint64_t> show;
   std::vector<std::string> files;
 };
@@ -67,9 +64,7 @@ std::optional<Options> parse(const std::vector<std::string_view> &args) {
       return done.ec == std::errc{} && done.ptr == end ? std::optional{value}
                                                        : std::nullopt;
     };
-    if (args[i] == "--new") {
-      out.faults = Faults::New;
-    } else if (args[i] == "--seed" || args[i] == "--count" ||
+    if (args[i] == "--seed" || args[i] == "--count" ||
                args[i] == "--jobs" || args[i] == "--show" ||
                args[i] == "--seconds") {
       const auto which = args[i];
@@ -91,9 +86,9 @@ std::optional<Options> parse(const std::vector<std::string_view> &args) {
   return out;
 }
 
-Node programOf(const Options &options, const std::uint64_t seed) {
+Node programOf(const std::uint64_t seed) {
   Choices choices{seed};
-  return generate(choices, options.faults);
+  return generate(choices);
 }
 
 std::string sendsOf(const Node &program) {
@@ -114,7 +109,7 @@ bool faulty(const Verdict verdict) {
 }
 
 int show(const Options &options, const std::uint64_t seed) {
-  const auto program = programOf(options, seed);
+  const auto program = programOf(seed);
   const auto report  = tryProgram(program);
   std::cout << sourceOf(program) << "// vagent run FILE" << sendsOf(program)
             << "\n// "
@@ -211,7 +206,7 @@ void work(const Options &options, const unsigned which, std::uint64_t *at,
       return;
     const auto seed    = options.seed + i;
     *at                = seed;
-    const auto program = programOf(options, seed);
+    const auto program = programOf(seed);
     const auto report  = tryProgram(program);
     if (!report) {
       send({"none"});

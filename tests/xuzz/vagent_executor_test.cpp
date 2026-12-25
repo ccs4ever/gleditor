@@ -2443,7 +2443,7 @@ TEST(VagentExecutorTest, StopTargetsOnlySelfOrSpawnedChildren) {
               *arena.linked(m, h.ctx.core.dims().name, DimVector::POS)) == "A")
         spawned = m;
   ASSERT_NE(spawned, noCell);
-  const auto flag = varsRecord(arena, h.ctx.core, spawned, "destroying", false);
+  const auto flag = varsRecord(arena, h.ctx.core, spawned, "$destroying", false);
   ASSERT_TRUE(flag.has_value());
   EXPECT_EQ(arena
                 .asInt64(*arena.linked(*flag, h.ctx.core.dims().values,
@@ -2458,7 +2458,7 @@ TEST(VagentExecutorTest, StopTargetsOnlySelfOrSpawnedChildren) {
             std::vector<std::string>{"on:Tock failed, and what it did is "
                                      "undone: its 'stop' was refused"});
   EXPECT_FALSE(
-      varsRecord(arena, h.ctx.core, stranger, "destroying", false).has_value());
+      varsRecord(arena, h.ctx.core, stranger, "$destroying", false).has_value());
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -2763,7 +2763,7 @@ TEST(VagentExecutorTest, StopSelfHaltsEveryLaterTurn) {
                 .size(),
             3u);
   const auto rec =
-      varsRecord(arena, h.ctx.core, image->agentCell, "stopped", false);
+      varsRecord(arena, h.ctx.core, image->agentCell, "$stopped", false);
   ASSERT_TRUE(rec);
   const auto flag =
       arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);

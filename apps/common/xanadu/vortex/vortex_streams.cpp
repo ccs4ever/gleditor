@@ -30,6 +30,70 @@ void VortexVM::clearTypedRegister(const CellRef slot) {
   groupIterators_.erase(slot);
 }
 
+void VortexVM::copyRegister(const CellRef from, const CellRef to) {
+  const auto copyEntry = [&](auto &table) {
+    const auto found = table.find(from);
+    if (found == table.end()) {
+      table.erase(to);
+    } else if constexpr (requires { found->second; }) {
+      auto held = found->second;
+      table.insert_or_assign(to, std::move(held));
+    } else {
+      table.insert(to);
+    }
+  };
+#define VORTEX_COPY_REGISTER(member, field, type, cls, restore, group,         \
+                             backing)                                          \
+  VORTEX_CELL_TABLE_##backing(copyEntry(member);)
+  VORTEX_VM_CELL_TABLES(VORTEX_COPY_REGISTER)
+#undef VORTEX_COPY_REGISTER
+  const auto origin = core_.originOf(from);
+  core_.writeValue(to, 0, std::nullopt,
+                   core_.render(from).value_or(absentAnswer()));
+  if (origin) core_.setOrigin(to, *origin);
+}
+
+void VortexVM::keepBodyLocals(const CellRef frame, const CellRef head) {
+  auto &arena      = core_.arena();
+  const auto &dims = core_.dims();
+  const auto along = core_.findDimension(bodyLocalsDimensionName);
+  const auto descriptor =
+      along ? arena.linked(head, dims.values, zigzag::Posward) : std::nullopt;
+  if (!descriptor || !arena.linked(*descriptor, *along, zigzag::Posward))
+    return;
+  const auto names = core_.makeReference(*descriptor);
+  if (!names) return;
+  zigzag::expectWritten(
+      arena.link(frame, dims.values, zigzag::Posward, *names));
+  CellRef last = *names;
+  for (auto local = arena.linked(*descriptor, *along, zigzag::Posward); local;
+       local      = arena.linked(*local, *along, zigzag::Posward)) {
+    arena.consumeWork();
+    const auto kept = arena.makeCell();
+    copyRegister(runtimeSlot(*local), kept);
+    zigzag::expectWritten(arena.link(last, dims.step, zigzag::Posward, kept));
+    last = kept;
+  }
+}
+
+void VortexVM::restoreBodyLocals(const CellRef frame) {
+  auto &arena      = core_.arena();
+  const auto &dims = core_.dims();
+  const auto names = arena.linked(frame, dims.values, zigzag::Posward);
+  if (!names) return;
+  const auto along      = core_.findDimension(bodyLocalsDimensionName);
+  const auto descriptor = core_.referenceTarget(*names);
+  if (!along || !descriptor) return;
+  auto kept = arena.linked(*names, dims.step, zigzag::Posward);
+  for (auto local = arena.linked(*descriptor, *along, zigzag::Posward);
+       local && kept; local = arena.linked(*local, *along, zigzag::Posward)) {
+    arena.consumeWork();
+    copyRegister(*kept, runtimeSlot(*local));
+    eraseBackingKey(*kept);
+    kept = arena.linked(*kept, dims.step, zigzag::Posward);
+  }
+}
+
 void VortexVM::requireStreamCursor(const CellRef cursor) {
   if (const auto owner = streamCursor_; owner && *owner != cursor) {
     const auto pc       = getCursorOpcode(*owner);

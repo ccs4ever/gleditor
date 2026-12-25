@@ -1843,6 +1843,14 @@ private:
   scopedChoicesOwnedBy(std::optional<CellRef> cursor) const noexcept;
   void enforceScopedChoiceBudget(bool addScoped);
   void clearTypedRegister(CellRef slot);
+  /// Copies everything the register @p from holds into the register @p to.
+  void copyRegister(CellRef from, CellRef to);
+  /// Keeps on @p frame what the registers of the body of @p head hold
+  /// (bodyLocalsDimensionName), so that a body that is running when it is
+  /// called finds them again.
+  void keepBodyLocals(CellRef frame, CellRef head);
+  /// Gives the registers that @p frame kept what they held.
+  void restoreBodyLocals(CellRef frame);
   void writeCellReferences(std::span<const CellRef> outputSlots,
                            const std::vector<CellValue> &values,
                            bool preserveTypedRegisters = false);

@@ -317,6 +317,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
       aLink(rec, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
     }
 
+    // What the body reads after a call, for RunCall to keep.
+    for (CellRef last = descriptor; const auto local : body->locals) {
+      aLink(last, fdims.records.locals, local,
+            zigzag::vortex::bodyLocalsDimensionName);
+      last = local;
+    }
+
     // The caller-bindable signature on the descriptor's +d.grab →
     // +d.step chain, each +d.name→name and +d.values→type, which RunCall
     // binds in full. §5.8's trailing `$owner` is not the caller's: the

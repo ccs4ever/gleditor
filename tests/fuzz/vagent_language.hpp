@@ -124,12 +124,8 @@ struct Node {
   std::vector<Node> kids{};
 };
 
-/// Which features a program may use: any, or only those without a fault that
-/// knownFaults() lists, so that whatever goes wrong in it is new.
-enum class Faults : std::uint8_t { Any, New };
-
 /// A program that uses a few of the language's features, as valid VAgent.
-[[nodiscard]] Node generate(Choices &choices, Faults faults = Faults::Any);
+[[nodiscard]] Node generate(Choices &choices);
 
 /// Its source text.
 [[nodiscard]] std::string sourceOf(const Node &program);
@@ -197,20 +193,18 @@ struct Sent {
 [[nodiscard]] std::expected<Ran, NotRun> run(std::string_view source,
                                              const std::vector<Sent> &sends);
 
-/// A program that does not do what the design says, as things stand.
-struct KnownFault {
+/// A program that once did not do what the design says.
+struct FoundFault {
   std::string_view name;
-  /// What happens, in a sentence.
+  /// What went wrong, in a sentence.
   std::string_view what;
   std::string_view source;
   std::vector<Sent> sends;
   /// What the design says that these fields hold in the end.
   std::map<std::string, Value> right;
 };
-/// The faults that are known and still there. A test holds each to that, so
-/// the work that mends one takes it from here, and from the features that a
-/// program without known faults leaves out.
-[[nodiscard]] const std::vector<KnownFault> &knownFaults();
+/// The faults that the fuzzer or a reader found. A test runs each.
+[[nodiscard]] const std::vector<FoundFault> &foundFaults();
 
 /// The smallest program made from @p program by leaving parts out for which
 /// @p same still holds, after at most @p tries of it.

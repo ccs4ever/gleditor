@@ -52,7 +52,7 @@ directoryMembers(zigzag::ArenaManifold &arena,
 [[nodiscard]] std::optional<mesh::ActorPid>
 memberPidOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
             CellRef member) {
-  const auto rec = varsRecord(arena, core, member, "pid", false);
+  const auto rec = varsRecord(arena, core, member, "$pid", false);
   return rec ? readPid(arena, core, *rec) : std::nullopt;
 }
 
@@ -662,7 +662,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
 void VagentAdapter::noteMemberPid(zigzag::vortex::WorkerContext &ctx,
                                   CellRef member,
                                   const mesh::ActorPid &pid) const {
-  if (const auto rec = varsRecord(ctx.arena, ctx.core, member, "pid", true))
+  if (const auto rec = varsRecord(ctx.arena, ctx.core, member, "$pid", true))
     writePid(ctx.arena, ctx.core, *rec, pid);
 }
 
@@ -778,7 +778,7 @@ bool VagentAdapter::pendingWork(zigzag::vortex::WorkerContext &ctx,
     const auto v = valueOf(cell, name);
     return v ? referentOf(arena, *v) : std::nullopt;
   };
-  if (flag(member, "stopped") != 0) return false;
+  if (flag(member, "$stopped") != 0) return false;
   // A plan goes on by a step a turn. What waits for something, monitors a
   // maintain goal, has failed for good or has a condition that cannot be
   // tested goes on when something else wakes it.

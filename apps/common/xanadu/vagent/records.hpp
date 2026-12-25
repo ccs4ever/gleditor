@@ -61,6 +61,7 @@ inline constexpr std::array kFragmentRecordDimensionNames{
     fragmentPureDimensionName,  fragmentClosedDimensionName,
     fragmentArityDimensionName, fragmentParamDimensionName,
     imageFloorDimensionName,    imageOpsDimensionName,
+    zigzag::vortex::bodyLocalsDimensionName,
 };
 
 /// VAgent's declaration table: the agent's events, goals, predicates, skills
@@ -87,6 +88,7 @@ struct FragmentRecordDims {
   DimRef closed;     ///< descriptor → closed record
   DimRef arity;      ///< descriptor → arity record
   DimRef param;      ///< descriptor → parameter-type records
+  DimRef locals;     ///< descriptor → the body's kept registers
   DimRef imageFloor; ///< image record → floor record
   DimRef imageOps;   ///< image record → ops-rank record
 };
@@ -99,6 +101,8 @@ struct FragmentRecordDims {
       .closed     = core.findOrMintDimension(fragmentClosedDimensionName),
       .arity      = core.findOrMintDimension(fragmentArityDimensionName),
       .param      = core.findOrMintDimension(fragmentParamDimensionName),
+      .locals =
+          core.findOrMintDimension(zigzag::vortex::bodyLocalsDimensionName),
       .imageFloor = core.findOrMintDimension(imageFloorDimensionName),
       .imageOps   = core.findOrMintDimension(imageOpsDimensionName),
   };
@@ -225,11 +229,14 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
 /// `$owner` off the descriptor's caller-bindable `+d.grab` chain (the full
 /// signature is the d.fragment-param records) and binds a member call's
 /// RunCall/RunResume to the method's head, not its symbol, since the VM
-/// follows neither convention any more. Agents regenerate from `.vagent`
+/// follows neither convention any more; 6 calls a capacity's method through the
+/// cells `install` fills (kInstallSlots) instead of a host step, and keeps the
+/// runtime's own records of an agent under names that begin with `$`, which no
+/// field has. Its fragment descriptors list the registers a call keeps. Agents regenerate from `.vagent`
 /// source, so an older store is refused by number rather than read in a
 /// shape the matchers no longer know: a belief of the old shape would match
 /// nothing, silently.
-inline constexpr std::int64_t kLineageShapeVersion = 5;
+inline constexpr std::int64_t kLineageShapeVersion = 6;
 inline constexpr std::string_view kLineageShapeKey = "$lineageShape";
 
 /// An agent store whose shape version is missing or is not the current one.

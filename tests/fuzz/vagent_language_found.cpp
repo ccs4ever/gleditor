@@ -1,7 +1,7 @@
 /**
- * @file vagent_language_known.cpp
- * @brief The faults of VAgent that are known and still there, each as the
- *        smallest program that shows it.
+ * @file vagent_language_found.cpp
+ * @brief The faults that were found in VAgent, each as the smallest program
+ *        that showed it, so that none comes back.
  */
 #include <cstdint>
 #include <vector>
@@ -15,12 +15,11 @@ Value n(const std::int64_t value) { return Value{value}; }
 
 } // namespace
 
-const std::vector<KnownFault> &knownFaults() {
+const std::vector<FoundFault> &foundFaults() {
   static const std::vector<Sent> kGo{{.event = "Go"}};
   static const std::vector<Sent> kTwice{{.event = "Go"}, {.event = "Go"}};
-  static const std::vector<KnownFault> kFaults{
+  static const std::vector<FoundFault> kFaults{
       // -- Code that the compiler leaves out without a word
-      // --------------------
       {.name   = "Requires",
        .what   = "a def's requires is not checked",
        .source = R"(event Go
@@ -135,7 +134,6 @@ agent A {
        .sends  = kTwice,
        .right  = {{"n", n(1)}}},
       // -- What a run does otherwise than the design says
-      // -----------------------
       {.name   = "SameFactAgain",
        .what   = "believing what is believed already raises its event again",
        .source = R"(event Go
@@ -236,6 +234,40 @@ agent A {
 })",
        .sends  = kGo,
        .right  = {{"done", n(1)}}},
+      {.name   = "CallsItself",
+       .what   = "a def that calls itself loses the values it had",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def factorial(of: Int): Int {
+    if of <= 1 then 1 else of * factorial(of - 1)
+  }
+  on Go { n := factorial(5) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(120)}}},
+      {.name   = "CallsEachOther",
+       .what   = "two defs that call each other lose the values they had",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def twice(of: Int): Int { if of == 0 then 1 else once(of - 1) * 10 + of }
+  def once(of: Int): Int { if of == 0 then 2 else twice(of - 1) * 10 + of }
+  on Go { n := twice(3) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(2123)}}},
+      {.name   = "FieldNamedStopped",
+       .what   = "a field named like a mark of the runtime's own stops the agent",
+       .source = R"(event Go
+agent A {
+  var stopped: Int := 5
+  var destroying: Int := 5
+  var n: Int := 0
+  on Go { n := stopped + destroying }
+})",
+       .sends  = kTwice,
+       .right  = {{"n", n(10)}}},
   };
   return kFaults;
 }
