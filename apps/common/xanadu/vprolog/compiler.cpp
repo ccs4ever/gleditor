@@ -15,11 +15,13 @@
 
 #include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/vprolog/library.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
+#include "common/xanadu/vprolog/signature_terms.hpp"
 
 namespace xanadu::vprolog {
 
@@ -58,10 +60,15 @@ Compiler::moduleOf(std::string path, std::string versionLabel) {
   for (const auto &predicate : predicates_) {
     auto def = made->addDefinition(predicate.cell);
     if (!def) return std::unexpected(std::move(def.error()));
+    std::vector<abi::PayloadBlock> payloads;
+    if (const auto declared = signatures_.find(predicate.key);
+        declared != signatures_.end())
+      payloads.push_back(abi::signaturePayload(core_, declared->second));
     if (auto added = made->addExport({.key  = predicate.key,
                                       .kind = abi::SymbolKind::PredicateSet,
                                       .definition = *def,
-                                      .logic      = abi::LogicDescriptor{}});
+                                      .logic      = abi::LogicDescriptor{},
+                                      .payloads   = std::move(payloads)});
         !added)
       return std::unexpected(std::move(added.error()));
   }
@@ -222,7 +229,8 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
                                               key.display());
   }
 
-  const auto [head, body, _] = expanded(clause.head, clause.body);
+  const auto answering       = answeringFunction(clause);
+  const auto [head, body, _] = expanded(answering.head, answering.body);
 
   zigzag::CellRef predCell = getOrCreatePredicate(functor, arity);
 
@@ -259,15 +267,25 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
 }
 
 void Compiler::compileProgram(const Program &program) {
+  const auto directive = [](const Clause &clause, const std::string_view name) {
+    if (!clause.isDirective || clause.body.size() != 1) return false;
+    const auto *goal = clause.body.front().asCompound();
+    return goal != nullptr && goal->functor == name;
+  };
+  // They change how the clauses compile, so they come first.
+  for (const auto &clause : program.clauses)
+    if (directive(clause, "signature")) signatureDirective(clause);
   for (const auto &clause : program.clauses) {
-    if (clause.isDirective && clause.body.size() == 1)
-      if (const auto *goal = clause.body.front().asCompound();
-          goal != nullptr && goal->functor == "import") {
-        importDirective(clause);
-        continue;
-      }
-    compileClause(clause);
+    if (directive(clause, "signature")) continue;
+    if (directive(clause, "import"))
+      importDirective(clause);
+    else
+      compileClause(clause);
   }
+  for (const auto &[key, signature] : signatures_)
+    if (!predicateIndex_.contains(key))
+      throw zigzag::vortex::logic::LogicRefusal(
+          "signature: the program has no clause of " + key.display());
   for (const auto &imported : imports_)
     for (const auto &predicate : predicates_)
       if (predicate.key.name == imported.key.name)
@@ -276,6 +294,60 @@ void Compiler::compileProgram(const Program &program) {
             imported.target.path + "\" clashes with the predicate " +
             predicate.key.display());
   if (usesLibrary_ && !isLibrary_) installLibrary();
+}
+
+void Compiler::signatureDirective(const Clause &directive) {
+  namespace logic   = zigzag::vortex::logic;
+  using Kind        = zigzag::vortex::abi::SignatureType::Kind;
+  const auto refuse = [](const std::string &why) {
+    throw logic::LogicRefusal("signature: " + why);
+  };
+  const auto &goal = *directive.body.front().asCompound();
+  const auto *head =
+      goal.args.size() == 1 ? goal.args.front().asCompound() : nullptr;
+  if (head == nullptr)
+    refuse("write :- signature(name(int, int)), a type for each argument");
+  const logic::PredicateKey key{head->functor, head->args.size()};
+  if (predicateIndex_.contains(key))
+    refuse(key.display() + " has clauses already");
+  auto signature = signatureOf(*head);
+  // Only the answer itself is made a function, so one inside it would stay
+  // the goal it is.
+  const auto holdsFunction =
+      [](this const auto &self,
+         const zigzag::vortex::abi::SignatureType &type) -> bool {
+    return type.kind == Kind::Function || std::ranges::any_of(type.parts, self);
+  };
+  const auto &answer = signature.answer;
+  if (answer.kind == Kind::Function ? holdsFunction(answer.parts.back())
+                                    : holdsFunction(answer))
+    refuse(key.display() + " answers a function inside its answer; declare "
+                           "the predicate that answers that one");
+  if (!signatures_.emplace(key, std::move(signature)).second)
+    refuse("duplicate signature of " + key.display());
+}
+
+Clause Compiler::answeringFunction(const Clause &clause) const {
+  using Kind       = zigzag::vortex::abi::SignatureType::Kind;
+  const auto *head = clause.head.asCompound();
+  if (head == nullptr) return clause;
+  const auto declared = signatures_.find({head->functor, head->args.size()});
+  if (declared == signatures_.end() ||
+      declared->second.answer.kind != Kind::Function)
+    return clause;
+  const auto &parts = declared->second.answer.parts;
+  // A name no program can write.
+  const Term function{Var{.name = "$Function", .isAnonymous = false}};
+  Clause out   = clause;
+  auto changed = *head;
+  const Term goal{std::exchange(changed.args.back(), function)};
+  out.head = Term{std::move(changed)};
+  out.body.emplace_back(Compound{
+      .functor = std::string{zigzag::vortex::logic::kMakeFunction},
+      .args = {goal, Term{Number{static_cast<std::int64_t>(parts.size() - 1)}},
+               Term{Number{std::int64_t{parts.back().kind == Kind::Bool}}},
+               function}});
+  return out;
 }
 
 ExpandedClause Compiler::expanded(const Term &head,
@@ -327,6 +399,13 @@ void Compiler::importDirective(const Clause &directive) {
              "as(name, local, \"Int -> Int\")");
     const auto *exported = as->args[0].asAtom();
     const auto *local    = as->args[1].asAtom();
+    if (const auto *typed = as->args[1].asCompound();
+        exported != nullptr && typed != nullptr && as->args.size() == 2) {
+      abi::ImportedName out{exported->name};
+      out.local     = typed->functor;
+      out.signature = abi::signatureText(signatureOf(*typed));
+      return out;
+    }
     const auto *signature =
         as->args.size() == 3 ? as->args[2].asString() : nullptr;
     if (exported == nullptr || local == nullptr ||

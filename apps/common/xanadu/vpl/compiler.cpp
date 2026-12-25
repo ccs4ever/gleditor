@@ -590,17 +590,15 @@ std::optional<CellRef> VPLCompiler::compileVector(const VectorExpr &expr) {
     LowerContext ctx(*this);
     return lower::lowerVectorOfRanks(ctx, expr, cells);
   }
-  const auto axis = core_.dims().step;
-  zigzag::expectWritten(
-      core_.arena().linkChain(cells, axis, zigzag::DimVector::POS));
-  rankAxes_[cells.front()] = {zigzag::DirectedDim{axis, DimVector::POS}};
-  auto &dependencies       = rankDependencies_[cells.front()];
+  LowerContext ctx(*this);
+  const auto first   = lower::rankOfCells(ctx, cells, core_.dims().step);
+  auto &dependencies = rankDependencies_[first];
   for (const auto cell : cells) {
     core_.arena().consumeWork();
     mergeDependencies(dependencies, dependenciesOf(cell));
   }
 
-  return cells.front();
+  return first;
 }
 
 CellRef VPLCompiler::compileDimension(const DimensionExpr &expr) {
@@ -611,6 +609,7 @@ CellRef VPLCompiler::compileDimension(const DimensionExpr &expr) {
 std::optional<CellRef>
 VPLCompiler::compileIdentifier(const IdentifierExpr &expr) {
   if (expr.name() == "H") return core_.home();
+  if (isWrittenFunction(expr.name())) return compileWritten(expr.name(), {});
   auto it = varBindings_.find(expr.name());
   if (it != varBindings_.end()) {
     if (it->second) {
@@ -639,14 +638,18 @@ VPLCompiler::compileIdentifier(const IdentifierExpr &expr) {
           dims != varDimensionValues_.end()) {
         dimensionValues_[*it->second] = dims->second;
       }
+    } else if (const auto dims = varDimensionValues_.find(expr.name());
+               dims != varDimensionValues_.end()) {
+      // A dimension value of an earlier program.
+      LowerContext ctx(*this);
+      return lower::dimensionValue(ctx, dims->second);
     } else if (const auto axes = varAxes_.find(expr.name());
                axes != varAxes_.end() && !axes->second.empty()) {
-      // A binding with axes and no cell is an empty array or a dimension
-      // value from an earlier program; the two look alike once stored.
+      // A binding with axes and no cell is an empty array.
       throw std::invalid_argument(
           "VPL variable '" + expr.name() +
-          "' holds an empty array or a dimension value from an earlier "
-          "program, which the VM cannot reuse across programs");
+          "' holds an empty array from an earlier program, which the VM cannot "
+          "reuse across programs");
     }
     return it->second;
   }
@@ -751,9 +754,12 @@ CellRef VPLCompiler::compileImportedArgument(const std::string &verb,
             zigzag::vortex::abi::SignatureType::Kind::Function)
       function = &signature->parameters[index].type;
   if (function != nullptr)
-    if (const auto *name = nameAlone(argument);
-        name != nullptr && importRequests_.contains(name->name()))
-      return compileNamedFunction(name->name(), *function);
+    if (const auto *name = nameAlone(argument); name != nullptr) {
+      if (importRequests_.contains(name->name()))
+        return compileNamedFunction(name->name(), *function);
+      if (isWrittenFunction(name->name()))
+        return compileWritten(name->name(), function->parts.size() - 1);
+    }
   if (const auto *own = dynamic_cast<const VerbExpr *>(&argument))
     return compileVerbFunction(own->verb(), function);
   if (found != importedVerbs_.end() && found->second.link.predicate())
@@ -792,7 +798,8 @@ VPLCompiler::compileImportedCall(const AstNode &node, const std::int64_t limit,
   }
   const auto *name = dynamic_cast<const IdentifierExpr *>(verb);
   if (name == nullptr ||
-      (!importedVerbs_.contains(name->name()) && !isOperandName(name->name())))
+      (!importedVerbs_.contains(name->name()) && !isOperandName(name->name()) &&
+       !isWrittenFunction(name->name())))
     return std::nullopt;
   if (std::ranges::contains(arguments, nullptr))
     throw std::invalid_argument("VPL verb " + name->name() +
@@ -1115,14 +1122,13 @@ CellRef VPLCompiler::linkAsExecutable(CellRef entryOp) {
 CompilationResult VPLCompiler::compile(const Program &program,
                                        const CompilationOptions &options) {
   skippedVersions_.clear();
+  refusal_.clear();
   auto result = compileOnce(program, options);
   // A function that has no meaning for one shape of its arguments, as an index
-  // into a single value has none, is one for the other shapes.
-  while (!result.success && version_ &&
-         skippedVersions_.insert(*version_).second &&
-         skippedVersions_.size() <
-             (std::size_t{1} << std::ranges::count(program.arguments(), false,
-                                                   &ProgramArgument::function)))
+  // into a single value has none, is one for the other shapes. One that has
+  // none for any says so, which is no meaning for the function around it.
+  while (!result.success && !version_.empty() &&
+         skippedVersions_.insert(version_).second)
     result = compileOnce(program, options);
   return result;
 }
@@ -1161,6 +1167,7 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
   assignedBindings_.clear();
   enclosedCells_.clear();
   handedOver_.clear();
+  writtenValues_.clear();
   dimensionValues_.clear();
   varEnclosed_.clear();
   varDimensionValues_.clear();
@@ -1176,10 +1183,13 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
   buildingModule_ = options.module.has_value();
   pendingLinkSites_.clear();
   importedVerbs_.clear();
-  version_.reset();
+  version_.clear();
+  inWritten_            = false;
+  written_              = &program.functions();
   const bool isFunction = options.module && !program.arguments().empty();
   mayHoldTerms_         = !options.initialBindings.empty() ||
-                  !program.imports().empty() || isFunction;
+                  !program.imports().empty() || !written_->empty() ||
+                  isFunction;
 
   for (const auto &[name, binding] : options.initialBindings) {
     std::optional<CellRef> cell = binding.origin();
@@ -1191,6 +1201,11 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
       } else {
         cell = emitConstant(binding.scalarInt());
       }
+    }
+    if (binding.isDimensions()) {
+      varBindings_[name].reset();
+      varDimensionValues_[name] = binding.axes();
+      continue;
     }
     varBindings_[name]                    = cell;
     varAxes_[name]                        = binding.axes();
@@ -1309,6 +1324,7 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
     transaction.commit();
     return result;
   } catch (const std::exception &err) {
+    refusal_ = err.what();
     entryOp_.reset();
     currentOp_.reset();
     allOps_.clear();

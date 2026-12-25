@@ -1,6 +1,7 @@
 #ifndef COMMON_XANADU_VAGENT_AST_HPP
 #define COMMON_XANADU_VAGENT_AST_HPP
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -171,6 +172,19 @@ struct Expr {
   std::optional<std::string> binding;
   std::optional<ScopeStamp> stamp;
 };
+
+/// Whether @p expr is the call a shape or dimension literal is written as.
+[[nodiscard]] inline bool isLiteralCall(const Expr &expr) {
+  return expr.kind == ExprKind::Call && !expr.children.empty() &&
+         ShapeRoutines::isLocal(expr.children.front()->text);
+}
+/// Whether there is such a call in @p expr.
+[[nodiscard]] inline bool makesLiteral(const Expr &expr) {
+  return isLiteralCall(expr) ||
+         std::ranges::any_of(expr.children, [](const ExprPtr &child) {
+           return child && makesLiteral(*child);
+         });
+}
 
 struct Parameter {
   std::string name;

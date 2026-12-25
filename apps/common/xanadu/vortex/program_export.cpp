@@ -37,12 +37,14 @@ std::optional<std::string> boundedArenaText(const ArenaManifold &arena,
   return text;
 }
 
-/// Refuses, by name, a shape or path anywhere in the arena whose boxes cannot
-/// be trusted. Export writes the whole arena, so one stale handle blocks it.
+/// Refuses, by name, a shape, path or view anywhere in the arena whose boxes
+/// cannot be trusted. Export writes the whole arena, so one stale handle blocks
+/// it.
 void refuseUntrustedShapes(const VortexCore &core) {
   const auto &arena = core.arena();
   const auto shape  = zigzag::vortex::findShapeDimensions(core);
   const auto path   = zigzag::vortex::findPathDimensions(core);
+  const auto view   = zigzag::vortex::findViewDimensions(core);
   for (const auto &cell : arena.cells()) {
     const auto handle = cell.birthOp;
     const auto where  = " (cell " + std::to_string(handle) + ")";
@@ -63,6 +65,13 @@ void refuseUntrustedShapes(const VortexCore &core) {
               zigzag::vortex::stalePathReason(arena, *path, handle))
         throw std::runtime_error("export refuses a stale path" + where + ": " +
                                  *stale);
+    if (view && arena.linked(handle, view->marker, DimVector::POS)) {
+      const auto ends = zigzag::vortex::viewEndsOf(arena, *view, handle);
+      if (!ends ||
+          !zigzag::vortex::viewHandleIsFresh(arena, *view, handle, *ends))
+        throw std::runtime_error("export refuses a stale view" + where +
+                                 ": the cell it is over or its shape is gone");
+    }
   }
 }
 

@@ -844,8 +844,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// argument may be lazy: it is evaluated whole for a caller that did not ask
   /// for a lazy answer, and the solution fails when that does.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planPredicate(const ImageTarget &target, const std::vector<CellValue> &args,
-                const bool lazyAnswer) {
+  planPredicate(const ImageTarget &target,
+                const std::vector<ImageArgument> &args, const bool lazyAnswer) {
     const auto &key  = std::get<PredicateKey>(target.blame.key);
     const auto frame = target.member->predicateFrames.find(key);
     if (frame == target.member->predicateFrames.end())
@@ -860,15 +860,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     VortexVM::ImageCallPlan plan;
     std::vector<CellRef> inputs{frame->second};
-    for (const auto &arg : args) {
-      const auto *reference = std::get_if<CellReference>(&arg);
+    for (const auto &[value, from] : args) {
+      const auto *reference = std::get_if<CellReference>(&value);
       // A Boolean is the atom Vprolog writes it as.
-      const auto *truth = std::get_if<bool>(&arg);
+      const auto *truth = std::get_if<bool>(&value);
       const CellRef term =
           reference != nullptr ? reference->cell
           : truth != nullptr
               ? mintCellValue(CellValue{std::string{*truth ? "true" : "false"}})
-              : mintCellValue(arg);
+              : mintCellValue(value);
+      if (from) core().setOrigin(term, *from);
       inputs.push_back(term);
       if (reference != nullptr && holdsVariable(term))
         plan.open.push_back(term);
@@ -956,29 +957,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     auto confined = confine(set, found->second, specs, std::nullopt);
     if (!confined) return confined.error().message;
-    auto armed = arm({}, nullptr);
-    std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
-    std::vector<ModuleId> visiting;
-    const Unwind unwind{*this, armed, nullptr};
-    auto body = instantiateBody(set, found->second, made, visiting);
-    if (body)
-      if (auto refused = makeValueCells(**body))
-        body = std::unexpected(std::move(*refused));
-    std::optional<Fault> uncompiled;
-    if (body) uncompiled = compileImportedPredicates(*body);
-    if (body && !uncompiled) {
-      // A plain run names no binding of this module, so each of its
-      // predicates is made ready.
-      if (auto info = readModuleInfo(vm(), *dims, module))
-        for (const auto &exported : info->exports)
-          if (const auto *key = std::get_if<PredicateKey>(&exported.key);
-              key != nullptr && !uncompiled)
-            uncompiled = compilePredicate(*body, *key);
-    }
-    const auto used = sample(armed, 0);
-    restore(armed, used, nullptr);
+    // A plain run names no binding of this module, so each of its predicates
+    // is made ready.
+    auto body = makeBody(set, found->second, {}, true);
     if (!body) return body.error().message;
-    if (uncompiled) return uncompiled->message;
     for (const auto &member : (*body)->closure)
       member->sandbox = confined->sandbox;
     if (auto failed = runInitializers(*body, {}))
@@ -986,6 +968,48 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     scratch.emplace(module, std::move(*body));
     scratchGrants.emplace(module, std::move(confined->grants));
     return std::nullopt;
+  }
+
+  /// Makes the body of an instance of module @p index of @p set, its
+  /// initializers not run: its own code and that of what it imports, and with
+  /// @p everyPredicate each predicate it exports. The text of that code is held
+  /// to @p budget and vortex.call.max_scratch_bytes alone: it is not what the
+  /// program that calls it made, so the owner's limit on that does not count
+  /// it.
+  [[nodiscard]] Result<std::shared_ptr<InstanceBody>>
+  makeBody(const SetRef &set, const std::size_t index,
+           const BudgetLimit &budget, const bool everyPredicate) {
+    struct CodeText {
+      ArenaManifold &arena;
+      std::size_t start{arena.scratchEnd()};
+      explicit CodeText(ArenaManifold &held) : arena(held) {}
+      CodeText(const CodeText &)            = delete;
+      CodeText &operator=(const CodeText &) = delete;
+      ~CodeText() { arena.exemptScratch(start); }
+    };
+    const CodeText text{arena()};
+    auto armed = arm(budget, nullptr);
+    arena().setScratchLimit(
+        armed.scratchAtEntry +
+        static_cast<std::size_t>(*smaller(
+            budget.scratchBytes,
+            std::optional<std::uint64_t>{limits.callMaxScratchBytes})));
+    const Unwind unwind{*this, armed, nullptr};
+    std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
+    std::vector<ModuleId> visiting;
+    auto body = instantiateBody(set, index, made, visiting);
+    std::optional<Fault> refused;
+    if (body) refused = makeValueCells(**body);
+    if (body && !refused) refused = compileImportedPredicates(*body);
+    if (body && !refused && everyPredicate)
+      if (auto info = readModuleInfo(vm(), *dims, set->modules[index].module))
+        for (const auto &exported : info->exports)
+          if (const auto *key = std::get_if<PredicateKey>(&exported.key);
+              key != nullptr && !refused)
+            refused = compilePredicate(*body, *key);
+    restore(armed, sample(armed, 0), nullptr);
+    if (refused) return std::unexpected(std::move(*refused));
+    return body;
   }
 
   /// Makes the blank cell @p root keeps for each value cell a LinkedValue op
@@ -1116,7 +1140,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// standing until the caller backtracks past the call; a LinkedCall
   /// collects every answer, and its sentinel undoes the callee's writes.
   std::expected<VortexVM::ImageCallPlan, VortexVM::ImageLinkFailure>
-  planImageLink(const CellRef binding, const std::vector<CellValue> &args,
+  planImageLink(const CellRef binding, const std::vector<ImageArgument> &args,
                 const bool lazyAnswer) {
     using Failure = VortexVM::ImageLinkFailure;
     auto target   = imageTarget(binding, args.size());
@@ -1146,9 +1170,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                             .yield      = {},
                             .body       = target->member};
       callee.entryDimension = *entryDim;
+      const auto cells      = cellParameters(core(), image.entry);
       Actuals actuals;
-      for (const auto &arg : args) {
-        actuals.perFormal.push_back({arg});
+      for (std::size_t at = 0; at < args.size(); ++at) {
+        const auto &[value, from] = args[at];
+        // A parameter that is a cell takes the caller's own, by a reference.
+        actuals.perFormal.push_back({at < cells.size() && cells[at] && from
+                                         ? CellValue{CellReference{*from}}
+                                         : value});
         actuals.supplied.push_back(true);
       }
       const Trampoline t = fragmentTrampoline(callee, actuals);
@@ -3345,28 +3374,14 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     auto confined =
         impl.confine(*snapshot, found->second, options.grants, options.sandbox);
     if (!confined) return std::unexpected(std::move(confined.error()));
-    // Every image import and initializer of the closure shares one call
-    // allowance (§6.7, §7.8).
-    auto armed     = impl.arm(options.budget, nullptr);
-    const auto pin = impl.arena().cellCount();
-    std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
-    std::vector<ModuleId> visiting;
-    const Impl::Unwind unwind{impl, armed, nullptr};
-    auto body = impl.instantiateBody(*snapshot, found->second, made, visiting);
-    if (body)
-      if (auto refused = impl.makeValueCells(**body))
-        body = std::unexpected(std::move(*refused));
-    std::optional<Fault> uncompiled;
-    if (body) uncompiled = impl.compileImportedPredicates(*body);
-    const auto used = impl.sample(armed, 0);
-    impl.restore(armed, used, nullptr);
+    // Every image import of the closure shares one call allowance (§6.7,
+    // §7.8).
+    auto body = impl.makeBody(*snapshot, found->second, options.budget, false);
     if (!body) return std::unexpected(std::move(body.error()));
-    if (uncompiled) return std::unexpected(std::move(*uncompiled));
     for (const auto &member : (*body)->closure)
       member->sandbox = confined->sandbox;
     if (auto failed = impl.runInitializers(*body, options.budget)) {
       // The images the import made are garbage now; nothing names them.
-      (void)pin;
       Fault out = fault(FaultKind::InitializationFailed,
                         "an initializer of " + module.hex() +
                             " failed: " + failed->message);
@@ -5501,7 +5516,7 @@ Runtime::createContext(const ContextOptions &options) noexcept {
         });
     w.vm.setImageLinkPlanner([weak = std::weak_ptr<Context::Impl>(impl)](
                                  const CellRef binding,
-                                 const std::vector<CellValue> &arguments,
+                                 const std::vector<ImageArgument> &arguments,
                                  const bool lazyAnswer)
                                  -> std::expected<VortexVM::ImageCallPlan,
                                                   VortexVM::ImageLinkFailure> {

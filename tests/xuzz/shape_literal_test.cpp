@@ -142,6 +142,10 @@ TEST_F(ShapeLiteralTest, EveryLanguageMakesTheCellsVqlMakes) {
       {"-d.tag ?: \"green\""},
       {"+d.tag: 2", "!d.x", "~d.y", "-d.z ?: 4", "*"},
       {"!*", "+d.a.b", "+d.c_1", "-d.2"},
+      {"d.x <=> d.tag"},
+      {"+d.tag := 2"},
+      {"-d.tag := \"red\""},
+      {"d.x <=> d.a.b", "+d.tag", "+d.n := 4", "-d.z ?: 4", "*"},
   };
   for (const auto &rules : shapes) {
     const auto vql = vqlShape(braces({Frontend::Vquery, "VQL"}, rules));
@@ -273,6 +277,227 @@ TEST_F(ShapeLiteralTest, EveryLanguageGivesDefaultsAndOverrides) {
     }
 }
 
+/// A name of a language that keeps values in cells of its own stands for the
+/// cell a call answered, links and all, until it is given another value.
+TEST_F(ShapeLiteralTest, ANameKeepsTheLinksOfTheCellACallAnswered) {
+  struct Program {
+    Frontend language;
+    std::string_view text;
+    std::string_view answer;
+  };
+  constexpr Program programs[]{
+      {Frontend::Vicon, "c := apply(iota(1), { +d.x: 7 })\nreach(c, step(d.x))",
+       "7"},
+      {Frontend::Vicon,
+       "procedure f(c) holds(c, { +d.step: 2 }) end\nf(iota(4))", "true"},
+      {Frontend::Vicon,
+       "holds(if 1 = 1 then iota(4) else iota(2), { +d.step: 2 })", "true"},
+      {Frontend::Vicon,
+       "c := iota(4)\ne := c\nc := 9\nholds(e, { +d.step: 2 })", "true"},
+      // A sum of its content is a new value, and so is another number.
+      {Frontend::Vicon, "c := iota(4)\nc := c + 0\nholds(c, { +d.step: 2 })",
+       "false"},
+      {Frontend::Vicon, "c := iota(4)\nc := 1\nholds(c, { +d.step: 2 })",
+       "false"},
+      // What a routine links is there for every copy.
+      {Frontend::Vicon,
+       "c := iota(1)\nl := apply(c, { *, +d.x: 7 })\nreach(c, step(d.x))", "7"},
+      {Frontend::Vicon,
+       "c := delay apply(iota(1), { +d.x: 7 })\nreach(c, step(d.x)) + c", "8"},
+      {Frontend::Vlace, "let c = iota 4 in holds c { +d.step: 2 }", "true"},
+      {Frontend::Vlace, "let f = fn c => holds c { +d.step: 2 } in f (iota 4)",
+       "true"},
+      {Frontend::Vlace,
+       "case [iota 4, iota 1] of a : b => (if holds a { +d.step: 2 } then "
+       "\"yes\" else \"no\") ; [] => \"none\"",
+       "yes"},
+      {Frontend::Vlace, "let c = iota 4 in holds (c + 0) { +d.step: 2 }",
+       "false"},
+      {Frontend::Vpl, "c ← iota[4]\nholds[c; { +d.step: 2 }]", "1"},
+      {Frontend::Vpl, "c ← iota[4]\ne ← c + 0\nholds[e; { +d.step: 2 }]", "0"},
+      {Frontend::Vpl, "c ← apply[iota[1]; { +d.x: 7 }]\nreach[c; step[d.x]]",
+       "7"},
+      {Frontend::Vagent,
+       "agent Ask {\n  var got: Bool := false\n  on Initialize { let c := "
+       "iota(4)\n got := holds(c, { +d.step: 2 }) }\n}",
+       "true"},
+  };
+  for (const auto &[language, text, answer] : programs) {
+    const auto source = withLibrary(language, text);
+    EXPECT_EQ(plain(ask(language, source)), answer) << source;
+  }
+}
+
+/// The links a cell has cross from module to module with it, through a
+/// language that keeps it in a cell of its own.
+TEST_F(ShapeLiteralTest, TheLinksCrossThroughAModuleThatKeepsTheCell) {
+  add("keep.icn", "import \"std:shape\" (apply)\n"
+                  "import \"sys:array\" (iota)\n"
+                  "procedure keep(c) { e := c; e } end\n"
+                  "procedure give(n) apply(iota(1), { +d.x: n }) end\n0\n");
+  file("lib:keep");
+  add("hold.vlace", "hold c = let e = c in e;\n");
+  file("lib:hold");
+  add("same.pl", "same(C, C).\n");
+  file("lib:same");
+  std::filesystem::remove(library_ / "keep.icn");
+  std::filesystem::remove(library_ / "hold.vlace");
+  std::filesystem::remove(library_ / "same.pl");
+  const Case cases[]{
+      {Frontend::Vquery,
+       "import \"std:shape\" (holds, has_value); import \"sys:array\" (iota); "
+       "import \"lib:keep\" (keep); "
+       "return holds(keep(iota(4)), has_value(\"d.step\", 2))",
+       "true"},
+      {Frontend::Vquery,
+       "import \"std:shape\" (holds, has_value); import \"sys:array\" (iota); "
+       "import \"lib:hold\" (hold); "
+       "return holds(hold(iota(4)), has_value(\"d.step\", 2))",
+       "true"},
+      {Frontend::Vicon,
+       "import \"std:shape\" (holds)\nimport \"sys:array\" (iota)\n"
+       "import \"lib:same\" (same)\n"
+       "holds(same(iota(4), _), { +d.step: 2 })",
+       "true"},
+      {Frontend::Vquery,
+       "import \"lib:hold\" (hold); import \"sys:array\" (iota); "
+       "return hold(iota(4))/+d.step",
+       "2 3 4"},
+  };
+  expectAll(cases);
+}
+
+/// A call that gathers its callee's answers undoes what the callee made to
+/// find the next one. The cells it linked are answered again, linked as they
+/// were when each was answered.
+TEST_F(ShapeLiteralTest, GatheredAnswersKeepTheirLinks) {
+  add("made.icn",
+      "import \"std:shape\" (apply, reach, step)\n"
+      "import \"sys:array\" (iota)\n"
+      "procedure one(n) apply(iota(1), { +d.x: n }) end\n"
+      "procedure many(n) apply(iota(1), { +d.x: 1 to n }) end\n"
+      "procedure moves(n) { c := iota(1); apply(c, { +d.x: 1 to n }) } end\n"
+      "procedure walk(n) { c := iota(n); c | reach(c, step(d.step)) } end\n"
+      "procedure back(n) { c := iota(3); e := (c | reach(c, step(d.step))); "
+      "apply(e, { *, +d.x: 1 to n }) } end\n"
+      "procedure far(n) { c := iota(3); e := reach(c, step(d.step)); c | "
+      "{ apply(e, { *, +d.x: 1 to n }); c } } end\n"
+      "procedure ring() { c := iota(2); reach(c, step(d.step)) | c | "
+      "reach(c, step(d.step)) | apply(c, { *, +d.z: 4 }) | "
+      "reach(c, step(d.step)) } end\n"
+      "procedure under(c) apply(iota(1), { +d.up: c }) end\n"
+      "procedure on(c) apply(c, { *, +d.x: 7 }) end\n0\n");
+  file("lib:made");
+  add("told.pl", ":- import(\"std:shape\", [apply]).\n"
+                 ":- import(\"sys:array\", [as(iota, iota, \"Int -> _\")]).\n"
+                 "one(N, C) :- iota(1, A), apply(A, { +d.x: N }, C).\n"
+                 "some(C) :- one(1, C).\nsome(C) :- one(2, C).\n"
+                 "pair(N, p(C, D)) :- one(N, C), M is N + 1, one(M, D).\n"
+                 "all(L) :- findall(C, some(C), L).\n");
+  file("lib:told");
+  std::filesystem::remove(library_ / "made.icn");
+  std::filesystem::remove(library_ / "told.pl");
+  const auto vql = [](const std::string_view names,
+                      const std::string_view body) {
+    return withLibrary(Frontend::Vquery, std::format("{}; {}", names, body));
+  };
+  const auto made = [&](const std::string_view name,
+                        const std::string_view body) {
+    return vql(std::format("import \"lib:made\" ({})", name), body);
+  };
+  const auto one    = made("one", "return one(5)/+d.x");
+  const auto many   = made("many", "return many(3)/+d.x");
+  const auto moves  = made("moves", "return moves(3)/+d.x");
+  const auto walk   = made("walk", "return walk(4)/+d.step");
+  const auto length = made("walk", "return count(walk(3000))");
+  // What was written since the last answer was given is seen in the next.
+  const auto back = made("back", "return back(2)/+d.x");
+  const auto far  = made("far", "return far(2)/+d.step/+d.x");
+  const auto ring = made("ring", "return ring()/+d.z");
+  // A cell from before the call is linked to the one the call made, and what
+  // the call changed about it is undone.
+  const auto under = made("under", "return under(iota(1))/+d.up/-d.up");
+  const auto on    = made("on", "return on(iota(1))/+d.x");
+  const auto some  = vql("import \"lib:told\" (some)", "return some(_)/+d.x");
+  const Case cases[]{
+      {Frontend::Vquery, one, "5"},
+      {Frontend::Vquery, many, "1 2 3"},
+      {Frontend::Vquery, moves, "1 2 3"},
+      {Frontend::Vquery, walk, "2 3 4 3 4 4"},
+      {Frontend::Vquery, length, "3000"},
+      {Frontend::Vquery, back, "1 2 1 2 1 2"},
+      {Frontend::Vquery, far, "1 2 1 2"},
+      {Frontend::Vquery, ring, "4"},
+      {Frontend::Vquery, under, "1"},
+      {Frontend::Vquery, on, ""},
+      {Frontend::Vquery, some, "1 2"},
+      {Frontend::Vlace,
+       "import \"lib:made\" (one \"Int -> _\");\n"
+       "import \"std:shape\" (holds);\nholds (one 5) { +d.x: 5 }\n",
+       "true"},
+      {Frontend::Vpl,
+       "import 'lib:made' (many)\nimport 'std:shape' (reach step)\n"
+       "reach[many[3]; step[d.x]]\n",
+       "1 2 3"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:told\", [pair]).\n:- import(\"std:shape\", "
+       "[holds]).\n?- pair(5, p(A, B)), holds(A, { +d.x: 5 }, true), "
+       "holds(B, { +d.x: 6 }, Y).\n",
+       "true"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:told\", [all]).\n:- import(\"std:shape\", "
+       "[holds]).\n?- all([A, B]), holds(A, { +d.x: 1 }, true), "
+       "holds(B, { +d.x: 2 }, Y).\n",
+       "true"},
+  };
+  expectAll(cases);
+}
+
+/// A logic variable bound to a cell is no link of it: a shape does not see
+/// one, and one that is closed does not cut it.
+TEST_F(ShapeLiteralTest, AClosedShapeLeavesTheVariableBoundToTheCell) {
+  const auto held = [](const std::string_view body) {
+    return withLibrary(Frontend::Vprolog, body);
+  };
+  const auto kept = held("ask(C) :- iota(1, C), "
+                         "apply(C, { +d.x: 7, -d.back: 5 }, _).\n?- ask(Y).");
+  const auto back =
+      held("ask(Y) :- iota(1, C), apply(C, { +d.x: 7, -d.back: 5 }, _), "
+           "reach(C, -d.back, Y).\n?- ask(Y).");
+  const auto none =
+      held("ask(Y) :- iota(1, C), holds(C, { !* }, Y).\n?- ask(Y).");
+  constexpr auto prolog = Frontend::Vprolog;
+  const Case cases[]{
+      {prolog, kept, "1"}, {prolog, back, "5"}, {prolog, none, "true"}};
+  expectAll(cases);
+}
+
+/// A dimension stands for the path of one step along it.
+TEST_F(ShapeLiteralTest, ReachTakesADimension) {
+  constexpr std::pair<Frontend, std::string_view> programs[]{
+      {Frontend::Vquery, "return reach(apply(iota(1), { +d.x: 7 }), \"d.x\")"},
+      {Frontend::Vicon, "reach(apply(iota(1), { +d.x: 7 }), d.x)"},
+      {Frontend::Vprolog, "ask(Y) :- iota(1, C), apply(C, { +d.x: 7 }, D), "
+                          "reach(D, d.x, Y).\n?- ask(Y)."},
+      {Frontend::Vlace, "case reach (apply (iota 1) { +d.x: 7 }) d.x of "
+                        "[] => 0 ; x : _ => x"},
+      {Frontend::Vpl, "reach[apply[iota[1]; { +d.x: 7 }]; d.x]"},
+      {Frontend::Vagent,
+       "agent Ask {\n  var got: Int := 0\n  on Initialize { got := "
+       "reach(apply(iota(1), { +d.x: 7 }), d.x) }\n}"},
+  };
+  for (const auto &[language, text] : programs) {
+    const auto source = withLibrary(language, text);
+    EXPECT_EQ(plain(ask(language, source)), "7") << source;
+  }
+  for (const std::string_view other : {"{ +d.x }", "5", "\"\""})
+    EXPECT_THAT(ask(Frontend::Vicon,
+                    withLibrary(Frontend::Vicon,
+                                std::format("reach(iota(1), {})", other))),
+                HasSubstr("error: "))
+        << other;
+}
+
 /// What each language's own grammar makes of the braces and of the names.
 TEST_F(ShapeLiteralTest, ViconBracesAreABlockOrAShape) {
   constexpr auto icon = Frontend::Vicon;
@@ -391,6 +616,7 @@ TEST_F(ShapeLiteralTest, VplDimensionsStayAxes) {
       {array, way, "7"},
       {array, "3-1", "2"},
       {array, "3 ⍳ d.step", "1 2 3"},
+      {array, "+/ 3 ⍳ -d.x", "6"},
       {array, "{ 3 }",
        "error: Compilation error: Braces hold a shape, and this one names no "
        "dimension and no wildcard at line 1, column 1"},
@@ -424,13 +650,44 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
   const auto field = number("let r := R { d: 7 }\n got := r.d");
   const auto block = number("got := { let x := 3\n x * 2 }");
   const auto named = number("let d := 3\n got := 3");
-  const auto bare  = truth("def s(v: Int): Cell { +d.step: v }", "true");
+  // A field may start with one.
+  const auto starts = with("var got: Bool := false\n"
+                           "  var kept: Cell := { +d.step: 2 }",
+                           "got := holds(iota(4), kept)");
+  const auto along  = with("var got: Int := 0\n  var way: Cell := -d.x",
+                           "got := reach(apply(iota(1), { -d.x: 7 }), way)");
+  const auto later  = withLibrary(
+      Frontend::Vagent,
+      "event Next\nagent Ask {\n  var got: Bool := false\n"
+       "  var kept: Cell := { +d.step: 2 }\n  on Initialize { emit Next{} }\n"
+       "  on Next { got := holds(iota(4), kept) }\n}");
+  // So may a skill's, which its members then read and write.
+  const auto skill = [](const std::string_view first) {
+    return withLibrary(
+        Frontend::Vagent,
+        std::format("capacity Look {{ def seen(): Bool }}\n"
+                    "skill Eye implements Look {{\n"
+                    "  var kept: Cell := {{ +d.step: 2 }}\n"
+                    "  def seen(): Bool {{ {} holds(iota(4), kept) }}\n}}\n"
+                    "agent Ask {{\n  var got: Bool := false\n"
+                    "  install Eye()\n  uses Look\n"
+                    "  on Initialize {{ got := Look.seen() }}\n}}",
+                    first));
+  };
+  const auto owned   = skill("");
+  const auto rewrote = skill("kept := { +d.step: 3 }\n");
+  const auto bare    = truth("def s(v: Int): Cell { +d.step: v }", "true");
   const Case cases[]{
       {agent, answered, "true"},
       {agent, lines, "true"},
       {agent, code, "false"},
       {agent, field, "7"},
       {agent, block, "6"},
+      {agent, starts, "true kept"},
+      {agent, along, "7 way"},
+      {agent, later, "true kept"},
+      {agent, owned, "true"},
+      {agent, rewrote, "false"},
       {agent, named,
        "error: 7:23: InvalidIdentifier: 'd' is reserved: d.NAME is the "
        "dimension of that name; declarations and bindings may not shadow it"},
@@ -439,20 +696,32 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
   expectAll(cases);
 }
 
-/// Pivots and computed dimensions are VQL's, and the others say so.
-TEST_F(ShapeLiteralTest, OnlyVqlComputesDimensions) {
+TEST_F(ShapeLiteralTest, APivotAndAComputedRuleGoOneWay) {
+  const auto refused = [&](const Writer &writer, const std::string_view rule) {
+    const auto shape = braces(writer, {rule, "!d.y"});
+    return ask(writer.language,
+               writer.language == Frontend::Vprolog
+                   ? std::format("made({}).\n?- true.", shape)
+               : writer.language == Frontend::Vagent
+                   ? std::format("module app:ask\nagent Ask {{\n"
+                                 "  on Initialize {{ let s := {} }}\n}}",
+                                 shape)
+                   : shape);
+  };
   for (const auto &writer : kWriters) {
-    const auto shape = braces(writer, {"+d.x := 1", "!d.y"});
-    EXPECT_THAT(ask(writer.language,
-                    writer.language == Frontend::Vprolog
-                        ? std::format("made({}).\n?- true.", shape)
-                    : writer.language == Frontend::Vagent
-                        ? std::format("module app:ask\nagent Ask {{\n"
-                                      "  on Initialize {{ let s := {} }}\n}}",
-                                      shape)
-                        : shape),
-                HasSubstr("only VQL has computed dimensions"))
-        << writer.name;
+    SCOPED_TRACE(writer.name);
+    EXPECT_THAT(refused(writer, "!d.x := 1"),
+                HasSubstr("the shape rule '!d.x' says there is no link, so it "
+                          "has no value"));
+    EXPECT_THAT(refused(writer, "~d.x := 1"),
+                HasSubstr("goes both ways; a computed dimension goes one"));
+    EXPECT_THAT(refused(writer, "!d.x <=> d.z"),
+                HasSubstr("goes along no other dimension"));
+    EXPECT_THAT(refused(writer, "d.x <=> -d.z"),
+                HasSubstr("a pivot names two dimensions, not a way along "
+                          "either: '-d.z'"));
+    EXPECT_THAT(refused(writer, "d.x <=> 1"),
+                HasSubstr("goes along another dimension, written after it"));
   }
 }
 

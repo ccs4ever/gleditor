@@ -3,6 +3,7 @@
 #include "../scalar.hpp"
 #include "../vortex/vortex_vm.hpp"
 #include "../zigzag/arena_manifold.hpp"
+#include "kept_values.hpp"
 #include "meta.hpp"
 #include "module.hpp"
 #include "records.hpp"
@@ -196,6 +197,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   auto &arena = ctx.arena;
   auto &core  = ctx.core;
   auto &vm    = ctx.vm;
+  const KeptValues kept(vm);
 
   fault_.clear();
   notes_.clear();

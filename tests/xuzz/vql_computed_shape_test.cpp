@@ -282,11 +282,12 @@ TEST_F(VQLComputedShapeTest, ANonScalarOrAHandleRefusesByName) {
   EXPECT_THAT(
       refusal("let $s := { +d.mark := $held } return $s"),
       AllOf(HasSubstr("computed shape rule 'd.mark'"), HasSubstr("handle")));
-  // A shape literal and a closure are not values either.
+  // A shape literal is not a value either; a function answers for each cell.
   EXPECT_THAT(refusal("let $s := { +d.mark := { +d.tag } } return $s"),
-              HasSubstr("route (b)"));
-  EXPECT_THAT(refusal("let $s := { +d.mark := \\(x) x } return $s"),
-              HasSubstr("route (b)"));
+              HasSubstr("has a shape as its value"));
+  EXPECT_THAT(refusal("let $s := { +d.mark := \\(x) x }; "
+                      "return ##/d.items[$s]"),
+              HasSubstr("a function answers the rule"));
   // Only a name is known to hold a handle while the shape is compiled. A
   // handle reached through a path has no scalar content and is copied as the
   // empty text it reads as, exactly as a plain `d.x: expr` target is: pinned so
@@ -313,23 +314,24 @@ TEST_F(VQLComputedShapeTest, AnUnboundNameIsNotABinder) {
       stat.tryExecute("let $s := { +d.mark: $nobody } return $s").has_value());
 }
 
-TEST_F(VQLComputedShapeTest, ARuleThatReadsTheCandidateNeedsRouteB) {
-  // It still makes a shape (a dynamic view takes it) but no reader takes it.
+TEST_F(VQLComputedShapeTest, ARuleThatReadsTheCandidateIsNoTestHere) {
+  // It makes a shape, which a view and std:shape take, but the opcodes that
+  // read a shape run no function.
   const auto handle = handleOf("{ +d.label := ./value() }");
   stat.setVariable("held", handle);
   const auto holds = refusal("return ##/d.items[$held]");
   EXPECT_THAT(holds, HasSubstr("computed rule 'd.label'"));
-  EXPECT_THAT(holds, HasSubstr("route (b)"));
+  EXPECT_THAT(holds, HasSubstr("a function answers the rule"));
   stat.setVariable("subj", std::vector<CellRef>{a});
   const auto applied = refusal("apply_shape($subj, $held)");
-  EXPECT_THAT(applied, HasSubstr("route (b)"));
+  EXPECT_THAT(applied, HasSubstr("a function answers the rule"));
   const auto projected = refusal("project($subj, $held)");
-  EXPECT_THAT(projected, HasSubstr("route (b)"));
+  EXPECT_THAT(projected, HasSubstr("a function answers the rule"));
   // The same refusal where another engine's opcode reads the cells.
   runtime.setVariable("subj", std::vector<CellRef>{a});
   runtime.setVariable("held", handle);
   EXPECT_THAT(refusal(runtime, "apply_shape($subj, $held)"),
-              HasSubstr("route (b)"));
+              HasSubstr("a function answers the rule"));
 }
 
 TEST_F(VQLComputedShapeTest, ARuleMadeInALoopOrAFunctionKeepsItsRefusal) {
@@ -339,11 +341,12 @@ TEST_F(VQLComputedShapeTest, ARuleMadeInALoopOrAFunctionKeepsItsRefusal) {
       "for $i in $items let $s := { +d.mark := $n + 1 } return $s");
   ASSERT_EQ(handles.size(), 2u);
   stat.setVariable("held", handles.front());
-  EXPECT_THAT(refusal("return ##/d.items[$held]"), HasSubstr("route (b)"));
+  EXPECT_THAT(refusal("return ##/d.items[$held]"),
+              HasSubstr("a function answers the rule"));
   runtime.setVariable("subj", std::vector<CellRef>{a});
   runtime.setVariable("held", handles.front());
   EXPECT_THAT(refusal(runtime, "apply_shape($subj, $held)"),
-              HasSubstr("route (b)"));
+              HasSubstr("a function answers the rule"));
 }
 
 // -- witnesses

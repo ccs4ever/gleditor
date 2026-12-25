@@ -219,15 +219,9 @@ void VQLEngine::publishShapes(ShapeTable shapes,
   std::unordered_set<zigzag::CellRef> named(results.begin(), results.end());
   for (const auto &[name, cells] : env_)
     named.insert(cells.begin(), cells.end());
-  // The computed rules of a view are keyed by the view cell, which a handle a
-  // caller keeps names after a later query has run, so they live as long as
-  // that cell does; shapes and lenses live as long as a variable or a result
-  // names them.
-  std::erase_if(shapes, [&](const auto &entry) {
-    if (std::holds_alternative<ComputedViewRules>(entry.second))
-      return !arena().contains(entry.first);
-    return !named.contains(entry.first);
-  });
+  // Shapes and lenses live as long as a variable or a result names them.
+  std::erase_if(
+      shapes, [&](const auto &entry) { return !named.contains(entry.first); });
   std::unordered_map<zigzag::CellRef, zigzag::ArenaManifold::ReleaseEpoch>
       epochs;
   for (const auto &entry : shapes) {

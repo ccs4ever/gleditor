@@ -123,6 +123,64 @@ TEST(ModuleMeshAdmissionTest, AModuleBackedActorIsPinnedByProgramRef) {
             ActorError::NotAuthorized);
 }
 
+// An actor's allowance of text is for what its program makes. The code of the
+// modules it calls into does not count, whoever's executor makes them ready.
+TEST(ModuleMeshAdmissionTest, AModulesCodeIsNoPartOfAnActorsAllowance) {
+  // What is left of it when the code comes, which is longer.
+  constexpr std::size_t kLeft = 8;
+  Published published;
+  auto &f             = published.f;
+  auto options        = zigzag::vortex::mesh::ActorOptions{};
+  options.makeContext = [&f](const zigzag::Manifold *,
+                             const xanadu::SpanReader *) {
+    // The fixture owns it.
+    return std::shared_ptr<zigzag::vortex::WorkerContext>(
+        std::shared_ptr<void>{}, &f.worker);
+  };
+  MeshActorRuntime runtime("worker", 1, options);
+  Fingerprint identity;
+  runtime.trustNode("requester", identity);
+  runtime.setAuthorizer([&](const Fingerprint &, const ActorMessage &request) {
+    auto grant            = grantFor(request.programRef);
+    grant.maxInstructions = 10'000'000;
+    grant.maxCells        = 1'000'000;
+    grant.maxOutputBytes  = 1024;
+    return std::expected<ActorGrant, ActorError>(grant);
+  });
+  std::size_t code = 0;
+  std::string refused;
+  bool fits    = false;
+  bool stopped = false;
+  runtime.setExecutor([&](const ActorExecution &,
+                          zigzag::vortex::WorkerContext &context)
+                          -> std::expected<std::string, ActorError> {
+    auto &arena = context.arena;
+    (void)arena.intern(
+        std::string(*arena.scratchLimit() - arena.scratchBytes() - kLeft, 'x'));
+    const auto start  = arena.scratchEnd();
+    const auto module = findModuleByPath(context.core, "lib:add");
+    if (!module) return std::unexpected(ActorError::ExecutionFailed);
+    refused = context.vm.preparePlainImage(*module).value_or("");
+    code    = arena.scratchEnd() - start;
+    (void)arena.intern(std::string(kLeft, 'x'));
+    fits = true;
+    try {
+      (void)arena.intern("x");
+    } catch (const zigzag::BudgetExhausted &) {
+      stopped = true;
+    }
+    return "ok";
+  });
+  const auto pid = runtime.spawn(identity, spawnOf("program"), wall);
+  ASSERT_TRUE(pid);
+  ASSERT_TRUE(runtime.wake(*pid));
+  ASSERT_TRUE(runtime.pumpOne(wall));
+  EXPECT_EQ(refused, "");
+  EXPECT_GT(code, kLeft);
+  EXPECT_TRUE(fits);
+  EXPECT_TRUE(stopped) << "what the program makes still counts";
+}
+
 // The job path still decodes as an ImmutableJob, pinned by its artifact's
 // hash; a module id in its place is not a job.
 TEST(ModuleMeshAdmissionTest, TheJobPathStillDecodesAsAnImmutableJob) {

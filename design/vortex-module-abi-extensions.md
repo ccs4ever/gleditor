@@ -1430,12 +1430,13 @@ cursor, as a live image call in the cell table `imageCalls_`, which choice point
 other restored tables, so backtracking into a callee's choice point makes its call live again. A
 callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth` allows,
 counted together with activation frames; code from an image that is still running is entered again
-only by a call that collects its answers (below). An argument may hold several values, or none (amended 2026-12-23, owner's choice): the callee
-is called once for each combination of the arguments' values, the last argument's varying fastest,
-as goal-directed evaluation resumes its last generator first. The combinations still to run wait on
-a choice point whose alternative is the call's op, which the callee's exhaustion lands on; they are
-kept by that choice point's identity outside the snapshots (`imageCallResumes_`). An argument with
-no value calls nothing: the hand-back form fails and the collecting form answers an empty stream.
+only by a call that collects its answers (below). An argument may hold several values, or none
+(amended 2026-12-23, owner's choice): the callee is called once for each combination of the
+arguments' values, the last argument's varying fastest, as goal-directed evaluation resumes its last
+generator first. The combinations still to run wait on a choice point whose alternative is the
+call's op, which the callee's exhaustion lands on; they are kept by that choice point's identity
+outside the snapshots (`imageCallResumes_`). An argument with no value calls nothing: the hand-back
+form fails and the collecting form answers an empty stream.
 
 **Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114, the
 same operands) succeeds once per answer: each value the callee yields reaches the caller as a
@@ -1447,9 +1448,10 @@ rest, so a generator runs only as far as its answers are read. `LinkedCall` coll
 sentinel whose alternative is the goal sentinel, keeps each answer aside (outside the choice
 snapshots) and backtracks for the next, and when the callee is exhausted the sentinel has undone the
 callee's writes and the answers go to the caller as one stream, with no cap beyond the run's own
-budgets. A value naming a cell the callee made is made again when it is a term (see compound values
-below), and refused otherwise, because that cell is gone with its writes. VPL and VLACE take a
-stream as a value, so they use this form, as VQL does wherever it needs the whole stream.
+budgets. A value naming a cell the callee made is made again when it is a term or has links (see
+compound values and linked cells below), and refused otherwise, because that cell is gone with its
+writes. VPL and VLACE take a stream as a value, so they use this form, as VQL does wherever it needs
+the whole stream.
 
 **Collections that outlive backtracking** (amended 2026-12-23, owner's choice). The caller's side of
 the hand-back is two rows under the same extension. `Collect` (row 115; in: the end op as a control
@@ -1461,11 +1463,12 @@ the kept cells as a stream; mode 1: how many; mode 2: a copy of each kept term a
 kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end;
 when the limit is met, `Keep` cuts to the sentinel and backtracks to it at once. A kept cell made
 after the sentinel is gone with everything else made there, so `Keep` also records the value it
-held, which is minted again; one that held no value is refused. VQL lowers a path step that calls a
-linked generator as a stage of its fused nest: a choice point past the stage, a `LinkedCallEach`,
-the later stages over its one-item answer, and a `Fail` for the next answer, all inside a `Collect`
-whose `Keep` takes what the last stage yields. `count()` after it keeps only the count, and
-`first()` of such a path sets a limit of one, so a generator runs only as far as the path reads.
+held, and its links, which are made again; one that held neither is refused. VQL lowers a path step
+that calls a linked generator as a stage of its fused nest: a choice point past the stage, a
+`LinkedCallEach`, the later stages over its one-item answer, and a `Fail` for the next answer, all
+inside a `Collect` whose `Keep` takes what the last stage yields. `count()` after it keeps only the
+count, and `first()` of such a path sets a limit of one, so a generator runs only as far as the path
+reads.
 
 **Plain runs** (amended 2026-12-23, owner's choice of a scratch instance). A plain run has no
 instance whose image an image callee could run in. Its frontend lowers the call as a module build
@@ -1553,8 +1556,8 @@ a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.
 - **VLACE** converts at the call, both as caller and as callee: an evaluated constructor value is
   the term of its name and fields, and a term is the constructor of its name and arity (`Cons` and
   `Nil` are `.` and `[]`). A nullary constructor other than `Nil` crosses as its name and comes back
-  as a string, since a term of no arguments is an atom. An unbound variable and a closure cross
-  as they are.
+  as a string, since a term of no arguments is an atom. An unbound variable and a closure cross as
+  they are.
 - **VPL** spreads a list into its rank and holds any other compound answer, and a list inside a
   list, as an enclosed box. An unbound variable stops the run.
 - Where the callee takes a lazy value, VLACE converts it a layer at a time, as it is read, and a
@@ -1678,8 +1681,8 @@ what a VQL closure already is.
 | VLACE    | any function                                                            | as any function, curried            |
 | Vicon    | the name of a procedure or an import, which a variable may hold         | `f(x)`, with `f` a variable         |
 | Vprolog  | a predicate's name, or a goal that lacks its last arguments             | `call(F, X, Y)`, `maplist(F, L, M)` |
-| VPL      | the name of an import, `map[f; 1 2 3]`; a verb alone, `fold[+; 0; v]`   | `⍺⍺ ⍵`, `⍺ ⍺⍺ ⍵`, `⍺⍺¨ ⍵`, `f[x]`   |
-| VAgent   | the name of an import, or of a `def` that changes nothing               | `f(x)`, with `f: (Int) -> Int`      |
+| VPL      | braces, `{⍵ + n}`; the name of an import; a verb alone, `fold[+; 0; v]` | `⍺⍺ ⍵`, `⍺ ⍺⍺ ⍵`, `⍺⍺¨ ⍵`, `f[x]`   |
+| VAgent   | the name of an import, or of a `def`, which may change plain fields     | `f(x)`, with `f: (Int) -> Int`      |
 
 A signature says which parameter is a function; VLACE publishes it from the type it inferred. A
 predicate passed where the function answers a `Bool` may say so by holding or failing. Code that
@@ -1694,33 +1697,80 @@ verb may: with one argument or two, in brackets, under `¨`, `/`, `\` and `∘.`
 or answer. An answer of several values is a rank, and under an adverb one answer is the element and
 several are a list. Such a module publishes a signature, with a function parameter for each, when
 every call of one passes as many arguments. Brackets after a single value call the function it
-holds, `(adder 2)[5]`, since a single value has nothing to index.
+holds, `(adder 2)[5]`, since a single value has nothing to index. A function in braces (added
+2026-12-25) is a closure over a frame of its own, which has every cell its code writes and is given
+the values of the names it reads, a vector or a matrix as a list; its code is compiled once for each
+shape of its arguments, as a module's is (`vpl-array-language.md` §3.1).
 
 An agent writes the type of a function as `(Int, Int) -> Int`. A local holds one, a `def` takes and
 answers one, and nothing that outlives the turn stores one. The name of a `def` or an import is that
-function wherever a value may stand. What a function changes is undone when a caller that collects
-its answers has them, so a `def` that sets a field, tells or emits is refused as a value.
+function wherever a value may stand. A condition calls one as it calls an import, inside a `Collect`
+that undoes what it changed (amended 2026-12-25).
+
+**What a `def` called back changes** (amended 2026-12-25, owner's choice; it was refused before). A
+function's body runs inside a `Collect`, which undoes what it wrote once it has answered. A field of
+the agent that the `def` gives a number, a `Bool` or a string keeps it all the same, as a printed
+line stays printed: the turn holds the value outside the arena (`vagent/kept_values.hpp`), behind
+the services `agent-keep` and `agent-kept` of `HostRequest`. Before an agent calls out it hands over
+the fields that the `def`s it passes on may change, such a `def` takes them when it is called and
+hands them back when it answers, and once the call has answered the agent takes them and writes them
+itself, so a turn that fails leaves the fields as they were. A call in a condition takes nothing
+back. An agent that passes on no such `def` asks for neither service. A `def` that makes cells or
+gives a field a list is refused as a value, since the links would be undone, and so is an effect. A
+call that is given a function answers in full, so that nothing is left to call the `def` later.
 
 **A function, a shape or a path as an answer** (added 2026-12-24). A collecting call undoes its
 callee, and with it the cells of a closure, a shape or a path the callee made. `Keep` and the
 collecting `LinkedCall` copy these out as they do a term, a closure with what it captured, and make
 them again (`kept_term.hpp`); one that was there before the call stays the cell it is.
 
+**What a Vprolog predicate takes and answers** (added 2026-12-25). A predicate declares its types as
+terms, not as text, one for each argument, and the last one is its answer:
+
+```prolog
+:- signature(adder(int, (int -> int))).
+adder(N, plus(N)).
+plus(N, X, Y) :- Y is X + N.
+```
+
+The types are `int`, `float`, `bool`, `str`, a variable for any value, `[T]`, `(T, U)`, a
+constructor type by its name in quotes, and `(T, U -> V)` or `([] -> V)` for a function. The answer
+may be `many(T)` or `maybe(T)`. The module publishes this as the `abi.signature` of the arguments
+before the last and an answer, so an importer writes `adder(2)` and no type. Where the answer is
+declared a function, each clause ends by making the goal it has there that function, unless another
+module already did. Callers inside the program get the function too, and `call/N` takes it. A
+function inside an answer, `[(int -> int)]` or a function that answers one, is refused by name, and
+so is a declaration that no clause follows. A name exported at several arities is still called by
+its arguments alone. An import may be typed the same way, by a text as before or by terms,
+`as(map, map((int -> int), [int], [int]))`, whose last is the answer.
+
+**A cell with links as an answer** (added 2026-12-25). `Keep` and the collecting `LinkedCall` copy a
+cell the callee linked with every cell its links lead to that the callee made, and link the copies
+as those were, on every dimension but the engine's own; so `one(5)/+d.x` finds what `one` linked,
+whoever calls it, and so do an argument of a term, an answer of `findall/3` and what a function
+captured. Each answer is as it was when it was given. Answers that share cells share the copies, so
+the cells of one chain, answered one after another, are one chain still, but a chain that changed
+between two answers is copied for each. To tell, the arena journals the cells written while such a
+collection is open (`ArenaManifold::watchWrites`), and a chain of which none was written is not
+looked at again: answering its `n` cells takes `n` steps and not `n²`. A cell from before the call
+is not copied. It is linked to the copies where its own end is free, which is what a link to it made
+by the callee needs; the first answer that names it has it when several do. Any other change to it
+is undone with the rest of the call.
+
 **Shapes and paths in every language** (added 2026-12-24). A shape or a path is a value a language
 passes whole: its handle has a `+d.grab` link to itself, which is how each of them already told a
 term or a closure from a number. `std:shape` publishes signatures, so an agent has a `Bool` from
 `holds` and a `Cell` from the rest. A routine that follows the links of a cell needs the cell and
 not a copy of its value, so what one import answers straight to another, `holds (iota 4) s`, goes as
-the cell it is in every language; a name bound to it in between holds its value in VLACE, VPL and
-Vicon.
+the cell it is in every language, and so does what a name was bound to in between (runtime design
+§7.2, `origin.hpp`).
 
 **Mesh jobs** (added 2026-12-24). A worker runs a source job in a module context over the job's
 snapshot, so a program there may import any module the snapshot holds. A module it does not hold, or
 one that is revoked, is refused by name; the job's cycle limit counts the callees' steps too. A
 compound answer crosses whole in every language, an agent's variable that holds nothing reads apart
 from one that holds an empty text, a shape or a path reads as `<shape>` or `<path>`, and a function
-is refused as a result. The messages between peers
-are as they were.
+is refused as a result. The messages between peers are as they were.
 
 **Texts in a stored module** (fixed 2026-12-24). A store takes a new cell's text for the value it
 spells, so a module's text `"42"`, or an export named `yes`, came back from one as a number or a
@@ -2529,17 +2579,19 @@ longer when a module is built.
 ### 18.3 Languages that hold a value as a cell's content
 
 Vicon and VAgent keep a variable's value as the content of its cell, so a term or a lazy value is
-there as a reference to it. The mode operand of `Force` and `ForceDeep` takes three more bits:
+there as a reference to it. The mode operand of `Force` and `ForceDeep` takes four more bits:
 
 | Bit | Name              | Meaning                                                                              |
 | --- | ----------------- | ------------------------------------------------------------------------------------ |
 | 2   | `lazyHeldOperand` | an operand that holds a reference stands for what it names                           |
 | 4   | `lazyHeldResult`  | the result is written the same way: a scalar as itself, anything else as a reference |
 | 8   | `lazyKeep`        | nothing is evaluated: the value as it is, a scalar in a cell of its own              |
+| 16  | `lazyNamesOrigin` | with `lazyHeldResult`: a scalar names the cell it was in, as an answer's copy does   |
 
 With `lazyKeep` one `Force` may have several results, each given the value. That is how the body of
 a delayed expression opens the locals its ops write the content of, since a frame's locals start as
-registers that name no cell.
+registers that name no cell. What a copy names is in `vortex-hyperstructural-runtime.md` §7.2
+(`std:shape`).
 
 ### 18.4 A lazy value from another module
 

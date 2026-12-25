@@ -51,7 +51,9 @@ TEST(VortexShapeVocabularyTest, TheCanonicalDimensionNamesLiveInVortex) {
   EXPECT_EQ(shapeNestedDimension, "d.vortex.nested");
   EXPECT_EQ(shapeLateDimension, "d.vortex.late");
   EXPECT_EQ(shapeViaDimension, "d.vortex.via");
+  EXPECT_EQ(shapeFunctionDimension, "d.vortex.fn");
   EXPECT_EQ(shapeKindDefault, "default");
+  EXPECT_EQ(viewOfDimension, "d.vortex.of");
 
   const ShapeLimits defaults;
   EXPECT_EQ(defaults.maxRules, defaultShapeMaxRules);
@@ -75,7 +77,7 @@ TEST(VortexShapeVocabularyTest, EnsureAndFindNameOneSetOfCells) {
   ASSERT_TRUE(foundShape);
   ASSERT_TRUE(foundPath);
   EXPECT_EQ(foundView->marker, view.marker);
-  EXPECT_EQ(foundView->rule, view.rule);
+  EXPECT_EQ(foundView->of, view.of);
   EXPECT_EQ(foundShape->marker, shape.marker);
   EXPECT_EQ(foundShape->rule, shape.rule);
   EXPECT_EQ(foundShape->epoch, shape.epoch);
@@ -83,11 +85,10 @@ TEST(VortexShapeVocabularyTest, EnsureAndFindNameOneSetOfCells) {
   EXPECT_EQ(foundPath->step, path.step);
   EXPECT_EQ(foundPath->dim, path.dim);
   // The shared dimensions are the same cell in every vocabulary.
-  EXPECT_EQ(shape.rule, view.rule);
-  EXPECT_EQ(shape.kind, view.kind);
   EXPECT_EQ(shape.epoch, view.epoch);
-  EXPECT_EQ(path.dir, view.dir);
-  EXPECT_EQ(path.bidir, view.bidir);
+  EXPECT_EQ(shape.epoch, path.epoch);
+  EXPECT_EQ(path.dir, shape.dir);
+  EXPECT_EQ(path.bidir, shape.bidir);
   EXPECT_EQ(path.dim, shape.dim);
 }
 
