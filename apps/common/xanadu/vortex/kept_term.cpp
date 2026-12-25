@@ -6,14 +6,18 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <unordered_map>
 
 #include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 
 namespace zigzag::vortex {
 namespace {
@@ -24,69 +28,150 @@ bool madeSince(const zigzag::Mark &mark, const CellRef cell) {
          (cell & ~zigzag::ephemeralBit) >= mark.cellCount;
 }
 
-/// The dimensions a shape or a path is made of, in one order, but for the one
-/// that names a dimension and the one that holds the epoch.
+/// The dimensions a shape, a path or a view is made of, in one order, but for
+/// the one that holds the epoch.
 struct HandleDimensions {
   std::vector<zigzag::DimRef> links;
-  /// Their place in `links`, of the edge that names a dimension.
-  std::size_t dimension{0};
+  /// The place in `links` of the edge that names a dimension.
+  static constexpr std::size_t dimension = 0;
+  /// Of the one that names the cell a view is over, when a view was ever made.
+  std::optional<std::size_t> viewed;
   zigzag::DimRef epoch{};
 };
 
 HandleDimensions handleDimensions(const VortexCore &core,
                                   const ShapeDimensions &shape,
                                   const PathDimensions &path) {
-  return {.links     = {shape.dim, core.dims().grab, shape.marker, shape.rule,
-                        shape.kind, shape.to, shape.neg, shape.bidir, shape.dir,
-                        shape.target, shape.voided, shape.nested, shape.late,
-                        shape.via, path.marker, path.step, path.clamp},
-          .dimension = 0,
-          .epoch     = shape.epoch};
+  HandleDimensions dims{
+      .links  = {shape.dim, core.dims().grab, shape.marker, shape.rule,
+                 shape.kind, shape.to, shape.neg, shape.bidir, shape.dir,
+                 shape.target, shape.voided, shape.nested, shape.late, shape.via,
+                 shape.fn, path.marker, path.step, path.clamp},
+      .viewed = std::nullopt,
+      .epoch  = shape.epoch};
+  if (const auto view = findViewDimensions(core)) {
+    dims.viewed = dims.links.size();
+    dims.links.insert(dims.links.end(), {view->marker, view->of});
+  }
+  return dims;
 }
 
-std::shared_ptr<const KeptHandle>
-copyHandle(VortexCore &core, const CellRef root, const zigzag::Mark &since) {
+/// The cells @p cell links to that go with it, each with the name of the
+/// dimension and whether it is negward. Nothing when one that is not in
+/// @p copied stays, as a copy cannot take the place a cell has beside it.
+std::optional<std::vector<std::tuple<std::string, bool, CellRef>>>
+linksMadeSince(const VortexCore &core, const CellRef cell,
+               const zigzag::Mark &since, const auto &copied) {
+  const auto &arena  = core.arena();
+  const auto &system = core.dims();
+  // Where a value stands in a term or a call, and which names are bound to
+  // it, belong to those.
+  const std::array places{system.grab, system.step, system.clone, system.vars,
+                          system.values};
+  std::vector<std::tuple<std::string, bool, CellRef>> out;
+  for (const auto &link : arena.dimensionsOf(cell)) {
+    if (std::ranges::contains(places, link.dim)) continue;
+    for (const bool negward : {false, true}) {
+      const CellRef to = negward ? link.neg : link.pos;
+      if (to == noCell) continue;
+      if (!copied.contains(to) && !madeSince(since, to)) return std::nullopt;
+      out.emplace_back(arena.textOf(link.dim), negward, to);
+    }
+  }
+  return out;
+}
+
+/// Whether backtracking to @p since takes links from @p cell, which stays: one
+/// that is given links in place, as a call's parameter is by `apply`.
+bool losesLinks(const VortexCore &core, const CellRef cell,
+                const zigzag::Mark &since) {
+  return std::ranges::any_of(
+      core.arena().dimensionsOf(cell), [&](const zigzag::DimLink &link) {
+        return madeSince(since, link.pos) || madeSince(since, link.neg);
+      });
+}
+
+std::shared_ptr<const KeptHandle> copyHandle(const VortexVM &vm,
+                                             VortexCore &core,
+                                             const CellRef root,
+                                             const zigzag::Mark &since) {
   const auto &arena = core.arena();
   const auto dims   = handleDimensions(core, ensureShapeDimensions(core),
                                        ensurePathDimensions(core));
+  const auto views  = findViewDimensions(core);
   auto kept         = std::make_shared<KeptHandle>();
   std::vector<CellRef> cells{root};
   std::unordered_map<CellRef, std::size_t> places{{root, 0}};
   kept->cells.emplace_back();
-  std::vector<bool> namesDimension{false};
-  const auto placeOf = [&](const CellRef cell, const bool dimension) {
+  // The dimension each cell was reached along, which says what it names, or
+  // that it is a cell a view is over or one such a cell leads to.
+  constexpr auto none   = std::numeric_limits<std::size_t>::max();
+  constexpr auto viewed = none - 1;
+  std::vector<std::size_t> along{none};
+  const auto placeOf = [&](const CellRef cell, const std::size_t reached) {
     const auto [known, fresh] = places.try_emplace(cell, cells.size());
     if (fresh) {
       cells.push_back(cell);
       kept->cells.emplace_back();
-      namesDimension.push_back(dimension);
+      along.push_back(reached);
     }
     return known->second;
   };
   for (std::size_t at = 0; at < cells.size(); ++at) {
     arena.consumeWork();
     const CellRef cell = cells[at];
+    const bool handle  = handleKind(core, cell).has_value();
     KeptHandle::Cell made;
     made.value = core.render(cell).value_or(CellValue{Absent{}});
     if (const auto named = core.referenceTarget(cell)) {
-      if (namesDimension[at] && arena.contains(*named))
+      const bool source = dims.viewed && along[at] == *dims.viewed;
+      if (source && !arena.contains(*named)) return nullptr;
+      if (along[at] == dims.dimension && arena.contains(*named)) {
         made.dimension = arena.textOf(*named);
-      else if (arena.contains(*named) && madeSince(since, *named))
-        made.names = placeOf(*named, false);
-      else
+      } else if (!arena.contains(*named) ||
+                 !(madeSince(since, *named) ||
+                   (source && losesLinks(core, *named, since)))) {
         made.outside = *named;
+      } else if (isClosureValueRoot(core, *named)) {
+        made.function = copyTerm(vm, core, *named, since);
+        if (!made.function) return nullptr;
+      } else {
+        made.names =
+            placeOf(*named, source || along[at] == viewed ? viewed : none);
+      }
+    }
+    if (along[at] == viewed && !handle) {
+      const auto links = linksMadeSince(core, cell, since, places);
+      if (!links) return nullptr;
+      for (const auto &[dimension, negward, to] : *links) {
+        const auto place = placeOf(to, viewed);
+        if (!negward) made.named.emplace_back(dimension, place);
+      }
+      kept->cells[at] = std::move(made);
+      continue;
     }
     for (std::size_t dim = 0; dim < dims.links.size(); ++dim)
       if (const auto next = arena.linked(cell, dims.links[dim], DimVector::POS))
-        made.links.emplace_back(dim, placeOf(*next, dim == dims.dimension));
-    made.witnessed = arena.linked(cell, dims.epoch, DimVector::POS).has_value();
+        made.links.emplace_back(dim, placeOf(*next, dim));
+    made.view = views && arena.linked(cell, views->marker, DimVector::POS);
+    if (made.view) {
+      // The numbers in one whose cells are gone may name others by now.
+      const auto ends = viewEndsOf(arena, *views, cell);
+      if (!ends || !viewHandleIsFresh(arena, *views, cell, *ends))
+        return nullptr;
+    }
+    made.witnessed =
+        !made.view && arena.linked(cell, dims.epoch, DimVector::POS);
     kept->cells[at] = std::move(made);
   }
   return kept;
 }
 
-CellRef mintHandle(VortexCore &core, const KeptHandle &kept) {
-  auto &arena     = core.arena();
+CellRef mintHandle(VortexVM &vm, VortexCore &core, const KeptHandle &kept) {
+  auto &arena = core.arena();
+  // Named for the first time by what is kept, they went with it.
+  if (std::ranges::any_of(kept.cells, &KeptHandle::Cell::view))
+    (void)ensureViewDimensions(core);
   const auto dims = handleDimensions(core, ensureShapeDimensions(core),
                                      ensurePathDimensions(core));
   std::vector<CellRef> made;
@@ -94,7 +179,8 @@ CellRef mintHandle(VortexCore &core, const KeptHandle &kept) {
   for (const auto &cell : kept.cells) {
     arena.consumeWork();
     made.push_back(arena.makeCell());
-    const bool names = cell.names || cell.dimension || cell.outside != noCell;
+    const bool names =
+        cell.names || cell.dimension || cell.function || cell.outside != noCell;
     if (!names) core.writeValue(made.back(), 0, std::nullopt, cell.value);
   }
   for (std::size_t at = 0; at < made.size(); ++at) {
@@ -103,16 +189,27 @@ CellRef mintHandle(VortexCore &core, const KeptHandle &kept) {
       core.setReference(made[at], made[*cell.names]);
     else if (cell.dimension)
       core.setReference(made[at], core.findOrMintDimension(*cell.dimension));
+    else if (cell.function)
+      core.setReference(made[at], mintTerm(vm, core, *cell.function));
     else if (cell.outside != noCell)
       core.setReference(made[at], cell.outside);
     for (const auto &[dim, to] : cell.links)
       zigzag::expectWritten(
           arena.link(made[at], dims.links[dim], DimVector::POS, made[to]));
+    for (const auto &[dimension, to] : cell.named)
+      zigzag::expectWritten(arena.link(made[at],
+                                       core.findOrMintDimension(dimension),
+                                       DimVector::POS, made[to]));
     if (cell.witnessed)
       if (const auto box = arena.mintWitness(made[at]))
         zigzag::expectWritten(
             arena.link(made[at], dims.epoch, DimVector::POS, *box));
   }
+  // The cell and the shape of a view are there by now.
+  for (std::size_t at = 0; at < made.size(); ++at)
+    if (kept.cells[at].view)
+      recordViewWitnesses(arena, *findViewDimensions(core),
+                          std::array{made[at]});
   return made.front();
 }
 
@@ -209,11 +306,12 @@ private:
     }
     if (arena.linked(cell, core_.dims().grab, DimVector::POS) &&
         handleKind(core_, cell)) {
-      if (madeSince(since_, cell))
-        node().handle = copyHandle(core_, cell, since_);
-      else
+      if (!madeSince(since_, cell)) {
         node().standing = cell;
-      return true;
+        return true;
+      }
+      node().handle = copyHandle(vm_, core_, cell, since_);
+      return node().handle != nullptr;
     }
     if (const auto named = core_.referenceTarget(cell);
         named && arena.contains(*named) && madeSince(since_, *named)) {
@@ -250,6 +348,9 @@ std::optional<std::string_view> handleKind(const VortexCore &core,
     if (const auto dim = core.findDimension(marker);
         dim && arena.linked(cell, *dim, DimVector::POS) == cell)
       return kind;
+  if (const auto views = findViewDimensions(core);
+      views && arena.linked(cell, views->marker, DimVector::POS))
+    return "view";
   return std::nullopt;
 }
 
@@ -258,7 +359,9 @@ bool isStructured(VortexCore &core, const CellRef cell) {
   if (!core.arena().linked(cell, core.dims().grab, DimVector::POS))
     return false;
   const auto functor = core.render(cell);
-  return !functor || std::holds_alternative<std::string>(*functor);
+  // A view has the value of the cell it is over, whatever that is.
+  return !functor || std::holds_alternative<std::string>(*functor) ||
+         handleKind(core, cell);
 }
 
 std::optional<CellRef> valueCell(const VortexVM &vm, VortexCore &core,
@@ -312,7 +415,7 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept) {
     if (node.standing != noCell) {
       made[at] = node.standing;
     } else if (node.handle) {
-      made[at] = mintHandle(core, *node.handle);
+      made[at] = mintHandle(vm, core, *node.handle);
     } else if (node.descriptor) {
       std::vector<std::vector<CellRef>> captures;
       auto part = node.args.begin();

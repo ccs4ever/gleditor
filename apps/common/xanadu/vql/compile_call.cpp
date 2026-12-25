@@ -246,6 +246,7 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     else
       refuseUnboundSelf(*name);
     if (!shapeUse.consumes) refuseShapeCells(held, shapeUse.use);
+    refuseForeignViews(held);
     return held;
   }
   if (const auto *path =
@@ -428,12 +429,6 @@ std::vector<CellRef> VQLCompiler::compileCall(
     const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
     std::optional<CellRef> context, bool ufcs, const bool entersActiveCallStack,
     const bool tailPosition) {
-  for (const ValueExpr &argument : arguments)
-    refuseViewHandleArgument(argument);
-  if (context) {
-    const std::array<CellRef, 1> contextCell{*context};
-    refuseViewHandles(contextCell, "a function call");
-  }
   const bool hasVariadic =
       !definition.params.empty() && definition.params.back().isVariadic;
   if (!hasVariadic && arguments.size() > definition.params.size())
@@ -1584,8 +1579,6 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
   for (const auto &group : typedRestGroups)
     typedRestStreams.push_back(normalizeFrameStream(group));
 
-  if (compilingFrameDefinition_)
-    frameCallees_[compilingFrameDefinitionName_].insert(definition.name);
   // A frame the call may replace has its result forwarded to its own caller,
   // so there is no result stream to clear or to bind.
   // A frame that declares a return type is replaced only by a call of a def
@@ -2551,9 +2544,6 @@ VQLCompiler::compileClosureLambda(const PathLambda &lambda,
   if (!frameDefinitions_.emplace(key, std::move(frameState)).second)
     throw std::invalid_argument(
         "compiled VQL lambda frame is already reserved");
-  // A lambda's frame is reached from the frame that creates it.
-  if (compilingFrameDefinition_)
-    frameCallees_[compilingFrameDefinitionName_].insert(name);
   compileFrameDefinition(definition, key);
 
   std::vector<CellRef> captureSources;

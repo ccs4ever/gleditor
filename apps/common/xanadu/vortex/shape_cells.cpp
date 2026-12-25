@@ -16,7 +16,7 @@ using zigzag::DimVector;
 std::optional<ShapeDimensions>
 findShapeDimensions(const zigzag::vortex::VortexCore &core) {
   ShapeDimensions dims;
-  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 14> names{{
+  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 15> names{{
       {&dims.marker, shapeMarkerDimension},
       {&dims.rule, viewRuleDimension},
       {&dims.kind, viewKindDimension},
@@ -29,6 +29,7 @@ findShapeDimensions(const zigzag::vortex::VortexCore &core) {
       {&dims.nested, shapeNestedDimension},
       {&dims.late, shapeLateDimension},
       {&dims.via, shapeViaDimension},
+      {&dims.fn, shapeFunctionDimension},
       {&dims.dim, dimensionEdgeDimension},
       {&dims.epoch, viewEpochDimension},
   }};
@@ -54,6 +55,7 @@ ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core) {
       .nested = core.findOrMintDimension(shapeNestedDimension),
       .late   = core.findOrMintDimension(shapeLateDimension),
       .via    = core.findOrMintDimension(shapeViaDimension),
+      .fn     = core.findOrMintDimension(shapeFunctionDimension),
       .dim    = core.findOrMintDimension(dimensionEdgeDimension),
       .epoch  = core.findOrMintDimension(viewEpochDimension),
   };

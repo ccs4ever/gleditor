@@ -13,6 +13,9 @@
  * and ApplyShape, ShapeProject and ApplyPath the one reading of each other
  * use. They are given no ceilings, so the host's hold.
  *
+ * A view is a cell seen through a shape: `reach`, `first`, `select` and `holds`
+ * follow what the shape shows of it (shape_frames.hpp).
+ *
  * A dimension is given as VQL writes one: its name, which `+` may precede, or
  * `-` for the other way or `~` for either. Its own cell, whose text is that
  * name, serves as well, and so does a path of one step, which is a dimension
@@ -31,119 +34,11 @@
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/routine_assembler.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_frames.hpp"
+#include "common/xanadu/vortex/shape_writer.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 
 namespace zigzag::vortex {
-
-namespace {
-
-/// The instructions that write one shape or path, for the routine @p as.
-class ShapeWriter {
-public:
-  ShapeWriter(RoutineAssembler &as, const ShapeDimensions &shape,
-              const CellRef grab)
-      : as_(as), shape_(shape), grab_(grab) {}
-
-  /// What @p slot names, a bound logic variable read through.
-  CellRef value(const CellRef slot) {
-    const CellRef read = as_.local();
-    as_.op(OpcodeKind::Deref, {slot}, {read});
-    return read;
-  }
-  CellRef boxed(const CellRef scalar) {
-    const CellRef box = as_.local();
-    as_.op(OpcodeKind::BoxScalar, {scalar}, {box});
-    return box;
-  }
-  CellRef neighbour(const CellRef cell, const DimRef along) {
-    const CellRef found = as_.local();
-    as_.op(OpcodeKind::Link, {cell, along, as_.one()}, {found});
-    return found;
-  }
-  ShapeWriter &link(const CellRef from, const DimRef along, const CellRef to) {
-    as_.op(OpcodeKind::Link, {from, along, as_.one(), to});
-    return *this;
-  }
-  /// A link to a new reference cell that names @p named.
-  ShapeWriter &refer(const CellRef from, const DimRef along,
-                     const CellRef named) {
-    const CellRef box = as_.local();
-    as_.op(OpcodeKind::MakeReference, {named}, {box});
-    return link(from, along, box);
-  }
-
-  /// A new handle with @p marker on it and no rule or step yet.
-  CellRef handle(const DimRef marker) {
-    const CellRef made = boxed(as_.constant(std::string_view{}));
-    link(made, marker, made);
-    refer(made, grab_, made);
-    const CellRef born = as_.local();
-    as_.op(OpcodeKind::EpochOfCell, {made}, {born});
-    link(made, shape_.epoch, boxed(born));
-    return made;
-  }
-  /// Stops the run unless @p given is a handle that carries @p marker and is
-  /// still the cell it was made as.
-  void requireHandle(const CellRef given, const DimRef marker,
-                     const std::string_view what) {
-    as_.require(as_.present(given), what);
-    as_.require(as_.present(neighbour(given, marker)), what);
-    const CellRef state = as_.local();
-    const CellRef fresh = as_.local();
-    as_.op(OpcodeKind::FreshnessOfCell, {given, neighbour(given, shape_.epoch)},
-           {state});
-    as_.op(OpcodeKind::Eq, {state, as_.constant(std::string_view{"Fresh"})},
-           {fresh});
-    as_.require(fresh, "a shape or path was released since it was made");
-  }
-
-  /// The cell the reference along @p along from @p cell names.
-  CellRef named(const CellRef cell, const DimRef along) {
-    const CellRef found = as_.local();
-    as_.op(OpcodeKind::CellOfReference, {neighbour(cell, along)}, {found});
-    return found;
-  }
-  /// The cells that say which way a rule or a step goes.
-  ShapeWriter &sign(const CellRef cell, const CellRef way,
-                    const CellRef either) {
-    return link(cell, shape_.dir, boxed(way))
-        .link(cell, shape_.bidir, boxed(either));
-  }
-  ShapeWriter &kind(const CellRef rule, const std::string_view name) {
-    return link(rule, shape_.kind, boxed(as_.constant(name)));
-  }
-  /// The shape whose one rule is @p rule, into @p out.
-  void only(const CellRef rule, const CellRef negated, const CellRef out) {
-    link(rule, shape_.neg, boxed(negated));
-    const CellRef made = handle(shape_.marker);
-    link(made, shape_.rule, rule);
-    as_.copyRef(made, out);
-  }
-
-  /// Stops the run when @p given is not a number, a text or a truth value: an
-  /// unbound variable, a term, or a cell with a link on one of @p marks.
-  void requirePlain(const CellRef given, const std::string_view message,
-                    const std::initializer_list<DimRef> marks = {}) {
-    const CellRef other = as_.local();
-    const CellRef plain = as_.local();
-    as_.op(OpcodeKind::IsVar, {given}, {other});
-    const auto refuse = [&](const DimRef mark) {
-      as_.op(OpcodeKind::Or, {other, as_.present(neighbour(given, mark))},
-             {other});
-    };
-    refuse(grab_);
-    for (const DimRef mark : marks) refuse(mark);
-    as_.op(OpcodeKind::Not, {other}, {plain});
-    as_.require(plain, message);
-  }
-
-private:
-  RoutineAssembler &as_;
-  const ShapeDimensions &shape_;
-  CellRef grab_;
-};
-
-} // namespace
 
 void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
   const ShapeDimensions shape = ensureShapeDimensions(core_);
@@ -235,89 +130,12 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     return made;
   };
 
-  // The steps of the path given last, copied after the tail: path, tail -> the
-  // new tail. A rule keeps a path of its own, as a cell has one neighbour a
-  // side.
-  const CellRef copySteps =
-      assembled("copy steps", [&](RoutineAssembler &as, ShapeWriter &write) {
-        const CellRef given = as.argument();
-        const CellRef tail  = as.argument();
-        const CellRef out   = as.result();
-        as.copyRef(tail, out);
-        as.forEachFrom(
-            write.neighbour(given, path.step), path.step, as.one(),
-            [&](const CellRef step) {
-              const CellRef made  = as.copyOf(step);
-              const CellRef along = as.local();
-              as.op(OpcodeKind::CellOfReference,
-                    {write.neighbour(step, path.dim)}, {along});
-              write.refer(made, path.dim, along);
-              for (const DimRef part : {path.dir, path.bidir})
-                write.link(made, part, as.copyOf(write.neighbour(step, part)));
-              const auto whole    = as.label();
-              const CellRef first = write.neighbour(step, path.clamp);
-              as.branchUnless(as.present(first), whole);
-              const CellRef from = as.copyOf(first);
-              write.link(made, path.clamp, from);
-              const CellRef last = write.neighbour(first, path.clamp);
-              as.branchUnless(as.present(last), whole);
-              write.link(from, path.clamp, as.copyOf(last));
-              as.placeLabel(whole);
-              write.link(out, path.step, made);
-              as.copyRef(made, out);
-            });
-      });
+  // What views need too.
+  ShapeFrames shared(core_, vm_, "std:shape");
   const auto copyPath = [&](RoutineAssembler &as, ShapeWriter &write,
                             const CellRef given) {
-    const CellRef made = write.handle(path.marker);
-    as.op(OpcodeKind::InvokeFrame, {copySteps, given, made}, {as.local()});
-    return made;
+    return shared.copyPath(as, write, given);
   };
-  // rule -> a copy of it, for another shape
-  const CellRef copyRule =
-      assembled("copy rule", [&](RoutineAssembler &as, ShapeWriter &write) {
-        const CellRef rule = as.argument();
-        const CellRef out  = as.result();
-        const CellRef made = as.copyOf(rule);
-        const auto each    = [&](const DimRef along, const auto &body) {
-          const auto none     = as.label();
-          const CellRef found = write.neighbour(rule, along);
-          as.branchUnless(as.present(found), none);
-          body(found);
-          as.placeLabel(none);
-        };
-        for (const DimRef part : {shape.kind, shape.neg, shape.bidir, shape.dir,
-                                  shape.target, shape.to})
-          each(part, [&](const CellRef held) {
-            write.link(made, part, as.copyOf(held));
-          });
-        for (const DimRef mark : {shape.voided, shape.late})
-          each(mark, [&](CellRef) { write.link(made, mark, made); });
-        each(shape.dim, [&](const CellRef box) {
-          const CellRef along = as.local();
-          as.op(OpcodeKind::CellOfReference, {box}, {along});
-          write.refer(made, shape.dim, along);
-        });
-        each(shape.nested, [&](const CellRef held) {
-          // A shape the rule owns has a witness; a reference to one has none.
-          const CellRef inner = as.local();
-          const auto owned    = as.label();
-          const auto refer    = as.label();
-          const CellRef named = as.local();
-          as.op(OpcodeKind::Not,
-                {as.present(write.neighbour(held, shape.epoch))}, {named});
-          as.branchUnless(named, owned);
-          as.op(OpcodeKind::CellOfReference, {held}, {inner});
-          as.jump(refer).placeLabel(owned);
-          as.copyRef(held, inner);
-          as.placeLabel(refer);
-          write.refer(made, shape.nested, inner);
-        });
-        each(shape.via, [&](const CellRef held) {
-          write.link(made, shape.via, copyPath(as, write, held));
-        });
-        as.copyRef(made, out);
-      });
 
   // has: dimension -> the shape of a cell with such a link
   // lacks: dimension -> the shape of a cell with no such link either way
@@ -374,6 +192,45 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
                 .kind(rule, shapeKindDefault);
             write.only(rule, as.falsity(), out);
           });
+  // pivot: dimension, dimension -> the shape of a view whose steps along the
+  // first go along the second
+  routine("pivot", "_ _ -> _", [&](RoutineAssembler &as, ShapeWriter &write) {
+    const std::array given{as.argument(), as.argument()};
+    const CellRef out = as.result();
+    std::array<CellRef, 2> ends{};
+    for (std::size_t i = 0; i < ends.size(); ++i) {
+      ends[i]             = along(as, given[i]);
+      const CellRef plain = as.local();
+      const CellRef other = as.local();
+      as.op(OpcodeKind::Neq, {write.neighbour(ends[i], shape.dir), as.one()},
+            {other});
+      as.op(OpcodeKind::Or, {other, write.neighbour(ends[i], shape.bidir)},
+            {other});
+      as.op(OpcodeKind::Not, {other}, {plain});
+      as.require(plain, "a pivot names two dimensions, not a way along either");
+    }
+    write.kind(ends[0], viewKindPivot).link(ends[0], shape.to, ends[1]);
+    write.only(ends[0], as.falsity(), out);
+  });
+  // computed: dimension, function -> the shape of a view whose cells have, one
+  // step along the dimension, what the function answers for the cell
+  // constant: dimension, value -> the same with one value for every cell
+  for (const auto &[name, signature] :
+       {std::pair<std::string_view, std::string_view>{"computed",
+                                                      "_ (_ -> _) -> _"},
+        {"constant", "_ _ -> _"}})
+    routine(name, signature, [&](RoutineAssembler &as, ShapeWriter &write) {
+      const CellRef dimension = as.argument();
+      const CellRef given     = as.argument();
+      const CellRef out       = as.result();
+      const CellRef rule      = along(as, dimension);
+      const CellRef oneWay    = as.local();
+      as.op(OpcodeKind::Not, {write.neighbour(rule, shape.bidir)}, {oneWay});
+      as.require(oneWay, "a computed dimension goes one way");
+      write.kind(rule, viewKindComputed);
+      as.op(OpcodeKind::InvokeFrame, {shared.answeredBy(), rule, given});
+      write.only(rule, as.falsity(), out);
+    });
   // Copies of the rules of the shape @p each after the cell @p tail names,
   // which then names the last of them. Without @p wildcards a wildcard rule
   // is left out, so that one the caller wrote first is the one that counts.
@@ -386,7 +243,8 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
                    [&](const CellRef rule) {
                      const auto copy = [&] {
                        const CellRef made = as.local();
-                       as.op(OpcodeKind::InvokeFrame, {copyRule, rule}, {made});
+                       as.op(OpcodeKind::InvokeFrame, {shared.copyRule(), rule},
+                             {made});
                        write.link(tail, shape.rule, made);
                        as.copyRef(made, tail);
                      };
@@ -544,21 +402,64 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     for (const CellRef each : both) {
       const CellRef given = write.value(each);
       write.requireHandle(given, path.marker, notPath);
-      as.op(OpcodeKind::InvokeFrame, {copySteps, given, tail}, {tail});
+      as.op(OpcodeKind::InvokeFrame, {shared.copySteps(), given, tail}, {tail});
     }
     as.copyRef(made, out);
   });
 
+  // view: cell, shape -> the cell, seen through the shape
+  // source: a cell or a view -> the cell itself
+  exportFrame(mod, "view", shared.view(), "_ _ -> _");
+  exportFrame(mod, "source", shared.source(), "_ -> _");
+  // For a language whose own steps are to follow a view:
+  // along: cell or view, dimension, way -> the cells after it along the
+  // dimension; the way is 1 or -1, or 0 for both
+  // place: view, dimension, way -> the cell that a link written there starts
+  // from and its dimension; nothing when the shape hides it
+  // like: view, cell -> the cell seen as the view sees its own
+  exportFrame(mod, "along", shared.stepNamed(), "_ _ Int -> _*");
+  routine("place", "_ _ Int -> _*", [&](RoutineAssembler &as, ShapeWriter &) {
+    const std::array given{as.argument(), as.argument(), as.argument()};
+    const CellRef out  = as.listResult();
+    const CellRef cell = as.local();
+    const CellRef rank = as.local();
+    const auto hidden  = as.label();
+    as.op(OpcodeKind::InvokeFrame,
+          {shared.targetNamed(), given[0], given[1], given[2]}, {cell, rank});
+    as.branchUnless(as.present(cell), hidden);
+    as.append(out, cell).append(out, rank).placeLabel(hidden);
+  });
+  exportFrame(mod, "like", shared.like(), "_ _ -> _");
+
+  // Whether @p cell has the shape @p given, into @p held. A view's links and a
+  // computed rule's answers are the shape's to give, so either is tested by the
+  // frame that reads them.
+  const auto tested = [&](RoutineAssembler &as, ShapeWriter &write,
+                          const CellRef cell, const CellRef given,
+                          const CellRef computes, const CellRef held) {
+    const CellRef walks = as.local();
+    const auto plain    = as.label();
+    const auto done     = as.label();
+    as.op(OpcodeKind::Or, {computes, shared.isView(as, write, cell)}, {walks});
+    as.branchUnless(walks, plain);
+    write.requireHandle(given, shape.marker, "an argument is not a shape");
+    const CellRef answer = as.local();
+    as.op(OpcodeKind::InvokeFrame, {shared.holds(), cell, given}, {answer});
+    as.op(OpcodeKind::Or, {answer, as.falsity()}, {held});
+    as.jump(done).placeLabel(plain);
+    as.op(OpcodeKind::ShapeHolds, {cell, given}, {held});
+    as.placeLabel(done);
+  };
   // holds: cell, shape -> whether the cell has the shape
-  routine("holds", "_ _ -> Bool",
-          [&](RoutineAssembler &as, ShapeWriter &write) {
-            const CellRef cell  = write.value(as.argument());
-            const CellRef given = write.value(as.argument());
-            const CellRef out   = as.result();
-            const CellRef held  = as.local();
-            as.op(OpcodeKind::ShapeHolds, {cell, given}, {held});
-            as.op(OpcodeKind::BoxScalar, {held}, {out});
-          });
+  routine(
+      "holds", "_ _ -> Bool", [&](RoutineAssembler &as, ShapeWriter &write) {
+        const CellRef cell  = write.value(as.argument());
+        const CellRef given = write.value(as.argument());
+        const CellRef out   = as.result();
+        const CellRef held  = as.local();
+        tested(as, write, cell, given, shared.computes(as, write, given), held);
+        as.op(OpcodeKind::BoxScalar, {held}, {out});
+      });
   // select: cells, shape -> those of them that have the shape
   routine("select", "_* _ -> _*",
           [&](RoutineAssembler &as, ShapeWriter &write) {
@@ -566,9 +467,10 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
             const CellRef given = write.value(as.argument());
             const CellRef out   = as.listResult();
             const CellRef held  = as.local();
+            const CellRef asks  = shared.computes(as, write, given);
             as.forEachIn(cells, [&](const CellRef cell) {
               const auto next = as.label();
-              as.op(OpcodeKind::ShapeHolds, {cell, given}, {held});
+              tested(as, write, cell, given, asks, held);
               as.branchUnless(held, next);
               as.append(out, cell);
               as.placeLabel(next);
@@ -578,7 +480,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
   // dimension that has the shape, or none
   routine(
       "first", "_ _ _ -> _?", [&](RoutineAssembler &as, ShapeWriter &write) {
-        const CellRef cell      = as.argument();
+        const CellRef cell      = write.value(as.argument());
         const CellRef given     = as.argument();
         const CellRef dimension = as.argument();
         const CellRef out       = as.result();
@@ -589,16 +491,25 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
         const CellRef start     = as.local();
         const CellRef held      = as.local();
         const CellRef oneWay    = as.local();
+        const CellRef asks      = shared.computes(as, write, wanted);
+        const auto plain        = as.label();
         const auto done         = as.label();
-        as.op(OpcodeKind::Not, {write.neighbour(way, shape.bidir)}, {oneWay});
-        as.require(oneWay, "a search goes one way along a dimension");
-        as.op(OpcodeKind::Link, {write.value(cell), rank, sign}, {start});
-        as.forEachFrom(start, rank, sign, [&](const CellRef item) {
+        const auto offer        = [&](const CellRef item) {
           const auto next = as.label();
-          as.op(OpcodeKind::ShapeHolds, {item, wanted}, {held});
+          tested(as, write, item, wanted, asks, held);
           as.branchUnless(held, next);
           as.copyRef(item, out).jump(done).placeLabel(next);
-        });
+        };
+        as.op(OpcodeKind::Not, {write.neighbour(way, shape.bidir)}, {oneWay});
+        as.require(oneWay, "a search goes one way along a dimension");
+        as.branchUnless(shared.isView(as, write, cell), plain);
+        const CellRef shown = as.local();
+        as.op(OpcodeKind::InvokeFrame,
+              {shared.step(), cell, rank, sign, as.truth(true)}, {shown});
+        as.forEachIn(shown, offer);
+        as.jump(done).placeLabel(plain);
+        as.op(OpcodeKind::Link, {cell, rank, sign}, {start});
+        as.forEachFrom(start, rank, sign, offer);
         as.placeLabel(done);
       });
   // apply: cells, shape -> the cells, given the links the shape names
@@ -610,8 +521,42 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
       const CellRef given = write.value(as.argument());
       const CellRef out   = as.listResult();
       const CellRef made  = as.local();
+      const auto whole    = as.label();
+      const auto done     = as.label();
+      const auto one      = [&](const CellRef cell, const CellRef with) {
+        const CellRef only = as.emptyList();
+        as.append(only, cell);
+        as.op(kind, {only, with}, {made});
+      };
+      if (kind == OpcodeKind::ApplyPath) {
+        const CellRef seen = as.falsity();
+        as.forEachIn(cells, [&](const CellRef cell) {
+          as.op(OpcodeKind::Or, {seen, shared.isView(as, write, cell)}, {seen});
+        });
+        as.branchUnless(seen, whole);
+        as.forEachIn(cells, [&](const CellRef cell) {
+          const auto plain = as.label();
+          const auto next  = as.label();
+          as.branchUnless(shared.isView(as, write, cell), plain);
+          as.op(OpcodeKind::InvokeFrame, {shared.walk(), cell, given}, {made});
+          as.append(out, made).jump(next).placeLabel(plain);
+          one(cell, given);
+          as.append(out, made).placeLabel(next);
+        });
+      } else {
+        // A computed rule's answer is each cell's own.
+        as.branchUnless(shared.computes(as, write, given), whole);
+        as.forEachIn(cells, [&](const CellRef cell) {
+          const CellRef settled = as.local();
+          as.op(OpcodeKind::InvokeFrame, {shared.settle(), cell, given},
+                {settled});
+          one(cell, settled);
+          as.append(out, made);
+        });
+      }
+      as.jump(done).placeLabel(whole);
       as.op(kind, {cells, given}, {made});
-      as.append(out, made);
+      as.append(out, made).placeLabel(done);
     });
   };
   each("apply", OpcodeKind::ApplyShape);

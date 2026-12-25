@@ -179,17 +179,16 @@ TEST_F(VQLDynamicViewLoweringTest, ASourceComputedAtRunTimeNowWorks) {
   EXPECT_EQ(textsOf("let $t := $task/+d.priority return "
                     "$t{ d.1 <=> d.priority }/+d.1/value()"),
             "urgent");
-  // A computed rule still needs the source at compile time: its expression is
-  // compiled where the view is stepped.
-  expectRefusal("##{ +d.label := ./value() }", "source computed at run time");
-  expectRefusal("let $t := $task/+d.priority return "
-                "$t{ +d.label := ./value() }",
-                "source computed at run time");
+  // A computed rule's function is kept with the view, so it needs no more.
+  EXPECT_EQ(textsOf("let $t := $task/+d.priority return "
+                    "$t{ +d.label := ./value() }/+d.label/value()"),
+            "high,urgent");
 }
 
-TEST_F(VQLDynamicViewLoweringTest, ProjectingAHandleRefuses) {
+TEST_F(VQLDynamicViewLoweringTest, AViewOfAHandleStacks) {
   bindView("v", "{ d.1 <=> d.priority }");
-  expectRefusal("$v{ d.2 <=> d.assignee }", "dynamic view handle");
+  EXPECT_EQ(textsOf("$v{ d.2 <=> d.1 }/+d.2/value()"), "high,urgent");
+  // A projection is a copy, and a view has no links of its own to copy.
   expectRefusal("$v{*}", "dynamic view handle");
 }
 
@@ -214,10 +213,10 @@ TEST_F(VQLDynamicViewLoweringTest, CellsReachedThroughAViewAreItsHandles) {
   EXPECT_EQ(textsOf("for $c in $v/+d.1 return $c/+d.1/value()"), "urgent");
 }
 
-TEST_F(VQLDynamicViewLoweringTest, HandlesMayNotBeLoopedOrPassedOrAdded) {
+TEST_F(VQLDynamicViewLoweringTest, HandlesAreLoopedAndPassedButNotAdded) {
   bindView("v", "{ d.1 <=> d.priority }");
-  expectRefusal("for $c in $v return $c/+d.1/value()", "dynamic view handle");
-  expectRefusal("def f($c) := $c/+d.1/value(); f($v)", "dynamic view handle");
+  EXPECT_EQ(textsOf("for $c in $v return $c/+d.1/value()"), "high,urgent");
+  EXPECT_EQ(textsOf("def f($c) := $c/+d.1/value(); f($v)"), "high,urgent");
   expectRefusal("let $s := $v + 1 return $s", "dynamic view");
 }
 
@@ -245,10 +244,10 @@ TEST_F(VQLDynamicViewLoweringTest, ProgramIsReleasedAfterReadsAndProjections) {
   const auto view  = executor.execute("$task{ d.1 <=> d.priority }");
   ASSERT_TRUE(view) << view.error().message;
   EXPECT_FALSE(executor.programRetainedBecause());
-  // The handle, the two boxes naming its source and its view, the view, its
-  // base flag, six cells for its one rule, and the two epoch
-  // witnesses written where the handle was made.
-  EXPECT_EQ(arena.cellCount(), cells + 13);
+  // The view, its reference to itself, those to its source and its shape and
+  // the two epoch witnesses; then the shape with its own reference to itself
+  // and witness, and eight cells for its one rule.
+  EXPECT_EQ(arena.cellCount(), cells + 17);
   engine.setVariable("v", *view);
   const auto read = executor.execute("$v/+d.1/value()");
   ASSERT_TRUE(read) << read.error().message;
@@ -280,16 +279,16 @@ TEST_F(VQLDynamicViewLoweringTest, ACellCreatedThroughAViewIsItsHandle) {
   EXPECT_EQ(textOf("$task/+d.fresh/value()"), "made");
 }
 
-TEST_F(VQLDynamicViewLoweringTest, AHandleOfAnotherEngineStepsAndRefusesLoops) {
+TEST_F(VQLDynamicViewLoweringTest, AHandleOfAnotherEngineStepsAndLoops) {
   // The handle holds its own view, so another engine over the same core reads
-  // it without a table; where it cannot be followed it still refuses by name.
+  // it without a table.
   VQLEngine other{engine.core()};
   other.setVariable("task", source);
   const auto view = other.execute("$task{ d.1 <=> d.priority }");
   ASSERT_EQ(view.size(), 1u);
   engine.setVariable("v", view);
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "high,urgent");
-  expectRefusal("for $c in $v return $c", "dynamic view handle");
+  EXPECT_EQ(textsOf("for $c in $v return $c/+d.1/value()"), "high,urgent");
 }
 
 TEST_F(VQLDynamicViewLoweringTest, AHandleHeldAfterClearVariablesStillSteps) {

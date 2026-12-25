@@ -142,6 +142,10 @@ TEST_F(ShapeLiteralTest, EveryLanguageMakesTheCellsVqlMakes) {
       {"-d.tag ?: \"green\""},
       {"+d.tag: 2", "!d.x", "~d.y", "-d.z ?: 4", "*"},
       {"!*", "+d.a.b", "+d.c_1", "-d.2"},
+      {"d.x <=> d.tag"},
+      {"+d.tag := 2"},
+      {"-d.tag := \"red\""},
+      {"d.x <=> d.a.b", "+d.tag", "+d.n := 4", "-d.z ?: 4", "*"},
   };
   for (const auto &rules : shapes) {
     const auto vql = vqlShape(braces({Frontend::Vquery, "VQL"}, rules));
@@ -439,20 +443,32 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
   expectAll(cases);
 }
 
-/// Pivots and computed dimensions are VQL's, and the others say so.
-TEST_F(ShapeLiteralTest, OnlyVqlComputesDimensions) {
+TEST_F(ShapeLiteralTest, APivotAndAComputedRuleGoOneWay) {
+  const auto refused = [&](const Writer &writer, const std::string_view rule) {
+    const auto shape = braces(writer, {rule, "!d.y"});
+    return ask(writer.language,
+               writer.language == Frontend::Vprolog
+                   ? std::format("made({}).\n?- true.", shape)
+               : writer.language == Frontend::Vagent
+                   ? std::format("module app:ask\nagent Ask {{\n"
+                                 "  on Initialize {{ let s := {} }}\n}}",
+                                 shape)
+                   : shape);
+  };
   for (const auto &writer : kWriters) {
-    const auto shape = braces(writer, {"+d.x := 1", "!d.y"});
-    EXPECT_THAT(ask(writer.language,
-                    writer.language == Frontend::Vprolog
-                        ? std::format("made({}).\n?- true.", shape)
-                    : writer.language == Frontend::Vagent
-                        ? std::format("module app:ask\nagent Ask {{\n"
-                                      "  on Initialize {{ let s := {} }}\n}}",
-                                      shape)
-                        : shape),
-                HasSubstr("only VQL has computed dimensions"))
-        << writer.name;
+    SCOPED_TRACE(writer.name);
+    EXPECT_THAT(refused(writer, "!d.x := 1"),
+                HasSubstr("the shape rule '!d.x' says there is no link, so it "
+                          "has no value"));
+    EXPECT_THAT(refused(writer, "~d.x := 1"),
+                HasSubstr("goes both ways; a computed dimension goes one"));
+    EXPECT_THAT(refused(writer, "!d.x <=> d.z"),
+                HasSubstr("goes along no other dimension"));
+    EXPECT_THAT(refused(writer, "d.x <=> -d.z"),
+                HasSubstr("a pivot names two dimensions, not a way along "
+                          "either: '-d.z'"));
+    EXPECT_THAT(refused(writer, "d.x <=> 1"),
+                HasSubstr("goes along another dimension, written after it"));
   }
 }
 

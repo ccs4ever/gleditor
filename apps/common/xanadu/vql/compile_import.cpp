@@ -108,6 +108,12 @@ bool isOpenArgument(const ValueExpr &argument) {
 
 } // namespace
 
+bool VQLCompiler::namesFunction(const ValueExpr &expression) const {
+  const auto name = bareName(expression);
+  return name && (importRequests_.contains(std::string{*name}) ||
+                  definitions_.contains(std::string{*name}));
+}
+
 std::optional<CellRef>
 VQLCompiler::compileNamedFunction(const ValueExpr &argument,
                                   const abi::SignatureType &type) {
@@ -214,8 +220,16 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
           compileArgument((*written)->args.front(), argumentContext)));
       continue;
     }
-    actuals.push_back(
-        normalizeFrameStream(compileArgument(argument, argumentContext)));
+    // Another module's routine reads a shape as cells, whether it is written
+    // here or a name holds it.
+    const bool named = namesBareVariable(argument);
+    std::vector<CellRef> given;
+    {
+      const ShapeUseScope passed{*this, named, "a value here"};
+      given = compileArgument(argument, argumentContext);
+    }
+    for (CellRef &cell : given) cell = answeredShape(cell, named);
+    actuals.push_back(normalizeFrameStream(given));
   }
   if (actuals.size() < link.minFormals ||
       (!link.variadic && actuals.size() > link.maxFormals))

@@ -391,6 +391,8 @@ struct Parser::ShapeSyntax {
       return take({TokenKind::Default});
     case ShapeMark::Computed:
       return take({TokenKind::ColonEqual});
+    case ShapeMark::Pivot:
+      return take({TokenKind::LessEqual, TokenKind::Greater});
     }
     return false;
   }
@@ -399,6 +401,10 @@ struct Parser::ShapeSyntax {
     return std::string{parser.advance().text};
   }
   std::expected<Expr, Error> value() { return parser.parseTerm(999); }
+  static bool plain(const Expr &value) {
+    return std::holds_alternative<Number>(value.node) ||
+           std::holds_alternative<String>(value.node);
+  }
   static Expr text(std::string text) { return String{std::move(text)}; }
   static Expr call(const std::string_view routine, std::vector<Expr> args) {
     return Compound{.functor = std::string{routine},

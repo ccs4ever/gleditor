@@ -6,6 +6,7 @@
 
 namespace xanadu::vql {
 using zigzag::CellRef;
+using zigzag::DimRef;
 using zigzag::vortex::OpcodeKind;
 namespace {
 
@@ -134,28 +135,15 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     // A stream that may hold view handles (a variable, a context, or the
     // result of a projection) is stepped through the view guard once the
     // session has made a view; before that no handle exists to guard against.
-    std::optional<ViewDimensions> viewDims;
+    std::optional<DimRef> marker;
     if (guardSteps_ && hasContext) {
-      viewDims = viewDimensions();
-      if (!viewDims) viewGuardsSkipped_ = true;
-      // A handle another core made names its boxes and rules on dimensions
-      // this core has no number for; walking it as a plain cell would answer
-      // nothing and say nothing. Only a cell the compiler holds can be seen.
+      marker = viewMarker();
       // With steps gathered, `stream` is their source, checked already.
-      if (pending.empty())
-        for (const CellRef cell : stream) {
-          if (carriesForeignViewMarker(core_.arena(), viewDims, cell))
-            throw QueryRefusal(
-                QueryErrorCategory::Unsupported,
-                "VQL a dynamic view handle made through another core cannot "
-                "be stepped here: its view and source are named on dimensions "
-                "this core does not hold");
-        }
+      if (pending.empty()) refuseForeignViews(stream);
     }
     const auto *fusibleDimension =
         std::get_if<SignedDimensionStep>(&written.selector);
-    const bool plainStep = !viewDims && !written.versionPin &&
-                           !written.capturedFunctor &&
+    const bool plainStep = !written.versionPin && !written.capturedFunctor &&
                            written.yieldMode == YieldMode::Default;
     const bool fusible = plainStep && fusibleDimension &&
                          !fusibleDimension->dimName.starts_with('$') &&
@@ -173,8 +161,8 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
         !(allowInitialEmptyCall && stepIndex == 0);
     const auto *countStep = callStep;
     const bool fusedCount =
-        !pending.empty() && !viewDims && countStep &&
-        countStep->name == "count" && countStep->args.empty() && hasContext &&
+        !pending.empty() && countStep && countStep->name == "count" &&
+        countStep->args.empty() && hasContext &&
         !definitions_.contains(countStep->name) && !isImported(countStep->name);
     if (fusible || generatorStage) {
       if (generatorStage)
@@ -191,8 +179,10 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       else
         pending.push_back(
             {.emit =
-                 [this, &written, context = hasContext](CellRef item) {
-                   return compileSelector(written, item, context);
+                 [this, &written, marker, context = hasContext](CellRef item) {
+                   return marker
+                              ? emitGuardedWalk(written, item, context, *marker)
+                              : compileSelector(written, item, context);
                  },
              .position = isPositionStep(*fusibleDimension)});
       if (written.derefMaster)
@@ -226,16 +216,17 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       }
       if (written.projectionAfter) {
         flush();
-        stream = applyShapeProjection(stream, *written.projectionAfter);
+        stream = applyShapeProjection(stream, *written.projectionAfter, true);
+        guardSteps_ = guardSteps_ || viewsMet_;
       }
       hasContext = true;
       continue;
     }
     if (!fusedCount) flush();
     const std::string stepRefusal =
-        viewDims ? viewStepRefusal(written).value_or(std::string{}) : "";
+        marker ? viewStepRefusal(written).value_or(std::string{}) : "";
     const auto refuseHandles = [&](const std::string &message) {
-      if (viewDims) rejectViewHandlesAtRunTime(stream, message);
+      if (marker) rejectViewHandlesAtRunTime(stream, message);
     };
     const PathStep &step = written;
     if (step.versionPin) {
@@ -433,9 +424,8 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
         res.insert(res.end(), stepRes.begin(), stepRes.end());
       }
       nextStream = res;
-    } else if (viewDims && isViewFollowableStep(step)) {
-      nextStream = emitViewStep(step, stream, hasContext,
-                                steps.subspan(stepIndex + 1), *viewDims);
+    } else if (marker && isViewFollowableStep(step)) {
+      nextStream = emitViewStep(step, stream, hasContext, *marker);
       if (dimension && dimension->creates.empty())
         nextStream = emitMountFallback(*dimension, std::move(nextStream));
     } else {
@@ -510,8 +500,11 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     } else if (step.yieldMode != YieldMode::Keep) {
       stream = std::move(nextStream);
     }
-    if (step.projectionAfter)
-      stream = applyShapeProjection(stream, *step.projectionAfter);
+    if (step.projectionAfter) {
+      stream = applyShapeProjection(stream, *step.projectionAfter, true);
+      // What the projection made may be views, wherever the path began.
+      guardSteps_ = guardSteps_ || viewsMet_;
+    }
     hasContext = true;
   }
   if (!pending.empty()) {

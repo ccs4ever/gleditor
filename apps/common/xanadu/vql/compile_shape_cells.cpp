@@ -348,8 +348,12 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
       rule = mintRule(arena, dims, pivot->fromDim, false, false,
                       zigzag::DimVector::POS);
       linkKind(arena, dims, rule, viewKindPivot);
-      zigzag::expectWritten(
-          arena.link(rule, dims.to, false, arena.makeCell(pivot->toDim)));
+      writeDimensionEdge(arena, dims.dim, rule,
+                         resolveDimension(pivot->fromDim));
+      // The dimension it goes to has a cell and an edge of its own.
+      const CellRef to = arena.makeCell(pivot->toDim);
+      writeDimensionEdge(arena, dims.dim, to, resolveDimension(pivot->toDim));
+      zigzag::expectWritten(arena.link(rule, dims.to, false, to));
     } else if (const auto *fallback =
                    std::get_if<DimensionDefaultRule>(&entry.rule)) {
       rule = mintRule(arena, dims, fallback->dimName, false, false,
@@ -360,30 +364,12 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
       linkKind(arena, dims, rule, shapeKindDefault);
     } else if (const auto *computed =
                    std::get_if<VirtualDimensionDefRule>(&entry.rule)) {
-      if (capturesByValue(*computed, mint)) {
-        // Route (a) of the design's section 8: the expression is evaluated
-        // once, here, and the rule is an ordinary dimension rule whose target
-        // is the copy. Every reader then makes plain reads.
-        rule = mintRule(arena, dims, computed->dimName, false, false,
-                        computed->direction);
-        writeDimensionEdge(arena, dims.dim, rule,
-                           resolveDimension(computed->dimName));
-        emitShapeTargetCapture(
-            rule,
-            DimensionShapeRule{.direction   = computed->direction,
-                               .dimName     = computed->dimName,
-                               .targetValue = computed->expr},
-            dims, TargetCapture::Computed);
-        linkKind(arena, dims, rule, shapeKindDim);
-      } else {
-        // A rule that reads the candidate (or is made where the one handle
-        // serves many turns) is syntax the compiler lowers where a view is
-        // stepped; only the fact that the rule is computed is data, and every
-        // shape reader refuses it by name (route (b)).
-        rule = mintRule(arena, dims, computed->dimName, false, false,
-                        computed->direction);
-        linkKind(arena, dims, rule, viewKindComputed);
-      }
+      rule = mintRule(arena, dims, computed->dimName, false, false,
+                      computed->direction);
+      writeDimensionEdge(arena, dims.dim, rule,
+                         resolveDimension(computed->dimName));
+      linkKind(arena, dims, rule, viewKindComputed);
+      answerComputedRule(rule, *computed, dims, mint);
     } else {
       throw std::invalid_argument(
           "a shape's rules are expanded before they are written as cells");
@@ -392,6 +378,65 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
     previous = rule;
   }
   recordShapeWitness(arena, dims, shape);
+}
+
+CellRef VQLCompiler::scalarCell(const ScalarLiteral &literal) {
+  return std::visit(
+      [&](const auto &value) -> CellRef {
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>,
+                                   std::string>)
+          return core_.arena().makeCell(value);
+        else
+          return core_.arena().makeScalarCell(value);
+      },
+      literal.value);
+}
+
+void VQLCompiler::answerComputedRule(const CellRef rule,
+                                     const VirtualDimensionDefRule &computed,
+                                     const ShapeDimensions &dims,
+                                     const ShapeMint mint) {
+  const auto *literal = computed.expr
+                            ? std::get_if<ScalarLiteral>(&computed.expr->kind)
+                            : nullptr;
+  if (literal && !computed.held) {
+    zigzag::expectWritten(
+        core_.arena().link(rule, dims.target, false, scalarCell(*literal)));
+    answeredRules_.insert(rule);
+    return;
+  }
+  // A view is given what else answers its rules where it is made (bind), and a
+  // scratch handle for one body's expansion evaluates nothing.
+  if (mint != ShapeMint::Value) return;
+  if (!computed.held && capturesByValue(computed, mint)) {
+    // Closed, so its value is the same for every cell and is read once, here:
+    // a reader of the rule then takes it for one with a value.
+    emitShapeTargetCapture(rule,
+                           DimensionShapeRule{.direction   = computed.direction,
+                                              .dimName     = computed.dimName,
+                                              .targetValue = computed.expr},
+                           dims, TargetCapture::Computed);
+    answeredRules_.insert(rule);
+    return;
+  }
+  // Reads the cell it is asked for, so a function answers it, with the
+  // variables it uses as they are now. One cell is the shape for every turn of
+  // a loop or call of a body, which would each write a function of their own:
+  // there it is left to the view that is made of it.
+  if (compilingFrameDefinition_ || !activeCalls_.empty() || loopDepth_ > 0)
+    return;
+  callShapeFrame(&ShapeFrames::answeredBy, "#SHAPE_FUNCTION",
+                 std::array{rule, computedAnswer(computed)}, {});
+  answeredRules_.insert(rule);
+}
+
+bool VQLCompiler::ruleIsAnswered(const CellRef rule) const {
+  if (answeredRules_.contains(rule)) return true;
+  const auto dims = findShapeDimensions(core_);
+  if (!dims) return false;
+  const auto &arena = core_.arena();
+  return arena.linked(rule, dims->fn, zigzag::DimVector::POS) ||
+         arena.linked(rule, dims->target, zigzag::DimVector::POS);
 }
 
 bool VQLCompiler::captureShapeTarget(const CellRef rule,
@@ -412,15 +457,7 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
   if (const auto *literal = std::get_if<ScalarLiteral>(&target.kind)) {
     // A fresh scalar per shape, so a consumer that links a copy to each
     // subject never takes a cell some other shape holds.
-    const CellRef scalar = std::visit(
-        [&](const auto &value) -> CellRef {
-          if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>,
-                                     std::string>)
-            return arena.makeCell(value);
-          else
-            return arena.makeScalarCell(value);
-        },
-        literal->value);
+    const CellRef scalar = scalarCell(*literal);
     zigzag::expectWritten(arena.link(rule, dims.target, false, scalar));
     return false;
   }
@@ -892,16 +929,7 @@ void VQLCompiler::captureDefaultRule(const CellRef rule,
   if (literal) {
     // A fresh scalar per shape, as a set's literal is, so a consumer that
     // links a copy to each subject never takes a cell some other shape holds.
-    const auto &value    = std::get<ScalarLiteral>(spec.expr->kind).value;
-    const CellRef scalar = std::visit(
-        [&](const auto &held) -> CellRef {
-          if constexpr (std::same_as<std::remove_cvref_t<decltype(held)>,
-                                     std::string>)
-            return arena.makeCell(held);
-          else
-            return arena.makeScalarCell(held);
-        },
-        value);
+    const CellRef scalar = scalarCell(std::get<ScalarLiteral>(spec.expr->kind));
     zigzag::expectWritten(arena.link(rule, dims.target, false, scalar));
     return;
   }
@@ -919,19 +947,18 @@ bool VQLCompiler::capturesByValue(const VirtualDimensionDefRule &rule,
   // is not evaluated for it.
   if (mint == ShapeMint::Binding || !rule.expr) return false;
   const ValueExpr &expr = *rule.expr;
-  // What a value is not: data in a cell. A shape or a closure is a different
-  // handle kind (nest a shape under a plain rule; a closure is code and needs
-  // route (b), evaluation for each candidate).
-  if (std::holds_alternative<std::shared_ptr<ShapeLiteral>>(expr.kind) ||
-      std::holds_alternative<std::shared_ptr<PathLambda>>(expr.kind) ||
+  // A shape is the target of a plain rule, not a value of the cell.
+  if (std::holds_alternative<std::shared_ptr<ShapeLiteral>>(expr.kind))
+    refuseTarget("VQL computed shape rule '" + rule.dimName +
+                 "' has a shape as its value: it answers a value of the cell "
+                 "(a shape its neighbour has is written `" +
+                 rule.dimName + ": { ... }`)");
+  // A function answers for each cell, as it is or as what a call answers.
+  if (std::holds_alternative<std::shared_ptr<PathLambda>>(expr.kind) ||
       std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
-          expr.kind))
-    refuseTarget(
-        "VQL computed shape rule '" + rule.dimName +
-        "' has a shape or a closure as its value: a computed rule is "
-        "captured by value, once, where the shape is made, and holds one "
-        "scalar. Per-candidate computed rules need route (b) (closure "
-        "re-entry), which is not built");
+          expr.kind) ||
+      namesFunction(expr))
+    return false;
   // Reads the candidate: there is no candidate to read when the shape is made.
   // It stays a dynamic-view rule, which only a path projection answers.
   if (relativeToSubject(expr)) return false;

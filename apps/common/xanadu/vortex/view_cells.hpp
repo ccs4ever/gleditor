@@ -1,15 +1,18 @@
 /**
  * @file view_cells.hpp
- * @brief A dynamic view is data: cells and dimensions, read by the graph.
+ * @brief A view of a cell is data: a cell over it and over a shape.
  *
- * A view cell V carries its rules in source order on d.vortex.rule, a
- * precomputed base flag on d.vortex.base, and each rule's kind, target,
- * negation, direction and bidirectionality as cells of its own. A handle is a
- * cell whose text is a display copy of its source's value and which names, as
- * two Int64 ref-boxes, the source (on d.vortex.view) and V (on d.vortex.of).
- * Nothing is ever written onto V or the source from a handle, so stepping a
- * stored view writes no older cell and a released program takes only what it
- * minted.
+ * A view H is a cell of its own whose text is a copy of the value the cell had
+ * when H was made, and which names, by two references, that cell (on
+ * d.vortex.view) and the shape it is seen through (on d.vortex.of). The shape
+ * is an ordinary shape value (shape_cells.hpp), so any language can write one
+ * and any language can step through the view: what a step reaches is decided by
+ * the shape's rules, read as the run goes (shape_frames.hpp). Nothing is ever
+ * written on the cell or on the shape from a view, so stepping a stored view
+ * writes no older cell and a released program takes only what it made.
+ *
+ * H has one field on d.grab, a reference to itself, as a shape has, so every
+ * language holds it and passes it on as the whole value it is.
  *
  * The dimension numbers are fixed once per core; see ViewDimensions.
  */
@@ -28,11 +31,13 @@
 
 namespace zigzag::vortex {
 
-/// The dimension names a view and its handles are made of. The marker is the
-/// source box: a cell carrying it is a handle, and one that does not is a
-/// plain cell, which is what lets a step tell the two apart with one read.
+/// The two references of a view. The first is its marker: a cell with a link
+/// there is a view and one with none is a plain cell, which is what lets a step
+/// tell the two apart with one read.
 inline constexpr std::string_view viewMarkerDimension = "d.vortex.view";
-inline constexpr std::string_view viewOfDimension     = "d.vortex.of";
+/// Named in a core by the first view made there (ShapeFrames), so a core
+/// without it holds no view and a step in it needs no such read.
+inline constexpr std::string_view viewOfDimension = "d.vortex.of";
 /// A shape handle carries one link on this dimension to a box cell of its own,
 /// so a handle is told from a plain cell by the cell itself, wherever it came
 /// from (the table that records the shape is the compiler's and the session's).
@@ -43,9 +48,8 @@ inline constexpr std::string_view viewToDimension      = "d.vortex.to";
 inline constexpr std::string_view viewNegDimension     = "d.vortex.neg";
 inline constexpr std::string_view viewBidirDimension   = "d.vortex.bidir";
 inline constexpr std::string_view viewDirDimension     = "d.vortex.dir";
-inline constexpr std::string_view viewBaseDimension    = "d.vortex.base";
 /// The witness rank of a handle: the release epoch its source was minted in,
-/// then the one its view was. A number held as an Int64 names the same cell
+/// then the one its shape was. A number held as an Int64 names the same cell
 /// only while the cell's epoch is the one recorded beside it.
 inline constexpr std::string_view viewEpochDimension = "d.vortex.epoch";
 /// A shape rule's or path step's dimension edge: owner -> one reference cell
@@ -56,40 +60,23 @@ inline constexpr std::string_view viewEpochDimension = "d.vortex.epoch";
 /// by its text, which walks the whole d.dims rank.
 inline constexpr std::string_view dimensionEdgeDimension = "d.vortex.dim";
 
-/// What a rule does, as the text a rule's kind cell holds. A computed rule is
-/// listed so the fold can see that a step meets one; its expression is not
-/// data (it is syntax the compiler lowers where the view is stepped).
-inline constexpr std::string_view viewKindAll      = "all";
-inline constexpr std::string_view viewKindNone     = "none";
-inline constexpr std::string_view viewKindMask     = "mask";
+/// The kinds of the two rules only a view reads, as the text a rule's kind cell
+/// holds. The others are a shape's (shape_cells.hpp).
 inline constexpr std::string_view viewKindPivot    = "pivot";
 inline constexpr std::string_view viewKindComputed = "computed";
-/// A default rule (`+d.x ?: v`): a virtual edge the step yields only where the
-/// source has no edge on that signed dimension. The rule's scalar hangs on its
-/// d.vortex.to edge as a cell, captured where the view was made; the step
-/// copies it and mints nothing into the source. The same text as a shape's
-/// default rule kind, as a view's other kinds are.
-inline constexpr std::string_view viewKindDefault = "default";
 
-/// Stands in for a rule's dimension name when it names none (all and none):
+/// Stands in for a rule's dimension name when it names none (a wildcard):
 /// DimByName refuses an empty name, so the rule cell's text is never empty.
 inline constexpr std::string_view viewNoDimensionName = "*";
 
 struct ViewDimensions {
   zigzag::DimRef marker{};
   zigzag::DimRef of{};
-  zigzag::DimRef rule{};
-  zigzag::DimRef kind{};
-  zigzag::DimRef to{};
-  zigzag::DimRef neg{};
-  zigzag::DimRef bidir{};
-  zigzag::DimRef dir{};
-  zigzag::DimRef base{};
   zigzag::DimRef epoch{};
 };
 
 /// The view dimensions when the core already names them all, minting nothing:
-/// absent means no handle can exist, so no step needs a guard.
+/// absent means no view was ever made in it, so no step there can meet one.
 [[nodiscard]] std::optional<ViewDimensions>
 findViewDimensions(const zigzag::vortex::VortexCore &core);
 
@@ -101,7 +88,7 @@ ViewDimensions ensureViewDimensions(zigzag::vortex::VortexCore &core);
 /// no cell is no handle.
 struct ViewEnds {
   zigzag::CellRef source{};
-  zigzag::CellRef view{};
+  zigzag::CellRef shape{};
 };
 
 /// What @p cell names when it is a handle whose boxes name cells the arena
@@ -119,12 +106,15 @@ viewEndsOf(const zigzag::ArenaManifold &arena, const ViewDimensions &dims,
                                      zigzag::CellRef handle,
                                      const ViewEnds &ends);
 
+/// The cell @p cell shows: for a view, the one under every view of it, as far
+/// as each still names the cell it was made over; else @p cell.
+[[nodiscard]] zigzag::CellRef viewedCell(const VortexCore &core,
+                                         zigzag::CellRef cell);
+
 /// Records, on each handle of @p cells that has none, the epochs of the cells
 /// its boxes name. The graph writes a handle's witness itself when it wraps one
-/// (EpochOfCell of the source and of the view, on cells linked from the new
-/// handle only), and the compiler writes the witness of a handle it mints as a
-/// constant with this; nothing else makes a handle, so every handle the graph
-/// meets carries one.
+/// (EpochOfCell of the source and of the shape, on cells linked from the new
+/// handle only); this is for a handle C++ makes, a copy that outlives a run.
 void recordViewWitnesses(zigzag::ArenaManifold &arena,
                          const ViewDimensions &dims,
                          std::span<const zigzag::CellRef> cells);
@@ -143,7 +133,7 @@ void refreshViewWitnesses(zigzag::ArenaManifold &arena,
 [[nodiscard]] std::string viewWitnessMissingReason();
 
 /// What a handle refuses with when the cell its @p what box ("source" or
-/// "view") names is now a cell of a later release epoch than the one recorded
+/// "shape") names is now a cell of a later release epoch than the one recorded
 /// beside it: the number was released and reused. The graph's resolution of a
 /// handle refuses with it.
 [[nodiscard]] std::string viewNumberReusedReason(std::string_view what);
@@ -160,12 +150,12 @@ void refreshViewWitnesses(zigzag::ArenaManifold &arena,
 bool carriesShapeMarker(const zigzag::ArenaManifold &arena,
                         zigzag::CellRef cell);
 
-/// True when @p cell carries the marker, but not the one @p dims names: a
+/// True when @p cell carries the marker, but not on @p marker: a
 /// handle another core made. Its rules and boxes sit on dimensions this core
 /// has no number for, so it cannot be stepped here.
 [[nodiscard]] bool
 carriesForeignViewMarker(const zigzag::ArenaManifold &arena,
-                         const std::optional<ViewDimensions> &dims,
+                         std::optional<zigzag::DimRef> marker,
                          zigzag::CellRef cell);
 
 /// Writes @p owner's dimension edge: a fresh reference cell naming @p

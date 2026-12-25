@@ -18,6 +18,7 @@
 #include "common/xanadu/vlace/types.hpp"
 #include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/lexer.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -75,7 +76,7 @@ LogicValue captureLogic(VortexCore &core, VortexStdLib &stdlib, CellRef ref,
   if (!dereferenced) {
     throw std::runtime_error("term result refers to an invalid cell");
   }
-  ref = *dereferenced;
+  ref = zigzag::vortex::viewedCell(core, *dereferenced);
   requirePortable(arena.textOf(ref));
   if (const auto kind = zigzag::vortex::handleKind(core, ref))
     return {.value = shownHandle(*kind), .arguments = {}};
@@ -169,6 +170,10 @@ std::optional<CellRef> vplCell(WorkerContext &context, ResultBuilder &builder,
                                             active, captured, maxCells));
   };
   if (shown.isScalar()) {
+    if (const auto cell = shown.origin())
+      if (const auto seen = zigzag::vortex::viewedCell(context.core, *cell);
+          seen != *cell)
+        return makeValueCell(arena, context.core.render(seen).value());
     if (const auto cell = shown.origin())
       if (const auto kind = zigzag::vortex::handleKind(context.core, *cell))
         return arena.makeCell(shownHandle(*kind));
@@ -286,6 +291,12 @@ public:
     std::size_t captured = 0;
     for (const CellRef value : *execution) {
       requirePortable(context.arena.textOf(value));
+      if (const auto seen = zigzag::vortex::viewedCell(context.core, value);
+          seen != value) {
+        result.append(tail, makeValueCell(context.arena,
+                                          context.core.render(seen).value()));
+        continue;
+      }
       if (const auto kind = zigzag::vortex::handleKind(context.core, value)) {
         result.append(tail, context.arena.makeCell(shownHandle(*kind)));
         continue;

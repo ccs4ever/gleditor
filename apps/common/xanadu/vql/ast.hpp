@@ -173,6 +173,12 @@ struct VirtualDimensionDefRule {
   std::string dimName;
   zigzag::DimVector direction{zigzag::DimVector::POS};
   std::shared_ptr<ValueExpr> expr{nullptr};
+  /// Set while a shape that names another is expanded: the rule's own cell in
+  /// the shape a variable holds, which has what answers it.
+  std::optional<zigzag::CellRef> held{};
+  /// The rule was written in a scope that is not the one it is read in, and
+  /// nothing kept what its variables were there.
+  bool detached{false};
 };
 
 /// `+d.x ?: expr`: links the value to the subject only where the subject has
@@ -576,22 +582,15 @@ struct LensPair {
 };
 
 /// What a cell stands for in the compile-time table (decision D4 of the VM
-/// restoration): an expanded shape, a lens pair, or the computed rules of a
-/// dynamic view. All are syntax the compiler resolves while lowering, so one
-/// table, one lifetime rule and one session persistence serve them. This is a
-/// deliberate exception to "cells and dimensions, not side tables"; moving
-/// shapes and lenses into cells is a later card.
+/// restoration): an expanded shape or a lens pair. Both are syntax the compiler
+/// resolves while lowering, so one table, one lifetime rule and one session
+/// persistence serve them. This is a deliberate exception to "cells and
+/// dimensions, not side tables"; moving shapes and lenses into cells is a later
+/// card.
 ///
-/// A dynamic view is not in the table: it is cells (view_cells.hpp), and a
-/// handle names its view and its source in its own boxes. The one thing a view
-/// holds that cannot be a cell is the expression of a computed rule, which is
-/// compiled where the view is stepped, so that entry is keyed by the view cell
-/// and holds only those rules.
-struct ComputedViewRules {
-  std::vector<VirtualDimensionDefRule> rules;
-};
-
-using CompiledHandle = std::variant<ShapeLiteral, LensPair, ComputedViewRules>;
+/// A view is not in the table: it is cells, its computed rules too
+/// (view_cells.hpp).
+using CompiledHandle      = std::variant<ShapeLiteral, LensPair>;
 using CompiledHandleTable = std::unordered_map<zigzag::CellRef, CompiledHandle>;
 
 struct DefDeclaration {

@@ -9,11 +9,13 @@
  * A collecting call undoes everything its callee did, so an answer that names
  * a cell the callee made is copied here first and made again once the answers
  * are in. What is copied is what the shared VM knows of a value: a term and
- * its arguments, a function with what it captured, and a shape or a path with
- * its rules or steps. Which language made it plays no part.
+ * its arguments, a function with what it captured, a shape or a path with its
+ * rules or steps, and a view with its shape. Which language made it plays no
+ * part.
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,8 +27,10 @@
 
 namespace zigzag::vortex {
 
-/// A shape or a path (shape_cells.hpp, path_cells.hpp): its cells, the handle
-/// first, and the links between them.
+struct KeptTerm;
+
+/// A shape, a path or a view (shape_cells.hpp, path_cells.hpp,
+/// view_cells.hpp): its cells, the handle first, and the links between them.
 struct KeptHandle {
   struct Cell {
     CellValue value;
@@ -37,8 +41,15 @@ struct KeptHandle {
     std::optional<std::string> dimension;
     /// Links as a dimension's place in the shared list of them, and the cell.
     std::vector<std::pair<std::size_t, std::size_t>> links;
+    /// The function a reference names, when backtracking releases it.
+    std::shared_ptr<const KeptTerm> function;
     /// Whether it records the epoch it was made in.
     bool witnessed{false};
+    /// Whether it is a view, which records the epochs of its cell and shape.
+    bool view{false};
+    /// For the cell a view is over, and what that leads to: every link, as the
+    /// name of its dimension and the cell. A shape can go along any of them.
+    std::vector<std::pair<std::string, std::size_t>> named;
   };
   std::vector<Cell> cells;
 };
@@ -68,12 +79,13 @@ struct KeptTerm {
   std::vector<Node> nodes;
 };
 
-/// "shape" or "path" when @p cell is one.
+/// "shape", "path" or "view" when @p cell is one.
 [[nodiscard]] std::optional<std::string_view> handleKind(const VortexCore &core,
                                                          CellRef cell);
 
 /// Whether @p cell is a value whose content alone does not say it: a term
-/// with arguments, a function, a shape or a path, or an unbound variable.
+/// with arguments, a function, a shape, a path or a view, or an unbound
+/// variable.
 [[nodiscard]] bool isStructured(VortexCore &core, CellRef cell);
 
 /// The cell that holds the value of @p cell, through the variables bound to it

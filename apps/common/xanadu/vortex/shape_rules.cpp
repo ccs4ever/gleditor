@@ -22,20 +22,22 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
   if (!kindCell) return damaged("it has no kind");
   rule.kind      = arena.textOf(*kindCell);
   rule.dimension = arena.textOf(cell);
-  if (rule.kind == viewKindComputed)
-    return std::unexpected{std::format(
-        "a shape with a computed rule '{}' cannot be {}: the rule is "
-        "evaluated for each candidate (or was made in a loop or function "
-        "body), and a shape holds only values captured once where it is made. "
-        "Per-candidate computed rules need route (b), closure re-entry, which "
-        "is not built",
-        rule.dimension, consumer)};
+  if (rule.kind == viewKindComputed) {
+    // Its answer is the same for every cell where it holds a value, so it is
+    // the rule with that value.
+    if (!arena.linked(cell, dims.target, DimVector::POS))
+      return std::unexpected{std::format(
+          "a shape with a computed rule '{}' cannot be {} here: a function "
+          "answers the rule for each cell. std:shape's holds and apply run it, "
+          "and a view steps through it",
+          rule.dimension, consumer)};
+    rule.kind = shapeKindDim;
+  }
   if (rule.kind == viewKindPivot)
     return std::unexpected{std::format(
-        "a shape with a {} rule cannot be {}: the rule is read where the "
-        "shape is used, as compiled shape predicates do not support pivot or "
-        "virtual rules",
-        rule.kind, consumer)};
+        "a shape with a {} rule '{}' cannot be {}: it says how a view is "
+        "stepped through, not what a cell has",
+        rule.kind, rule.dimension, consumer)};
   if (rule.kind != shapeKindDim && rule.kind != shapeKindWildcard &&
       rule.kind != shapeKindNested && rule.kind != shapeKindDefault)
     return damaged("it has an unknown kind");

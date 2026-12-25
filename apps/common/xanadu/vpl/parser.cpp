@@ -460,6 +460,11 @@ struct Parser::ShapeSyntax {
       return take(TokenKind::Default);
     case ShapeMark::Computed:
       return parser.peek().text == ":=" && take(TokenKind::Assign);
+    case ShapeMark::Pivot:
+      // `<=` and `>` are verbs elsewhere, which a rule's dimension has none of.
+      return parser.check(TokenKind::Disclose, 1) &&
+             parser.peek().text == "<=" && take(TokenKind::LessEqual) &&
+             take(TokenKind::Disclose);
     }
     return false;
   }
@@ -473,6 +478,9 @@ struct Parser::ShapeSyntax {
     auto out = parser.parseSubExpr();
     if (!out) return std::unexpected(error("a shape rule lacks its value"));
     return out;
+  }
+  static bool plain(const Expr &value) {
+    return dynamic_cast<const ScalarExpr *>(value.get()) != nullptr;
   }
   [[nodiscard]] Expr text(std::string text) const {
     return std::make_shared<ScalarExpr>(location, std::move(text));

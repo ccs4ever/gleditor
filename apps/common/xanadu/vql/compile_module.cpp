@@ -211,26 +211,6 @@ VQLCompiler::recordModule(const CompilationOptions &options,
   for (std::size_t index = 0; index < build.definitions.size(); ++index) {
     const auto &name       = build.definitions[index];
     const auto &definition = definitions_.at(name);
-    // The view routines' slots are program cells that every step site
-    // writes, so a frame that reaches a view step writes outside its locals
-    // (§6.4). Refused until those slots are locals.
-    std::vector<std::string> pending{name};
-    std::unordered_set<std::string> seen{name};
-    while (!pending.empty()) {
-      const auto frame = std::move(pending.back());
-      pending.pop_back();
-      if (frameViewSteps_.contains(frame))
-        throw QueryRefusal(QueryErrorCategory::Unsupported,
-                           "def " + name +
-                               " is not exportable: it steps a dynamic view, "
-                               "whose routines keep their slots in program "
-                               "cells");
-      if (const auto callees = frameCallees_.find(frame);
-          callees != frameCallees_.end())
-        for (const auto &callee : callees->second)
-          if (seen.insert(callee).second) pending.push_back(callee);
-    }
-
     // A closure descriptor over the frame hides the context port and the
     // presence flags, so the formals are the def's own parameters (§9.1).
     // Leading parameters with no default are required; VQL refuses a call

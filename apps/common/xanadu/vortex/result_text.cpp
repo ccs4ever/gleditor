@@ -12,6 +12,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace zigzag::vortex {
@@ -85,7 +86,7 @@ std::optional<std::string> termText(VortexCore &core, const CellRef term) {
   auto &arena      = core.arena();
   const auto deref = [&](const CellRef cell) -> std::optional<CellRef> {
     if (!arena.contains(cell)) return std::nullopt;
-    const CellRef held = logic.deref(cell);
+    const CellRef held = viewedCell(core, logic.deref(cell));
     if (!arena.contains(held)) return std::nullopt;
     // One not evaluated stays the lazy cell it is.
     return readThrough(core, held).value_or(held);
@@ -211,14 +212,17 @@ std::optional<std::string> compoundText(VortexCore &core, const CellRef cell) {
   if (!core.arena().contains(cell)) return std::nullopt;
   const auto logic   = core.vlog();
   const CellRef held = logic.deref(cell);
+  // A view reads as the value of the cell it is over.
+  if (viewedCell(core, held) != held) return termText(core, held);
   if (logic.isUnbound(held) || logic.argumentsOf(held).empty())
     return std::nullopt;
   return termText(core, held);
 }
 
 std::string heldText(VortexCore &core, const CellRef cell) {
-  const auto logic   = core.vlog();
-  const auto through = readThrough(core, logic.deref(cell), true);
+  const auto logic = core.vlog();
+  const auto through =
+      readThrough(core, viewedCell(core, logic.deref(cell)), true);
   if (!through) return std::string{kLazyText};
   if (logic.isUnbound(*through) || !logic.argumentsOf(*through).empty())
     return termText(core, *through).value_or(std::string{});

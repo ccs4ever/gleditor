@@ -148,7 +148,14 @@ void VQLCompiler::emitRefuseCycle(const CellRef extreme,
 CellRef VQLCompiler::emitRank(CellRef anchor, DimRef dimension,
                               DimVector direction) {
   const auto result = emitStreamClear();
-  const auto begin  = emitOp(OpcodeKind::RankBegin, "#RANK_BEGIN");
+  emitRankInto(result, anchor, dimension, direction);
+  return result;
+}
+
+void VQLCompiler::emitRankInto(const CellRef result, const CellRef anchor,
+                               const DimRef dimension,
+                               const DimVector direction) {
+  const auto begin = emitOp(OpcodeKind::RankBegin, "#RANK_BEGIN");
   emitInput(begin, anchor);
   emitInput(begin, dimension);
   emitInputConstant(begin, static_cast<std::int64_t>(toSign(direction)));
@@ -159,7 +166,6 @@ CellRef VQLCompiler::emitRank(CellRef anchor, DimRef dimension,
     emitInput(append, item);
     emitOutput(append, result);
   });
-  return result;
 }
 
 std::vector<CellRef> VQLCompiler::emitMap(

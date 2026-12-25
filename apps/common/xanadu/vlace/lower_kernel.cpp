@@ -477,8 +477,8 @@ constexpr std::string_view consName     = "Cons";
 constexpr std::string_view nilName      = "Nil";
 
 /// Emits the test of the registers a conversion frame reads: whether @p cell
-/// is a value that crosses as it is: a closure, a shape or a path, or an
-/// unbound variable.
+/// is a value that crosses as it is: a closure, a shape, a path or a view, or
+/// an unbound variable.
 Operand emitCrossesAsIs(LowerContext &ctx, const CellRef cell) {
   const auto isClosure = ctx.newRegister();
   emit(ctx, OpcodeKind::Eq, "#vlace_convert_is_closure",
@@ -490,9 +490,11 @@ Operand emitCrossesAsIs(LowerContext &ctx, const CellRef cell) {
   auto asIs = ctx.newRegister();
   emit(ctx, OpcodeKind::Or, "#vlace_convert_as_is",
        {isClosure.cell, isVariable.cell}, {asIs.cell});
-  // The marker of a shape and of a path is a link to itself.
+  // The marker of a shape and of a path is a link to itself, a view's names the
+  // cell it is over.
   for (const auto marker : {zigzag::vortex::shapeMarkerDimension,
-                            zigzag::vortex::pathMarkerDimension}) {
+                            zigzag::vortex::pathMarkerDimension,
+                            zigzag::vortex::viewMarkerDimension}) {
     const auto found =
         emitLinkRead(ctx, cell, ctx.core().findOrMintDimension(marker));
     const auto marked = ctx.newRegister();

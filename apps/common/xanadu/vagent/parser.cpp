@@ -835,6 +835,8 @@ struct Parser::ShapeSyntax {
       return take({TokenKind::Scan, TokenKind::Colon});
     case ShapeMark::Computed:
       return take({TokenKind::Assign});
+    case ShapeMark::Pivot:
+      return take({TokenKind::LessEqual, TokenKind::Greater});
     }
     return false;
   }
@@ -844,6 +846,10 @@ struct Parser::ShapeSyntax {
     return parser.take().text;
   }
   std::expected<Expr, Error> value() { return parser.expression(); }
+  static bool plain(const Expr &value) {
+    return value->kind == ExprKind::Integer || value->kind == ExprKind::Float ||
+           value->kind == ExprKind::String || value->kind == ExprKind::Boolean;
+  }
   [[nodiscard]] Expr text(std::string text) const {
     return parser.make(ExprKind::String, loc, std::move(text));
   }
