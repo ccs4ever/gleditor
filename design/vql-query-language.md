@@ -1650,11 +1650,10 @@ return $u/+d.name
   stepping `+d.dim` through the view yields a fresh copy of `v` when the source has no edge on that
   signed dimension, and the source's own neighbour when it has. It mints nothing and writes nothing
   (the source and the view gain no link). Unlike `:=`, whose expression is evaluated at each step,
-  `v` is evaluated and captured once where the view is made; the
-  presence test is made at each step, so the default appears when the source's edge goes and
-  vanishes when it returns. A later `!d.dim` or `none` hides it, `:=` on the same signed dimension
-  refuses, an edge to a cell that holds Absent is an edge, and a `%` write or a bidirectional step
-  through a defaulted dimension refuses by name.
+  `v` is evaluated and captured once where the view is made; the presence test is made at each step,
+  so the default appears when the source's edge goes and vanishes when it returns. A later `!d.dim`
+  or `none` hides it, `:=` on the same signed dimension refuses, an edge to a cell that holds Absent
+  is an edge, and a `%` write or a bidirectional step through a defaulted dimension refuses by name.
 - **Lazy Evaluation**: The expression is compiled into the step taken on the view's handle and is
   evaluated against the source cell each time the view is traversed, so it observes later edits to
   the source. Nothing is cached and nothing is written: the source gains no link on the virtual

@@ -1213,14 +1213,14 @@ section specifies:
    for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links it.
    What follows `:=` is a function of the cell, or a literal value:
 
-   | Language | A view, with `total` a function of the program                    |
-   | -------- | ----------------------------------------------------------------- |
-   | VQL      | `$t{ d.1 <=> d.priority, +d.total := ./+d.spent/value() + 1 }`    |
-   | Vicon    | `view(t, { d.1 <=> d.priority, +d.total := total })`              |
-   | Vprolog  | `view(T, { d.1 <=> d.priority, +d.total := total }, V)`           |
-   | VLACE    | `view t { d.1 <=> d.priority, +d.total := fn c => total c + 1 }`  |
-   | VPL      | `view[t; { d.1 <=> d.priority; +d.total := {1 + total ⍵} }]`      |
-   | VAgent   | `view(t, { d.1 <=> d.priority, +d.total := total })`              |
+   | Language | A view, with `total` a function of the program                   |
+   | -------- | ---------------------------------------------------------------- |
+   | VQL      | `$t{ d.1 <=> d.priority, +d.total := ./+d.spent/value() + 1 }`   |
+   | Vicon    | `view(t, { d.1 <=> d.priority, +d.total := total })`             |
+   | Vprolog  | `view(T, { d.1 <=> d.priority, +d.total := total }, V)`          |
+   | VLACE    | `view t { d.1 <=> d.priority, +d.total := fn c => total c + 1 }` |
+   | VPL      | `view[t; { d.1 <=> d.priority; +d.total := {1 + total ⍵} }]`     |
+   | VAgent   | `view(t, { d.1 <=> d.priority, +d.total := total })`             |
 
    Outside braces `d.x`, and `+d.x`, is the dimension's own cell. `-d.x` and `~d.x` are a path of
    one step, which holds that cell and the way along it, so `reach(c, -d.x)` and `join` take them as

@@ -1083,7 +1083,8 @@ ______________________________________________________________________
   `var due: Cell := { +d.due }`, though it calls another module: the first turn makes it, before any
   member form runs (§8.3). `view(c, { d.x <=> d.y, +d.n := size })` sees a cell through a shape,
   where `:=` names a def or an import that takes the cell, or gives a literal value, and
-  `cells"$v/+d.x"` steps through it. The rules are in `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`).
+  `cells"$v/+d.x"` steps through it. The rules are in `vortex-hyperstructural-runtime.md` §7.2
+  (`std:shape`).
 
 ### 8.2 Truth and failure
 
