@@ -196,6 +196,26 @@ struct TrailEntry {
 };
 static_assert(sizeof(TrailEntry) == 40);
 
+/// The cells written, or put back by an undo, since somebody asked for it
+/// (ArenaManifold::watchWrites): those above a mark too, which the trail leaves
+/// out. A journal that grows past its bound starts over, and whoever has not
+/// read that far must take every cell for written.
+struct WriteJournal {
+  static constexpr std::size_t kMaxEntries = std::size_t{1} << 18;
+  /// How many entries were dropped before the first of @p cells.
+  std::uint64_t dropped{0};
+  std::vector<CellRef> cells;
+
+  void add(const CellRef cell) {
+    if (cells.size() == kMaxEntries) {
+      dropped += cells.size();
+      cells.clear();
+    }
+    cells.push_back(cell);
+  }
+  [[nodiscard]] std::uint64_t end() const { return dropped + cells.size(); }
+};
+
 /**
  * @brief A choice point: the arena's high-water marks and undo journals.
  *
@@ -1206,6 +1226,12 @@ public:
     return std::span<const TrailEntry>{trail_}.subspan(trailSize);
   }
 
+  /// The journal of the writes from here on, kept while anybody holds it.
+  [[nodiscard]] std::shared_ptr<const WriteJournal> watchWrites() {
+    if (!writes_) writes_ = std::make_shared<WriteJournal>();
+    return writes_;
+  }
+
   /**
    * @brief Discard dead runs, leaving every cell's runs contiguous.
    *
@@ -1343,6 +1369,8 @@ private:
   /// Bytes constructed during evaluation, addressed by scratchScroll spans.
   std::string scratch_;
   std::vector<TrailEntry> trail_;
+  /// Null unless somebody watches (watchWrites).
+  std::shared_ptr<WriteJournal> writes_;
 
   /// The document being read through, or null for a standalone arena.
   const Manifold *base_{nullptr};

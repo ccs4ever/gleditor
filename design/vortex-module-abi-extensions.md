@@ -1447,9 +1447,10 @@ rest, so a generator runs only as far as its answers are read. `LinkedCall` coll
 sentinel whose alternative is the goal sentinel, keeps each answer aside (outside the choice
 snapshots) and backtracks for the next, and when the callee is exhausted the sentinel has undone the
 callee's writes and the answers go to the caller as one stream, with no cap beyond the run's own
-budgets. A value naming a cell the callee made is made again when it is a term (see compound values
-below), and refused otherwise, because that cell is gone with its writes. VPL and VLACE take a
-stream as a value, so they use this form, as VQL does wherever it needs the whole stream.
+budgets. A value naming a cell the callee made is made again when it is a term or has links (see
+compound values and linked cells below), and refused otherwise, because that cell is gone with its
+writes. VPL and VLACE take a stream as a value, so they use this form, as VQL does wherever it needs
+the whole stream.
 
 **Collections that outlive backtracking** (amended 2026-12-23, owner's choice). The caller's side of
 the hand-back is two rows under the same extension. `Collect` (row 115; in: the end op as a control
@@ -1461,11 +1462,12 @@ the kept cells as a stream; mode 1: how many; mode 2: a copy of each kept term a
 kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end;
 when the limit is met, `Keep` cuts to the sentinel and backtracks to it at once. A kept cell made
 after the sentinel is gone with everything else made there, so `Keep` also records the value it
-held, which is minted again; one that held no value is refused. VQL lowers a path step that calls a
-linked generator as a stage of its fused nest: a choice point past the stage, a `LinkedCallEach`,
-the later stages over its one-item answer, and a `Fail` for the next answer, all inside a `Collect`
-whose `Keep` takes what the last stage yields. `count()` after it keeps only the count, and
-`first()` of such a path sets a limit of one, so a generator runs only as far as the path reads.
+held, and its links, which are made again; one that held neither is refused. VQL lowers a path step
+that calls a linked generator as a stage of its fused nest: a choice point past the stage, a
+`LinkedCallEach`, the later stages over its one-item answer, and a `Fail` for the next answer, all
+inside a `Collect` whose `Keep` takes what the last stage yields. `count()` after it keeps only the
+count, and `first()` of such a path sets a limit of one, so a generator runs only as far as the path
+reads.
 
 **Plain runs** (amended 2026-12-23, owner's choice of a scratch instance). A plain run has no
 instance whose image an image callee could run in. Its frontend lowers the call as a module build
@@ -1706,13 +1708,26 @@ callee, and with it the cells of a closure, a shape or a path the callee made. `
 collecting `LinkedCall` copy these out as they do a term, a closure with what it captured, and make
 them again (`kept_term.hpp`); one that was there before the call stays the cell it is.
 
+**A cell with links as an answer** (added 2026-12-25). `Keep` and the collecting `LinkedCall` copy a
+cell the callee linked with every cell its links lead to that the callee made, and link the copies
+as those were, on every dimension but the engine's own; so `one(5)/+d.x` finds what `one` linked,
+whoever calls it, and so do an argument of a term, an answer of `findall/3` and what a function
+captured. Each answer is as it was when it was given. Answers that share cells share the copies, so
+the cells of one chain, answered one after another, are one chain still, but a chain that changed
+between two answers is copied for each. To tell, the arena journals the cells written while such a
+collection is open (`ArenaManifold::watchWrites`), and a chain of which none was written is not
+looked at again: answering its `n` cells takes `n` steps and not `n²`. A cell from before the call
+is not copied. It is linked to the copies where its own end is free, which is what a link to it made
+by the callee needs; the first answer that names it has it when several do. Any other change to it
+is undone with the rest of the call.
+
 **Shapes and paths in every language** (added 2026-12-24). A shape or a path is a value a language
 passes whole: its handle has a `+d.grab` link to itself, which is how each of them already told a
 term or a closure from a number. `std:shape` publishes signatures, so an agent has a `Bool` from
 `holds` and a `Cell` from the rest. A routine that follows the links of a cell needs the cell and
 not a copy of its value, so what one import answers straight to another, `holds (iota 4) s`, goes as
-the cell it is in every language; a name bound to it in between holds its value in VLACE, VPL and
-Vicon.
+the cell it is in every language, and so does what a name was bound to in between (runtime design
+§7.2, `origin.hpp`).
 
 **Mesh jobs** (added 2026-12-24). A worker runs a source job in a module context over the job's
 snapshot, so a program there may import any module the snapshot holds. A module it does not hold, or

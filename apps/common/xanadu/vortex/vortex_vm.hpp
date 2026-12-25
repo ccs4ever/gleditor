@@ -626,7 +626,8 @@ using ImageCallStack = std::vector<ImageCall>;
 inline constexpr std::string_view kTupleTermFunctor{"Tuple"};
 /// A value copied out of the arena, so that it can be made again after
 /// backtracking has released it (kept_term.hpp).
-struct KeptTerm;
+struct KeptAnswer;
+struct KeptCells;
 /// Collect's modes: the kept cells, how many were kept, or a copy of each
 /// kept cell as the term it was when it was kept, its unbound variables fresh.
 inline constexpr std::int64_t kCollectCells = 0;
@@ -660,10 +661,12 @@ struct Collection {
   /// again if backtracking released the cell, when it held a value that is not
   /// a reference.
   std::vector<std::optional<CellValue>> fallbacks;
-  /// The compound term an answer or a kept cell named, copied, by its
-  /// position; made again when backtracking released the cell. For Terms,
-  /// every kept cell's, whatever it held.
-  std::unordered_map<std::size_t, std::shared_ptr<const KeptTerm>> terms{};
+  /// The compound term or the linked cell an answer or a kept cell named,
+  /// copied, by its position; made again when backtracking released the cell.
+  /// For Terms, every kept cell's, whatever it held.
+  std::unordered_map<std::size_t, std::shared_ptr<const KeptAnswer>> kept{};
+  /// The cells with links among them.
+  std::shared_ptr<KeptCells> cells{};
   /// How many were kept (Count), and how many end the collection early
   /// (0: no limit).
   std::uint64_t count{0};

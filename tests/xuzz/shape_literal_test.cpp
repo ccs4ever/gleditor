@@ -363,6 +363,92 @@ TEST_F(ShapeLiteralTest, TheLinksCrossThroughAModuleThatKeepsTheCell) {
   expectAll(cases);
 }
 
+/// A call that gathers its callee's answers undoes what the callee made to
+/// find the next one. The cells it linked are answered again, linked as they
+/// were when each was answered.
+TEST_F(ShapeLiteralTest, GatheredAnswersKeepTheirLinks) {
+  add("made.icn",
+      "import \"std:shape\" (apply, reach, step)\n"
+      "import \"sys:array\" (iota)\n"
+      "procedure one(n) apply(iota(1), { +d.x: n }) end\n"
+      "procedure many(n) apply(iota(1), { +d.x: 1 to n }) end\n"
+      "procedure moves(n) { c := iota(1); apply(c, { +d.x: 1 to n }) } end\n"
+      "procedure walk(n) { c := iota(n); c | reach(c, step(d.step)) } end\n"
+      "procedure back(n) { c := iota(3); e := (c | reach(c, step(d.step))); "
+      "apply(e, { *, +d.x: 1 to n }) } end\n"
+      "procedure far(n) { c := iota(3); e := reach(c, step(d.step)); c | "
+      "{ apply(e, { *, +d.x: 1 to n }); c } } end\n"
+      "procedure ring() { c := iota(2); reach(c, step(d.step)) | c | "
+      "reach(c, step(d.step)) | apply(c, { *, +d.z: 4 }) | "
+      "reach(c, step(d.step)) } end\n"
+      "procedure under(c) apply(iota(1), { +d.up: c }) end\n"
+      "procedure on(c) apply(c, { *, +d.x: 7 }) end\n0\n");
+  file("lib:made");
+  add("told.pl", ":- import(\"std:shape\", [apply]).\n"
+                 ":- import(\"sys:array\", [as(iota, iota, \"Int -> _\")]).\n"
+                 "one(N, C) :- iota(1, A), apply(A, { +d.x: N }, C).\n"
+                 "some(C) :- one(1, C).\nsome(C) :- one(2, C).\n"
+                 "pair(N, p(C, D)) :- one(N, C), M is N + 1, one(M, D).\n"
+                 "all(L) :- findall(C, some(C), L).\n");
+  file("lib:told");
+  std::filesystem::remove(library_ / "made.icn");
+  std::filesystem::remove(library_ / "told.pl");
+  const auto vql = [](const std::string_view names,
+                      const std::string_view body) {
+    return withLibrary(Frontend::Vquery, std::format("{}; {}", names, body));
+  };
+  const auto made = [&](const std::string_view name,
+                        const std::string_view body) {
+    return vql(std::format("import \"lib:made\" ({})", name), body);
+  };
+  const auto one    = made("one", "return one(5)/+d.x");
+  const auto many   = made("many", "return many(3)/+d.x");
+  const auto moves  = made("moves", "return moves(3)/+d.x");
+  const auto walk   = made("walk", "return walk(4)/+d.step");
+  const auto length = made("walk", "return count(walk(3000))");
+  // What was written since the last answer was given is seen in the next.
+  const auto back = made("back", "return back(2)/+d.x");
+  const auto far  = made("far", "return far(2)/+d.step/+d.x");
+  const auto ring = made("ring", "return ring()/+d.z");
+  // A cell from before the call is linked to the one the call made, and what
+  // the call changed about it is undone.
+  const auto under = made("under", "return under(iota(1))/+d.up/-d.up");
+  const auto on    = made("on", "return on(iota(1))/+d.x");
+  const auto some  = vql("import \"lib:told\" (some)", "return some(_)/+d.x");
+  const Case cases[]{
+      {Frontend::Vquery, one, "5"},
+      {Frontend::Vquery, many, "1 2 3"},
+      {Frontend::Vquery, moves, "1 2 3"},
+      {Frontend::Vquery, walk, "2 3 4 3 4 4"},
+      {Frontend::Vquery, length, "3000"},
+      {Frontend::Vquery, back, "1 2 1 2 1 2"},
+      {Frontend::Vquery, far, "1 2 1 2"},
+      {Frontend::Vquery, ring, "4"},
+      {Frontend::Vquery, under, "1"},
+      {Frontend::Vquery, on, ""},
+      {Frontend::Vquery, some, "1 2"},
+      {Frontend::Vlace,
+       "import \"lib:made\" (one \"Int -> _\");\n"
+       "import \"std:shape\" (holds);\nholds (one 5) { +d.x: 5 }\n",
+       "true"},
+      {Frontend::Vpl,
+       "import 'lib:made' (many)\nimport 'std:shape' (reach step)\n"
+       "reach[many[3]; step[d.x]]\n",
+       "1 2 3"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:told\", [pair]).\n:- import(\"std:shape\", "
+       "[holds]).\n?- pair(5, p(A, B)), holds(A, { +d.x: 5 }, true), "
+       "holds(B, { +d.x: 6 }, Y).\n",
+       "true"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:told\", [all]).\n:- import(\"std:shape\", "
+       "[holds]).\n?- all([A, B]), holds(A, { +d.x: 1 }, true), "
+       "holds(B, { +d.x: 2 }, Y).\n",
+       "true"},
+  };
+  expectAll(cases);
+}
+
 /// A logic variable bound to a cell is no link of it: a shape does not see
 /// one, and one that is closed does not cut it.
 TEST_F(ShapeLiteralTest, AClosedShapeLeavesTheVariableBoundToTheCell) {

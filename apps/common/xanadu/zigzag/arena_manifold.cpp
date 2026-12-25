@@ -2472,6 +2472,7 @@ std::optional<std::uint32_t> ArenaManifold::shadow(const CellRef ref) {
 }
 
 void ArenaManifold::trail(const std::uint32_t dense) {
+  if (writes_) writes_->add(refOf(dense));
   if (0 == outstandingMarks_) {
     return;
   }
@@ -2785,7 +2786,10 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
   for (std::size_t i = trail_.size(); i > m.trailSize; i--) {
     const auto &entry   = trail_[i - 1];
     slots_[entry.dense] = entry.saved;
+    if (writes_) writes_->add(refOf(entry.dense));
   }
+  // Whoever watched has let go of it.
+  if (writes_ && writes_.use_count() == 1) writes_.reset();
   trail_.resize(m.trailSize);
 
   // Dropping a shadow is the undo, for an overlaid cell: the slot goes and the
