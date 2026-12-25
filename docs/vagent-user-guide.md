@@ -1881,9 +1881,10 @@ an executing vagent binary.
 | `vagent.compact_every`       | 64 turns       | Dead-link-run compaction, not whole-arena garbage collection.                           |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
-by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank
-appends may walk linearly. A thousand intentions or repeated large list copies can therefore cost
-more than source size suggests. Keep event payloads small and bound conversation/state growth.
+by the actor grant at at most 32 KiB. The code of the modules an agent imports does not count,
+however large they are. Lists and maps are copied when stored, and queries/rank appends may walk
+linearly. A thousand intentions or repeated large list copies can therefore cost more than source
+size suggests. Keep event payloads small and bound conversation/state growth.
 
 Initial peers share one owner. The host holds the delegated key/capability issuer; an agent cannot
 sign its own unlimited child grants. Authenticate transport identities rather than trusting a name

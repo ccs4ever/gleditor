@@ -165,19 +165,13 @@ private:
 
 /// Makes the modules @p program imports ready for a turn, which is a plain run
 /// that may call into them, before it and outside its marks; why one may not be
-/// called, if so. The text of their code is not what the turn answers, so the
-/// actor's allowance for that stays as it was.
+/// called, if so.
 std::optional<std::string>
 prepareImports(zigzag::vortex::WorkerContext &context, const Program &program) {
-  auto &arena       = context.arena;
-  const auto limit  = arena.scratchLimit();
-  const auto before = arena.scratchBytes();
-  arena.setScratchLimit(std::nullopt);
   for (const auto &import : program.imports)
     if (const auto module =
             zigzag::vortex::abi::findModuleByPath(context.core, import.path))
       if (auto refused = context.vm.preparePlainImage(*module)) return refused;
-  if (limit) arena.setScratchLimit(*limit + arena.scratchBytes() - before);
   return std::nullopt;
 }
 

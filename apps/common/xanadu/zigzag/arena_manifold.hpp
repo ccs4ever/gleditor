@@ -774,11 +774,20 @@ public:
   [[nodiscard]] std::optional<std::size_t> scratchLimit() const noexcept {
     return scratchLimit_;
   }
-  /// Bytes of scratch text held now; a limit is compared against this, so a
-  /// call that may add N bytes sets scratchBytes() + N.
+  /// Bytes of scratch text held now, without what exemptScratch() left out; a
+  /// limit is compared against this, so a call that may add N bytes sets
+  /// scratchBytes() + N.
   [[nodiscard]] std::size_t scratchBytes() const noexcept {
+    return scratch_.size() - exemptBytes_;
+  }
+  /// Where the next scratch text will start.
+  [[nodiscard]] std::size_t scratchEnd() const noexcept {
     return scratch_.size();
   }
+  /// Leaves the scratch text from @p start on out of what a limit counts, as
+  /// the text of a module's code is: it is not what a program made. It counts
+  /// nowhere again, and an undo that takes the text takes this with it.
+  ArenaManifold *exemptScratch(std::size_t start);
   /// Sets only the scratch limit, so a caller can restore a parent's limit,
   /// unlimited included, without overwriting fuel and the cell ceiling.
   ArenaManifold *
@@ -1342,6 +1351,17 @@ private:
   std::vector<xanadu::PrimediaSpan> content_;
   /// Bytes constructed during evaluation, addressed by scratchScroll spans.
   std::string scratch_;
+  /// Text of scratch_ that no limit counts, from start up to end.
+  struct ScratchRun {
+    std::size_t start{0};
+    std::size_t end{0};
+  };
+  /// In order, and apart from each other.
+  std::vector<ScratchRun> exemptScratch_;
+  /// The bytes of exemptScratch_.
+  std::size_t exemptBytes_{0};
+  /// Forgets the exemption of what no longer is in scratch_.
+  void trimExemptScratch() noexcept;
   std::vector<TrailEntry> trail_;
 
   /// The document being read through, or null for a standalone arena.

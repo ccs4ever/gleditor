@@ -2232,8 +2232,12 @@ Its fallback, which drops those dimensions from the §16.1 row, is in §14.
 is the actor's lifetime fuel (applied once at spawn, `V/mesh_actor.cpp:200-204,330-334`), `maxCells`
 the cell ceiling, `maxOutputBytes` the scratch bytes (and, capped at 32768, the largest result:
 `V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:24-29`) feeds both
-fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`). `maxLiveCells` is declared and
-read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on it.
+fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`). The text of a module's code, put
+in the arena when an instance is made or a plain run's modules are made ready, counts against
+neither `maxOutputBytes`: it is held to `vortex.call.max_scratch_bytes` alone, and is left out of
+what a limit counts from then on (`ArenaManifold::exemptScratch`; amended 2026-12-25). What its
+initializers make still counts. `maxLiveCells` is declared and read nowhere (`V/mesh_actor.hpp:68`);
+this proposal does not rely on it.
 
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
 price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant
