@@ -22,9 +22,7 @@ struct Writer {
   Frontend language;
   std::string_view name;
   /// The file of a module of it that exports `shaped`, the shape {0}, and
-  /// `seen`, a view with that shape of a cell that has 7 along d.a and 5 along
-  /// d.b: the cell it is given, or a copy of it with those links where a call
-  /// into the language passes a value and not the links.
+  /// `seen`, a view with that shape of the cell it is given.
   std::string_view file;
   std::string_view module;
   /// A program that answers what is along {1} of such a view.
@@ -63,13 +61,12 @@ constexpr Writer kWriters[]{
      .file     = "made.icn",
      .module   = "import \"std:shape\" (apply, reach, step, view)\n"
                  "import \"sys:array\" (iota)\n"
-                 "procedure total(c) c + 5 end\n"
-                 "procedure seen(c) view(apply(c, "
-                 "{{ +d.a: 7, +d.b: 5 }}), {0}) end\n"
+                 "procedure total(c) reach(c, d.b) + 1 end\n"
+                 "procedure seen(c) view(c, {0}) end\n"
                  "procedure shaped(c) {0} end\n0\n",
      .program  = "import \"std:shape\" (apply, reach, step, view)\n"
                  "import \"sys:array\" (iota)\n"
-                 "procedure total(c) c + 5 end\n"
+                 "procedure total(c) reach(c, d.b) + 1 end\n"
                  "reach(view(apply(iota(1), {{ +d.a: 7, +d.b: 5 }}), {0}), "
                  "step({1}))\n",
      .imported = "import \"lib:made\" (shaped \"_ -> _\")\n",
@@ -84,13 +81,12 @@ constexpr Writer kWriters[]{
      .file     = "made.pl",
      .module   = ":- import(\"std:shape\", [apply, reach, step, view]).\n"
                  ":- import(\"sys:array\", [as(iota, iota, \"Int -> _\")]).\n"
-                 "total(C, Y) :- step(d.b, P), reach(C, P, X), Y is X + 1.\n"
-                 "seen(C, V) :- apply(C, {{ +d.a: 7, +d.b: 5 }}, T), "
-                 "view(T, {0}, V).\n"
+                 "total(C, Y) :- reach(C, d.b, X), Y is X + 1.\n"
+                 "seen(C, V) :- view(C, {0}, V).\n"
                  "shaped(_, {0}).\n",
      .program  = ":- import(\"std:shape\", [apply, reach, step, view]).\n"
                  ":- import(\"sys:array\", [as(iota, iota, \"Int -> _\")]).\n"
-                 "total(C, Y) :- step(d.b, P), reach(C, P, X), Y is X + 1.\n"
+                 "total(C, Y) :- reach(C, d.b, X), Y is X + 1.\n"
                  "ask(Y) :- iota(1, C), apply(C, {{ +d.a: 7, +d.b: 5 }}, T), "
                  "view(T, {0}, V), step({1}, P), reach(V, P, Y).\n"
                  "?- ask(Y).\n",
@@ -104,14 +100,13 @@ constexpr Writer kWriters[]{
     {.language = Frontend::Vlace,
      .name     = "VLACE",
      .file     = "made.vlace",
-     .module   = "import \"std:shape\" (apply \"_ _ -> _\", view);\n"
+     .module   = "import \"std:shape\" (reach, view);\n"
                  "import \"sys:array\" (iota \"Int -> _\");\n"
-                 "total c = c + 5;\n"
-                 "seen c = view (apply c {{ +d.a: 7, +d.b: 5 }}) "
-                 "{0};\nshaped c = {0};\n",
+                 "total c = case reach c d.b of [] => 0 ; x : _ => x + 1;\n"
+                 "seen c = view c {0};\nshaped c = {0};\n",
      .program  = "import \"std:shape\" (apply \"_ _ -> _\", reach, step, "
                  "view);\nimport \"sys:array\" (iota \"Int -> _\");\n"
-                 "total c = c + 5;\n"
+                 "total c = case reach c d.b of [] => 0 ; x : _ => x + 1;\n"
                  "case reach (view (apply (iota 1) {{ +d.a: 7, +d.b: 5 }}) "
                  "{0}) (step {1}) of [] => \"\" ; x : _ => x\n",
      .imported = "import \"lib:made\" (shaped \"_ -> _\");\n",
@@ -124,13 +119,13 @@ constexpr Writer kWriters[]{
     {.language  = Frontend::Vpl,
      .name      = "VPL",
      .file      = "made.vpl",
-     .module    = "import 'std:shape' (apply view)\n"
+     .module    = "import 'std:shape' (reach view)\n"
                   "import 'sys:array' (iota 'Int -> _')\n"
-                  "import 'lib:up' (total)\n"
-                  "view[apply[⍵; {{ +d.a: 7; +d.b: 5 }}]; {0}]\n",
+                  
+                  "view[⍵; {0}]\n",
      .program   = "import 'std:shape' (apply reach step view)\n"
                   "import 'sys:array' (iota 'Int -> _')\n"
-                  "import 'lib:up' (total)\n"
+                  
                   "reach[view[apply[iota[1]; {{ +d.a: 7; +d.b: 5 }}]; {0}]; "
                   "step[{1}]]\n",
      .imported  = "import 'lib:made' (shaped '_ -> _')\n",
@@ -145,17 +140,16 @@ constexpr Writer kWriters[]{
      .name     = "VAgent",
      .file     = "made.vagent",
      .module   = "module lib:made\n"
-                 "import std:shape (apply \"_ _ -> _\", view)\nevent Boot\n"
-                 "agent A {{\n  def total(c: Int): Int {{ c + 5 }}\n"
-                 "  def seen(c: Int): Cell {{ view(apply(c, "
-                 "{{ +d.a: 7, +d.b: 5 }}), {0}) }}\n"
+                 "import std:shape (reach \"_ _ -> Int\", view)\nevent Boot\n"
+                 "agent A {{\n  def total(c: Cell): Int {{ reach(c, d.b) + 1 }}\n"
+                 "  def seen(c: Cell): Cell {{ view(c, {0}) }}\n"
                  "  def shaped(n: Int): Cell {{ {0} }}\n"
                  "  on Boot {{ }}\n}}\n",
      .program  = "module app:ask\nimport std:shape (apply \"_ _ -> _\", "
                  "reach \"_ _ -> Int\", step, view)\n"
                  "import sys:array (iota \"Int -> _\")\nagent Ask {{\n"
                  "  var got: Int := 0\n"
-                 "  def total(c: Int): Int {{ c + 5 }}\n"
+                 "  def total(c: Cell): Int {{ reach(c, d.b) + 1 }}\n"
                  "  on Initialize {{ got := reach(view(apply(iota(1), "
                  "{{ +d.a: 7, +d.b: 5 }}), {0}), step({1})) }}\n}}\n",
      .imported = "import lib:made (shaped \"_ -> _\")\n",
@@ -171,18 +165,16 @@ constexpr Writer kWriters[]{
 
 class ShapeViewPolyglotTest : public ModuleJobs {
 protected:
-  void SetUp() override {
-    ModuleJobs::SetUp();
-    // VPL writes no function in a rule's place, so it names another's.
-    add("up.vql", "def total($c) := $c/+d.b/value() + 1;");
-    ASSERT_NO_FATAL_FAILURE(file("lib:up"));
-  }
   static std::string braces(const Writer &writer,
                             const std::vector<std::string_view> &rules) {
     std::string out;
     for (const auto rule : rules)
       out += (out.empty() ? "{ " : std::string{writer.separator}) +
              std::string{rule};
+    // VPL gives a function no name.
+    if (const auto at = out.find("total");
+        at != std::string::npos && writer.language == Frontend::Vpl)
+      out.replace(at, 5, "{1 + reach[⍵; d.b]}");
     return out + " }";
   }
   static std::string filled(const std::string_view text,
@@ -196,7 +188,7 @@ protected:
     for (const auto &other : kWriters)
       std::filesystem::remove(library_ / other.file);
     add(writer.file, alone && writer.language == Frontend::Vpl
-                         ? "import 'lib:up' (total)\n" +
+                         ? "import 'std:shape' (reach)\n" +
                                std::string{shape.substr(0, shape.size() - 1)} +
                                "; +d.w ?: ⍵ }\n"
                          : filled(writer.module, shape));

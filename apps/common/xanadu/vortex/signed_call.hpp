@@ -121,6 +121,13 @@ struct CalleeRequest {
                                                     const Signature &signature,
                                                     const std::string &caller);
 
+/// The signature under which an import that writes none calls @p target: what a
+/// logic module declares of a predicate, which says that its last argument is
+/// its answer. Nothing for any other export, whose form says how it is called,
+/// or for a name of several arities.
+[[nodiscard]] std::optional<Signature>
+declaredSignature(const ImportTarget &target);
+
 /// findImportTarget() for @p request, and with a signature the frame that
 /// calls the export under it: a stream for each argument, an answer as
 /// CalleeRequest::cellForOne says. The refusal says what is wrong with the

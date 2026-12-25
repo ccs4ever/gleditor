@@ -59,6 +59,19 @@ private:
   struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
   std::shared_ptr<AstNode> parseDimension();
   std::shared_ptr<AstNode> parseShape();
+  /// Where the brace at token @p open is closed; the end of the program where
+  /// it is not.
+  [[nodiscard]] std::size_t closingBrace(std::size_t open) const;
+  /// Whether token @p open starts a function in braces: braces with no rule of
+  /// a shape in them.
+  [[nodiscard]] bool isFunctionAt(std::size_t open) const;
+  /// Reads the function in braces at the cursor and answers its name.
+  std::string_view parseFunction();
+  /// The verb at the cursor, a function in braces by its name.
+  Token takeVerb();
+  /// `[a; b]` after @p node, however often.
+  std::shared_ptr<AstNode> parseBrackets(std::shared_ptr<AstNode> node,
+                                         const std::string *name);
   void skipNewlines();
   ImportDeclaration parseImport();
 
@@ -85,6 +98,9 @@ private:
   std::unordered_set<std::string> importedValues_;
   IsValue isValue_;
   ShapeRoutines literals_;
+  WrittenFunctions functions_;
+  /// The tokens of each function in braces: its first and the one after it.
+  std::vector<std::pair<std::size_t, std::size_t>> functionTokens_;
   /// How many arguments the calls of `⍺⍺` and of `⍵⍵` pass.
   std::map<std::string, std::set<std::size_t>> operandCalls_;
 };

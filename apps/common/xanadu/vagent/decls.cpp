@@ -223,6 +223,118 @@ struct Lowerer {
     return clause;
   }
 
+  /// Whether @p expression calls anything but a `def` of @p methods that does
+  /// not itself call out.
+  static bool
+  callsOut(const Expr &expression,
+           const std::map<std::string, MethodTarget, std::less<>> &methods) {
+    if (expression.kind == ExprKind::Call && !expression.children.empty()) {
+      const auto &callee = *expression.children.front();
+      const auto method  = callee.kind == ExprKind::Identifier
+                               ? methods.find(callee.text)
+                               : methods.end();
+      if (method == methods.end() || method->second.callsOut) return true;
+    }
+    const auto calls = [&](const auto &child) {
+      return child && callsOut(*child, methods);
+    };
+    return std::ranges::any_of(expression.children, calls) ||
+           calls(expression.recovery) || calls(expression.guard);
+  }
+
+  /// Sets MethodTarget::callsOut of every `def` among @p members.
+  template <class Members>
+  static void
+  markCallsOut(const Members &members,
+               std::map<std::string, MethodTarget, std::less<>> &methods) {
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &member : members) {
+        if (member.kind != DeclKind::Method || !member.body) continue;
+        auto &target = methods.at(member.name);
+        if (target.callsOut || !callsOut(*member.body, methods)) continue;
+        target.callsOut = true;
+        changed         = true;
+      }
+    }
+  }
+
+  /// Calls @p visit with each expression directly inside @p expression.
+  static void forEachPart(const Expr &expression, const auto &visit) {
+    for (const auto &child : expression.children)
+      if (child) visit(*child);
+    for (const auto *part :
+         {&expression.scope, &expression.recipients, &expression.deadline,
+          &expression.guard, &expression.recovery})
+      if (*part) visit(**part);
+  }
+
+  /// Adds the fields @p expression gives a value to @p out, with those of the
+  /// `def`s it names; it may name a local too.
+  static void
+  changedIn(const Expr &expression,
+            const std::map<std::string, MethodTarget, std::less<>> &methods,
+            std::set<std::string, std::less<>> &out) {
+    if (expression.kind == ExprKind::Binary &&
+        (expression.text == ":=" || expression.text == "<-") &&
+        !expression.children.empty() &&
+        expression.children.front()->kind == ExprKind::Identifier)
+      out.emplace(expression.children.front()->text);
+    if (expression.kind == ExprKind::Identifier)
+      if (const auto method = methods.find(expression.text);
+          method != methods.end())
+        out.insert(method->second.changes.begin(),
+                   method->second.changes.end());
+    forEachPart(expression,
+                [&](const Expr &part) { changedIn(part, methods, out); });
+  }
+
+  /// Adds what the `def`s that @p expression names as values change to @p out.
+  static void
+  passedIn(const Expr &expression,
+           const std::map<std::string, MethodTarget, std::less<>> &methods,
+           std::set<std::string, std::less<>> &out) {
+    const auto *callee =
+        expression.kind == ExprKind::Call && !expression.children.empty()
+            ? expression.children.front().get()
+            : nullptr;
+    if (expression.kind == ExprKind::Identifier)
+      changedIn(expression, methods, out);
+    forEachPart(expression, [&](const Expr &part) {
+      if (&part != callee || part.kind != ExprKind::Identifier)
+        passedIn(part, methods, out);
+    });
+  }
+
+  static void
+  passedIn(const Decl &decl,
+           const std::map<std::string, MethodTarget, std::less<>> &methods,
+           std::set<std::string, std::less<>> &out) {
+    for (const auto *part :
+         {&decl.body, &decl.guard, &decl.trigger, &decl.deadline})
+      if (*part) passedIn(**part, methods, out);
+    for (const auto &member : decl.members) passedIn(member, methods, out);
+  }
+
+  /// Sets MethodTarget::changes of every `def` among @p members.
+  template <class Members>
+  static void
+  markChanges(const Members &members,
+              std::map<std::string, MethodTarget, std::less<>> &methods) {
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &member : members) {
+        if (member.kind != DeclKind::Method || !member.body) continue;
+        auto &changes     = methods.at(member.name).changes;
+        const auto before = changes.size();
+        std::set<std::string, std::less<>> found;
+        changedIn(*member.body, methods, found);
+        changes.merge(found);
+        changed = changed || changes.size() != before;
+      }
+    }
+  }
+
   // -- §3.8 host steps: statement-position verbs lower as spine cells ---------
 
   // The kinds that become host steps in M2 — believe/forget/revise.
@@ -1248,11 +1360,20 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                          .result     = member.result.value_or(Type{"()"}),
                          .parameters = member.parameters});
       }
+    markCallsOut(decl.members, methods);
+    markChanges(decl.members, methods);
     // Var records mint before any body emits — a member fragment
     // binds `var` names through the bindings table at compile time,
     // whatever order the declarations list them in.
     for (const auto &member : decl.members)
       if (member.kind == DeclKind::Field) lowerDecl(member, true);
+    std::set<std::string, std::less<>> passed;
+    passedIn(decl, methods, passed);
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Field && passed.contains(member.name))
+        if (const auto held = bindings.find(member.name);
+            held != bindings.end())
+          context.kept.push_back({member.name, held->second.cell});
     for (const auto &member : decl.members)
       if (member.kind != DeclKind::Field) lowerDecl(member, true);
     context.methods = prevMethods;
@@ -1269,6 +1390,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       else
         errors.push_back(head.error());
     }
+    context.kept.clear();
     // §8.5's creation order materializes as a spine: the `install`/
     // `behavior` members' host steps sit on a $create clause the
     // executor runs inside the $initialized turn, before `on
@@ -2069,6 +2191,15 @@ zigzag::vortex::abi::Signature intAnswer(const std::size_t arity) {
           .count  = zigzag::vortex::abi::AnswerCount::AtMostOne};
 }
 
+/// What the export @p target publishes. A predicate declares one arity's types,
+/// so with several of its name a call goes by the arguments alone.
+std::optional<zigzag::vortex::abi::Signature>
+published(const zigzag::vortex::abi::ImportTarget &target) {
+  return target.link.predicate()
+             ? zigzag::vortex::abi::declaredSignature(target)
+             : target.signature;
+}
+
 /// The callee of an imported name. A call takes one answer, typed: under the
 /// signature the import wrote, or else the one the export publishes.
 zigzag::vortex::abi::Result<zigzag::vortex::abi::BoundImport>
@@ -2089,8 +2220,8 @@ importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
                                               .id           = {},
                                               .key          = {}};
     }
-    if (found->signature)
-      symbol.signature = zigzag::vortex::abi::signatureText(*found->signature);
+    if (const auto signature = published(*found))
+      symbol.signature = zigzag::vortex::abi::signatureText(*signature);
     else if (!link.predicate() && !link.variadic &&
              link.minFormals == link.maxFormals)
       // The checker types such a call an Int, so an answer that is none stops
@@ -2144,8 +2275,9 @@ ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
       return signedExport(*std::move(signature), predicate,
                           foreignSignature(vm.core(), *target).pure);
     }
-    if (target->signature && !callsLazily(vm.core(), *target))
-      return signedExport(*std::move(target->signature), false,
+    if (auto signature = published(*target);
+        signature && !callsLazily(vm.core(), *target))
+      return signedExport(*std::move(signature), false,
                           foreignSignature(vm.core(), *target).pure);
     const auto &link = target->link;
     if (link.variadic || link.minFormals != link.maxFormals)

@@ -3,6 +3,7 @@
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/foreign_types.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
+#include "common/xanadu/vagent/kept_values.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
@@ -18,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1063,11 +1065,8 @@ private:
       // stays unsupported.
       const auto &callee = *expression.children.front();
       if (const auto held = heldFunction(expression)) {
-        if (pure)
-          refuse(expression, DiagnosticCode::InvalidPosition,
-                 "'" + std::string(callee.text) +
-                     "' is a function given at run time — a condition does "
-                     "not call one");
+        // What it changes is not known, so a condition undoes it.
+        if (pure) testedCalls_.insert(&expression);
         if (held->arguments.size() != expression.children.size())
           refuse(expression, DiagnosticCode::TypeMismatch,
                  "wrong number of call arguments");
@@ -1150,11 +1149,7 @@ private:
                  "scalar lowering resolves calls only against member "
                  "`def`s — '" +
                      std::string(callee.text) + "'");
-        if (pure)
-          refuse(expression, DiagnosticCode::InvalidPosition,
-                 "'" + std::string(callee.text) +
-                     "()' is opaque-impure — it cannot appear in a "
-                     "condition");
+        if (pure && target->callsOut) testedCalls_.insert(&expression);
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
           preflight(*expression.children[i], false, depth + 1, pure);
           if (i <= target->parameters.size() &&
@@ -1903,7 +1898,9 @@ private:
         return readDepth;
       }
       if (callee.kind == ExprKind::Identifier && callee.text != "run")
-        return emitMemberCall(expression, output, continuation);
+        return testedCalls_.contains(&expression)
+                   ? emitTestedMemberCall(expression, output, continuation)
+                   : emitMemberCall(expression, output, continuation);
       return emitRun(expression, output, continuation);
     }
     case ExprKind::Splice:
@@ -2547,11 +2544,24 @@ private:
     auto &functions = fragments_ && fragments_->pendingFunctions
                           ? *fragments_->pendingFunctions
                           : ownFunctions_;
+    // Code in a literal is not read before the calls that would hand over what
+    // its functions change.
+    if (!std::ranges::all_of(target.changes, [&](const std::string &field) {
+          const auto holder = bindings_.find(field);
+          return holder == bindings_.end() || !holder->second.stateSide ||
+                 std::ranges::contains(fragments_->kept, field,
+                                       &KeptField::name);
+        }))
+      refuse(name, DiagnosticCode::InvalidPosition,
+             "'" + std::string(name.text) +
+                 "' changes what the agent holds, and code\"…\" cannot pass "
+                 "it on");
     functions.push_back({.name       = std::string{name.text},
                          .head       = target.head,
                          .parameters = target.parameters,
                          .result     = target.result,
                          .create     = create,
+                         .kept       = fragments_->kept,
                          .loc        = name.loc});
     return create;
   }
@@ -2598,6 +2608,104 @@ private:
     return gather;
   }
 
+  // -- What the defs passed as functions change (kept_values.hpp)
+
+  [[nodiscard]] bool keepsFields() const {
+    return fragments_ && !fragments_->kept.empty();
+  }
+
+  /// Hands the agent's fields over before a call out, then goes on to @p next.
+  CellRef handOver(const CellRef next) {
+    if (!keepsFields()) return next;
+    const auto request = mint(OpcodeKind::HostRequest);
+    bindIn(request, textCell(kKeepService));
+    for (const auto &field : fragments_->kept) {
+      bindIn(request, textCell(field.name));
+      bindIn(request, field.cell);
+    }
+    spin(request, next);
+    return request;
+  }
+
+  /// Gives the agent's fields the values that the functions a call out ran left
+  /// in them, then goes on to @p next.
+  CellRef takeBack(CellRef next) {
+    if (!keepsFields()) return next;
+    for (const auto &field : fragments_->kept) {
+      const auto value   = temporary();
+      const auto request = mint(OpcodeKind::HostRequest);
+      bindIn(request, textCell(kKeptService));
+      bindIn(request, textCell(field.name));
+      bindOut(request, value);
+      spin(request,
+           force(value, field.cell, zigzag::vortex::lazyHeldResult, next));
+      next = request;
+    }
+    return next;
+  }
+
+  /// Evaluates all of the answer in @p source of a call that may have run such
+  /// a function, so that none is left to run after takeBack().
+  CellRef forceWhole(const CellRef source, const CellRef target,
+                     const std::int64_t mode, const CellRef next) {
+    if (!keepsFields()) return force(source, target, mode, next);
+    const auto op = mint(OpcodeKind::ForceDeep);
+    bindIn(op, source);
+    bindIn(op, scalar(mode));
+    bindOut(op, target);
+    spin(op, jump(next));
+    return op;
+  }
+
+  /// The Collect of a call whose changes are undone: runs @p body, which ends
+  /// in keepAnswer(), and goes on to @p after with the first @p limit answers,
+  /// or all of them for 0, in the stream @p kept.
+  CellRef collect(const CellRef kept, const std::int64_t limit,
+                  const CellRef after, const CellRef body) {
+    const auto op = mint(OpcodeKind::Collect);
+    bindIn(op, after);
+    bindIn(op, scalar(zigzag::vortex::kCollectTerms));
+    bindIn(op, scalar(limit));
+    bindOut(op, kept);
+    spin(op, body);
+    return op;
+  }
+
+  /// Keeps @p answer for the Collect around it and looks for the next one.
+  CellRef keepAnswer(const CellRef answer) {
+    const auto keep = mint(OpcodeKind::Keep);
+    bindIn(keep, answer);
+    spin(keep, jump(cells_->fail));
+    return keep;
+  }
+
+  /// A condition's call of a `def` that calls out: what the code it calls
+  /// changed is undone once it has answered.
+  CellRef emitTestedMemberCall(const Expr &expression, const CellRef output,
+                               const CellRef continuation) {
+    const auto answer   = temporary();
+    const auto kept     = temporary();
+    const auto iterator = temporary();
+    const auto item     = temporary();
+    const auto present  = temporary();
+    const auto type     = types_.at(&expression);
+    const auto next     = mint(OpcodeKind::IteratorNext);
+    bindIn(next, iterator);
+    bindOut(next, item);
+    bindOut(next, present);
+    spin(next,
+         gate(present,
+              type == Scalar::List ? force(item, output, kHeld, continuation)
+                                   : copy(output, item, continuation),
+              cells_->fail));
+    const auto begin = mint(OpcodeKind::StreamBegin);
+    bindIn(begin, kept);
+    bindOut(begin, iterator);
+    spin(begin, next);
+    return collect(kept, 1, begin,
+                   emitMemberCall(expression, answer, keepAnswer(answer)));
+  }
+
   /// A call of the function a local holds: a stream for each argument, and the
   /// first answer; none fails the body. A function of several answers gives
   /// the list of them.
@@ -2615,20 +2723,25 @@ private:
     const auto present  = temporary();
     const auto context  = temporary();
     const auto type     = types_.at(&expression);
+    // In a condition what the function changed is undone, so its answers are
+    // kept out of a Collect.
+    const bool tested = testedCalls_.contains(&expression);
+    const auto onward = tested ? continuation : takeBack(continuation);
     const auto received =
-        type == Scalar::Cell   ? emitReference(item, output, continuation)
-        : type == Scalar::List ? force(item, output, kHeld, continuation)
-                               : copy(output, item, continuation);
-    const auto taken = [&] {
-      if (severalCalls_.contains(&expression))
-        return emitList(expression, answers, item, received);
+        type == Scalar::Cell   ? emitReference(item, output, onward)
+        : type == Scalar::List ? forceWhole(item, output, kHeld, onward)
+                               : copy(output, item, onward);
+    const bool several = severalCalls_.contains(&expression);
+    const auto given   = tested ? temporary() : answers;
+    const auto taken   = [&] {
+      if (several) return emitList(expression, given, item, received);
       const auto next = mint(OpcodeKind::IteratorNext);
       bindIn(next, iterator);
       bindOut(next, item);
       bindOut(next, present);
       spin(next, gate(present, received, cells_->fail));
       const auto begin = mint(OpcodeKind::StreamBegin);
-      bindIn(begin, answers);
+      bindIn(begin, given);
       bindOut(begin, iterator);
       spin(begin, next);
       return begin;
@@ -2637,7 +2750,7 @@ private:
     const auto gather = mint(OpcodeKind::StreamAppend);
     bindIn(gather, answer);
     bindOut(gather, answers);
-    spin(gather, taken);
+    spin(gather, tested ? keepAnswer(answers) : taken);
 
     std::vector<CellRef> argTemps;
     std::vector<CellRef> actuals;
@@ -2675,6 +2788,8 @@ private:
       tail = append;
       clear(actuals[i]);
     }
+    if (tested) tail = collect(given, several ? 0 : 1, taken, tail);
+    tail = handOver(tail);
     for (std::size_t i = argCount; i-- > 0;)
       tail = emitActual(*expression.children[i + 1], argTemps[i], tail);
     const auto named = mint(OpcodeKind::CellOfReference);
@@ -3011,18 +3126,27 @@ private:
     // arguments left to right.
     const bool tested = testedCalls_.contains(&expression);
     const auto depth  = scalar(std::int64_t{0});
-    const auto onward = tested ? continuation : cut(depth, continuation);
+    const auto onward =
+        tested ? continuation : cut(depth, takeBack(continuation));
     const auto answer = temporary();
     CellRef after{};
-    std::optional<CellRef> collect;
+    // For a condition, the stream its answer is kept in and what reads it.
+    std::optional<std::pair<CellRef, CellRef>> undone;
     // A callee that gives lazy values is asked for its answer as it is; where
     // the answer is a list and the call wants one value, for its elements one
     // at a time, of which the call takes the first.
-    const bool lazy     = link.lazyAnswers;
-    const bool whole    = types_.at(&expression) == Scalar::List;
+    const bool lazy          = link.lazyAnswers;
+    const bool whole         = types_.at(&expression) == Scalar::List;
+    const bool takesFunction = std::ranges::any_of(
+        expression.children | std::views::drop(1), [&](const auto &argument) {
+          const auto found = resultTypes_.find(argument.get());
+          return found != resultTypes_.end() && isFunctionType(found->second);
+        });
     const auto received = [&](const CellRef value, const CellRef next) {
       const bool cell = types_.at(&expression) == Scalar::Cell;
-      if (whole || (lazy && !cell)) return force(value, output, kHeld, next);
+      if (whole || (lazy && !cell))
+        return takesFunction ? forceWhole(value, output, kHeld, next)
+                             : force(value, output, kHeld, next);
       if (!cell) return copy(output, value, next);
       // A Cell holds a reference to the value, whatever it is.
       const auto evaluated = lazy ? temporary() : value;
@@ -3031,9 +3155,11 @@ private:
       bindIn(refer, evaluated);
       bindOut(refer, reference);
       spin(refer, copy(output, reference, next));
-      return lazy ? force(value, evaluated, zigzag::vortex::lazyHeldOperand,
-                          refer)
-                  : refer;
+      if (!lazy) return refer;
+      return takesFunction ? forceWhole(value, evaluated,
+                                        zigzag::vortex::lazyHeldOperand, refer)
+                           : force(value, evaluated,
+                                   zigzag::vortex::lazyHeldOperand, refer);
     };
     if (tested) {
       const auto kept     = temporary();
@@ -3052,14 +3178,8 @@ private:
       bindIn(begin, kept);
       bindOut(begin, iterator);
       spin(begin, next);
-      collect = mint(OpcodeKind::Collect);
-      bindIn(*collect, begin);
-      bindIn(*collect, scalar(zigzag::vortex::kCollectTerms));
-      bindIn(*collect, scalar(std::int64_t{1}));
-      bindOut(*collect, kept);
-      after = mint(OpcodeKind::Keep);
-      bindIn(after, answer);
-      spin(after, jump(cells_->fail));
+      undone = {kept, begin};
+      after  = keepAnswer(answer);
     } else if (!streamAnswer) {
       after = received(answer, onward);
     } else {
@@ -3147,10 +3267,8 @@ private:
                      tail);
       clear(actuals[i]);
     }
-    if (collect) {
-      spin(*collect, tail);
-      tail = *collect;
-    }
+    if (undone) tail = collect(undone->first, 1, undone->second, tail);
+    tail = handOver(tail);
     for (std::size_t i = argCount; i-- > 0;) {
       const auto &argument = *expression.children[i + 1];
       if (passedImports_.contains(&argument)) {
@@ -3411,16 +3529,22 @@ Compiler::finishFunctions(std::vector<PendingFunction> &functions) {
     if (!reached) return refuse(reached.error());
     const auto body = [&](RoutineAssembler &as, std::span<const CellRef>,
                           const std::span<const CellRef> arguments) {
+      // The agent's fields are registers here, which are given their values
+      // below: a frame writes no cell outside itself.
       std::unordered_set<CellRef> owned;
-      for (const auto *cells : {&reached->written, &reached->opened})
-        for (const CellRef cell : *cells)
+      std::vector<CellRef> opened = reached->opened;
+      for (const auto &field : each.kept)
+        if (!std::ranges::contains(opened, field.cell))
+          opened.push_back(field.cell);
+      for (const auto &cells : {reached->written, opened})
+        for (const CellRef cell : cells)
           if (owned.insert(cell).second) as.own(cell);
       // The def writes the content of its cells, which a frame gives no cell
       // to write until this op has.
       as.op(OpcodeKind::Force,
             std::array{as.zero(), as.constant(zigzag::vortex::lazyHeldResult |
                                               zigzag::vortex::lazyKeep)},
-            reached->opened);
+            opened);
       // RunCall reads the arguments off a rank of cells linked before the run,
       // as for a call of the def in the agent.
       const CellRef rank = core_.arena().makeCell();
@@ -3436,6 +3560,18 @@ Compiler::finishFunctions(std::vector<PendingFunction> &functions) {
         else
           as.copyRef(arguments[i], cell);
       }
+      const CellRef kept = as.constant(kKeptService);
+      std::vector<CellRef> fields{as.constant(kKeepService)};
+      for (const auto &field : each.kept) {
+        const CellRef name  = as.constant(field.name);
+        const CellRef value = as.local();
+        as.op(OpcodeKind::HostRequest, {kept, name}, {value});
+        as.op(OpcodeKind::Force,
+              {value, as.constant(zigzag::vortex::lazyHeldResult)},
+              {field.cell});
+        fields.push_back(name);
+        fields.push_back(field.cell);
+      }
       const CellRef result  = as.local();
       const auto unproduced = as.label();
       const auto produced   = as.label();
@@ -3444,6 +3580,7 @@ Compiler::finishFunctions(std::vector<PendingFunction> &functions) {
       as.jump(produced).placeLabel(unproduced);
       as.op(OpcodeKind::Fail, {});
       as.placeLabel(produced);
+      if (!each.kept.empty()) as.op(OpcodeKind::HostRequest, fields, {});
       const CellRef answer = as.local();
       // RunResume makes its output stand for the cell a Cell names.
       if (heldByReference(each.result))

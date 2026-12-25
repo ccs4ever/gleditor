@@ -28,6 +28,12 @@ inline constexpr std::string_view kRightOperand{"⍵⍵"};
 [[nodiscard]] constexpr bool isOperandName(const std::string_view name) {
   return name == kLeftOperand || name == kRightOperand;
 }
+/// What the name of a function the program writes in braces starts with, before
+/// the place it stands at: no name a program can write.
+inline constexpr std::string_view kWrittenFunction{"{⍵}"};
+[[nodiscard]] constexpr bool isWrittenFunction(const std::string_view name) {
+  return name.starts_with(kWrittenFunction);
+}
 
 enum class TokenKind : std::uint16_t {
   // Literals & Names

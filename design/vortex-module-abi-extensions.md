@@ -1678,8 +1678,8 @@ what a VQL closure already is.
 | VLACE    | any function                                                            | as any function, curried            |
 | Vicon    | the name of a procedure or an import, which a variable may hold         | `f(x)`, with `f` a variable         |
 | Vprolog  | a predicate's name, or a goal that lacks its last arguments             | `call(F, X, Y)`, `maplist(F, L, M)` |
-| VPL      | the name of an import, `map[f; 1 2 3]`; a verb alone, `fold[+; 0; v]`   | `⍺⍺ ⍵`, `⍺ ⍺⍺ ⍵`, `⍺⍺¨ ⍵`, `f[x]`   |
-| VAgent   | the name of an import, or of a `def` that changes nothing               | `f(x)`, with `f: (Int) -> Int`      |
+| VPL      | braces, `{⍵ + n}`; the name of an import; a verb alone, `fold[+; 0; v]` | `⍺⍺ ⍵`, `⍺ ⍺⍺ ⍵`, `⍺⍺¨ ⍵`, `f[x]`   |
+| VAgent   | the name of an import, or of a `def`, which may change plain fields     | `f(x)`, with `f: (Int) -> Int`      |
 
 A signature says which parameter is a function; VLACE publishes it from the type it inferred. A
 predicate passed where the function answers a `Bool` may say so by holding or failing. Code that
@@ -1694,17 +1694,52 @@ verb may: with one argument or two, in brackets, under `¨`, `/`, `\` and `∘.`
 or answer. An answer of several values is a rank, and under an adverb one answer is the element and
 several are a list. Such a module publishes a signature, with a function parameter for each, when
 every call of one passes as many arguments. Brackets after a single value call the function it
-holds, `(adder 2)[5]`, since a single value has nothing to index.
+holds, `(adder 2)[5]`, since a single value has nothing to index. A function in braces (added
+2026-12-25) is a closure over a frame of its own, which has every cell its code writes and is given
+the values of the names it reads, a vector or a matrix as a list; its code is compiled once for each
+shape of its arguments, as a module's is (`vpl-array-language.md` §3.1).
 
 An agent writes the type of a function as `(Int, Int) -> Int`. A local holds one, a `def` takes and
 answers one, and nothing that outlives the turn stores one. The name of a `def` or an import is that
-function wherever a value may stand. What a function changes is undone when a caller that collects
-its answers has them, so a `def` that sets a field, tells or emits is refused as a value.
+function wherever a value may stand. A condition calls one as it calls an import, inside a `Collect`
+that undoes what it changed (amended 2026-12-25).
+
+**What a `def` called back changes** (amended 2026-12-25, owner's choice; it was refused before). A
+function's body runs inside a `Collect`, which undoes what it wrote once it has answered. A field of
+the agent that the `def` gives a number, a `Bool` or a string keeps it all the same, as a printed
+line stays printed: the turn holds the value outside the arena (`vagent/kept_values.hpp`), behind
+the services `agent-keep` and `agent-kept` of `HostRequest`. Before an agent calls out it hands over
+the fields that the `def`s it passes on may change, such a `def` takes them when it is called and
+hands them back when it answers, and once the call has answered the agent takes them and writes them
+itself, so a turn that fails leaves the fields as they were. A call in a condition takes nothing
+back. An agent that passes on no such `def` asks for neither service. A `def` that makes cells or
+gives a field a list is refused as a value, since the links would be undone, and so is an effect. A
+call that is given a function answers in full, so that nothing is left to call the `def` later.
 
 **A function, a shape or a path as an answer** (added 2026-12-24). A collecting call undoes its
 callee, and with it the cells of a closure, a shape or a path the callee made. `Keep` and the
 collecting `LinkedCall` copy these out as they do a term, a closure with what it captured, and make
 them again (`kept_term.hpp`); one that was there before the call stays the cell it is.
+
+**What a Vprolog predicate takes and answers** (added 2026-12-25). A predicate declares its types as
+terms, not as text, one for each argument, and the last one is its answer:
+
+```prolog
+:- signature(adder(int, (int -> int))).
+adder(N, plus(N)).
+plus(N, X, Y) :- Y is X + N.
+```
+
+The types are `int`, `float`, `bool`, `str`, a variable for any value, `[T]`, `(T, U)`, a
+constructor type by its name in quotes, and `(T, U -> V)` or `([] -> V)` for a function. The answer
+may be `many(T)` or `maybe(T)`. The module publishes this as the `abi.signature` of the arguments
+before the last and an answer, so an importer writes `adder(2)` and no type. Where the answer is
+declared a function, each clause ends by making the goal it has there that function, unless another
+module already did. Callers inside the program get the function too, and `call/N` takes it. A
+function inside an answer, `[(int -> int)]` or a function that answers one, is refused by name, and
+so is a declaration that no clause follows. A name exported at several arities is still called by
+its arguments alone. An import may be typed the same way, by a text as before or by terms,
+`as(map, map((int -> int), [int], [int]))`, whose last is the answer.
 
 **Shapes and paths in every language** (added 2026-12-24). A shape or a path is a value a language
 passes whole: its handle has a `+d.grab` link to itself, which is how each of them already told a

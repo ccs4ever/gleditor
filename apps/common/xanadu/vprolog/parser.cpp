@@ -544,7 +544,17 @@ std::string formatTerm(const Term &term) {
     oss << "]";
   } else if (const auto *comp = term.asCompound()) {
     if (comp->functor == "." && comp->args.size() == 2) {
-      oss << formatTerm(term.canonicalizeList());
+      oss << "[" << formatTerm(comp->args[0]);
+      const Term *rest = &comp->args[1];
+      for (const auto *more = rest->asCompound();
+           more != nullptr && more->functor == "." && more->args.size() == 2;
+           more = rest->asCompound()) {
+        oss << ", " << formatTerm(more->args[0]);
+        rest = &more->args[1];
+      }
+      if (const auto *end = rest->asAtom(); end == nullptr || end->name != "[]")
+        oss << " | " << formatTerm(*rest);
+      oss << "]";
     } else if (comp->args.size() == 2 &&
                (comp->functor == "=" || comp->functor == "is" ||
                 comp->functor == "+" || comp->functor == "-" ||

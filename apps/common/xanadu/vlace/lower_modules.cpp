@@ -1367,8 +1367,15 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
                        exported.kind == abi::SymbolKind::Fragment ||
                        exported.kind == abi::SymbolKind::PredicateSet ||
                        exported.kind == abi::SymbolKind::View)) {
-          if (!imported.signature.empty()) {
-            const auto signature = abi::parseSignature(imported.signature);
+          const auto target = abi::findImportTarget(
+              vm_, import->modulePath, abi::ExportKey{*name}, "this program");
+          const auto signature = [&] -> std::optional<abi::Signature> {
+            if (imported.signature.empty())
+              return target ? abi::declaredSignature(*target) : std::nullopt;
+            auto written = abi::parseSignature(imported.signature);
+            return written ? std::optional{*std::move(written)} : std::nullopt;
+          }();
+          if (!imported.signature.empty() || signature) {
             if (!signature) continue;
             const auto scheme = schemeOf(*signature);
             if (auto declared =
@@ -1380,8 +1387,6 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
               return std::unexpected(typeError(declared.error()));
             continue;
           }
-          const auto target = abi::findImportTarget(
-              vm_, import->modulePath, abi::ExportKey{*name}, "this program");
           if (!target) continue;
           if (target->link.predicate()) {
             checker.declarePredicate(bound, target->link.maxFormals);
