@@ -520,6 +520,37 @@ TEST_F(FunctionValueTest, AnAgentKeepsWhatAFunctionItPassedChanged) {
               testing::HasSubstr("'grow' makes cells or changes a list"));
 }
 
+TEST_F(FunctionValueTest, WhatASkillChangesStopsADefFromBeingPassed) {
+  const auto got = [&](const std::string_view skill,
+                       const std::string_view body) {
+    return plain(
+        ask(Frontend::Vagent,
+            std::format("module app:ask\n"
+                        "import lib:big (twice \"(Int -> Int) Int -> Int\")\n"
+                        "capacity Scale {{ def adjust(value: Int): Int }}\n"
+                        "skill Used implements Scale {{\n"
+                        "  var seen: Int := 0\n"
+                        "  def adjust(value: Int): Int {{ {} }}\n}}\n"
+                        "agent Ask {{\n  uses Scale\n  install Used()\n"
+                        "  var got: Int := 0\n"
+                        "  def near(x: Int): Int {{ adjust(x) }}\n"
+                        "  def named(x: Int): Int {{ Scale.adjust(x) }}\n"
+                        "  on Initialize {{ {} }}\n}}\n",
+                        skill, body)));
+  };
+  constexpr std::string_view kChanges = "seen := value\n    value * 2";
+  for (const std::string_view def : {"near", "named"}) {
+    EXPECT_THAT(got(kChanges, std::format("got := twice({}, 3)", def)),
+                testing::HasSubstr(std::format("'{}' makes cells", def)));
+    EXPECT_THAT(got(kChanges, std::format("if {}(3) == 6 then got := 5", def)),
+                testing::HasSubstr("called method is not transitively pure"));
+    // The checker lets through one that only answers. No turn calls such a
+    // method yet, passed on or not, so its value is not compared.
+    EXPECT_THAT(got("value * 2", std::format("got := twice({}, 3)", def)),
+                testing::Not(testing::HasSubstr("makes cells")));
+  }
+}
+
 TEST_F(FunctionValueTest, AnAgentsConditionCallsAFunctionAndUndoesIt) {
   add("count.icn", "procedure bump(n) n + 1 end\n"
                    "procedure from(n) n to n + 2 end\n0\n");
@@ -640,6 +671,16 @@ TEST_F(FunctionValueTest, APredicateDeclaresTheFunctionItAnswers) {
        ":- signature(f(int, (int -> (int -> int)))).\nf(1, g).\n"
        "?- f(1, Y).\n",
        "error: declare the predicate that answers that one"},
+      {Frontend::Vprolog, ":- signature(f()).\nf(1).\n?- f(Y).\n",
+       "error: f() has no type"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:big\", [as(map, local())]).\n?- local(Y).\n",
+       "error: local() has no type"},
+      // The goal that a declaration stands on, written out.
+      {Frontend::Vprolog, "f(X, X).\n?- '$function'(f, -1, 1, F).\n",
+       "error: a function takes 0 to 255 arguments, not -1"},
+      {Frontend::Vprolog, "f(X, X).\n?- '$function'(f, 4000000000000, 0, F).\n",
+       "error: a function takes 0 to 255 arguments, not 4000000000000"},
   };
   expectAll(kCases);
 }

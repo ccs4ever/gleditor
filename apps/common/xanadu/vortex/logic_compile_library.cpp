@@ -763,16 +763,25 @@ CellRef emitFunctionValue(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
 namespace {
 
+/// The most arguments a goal made a function takes.
+constexpr std::int64_t kMostFunctionArguments = 255;
+
 void emitMakeFunction(CompileContext &ctx, FrameScope &scope, Chain &chain,
                       const std::span<const CellRef> args) {
   const auto number = [&](const CellRef cell) {
     const auto held = ctx.stdlib.deref(cell);
     return held ? ctx.core.arena().asInt64(*held).value_or(0) : 0;
   };
+  // A program may write the goal itself, with any number.
+  const auto arity = number(args[1]);
+  if (arity < 0 || arity > kMostFunctionArguments)
+    throw LogicRefusal("a function takes 0 to " +
+                       std::to_string(kMostFunctionArguments) +
+                       " arguments, not " + std::to_string(arity));
   abi::SignatureType type{.kind  = abi::SignatureType::Kind::Function,
                           .name  = {},
                           .parts = std::vector<abi::SignatureType>(
-                              static_cast<std::size_t>(number(args[1])) + 1)};
+                              static_cast<std::size_t>(arity) + 1)};
   if (number(args[2]) != 0)
     type.parts.back().kind = abi::SignatureType::Kind::Bool;
   const auto goal = ctx.stdlib.deref(args[0]);
