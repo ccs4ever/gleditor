@@ -940,7 +940,7 @@ TEST(VagentExecutorTest, AchieveDelegatesAndTheChildsRetireResumes) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
-TEST(VagentExecutorTest, AchieveGoalFaultsWhenSucceedWhenFails) {
+TEST(VagentExecutorTest, AchieveGoalFailsWhenSucceedWhenFails) {
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Tick\n"
@@ -954,18 +954,16 @@ TEST(VagentExecutorTest, AchieveGoalFaultsWhenSucceedWhenFails) {
   const auto iDim = h.ctx.core.findOrMintDimension("d.intention");
 
   // The empty plan "completes" — but an achieve goal's end without
-  // `succeed when` is a failed plan: the intention faults onto the
-  // ladder instead of retiring.
+  // `succeed when` is a failed plan, and with no other plan the goal fails.
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
-  const auto live = zigzag::rankAfter(arena, image->agentCell, iDim) |
-                    std::ranges::to<std::vector>();
-  ASSERT_EQ(live.size(), 1u);
-  auto binds =
-      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
-  ASSERT_TRUE(binds);
-  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
-  EXPECT_EQ(meta.intentionField(live.front(), "faulted"), 1);
-  EXPECT_EQ(meta.intentionField(live.front(), "faults"), 1);
+  EXPECT_FALSE(arena.linked(image->agentCell, iDim, DimVector::POS));
+  std::vector<std::string> raised;
+  for (const CellRef cell :
+       zigzag::rankAfter(arena, image->agentCell,
+                         h.ctx.core.findOrMintDimension("d.seen")))
+    raised.emplace_back(arena.textOf(cell));
+  EXPECT_THAT(raised, testing::Contains("GoalFailed"));
+  EXPECT_THAT(raised, testing::Not(testing::Contains("GoalAchieved")));
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -2178,12 +2176,11 @@ TEST(VagentExecutorTest, AchieveByStagesRemotelyAndWithinBoundsTheWait) {
   EXPECT_EQ(meta.intentionField(live.front(), "awaitDeadline"), 3);
 
   // Turns 2–3 — the bound expires without a delivered completion:
-  // the parent un-parks into the fault ladder.
+  // the plan has failed, and with no other plan so has the goal.
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   EXPECT_EQ(meta.intentionField(live.front(), "delegated"), 1);
   ASSERT_TRUE(exec(h.execution(), h.ctx));
-  EXPECT_EQ(meta.intentionField(live.front(), "delegated"), 0);
-  EXPECT_EQ(meta.intentionField(live.front(), "faulted"), 1);
+  EXPECT_FALSE(arena.linked(image->agentCell, iDim, DimVector::POS));
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -2454,9 +2451,12 @@ TEST(VagentExecutorTest, StopTargetsOnlySelfOrSpawnedChildren) {
                 .value_or(0),
             1);
 
-  // `stop stranger` — no lineage either way; the host step refuses
-  // and the member carries no destroy flag.
-  EXPECT_FALSE(exec(h.execution("Tock"), h.ctx));
+  // `stop stranger` — no lineage either way; the host step refuses, the
+  // handler fails, and the member carries no destroy flag.
+  EXPECT_TRUE(exec(h.execution("Tock"), h.ctx));
+  EXPECT_EQ(exec.notes(),
+            std::vector<std::string>{"on:Tock failed, and what it did is "
+                                     "undone: its 'stop' was refused"});
   EXPECT_FALSE(
       varsRecord(arena, h.ctx.core, stranger, "destroying", false).has_value());
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -2947,7 +2947,7 @@ TEST(VagentBeliefTest, EvidenceEdgeLinksTheJournaledPercept) {
             std::optional{percept});
 }
 
-TEST(VagentExecutorTest, InstallMintsTheFrameAndRunsLifecycleAndCapcall) {
+TEST(VagentExecutorTest, InstallMintsTheFrameAndRunsLifecycleAndMethod) {
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image =
@@ -2961,17 +2961,18 @@ TEST(VagentExecutorTest, InstallMintsTheFrameAndRunsLifecycleAndCapcall) {
               "}\n"
               "agent A {\n"
               "  uses Navigation\n"
+              "  var r: Int := 0\n"
               "  on Tick { adopt Work() }\n"
               "  plan w for Work {\n"
               "    install Walker(5)\n"
-              "    let r := Navigation.goto(21)\n"
+              "    r := Navigation.goto(21)\n"
               "    emit Done{}\n"
               "  }\n"
               "}");
   ASSERT_TRUE(image);
   auto &arena = h.ctx.arena;
   // One spine member per settle: Tick runs install, the two wakes run
-  // the capcall and the emit.
+  // the call and the emit.
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   ASSERT_TRUE(exec(h.execution(), h.ctx));
@@ -2998,8 +2999,7 @@ TEST(VagentExecutorTest, InstallMintsTheFrameAndRunsLifecycleAndCapcall) {
   ASSERT_TRUE(speedValue);
   EXPECT_EQ(arena.asInt64(*speedValue), 5);
 
-  // `r := Navigation.goto(21)` dispatched through the instance to
-  // Walker.goto — the produced value lands on the agent's vars.
+  // `r := Navigation.goto(21)` went to the installed Walker's goto.
   const auto r = varsRecord(arena, h.ctx.core, image->agentCell, "r", false);
   ASSERT_TRUE(r);
   const auto rv = arena.linked(*r, h.ctx.core.dims().values, DimVector::POS);
@@ -3030,17 +3030,18 @@ TEST(VagentExecutorTest, InstallEvictsASkillSharingTheCapacityWhole) {
               "}\n"
               "agent A {\n"
               "  uses Navigation\n"
+              "  var r: Int := 0\n"
               "  on Tick { adopt Work() }\n"
               "  plan w for Work {\n"
               "    install Slow()\n"
               "    install Fast()\n"
-              "    let r := Navigation.goto(21)\n"
+              "    r := Navigation.goto(21)\n"
               "    emit Done{}\n"
               "  }\n"
               "}");
   ASSERT_TRUE(image);
   auto &arena = h.ctx.arena;
-  // install / install / capcall / emit — four members, four settles.
+  // install / install / the call / emit — four members, four settles.
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   ASSERT_TRUE(exec(h.execution(), h.ctx));
@@ -3108,7 +3109,7 @@ TEST(VagentExecutorTest, UninstallRunsTheLifecycleAndClearsTheInstances) {
   EXPECT_EQ(outbox[2].payload, "Done");
 }
 
-TEST(VagentExecutorTest, CapcallWithoutAnInstalledSkillRefusesTheStep) {
+TEST(VagentExecutorTest, CallOfACapacityThatNoSkillProvidesFails) {
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Tick\nevent Done\n"
@@ -3126,20 +3127,14 @@ TEST(VagentExecutorTest, CapcallWithoutAnInstalledSkillRefusesTheStep) {
   auto &arena = h.ctx.arena;
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
 
-  // Nothing installed provides Navigation — the step refuses, the
-  // intention faults, and Done never stages.
+  // Nothing installed provides Navigation — the plan fails, the goal with
+  // it, and Done never stages.
   const auto outbox =
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
   EXPECT_TRUE(outbox.empty());
-  const auto iDim   = h.ctx.core.findOrMintDimension("d.intention");
-  const auto parked = zigzag::rankAfter(arena, image->agentCell, iDim) |
-                      std::ranges::to<std::vector>();
-  ASSERT_EQ(parked.size(), 1u);
-  auto binds =
-      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
-  ASSERT_TRUE(binds);
-  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
-  EXPECT_EQ(meta.intentionField(parked.front(), "faulted"), 1);
+  const auto iDim = h.ctx.core.findOrMintDimension("d.intention");
+  EXPECT_FALSE(arena.linked(image->agentCell, iDim, DimVector::POS));
+  EXPECT_EQ(exec.notes(), std::vector<std::string>{"w failed"});
 }
 
 TEST(VagentExecutorTest, BehaviorMemberMountsAtCreationAndUnmounts) {
@@ -3254,7 +3249,7 @@ TEST(VagentExecutorTest, InstallMemberRunsBeforeInitialize) {
   EXPECT_EQ(outbox[1].payload, "Init");
 }
 
-TEST(VagentExecutorTest, UnmountOfAMissingBehaviorRefusesTheTurn) {
+TEST(VagentExecutorTest, UnmountOfAMissingBehaviorFailsTheHandler) {
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Tick\n"
@@ -3263,9 +3258,12 @@ TEST(VagentExecutorTest, UnmountOfAMissingBehaviorRefusesTheTurn) {
                              "  on Tick { unmount Helper }\n"
                              "}");
   ASSERT_TRUE(image);
-  // Nothing mounted — the verb's honest no faults the turn, the same
+  // Nothing mounted — the verb's honest no fails the handler, the same
   // contract a refused `stop` or `uninstall` keeps.
-  EXPECT_FALSE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(exec.notes(),
+            std::vector<std::string>{"on:Tick failed, and what it did is "
+                                     "undone: its 'unmount' was refused"});
 }
 
 TEST(VagentExecutorTest, MountedBehaviorFieldsCountTicksAcrossEvents) {
@@ -3340,8 +3338,9 @@ TEST(VagentExecutorTest, SkillMethodReadsAndWritesFrameFields) {
               "agent Host {\n"
               "  uses Navigation\n"
               "  install Walker\n"
-              "  on Tick { let r := Navigation.probe() }\n"
-              "  on Go { let r := Navigation.goto(21) }\n"
+              "  var r: Int := 0\n"
+              "  on Tick { r := Navigation.probe() }\n"
+              "  on Go { r := Navigation.goto(21) }\n"
               "}");
   ASSERT_TRUE(image);
   auto &arena  = h.ctx.arena;
@@ -3391,7 +3390,8 @@ TEST(VagentExecutorTest, MemberHeadsKeepOwnerOffTheCallerBindableChain) {
                              "agent Host {\n"
                              "  uses Navigation\n"
                              "  install Walker\n"
-                             "  on Tick { let r := Navigation.goto(3) }\n"
+                             "  var r: Int := 0\n"
+                             "  on Tick { r := Navigation.goto(3) }\n"
                              "}");
   ASSERT_TRUE(image);
   auto &arena      = h.ctx.arena;

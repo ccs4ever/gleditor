@@ -160,6 +160,8 @@ struct FragmentBodyRequest {
   // map carries alias → field so the find hop names the field, not
   // the alias.
   const std::map<std::string, std::string, std::less<>> *capFieldNames{};
+  // Each statement of the body keeps what it did when a later one fails.
+  bool stepwise{false};
 };
 
 // First Vortex-lowering iteration: scalar literals/typed bindings, arithmetic,

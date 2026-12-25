@@ -487,6 +487,18 @@ public:
   [[nodiscard]] std::expected<CellRef, std::string>
   reviseBank(std::string_view predicate, CellRef newTerm, CellRef peer,
              std::int64_t turn);
+  /// What `believe` and `revise` do in an agent (§6.1): @p peer holds @p term
+  /// from now on. What it held before with the same first @p keys arguments
+  /// goes; so does all it held, if there are no keys and it @p revises. An
+  /// event is raised only for a fact that nobody held before or that nobody
+  /// holds any more. Returns the clause of @p term.
+  [[nodiscard]] std::expected<CellRef, std::string>
+  assertFact(std::string_view predicate, CellRef term, CellRef peer,
+             std::int64_t turn, std::size_t keys, bool revises);
+  /// What `forget` does in an agent: @p peer no longer holds what matches
+  /// @p term. A fact that another still holds stays, and raises nothing.
+  std::size_t retractFact(std::string_view predicate, CellRef term,
+                          CellRef peer, std::int64_t turn);
   /// The retired clauses on @p predicate's bank, most recently retired first.
   /// Nothing but this reads them; scans, `believes`, `await`, `holds` and the
   /// triggers walk the live rank alone.
@@ -559,6 +571,12 @@ public:
   adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel = 256,
             const std::vector<CellValue> &args = {},
             std::span<const CellRef> argRefs   = {});
+  /// Gives @p intention the next plan of its goal, from the start: the first
+  /// that it has not tried and whose `where` holds for @p args. The plan it has
+  /// now counts as tried. False if there is none, which leaves it as it was.
+  [[nodiscard]] std::expected<bool, std::string>
+  tryNextPlan(CellRef intention, std::size_t whereFuel,
+              const std::vector<CellValue> &args);
   /// The intention record's integer field — `step`, `ready`, `faulted`,
   /// `waiting`, `blocked_until`, `id` — absent field is `std::nullopt`.
   [[nodiscard]] std::optional<std::int64_t>
@@ -828,9 +846,20 @@ private:
   [[nodiscard]] DimRef declDim() const;
   [[nodiscard]] bool sameValue(const CellValue &a, const CellValue &b) const;
   /// Retire @p clause off @p bank's live rank onto its history rank, firing
-  /// `on -p` first.
+  /// `on -p` first if it @p raises.
   void retireClause(std::string_view predicate, CellRef bank, CellRef clause,
-                    std::optional<std::int64_t> turn);
+                    std::optional<std::int64_t> turn, bool raises = true);
+  /// believe(), which fires `on +p` only if it @p raises.
+  [[nodiscard]] std::expected<CellRef, std::string>
+  appendFact(std::string_view predicate, CellRef term, CellRef peer,
+             std::int64_t turn, std::optional<CellRef> evidence, bool raises);
+  /// The name of the head that a plan's body starts at.
+  [[nodiscard]] std::string bodyNameOf(CellRef clause) const;
+  /// The agent that holds the fact of @p clause.
+  [[nodiscard]] std::optional<CellRef> sourceOf(CellRef clause) const;
+  /// Whether anyone else's clause says what @p clause does.
+  [[nodiscard]] bool heldElsewhere(std::string_view predicate,
+                                   CellRef clause) const;
   /// Retire every live clause matching @p term (all when absent), oldest
   /// first; the retired clauses come back in that order.
   [[nodiscard]] std::vector<CellRef>

@@ -19,14 +19,17 @@
 namespace xanadu::vagent {
 namespace {
 
+using testing::Contains;
 using testing::ElementsAre;
 using testing::HasSubstr;
 using testing::IsEmpty;
+using testing::Not;
 using zigzag::vortex::CellValue;
 
 /// What one run said.
 struct Ran {
   std::vector<LocalVar> vars;
+  std::vector<std::string> events;
   std::vector<std::string> errors;
   std::vector<std::string> failedTurns;
   std::vector<std::string> failedBodies;
@@ -50,10 +53,12 @@ Ran run(const std::string_view source,
     out.failedBodies.emplace_back(what);
   };
   auto ran = runLocally(source, options);
-  if (ran)
-    out.vars = std::move(ran->vars);
-  else
+  if (ran) {
+    out.vars   = std::move(ran->vars);
+    out.events = std::move(ran->seen);
+  } else {
     for (const auto &error : ran.error()) out.errors.push_back(error.detail);
+  }
   return out;
 }
 
@@ -167,14 +172,12 @@ TEST(VagentLocalRunTest, AFieldStartsAtTheNumberItIsWrittenAs) {
 
 // A body that cannot be compiled was once replaced by one that does nothing.
 TEST(VagentLocalRunTest, ABodyThatCannotRunIsRefusedWithItsPlace) {
-  const auto ran = run("capacity Scale { def adjust(value: Int): Int }\n"
-                       "skill Double implements Scale {\n"
-                       "  def adjust(value: Int): Int { value * 2 }\n}\n"
-                       "agent A {\n  uses Scale\n  install Double()\n"
+  const auto ran = run("event Go { at: Int }\nagent A {\n"
                        "  var got: Int := 0\n"
-                       "  on Initialize { got := adjust(3) }\n}\n");
+                       "  on Go as g { if g.time > g.time then got := 1 }\n"
+                       "}\n");
   EXPECT_THAT(ran.errors,
-              ElementsAre(testing::AllOf(HasSubstr("9:"), HasSubstr("adjust"),
+              ElementsAre(testing::AllOf(HasSubstr("4:"), HasSubstr("'time'"),
                                          HasSubstr("cannot be run yet"))));
   EXPECT_THAT(run("agent A { var xs: List<Int> := [1] }").errors,
               ElementsAre(HasSubstr("the field 'xs'")));
@@ -202,9 +205,9 @@ TEST(VagentLocalRunTest, AStepThatFailsIsToldOf) {
                        "    got := [5, 6][9]\n  }\n}\n");
   EXPECT_THAT(ran.errors, IsEmpty());
   EXPECT_THAT(ran.failedBodies,
-              ElementsAre("a step of on:Initialize failed, and what it did is "
-                          "undone"));
-  EXPECT_EQ(ran.var("got"), std::optional{CellValue{std::int64_t{4}}});
+              ElementsAre("on:Initialize failed, and what it did is undone"));
+  EXPECT_EQ(ran.var("got"), std::optional{CellValue{std::int64_t{0}}});
+  EXPECT_THAT(ran.events, Not(Contains("Done")));
 }
 
 TEST(VagentLocalRunTest, ATurnThatFailsSaysWhy) {

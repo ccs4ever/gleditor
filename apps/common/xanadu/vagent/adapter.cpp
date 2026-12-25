@@ -285,7 +285,9 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
         // __kind/__correlation restore the staged record's semantics,
         // and the wire source maps to the member delivery records as
         // the belief's +d.source.
+        // __ordinal is an emitted event's.
         std::string kind, correlation;
+        std::optional<std::int64_t> ordinal;
         std::vector<std::pair<std::string, zigzag::vortex::CellValue>> fields;
         for (const auto &f : spec->fields) {
           const auto text = std::get_if<std::string>(&f.second);
@@ -297,13 +299,18 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
             if (text) correlation = *text;
             continue;
           }
+          if (f.first == "__ordinal") {
+            if (const auto *count = std::get_if<std::int64_t>(&f.second))
+              ordinal = *count;
+            continue;
+          }
           fields.push_back(f);
         }
         const auto sender =
             memberForPid(ctx, *exec.message->source).value_or(noCell);
         executor_.injectPercept(arena, core, *self, spec->name, fields,
                                 exec.message->requestId, kind, correlation,
-                                sender);
+                                sender, ordinal);
         turn.message.reset();
       }
     }
@@ -507,6 +514,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       spec.fields.emplace_back("__kind", entry.kind);
     if (!entry.correlation.empty())
       spec.fields.emplace_back("__correlation", entry.correlation);
+    if (entry.ordinal) spec.fields.emplace_back("__ordinal", *entry.ordinal);
     mesh::ActorMessage message;
     message.type      = MessageType::ActorSend;
     message.requestId = entry.id + ":" + wireRequestSuffix(target);
@@ -756,6 +764,35 @@ bool VagentAdapter::pendingWork(zigzag::vortex::WorkerContext &ctx,
   for (const char *name : {"d.pending", "d.inbox"})
     if (!zigzag::rankAfter(arena, member, core.findOrMintDimension(name))
              .empty())
+      return true;
+  const auto valueOf = [&](const CellRef cell, std::string_view name) {
+    const auto rec = varsRecord(arena, core, cell, name, false);
+    return rec ? arena.linked(*rec, core.dims().values, DimVector::POS)
+               : std::nullopt;
+  };
+  const auto flag = [&](const CellRef cell, std::string_view name) {
+    const auto v = valueOf(cell, name);
+    return v ? arena.asInt64(*v).value_or(0) : std::int64_t{0};
+  };
+  const auto refers = [&](const CellRef cell, std::string_view name) {
+    const auto v = valueOf(cell, name);
+    return v ? referentOf(arena, *v) : std::nullopt;
+  };
+  if (flag(member, "stopped") != 0) return false;
+  // A plan goes on by a step a turn. What waits for something, monitors a
+  // maintain goal, has failed for good or has a condition that cannot be
+  // tested goes on when something else wakes it.
+  const auto monitors = [&](const CellRef intention) {
+    const auto goal = refers(intention, "goal");
+    return goal && flag(*goal, "goalKind") == 2 &&
+           !refers(intention, "delegator");
+  };
+  for (const CellRef intention : zigzag::rankAfter(
+           arena, member, core.findOrMintDimension("d.intention")))
+    if (flag(intention, "ready") != 0 && flag(intention, "waiting") == 0 &&
+        flag(intention, "delegated") == 0 &&
+        flag(intention, "goalFailed") == 0 &&
+        flag(intention, "conditionFaulted") == 0 && !monitors(intention))
       return true;
   return false;
 }

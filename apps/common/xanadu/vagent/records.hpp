@@ -71,6 +71,12 @@ inline constexpr std::array kFragmentRecordDimensionNames{
 /// copy, so declarations on it would not reach the image.
 inline constexpr std::string_view declarationDimensionName = "d.decl";
 
+/// The record of the declaration table that lists the cells `install` writes: a
+/// cell for each used capacity, named by it, which holds the skill's frame, and
+/// one for each of its methods, named `Capacity.method`, which holds its head.
+/// They are empty while no skill of the capacity is installed.
+inline constexpr std::string_view kInstallSlots = "installSlots";
+
 [[nodiscard]] inline DimRef declarationDim(VortexCore &core) {
   return core.findOrMintDimension(declarationDimensionName);
 }

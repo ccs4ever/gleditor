@@ -94,9 +94,13 @@ TEST(VagentUnifierGuardTest, UnifyIsCalledOnlyWhereAVlogUnificationIsIntended) {
 
 TEST(VagentUnifierGuardTest, ArgumentReadersAreUsedOnlyAtTheListedSites) {
   // argument-by-argument readers: wire payload read, the host-verb argument
-  // values, the belief trigger's bound values, and the readers' own header.
+  // values, the belief trigger's bound values, the key arguments of a new and
+  // of a held fact, and the readers' own header.
   const std::map<std::string, std::size_t> allowed{
-      {"adapter.cpp", 1}, {"executor.cpp", 2}, {"term_args.hpp", 5}};
+      {"adapter.cpp", 1},
+      {"executor.cpp", 2},
+      {"meta.cpp", 2},
+      {"term_args.hpp", 5}};
   const std::regex reader{R"(\b(termArgs|argumentsOf|fieldNameOf)\()"};
   for (const auto &[file, text] : sources()) {
     const auto it = allowed.find(file);

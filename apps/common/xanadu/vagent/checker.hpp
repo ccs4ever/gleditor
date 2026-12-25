@@ -99,6 +99,9 @@ struct FragmentRecord {
   // content of the stamp the renamed Identifier carries — and renders
   // the alias in diagnostics back as the captured name.
   std::map<std::string, std::string, std::less<>> env;
+  // A plan's: each statement of the body keeps what it did when a later one
+  // fails.
+  bool stepwise{false};
 };
 
 // The §5.6 fragment table: one FragmentRecord per code"…" literal, keyed

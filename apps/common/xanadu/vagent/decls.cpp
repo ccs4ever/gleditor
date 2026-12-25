@@ -3,6 +3,7 @@
 
 #include <bit>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <string_view>
@@ -10,6 +11,7 @@
 
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/ast_clone.hpp"
+#include "common/xanadu/vagent/desugar.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vagent/meta.hpp"
@@ -160,9 +162,10 @@ struct Lowerer {
       effective.push_back(Parameter{.name = "$owner", .type = Type{"Cell"}});
     const FragmentKey key{decl.loc, ordinal++};
     fragments.emplace(
-        key, FragmentRecord{.body   = CodeBody{std::string{label}, effective,
+        key, FragmentRecord{.body = CodeBody{std::string{label}, effective,
                                              cloneExpr(body)},
-                            .closed = true});
+                            .closed   = true,
+                            .stepwise = decl.kind == DeclKind::Plan});
     infos.emplace(key, FragmentInfo{.result      = std::move(result),
                                     .pure        = false,
                                     .closed      = true,
@@ -233,10 +236,7 @@ struct Lowerer {
   callsOut(const Expr &expression,
            const std::map<std::string, MethodTarget, std::less<>> &methods) {
     if (expression.kind == ExprKind::Call && !expression.children.empty()) {
-      const auto &callee = *expression.children.front();
-      const auto method  = callee.kind == ExprKind::Identifier
-                               ? methods.find(callee.text)
-                               : methods.end();
+      const auto method = methods.find(calleeName(expression));
       if (method == methods.end() || method->second.callsOut) return true;
     }
     const auto calls = [&](const auto &child) {
@@ -244,6 +244,111 @@ struct Lowerer {
     };
     return std::ranges::any_of(expression.children, calls) ||
            calls(expression.recovery) || calls(expression.guard);
+  }
+
+  using MethodTable = std::map<std::string, MethodTarget, std::less<>>;
+
+  /// Puts the name of each event that @p decl extends, and of each that one
+  /// does, on the +d.extends rank of its symbol @p sym (§5.5).
+  void mintSupertypes(const CellRef sym, const Decl &decl) {
+    const auto extends = core.findOrMintDimension("d.extends");
+    std::vector<std::string> open = decl.names;
+    std::set<std::string> done{decl.name};
+    CellRef tail = sym;
+    for (std::size_t i = 0; i < open.size(); ++i) {
+      if (!done.insert(open[i]).second) continue;
+      const auto base = arena.makeCell(open[i]);
+      zigzag::expectWritten(arena.link(tail, extends, DimVector::POS, base));
+      tail = base;
+      for (const auto &other : program.declarations)
+        if (other.kind == DeclKind::Event && other.name == open[i])
+          open.insert(open.end(), other.names.begin(), other.names.end());
+    }
+  }
+
+  /// Each goal by its name, as it was declared first.
+  std::map<std::string, const Decl *, std::less<>> goals_;
+
+  /// Whether a goal declared as @p second is the one declared as @p first.
+  static bool sameGoal(const Decl &first, const Decl &second) {
+    return first.goalKind == second.goalKind && first.goalClauses.empty() &&
+           second.goalClauses.empty() &&
+           std::ranges::equal(first.parameters, second.parameters, {},
+                              &Parameter::type, &Parameter::type);
+  }
+
+  /// A cell of the agent's that `install` writes under @p name: the skill's
+  /// frame for a capacity, or the head of its method for `Capacity.method`.
+  CellRef installSlot(const std::string &name) {
+    if (const auto found = installSlots_.find(name);
+        found != installSlots_.end())
+      return found->second;
+    const auto holder = arena.makeCell();
+    marks().markVarSlot(arena, holder);
+    zigzag::expectWritten(arena.setAbsent(holder));
+    const auto rec =
+        varsRecord(arena, core, image.declarations, kInstallSlots, true);
+    auto list = arena.linked(*rec, dims().values, DimVector::POS);
+    if (!list) {
+      list = arena.makeCell();
+      zigzag::expectWritten(
+          arena.link(*rec, dims().values, DimVector::POS, *list));
+    }
+    const auto entry = arena.makeCell(name);
+    zigzag::expectWritten(
+        arena.link(entry, dims().values, DimVector::POS, holder));
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, *list, dims().step),
+                                     dims().step, DimVector::POS, entry));
+    installSlots_.emplace(name, holder);
+    return holder;
+  }
+  std::map<std::string, CellRef, std::less<>> installSlots_;
+
+  /// What the members of @p owner can call by name: its defs, and the methods
+  /// of the capacities it uses, which a def of the name hides.
+  MethodTable methodsOf(const Decl &owner) {
+    MethodTable out;
+    const bool owned = owner.kind != DeclKind::Agent;
+    for (const auto &member : owner.members)
+      if (member.kind == DeclKind::Method)
+        out.emplace(member.name,
+                    MethodTarget{.head       = arena.makeCell(),
+                                 .result     = member.result.value_or(Type{"()"}),
+                                 .parameters = member.parameters,
+                                 .owned      = owned});
+    for (const auto &member : owner.members) {
+      if (member.kind != DeclKind::Uses) continue;
+      for (const auto &used : member.names)
+        for (const auto *capacity : capacitiesOf(program, {used}))
+          for (const auto &method : capacity->members) {
+            if (method.kind != DeclKind::Method) continue;
+            const auto name = used + "." + method.name;
+            if (out.contains(name)) continue;
+            MethodTarget target{
+                .head       = noCell,
+                .result     = method.result.value_or(Type{"()"}),
+                .parameters = method.parameters};
+            if (method.effect) {
+              target.effectOf = used;
+              effectSigs_.try_emplace(
+                  name,
+                  EffectSig{.preempts = method.preempts,
+                            .turns =
+                                method.deadline && method.deadline->kind ==
+                                                       ExprKind::Duration
+                                    ? std::stoll(method.deadline->text)
+                                    : 0});
+            } else {
+              target.head  = installSlot(name);
+              target.frame = installSlot(used);
+            }
+            out.emplace(method.name, target);
+            out.emplace(name, std::move(target));
+          }
+    }
+    markCallsOut(owner.members, out);
+    markChanges(owner.members, out);
+    return out;
   }
 
   /// Sets MethodTarget::callsOut of every `def` among @p members.
@@ -261,6 +366,16 @@ struct Lowerer {
         changed         = true;
       }
     }
+  }
+
+  /// Whether @p expression reads the name @p name.
+  static bool reads(const Expr &expression, const std::string_view name) {
+    if (expression.kind == ExprKind::Identifier && expression.text == name)
+      return true;
+    bool found = false;
+    forEachPart(expression,
+                [&](const Expr &part) { found = found || reads(part, name); });
+    return found;
   }
 
   /// Calls @p visit with each expression directly inside @p expression.
@@ -373,42 +488,40 @@ struct Lowerer {
     }
   }
 
-  // A `Capacity.method(args)` call in statement position lowers as a
-  // host verb too — the `Ident.name` callee makes it syntactically
-  // unambiguous, and the runtime resolves the installed instance the
-  // capacity rides on. An unqualified `method(...)` keeps the scalar
-  // path: nothing here can tell it from an ordinary call.
-  static bool isCapacityCall(const Expr &expr) {
-    return expr.kind == ExprKind::Call && !expr.children.empty() &&
-           expr.children.front()->kind == ExprKind::Field &&
-           !expr.children.front()->children.empty() &&
-           expr.children.front()->children.front()->kind ==
-               ExprKind::Identifier;
+  /// The effect that @p expr calls, if it calls one. An effect is a host verb:
+  /// the turn asks for it and goes on when the answer is there.
+  const MethodTarget *effectOf(const Expr &expr) const {
+    if (expr.kind != ExprKind::Call || context.methods == nullptr)
+      return nullptr;
+    const auto found = context.methods->find(calleeName(expr));
+    return found == context.methods->end() || found->second.effectOf.empty()
+               ? nullptr
+               : &found->second;
   }
 
   // The host verb a statement lowers to — the statement itself, or
   // the verb hoisted out of `x := <verb>` / `let x := <verb>`. The
   // two callers (the spine gate and the emitter) must agree on this
   // or a bound verb lowers as dead scalar code.
-  static const Expr *hostVerbOf(const Expr &stmt) {
-    if (isHostVerb(stmt.kind) || isCapacityCall(stmt)) return &stmt;
-    const auto hoisted = [](const Expr &inner) {
-      return isHostVerb(inner.kind) || isCapacityCall(inner);
+  const Expr *hostVerbOf(const Expr &stmt) const {
+    const auto isVerb = [&](const Expr &expr) {
+      return isHostVerb(expr.kind) || effectOf(expr) != nullptr;
     };
+    if (isVerb(stmt)) return &stmt;
     if (stmt.kind == ExprKind::Binary && stmt.text == ":=" &&
         stmt.children.size() == 2 &&
         stmt.children[0]->kind == ExprKind::Identifier &&
-        hoisted(*stmt.children[1]))
+        isVerb(*stmt.children[1]))
       return stmt.children[1].get();
     if (stmt.kind == ExprKind::Let && stmt.children.size() == 1 &&
-        hoisted(*stmt.children.front()))
+        isVerb(*stmt.children.front()))
       return stmt.children.front().get();
     return nullptr;
   }
 
   // Any host-verb statement among the body's top level (a bare verb as
   // the whole body counts as a one-member spine).
-  static bool bodyHasHostVerb(const Expr &body) {
+  bool bodyHasHostVerb(const Expr &body) const {
     if (body.kind == ExprKind::Block) {
       for (const auto &child : body.children)
         if (hostVerbOf(*child)) return true;
@@ -540,22 +653,20 @@ struct Lowerer {
   mintHostStep(const Expr &expr, const Decl &decl,
                const std::vector<Parameter> &params,
                std::string_view clauseName) {
-    // Capacity-qualified calls lower before the verb switch — Call is
-    // not a host-verb kind, the qualifier is what gave it away.
-    if (isCapacityCall(expr)) {
-      const Expr &callee = *expr.children.front();
-      const auto fx =
-          effectSigs_.find(callee.children.front()->text + "." + callee.text);
+    // An effect's call lowers before the verb switch — Call is not a
+    // host-verb kind, the callee is what gave it away.
+    if (const auto *effect = effectOf(expr)) {
+      const auto &callee = *expr.children.front();
+      const auto &sig =
+          effectSigs_.at(effect->effectOf + "." + callee.text);
       const auto step = arena.makeCell();
-      marks().markVerb(arena, step,
-                       fx != effectSigs_.end() ? HostVerb::EffectCall
-                                               : HostVerb::CapCall);
+      marks().markVerb(arena, step, HostVerb::EffectCall);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
               arena.link(*rec, dims().values, DimVector::POS, value));
       };
-      field("capacity", arena.makeCell(callee.children.front()->text));
+      field("capacity", arena.makeCell(effect->effectOf));
       field("method", arena.makeCell(callee.text));
       // Args marshal on a term cell named by the method — the
       // executor's argValuesOf reads its +d.step children like every
@@ -567,18 +678,16 @@ struct Lowerer {
         payloadArgs.push_back(*arg);
       }
       field("payload", core.vlog().makeTerm(callee.text, payloadArgs));
-      if (fx != effectSigs_.end()) {
-        // V6: the signature's `within` is the park's deadline — the
-        // binding's turn-clock is turns, like every other wait. `else`
-        // lowers the same recovery head ask parks for its own ladder.
-        field("deadline", arena.makeScalarCell(fx->second.turns));
-        if (fx->second.preempts)
-          field("preempts", arena.makeScalarCell(std::int64_t{1}));
-        if (expr.recovery) {
-          auto head = marshalElse(decl, params, *expr.recovery, clauseName);
-          if (!head) return std::unexpected(head.error());
-          field("else", refCell(arena, core, *head));
-        }
+      // V6: the signature's `within` is the park's deadline — the
+      // binding's turn-clock is turns, like every other wait. `else`
+      // lowers the same recovery head ask parks for its own ladder.
+      field("deadline", arena.makeScalarCell(sig.turns));
+      if (sig.preempts)
+        field("preempts", arena.makeScalarCell(std::int64_t{1}));
+      if (expr.recovery) {
+        auto head = marshalElse(decl, params, *expr.recovery, clauseName);
+        if (!head) return std::unexpected(head.error());
+        field("else", refCell(arena, core, *head));
       }
       return step;
     }
@@ -858,6 +967,10 @@ struct Lowerer {
         if (expr.binding)
           ps.push_back(Parameter{
               .name = *expr.binding, .type = Type{"Cell"}, .loc = expr.loc});
+        if (reads(*expr.guard, kEventDetails))
+          ps.push_back(Parameter{.name = std::string{kEventDetails},
+                                 .type = Type{"Cell"},
+                                 .loc  = expr.loc});
         auto head = emitHead(decl, *expr.guard, ps,
                              std::format("{}:await:guard", label(clauseName)),
                              Type{"Bool"});
@@ -947,16 +1060,32 @@ struct Lowerer {
       const auto &operand          = *expr.children.front();
       const std::string *eventName = nullptr;
       const Expr *record           = nullptr;
-      if (operand.kind == ExprKind::Identifier)
+      CellRef held{noCell};
+      if (operand.kind == ExprKind::Identifier &&
+          std::ranges::contains(params, operand.text, &Parameter::name)) {
+        // The event a handler heard, sent on as it is.
+        auto head =
+            emitHead(decl, operand, params,
+                     std::format("{}:emit", label(clauseName)), Type{"Cell"});
+        if (!head) return std::unexpected(head.error());
+        held = *head;
+      } else if (operand.kind == ExprKind::Identifier) {
+        if (!isEvent(operand.text))
+          return std::unexpected(Diagnostic{
+              DiagnosticCode::InvalidPosition,
+              std::format("emit sends an event written out, or the one a "
+                          "handler heard, and '{}' is neither",
+                          operand.text),
+              expr.loc});
         eventName = &operand.text;
-      else if (operand.kind == ExprKind::Record) {
+      } else if (operand.kind == ExprKind::Record) {
         eventName = &operand.text;
         if (!operand.children.empty()) record = &operand;
       } else if (operand.kind == ExprKind::Call && !operand.children.empty() &&
                  operand.children.front()->kind == ExprKind::Identifier &&
                  operand.children.size() == 1)
         eventName = &operand.children.front()->text;
-      if (!eventName)
+      if (!eventName && held == noCell)
         return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
                                           "emit's operand is not an event "
                                           "value",
@@ -970,12 +1099,14 @@ struct Lowerer {
         auto marshaled = marshalTerm(*record);
         if (!marshaled) return std::unexpected(marshaled.error());
         payload = *marshaled;
-      } else {
+      } else if (eventName) {
         payload = arena.makeCell(*eventName);
       }
-      if (const auto rec = varsRecord(arena, core, step, "payload", true))
+      if (const auto rec = varsRecord(
+              arena, core, step, held != noCell ? "value" : "payload", true))
         zigzag::expectWritten(
-            arena.link(*rec, dims().values, DimVector::POS, payload));
+            arena.link(*rec, dims().values, DimVector::POS,
+                       held != noCell ? refCell(arena, core, held) : payload));
       if (scope)
         if (const auto rec = varsRecord(arena, core, step, "scope", true))
           zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
@@ -993,6 +1124,12 @@ struct Lowerer {
       zigzag::expectWritten(
           arena.link(*rec, dims().values, DimVector::POS, *term));
     return step;
+  }
+
+  /// Whether @p name is that of an event: they are the names in capitals that
+  /// a value can have (§6.1).
+  static bool isEvent(const std::string_view name) {
+    return !name.empty() && name.front() >= 'A' && name.front() <= 'Z';
   }
 
   // The peer operand as the source spelled it, plus a d.parent-peer mark
@@ -1353,16 +1490,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     const auto *const prevMethods = context.methods;
     context.methods               = &methods;
     for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method) {
-        if (!symbols.contains(member.name)) mintSymbol(member.name);
-        methods.emplace(
-            member.name,
-            MethodTarget{.head       = arena.makeCell(),
-                         .result     = member.result.value_or(Type{"()"}),
-                         .parameters = member.parameters});
-      }
-    markCallsOut(decl.members, methods);
-    markChanges(decl.members, methods);
+      if (member.kind == DeclKind::Method && !symbols.contains(member.name))
+        mintSymbol(member.name);
+    methods = methodsOf(decl);
     // Var records mint before any body emits — a member fragment
     // binds `var` names through the bindings table at compile time,
     // whatever order the declarations list them in.
@@ -1377,6 +1507,32 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           context.kept.push_back({member.name, held->second.cell});
     for (const auto &member : decl.members)
       if (member.kind != DeclKind::Field) lowerDecl(member, true);
+    // What a def reads: the names in it and in the defs it names.
+    std::set<std::string, std::less<>> read;
+    const std::function<void(const Expr &)> names = [&](const Expr &part) {
+      if (part.kind == ExprKind::Identifier && read.insert(part.text).second)
+        for (const auto &member : decl.members)
+          if (member.kind == DeclKind::Method && member.name == part.text &&
+              member.body)
+            names(*member.body);
+      forEachPart(part, names);
+    };
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method && member.body) names(*member.body);
+    for (auto &gap : image.unlowered)
+      if (gap.in == DeclKind::Field && read.contains(gap.field))
+        gap.inDef = true;
+    // The value of these is written by the agent's first turn.
+    for (const auto &start : startingValues_) {
+      const auto &field = start->children.front()->text;
+      if (read.contains(field))
+        image.unmade.push_back(Diagnostic{
+            DiagnosticCode::InvalidDeclaration,
+            std::format("a 'def' reads the field '{}', whose value only a "
+                        "running agent makes; make it in the 'def'",
+                        field),
+            start->loc});
+    }
     context.methods = prevMethods;
     // The fields have their values before any member form runs (§8.3).
     if (!startingValues_.empty()) {
@@ -1438,8 +1594,15 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, term.error().detail);
       return;
     }
+    std::size_t keys = 0;
+    for (const auto &other : program.declarations)
+      if (other.kind == DeclKind::Predicate && other.name == name)
+        keys = static_cast<std::size_t>(
+            std::ranges::count_if(other.parameters, &Parameter::key));
     MetaRuntime meta(core, vm, MetaBindSet{.agentCell = image.agentCell});
-    if (auto clause = meta.believe(name, *term, image.agentCell, 0); !clause)
+    if (auto clause =
+            meta.assertFact(name, *term, image.agentCell, 0, keys, false);
+        !clause)
       refuse(decl, clause.error());
     return;
   }
@@ -1452,6 +1615,16 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     }
     const auto sym = mintSymbol(name);
     signatures.emplace(name, decl.parameters);
+    if (decl.kind == DeclKind::Goal) goals_.emplace(name, &decl);
+    if (decl.kind == DeclKind::Event) mintSupertypes(sym, decl);
+    if (decl.kind == DeclKind::Predicate)
+      if (const auto keys =
+              std::ranges::count_if(decl.parameters, &Parameter::key);
+          keys != 0)
+        if (const auto rec = varsRecord(arena, core, sym, "keys", true))
+          zigzag::expectWritten(
+              arena.link(*rec, dims().values, DimVector::POS,
+                         arena.makeScalarCell(std::int64_t{keys})));
     if (insideAgent && decl.kind != DeclKind::Predicate) mintHolder(sym);
     // `await ready(x)` on a predicate is the belief form — it tests
     // the bank rather than the journal. The grammar can't tell it
@@ -1671,11 +1844,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, std::format("duplicate symbol '{}'", symName));
       return;
     }
-    // An agent `def`'s head was minted by the member pre-pass, which
+    // A `def`'s head was minted by the member pre-pass, which
     // callsites already bind; its walk fills that cell in.
     std::optional<CellRef> presetHead;
-    if (decl.kind == DeclKind::Method && context.methods == &methods)
-      if (const auto target = methods.find(name); target != methods.end())
+    if (decl.kind == DeclKind::Method && context.methods != nullptr)
+      if (const auto target = context.methods->find(name);
+          target != context.methods->end())
         presetHead = target->second.head;
     const auto head =
         emitDeclHead(decl, *decl.body, decl.parameters, label(symName),
@@ -1703,16 +1877,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // and its bodiless method signatures are the checker's surface.
     if (!symbols.contains(name)) mintSymbol(name);
     signatures.emplace(name, decl.parameters);
-    // `effect` methods carry the wait's deadline on the signature —
-    // the call site lowers to `effectcall` and the park rides these
-    // turns, so they are recorded here keyed "Cap.method".
-    for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method && member.effect) {
-        EffectSig sig{.preempts = member.preempts};
-        if (member.deadline && member.deadline->kind == ExprKind::Duration)
-          sig.turns = std::stoll(member.deadline->text);
-        effectSigs_.emplace(name + "." + member.name, sig);
-      }
     return;
   }
   case DeclKind::Uses: {
@@ -1809,9 +1973,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     memberPrefix_                 = name;
     usesTarget_                   = rec;
     memberFields_                 = memberFieldsOf(decl);
-    // Skill members dispatch through `S.m` capcall — the flat-name
-    // `methods` table is the agent's own and must not resolve here.
-    context.methods = nullptr;
+    // A skill's members call its own defs and what it uses, not the agent's.
+    const auto ownMethods = methodsOf(decl);
+    context.methods       = &ownMethods;
     for (const auto &member : decl.members) {
       if (member.kind == DeclKind::Field) {
         lowerFieldSlot(rec, member, decl.parameters, name);
@@ -1898,9 +2062,10 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     behaviorDesc_                 = rec;
     usesTarget_                   = rec;
     memberFields_                 = memberFieldsOf(decl);
-    // Behavior members dispatch through `B.m` — the flat-name
-    // `methods` table is the agent's own and must not resolve here.
-    context.methods = nullptr;
+    // A behavior's members call its own defs and what it uses, not the
+    // agent's.
+    const auto ownMethods = methodsOf(decl);
+    context.methods       = &ownMethods;
     for (const auto &member : decl.members) {
       if (member.kind == DeclKind::Field) {
         lowerFieldSlot(rec, member, decl.parameters, name);
@@ -1909,10 +2074,19 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       if (member.kind == DeclKind::Goal) {
         // §5.7's merge keys plan banks by goal name, so a behavior's
         // goal member declares the same shared symbol an agent goal
-        // would — one already minted needs no second lowering, and
-        // first-declared keeps its goalKind/test heads. The tests are
-        // goal-owned like any other goal's: their heads take the
-        // goal's own parameters, never the member walk's `$owner`.
+        // would. The tests are goal-owned like any other goal's: their
+        // heads take the goal's own parameters, never the member walk's
+        // `$owner`. One of the name that says the same needs no second
+        // lowering, and one that says something else has no place to say it.
+        if (const auto first = goals_.find(member.name);
+            first != goals_.end() && !sameGoal(*first->second, member)) {
+          refuse(member,
+                 std::format("the goal '{}' is declared twice, with other "
+                             "arguments, another kind or conditions of its "
+                             "own; declare it once",
+                             member.name));
+          continue;
+        }
         if (!symbols.contains(member.name)) {
           memberPrefix_ = {};
           memberFields_ = {};
@@ -2063,6 +2237,10 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       params.push_back(Parameter{.name = "occurrence", .type = Type{"Cell"}});
     if (decl.binding && !named(*decl.binding))
       params.push_back(Parameter{.name = *decl.binding, .type = Type{"Cell"}});
+    if ((decl.guard && reads(*decl.guard, kEventDetails)) ||
+        reads(*decl.body, kEventDetails))
+      params.push_back(
+          Parameter{.name = std::string{kEventDetails}, .type = Type{"Cell"}});
     lowerClauseBody(decl, host, params, clause);
     return;
   }
@@ -2103,12 +2281,14 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       const auto &init      = *decl.initializer;
       const auto notLowered = [&] {
         image.unlowered.push_back(
-            {decl.kind,
-             {DiagnosticCode::InvalidDeclaration,
-              std::format("the field '{}' starts with a computed value; give "
-                          "it a literal, and set it in 'on Initialize'",
-                          name),
-              init.loc}});
+            {.in    = decl.kind,
+             .why   = {DiagnosticCode::InvalidDeclaration,
+                       std::format("the field '{}' starts with a computed "
+                                   "value; give it a literal, and set it in "
+                                   "'on Initialize'",
+                                   name),
+                       init.loc},
+             .field = name});
       };
       switch (init.kind) {
       case ExprKind::Integer:
@@ -2317,9 +2497,10 @@ ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
 }
 
 std::expected<LoweredImage, std::vector<Diagnostic>>
-lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
+lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
              zigzag::vortex::VortexVM &vm, ScalarCompilerLimits limits,
              Expansion *expansion, const FragmentInfoMap *fragmentInfo) {
+  const auto program = desugar(source);
   Lowerer lowerer{core, vm, std::move(limits), program};
   if (expansion) {
     // Expand's literal records and metas move into the synthesized
@@ -2389,7 +2570,8 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   auto &image = lowerer.image;
   image.ops   = lowerer.compiler.programOps();
   for (const auto &[name, target] : lowerer.methods)
-    image.methods.emplace_back(name, target.head);
+    if (target.frame == noCell && target.effectOf.empty())
+      image.methods.emplace_back(name, target.head);
   for (const auto &decl : program.declarations)
     for (const auto &member : decl.members)
       if (member.kind == DeclKind::Method)

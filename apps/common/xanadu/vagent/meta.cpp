@@ -868,6 +868,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   };
 
   vm_.setCursorOpcode(cur, *entry);
+  const auto choices = vm_.choiceDepth();
   zigzag::vortex::ExecutionResult outcome;
   try {
     outcome = vm_.run(cur, maxCycles);
@@ -885,6 +886,8 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   MetaRunOutcome report;
   report.produced = produced;
   if (!outcome.success) {
+    // Its choices are nobody's: their marks would lie over the caller's.
+    if (vm_.choiceDepth() > choices) vm_.cut(choices);
     report.refusal = MetaRunOutcome::Refusal::VmFault;
     report.detail  = outcome.errorMessage;
   } else if (produced) {
@@ -1018,6 +1021,13 @@ bool MetaRuntime::matchInto(CellRef pattern, CellRef fact,
 std::expected<CellRef, std::string>
 MetaRuntime::believe(std::string_view predicate, CellRef term, CellRef peer,
                      std::int64_t turn, std::optional<CellRef> evidence) {
+  return appendFact(predicate, term, peer, turn, evidence, true);
+}
+
+std::expected<CellRef, std::string>
+MetaRuntime::appendFact(std::string_view predicate, CellRef term, CellRef peer,
+                        std::int64_t turn, std::optional<CellRef> evidence,
+                        const bool raises) {
   auto &arena     = core_.arena();
   const auto bank = beliefBank(predicate, /*mint=*/true);
   if (!bank.has_value())
@@ -1056,18 +1066,18 @@ MetaRuntime::believe(std::string_view predicate, CellRef term, CellRef peer,
   // An assert is the `on +p` trigger point — matched handlers queue
   // on the agent's pending rank and run under the settle's drain,
   // never inside the step that wrote the fact.
-  stageBeliefTriggers(predicate, "+", clause);
+  if (raises) stageBeliefTriggers(predicate, "+", clause);
   return clause;
 }
 
 void MetaRuntime::retireClause(std::string_view predicate, CellRef bank,
-                               CellRef clause,
-                               std::optional<std::int64_t> turn) {
+                               CellRef clause, std::optional<std::int64_t> turn,
+                               const bool raises) {
   auto &arena        = core_.arena();
   const auto history = core_.findOrMintDimension("d.belief-history");
   // `on -p` fires against the fact as it still stood; the clause's cells
   // persist, so the pending's grab stays readable after the move.
-  stageBeliefTriggers(predicate, "-", clause);
+  if (raises) stageBeliefTriggers(predicate, "-", clause);
   unlinkRank(clause, core_.dims().clause);
   // Prepend, never rankTail: the history only grows, so a walk to its end
   // would make the Nth retraction cost N. The head moves first because a
@@ -1132,6 +1142,85 @@ MetaRuntime::reviseBank(std::string_view predicate, CellRef newTerm,
         arena().link(*clause, core_.findOrMintDimension("d.supersedes"),
                      Posward, retired.back()));
   return clause;
+}
+
+std::optional<CellRef> MetaRuntime::sourceOf(CellRef clause) const {
+  const auto source = core_.arena().linked(
+      clause, core_.findOrMintDimension("d.source"), Posward);
+  const auto peer =
+      source ? varsRecord(*source, "peer", /*mint=*/false) : std::nullopt;
+  const auto value =
+      peer ? core_.arena().linked(*peer, core_.dims().values, Posward)
+           : std::nullopt;
+  return value ? referentOf(core_.arena(), *value) : std::nullopt;
+}
+
+bool MetaRuntime::heldElsewhere(std::string_view predicate,
+                                CellRef clause) const {
+  auto &arena     = core_.arena();
+  const auto fact = arena.linked(clause, core_.dims().grab, Posward);
+  return fact &&
+         std::ranges::any_of(beliefsOf(predicate), [&](const CellRef other) {
+           const auto head = arena.linked(other, core_.dims().grab, Posward);
+           return other != clause && head && termMatches(*head, *fact);
+         });
+}
+
+std::expected<CellRef, std::string>
+MetaRuntime::assertFact(std::string_view predicate, CellRef term, CellRef peer,
+                        std::int64_t turn, const std::size_t keys,
+                        const bool revises) {
+  auto &arena     = core_.arena();
+  const auto grab = core_.dims().grab;
+  const auto bank = beliefBank(predicate);
+  // Whether @p fact is one that the new one takes the place of.
+  const auto made     = termArgs(core_, term);
+  const auto replaced = [&](const CellRef fact) {
+    if (keys == 0) return revises;
+    const auto held = termArgs(core_, fact);
+    if (held.size() < keys || made.size() < keys) return false;
+    for (std::size_t i = 0; i < keys; ++i)
+      if (!termMatches(held[i].value, made[i].value)) return false;
+    return true;
+  };
+  std::optional<CellRef> same;
+  std::optional<CellRef> retired;
+  bool known = false;
+  for (const auto clause : beliefsOf(predicate)) {
+    const auto fact = arena.linked(clause, grab, Posward);
+    if (!fact) continue;
+    const bool own = sourceOf(clause) == std::optional{peer};
+    if (termMatches(*fact, term)) {
+      known = true;
+      if (own) same = clause;
+    } else if (own && replaced(*fact)) {
+      retireClause(predicate, *bank, clause, turn,
+                   !heldElsewhere(predicate, clause));
+      retired = clause;
+    }
+  }
+  if (same) return *same;
+  auto clause = appendFact(predicate, term, peer, turn, std::nullopt, !known);
+  if (clause && retired)
+    zigzag::expectWritten(
+        arena.link(*clause, core_.findOrMintDimension("d.supersedes"), Posward,
+                   *retired));
+  return clause;
+}
+
+std::size_t MetaRuntime::retractFact(std::string_view predicate, CellRef term,
+                                     CellRef peer, std::int64_t turn) {
+  std::size_t retired = 0;
+  for (const auto clause : beliefsOf(predicate)) {
+    const auto fact = core_.arena().linked(clause, core_.dims().grab, Posward);
+    if (!fact || sourceOf(clause) != std::optional{peer} ||
+        !termMatches(*fact, term))
+      continue;
+    retireClause(predicate, *beliefBank(predicate), clause, turn,
+                 !heldElsewhere(predicate, clause));
+    ++retired;
+  }
+  return retired;
 }
 
 std::vector<CellRef>
@@ -1418,10 +1507,7 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
   // body head, snapshotted at adoption — a grafted or pruned body
   // re-points +d.spin and the names diverge, which resume reads as
   // body_replaced, never a silent wrong-statement resume.
-  std::string bodyName;
-  if (const auto head = arena.linked(clause, core_.dims().spin, Posward))
-    if (const auto name = arena.linked(*head, core_.dims().name, Posward))
-      bodyName = arena.textOf(*name);
+  const auto bodyName = bodyNameOf(clause);
 
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
@@ -1488,6 +1574,60 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
     field("args", chain);
   }
   return intention;
+}
+
+std::string MetaRuntime::bodyNameOf(CellRef clause) const {
+  const auto &arena = core_.arena();
+  if (const auto head = arena.linked(clause, core_.dims().spin, Posward))
+    if (const auto name = arena.linked(*head, core_.dims().name, Posward))
+      return std::string{arena.textOf(*name)};
+  return {};
+}
+
+std::expected<bool, std::string>
+MetaRuntime::tryNextPlan(CellRef intention, std::size_t whereFuel,
+                         const std::vector<CellValue> &args) {
+  auto &arena     = core_.arena();
+  const auto goal = intentionRef(intention, "goal");
+  if (!goal) return std::unexpected("replan: the intention names no goal");
+  const auto record = varsRecord(intention, "tried", /*mint=*/true);
+  if (!record) return std::unexpected("replan: no tried-set");
+  auto list = arena.linked(*record, core_.dims().values, Posward);
+  if (!list) {
+    list = arena.makeCell();
+    zigzag::expectWritten(
+        arena.link(*record, core_.dims().values, Posward, *list));
+  }
+  if (const auto plan = intentionRef(intention, "plan"))
+    zigzag::expectWritten(
+        arena.link(zigzag::rankTail(arena, *list, core_.dims().step),
+                   core_.dims().step, Posward, refCell(arena, core_, *plan)));
+  std::unordered_set<CellRef> tried;
+  for (const CellRef entry : zigzag::rankAfter(arena, *list, core_.dims().step))
+    if (const auto plan = referentOf(arena, entry)) tried.insert(*plan);
+  const auto picked = selectClause(*goal, tried, whereFuel, args);
+  if (!picked) return std::unexpected(picked.error());
+  if (!picked->has_value()) return false;
+  const auto [clause, owner] = **picked;
+  setIntentionRef(intention, "plan", clause);
+  if (const auto held = varsRecord(intention, "owner", /*mint=*/false))
+    if (arena.linked(*held, core_.dims().values, Posward))
+      zigzag::expectWritten(
+          arena.unlink(*held, core_.dims().values, Posward));
+  if (owner != noCell) setIntentionRef(intention, "owner", owner);
+  if (const auto name = varsRecord(intention, "bodyName", /*mint=*/true)) {
+    if (arena.linked(*name, core_.dims().values, Posward))
+      zigzag::expectWritten(
+          arena.unlink(*name, core_.dims().values, Posward));
+    zigzag::expectWritten(arena.link(*name, core_.dims().values, Posward,
+                                     arena.makeCell(bodyNameOf(clause))));
+  }
+  setIntentionField(intention, "step", 0);
+  setIntentionField(intention, "waiting", 0);
+  setIntentionField(intention, "delegated", 0);
+  setIntentionField(intention, "faulted", 0);
+  setIntentionField(intention, "ready", 1);
+  return true;
 }
 
 // ---------------------------------------------------------------------------

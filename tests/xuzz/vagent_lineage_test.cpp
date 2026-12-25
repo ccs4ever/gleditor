@@ -956,152 +956,70 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
       << "the slot names the intention's twin, not a dead position";
 }
 
-TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
+/// Runs @p source, whose `on Tick` leaves what `Nav.probe()` gives in `n`, and
+/// expects @p want, once more after the agent moved to an arena of its own: the
+/// cells that `install` filled name the skill there too.
+void expectProbed(const std::string_view source, const std::int64_t want) {
   LineageHarness h;
-  auto &ctx = *h.context;
-
-  // `let r := Nav.probe()` drives the real boundary: runFragment
-  // renders the method's Ping result as a bare Int64 — the record
-  // term's position — and only the head's declared type says it is a
-  // ref. Unmarked it dead-reads verbatim through the fold.
-  auto artifacts = compileArtifacts(
-      "module demo\nevent Tick\nevent Done\nevent Ping { x: Int }\n"
-      "capacity Nav { def probe(): Ping }\n"
-      "skill W implements Nav {\n"
-      "  def probe(): Ping { Ping{x: 7} }\n"
-      "}\n"
-      "goal Work() perform\n"
-      "agent A {\n"
-      "  uses Nav\n"
-      "  on Tick { adopt Work() }\n"
-      "  plan p for Work { install W()\n"
-      "                    let r := Nav.probe()\n"
-      "                    emit Done{} }\n"
-      "}");
-  if (!artifacts)
-    for (const auto &d : artifacts.error())
-      fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
-              d.detail.c_str());
-  ASSERT_TRUE(artifacts.has_value());
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts(source);
+  ASSERT_TRUE(artifacts) << artifacts.error().front().detail;
   auto image =
       test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
-  ASSERT_TRUE(image.has_value());
-
-  VagentExecutor exec;
-  ASSERT_TRUE(exec(tickOn(ctx), ctx)); // adopt + install
-  auto wake = tickOn(ctx);
-  wake.message.reset();
-  ASSERT_TRUE(exec(wake, ctx)); // capcall binds r
-  auto wake2 = tickOn(ctx);
-  wake2.message.reset();
-  ASSERT_TRUE(exec(wake2, ctx)); // emit Done
-
-  auto &a0       = ctx.arena;
-  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "r", false);
-  ASSERT_TRUE(rec.has_value());
-  const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
-  ASSERT_TRUE(value.has_value());
-  const auto pos = referentOf(a0, *value);
-  ASSERT_TRUE(pos.has_value());
-  const auto referent = *pos;
-  ASSERT_TRUE(a0.contains(referent))
-      << "the produced Ping term position names a live cell";
-  EXPECT_EQ(a0.textOf(referent), "Ping");
-  EXPECT_TRUE(a0.handleTarget(*value).has_value())
-      << "a ref-typed capcall result must ride the manifest";
-
-  auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
-  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
-  auto &a1 = c1->context->arena;
-
-  const auto rec1 =
-      varsRecord(a1, c1->context->core, c1->agentCell, "r", false);
-  ASSERT_TRUE(rec1.has_value()) << "the var record did not fold";
-  const auto value1 =
-      a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
-  ASSERT_TRUE(value1.has_value());
-  const auto restated = referentOf(a1, *value1);
-  ASSERT_TRUE(restated.has_value());
-  const auto twin = *restated;
-  ASSERT_TRUE(a1.contains(twin))
-      << "the folded r names a dead position — the mark was not restated";
+  ASSERT_TRUE(image) << image.error().front().detail;
+  ASSERT_TRUE(image->unlowered.empty())
+      << image->unlowered.front().why.detail;
+  const auto probed = [&](zigzag::vortex::WorkerContext &at,
+                          const CellRef agent) -> std::optional<std::int64_t> {
+    VagentExecutor exec;
+    const auto dimension = at.core.dims().values;
+    const auto rec = varsRecord(at.arena, at.core, agent, "n", false);
+    const auto held =
+        rec ? at.arena.linked(*rec, dimension, Posward) : std::nullopt;
+    if (!held) return std::nullopt;
+    at.core.writeValue(*held, 0, std::nullopt, CellValue{std::int64_t{0}});
+    if (!exec(tickOn(at), at)) return std::nullopt;
+    EXPECT_THAT(exec.notes(), ::testing::IsEmpty());
+    return at.arena.asInt64(*held);
+  };
+  EXPECT_EQ(probed(ctx, image->agentCell), want);
+  auto moved = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  ASSERT_TRUE(moved) << moved.error();
+  EXPECT_EQ(probed(*moved->context, moved->agentCell), want);
 }
 
-TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
-  LineageHarness h;
-  auto &ctx = *h.context;
+TEST(VagentLineageTest, ARecordThatAMethodGivesIsReadAfterRegenesis) {
+  expectProbed("module demo\nevent Tick\nrecord Ping { x: Int }\n"
+               "capacity Nav { def probe(): Ping }\n"
+               "skill W implements Nav {\n"
+               "  def probe(): Ping { Ping{x: 7} }\n"
+               "}\n"
+               "agent A {\n"
+               "  uses Nav\n"
+               "  install W()\n"
+               "  var n: Int := 0\n"
+               "  on Tick { n := Nav.probe().x }\n"
+               "}",
+               7);
+}
 
+TEST(VagentLineageTest, CodeThatAMethodGivesRunsAfterRegenesis) {
   // `def probe(): Code<Int> { code"…" }` — the literal's fragment
   // record lives in the expansion's table, so the method body emits
-  // through it only because lowerProgram threads the tables. Without
-  // them the body silently stubs to () and `r` binds "".
-  auto artifacts =
-      compileArtifacts("module demo\nevent Tick\nevent Done\n"
-                       "capacity Nav { def probe(): Code<Int> }\n"
-                       "skill W implements Nav {\n"
-                       "  def probe(): Code<Int> { code\"1 + 2\" }\n"
-                       "}\n"
-                       "goal Work() perform\n"
-                       "agent A {\n"
-                       "  uses Nav\n"
-                       "  on Tick { adopt Work() }\n"
-                       "  plan p for Work { install W()\n"
-                       "                    let r := Nav.probe()\n"
-                       "                    emit Done{} }\n"
-                       "}");
-  if (!artifacts)
-    for (const auto &d : artifacts.error())
-      fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
-              d.detail.c_str());
-  ASSERT_TRUE(artifacts.has_value());
-  auto image =
-      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
-                            &artifacts->expansion, &artifacts->fragmentInfo);
-  ASSERT_TRUE(image.has_value());
-
-  VagentExecutor exec;
-  ASSERT_TRUE(exec(tickOn(ctx), ctx)); // adopt + install
-  auto wake = tickOn(ctx);
-  wake.message.reset();
-  ASSERT_TRUE(exec(wake, ctx)); // capcall binds r
-  auto wake2 = tickOn(ctx);
-  wake2.message.reset();
-  ASSERT_TRUE(exec(wake2, ctx)); // emit Done
-
-  auto &a0       = ctx.arena;
-  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "r", false);
-  ASSERT_TRUE(rec.has_value());
-  const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
-  ASSERT_TRUE(value.has_value());
-  const auto pos = referentOf(a0, *value);
-  ASSERT_TRUE(pos.has_value())
-      << "a code\"…\" result emits its namedRef head position, not ''";
-  const auto referent = *pos;
-  ASSERT_TRUE(a0.contains(referent))
-      << "the produced code literal head position names a live cell";
-  EXPECT_TRUE(
-      a0.linked(referent, ctx.core.findOrMintDimension("d.entry"), Posward)
-          .has_value())
-      << "the referent is the literal's emitted head";
-  EXPECT_TRUE(a0.handleTarget(*value).has_value())
-      << "a ref-typed capcall result must ride the manifest";
-
-  auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
-  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
-  auto &a1 = c1->context->arena;
-
-  const auto rec1 =
-      varsRecord(a1, c1->context->core, c1->agentCell, "r", false);
-  ASSERT_TRUE(rec1.has_value()) << "the var record did not fold";
-  const auto value1 =
-      a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
-  ASSERT_TRUE(value1.has_value());
-  const auto restated = referentOf(a1, *value1);
-  ASSERT_TRUE(restated.has_value());
-  const auto twin = *restated;
-  ASSERT_TRUE(a1.contains(twin))
-      << "the folded r names a dead position — the mark was not restated";
+  // through it only because lowerProgram threads the tables.
+  expectProbed("module demo\nimport std:meta\nevent Tick\n"
+               "capacity Nav { def probe(): Code<Int> }\n"
+               "skill W implements Nav {\n"
+               "  def probe(): Code<Int> { code\"1 + 2\" }\n"
+               "}\n"
+               "agent A {\n"
+               "  uses Nav\n"
+               "  install W()\n"
+               "  var n: Int := 0\n"
+               "  on Tick { n := run(Nav.probe()) }\n"
+               "}",
+               3);
 }
 
 TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
@@ -1127,9 +1045,10 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
                        "goal Work() perform\n"
                        "agent A {\n"
                        "  uses Nav\n"
+                       "  var r: Int := 0\n"
                        "  on Tick { adopt Work() }\n"
                        "  plan p for Work { install W()\n"
-                       "                    let r := Nav.probe()\n"
+                       "                    r := Nav.probe()\n"
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
@@ -1147,7 +1066,7 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
   ASSERT_TRUE(exec(tickOn(ctx), ctx)); // adopt + install
   auto wake = tickOn(ctx);
   wake.message.reset();
-  ASSERT_TRUE(exec(wake, ctx)); // capcall binds r
+  ASSERT_TRUE(exec(wake, ctx)); // the call gives r
   auto wake2 = tickOn(ctx);
   wake2.message.reset();
   ASSERT_TRUE(exec(wake2, ctx)); // emit Done
@@ -1157,7 +1076,7 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = referentOf(a0, *value);
+  const auto pos = a0.asInt64(*value);
   ASSERT_TRUE(pos.has_value())
       << "a run() result must surface as the bound scalar, not ''";
   EXPECT_EQ(*pos, 9)
@@ -1190,9 +1109,10 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
                        "goal Work() perform\n"
                        "agent A {\n"
                        "  uses Nav\n"
+                       "  var r: Int := 0\n"
                        "  on Tick { adopt Work() }\n"
                        "  plan p for Work { install W()\n"
-                       "                    let r := Nav.probe()\n"
+                       "                    r := Nav.probe()\n"
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
@@ -1210,7 +1130,7 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   ASSERT_TRUE(exec(tickOn(ctx), ctx)); // adopt + install
   auto wake = tickOn(ctx);
   wake.message.reset();
-  ASSERT_TRUE(exec(wake, ctx)); // capcall binds r
+  ASSERT_TRUE(exec(wake, ctx)); // the call gives r
   auto wake2 = tickOn(ctx);
   wake2.message.reset();
   ASSERT_TRUE(exec(wake2, ctx)); // emit Done
@@ -1220,7 +1140,7 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = referentOf(a0, *value);
+  const auto pos = a0.asInt64(*value);
   ASSERT_TRUE(pos.has_value())
       << "a run() result must surface as the bound scalar, not ''";
   EXPECT_EQ(*pos, 8)
@@ -1559,37 +1479,21 @@ TEST(VagentLineageTest, MemberDefCallBindsPositionalArgs) {
   EXPECT_EQ(*posQ, 15) << "a literal's add(10, 5) resolves the same way";
 }
 
-TEST(VagentLineageTest, MemberDefCallRefusesOutsideAgentScope) {
-  LineageHarness h;
-  auto &ctx = *h.context;
-
-  // The methods table is agent-scoped: `helper()` inside a skill body
-  // resolves at the checker (skills carry their own member defs) but
-  // must not bind the agent's flat-name table at lowering — the skill
-  // walk keeps the table empty, so probe's head files under stubbed
-  // rather than resolving `helper()` to the agent's `helper` — skill
-  // methods dispatch through `S.m` capcall instead.
-  auto artifacts =
-      compileArtifacts("module demo\nimport std:meta\nevent Tick\nevent Done\n"
-                       "capacity Nav { def probe(): Int }\n"
-                       "skill W implements Nav {\n"
-                       "  def helper(): Int { 1 }\n"
-                       "  def probe(): Int { helper() }\n"
-                       "}\n"
-                       "goal Work() perform\n"
-                       "agent A {\n"
-                       "  def helper(): Int { 2 }\n"
-                       "  on Tick { adopt Work() }\n"
-                       "  plan p for Work { emit Done{} }\n"
-                       "}");
-  ASSERT_TRUE(artifacts.has_value());
-  auto image =
-      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
-                            &artifacts->expansion, &artifacts->fragmentInfo);
-  ASSERT_TRUE(image.has_value());
-  EXPECT_THAT(image->stubbed, ::testing::Contains("probe"))
-      << "a flat helper() inside a skill body must stub probe's head, "
-         "not bind the agent's helper";
+TEST(VagentLineageTest, ASkillsDefCallsItsOwnDefAndNotTheAgents) {
+  expectProbed("module demo\nevent Tick\n"
+               "capacity Nav { def probe(): Int }\n"
+               "skill W implements Nav {\n"
+               "  def helper(): Int { 1 }\n"
+               "  def probe(): Int { helper() }\n"
+               "}\n"
+               "agent A {\n"
+               "  uses Nav\n"
+               "  install W()\n"
+               "  var n: Int := 0\n"
+               "  def helper(): Int { 2 }\n"
+               "  on Tick { n := Nav.probe() * 10 + helper() }\n"
+               "}",
+               12);
 }
 
 } // namespace

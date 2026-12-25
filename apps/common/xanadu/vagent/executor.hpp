@@ -85,6 +85,8 @@ struct OutboxEntry {
   // "unanswered"/"remote_fault" — which fails the sender's wait
   // through its `else` cause rather than binding a value.
   std::string fault;
+  // How many events the emitter had sent before this one, on an "emit".
+  std::optional<std::int64_t> ordinal{};
   // The staged record cell itself — a host binding marks invoke-once
   // state on it (the adapter's `dispatched`), which a pure-read drain
   // could not otherwise carry back.
@@ -132,6 +134,8 @@ struct Delivery {
   // `fault` record on the percept so the wake match takes the
   // sender's `else` cause instead of binding a payload.
   std::string fault;
+  // How many events the emitter had sent before this one, on an "emit".
+  std::optional<std::int64_t> ordinal{};
 };
 
 class VagentExecutor {
@@ -249,6 +253,7 @@ public:
   /// the staged record's semantics over the wire ("tell" asserts a
   /// belief, "ask" echoes its request id); `sender` is the receiver-
   /// side member the source pid resolved to, the belief's +d.source.
+  /// `ordinal` is an emitted event's (§5.5), which has a source with it.
   void injectPercept(
       zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       zigzag::CellRef agent, std::string_view name,
@@ -256,7 +261,8 @@ public:
           &fields,
       std::string_view id, std::string_view kind = {},
       std::string_view correlation = {},
-      zigzag::CellRef sender       = zigzag::noCell) const;
+      zigzag::CellRef sender       = zigzag::noCell,
+      std::optional<std::int64_t> ordinal = std::nullopt) const;
 
   /// §4.5's orderly stop as a wire arrival runs it: the `stop`
   /// performative passed the adapter's parent-only check, so @p agent

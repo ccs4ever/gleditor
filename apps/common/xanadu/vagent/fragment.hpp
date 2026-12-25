@@ -61,6 +61,10 @@ struct FragmentObject {
 // directly as RunCall's head, and the declared result type the callsite
 // reports. The VM follows no symbol: the module `+d.symbols` symbol's
 // `+d.values` edge names this same head for the host's own lookups.
+///
+/// The method of a used capacity is one too, by its bare name and by
+/// `Capacity.method`: which skill's it is is known when it runs, so `head` is
+/// then the cell that `install` leaves the head in.
 struct MethodTarget {
   zigzag::CellRef head{};
   Type result{};
@@ -70,6 +74,14 @@ struct MethodTarget {
   bool callsOut{false};
   // The fields it gives a value, itself or in a def it names.
   std::set<std::string, std::less<>> changes;
+  // The cell that `install` leaves the skill's frame in, for a capacity's.
+  zigzag::CellRef frame{zigzag::noCell};
+  // Whether it is a def of a skill or a behavior, which takes the frame or the
+  // instance it belongs to from its caller.
+  bool owned{false};
+  // The capacity of an effect, which is asked of the host in a statement of
+  // its own and never called.
+  std::string effectOf;
 };
 
 // A field of the agent that a `def` passed as a function gives a value, and the

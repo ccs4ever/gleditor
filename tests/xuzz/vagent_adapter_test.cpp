@@ -1103,7 +1103,7 @@ TEST(VagentAdapterTest, RemoteMemberSendRidesTheWireOnce) {
   ASSERT_TRUE(wire[0].target);
   EXPECT_EQ(*wire[0].source, selfPid);
   EXPECT_EQ(*wire[0].target, childPid);
-  EXPECT_EQ(wire[0].value, "Ping{x: 1, note: \"hi\"}");
+  EXPECT_EQ(wire[0].value, "Ping{x: 1, note: \"hi\", __ordinal: 0}");
   // The id carries the entry's idempotence id and the target's key —
   // a broadcast to two remote members can't collide on the wire's
   // dedupe.
@@ -1541,7 +1541,7 @@ TEST(VagentAdapterTest, WireAchieveFromParentAdoptsAndReportsOutcome) {
   const auto iDim = h.ctx.core.findOrMintDimension("d.intention");
   EXPECT_TRUE(zigzag::rankAfter(h.ctx.arena, image->agentCell, iDim).empty());
   ASSERT_EQ(wire.size(), 2u);
-  EXPECT_EQ(wire[0].value, "ChildDone");
+  EXPECT_EQ(wire[0].value, "ChildDone{__ordinal: 0}");
   ASSERT_TRUE(wire[1].target);
   EXPECT_EQ(*wire[1].target, parentPid);
   const auto outcome = parsePercept(wire[1].value);
@@ -1980,7 +1980,7 @@ TEST(VagentAdapterTest, TwoRuntimesDelegateAcrossTheWire) {
   // is member-addressed with the correlation echoed.
   ASSERT_TRUE(deliver(child, childPid, parentToChild[0]));
   ASSERT_EQ(childToParent.size(), 2u);
-  EXPECT_EQ(childToParent[0].value, "ChildDone");
+  EXPECT_EQ(childToParent[0].value, "ChildDone{__ordinal: 0}");
   const auto outcome = parsePercept(childToParent[1].value);
   ASSERT_TRUE(outcome);
   EXPECT_EQ(outcome->name, "outcome");
@@ -2042,7 +2042,7 @@ TEST(VagentAdapterTest, EmitForParentWiresTheNamelessParentMember) {
   EXPECT_EQ(wire[0].type, MessageType::ActorSend);
   ASSERT_TRUE(wire[0].target);
   EXPECT_EQ(*wire[0].target, parentPid);
-  EXPECT_EQ(wire[0].value, "Pong");
+  EXPECT_EQ(wire[0].value, "Pong{__ordinal: 0}");
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }
 
