@@ -148,6 +148,8 @@ struct Context {
   // An `if` or `while` test, which may call another module.
   bool test{false};
   bool readonly{false};
+  // The value a field of an agent, a skill or a behavior starts with.
+  bool starts{false};
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
@@ -1483,9 +1485,13 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
            signature->imported && signature->imported->sameAs &&
            *signature->imported->sameAs < given.size())
     signature->result = read(given[*signature->imported->sameAs]);
-  // A condition may ask another module: the call is undone once it answers.
-  if ((context.pure || context.readonly) && !signature->pure &&
-      !(signature->imported && context.test))
+  // A condition may ask another module: the call is undone once it answers. A
+  // literal makes cells of its own and changes no other, so a field may start
+  // as one.
+  const bool allowed =
+      signature->imported &&
+      (context.test || (context.starts && isLiteralCall(expression)));
+  if ((context.pure || context.readonly) && !signature->pure && !allowed)
     report(DiagnosticCode::ImpureCondition,
            "called method is not transitively pure", expression.loc);
   if (signature->effect) {
@@ -2937,7 +2943,8 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     env[parameter.name] = {parameter.type, true, 1};
   switch (decl.kind) {
   case DeclKind::Field:
-    context.pure = true;
+    context.pure   = true;
+    context.starts = owner != nullptr;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
                  decl.result.value_or(unknown), decl.loc);

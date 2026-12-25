@@ -1026,7 +1026,7 @@ namespace {
 /// The one-value arguments of a call into image code, read from the actuals
 /// after mode, hidden context and count; or why they cannot be read.
 template <class Unsupported, class Each, class Lazy>
-std::expected<std::vector<std::vector<CellValue>>, std::string>
+std::expected<std::vector<std::vector<ImageArgument>>, std::string>
 imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
                Unsupported &&unsupported, Each &&forEachCell, Lazy &&lazy) {
   auto &arena = core.arena();
@@ -1043,18 +1043,28 @@ imageArguments(VortexCore &core, const std::vector<CellRef> &inputs,
     return std::unexpected(std::string{
         "LinkedCall operand count does not match its actual count"});
   // Each argument's values; the callee is called once for each combination.
-  std::vector<std::vector<CellValue>> arguments;
+  std::vector<std::vector<ImageArgument>> arguments;
   for (std::size_t index = 0; index < static_cast<std::size_t>(*rawCount);
        ++index) {
     const CellRef slot = inputs[5 + index * 2];
     if (unsupported(slot))
       return std::unexpected(
           std::string{"LinkedCall iterator arguments are unsupported"});
-    std::vector<CellValue> values;
+    std::vector<ImageArgument> values;
     forEachCell(slot, [&](const CellRef cell) {
       arena.consumeWork();
       auto value = lazy(cell);
-      values.push_back(value ? *std::move(value) : argumentValue(core, cell));
+      if (value) {
+        values.push_back({.value = *std::move(value), .from = std::nullopt});
+        return;
+      }
+      const CellRef bound = core.vlog().deref(cell);
+      ImageArgument argument{.value = argumentValue(core, bound),
+                             .from  = std::nullopt};
+      if (!std::holds_alternative<CellReference>(argument.value) &&
+          !std::holds_alternative<Absent>(argument.value))
+        argument.from = core.originOf(bound).value_or(bound);
+      values.push_back(std::move(argument));
     });
     arguments.push_back(std::move(values));
   }
@@ -1087,7 +1097,7 @@ ExecutionResult VortexVM::enterImageLinkCall(
   // combination waits on a choice point whose alternative is this op, so the
   // callee's exhaustion (or, for a collecting call, its last answer kept)
   // lands there and the call goes on with it.
-  std::vector<std::vector<CellValue>> lists;
+  std::vector<std::vector<ImageArgument>> lists;
   std::size_t index = 0;
   std::size_t total = 1;
   bool resuming     = false;
@@ -1157,7 +1167,7 @@ ExecutionResult VortexVM::enterImageLinkCall(
       return fail("Logic failure: no remaining choice points");
     return ExecutionResult{.success = true};
   }
-  std::vector<CellValue> arguments(lists.size());
+  std::vector<ImageArgument> arguments(lists.size());
   for (std::size_t rest = index, at = lists.size(); at-- > 0;) {
     arguments[at] = lists[at][rest % lists[at].size()];
     rest /= lists[at].size();
@@ -1254,8 +1264,11 @@ ExecutionResult VortexVM::enterImageLinkCall(
   // sentinel, so a call of a routine that is waiting gives them back too.
   if (plan->takesInputs) {
     const auto formals = core_.inputsOf(plan->entry);
-    for (std::size_t at = 0; at < arguments.size() && at < formals.size(); ++at)
-      writeOutput(formals[at], arguments[at], nullptr);
+    for (std::size_t at = 0; at < arguments.size() && at < formals.size();
+         ++at) {
+      writeOutput(formals[at], arguments[at].value, nullptr);
+      if (arguments[at].from) core_.setOrigin(formals[at], *arguments[at].from);
+    }
   }
   setCursorOpcode(cursor, plan->entry);
   return ExecutionResult{.success = true};
@@ -1383,6 +1396,13 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
     return fail("its answer came from inside a frame it entered",
                 FaultKind::Unsupported);
   std::vector<CellValue> values;
+  // The value of an answer that is a copy (origin.hpp), which is answered as
+  // the cell it was made from.
+  std::optional<CellValue> copied;
+  const auto answered = [&copied](CellValue value, const CellRef original) {
+    copied = std::move(value);
+    return CellValue{CellReference{original}};
+  };
   if (call.stop == ImageCallStop::Return) {
     for (const CellRef out : call.outputs)
       values.push_back(core_.render(out).value_or(CellValue{Absent{}}));
@@ -1399,6 +1419,9 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
       const auto *atom = std::get_if<std::string>(&value);
       if (atom != nullptr && (*atom == "true" || *atom == "false"))
         value = CellValue{*atom == "true"};
+      if (const auto original =
+              core_.originOf(vlog.deref(opened(call.open.front()))))
+        value = answered(std::move(value), *original);
       values.push_back(std::move(value));
     } else {
       std::vector<CellRef> parts;
@@ -1409,7 +1432,10 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
                                 std::span<const CellRef>{parts})});
     }
   } else if (call.item) {
-    values.push_back(argumentValue(core_, *call.item));
+    auto value = argumentValue(core_, *call.item);
+    if (const auto original = core_.originOf(*call.item))
+      value = answered(std::move(value), *original);
+    values.push_back(std::move(value));
   } else {
     values.push_back(CellValue{true});
   }
@@ -1442,6 +1468,7 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
       }
       collection.values.push_back(value);
       collection.epochs.push_back(epoch);
+      collection.fallbacks.push_back(copied);
     }
     // Resume the callee for its next answer; its exhaustion lands on the
     // sentinel, below every choice point of its own.

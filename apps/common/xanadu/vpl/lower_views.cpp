@@ -221,12 +221,16 @@ CellRef lowerTransposeDyadic(LowerContext &ctx, const DyadicExpr &expr,
                   std::move(permutedFlags), std::move(permutedBounds));
 }
 
-CellRef lowerDimension(LowerContext &ctx, const DimensionExpr &expr) {
+CellRef dimensionValue(LowerContext &ctx, std::vector<DirectedDim> dimensions) {
   const auto value = clearedRegister(ctx);
-  ctx.setDimensionValues(
-      value, {DirectedDim{ctx.resolveDimension(expr.name()),
-                          expr.negward() ? DimVector::NEG : DimVector::POS}});
+  ctx.setDimensionValues(value, std::move(dimensions));
   return value;
+}
+
+CellRef lowerDimension(LowerContext &ctx, const DimensionExpr &expr) {
+  return dimensionValue(
+      ctx, {DirectedDim{ctx.resolveDimension(expr.name()),
+                        expr.negward() ? DimVector::NEG : DimVector::POS}});
 }
 
 Maybe lowerDimensionVector(LowerContext &ctx, const VectorExpr &,
@@ -237,9 +241,7 @@ Maybe lowerDimensionVector(LowerContext &ctx, const VectorExpr &,
     if (dims == nullptr) refuse(msg::dimensionValues);
     joined.insert(joined.end(), dims->begin(), dims->end());
   }
-  const auto value = clearedRegister(ctx);
-  ctx.setDimensionValues(value, std::move(joined));
-  return value;
+  return dimensionValue(ctx, std::move(joined));
 }
 
 } // namespace xanadu::vpl::lower

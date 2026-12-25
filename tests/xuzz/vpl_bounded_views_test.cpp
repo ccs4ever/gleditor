@@ -460,8 +460,7 @@ TEST_F(VplBoundedViewsTest, AnEmptyArrayFromAnEarlierProgramIsRefusedByName) {
   const auto result = executor->execute("⌽E", kBudget);
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().message.find(
-                "holds an empty array or a dimension value from an earlier "
-                "program"),
+                "holds an empty array from an earlier program"),
             std::string::npos)
       << result.error().message;
 }

@@ -1429,12 +1429,13 @@ cursor, as a live image call in the cell table `imageCalls_`, which choice point
 other restored tables, so backtracking into a callee's choice point makes its call live again. A
 callee's cuts stop at its call's base. Calls nest as deep as `vortex.frame.max_depth` allows,
 counted together with activation frames; code from an image that is still running is entered again
-only by a call that collects its answers (below). An argument may hold several values, or none (amended 2026-12-23, owner's choice): the callee
-is called once for each combination of the arguments' values, the last argument's varying fastest,
-as goal-directed evaluation resumes its last generator first. The combinations still to run wait on
-a choice point whose alternative is the call's op, which the callee's exhaustion lands on; they are
-kept by that choice point's identity outside the snapshots (`imageCallResumes_`). An argument with
-no value calls nothing: the hand-back form fails and the collecting form answers an empty stream.
+only by a call that collects its answers (below). An argument may hold several values, or none
+(amended 2026-12-23, owner's choice): the callee is called once for each combination of the
+arguments' values, the last argument's varying fastest, as goal-directed evaluation resumes its last
+generator first. The combinations still to run wait on a choice point whose alternative is the
+call's op, which the callee's exhaustion lands on; they are kept by that choice point's identity
+outside the snapshots (`imageCallResumes_`). An argument with no value calls nothing: the hand-back
+form fails and the collecting form answers an empty stream.
 
 **Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114, the
 same operands) succeeds once per answer: each value the callee yields reaches the caller as a
@@ -1552,8 +1553,8 @@ a functor cell with its arguments on `+d.grab`, then `+d.step`, and a list as `.
 - **VLACE** converts at the call, both as caller and as callee: an evaluated constructor value is
   the term of its name and fields, and a term is the constructor of its name and arity (`Cons` and
   `Nil` are `.` and `[]`). A nullary constructor other than `Nil` crosses as its name and comes back
-  as a string, since a term of no arguments is an atom. An unbound variable and a closure cross
-  as they are.
+  as a string, since a term of no arguments is an atom. An unbound variable and a closure cross as
+  they are.
 - **VPL** spreads a list into its rank and holds any other compound answer, and a list inside a
   list, as an enclosed box. An unbound variable stops the run.
 - Where the callee takes a lazy value, VLACE converts it a layer at a time, as it is read, and a
@@ -1718,8 +1719,7 @@ snapshot, so a program there may import any module the snapshot holds. A module 
 one that is revoked, is refused by name; the job's cycle limit counts the callees' steps too. A
 compound answer crosses whole in every language, an agent's variable that holds nothing reads apart
 from one that holds an empty text, a shape or a path reads as `<shape>` or `<path>`, and a function
-is refused as a result. The messages between peers
-are as they were.
+is refused as a result. The messages between peers are as they were.
 
 **Texts in a stored module** (fixed 2026-12-24). A store takes a new cell's text for the value it
 spells, so a module's text `"42"`, or an export named `yes`, came back from one as a number or a
@@ -2528,17 +2528,19 @@ longer when a module is built.
 ### 18.3 Languages that hold a value as a cell's content
 
 Vicon and VAgent keep a variable's value as the content of its cell, so a term or a lazy value is
-there as a reference to it. The mode operand of `Force` and `ForceDeep` takes three more bits:
+there as a reference to it. The mode operand of `Force` and `ForceDeep` takes four more bits:
 
 | Bit | Name              | Meaning                                                                              |
 | --- | ----------------- | ------------------------------------------------------------------------------------ |
 | 2   | `lazyHeldOperand` | an operand that holds a reference stands for what it names                           |
 | 4   | `lazyHeldResult`  | the result is written the same way: a scalar as itself, anything else as a reference |
 | 8   | `lazyKeep`        | nothing is evaluated: the value as it is, a scalar in a cell of its own              |
+| 16  | `lazyNamesOrigin` | with `lazyHeldResult`: a scalar names the cell it was in, as an answer's copy does   |
 
 With `lazyKeep` one `Force` may have several results, each given the value. That is how the body of
 a delayed expression opens the locals its ops write the content of, since a frame's locals start as
-registers that name no cell.
+registers that name no cell. What a copy names is in `vortex-hyperstructural-runtime.md` §7.2
+(`std:shape`).
 
 ### 18.4 A lazy value from another module
 

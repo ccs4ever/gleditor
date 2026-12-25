@@ -415,7 +415,8 @@ CellRef mintAfter(LowerContext &ctx, CellRef tail, DimRef dimension,
   return fresh;
 }
 
-void copyValue(LowerContext &ctx, CellRef from, CellRef to) {
+void copyValue(LowerContext &ctx, CellRef from, CellRef to,
+               const zigzag::vortex::CopyOrigin origin) {
   const auto write = ctx.emitOp(OpcodeKind::Value, "#COPY_VALUE");
   ctx.emitInput(write, to);
   ctx.emitInputConstant(write, std::int64_t{0});
@@ -423,6 +424,7 @@ void copyValue(LowerContext &ctx, CellRef from, CellRef to) {
   ctx.emitInputConstant(write, kReplaceWholeValue);
   ctx.emitInput(write, from);
   if (!ctx.mayHoldTerms()) return;
+  ctx.emitInputConstant(write, std::to_underlying(origin));
   // A cell that stands for another language's term keeps standing for it.
   const auto term  = heldTerm(ctx, from);
   const auto plain = mintLabel(ctx, "#COPY_PLAIN");

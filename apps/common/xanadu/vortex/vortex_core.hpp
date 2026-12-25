@@ -30,6 +30,7 @@
 
 #include "common/xanadu/vortex/fault_kind.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
+#include "common/xanadu/vortex/origin.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -492,6 +493,16 @@ public:
   /// The same, minting it when there is none.
   DimRef mintThunkDimension();
 
+  // -- Copies of another language's values (origin.hpp) ----------------------
+  /// The cell @p copy was made from, when it is a copy that names one and that
+  /// cell still holds what was copied: a cell given another value since, as
+  /// the one a generator answers in is, is no longer what the copy stands for.
+  [[nodiscard]] std::optional<CellRef> originOf(CellRef copy) const;
+  /// The dimension that names it, when this arena has one.
+  [[nodiscard]] std::optional<DimRef> originDimension() const;
+  /// Has @p copy name @p original, or the cell that one was made from.
+  void setOrigin(CellRef copy, CellRef original);
+
   // -- The Single-Primitive Core ----------------------------------------------
   /// Read the neighbour along a dimension, or nullopt when there is none.
   [[nodiscard]] std::optional<CellRef> readLink(CellRef cell, DimRef dim,
@@ -684,8 +695,17 @@ public:
   bool retireMemo(std::string_view opName);
 
 private:
-  /// Remember @p dim as d.thunk, with the epoch its cell was born in.
-  void rememberThunkDimension(DimRef dim) const;
+  /// A dimension asked for so often that where it was found is remembered,
+  /// with the epoch its cell was born in: one a release took away, or a
+  /// collection moved, is not answered for.
+  struct KnownDimension {
+    std::string_view name;
+    std::optional<DimRef> cell{std::nullopt};
+    std::optional<ArenaManifold::ReleaseEpoch> epoch{std::nullopt};
+  };
+  /// @p known when this arena has it, looked for again once it has moved.
+  [[nodiscard]] std::optional<DimRef> whereIs(KnownDimension &known) const;
+  void remember(KnownDimension &known, DimRef dim) const;
   /// cloneMaster(), total: a cell the arena cannot reach is its own master.
   [[nodiscard]] CellRef masterOf(CellRef cell) const noexcept;
   /// The base manifold's dimension named @p name, when there is a base.
@@ -726,12 +746,8 @@ private:
   CellRef home_{noCell};
   std::optional<SystemDimensions> dims_;
   std::array<CellRef, kSystemRoles.size()> roles_{};
-  /// d.thunk and the epoch its cell was born in, once this arena has one.
-  struct ThunkDimension {
-    DimRef cell;
-    std::optional<ArenaManifold::ReleaseEpoch> epoch;
-  };
-  mutable std::optional<ThunkDimension> thunkDimension_;
+  mutable KnownDimension thunk_{.name = thunkDimensionName};
+  mutable KnownDimension origin_{.name = originDimensionName};
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM
   /// over this core has installed one.

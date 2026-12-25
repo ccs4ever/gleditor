@@ -656,8 +656,9 @@ struct Collection {
   /// Each answer, and for a cell it names, the epoch that cell was born in.
   std::vector<CellValue> values;
   std::vector<std::optional<std::uint64_t>> epochs;
-  /// Keep's: the value a kept cell held, minted again if backtracking
-  /// released the cell, when it held a value that is not a reference.
+  /// The value a kept cell held, or the one an answer is a copy of, minted
+  /// again if backtracking released the cell, when it held a value that is not
+  /// a reference.
   std::vector<std::optional<CellValue>> fallbacks;
   /// The compound term an answer or a kept cell named, copied, by its
   /// position; made again when backtracking released the cell. For Terms,
@@ -692,9 +693,11 @@ struct LazyRun {
   std::size_t base{0};
   /// LazyMode::Trap: a body that fails is a fault, not a failure of the op.
   bool trap{false};
-  /// lazyHeldOperand and lazyHeldResult, as the mode operand gave them.
+  /// lazyHeldOperand, lazyHeldResult and lazyNamesOrigin, as the mode operand
+  /// gave them.
   bool heldOperand{false};
   bool heldResult{false};
+  bool namesOrigin{false};
   /// Whether the answer is a stream, because the operand was one.
   bool stream{false};
   /// The cursor's innermost name binding when the running body began. A body's
@@ -728,6 +731,12 @@ using LazyRunMap = std::unordered_map<CellRef, std::shared_ptr<LazyRun>>;
 
 using ImageCallMap =
     std::unordered_map<CellRef, std::shared_ptr<const ImageCallStack>>;
+/// An argument of a call into image code: the value the callee takes, and the
+/// cell it was in, which a copy in a cell of the callee names (origin.hpp).
+struct ImageArgument {
+  CellValue value;
+  std::optional<CellRef> from;
+};
 /// The combinations of a call into image code still to run when an argument
 /// held several values: they wait on a choice point whose alternative is the
 /// call's op, which the callee's exhaustion lands on.
@@ -737,7 +746,7 @@ struct ImageCallResume {
   /// The next combination, of @p total, over each argument's values.
   std::size_t index{0};
   std::size_t total{0};
-  std::vector<std::vector<CellValue>> lists;
+  std::vector<std::vector<ImageArgument>> lists;
   /// Where the choice point stands on the choice stack.
   std::size_t depth{0};
 };
@@ -1322,7 +1331,7 @@ public:
   /// parts, as it is (callAnswerLazy).
   using ImageLinkPlanner =
       std::function<std::expected<ImageCallPlan, ImageLinkFailure>(
-          CellRef binding, const std::vector<CellValue> &arguments,
+          CellRef binding, const std::vector<ImageArgument> &arguments,
           bool lazyAnswer)>;
   VortexVM *setImageLinkPlanner(const ImageLinkPlanner &planner);
   /// A plain run has no instance whose image an image callee could run in:
@@ -1711,6 +1720,9 @@ private:
   std::unordered_map<CellRef, std::vector<Collection>> collections_;
   /// The identity of the choice point backtracking last resumed at.
   std::uint64_t lastBacktrackedChoice_{0};
+  /// The original of the value the running Resolve answers, when it is a copy
+  /// (origin.hpp): its output becomes a copy too.
+  std::optional<CellRef> resolvedOrigin_;
   /// Image calls' combinations still to run, by their choice point's
   /// identity; kept outside the choice snapshots, as collections are.
   std::unordered_map<std::uint64_t, ImageCallResume> imageCallResumes_;

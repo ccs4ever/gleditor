@@ -1079,8 +1079,9 @@ ______________________________________________________________________
 - Braces that stand for an operand are a shape literal, `{ +d.step: 2, !d.tag }`, when they open
   with a dimension, `!` and a dimension, or a lone `*` or `!*`, or when a comma follows their first
   expression; otherwise they are a block. The braces of a body are always a block, so a method that
-  answers a shape has two pairs: `def due(): Cell { { +d.due } }`. The rules are in
-  `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`).
+  answers a shape has two pairs: `def due(): Cell { { +d.due } }`. A field may start with one,
+  `var due: Cell := { +d.due }`, though it calls another module: the first turn makes it, before any
+  member form runs (§8.3). The rules are in `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`).
 
 ### 8.2 Truth and failure
 
