@@ -81,14 +81,13 @@ linksMadeSince(const VortexCore &core, const CellRef cell,
   return out;
 }
 
-/// Whether backtracking to @p since takes links from @p cell, which stays: one
-/// that is given links in place, as a call's parameter is by `apply`.
-bool losesLinks(const VortexCore &core, const CellRef cell,
-                const zigzag::Mark &since) {
-  return std::ranges::any_of(
-      core.arena().dimensionsOf(cell), [&](const zigzag::DimLink &link) {
-        return madeSince(since, link.pos) || madeSince(since, link.neg);
-      });
+/// Whether backtracking to @p since leaves @p cell without the links it has:
+/// it stays, and was given them in place, as a call's parameter is by `apply`.
+bool losesItsLinks(const VortexCore &core, const CellRef cell,
+                   const zigzag::Mark &since, const auto &copied) {
+  if (madeSince(since, cell)) return false;
+  const auto links = linksMadeSince(core, cell, since, copied);
+  return links && !links->empty();
 }
 
 std::shared_ptr<const KeptHandle> copyHandle(const VortexVM &vm,
@@ -130,7 +129,7 @@ std::shared_ptr<const KeptHandle> copyHandle(const VortexVM &vm,
         made.dimension = arena.textOf(*named);
       } else if (!arena.contains(*named) ||
                  !(madeSince(since, *named) ||
-                   (source && losesLinks(core, *named, since)))) {
+                   (source && losesItsLinks(core, *named, since, places)))) {
         made.outside = *named;
       } else if (isClosureValueRoot(core, *named)) {
         made.function = copyTerm(vm, core, *named, since);

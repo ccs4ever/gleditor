@@ -272,6 +272,20 @@ Result<RoutineDescriptor> deriveFragment(const VortexCore &core,
   return routine;
 }
 
+std::vector<bool> cellParameters(const VortexCore &core, const CellRef head) {
+  const auto &arena     = core.arena();
+  const auto &dims      = core.dims();
+  const auto descriptor = arena.linked(head, dims.values, DimVector::POS);
+  std::vector<bool> out;
+  if (!descriptor) return out;
+  for (const CellRef record :
+       recordChain(arena, *descriptor, dims.grab, dims.step)) {
+    const auto type = arena.linked(record, dims.values, DimVector::POS);
+    out.push_back(type && arena.textOf(*type) == cellParameterType);
+  }
+  return out;
+}
+
 std::optional<CellRef> signatureDescriptor(const VortexCore &core,
                                            const ModuleDimensions &dims,
                                            const CellRef symbol) {

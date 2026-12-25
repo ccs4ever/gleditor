@@ -116,18 +116,18 @@ constexpr Writer kWriters[]{
                  "import \"sys:array\" (iota \"Int -> _\");\n"
                  "case reach (seen (apply (iota 1) {{ +d.a: 7, +d.b: 5 }})) "
                  "(step {0}) of [] => \"\" ; x : _ => x\n"},
-    {.language  = Frontend::Vpl,
-     .name      = "VPL",
-     .file      = "made.vpl",
-     .module    = "import 'std:shape' (reach view)\n"
-                  "import 'sys:array' (iota 'Int -> _')\n"
-                  
-                  "view[⍵; {0}]\n",
-     .program   = "import 'std:shape' (apply reach step view)\n"
-                  "import 'sys:array' (iota 'Int -> _')\n"
-                  
-                  "reach[view[apply[iota[1]; {{ +d.a: 7; +d.b: 5 }}]; {0}]; "
-                  "step[{1}]]\n",
+    {.language = Frontend::Vpl,
+     .name     = "VPL",
+     .file     = "made.vpl",
+     .module   = "import 'std:shape' (reach view)\n"
+                 "import 'sys:array' (iota 'Int -> _')\n"
+
+               "view[⍵; {0}]\n",
+     .program = "import 'std:shape' (apply reach step view)\n"
+                "import 'sys:array' (iota 'Int -> _')\n"
+
+                "reach[view[apply[iota[1]; {{ +d.a: 7; +d.b: 5 }}]; {0}]; "
+                "step[{1}]]\n",
      .imported  = "import 'lib:made' (shaped '_ -> _')\n",
      .shaped    = "shaped[1]",
      .reader    = "import 'lib:made' (seen '_ -> _')\n"
@@ -248,6 +248,20 @@ TEST_F(ShapeViewPolyglotTest, EveryLanguageStepsThroughItsView) {
       }
 }
 
+/// A function written in the rule, where a language has such.
+TEST_F(ShapeViewPolyglotTest, AComputedRuleHoldsAFunctionInPlace) {
+  const std::pair<std::size_t, std::string_view> kRules[]{
+      {0, "{ +d.x := ./+d.b/value() + 1, +d.a }"},
+      {3, "{ +d.x := fn t => total t + 0, +d.a }"},
+      {4, "{ +d.x := {1 + reach[⍵; d.b]}; +d.a }"}};
+  for (const auto &[at, shape] : kRules)
+    for (const auto &[dimension, answer] :
+         {std::pair{"d.x", "6"}, {"d.a", "7"}}) {
+      const auto source = filled(kWriters[at].program, shape, dimension);
+      EXPECT_EQ(plain(ask(kWriters[at].language, source)), answer) << source;
+    }
+}
+
 TEST_F(ShapeViewPolyglotTest, AShapePassesBetweenEveryTwoLanguages) {
   for (const auto &maker : kWriters) {
     ASSERT_NO_FATAL_FAILURE(make(
@@ -284,6 +298,36 @@ TEST_F(ShapeViewPolyglotTest, AViewPassesBetweenEveryTwoLanguages) {
         EXPECT_EQ(read(reader.language, filled(reader.reader, dimension)),
                   answer)
             << maker.name << " to " << reader.name << " along " << dimension;
+  }
+}
+
+/// What a call made is undone when the language that called gathers its
+/// answers first. A view it answers takes the cell it is over along.
+TEST_F(ShapeViewPolyglotTest, AViewTakesTheCellItsCallMadeAlong) {
+  const std::pair<std::string_view, std::string_view> kMakers[]{
+      {"made.vql", "import \"std:shape\" (apply, view); "
+                   "import \"sys:array\" (iota); "
+                   "def seen($c) := view(apply(iota(1), { +d.a: 7, "
+                   "+d.b: 5 }), { d.x <=> d.a, +d.y := ./+d.b/value() + 1 });"},
+      {"made.icn", "import \"std:shape\" (apply, reach, view)\n"
+                   "procedure total(c) reach(c, d.b) + 1 end\n"
+                   "procedure seen(c) view(apply(8, { +d.a: 7, +d.b: 5 }), "
+                   "{ d.x <=> d.a, +d.y := total }) end\n0\n"},
+      {"made.pl", ":- import(\"std:shape\", [apply, reach, view]).\n"
+                  "total(C, Y) :- reach(C, d.b, X), Y is X + 1.\n"
+                  "seen(_, V) :- apply(8, { +d.a: 7, +d.b: 5 }, T), "
+                  "view(T, { d.x <=> d.a, +d.y := total }, V).\n"}};
+  for (const auto &[name, module] : kMakers) {
+    for (const auto &other : kWriters)
+      std::filesystem::remove(library_ / other.file);
+    add(name, module);
+    ASSERT_NO_FATAL_FAILURE(file("lib:made")) << name;
+    for (const auto &reader : kWriters)
+      for (const auto &[dimension, answer] :
+           {std::pair{"d.x", "7"}, {"d.y", "6"}})
+        EXPECT_EQ(read(reader.language, filled(reader.reader, dimension)),
+                  answer)
+            << name << " to " << reader.name << " along " << dimension;
   }
 }
 

@@ -1147,9 +1147,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                             .yield      = {},
                             .body       = target->member};
       callee.entryDimension = *entryDim;
+      const auto cells      = cellParameters(core(), image.entry);
       Actuals actuals;
-      for (const auto &arg : args) {
-        actuals.perFormal.push_back({arg.value});
+      for (std::size_t at = 0; at < args.size(); ++at) {
+        const auto &[value, from] = args[at];
+        // A parameter that is a cell takes the caller's own, by a reference.
+        actuals.perFormal.push_back({at < cells.size() && cells[at] && from
+                                         ? CellValue{CellReference{*from}}
+                                         : value});
         actuals.supplied.push_back(true);
       }
       const Trampoline t = fragmentTrampoline(callee, actuals);

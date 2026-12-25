@@ -1306,6 +1306,11 @@ agent Sorter {
 }
 ```
 
+A shape can also say how a cell is seen. `view(first, { d.next <=> d.due, +d.late := lateness })`
+leaves `first` as it is and answers a view of it, a `Cell` too. A step along `d.next` from the view
+goes along `d.due`, and one along `d.late` calls the def `lateness` with the cell. `reach` and
+`cells"$seen/+d.next"` follow it, and so does a function of another module that is given the view.
+
 A field may start with one, `var wanted: Cell := { +d.tag: "red" }`, which the agent's first turn
 makes before anything else in it runs. A skill's field may too, and is made when the skill is
 installed.

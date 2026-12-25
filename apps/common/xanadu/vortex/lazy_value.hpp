@@ -61,7 +61,7 @@ enum class LazyMode : std::int64_t {
 /// start as registers that name no cell. With lazyNamesOrigin beside
 /// lazyHeldResult, a scalar written as itself also names the cell it was in
 /// (origin.hpp), as a value another language answered; one that a lazy value
-/// came to does so anyway.
+/// came to does so anyway. Beside lazyKeep, the fresh cell of a scalar does.
 inline constexpr std::int64_t lazyHeldOperand = 2;
 inline constexpr std::int64_t lazyHeldResult  = 4;
 inline constexpr std::int64_t lazyKeep        = 8;

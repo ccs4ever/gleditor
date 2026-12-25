@@ -1618,12 +1618,15 @@ for $task in $pivoted_view
 return $task/+d.1, $task/+d.2
 ```
 
-- **The Pivot Operator (`<=>`)**: Swaps or remaps logical dimensions within the projected view
-  scope. Navigating posward along `+d.1` in `$pivoted_view` traverses along physical `+d.priority`;
+- **The Pivot Operator (`<=>`)**: Remaps a logical dimension within the projected view, one way.
+  Navigating posward along `+d.1` in `$pivoted_view` traverses along physical `+d.priority`;
   navigating posward along `+d.2` traverses along `+d.assignee`.
-- **Proposed remapping**: A bounded lookup table could intercept dimension indices. General
-  dimensions need a fallback; arbitrary computed values and materialized snapshots have additional
-  execution/allocation costs. This is not an implemented zero-allocation guarantee.
+- **As built**: braces on a cell with a pivot, a `:=` or a default beside one make the view that
+  `std:shape`'s `view(cell, shape)` makes (`vortex-hyperstructural-runtime.md` §7.2), so every
+  language steps through it and VQL steps through one another language made. The physical dimension
+  is seen only when a rule shows it (`d.1 <=> d.priority, +d.priority`), and `!d.x` hides a
+  dimension either way. The step is a frame call that reads the shape's rules, whichever they are,
+  and a step from a cell that is no view costs one more read where a view may be met.
 
 #### 4.10.2 Virtual Computed Dimensions
 
@@ -1647,7 +1650,7 @@ return $u/+d.name
   stepping `+d.dim` through the view yields a fresh copy of `v` when the source has no edge on that
   signed dimension, and the source's own neighbour when it has. It mints nothing and writes nothing
   (the source and the view gain no link). Unlike `:=`, whose expression is evaluated at each step,
-  `v` is a literal captured once where the view is made (an expression refuses by name here); the
+  `v` is evaluated and captured once where the view is made; the
   presence test is made at each step, so the default appears when the source's edge goes and
   vanishes when it returns. A later `!d.dim` or `none` hides it, `:=` on the same signed dimension
   refuses, an edge to a cell that holds Absent is an edge, and a `%` write or a bidirectional step
@@ -1656,15 +1659,14 @@ return $u/+d.name
   evaluated against the source cell each time the view is traversed, so it observes later edits to
   the source. Nothing is cached and nothing is written: the source gains no link on the virtual
   dimension, and a `%` write to it is refused by name (it has no put transform).
-- **Lowered subset**: a literal, or a path from the source (`./` steps along plain dimensions, then
-  `value()` or `count()`). Variables, predicates, arithmetic, other functions and nested views
-  refuse by name, because they would be compiled against the use site's bindings, not the binding
-  scope's. The example above is therefore not yet compilable (`now()` and arithmetic).
-- **One value**: the result is a fresh cell holding one value, as the oracle's `evaluateValueExpr`
-  answered (it took the first cell of a path result). The oracle dropped the rest silently; the
-  lowering instead fails at run time, naming the dimension, when the path answers more than one cell
-  for a source, so the first cell is never mistaken for the whole answer. A path that answers
-  nothing answers nothing. Only `value()` and `count()` may follow the step.
+- **The expression**: any expression, with `./` for the source, or a function of the source that is
+  named or passed (`+d.total := total`). It is a closure made where the view is made, so its
+  variables are those of the binding scope: `$n` keeps the value it had there. A shape may not stand
+  as its value.
+- **One value**: the function answers one cell or value. When it answers more than one, the step
+  fails at run time and names the dimension, so the first is never mistaken for the whole answer.
+  One that answers nothing answers nothing. A step after it starts from the answer itself, which is
+  outside the view: `$v/+d.1/+d.spent` with `+d.1 := ./+d.next[1]` reads the next cell's own link.
 
 #### 4.10.3 Bidirectional Morphisms: Put/Get Lenses
 

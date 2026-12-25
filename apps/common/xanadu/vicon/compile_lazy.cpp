@@ -369,9 +369,17 @@ std::expected<void, CompileFailure> Compiler::finishFunctions() {
                              as.constant(zigzag::vortex::lazyHeldResult |
                                                 zigzag::vortex::lazyKeep)},
                          content);
-          for (std::size_t i = 0; i < parameters.size(); ++i)
+          for (std::size_t i = 0; i < parameters.size(); ++i) {
+            // The parameter is a copy, and names the cell the caller gave.
+            const CellRef copy = as.local();
+            as.op(OpcodeKind::Force,
+                         {arguments[i], as.constant(zigzag::vortex::lazyHeldResult |
+                                                    zigzag::vortex::lazyKeep |
+                                                    zigzag::vortex::lazyNamesOrigin)},
+                         {copy});
             as.op(OpcodeKind::Bind,
-                         {as.constant(std::string_view{parameters[i]}), arguments[i]});
+                         {as.constant(std::string_view{parameters[i]}), copy});
+          }
           as.op(OpcodeKind::Call, {procTargets_[function.procedure]});
           return procResultCells_[function.procedure];
         });

@@ -213,7 +213,9 @@ imported verb alone. The sign stands directly before the `d`. Braces hold a shap
 whole expression, `{ +d.n: 1 + 1 }`. The rules are in `vortex-hyperstructural-runtime.md` §7.2
 (`std:shape`). Braces hold a shape where one of `;`, `:`, `?:`, `:=`, `<=>` and `!` stands directly
 in them, or a dimension or `*` alone; around a lone number or string they are refused, and around
-any other expression they are a function.
+any other expression they are a function. So `view[c; { d.x <=> d.y; +d.n := {1 + size ⍵} }]` has a
+function after `:=`; an imported verb's name or a literal value may stand there too. The axis verbs
+of this language step along a cell's own links and not through a view: `reach[v; d.x]` does.
 
 **`\` and `⌸` write.** A scan mints a cell per intermediate and `⌸` links every group member onto a
 clone rank, so both appear in hypertime. APL trains the instinct that these are cheap traversals;

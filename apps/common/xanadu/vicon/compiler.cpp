@@ -1145,10 +1145,13 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
       // The callee may keep it after the call, when the cell it was evaluated
       // into may hold another.
       const CellRef own = core_.arena().makeCell();
-      emit(OpcodeKind::Force, "VICON_IMPORT_KEEP",
-           {cell, mintScalar(zigzag::vortex::lazyHeldOperand |
-                             zigzag::vortex::lazyKeep)},
-           {own});
+      emit(
+          OpcodeKind::Force, "VICON_IMPORT_KEEP",
+          {cell,
+           mintScalar(
+               zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep |
+               (answersStraight(index) ? zigzag::vortex::lazyNamesOrigin : 0))},
+          {own});
       return own;
     }
     if (holds) {

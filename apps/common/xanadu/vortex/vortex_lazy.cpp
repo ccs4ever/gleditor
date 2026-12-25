@@ -310,8 +310,9 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
     const auto origin = [&]() -> std::optional<CellRef> {
       if (named == noCell || compound) return std::nullopt;
       if (const auto original = core_.originOf(named)) return original;
-      if (!run->heldResult || run->items.empty()) return std::nullopt;
-      return run->namesOrigin || lazyCell(heldValue(run->items.front()))
+      if (run->items.empty()) return std::nullopt;
+      if (run->namesOrigin) return named;
+      return run->heldResult && lazyCell(heldValue(run->items.front()))
                  ? std::optional{named}
                  : std::nullopt;
     }();
