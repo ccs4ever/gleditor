@@ -159,9 +159,8 @@ protected:
     add("path.vql", "def adder($n) := \\($x) $x + $n;");
     add("icon.icn", "procedure two(x) x + 2 end\n"
                     "procedure adder(n) two end\n0\n");
-    // Vprolog and VPL make no function: they answer the one they are given.
-    add("logic.pl", ":- import(\"lib:big\", [as(adder, made)]).\n"
-                    "adder(N, F) :- made(N, F).\n");
+    add("logic.pl", ":- signature(adder(int, (int -> int))).\n"
+                    "adder(N, plus(N)).\nplus(N, X, Y) :- Y is X + N.\n");
     add("big.vlace", "adder n = fn x => x + n;\n");
     add("array.vpl", "import 'lib:big' (adder 'Int -> (Int -> Int)')\n"
                      "adder ⍵\n");

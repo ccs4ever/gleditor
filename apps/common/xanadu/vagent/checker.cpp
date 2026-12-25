@@ -98,6 +98,12 @@ bool directWaitPosition(const Expr &expression) {
 bool isLazy(const Type &type) {
   return type.name == "Lazy" && type.arguments.size() == 1;
 }
+/// Whether a value of @p type is all in one cell, so that a change of it can be
+/// kept where its links would be undone.
+bool plainValue(const Type &type) {
+  return type.name == "Int" || type.name == "Float" || type.name == "Bool" ||
+         type.name == "Str";
+}
 // What reading a place gives: a present Opt's value, a lazy value's value.
 Type read(Type type) {
   if (isLazy(type)) return read(type.arguments.front());
@@ -252,18 +258,33 @@ private:
   std::optional<Type> fieldType(const Type &type, std::string_view name) const;
   std::optional<Function> function(const Expr &callee, const Decl *owner,
                                    bool diagnose = true);
-  /// Whether @p expression has no effect; with @p calls, whether it changes
-  /// nothing the agent holds, whatever a function of another module does.
-  bool pureBody(const Expr &expression, const Decl *owner, bool calls = false);
-  /// Whether @p method, and every def it calls, changes nothing the agent
-  /// holds.
+  /// What pureBody lets an expression do besides answering.
+  enum class Allowed : std::uint8_t {
+    Nothing,
+    /// Call another module or a function, whatever that does.
+    Calls,
+    /// That, and give the agent's fields numbers, Bools and strings.
+    PlainValues,
+  };
+  /// Whether @p expression has no effect but what @p allowed says.
+  bool pureBody(const Expr &expression, const Decl *owner,
+                Allowed allowed = Allowed::Nothing);
+  /// Whether @p method, and every def it calls or passes on, changes nothing
+  /// the agent holds.
   bool changesNothing(const Decl &method);
+  /// Whether all it changes, with those defs, is fields that hold a number, a
+  /// Bool or a string.
+  bool changesPlainValues(const Decl &method);
+  /// Finds what the two above answer, for every def.
+  void judgeMethods();
   /// The type of the function that the local or parameter @p callee holds.
   static std::optional<Type> heldFunction(const Expr &callee,
                                           const Environment &env);
   /// The type of the def or import @p name as a value: a function to call or
-  /// pass on. Nothing for any other name.
-  std::optional<Type> namedFunction(const Expr &name, const Decl *owner);
+  /// pass on. Nothing for any other name. With @p readonly, a def that changes
+  /// what the agent holds is refused.
+  std::optional<Type> namedFunction(const Expr &name, const Decl *owner,
+                                    bool readonly = false);
   void derivePurity();
   void purityWork(SourceLocation loc);
   // §5.5's form-level closedness judgment: true when the expression can
@@ -346,8 +367,9 @@ private:
   Symbols globals_;
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
-  /// What changesNothing answers, found for every def when it is first asked.
+  /// What judgeMethods found.
   std::map<const Decl *, bool> changesNothing_;
+  std::map<const Decl *, bool> changesPlainValues_;
   std::map<const Decl *, const Decl *> methodOwners_;
   std::set<std::pair<const Decl *, const Decl *>> checkedGoals_;
   std::set<const Decl *> checkedGoalDeclarations_;
@@ -1146,20 +1168,34 @@ void Checker::purityWork(SourceLocation loc) {
 }
 
 bool Checker::pureBody(const Expr &expression, const Decl *owner,
-                       const bool calls) {
+                       const Allowed allowed) {
   purityWork(expression.loc);
+  const bool calls = allowed != Allowed::Nothing;
   switch (expression.kind) {
   case ExprKind::Binary:
-    if (expression.text == ":=" || expression.text == "<-") return false;
+    if (expression.text == ":=" || expression.text == "<-") {
+      if (allowed != Allowed::PlainValues || expression.children.size() != 2 ||
+          expression.children.front()->kind != ExprKind::Identifier)
+        return false;
+      const auto *field =
+          member(owner, expression.children.front()->text, DeclKind::Field);
+      if (field != nullptr && !plainValue(field->result.value_or(unknown)))
+        return false;
+    }
+    break;
+  case ExprKind::Identifier:
+    // The name of a def, called or passed on.
+    if (calls)
+      if (const auto *def = member(owner, expression.text, DeclKind::Method))
+        return allowed == Allowed::PlainValues ? changesPlainValues(*def)
+                                               : changesNothing(*def);
     break;
   case ExprKind::Call: {
     if (expression.children.empty()) return false;
     auto callee = function(*expression.children.front(), owner, false);
     if (calls && (!callee || callee->imported)) break;
-    if (calls && callee && callee->declaration != nullptr) {
-      if (!changesNothing(*callee->declaration)) return false;
-      break;
-    }
+    // A def of the agent is judged by its name, below.
+    if (calls && callee && callee->declaration != nullptr) break;
     if (!callee || !callee->pure || callee->effect) return false;
     break;
   }
@@ -1204,17 +1240,17 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner,
     // operand's own purity is what the 'static' arm verifies, so the
     // same answer serves derivePurity, conditions and this check alike.
     return !expression.children.empty() && expression.children.front() &&
-           pureBody(*expression.children.front(), owner, calls);
+           pureBody(*expression.children.front(), owner, allowed);
   default:
     break;
   }
   for (const auto &child : expression.children)
-    if (child && !pureBody(*child, owner, calls)) return false;
+    if (child && !pureBody(*child, owner, allowed)) return false;
   const Expr *extra[] = {expression.scope.get(), expression.recipients.get(),
                          expression.deadline.get(), expression.guard.get(),
                          expression.recovery.get()};
   for (const auto *child : extra)
-    if (child && !pureBody(*child, owner, calls)) return false;
+    if (child && !pureBody(*child, owner, allowed)) return false;
   return true;
 }
 void Checker::derivePurity() {
@@ -1457,10 +1493,11 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
       if (!context.discard)
         expectType(value, held->arguments.back(), expression.recovery->loc);
     }
-    if (context.pure || context.readonly)
+    // A condition undoes what the function changed once it has answered.
+    if ((context.pure || context.readonly) && !context.test)
       report(DiagnosticCode::ImpureCondition,
-             "what a function given at run time changes is not known, so a "
-             "condition does not call one",
+             "what a function given at run time changes is not known, so only "
+             "a statement or a condition calls one",
              expression.loc);
     require(!function(*expression.children.front(), context.owner, false),
             DiagnosticCode::DuplicateName,
@@ -1483,9 +1520,14 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
            signature->imported && signature->imported->sameAs &&
            *signature->imported->sameAs < given.size())
     signature->result = read(given[*signature->imported->sameAs]);
-  // A condition may ask another module: the call is undone once it answers.
-  if ((context.pure || context.readonly) && !signature->pure &&
-      !(signature->imported && context.test))
+  // A condition may ask another module, itself or through a def that changes
+  // nothing of its own: the call is undone once it answers.
+  const bool undone =
+      context.test &&
+      (signature->imported != nullptr ||
+       (signature->declaration != nullptr && !signature->effect &&
+        changesNothing(*signature->declaration)));
+  if ((context.pure || context.readonly) && !signature->pure && !undone)
     report(DiagnosticCode::ImpureCondition,
            "called method is not transitively pure", expression.loc);
   if (signature->effect) {
@@ -1924,8 +1966,8 @@ std::optional<Type> Checker::heldFunction(const Expr &callee,
              : std::nullopt;
 }
 
-std::optional<Type> Checker::namedFunction(const Expr &name,
-                                           const Decl *owner) {
+std::optional<Type> Checker::namedFunction(const Expr &name, const Decl *owner,
+                                           const bool readonly) {
   if (name.kind != ExprKind::Identifier) return std::nullopt;
   const auto *method = member(owner, name.text, DeclKind::Method);
   if (method == nullptr && !foreign_.contains(name.text)) return std::nullopt;
@@ -1937,14 +1979,22 @@ std::optional<Type> Checker::namedFunction(const Expr &name,
                 "' is an effect, which only a plan or a handler calls; it is "
                 "no function to pass on",
             name.loc);
-    // The call back is undone once it has answered, as any call into code
-    // that may still be waiting is.
-    require(changesNothing(*method), DiagnosticCode::ImpureCondition,
-            "'" + name.text +
-                "' changes what the agent holds, and what a function changes "
-                "is undone when another language has called it; pass a def "
-                "that only answers",
-            name.loc);
+    if (!changesNothing(*method)) {
+      require(!readonly, DiagnosticCode::ImpureCondition,
+              "'" + name.text +
+                  "' changes what the agent holds, which a condition or an "
+                  "answer does not",
+              name.loc);
+      // The call back is undone once it has answered, as any call into code
+      // that may still be waiting is; only plain values are kept
+      // (kept_values.hpp).
+      require(changesPlainValues(*method), DiagnosticCode::ImpureCondition,
+              "'" + name.text +
+                  "' makes cells or changes a list, and what a function "
+                  "changes there is undone when another language has called "
+                  "it; pass a def that changes only plain values",
+              name.loc);
+    }
   }
   Type out{std::string{kFunctionType}, {}};
   for (const auto &parameter : found->parameters)
@@ -1953,24 +2003,37 @@ std::optional<Type> Checker::namedFunction(const Expr &name,
   return out;
 }
 
-bool Checker::changesNothing(const Decl &method) {
-  if (changesNothing_.empty()) {
+void Checker::judgeMethods() {
+  const auto settle = [&](std::map<const Decl *, bool> &within,
+                          const Allowed allowed) {
     for (const auto &[each, owner] : methodOwners_) {
       (void)owner;
-      changesNothing_[each] = !each->effect && each->body;
+      within[each] = !each->effect && each->body;
     }
     bool changed;
     do {
       changed = false;
       for (const auto &[each, owner] : methodOwners_)
-        if (changesNothing_[each] && !pureBody(*each->body, owner, true)) {
-          changesNothing_[each] = false;
-          changed               = true;
+        if (within[each] && !pureBody(*each->body, owner, allowed)) {
+          within[each] = false;
+          changed      = true;
         }
     } while (changed);
-  }
+  };
+  settle(changesNothing_, Allowed::Calls);
+  settle(changesPlainValues_, Allowed::PlainValues);
+}
+
+bool Checker::changesNothing(const Decl &method) {
+  if (changesNothing_.empty()) judgeMethods();
   const auto found = changesNothing_.find(&method);
   return found != changesNothing_.end() && found->second;
+}
+
+bool Checker::changesPlainValues(const Decl &method) {
+  if (changesNothing_.empty()) judgeMethods();
+  const auto found = changesPlainValues_.find(&method);
+  return found != changesPlainValues_.end() && found->second;
 }
 
 Type Checker::inferLazy(const Expr &expression, Environment &env,
@@ -2027,7 +2090,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::LogicVariable: {
     auto found = env.find(expression.text);
     if (found != env.end()) return read(found->second.type);
-    if (const auto function = namedFunction(expression, context.owner))
+    if (const auto function = namedFunction(expression, context.owner,
+                                            context.pure || context.readonly))
       return *function;
     report(DiagnosticCode::UnknownName,
            "unknown name '" + std::string(displayName(expression.text)) + "'",

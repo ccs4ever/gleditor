@@ -12,6 +12,7 @@
 #include <expected>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <variant>
@@ -64,6 +65,18 @@ struct MethodTarget {
   zigzag::CellRef head{};
   Type result{};
   std::vector<Parameter> parameters;
+  // Whether it runs code whose changes are not known here, an import or a
+  // function it was given: a condition that calls it undoes them.
+  bool callsOut{false};
+  // The fields it gives a value, itself or in a def it names.
+  std::set<std::string, std::less<>> changes;
+};
+
+// A field of the agent that a `def` passed as a function gives a value, and the
+// cell that holds it (kept_values.hpp).
+struct KeptField {
+  std::string name;
+  zigzag::CellRef cell{};
 };
 
 // The body of a `lazy e` (ext.lazy), emitted but not yet a closure: its frame
@@ -93,6 +106,8 @@ struct PendingFunction {
   std::vector<Parameter> parameters;
   Type result{};
   zigzag::CellRef create{};
+  // The fields it takes when it is called and hands back when it answers.
+  std::vector<KeptField> kept;
   SourceLocation loc{};
 };
 
@@ -163,6 +178,9 @@ struct FragmentContext {
   std::vector<PendingDelay> *pendingDelays{};
   // The `def`s that stand for a function, made after the member walk too.
   std::vector<PendingFunction> *pendingFunctions{};
+  // The fields a call out hands over and takes back: those that the `def`s the
+  // agent passes as functions change.
+  std::vector<KeptField> kept;
   // The module imports' exports by local name (OAF-23): a call of one
   // emits a LinkedCall whose holder lands in `linkSites`.
   const std::map<std::string, zigzag::vortex::abi::ImportTarget, std::less<>>

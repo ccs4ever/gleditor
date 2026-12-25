@@ -16,6 +16,7 @@
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/predicate_key.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -46,7 +47,12 @@ public:
   /// answer (OAF-23). `as(name, local)` in the list renames it, and
   /// `as(name, local, "Int -> Int")` gives its signature. An unknown module or
   /// name, a varying arity or a clash with a predicate of this program refuses
-  /// with LogicRefusal.
+  /// with LogicRefusal. The local name may carry the types itself, as terms:
+  /// `as(name, local(int, int))`.
+  /// A directive `:- signature(adder(int, (int -> int))).` declares a
+  /// predicate's types (signature_terms.hpp), which its module publishes. An
+  /// answer it says is a function is one: each clause makes a function of the
+  /// goal it ends with there.
   void compileProgram(const Program &program);
 
   /// Compiles a single fact or rule clause and adds it to the predicate
@@ -109,6 +115,10 @@ public:
 
 private:
   void importDirective(const Clause &directive);
+  void signatureDirective(const Clause &directive);
+  /// @p clause with a function in place of the goal in its last argument, when
+  /// its predicate declares that it answers one.
+  [[nodiscard]] Clause answeringFunction(const Clause &clause) const;
   /// The goals of @p head and @p body with their literals', whose routines
   /// this imports from std:shape on first use.
   ExpandedClause expanded(const Term &head, const std::vector<Term> &body);
@@ -135,6 +145,11 @@ private:
     zigzag::vortex::abi::ImportedName written;
   };
   std::vector<Import> imports_;
+  /// What the program declares of its predicates.
+  std::unordered_map<zigzag::vortex::logic::PredicateKey,
+                     zigzag::vortex::abi::Signature,
+                     zigzag::vortex::logic::PredicateKeyHash>
+      signatures_;
   /// A clause or query of this program has a name the library defines.
   bool usesLibrary_{false};
   /// This compiler is building the library itself.

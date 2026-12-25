@@ -445,8 +445,6 @@ TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
                 "    got := f(3) + other"),
             "103");
 
-  EXPECT_THAT(got("got := twice(store, 1)"),
-              testing::HasSubstr("'store' changes what the agent holds"));
   EXPECT_THAT(got("got := apply(minus, 1)"),
               testing::HasSubstr("expected (Int) -> Int, got (Int, Int) -> "
                                  "Int"));
@@ -455,6 +453,182 @@ TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
   EXPECT_THAT(ask(Frontend::Vagent,
                   agent("", "  var held: (Int) -> Int := 0\n", "got := 1")),
               testing::HasSubstr("a function lives only in a local"));
+}
+
+TEST_F(FunctionValueTest, AnAgentKeepsWhatAFunctionItPassedChanged) {
+  add("tries.pl",
+      // It backtracks over the calls, and each is undone.
+      "each(F, X) :- member(X, [1, 2, 3]), call(F, X, _), fail.\n"
+      "each(_, done).\n"
+      ":- signature(ap((int -> int), int, int)).\n"
+      "ap(F, X, Y) :- call(F, X, Y).\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:tries"));
+  const auto got = [&](const std::string_view body,
+                       const std::string_view defs = "") {
+    const auto fields = plain(
+        ask(Frontend::Vagent,
+            std::format(
+                "module app:ask\n"
+                "import lib:big (twice \"(Int -> Int) Int -> Int\", "
+                "map \"(Int -> Int) [Int] -> [Int]\")\n"
+                "import lib:tries (each \"(Int -> Int) -> Str\", ap)\n"
+                "import lib:up (upto \"Int -> [Int]\")\n"
+                "agent Ask {{\n  var got: Int := 0\n  var sum: Int := 10\n"
+                "  var said: Str := \"\"\n{}"
+                "  def store(x: Int): Int {{ got := x\n    x + 1 }}\n"
+                "  def add(x: Int): Int {{ sum := sum + x\n    sum }}\n"
+                "  def say(x: Int): Int {{ said := said ++ \"!\"\n    x }}\n"
+                // Through another def, and through another call out.
+                "  def both(x: Int): Int {{ add(x)\n    say(x) }}\n"
+                "  def again(x: Int): Int {{ twice(add, x)\n    x }}\n"
+                "  def held(f: (Int) -> Int): Int {{ f(1) }}\n"
+                "  on Initialize {{ {} }}\n}}\n",
+                defs, body)));
+    return fields.substr(0, fields.find(" sum="));
+  };
+  EXPECT_EQ(got("twice(store, 1)"), "2");
+  // Each call sees what the one before it left: 11, then 22.
+  EXPECT_EQ(got("twice(add, 1)\n    got := sum"), "22");
+  EXPECT_EQ(got("got := twice(add, 1)"), "22");
+  // The agent's own changes before and after the call hold too.
+  EXPECT_EQ(got("sum := 100\n    twice(add, 1)\n    sum := sum + 1\n"
+                "    twice(add, 0)\n    got := sum"),
+            "406");
+  EXPECT_EQ(got("each(add)\n    got := sum"), "16");
+  // All of a list is worked out, though the callee gives a lazy one.
+  EXPECT_EQ(got("let xs := map(add, upto(3))\n    got := sum * 100 + xs[1]"),
+            "1613");
+  EXPECT_EQ(got("ap(both, 5)\n    if said == \"!\" then got := sum"), "15");
+  EXPECT_EQ(got("twice(again, 1)\n    got := sum"), "46");
+  // One held in a name.
+  EXPECT_EQ(got("let f := add\n    f(1)\n    f(2)\n    got := sum"), "13");
+  EXPECT_EQ(got("held(add)\n    got := sum"), "11");
+  // In a condition nothing is kept.
+  EXPECT_EQ(got("let f := add\n    if f(1) == 11 then got := sum"), "10");
+  EXPECT_EQ(got("let f := add\n    if f(1) == 11 then got := 5\n"
+                "    f(2)\n    got := sum"),
+            "12");
+  EXPECT_THAT(got("if twice(add, 1) == 22 then got := 5"),
+              testing::HasSubstr("'add' changes what the agent holds, which a "
+                                 "condition or an answer does not"));
+  EXPECT_THAT(got("held(grow)", "  var cells: List<Cell> := []\n"
+                                "  def grow(x: Int): Int { cells := []\n"
+                                "    x }\n"),
+              testing::HasSubstr("'grow' makes cells or changes a list"));
+}
+
+TEST_F(FunctionValueTest, AnAgentsConditionCallsAFunctionAndUndoesIt) {
+  add("count.icn", "procedure bump(n) n + 1 end\n"
+                   "procedure from(n) n to n + 2 end\n0\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:count"));
+  const auto got = [&](const std::string_view body) {
+    return plain(ask(
+        Frontend::Vagent,
+        std::format("module app:ask\nimport lib:count (bump \"Int -> Int\", "
+                    "from \"Int -> Int*\")\n"
+                    "agent Ask {{\n  var got: Int := 0\n"
+                    "  def double(x: Int): Int {{ x + x }}\n"
+                    "  def next(x: Int): Int {{ bump(x) }}\n"
+                    "  def odd(x: Int): Int {{ if x % 2 == 1 then x else fail "
+                    "}}\n"
+                    "  def store(x: Int): Int {{ got := x\n    x }}\n"
+                    "  def over(f: (Int) -> Int, x: Int): Int {{\n"
+                    "    if f(x) > 5 then 1 else 2\n  }}\n"
+                    "  on Initialize {{ {} }}\n}}\n",
+                    body)));
+  };
+  // A held def and a held import.
+  EXPECT_EQ(got("got := over(double, 3) * 10 + over(bump, 3)"), "12");
+  EXPECT_EQ(got("let f := bump\n    if f(3) == 4 then got := 7"), "7");
+  // One that answers nothing fails the condition.
+  EXPECT_EQ(got("let f := odd\n    got := if f(4) > 0 then 1 else 2"), "2");
+  // Every answer of a function that has several.
+  EXPECT_EQ(got("let f := from\n    if f(3)[2] == 5 then got := 6"), "6");
+  // The agent's own defs, which may call out themselves.
+  EXPECT_EQ(got("if double(3) == 6 then got := 5"), "5");
+  EXPECT_EQ(got("if next(3) == 4 then got := 5"), "5");
+  EXPECT_EQ(got("if double(next(3)) > 7 then got := next(double(1))"), "3");
+  EXPECT_EQ(got("got := if odd(4) > 0 then 1 else 2"), "2");
+  EXPECT_THAT(got("if store(3) == 3 then got := 5"),
+              testing::HasSubstr("called method is not transitively pure"));
+}
+
+TEST_F(FunctionValueTest, APredicateDeclaresTheFunctionItAnswers) {
+  add("made.pl", ":- signature(adder(int, (int -> int))).\n"
+                 "adder(N, plus(N)).\nplus(N, X, Y) :- Y is X + N.\n"
+                 ":- signature(over(int, (int -> bool))).\n"
+                 "over(N, above(N)).\nabove(N, X) :- X > N.\n"
+                 ":- signature(pick(int, many((int -> int)))).\n"
+                 "pick(N, plus(N)).\npick(_, twice).\ntwice(X, Y) :- Y is X "
+                 "* 2.\n"
+                 // It uses the function itself, and passes one on.
+                 "use(N, X, Y) :- adder(N, F), call(F, X, Y).\n"
+                 ":- import(\"lib:big\", [as(adder, made, \"Int -> (Int -> "
+                 "Int)\")]).\n"
+                 ":- signature(other(int, (int -> int))).\n"
+                 "other(N, F) :- made(N, F).\n"
+                 ":- signature(ap((int -> int), int, int)).\n"
+                 "ap(F, X, Y) :- call(F, X, Y).\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:made"));
+  constexpr Case kCases[]{
+      // No importer writes a type.
+      {Frontend::Vquery, "import \"lib:made\" (adder); (adder(2))(5) + 0", "7"},
+      {Frontend::Vicon, "import \"lib:made\" (adder)\nf := adder(2)\nf(5)\n",
+       "7"},
+      {Frontend::Vlace, "import \"lib:made\" (adder);\n(adder 2) 5 + 0\n", "7"},
+      {Frontend::Vlace,
+       "import \"lib:made\" (adder);\nimport \"lib:big\" (map);\n"
+       "map (adder 10) [1, 2]\n",
+       ".(11, .(12, []))"},
+      {Frontend::Vpl, "import 'lib:made' (adder)\n(adder 2)[5]\n", "7"},
+      {Frontend::Vagent,
+       "module app:ask\nimport lib:made (adder)\nagent Ask {\n"
+       "  var got: Int := 0\n  on Initialize {\n    let f := adder(2)\n"
+       "    got := f(5)\n  }\n}\n",
+       "7"},
+      {Frontend::Vprolog,
+       ":- import(\"lib:made\", [adder, use, ap]).\n"
+       "sum(Y) :- adder(2, F), call(F, 5, A), use(3, A, B), ap(half, B, Y).\n"
+       "half(X, Y) :- Y is X // 2.\n?- sum(Y).\n",
+       "5"},
+      // The answer may still be passed open.
+      {Frontend::Vlace,
+       "import \"lib:made\" (adder \"Int _ -> (Int -> Int)\");\n"
+       "(adder 2 _) 5 + 0\n",
+       "7"},
+      // One that says so by holding, one of several, and one passed on.
+      {Frontend::Vlace,
+       "import \"lib:made\" (over);\nimport \"lib:big\" (keep);\n"
+       "keep (over 2) [1, 2, 3, 4]\n",
+       ".(3, .(4, []))"},
+      {Frontend::Vlace,
+       "import \"lib:made\" (pick);\nimport \"lib:big\" (map);\n"
+       "map (fn f => f 7) (pick 1)\n",
+       ".(8, .(14, []))"},
+      {Frontend::Vicon, "import \"lib:made\" (other)\nf := other(2)\nf(5)\n",
+       "7"},
+      // A name alone is a function where the predicate says it takes one.
+      {Frontend::Vicon,
+       "import \"lib:made\" (ap)\nprocedure dbl(x) x + x end\nap(dbl, 4)\n",
+       "8"},
+      // An import may be typed with terms too.
+      {Frontend::Vprolog,
+       ":- import(\"lib:big\", [as(map, map((int -> int), [int], [int]))]).\n"
+       "times(A, X, Y) :- Y is X * A.\n?- map(times(2), [1, 2, 3], Y).\n",
+       kDoubled},
+      // What a declaration refuses.
+      {Frontend::Vprolog,
+       ":- signature(f(integer, int)).\nf(1, 2).\n?- f(1, "
+       "Y).\n",
+       "error: is no type"},
+      {Frontend::Vprolog, ":- signature(f(int, int)).\ng(1, 2).\n?- g(1, Y).\n",
+       "error: the program has no clause of f/2"},
+      {Frontend::Vprolog,
+       ":- signature(f(int, (int -> (int -> int)))).\nf(1, g).\n"
+       "?- f(1, Y).\n",
+       "error: declare the predicate that answers that one"},
+  };
+  expectAll(kCases);
 }
 
 } // namespace

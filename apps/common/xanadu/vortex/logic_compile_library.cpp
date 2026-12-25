@@ -53,7 +53,7 @@ constexpr std::array kOrderTests{
 
 /// The fixed goals of this file: public ones first, then the ones only the
 /// library's clauses use.
-constexpr std::array<std::pair<std::string_view, std::size_t>, 12> kGoals{{
+constexpr std::array<std::pair<std::string_view, std::size_t>, 13> kGoals{{
     {";", 2},
     {"->", 2},
     {"once", 1},
@@ -66,6 +66,7 @@ constexpr std::array<std::pair<std::string_view, std::size_t>, 12> kGoals{{
     {"$make", 3},
     {"$sort", 3},
     {"$predsort", 3},
+    {kMakeFunction, 4},
 }};
 
 CellRef op(CompileContext &ctx, FrameScope &scope, Chain &chain,
@@ -760,6 +761,48 @@ CellRef emitFunctionValue(CompileContext &ctx, FrameScope &scope, Chain &chain,
        emitStreamOf(ctx, scope, chain, emitTerm(ctx, scope, chain, goal))});
 }
 
+namespace {
+
+void emitMakeFunction(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                      const std::span<const CellRef> args) {
+  const auto number = [&](const CellRef cell) {
+    const auto held = ctx.stdlib.deref(cell);
+    return held ? ctx.core.arena().asInt64(*held).value_or(0) : 0;
+  };
+  abi::SignatureType type{.kind  = abi::SignatureType::Kind::Function,
+                          .name  = {},
+                          .parts = std::vector<abi::SignatureType>(
+                              static_cast<std::size_t>(number(args[1])) + 1)};
+  if (number(args[2]) != 0)
+    type.parts.back().kind = abi::SignatureType::Kind::Bool;
+  const auto goal = ctx.stdlib.deref(args[0]);
+  if (!goal) throw LogicRefusal("a function's goal is not a cell");
+  const auto answer = [&](const CellRef function) {
+    emitUnifyAnswer(ctx, scope, chain, emitTerm(ctx, scope, chain, args[3]),
+                    function, false);
+  };
+  if (!ctx.stdlib.isVar(*goal)) {
+    answer(emitFunctionValue(ctx, scope, chain, *goal, type));
+    return;
+  }
+  // Another module may have made it a function already.
+  const Label make = newLabel(ctx);
+  const Label done = newLabel(ctx);
+  const CellRef held =
+      boundTerm(ctx, scope, chain, emitTerm(ctx, scope, chain, *goal));
+  emitBranchUnless(ctx, chain,
+                   op(ctx, scope, chain, OpcodeKind::Eq,
+                      {held, text(ctx, chain, zigzag::runtimeObjectProbeText)}),
+                   make);
+  answer(held);
+  emitJump(ctx, chain, done);
+  placeLabel(ctx, chain, make);
+  answer(emitFunctionValue(ctx, scope, chain, *goal, type));
+  placeLabel(ctx, chain, done);
+}
+
+} // namespace
+
 void emitCall(CompileContext &ctx, FrameScope &scope, Chain &chain,
               const CellRef goal, const std::span<const CellRef> extras,
               const bool partOfGoal) {
@@ -844,6 +887,8 @@ void emitLibraryGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
     emitMake(ctx, scope, chain, args);
   } else if (key.name == "$predsort") {
     emitPredicateSort(ctx, scope, chain, args);
+  } else if (key.name == kMakeFunction) {
+    emitMakeFunction(ctx, scope, chain, args);
   } else if (key.name == "$sort") {
     emitSort(ctx, scope, chain, args);
   } else if (const auto test =
