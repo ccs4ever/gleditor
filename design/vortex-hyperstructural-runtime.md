@@ -1161,8 +1161,9 @@ section specifies:
    value, or a value computed from it (`d + 0`), stands for no cell but its own; so does a copy
    whose original has been given another value since. In VLACE, import `apply` with the signature
    `"_ _ -> _"`, which answers the cell and not a list. A call of a Vicon or Vprolog routine that
-   collects every answer undoes what the routine made, so a cell made there comes back as its value
-   alone.
+   collects every answer undoes what the routine did, and makes the cells it answers again with
+   their links; what it changed about a cell that was there before, such as `apply(c, s)` of its
+   parameter `c`, stays undone.
 
    **Views.** `view(c, s)` answers a cell of its own that holds the value of `c`, and names `c` and
    `s` on `+d.vortex.view` and `+d.vortex.of` (`view_cells.hpp`). It gives `c` no link and copies

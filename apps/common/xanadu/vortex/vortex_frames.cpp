@@ -866,6 +866,20 @@ namespace {
   return core.render(bound).value_or(CellValue{Absent{}});
 }
 
+/// Copies the answer @p root that @p collection is about to add; false when
+/// its content says it all or it cannot be copied.
+bool keepIn(const VortexVM &vm, VortexCore &core, Collection &collection,
+            const CellRef root, const zigzag::Mark &since,
+            const bool plain = false) {
+  if (!collection.cells) collection.cells = std::make_shared<KeptCells>();
+  auto answer = keepAnswer(vm, core, root, since, *collection.cells, plain);
+  if (answer.empty()) return false;
+  collection.kept.emplace(
+      collection.values.size(),
+      std::make_shared<const KeptAnswer>(std::move(answer)));
+  return true;
+}
+
 } // namespace
 
 ExecutionResult VortexVM::executeCollect(const CellRef opcode,
@@ -909,11 +923,11 @@ ExecutionResult VortexVM::executeCollect(const CellRef opcode,
       .values       = {},
       .epochs       = {},
       .fallbacks    = {},
-      .terms        = {},
-      .count        = 0,
-      .limit        = static_cast<std::uint64_t>(*limit),
-      .op           = opcode,
-      .what         = "Collect",
+
+      .count = 0,
+      .limit = static_cast<std::uint64_t>(*limit),
+      .op    = opcode,
+      .what  = "Collect",
   });
   return ExecutionResult{.success = true};
 }
@@ -949,17 +963,14 @@ ExecutionResult VortexVM::executeKeep(const CellRef opcode,
     arena.consumeWork();
     ++collection.count;
     if (collection.kind == CollectionKind::Terms) {
-      auto term = copyTerm(*this, core_, cell, since);
-      cyclic    = cyclic || !term;
+      cyclic = !keepIn(*this, core_, collection, cell, since, true) || cyclic;
       collection.values.emplace_back(CellReference{.cell = cell});
-      collection.terms.emplace(collection.values.size() - 1, std::move(term));
       return;
     }
     if (collection.kind != CollectionKind::Cells) return;
+    static_cast<void>(keepIn(*this, core_, collection, cell, since));
     collection.values.emplace_back(CellReference{.cell = cell});
     collection.epochs.push_back(arena.epochOfCell(cell));
-    if (auto term = keepTerm(*this, core_, cell, since))
-      collection.terms.emplace(collection.values.size() - 1, std::move(term));
     const auto held = valueCell(*this, core_, cell);
     std::optional<CellValue> fallback =
         held ? core_.render(*held) : std::nullopt;
@@ -1324,12 +1335,15 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
         setCursorOpcode(cursor, done.continuation);
         return ExecutionResult{.success = true};
       }
+      const auto linked = done.cells ? mintCells(*this, core_, *done.cells)
+                                     : std::vector<CellRef>{};
       std::vector<CellRef> cells;
       cells.reserve(done.values.size());
       for (std::size_t index = 0; index < done.values.size(); ++index) {
         arena.consumeWork();
         if (done.kind == CollectionKind::Terms) {
-          cells.push_back(mintTerm(*this, core_, *done.terms.at(index)));
+          cells.push_back(
+              mintAnswer(*this, core_, *done.kept.at(index), linked));
           continue;
         }
         const auto &value = done.values[index];
@@ -1339,9 +1353,9 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
             cells.push_back(reference->cell);
             continue;
           }
-          if (const auto term = done.terms.find(index);
-              term != done.terms.end()) {
-            cells.push_back(mintTerm(*this, core_, *term->second));
+          if (const auto kept = done.kept.find(index);
+              kept != done.kept.end()) {
+            cells.push_back(mintAnswer(*this, core_, *kept->second, linked));
             continue;
           }
           // A cell made after the sentinel is gone with everything else made
@@ -1415,13 +1429,15 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
     };
     if (call.open.size() == 1) {
       // The atoms `true` and `false` are Vprolog's Booleans.
-      auto value       = argumentValue(core_, opened(call.open.front()));
+      const auto bound = vlog.deref(opened(call.open.front()));
+      auto value       = argumentValue(core_, bound);
       const auto *atom = std::get_if<std::string>(&value);
       if (atom != nullptr && (*atom == "true" || *atom == "false"))
         value = CellValue{*atom == "true"};
-      if (const auto original =
-              core_.originOf(vlog.deref(opened(call.open.front()))))
+      if (const auto original = core_.originOf(bound))
         value = answered(std::move(value), *original);
+      else if (hasOwnLinks(core_, bound))
+        value = answered(std::move(value), bound);
       values.push_back(std::move(value));
     } else {
       std::vector<CellRef> parts;
@@ -1463,8 +1479,8 @@ VortexVM::imageCallStep(const CellRef cursor, const std::optional<CellRef> op) {
       std::optional<std::uint64_t> epoch;
       if (const auto *reference = std::get_if<CellReference>(&value)) {
         epoch = arena.epochOfCell(reference->cell);
-        if (auto term = keepTerm(*this, core_, reference->cell, since))
-          collection.terms.emplace(collection.values.size(), std::move(term));
+        static_cast<void>(
+            keepIn(*this, core_, collection, reference->cell, since));
       }
       collection.values.push_back(value);
       collection.epochs.push_back(epoch);
