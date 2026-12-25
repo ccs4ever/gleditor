@@ -71,16 +71,51 @@ CellRef ShapeFrames::isFunction(RoutineAssembler &as, const CellRef value) {
   return held;
 }
 
-CellRef ShapeFrames::computes(RoutineAssembler &as, ShapeWriter &write,
-                              const CellRef shape) {
-  const CellRef found = as.falsity();
-  as.forEachFrom(write.neighbour(shape, shape_.rule), shape_.rule, as.one(),
-                 [&](const CellRef rule) {
-                   as.op(OpcodeKind::Or,
-                         {found, as.present(write.neighbour(rule, shape_.fn))},
-                         {found});
-                 });
+CellRef ShapeFrames::computes(RoutineAssembler &as, const CellRef shape) {
+  const CellRef found = as.local();
+  as.op(OpcodeKind::InvokeFrame, {computesFrame(), shape}, {found});
   return found;
+}
+
+CellRef ShapeFrames::computesFrame() {
+  return made(
+      computes_, "computes", [&](RoutineAssembler &as, ShapeWriter &write) {
+        const CellRef shape = as.argument();
+        const CellRef out   = as.result();
+        const CellRef found = as.falsity();
+        as.forEachFrom(
+            write.neighbour(shape, shape_.rule), shape_.rule, as.one(),
+            [&](const CellRef rule) {
+              const auto next  = as.label();
+              const auto other = as.label();
+              const CellRef called =
+                  as.present(write.neighbour(rule, shape_.fn));
+              const CellRef is    = as.local();
+              const CellRef known = as.local();
+              as.op(OpcodeKind::Or, {found, called}, {found});
+              as.op(OpcodeKind::Eq,
+                    {write.neighbour(rule, shape_.kind),
+                     as.constant(viewKindComputed)},
+                    {is});
+              as.branchUnless(is, other);
+              as.op(OpcodeKind::Or,
+                    {called, as.present(write.neighbour(rule, shape_.target))},
+                    {known});
+              demand(as, known, "computed dimension '", rule,
+                     "' has no function here: it stands in a shape that was "
+                     "written inside another where only the program that wrote "
+                     "it can answer it. Give that shape a name first");
+              as.jump(next).placeLabel(other);
+              as.branchUnless(as.present(write.neighbour(rule, shape_.nested)),
+                              next);
+              const CellRef inner = as.local();
+              as.op(OpcodeKind::InvokeFrame,
+                    {as.self(), nestedOf(as, write, rule)}, {inner});
+              as.op(OpcodeKind::Or, {found, inner}, {found});
+              as.placeLabel(next);
+            });
+        as.op(OpcodeKind::BoxScalar, {found}, {out});
+      });
 }
 
 // -- copies -------------------------------------------------------------------
@@ -459,6 +494,12 @@ CellRef ShapeFrames::fold() {
       as.op(OpcodeKind::ClearCellRefs, {}, {slot});
     };
     as.copyRef(dimension, along);
+    // Of the rules about a dimension the last decides, so one that shows or
+    // hides its own links takes the place of a pivot or a function before it.
+    const auto itself = [&] {
+      as.copyRef(dimension, along);
+      drop(computed);
+    };
     as.forEachFrom(
         write.neighbour(shape, shape_.rule), shape_.rule, as.one(),
         [&](const CellRef rule) {
@@ -477,7 +518,7 @@ CellRef ShapeFrames::fold() {
           drop(fallback);
           as.branchUnless(write.neighbour(rule, shape_.neg), shows);
           unset(shown);
-          drop(computed);
+          itself();
           as.jump(next).placeLabel(shows);
           set(shown);
           as.jump(next).placeLabel(oneLink);
@@ -504,16 +545,18 @@ CellRef ShapeFrames::fold() {
           as.branchUnless(test, next);
           set(shown);
           drop(fallback);
+          itself();
           as.jump(next).placeLabel(negated);
           // A link that must not be there is not there either way.
           unset(shown);
           drop(fallback);
-          drop(computed);
+          itself();
           as.jump(next).placeLabel(notDim);
 
           unless(viewKindPivot, notPivot);
           as.branchUnless(same, next);
           set(shown);
+          drop(computed);
           as.copyRef(write.named(write.neighbour(rule, shape_.to), shape_.dim),
                      along);
           as.jump(next).placeLabel(notPivot);
@@ -934,6 +977,8 @@ CellRef ShapeFrames::settle() {
     const CellRef out   = as.result();
     const CellRef made  = write.handle(shape_.marker);
     const CellRef tail  = as.local();
+    const CellRef plain = as.local();
+    as.op(OpcodeKind::Not, {isView(as, write, cell)}, {plain});
     as.copyRef(made, tail);
     as.forEachFrom(
         write.neighbour(shape, shape_.rule), shape_.rule, as.one(),
@@ -963,6 +1008,34 @@ CellRef ShapeFrames::settle() {
           write.link(copy, shape_.voided, copy);
           as.jump(linked).placeLabel(other);
           as.op(OpcodeKind::InvokeFrame, {copyRule(), rule}, {copy});
+          // A shape of the neighbour's is settled for the neighbour. The cells
+          // a view reaches are tested one by one (holds), each for itself.
+          as.branchUnless(as.present(write.neighbour(rule, shape_.nested)),
+                          linked);
+          as.branchUnless(plain, linked);
+          const CellRef inner = nestedOf(as, write, rule);
+          as.branchUnless(computes(as, inner), linked);
+          const CellRef oneWay = as.local();
+          as.op(OpcodeKind::Not, {write.neighbour(rule, shape_.bidir)},
+                {oneWay});
+          demand(as, oneWay, "shape rule '", rule,
+                 "' asks a shape with a computed dimension of the neighbours "
+                 "both ways; ask it of each way");
+          const CellRef beside = as.local();
+          const CellRef whole  = as.local();
+          const auto alone     = as.label();
+          const auto nested    = as.label();
+          as.op(OpcodeKind::Link,
+                {cell, write.named(rule, shape_.dim),
+                 write.neighbour(rule, shape_.dir)},
+                {beside});
+          as.branchUnless(as.present(beside), alone);
+          as.op(OpcodeKind::InvokeFrame, {as.self(), beside, inner}, {whole});
+          as.jump(nested).placeLabel(alone);
+          // Whatever it asks, there is no neighbour to have it.
+          as.copyRef(write.handle(shape_.marker), whole);
+          as.placeLabel(nested);
+          write.refer(copy, shape_.nested, whole);
           as.placeLabel(linked);
           write.link(tail, shape_.rule, copy);
           as.copyRef(copy, tail);
@@ -984,7 +1057,7 @@ CellRef ShapeFrames::holds() {
     const auto done     = as.label();
     // A shape nested in another is no handle, so whoever has one asks for it.
     as.copyRef(given, shape);
-    as.branchUnless(computes(as, write, given), settled);
+    as.branchUnless(computes(as, given), settled);
     as.op(OpcodeKind::InvokeFrame, {settle(), cell, given}, {shape});
     as.placeLabel(settled);
     as.branchUnless(isView(as, write, cell), seen);

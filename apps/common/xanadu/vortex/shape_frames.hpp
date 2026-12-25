@@ -91,14 +91,15 @@ public:
   /// cell or view, shape -> whether it has the shape.
   CellRef holds();
   /// cell, shape -> the shape with each computed rule's answer for the cell in
-  /// its place, for a reader that takes values only.
+  /// its place, and in a shape of a neighbour's the answers for that, for a
+  /// reader that takes values only.
   CellRef settle();
 
   /// Within a routine: a register that is true when @p cell names a view.
   CellRef isView(RoutineAssembler &as, ShapeWriter &write, CellRef cell);
   /// Within a routine: a register that is true when a rule of the shape
-  /// @p shape is computed by a function.
-  CellRef computes(RoutineAssembler &as, ShapeWriter &write, CellRef shape);
+  /// @p shape, or of one in it, is computed by a function.
+  CellRef computes(RoutineAssembler &as, CellRef shape);
   /// Within a routine: a register that is true when @p value is a function.
   CellRef isFunction(RoutineAssembler &as, CellRef value);
 
@@ -118,6 +119,9 @@ private:
   /// it is hidden), the computed rule that answers it, the value that stands in
   /// for a missing link.
   CellRef fold();
+
+  /// shape -> whether a function computes a rule of it, or of one in it.
+  CellRef computesFrame();
 
   /// Goes on when @p condition is true; else stops the run with @p before, the
   /// text of @p named and @p after.
@@ -142,7 +146,7 @@ private:
   std::vector<CellRef> instructions_;
   std::optional<CellRef> copySteps_, copyRule_, answeredBy_, bind_, view_,
       wrap_, open_, source_, like_, step_, stepNamed_, target_, walk_,
-      targetNamed_, place_, next_, list_, holds_, settle_, fold_;
+      targetNamed_, place_, next_, list_, holds_, settle_, computes_, fold_;
 };
 
 } // namespace zigzag::vortex

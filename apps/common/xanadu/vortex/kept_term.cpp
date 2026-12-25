@@ -10,8 +10,9 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <unordered_map>
+
+#include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
@@ -56,43 +57,10 @@ HandleDimensions handleDimensions(const VortexCore &core,
   return dims;
 }
 
-/// The cells @p cell links to that go with it, each with the name of the
-/// dimension and whether it is negward. Nothing when one that is not in
-/// @p copied stays, as a copy cannot take the place a cell has beside it.
-std::optional<std::vector<std::tuple<std::string, bool, CellRef>>>
-linksMadeSince(const VortexCore &core, const CellRef cell,
-               const zigzag::Mark &since, const auto &copied) {
-  const auto &arena  = core.arena();
-  const auto &system = core.dims();
-  // Where a value stands in a term or a call, and which names are bound to
-  // it, belong to those.
-  const std::array places{system.grab, system.step, system.clone, system.vars,
-                          system.values};
-  std::vector<std::tuple<std::string, bool, CellRef>> out;
-  for (const auto &link : arena.dimensionsOf(cell)) {
-    if (std::ranges::contains(places, link.dim)) continue;
-    for (const bool negward : {false, true}) {
-      const CellRef to = negward ? link.neg : link.pos;
-      if (to == noCell) continue;
-      if (!copied.contains(to) && !madeSince(since, to)) return std::nullopt;
-      out.emplace_back(arena.textOf(link.dim), negward, to);
-    }
-  }
-  return out;
-}
-
-/// Whether backtracking to @p since leaves @p cell without the links it has:
-/// it stays, and was given them in place, as a call's parameter is by `apply`.
-bool losesItsLinks(const VortexCore &core, const CellRef cell,
-                   const zigzag::Mark &since, const auto &copied) {
-  if (madeSince(since, cell)) return false;
-  const auto links = linksMadeSince(core, cell, since, copied);
-  return links && !links->empty();
-}
-
 class CellCopy;
 
-/// @p root's handle, copied; its functions with the linked cells in @p copy.
+/// @p root's handle, copied; its functions, and the cells its views are over,
+/// with the linked cells in @p copy.
 std::shared_ptr<const KeptHandle> copyHandle(const VortexVM &vm,
                                              VortexCore &core, CellRef root,
                                              const zigzag::Mark &since,
@@ -168,7 +136,20 @@ public:
   [[nodiscard]] bool hasLinks(const CellRef cell) const {
     return links_.of(cell, false, [](const auto &) { return false; });
   }
-  [[nodiscard]] const zigzag::Mark &since() const { return since_; }
+  /// Whether @p cell goes with a view that is over it: backtracking releases it
+  /// or, when it stays, all the links it has, as those `apply` gives a call's
+  /// parameter. One with other links too stays the one it is, as a copy cannot
+  /// take the place it has beside a cell that stays.
+  [[nodiscard]] bool goesWithAView(const CellRef cell) const {
+    if (madeSince(since_, cell)) return true;
+    bool whole     = true;
+    const bool any = links_.of(cell, false, [&](const zigzag::DimLink &link) {
+      for (const CellRef to : {link.pos, link.neg})
+        whole = whole && (to == noCell || goes(to));
+      return whole;
+    });
+    return any && whole;
+  }
 
   /// The place among this answer's cells of @p cell, copied by run().
   std::size_t add(const CellRef cell, const bool inRank = false) {
@@ -180,9 +161,13 @@ public:
     return known->second;
   }
 
-  /// Has the places in @p term lead to KeptCells once settle() knows them.
+  /// Has the places in @p term, or @p handle, lead to KeptCells once settle()
+  /// knows them.
   void settleLater(const std::shared_ptr<KeptTerm> &term) {
     terms_.push_back(term);
+  }
+  void settleLater(const std::shared_ptr<KeptHandle> &handle) {
+    handles_.push_back(handle);
   }
 
   /// The place in KeptCells of @p cell when nothing it is linked with was
@@ -198,6 +183,11 @@ public:
   }
 
 private:
+  /// Whether @p cell is copied when a cell linked to it is.
+  [[nodiscard]] bool goes(const CellRef cell) const {
+    return madeSince(since_, cell) || places_.contains(cell);
+  }
+
   /// Whether the latest copy of the cell @p now was has it as it is, among the
   /// latest copies of those around it.
   [[nodiscard]] bool same(const KeptCells::Cell &now) const {
@@ -231,6 +221,7 @@ private:
   std::vector<bool> inRank_;
   std::unordered_map<CellRef, std::size_t> places_;
   std::vector<std::shared_ptr<KeptTerm>> terms_;
+  std::vector<std::shared_ptr<KeptHandle>> handles_;
   std::vector<std::size_t> settled_;
 };
 
@@ -384,10 +375,8 @@ copyHandle(const VortexVM &vm, VortexCore &core, const CellRef root,
   std::vector<CellRef> cells{root};
   std::unordered_map<CellRef, std::size_t> places{{root, 0}};
   kept->cells.emplace_back();
-  // The dimension each cell was reached along, which says what it names, or
-  // that it is a cell a view is over or one such a cell leads to.
-  constexpr auto none   = std::numeric_limits<std::size_t>::max();
-  constexpr auto viewed = none - 1;
+  // The dimension each cell was reached along, which says what it names.
+  constexpr auto none = std::numeric_limits<std::size_t>::max();
   std::vector<std::size_t> along{none};
   const auto placeOf = [&](const CellRef cell, const std::size_t reached) {
     const auto [known, fresh] = places.try_emplace(cell, cells.size());
@@ -401,7 +390,6 @@ copyHandle(const VortexVM &vm, VortexCore &core, const CellRef root,
   for (std::size_t at = 0; at < cells.size(); ++at) {
     arena.consumeWork();
     const CellRef cell = cells[at];
-    const bool handle  = handleKind(core, cell).has_value();
     KeptHandle::Cell made;
     made.value = core.render(cell).value_or(CellValue{Absent{}});
     if (const auto named = core.referenceTarget(cell)) {
@@ -411,27 +399,18 @@ copyHandle(const VortexVM &vm, VortexCore &core, const CellRef root,
         made.dimension = arena.textOf(*named);
       } else if (!arena.contains(*named) ||
                  !(madeSince(since, *named) ||
-                   (source && losesItsLinks(core, *named, since, places)))) {
+                   (source && copy.goesWithAView(*named)))) {
         made.outside = *named;
+      } else if (source && !handleKind(core, *named)) {
+        made.linked = copy.add(*named);
       } else if (isClosureValueRoot(core, *named)) {
         auto function = TermCopy{vm, core, since, copy}.of(*named);
         if (!function) return nullptr;
         copy.settleLater(function);
         made.function = std::move(function);
       } else {
-        made.names =
-            placeOf(*named, source || along[at] == viewed ? viewed : none);
+        made.names = placeOf(*named, none);
       }
-    }
-    if (along[at] == viewed && !handle) {
-      const auto links = linksMadeSince(core, cell, since, places);
-      if (!links) return nullptr;
-      for (const auto &[dimension, negward, to] : *links) {
-        const auto place = placeOf(to, viewed);
-        if (!negward) made.named.emplace_back(dimension, place);
-      }
-      kept->cells[at] = std::move(made);
-      continue;
     }
     for (std::size_t dim = 0; dim < dims.links.size(); ++dim)
       if (const auto next = arena.linked(cell, dims.links[dim], DimVector::POS))
@@ -447,6 +426,7 @@ copyHandle(const VortexVM &vm, VortexCore &core, const CellRef root,
         !made.view && arena.linked(cell, dims.epoch, DimVector::POS);
     kept->cells[at] = std::move(made);
   }
+  copy.settleLater(kept);
   return kept;
 }
 
@@ -503,7 +483,7 @@ bool CellCopy::run() {
         if (const auto next = link.neighbor(dir); next) {
           KeptCells::Link kept{.dim = link.dim, .dir = dir, .to = *next};
           if (madeSince(since_, link.dim)) kept.name = arena.textOf(link.dim);
-          if (madeSince(since_, *next))
+          if (goes(*next))
             kept.place = add(*next, link.dim == core_.dims().step);
           made.links.push_back(std::move(kept));
         }
@@ -588,6 +568,9 @@ void CellCopy::settle() {
   for (const auto &term : terms_)
     for (auto &node : term->nodes)
       if (node.linked) node.linked = settled_[*node.linked];
+  for (const auto &handle : handles_)
+    for (auto &cell : handle->cells)
+      if (cell.linked) cell.linked = settled_[*cell.linked];
 }
 
 } // namespace
@@ -656,11 +639,14 @@ KeptAnswer keepAnswer(const VortexVM &vm, VortexCore &core, const CellRef root,
 
 namespace {
 
+/// The cell made again for a place in KeptCells.
+using CellAt = gleditor::cpp26::function_ref<CellRef(std::size_t)>;
+
 CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
-                 std::span<const CellRef> cells);
+                 CellAt cellAt);
 
 CellRef mintHandle(VortexVM &vm, VortexCore &core, const KeptHandle &kept,
-                   const std::span<const CellRef> cells) {
+                   const CellAt cellAt) {
   auto &arena = core.arena();
   // Named for the first time by what is kept, they went with it.
   if (std::ranges::any_of(kept.cells, &KeptHandle::Cell::view))
@@ -672,27 +658,25 @@ CellRef mintHandle(VortexVM &vm, VortexCore &core, const KeptHandle &kept,
   for (const auto &cell : kept.cells) {
     arena.consumeWork();
     made.push_back(arena.makeCell());
-    const bool names =
-        cell.names || cell.dimension || cell.function || cell.outside != noCell;
+    const bool names = cell.names || cell.linked || cell.dimension ||
+                       cell.function || cell.outside != noCell;
     if (!names) core.writeValue(made.back(), 0, std::nullopt, cell.value);
   }
   for (std::size_t at = 0; at < made.size(); ++at) {
     const auto &cell = kept.cells[at];
     if (cell.names)
       core.setReference(made[at], made[*cell.names]);
+    else if (cell.linked)
+      core.setReference(made[at], cellAt(*cell.linked));
     else if (cell.dimension)
       core.setReference(made[at], core.findOrMintDimension(*cell.dimension));
     else if (cell.function)
-      core.setReference(made[at], mintTerm(vm, core, *cell.function, cells));
+      core.setReference(made[at], mintTerm(vm, core, *cell.function, cellAt));
     else if (cell.outside != noCell)
       core.setReference(made[at], cell.outside);
     for (const auto &[dim, to] : cell.links)
       zigzag::expectWritten(
           arena.link(made[at], dims.links[dim], DimVector::POS, made[to]));
-    for (const auto &[dimension, to] : cell.named)
-      zigzag::expectWritten(arena.link(made[at],
-                                       core.findOrMintDimension(dimension),
-                                       DimVector::POS, made[to]));
     if (cell.witnessed)
       if (const auto box = arena.mintWitness(made[at]))
         zigzag::expectWritten(
@@ -708,7 +692,7 @@ CellRef mintHandle(VortexVM &vm, VortexCore &core, const KeptHandle &kept,
 
 /// @p kept in fresh cells: its root.
 CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
-                 const std::span<const CellRef> cells) {
+                 const CellAt cellAt) {
   auto &arena = core.arena();
   auto vlog   = core.vlog();
   std::vector<CellRef> made(kept.nodes.size(), noCell);
@@ -738,9 +722,9 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
         (!node.value || core.render(node.standing) == node.value)) {
       made[at] = node.standing;
     } else if (node.linked) {
-      made[at] = cells[*node.linked];
+      made[at] = cellAt(*node.linked);
     } else if (node.handle) {
-      made[at] = mintHandle(vm, core, *node.handle, cells);
+      made[at] = mintHandle(vm, core, *node.handle, cellAt);
     } else if (node.descriptor) {
       std::vector<std::vector<CellRef>> captures;
       auto part = node.args.begin();
@@ -804,10 +788,17 @@ std::vector<CellRef> mintCells(VortexVM &vm, VortexCore &core,
       if (cell.value) core.writeValue(made[at], 0, std::nullopt, *cell.value);
     }
   }
-  // The parts of a term that have links are none of them terms.
-  for (std::size_t at = 0; at < made.size(); ++at)
-    if (const auto &term = kept.cells[at].term)
-      made[at] = mintTerm(vm, core, *term, made);
+  // The cell a view is over may be a term as well, which is then made first.
+  std::vector<bool> begun(made.size());
+  const auto cellAt = [&](this const auto &self, const std::size_t at) {
+    if (made[at] != noCell) return made[at];
+    if (begun[at])
+      throw std::runtime_error("a kept view that is part of the term it is "
+                               "over cannot be made again");
+    begun[at]       = true;
+    return made[at] = mintTerm(vm, core, *kept.cells[at].term, self);
+  };
+  for (std::size_t at = 0; at < made.size(); ++at) (void)cellAt(at);
   for (std::size_t at = 0; at < made.size(); ++at) {
     arena.consumeWork();
     const auto &cell = kept.cells[at];
@@ -837,7 +828,8 @@ CellRef mintAnswer(VortexVM &vm, VortexCore &core, const KeptAnswer &kept,
                    const std::span<const CellRef> cells) {
   if (kept.linked) return cells[*kept.linked];
   if (kept.standing != noCell) return kept.standing;
-  return mintTerm(vm, core, *kept.term, cells);
+  return mintTerm(vm, core, *kept.term,
+                  [cells](const std::size_t at) { return cells[at]; });
 }
 
 } // namespace zigzag::vortex

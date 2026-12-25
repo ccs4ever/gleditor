@@ -847,6 +847,10 @@ struct Parser::ShapeSyntax {
   }
   std::expected<Expr, Error> value() { return parser.expression(); }
   static bool plain(const Expr &value) {
+    // A sign before a number, or a `not` before a truth value.
+    if (value->kind == ExprKind::Unary &&
+        (value->text == "-" || value->text == "not"))
+      return plain(value->children.front());
     return value->kind == ExprKind::Integer || value->kind == ExprKind::Float ||
            value->kind == ExprKind::String || value->kind == ExprKind::Boolean;
   }

@@ -402,8 +402,11 @@ struct Parser::ShapeSyntax {
   }
   std::expected<Expr, Error> value() { return parser.parseTerm(999); }
   static bool plain(const Expr &value) {
+    // Vprolog's truth values are two atoms; any other names a predicate.
+    const auto *atom = std::get_if<Atom>(&value.node);
     return std::holds_alternative<Number>(value.node) ||
-           std::holds_alternative<String>(value.node);
+           std::holds_alternative<String>(value.node) ||
+           (atom != nullptr && (atom->name == "true" || atom->name == "false"));
   }
   static Expr text(std::string text) { return String{std::move(text)}; }
   static Expr call(const std::string_view routine, std::vector<Expr> args) {

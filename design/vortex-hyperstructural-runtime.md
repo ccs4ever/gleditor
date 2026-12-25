@@ -1175,20 +1175,24 @@ section specifies:
      nothing is kept. An `f` that answers nothing gives no cell, and one that answers twice is
      refused. `f` may be a function of any language.
    - `+d.x ?: v` shows the link of the cell, or a fresh copy of `v` where it has none.
-   - `+d.x` shows a link and `!d.x` hides one, either way. The last rule about a dimension decides.
-     A shape that shows any dimension hides the rest, unless `*` keeps them. `+d.x: v` is refused,
-     as a view writes nothing.
+   - `+d.x` shows a link and `!d.x` hides one, either way. The last rule about a dimension decides,
+     so `+d.x` after a pivot or a function of `d.x` shows the cell's own link again. A shape with
+     either of the two, or with a default, hides every dimension it does not name, unless `*` keeps
+     them. `+d.x: v` is refused, as a view writes nothing.
 
    The cells a step reaches are seen through the same shape, but for a computed value and a default,
    which are no part of what the view is over. A view over a view asks both. `reach`, `first`,
    `select`, `holds` and `along`, VQL's paths, VLACE's `linked` and VAgent's `cells"..."` all step
    so; VPL's own axis verbs do not, so VPL uses `reach`. `holds` and `select` cannot say of a view
-   what `*`, `!*` or the empty shape ask, which other links it has, and refuse them by name. `apply`,
-   `setLink` and VQL's writes go to the cell below, along the dimension a pivot leads to; a write to
-   a computed or a hidden dimension is refused. A view that a call answers may outlive what the call
-   made: it takes the cell it is over with it, links and all. These steps are frames
-   (`shape_frames.hpp`) that the library installs and that a compiler puts into its own program, so
-   there is one text of them.
+   what `*`, `!*` or the empty shape ask, which other links it has, and refuse them by name. VQL's
+   writes and VLACE's `setLink` go to the cell below, along the dimension a pivot leads to, and
+   `setLink` links to the cell below one that was reached; a write to a computed or a hidden
+   dimension is refused. `apply` and `project` work on a cell's own links, of which a view has none,
+   so they refuse one by name: they are given `source(v)`. The edits of `std:zigzag` act on the cell
+   they are given, whichever it is. A view that a call answers may outlive what the call made: it
+   takes the cell it is over with it, links and all. These steps are frames (`shape_frames.hpp`)
+   that the library installs and that a compiler puts into its own program, so there is one text of
+   them.
 
    A mask does not count what a cell carries for others' sake: the link of a logic variable bound to
    it, and a copy's to its original. So `{!*}` is true of a cell only a Vprolog variable names, and
@@ -1211,7 +1215,8 @@ section specifies:
    links where there is nothing). An expression that is no rule is a shape whose rules are added, so
    `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. `d.x <=> d.y` is a pivot and `+d.x := f` a
    computed dimension. They are for a view: elsewhere a pivot is refused, and a computed rule stands
-   for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links it.
+   for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links it. In
+   the shape of a neighbour, `f` is asked of the neighbour.
    What follows `:=` is a function of the cell, or a literal value:
 
    | Language | A view, with `total` a function of the program                   |

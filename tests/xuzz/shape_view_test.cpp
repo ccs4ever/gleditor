@@ -30,7 +30,7 @@ using zigzag::DimVector;
 constexpr std::string_view kImports =
     "import \"std:shape\" (view, source, pivot, computed, has, lacks, "
     "fallback, wildcard, combine, has_value, reach, first, select, holds, "
-    "apply, step, step_at, join, along, place, like); ";
+    "apply, project, step, step_at, join, along, place, like); ";
 
 /// A task, home's cell on d.task: its next task on d.next, what each spent on
 /// d.spent, its priorities on d.priority, its owner on d.owner.
@@ -166,6 +166,32 @@ TEST_F(ShapeViewTest, AViewShowsWhatVqlsBracesShow) {
     }
 }
 
+TEST_F(ShapeViewTest, TheLastRuleAboutADimensionDecides) {
+  const std::string_view owned = "has(\"d.next\")";
+  const auto next              = [&](const std::string_view first,
+                        const std::string_view then) {
+    return ask(std::format("let $v := view(##/+d.task, combine({}, {})) "
+                                                     "return $v/+d.next/value()",
+                                        first, then));
+  };
+  constexpr std::string_view pivot  = "pivot(\"d.next\", \"d.priority\")";
+  constexpr std::string_view answer = "computed(\"d.next\", 9)";
+  EXPECT_THAT(next(pivot, owned), ElementsAre("review", "ship"));
+  EXPECT_THAT(next(answer, owned), ElementsAre("review", "ship"));
+  EXPECT_THAT(next(owned, pivot), ElementsAre("high", "urgent"));
+  EXPECT_THAT(next(answer, pivot), ElementsAre("high", "urgent"));
+  EXPECT_THAT(next(pivot, answer), ElementsAre("9"));
+  EXPECT_THAT(next(pivot, "combine(lacks(\"d.next\"), has(\"d.next\"))"),
+              ElementsAre("review", "ship"));
+  EXPECT_THAT(next(pivot, "combine(wildcard(\"!*\"), has(\"d.next\"))"),
+              ElementsAre("review", "ship"));
+  // One that shows every link says nothing about this one, and a value for a
+  // missing link goes with either.
+  EXPECT_THAT(next(pivot, "wildcard(\"*\")"), ElementsAre("high", "urgent"));
+  EXPECT_THAT(next(pivot, "fallback(\"d.next\", 1)"),
+              ElementsAre("high", "urgent"));
+}
+
 TEST_F(ShapeViewTest, TheShapesOfOneMakerAreTheOthers) {
   // VQL's braces give a shape any routine takes, and the other way.
   EXPECT_THAT(ask("let $s := { +d.1 := ./+d.spent/value() + 1, d.2 <=> "
@@ -187,6 +213,25 @@ TEST_F(ShapeViewTest, AComputedDimensionTakesItsVariablesWithIt) {
   EXPECT_THAT(ask("def total($c) := $c/+d.spent/value() + 1; "
                   "##/+d.task{ +d.1 := total }/+d.1/value()"),
               ElementsAre("6"));
+}
+
+TEST_F(ShapeViewTest, AVariableKeepsAConstantRule) {
+  // Of a shape made earlier, alone and beside other rules.
+  constexpr std::string_view made = "let $s := { +d.1 := 3, d.2 <=> d.next }; ";
+  for (const auto *const view :
+       {"##/+d.task{ $s }", "##/+d.task{ $s, +d.3 := 4 }",
+        "view(##/+d.task, $s)", "view(##/+d.task, { $s, +d.3 := 4 })"}) {
+    EXPECT_THAT(ask(std::format("{}return {}/+d.1/value()", made, view)),
+                ElementsAre("3"))
+        << view;
+    EXPECT_THAT(ask(std::format("{}return {}/+d.2/value()", made, view)),
+                ElementsAre("review", "ship"))
+        << view;
+  }
+  EXPECT_THAT(ask(std::format("{}let $t := {{ $s, +d.3 := ./value() }}; return "
+                              "##/+d.task{{ $t }}/+d.1/value()",
+                              made)),
+              ElementsAre("3"));
 }
 
 TEST_F(ShapeViewTest, AStepAfterAnAnswerLeavesTheView) {
@@ -260,6 +305,51 @@ TEST_F(ShapeViewTest, AComputedShapeIsTestedAndApplied) {
   EXPECT_THAT(ask("##/+d.task/+d.next/+d.again/value()"), ElementsAre("2"));
 }
 
+TEST_F(ShapeViewTest, AComputedRuleIsTestedInTheShapeOfANeighbour) {
+  const auto holds = [&](const std::string_view cell,
+                         const std::string_view shape) {
+    return ask(std::format("let $s := {}; return holds({}, $s)", shape, cell));
+  };
+  constexpr std::string_view task = "##/+d.task";
+  // The function is asked of the neighbour, whose d.spent is 2.
+  EXPECT_THAT(
+      holds(task, "{ *, +d.next: { *, +d.spent := ./+d.spent/value() } }"),
+      ElementsAre("true"));
+  EXPECT_THAT(
+      holds(task, "{ *, +d.next: { *, +d.spent := ./+d.spent/value() + 1 } }"),
+      ElementsAre("false"));
+  EXPECT_THAT(holds(task, "{ *, +d.next: { *, +d.next: { *, +d.none := "
+                          "./value() } } }"),
+              ElementsAre("false"));
+  EXPECT_THAT(
+      holds(task, "{ *, +d.none: { *, +d.spent := ./+d.spent/value() } }"),
+      ElementsAre("false"));
+  constexpr std::string_view view =
+      "view(##/+d.task, { +d.next, +d.spent, d.1 <=> d.spent })";
+  EXPECT_THAT(holds(view, "{ +d.next: { +d.1 := ./+d.spent/value() } }"),
+              ElementsAre("true"));
+  EXPECT_THAT(holds(view, "{ +d.next: { +d.1 := ./+d.spent/value() + 1 } }"),
+              ElementsAre("false"));
+  EXPECT_THAT(ask("let $s := { *, -d.next: { *, +d.spent := "
+                  "./+d.spent/value() } }; "
+                  "return select(##/+d.task/+d.next, $s)"),
+              ElementsAre("review", "ship"));
+  const auto refused = [&](const std::string_view cell,
+                           const std::string_view shape) {
+    const auto found = holds(cell, shape);
+    return found.empty() ? "no refusal" : found.front();
+  };
+  EXPECT_THAT(refused("##/+d.task/+d.next[1]", "{ *, ~d.next: { *, +d.spent := "
+                                               "./+d.spent/value() } }"),
+              HasSubstr("ask it of each way"));
+  // Written in the call, the inner shape is not given its function.
+  for (const auto cell : {task, view})
+    EXPECT_THAT(refusal(std::format("return holds({}, {{ +d.next: {{ +d.spent "
+                                    ":= ./+d.spent/value() }} }})",
+                                    cell)),
+                HasSubstr("Give that shape a name first"));
+}
+
 TEST_F(ShapeViewTest, AWriteGoesThroughAPivot) {
   EXPECT_THAT(ask("let $v := ##/+d.task{ d.1 <=> d.priority }; "
                   "let $made := $v/+d.1%\"last\" return $made/-d.1[1]/value()"),
@@ -287,6 +377,10 @@ TEST_F(ShapeViewTest, WhatAViewCannotDoIsNamed) {
               HasSubstr("which others the cell has"));
   EXPECT_THAT(refusal(made + "holds($v, { !*, +d.1 })"),
               HasSubstr("which others the cell has"));
+  EXPECT_THAT(refusal(made + "apply($v, { *, +d.x: 1 })"),
+              HasSubstr("apply works on the links of a cell"));
+  EXPECT_THAT(refusal(made + "project($v, { +d.1 })"),
+              HasSubstr("project works on the links of a cell"));
 }
 
 /// The cells"..." of an agent, whose step is of its own language and goes along

@@ -9,6 +9,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "../support/module_jobs.hpp"
@@ -262,6 +263,20 @@ TEST_F(ShapeViewPolyglotTest, AComputedRuleHoldsAFunctionInPlace) {
     }
 }
 
+/// A value every cell has, where it is not a literal's token alone: a sign
+/// before a number, and a truth value that is a name.
+TEST_F(ShapeViewPolyglotTest, AComputedRuleHoldsAValue) {
+  const std::tuple<std::size_t, std::string_view, std::string_view> kRules[]{
+      {0, "-3", "-3"},       {0, "true", "true"}, {1, "-3", "-3"},
+      {2, "-3", "-3"},       {2, "true", "true"}, {3, "True", "true"},
+      {3, "False", "false"}, {4, "¯3", "-3"},     {5, "-3", "-3"}};
+  for (const auto &[at, value, answer] : kRules) {
+    const auto source = filled(kWriters[at].program,
+                               std::format("{{ +d.x := {} }}", value), "d.x");
+    EXPECT_EQ(plain(ask(kWriters[at].language, source)), answer) << source;
+  }
+}
+
 TEST_F(ShapeViewPolyglotTest, AShapePassesBetweenEveryTwoLanguages) {
   for (const auto &maker : kWriters) {
     ASSERT_NO_FATAL_FAILURE(make(
@@ -329,6 +344,50 @@ TEST_F(ShapeViewPolyglotTest, AViewTakesTheCellItsCallMadeAlong) {
                   answer)
             << name << " to " << reader.name << " along " << dimension;
   }
+}
+
+/// What a gathered view is over goes with all that is linked to it, a term
+/// with its arguments too.
+TEST_F(ShapeViewPolyglotTest, AViewTakesATermBesideItsCellAlong) {
+  for (const auto &other : kWriters)
+    std::filesystem::remove(library_ / other.file);
+  add("made.pl",
+      ":- import(\"std:shape\", [apply, reach, view]).\n"
+      ":- import(\"std:zigzag\", [as(link, link, \"_ _ _ Int -> _\")]).\n"
+      "seen(_, V) :- apply(8, { +d.a: 7 }, T), reach(T, d.a, A), "
+      "link(A, f(1, g(2)), d.t, 1, _), view(T, { * }, V).\n"
+      "over(_, V) :- link(f(1, g(2)), 7, d.a, 1, A), reach(A, -d.a, T), "
+      "view(T, { * }, V).\n"
+      "twice(X, V) :- seen(X, W), view(W, { d.x <=> d.a }, V).\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:made"));
+  const auto asked = [&](const std::string_view call) {
+    return plain(
+        ask(Frontend::Vquery,
+            std::format("import \"lib:made\" (seen \"_ -> _\", over \"_ -> "
+                        "_\", twice \"_ -> _\"); import \"std:shape\" "
+                        "(reach, source); {}",
+                        call)));
+  };
+  EXPECT_EQ(asked("reach(reach(seen(1), \"d.a\"), \"d.t\")"), "f(1, g(2))");
+  EXPECT_EQ(asked("reach(reach(twice(1), \"d.x\"), \"d.t\")"), "f(1, g(2))");
+  EXPECT_EQ(asked("reach(twice(1), \"d.x\")"), "7");
+  EXPECT_EQ(asked("reach(source(twice(1)), \"d.a\")"), "7");
+  EXPECT_EQ(asked("source(over(1))"), "f(1, g(2))");
+  EXPECT_EQ(asked("reach(over(1), \"d.a\")"), "7");
+}
+
+/// A cell reached through a view is a view, and what VLACE links is the cell.
+TEST_F(ShapeViewPolyglotTest, ALinkToAReachedCellGoesToTheCell) {
+  EXPECT_EQ(plain(ask(Frontend::Vlace,
+                      "import \"std:shape\" (apply \"_ _ -> _\", view);\n"
+                      "import \"sys:array\" (iota \"Int -> _\");\n"
+                      "case view (apply (iota 1) { +d.a: 7 }) { d.k <=> d.k2 } "
+                      "of v => case linked v d.a of None => \"no next\" ; "
+                      "Some n => case setLink v d.k n of Unit => "
+                      "case linked v d.k of None => \"no link\" ; Some m => "
+                      "case linked m (-d.k2) of None => \"no way back\" ; "
+                      "Some b => cellText b\n")),
+            "1");
 }
 
 /// The steps VQL and VLACE have of their own see a view too; VAgent's are

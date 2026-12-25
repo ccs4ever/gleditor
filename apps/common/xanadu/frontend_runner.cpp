@@ -293,6 +293,16 @@ public:
       requirePortable(context.arena.textOf(value));
       if (const auto seen = zigzag::vortex::viewedCell(context.core, value);
           seen != value) {
+        // Of a term, its arguments too, as below.
+        if (!context.stdlib.argumentsOf(seen).empty()) {
+          std::unordered_set<CellRef> active;
+          result.append(
+              tail,
+              materializeLogic(
+                  result, captureLogic(context.core, context.stdlib, seen,
+                                       active, captured, budget.maxCells)));
+          continue;
+        }
         result.append(tail, makeValueCell(context.arena,
                                           context.core.render(seen).value()));
         continue;

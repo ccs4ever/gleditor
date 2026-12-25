@@ -500,9 +500,15 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           // dimension its shape goes to.
           auto from  = *fromInner;
           auto along = dimInner->dimension;
+          auto to    = *toInner;
           if (viewsMayBeMet(c)) {
             from  = c.newRegister();
             along = c.newRegister();
+            to    = c.newRegister();
+            // A cell reached through a view is one, and what is linked is the
+            // cell it shows.
+            callShapeFrame(c, &zigzag::vortex::ShapeFrames::source,
+                           "#setLink_to", {toInner->cell}, {to.cell});
             callShapeFrame(
                 c, &zigzag::vortex::ShapeFrames::place, "#setLink_place",
                 {fromInner->cell, dimInner->dimension.cell, dimInner->way.cell},
@@ -512,7 +518,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           c.emitInput(op, from.cell);
           c.emitInput(op, along.cell);
           c.emitInput(op, dimInner->way.cell);
-          c.emitInput(op, toInner->cell);
+          c.emitInput(op, to.cell);
           auto linkOut = c.newRegister();
           c.emitOutput(op, linkOut.cell);
 

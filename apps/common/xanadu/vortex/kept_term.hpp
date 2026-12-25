@@ -13,11 +13,12 @@
  * rules or steps, and a view with its shape. Which language made it plays no
  * part.
  *
- * A cell the callee linked is a value too (KeptCells): it is copied with every
- * cell its links lead to that the call made, and the copies are linked as those
- * were. Answers that share such cells share the copies, as long as nothing
- * about them changed in between. A cell from before the call stays the one it
- * is, and is linked to the copies again where its own end is free.
+ * A cell the callee linked is a value too (KeptCells), and so is the cell a
+ * view is over: it is copied with every cell its links lead to that the call
+ * made, and the copies are linked as those were. Answers that share such cells
+ * share the copies, as long as nothing about them changed in between. A cell
+ * from before the call stays the one it is, and is linked to the copies again
+ * where its own end is free.
  */
 
 #include <cstddef>
@@ -55,9 +56,9 @@ struct KeptHandle {
     bool witnessed{false};
     /// Whether it is a view, which records the epochs of its cell and shape.
     bool view{false};
-    /// For the cell a view is over, and what that leads to: every link, as the
-    /// name of its dimension and the cell. A shape can go along any of them.
-    std::vector<std::pair<std::string, std::size_t>> named;
+    /// The place in KeptCells of the cell a view is over, which goes with every
+    /// link it has: a shape can go along any of them.
+    std::optional<std::size_t> linked;
   };
   std::vector<Cell> cells;
 };

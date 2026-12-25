@@ -457,7 +457,7 @@ TEST_F(VQLDynamicViewRuntimeTest, TheStepProgramGrowsByABoundedAmountPerStep) {
   // site is a decision. (With the walk that wraps what is reached at the site
   // it was 70.) The frames make up the rest of a one-step program.
   constexpr std::size_t opsPerStep    = 18;
-  constexpr std::size_t opsOneStepRun = 332;
+  constexpr std::size_t opsOneStepRun = 337;
   const auto one                      = opsFor(1);
   EXPECT_EQ(one, opsOneStepRun);
   std::size_t previous = one;

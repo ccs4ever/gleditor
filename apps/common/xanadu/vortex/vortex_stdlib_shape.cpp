@@ -480,15 +480,15 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     as.placeLabel(done);
   };
   // holds: cell, shape -> whether the cell has the shape
-  routine(
-      "holds", "_ _ -> Bool", [&](RoutineAssembler &as, ShapeWriter &write) {
-        const CellRef cell  = write.value(as.argument());
-        const CellRef given = write.value(as.argument());
-        const CellRef out   = as.result();
-        const CellRef held  = as.local();
-        tested(as, write, cell, given, shared.computes(as, write, given), held);
-        as.op(OpcodeKind::BoxScalar, {held}, {out});
-      });
+  routine("holds", "_ _ -> Bool",
+          [&](RoutineAssembler &as, ShapeWriter &write) {
+            const CellRef cell  = write.value(as.argument());
+            const CellRef given = write.value(as.argument());
+            const CellRef out   = as.result();
+            const CellRef held  = as.local();
+            tested(as, write, cell, given, shared.computes(as, given), held);
+            as.op(OpcodeKind::BoxScalar, {held}, {out});
+          });
   // select: cells, shape -> those of them that have the shape
   routine("select", "_* _ -> _*",
           [&](RoutineAssembler &as, ShapeWriter &write) {
@@ -496,7 +496,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
             const CellRef given = write.value(as.argument());
             const CellRef out   = as.listResult();
             const CellRef held  = as.local();
-            const CellRef asks  = shared.computes(as, write, given);
+            const CellRef asks  = shared.computes(as, given);
             as.forEachIn(cells, [&](const CellRef cell) {
               const auto next = as.label();
               tested(as, write, cell, given, asks, held);
@@ -520,7 +520,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
         const CellRef start     = as.local();
         const CellRef held      = as.local();
         const CellRef oneWay    = as.local();
-        const CellRef asks      = shared.computes(as, write, wanted);
+        const CellRef asks      = shared.computes(as, wanted);
         const auto plain        = as.label();
         const auto done         = as.label();
         const auto offer        = [&](const CellRef item) {
@@ -558,12 +558,12 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
         as.append(only, cell);
         as.op(kind, {only, with}, {made});
       };
+      const CellRef seen = as.falsity();
+      as.forEachIn(cells, [&](const CellRef cell) {
+        as.op(OpcodeKind::Or, {seen, shared.isView(as, write, cell)}, {seen});
+      });
       if (kind == OpcodeKind::ApplyPath) {
         as.op(OpcodeKind::InvokeFrame, {aPath, given}, {given});
-        const CellRef seen = as.falsity();
-        as.forEachIn(cells, [&](const CellRef cell) {
-          as.op(OpcodeKind::Or, {seen, shared.isView(as, write, cell)}, {seen});
-        });
         as.branchUnless(seen, whole);
         as.forEachIn(cells, [&](const CellRef cell) {
           const auto plain = as.label();
@@ -575,8 +575,16 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
           as.append(out, made).placeLabel(next);
         });
       } else {
+        // Either reads and writes a cell's own links, and a view has none: they
+        // are the cell's it is over, along the dimensions its shape leads to.
+        const CellRef none = as.local();
+        as.op(OpcodeKind::Not, {seen}, {none});
+        as.require(none, std::string{name} +
+                             " works on the links of a cell, and a view has "
+                             "none of its own: give it source(v), the cell the "
+                             "view v is over");
         // A computed rule's answer is each cell's own.
-        as.branchUnless(shared.computes(as, write, given), whole);
+        as.branchUnless(shared.computes(as, given), whole);
         as.forEachIn(cells, [&](const CellRef cell) {
           const CellRef settled = as.local();
           as.op(OpcodeKind::InvokeFrame, {shared.settle(), cell, given},

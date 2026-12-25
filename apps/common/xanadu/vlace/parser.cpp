@@ -768,7 +768,9 @@ struct Parser::ShapeSyntax {
   }
   std::expected<Expr, Error> value() { return parser.parseExpr(); }
   static bool plain(const Expr &value) {
-    return std::holds_alternative<ELiteral>(value->node);
+    const auto *name = std::get_if<ECtor>(&value->node);
+    return std::holds_alternative<ELiteral>(value->node) ||
+           (name != nullptr && (name->name == "True" || name->name == "False"));
   }
   [[nodiscard]] Expr text(std::string text) const {
     return makeExpr(ELiteral{.lit = {.kind      = LiteralKind::String,

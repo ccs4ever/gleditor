@@ -399,7 +399,8 @@ void VQLCompiler::answerComputedRule(const CellRef rule,
   const auto *literal = computed.expr
                             ? std::get_if<ScalarLiteral>(&computed.expr->kind)
                             : nullptr;
-  if (literal && !computed.held) {
+  // Also one of a shape a variable holds: a literal has nothing to look up.
+  if (literal) {
     zigzag::expectWritten(
         core_.arena().link(rule, dims.target, false, scalarCell(*literal)));
     answeredRules_.insert(rule);
