@@ -1251,7 +1251,8 @@ signature of its own it takes the one its module publishes, and otherwise every 
 answer is an `Int`. A list, a tuple or a constructor is a `Cell` to an agent, which it can keep and
 hand to another call; `std:term` takes one apart. `got := odd_of(4) else 9` is 9 when the call
 answers nothing. A call may stand in an `if`, where whatever the callee changed is undone once it
-has answered.
+has answered. The condition may also call a `def` that makes such a call, as long as the `def`
+changes nothing the agent holds.
 
 A call that takes a function is given a name, of an import or of a `def`: `twice(inc, 5)`. An agent
 can hold and call one too. Its type is written `(Int) -> Int`, with the types of the arguments in
@@ -1266,9 +1267,28 @@ agent Doubler {
 ```
 
 A local, a parameter and the result of a `def` may be a function; a field, an event or a message may
-not, because a function goes with the turn that made it. A `def` that changes something, such as a
-field, cannot be passed on: what it changes would be undone as soon as its caller had the answer. A
-condition does not call a function it was given.
+not, because a function goes with the turn that made it. A condition may call one,
+`if f(x) > 5 then …`, and undoes what it changed once it has answered.
+
+A `def` that gives a field a value may be passed on too, and the field keeps it:
+
+```vagent
+agent Counter {
+  var sum: Int := 10
+  def twice(f: (Int) -> Int, x: Int): Int { f(f(x)) }
+  def add(x: Int): Int { sum := sum + x
+    sum }
+  on Initialize { twice(add, 1) }
+}
+```
+
+`twice` calls `add` two times, the second time with the answer of the first, and `sum` ends at 22. It
+does so too where `twice` is another module's, in any language: the field keeps its value even where
+the caller backtracks past the call, as text that a function printed stays printed. Only a turn that fails leaves the field as it was. This holds for a field
+that has a number, a `Bool` or a string. A `def` that makes cells or gives a field a list is still
+refused, and so is one that changes anything where a condition or an answer would pass it on. A list
+that comes back from a call given a function is worked out in full, so that every change is made
+before the agent goes on.
 
 A function another module answers may give several answers, `(Int -> Int*)` in the import's
 signature. A call of it is the list of them, and it goes on only to an import that takes such a

@@ -503,6 +503,9 @@ TEST_F(FunctionValueTest, AnAgentKeepsWhatAFunctionItPassedChanged) {
   // One held in a name.
   EXPECT_EQ(got("let f := add\n    f(1)\n    f(2)\n    got := sum"), "13");
   EXPECT_EQ(got("held(add)\n    got := sum"), "11");
+  EXPECT_EQ(got("over(add, 1)\n    got := sum",
+                "  def over(f: (Int) -> Int, x: Int): Int { f(f(x)) }\n"),
+            "22");
   // In a condition nothing is kept.
   EXPECT_EQ(got("let f := add\n    if f(1) == 11 then got := sum"), "10");
   EXPECT_EQ(got("let f := add\n    if f(1) == 11 then got := 5\n"
@@ -568,7 +571,11 @@ TEST_F(FunctionValueTest, APredicateDeclaresTheFunctionItAnswers) {
                  ":- signature(other(int, (int -> int))).\n"
                  "other(N, F) :- made(N, F).\n"
                  ":- signature(ap((int -> int), int, int)).\n"
-                 "ap(F, X, Y) :- call(F, X, Y).\n");
+                 "ap(F, X, Y) :- call(F, X, Y).\n"
+                 ":- signature(five(([] -> int))).\nfive(is_five).\n"
+                 "is_five(5).\n"
+                 ":- signature(half(int, maybe(int))).\n"
+                 "half(X, Y) :- 0 is X mod 2, Y is X // 2.\n");
   ASSERT_NO_FATAL_FAILURE(file("lib:made"));
   constexpr Case kCases[]{
       // No importer writes a type.
@@ -607,6 +614,12 @@ TEST_F(FunctionValueTest, APredicateDeclaresTheFunctionItAnswers) {
        ".(8, .(14, []))"},
       {Frontend::Vicon, "import \"lib:made\" (other)\nf := other(2)\nf(5)\n",
        "7"},
+      {Frontend::Vquery, "import \"lib:made\" (five); (five())() + 0", "5"},
+      {Frontend::Vagent,
+       "module app:ask\nimport lib:made (half)\nagent Ask {\n"
+       "  var got: Int := 0\n  on Initialize {\n"
+       "    got := half(3) else 9\n  }\n}\n",
+       "9"},
       // A name alone is a function where the predicate says it takes one.
       {Frontend::Vicon,
        "import \"lib:made\" (ap)\nprocedure dbl(x) x + x end\nap(dbl, 4)\n",
@@ -627,6 +640,86 @@ TEST_F(FunctionValueTest, APredicateDeclaresTheFunctionItAnswers) {
        ":- signature(f(int, (int -> (int -> int)))).\nf(1, g).\n"
        "?- f(1, Y).\n",
        "error: declare the predicate that answers that one"},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, VplWritesAFunctionInBraces) {
+  constexpr Case kCases[]{
+      {Frontend::Vpl, "{⍵ + 1}[4]\n", "5"},
+      {Frontend::Vpl, "{⍵ + 1} 4\n", "5"},
+      {Frontend::Vpl, "10 {⍺ - ⍵} 4\n", "6"},
+      {Frontend::Vpl, "f ← {⍵ × ⍵}\nf[7]\n", "49"},
+      // What a name holds goes with it, a value, a vector or a matrix.
+      {Frontend::Vpl, "n ← 5\nf ← {⍵ + n}\nn ← 100\nf[1]\n", "6"},
+      {Frontend::Vpl, "v ← 1 2 3\nf ← {⍵ × v}\nf[10]\n", "10 20 30"},
+      {Frontend::Vpl, "m ← 1 2 ∘.× 3 4\nf ← {⍵ + ⍴ m}\nf[1]\n", "3 3"},
+      // A vector as an argument, a result of several values.
+      {Frontend::Vpl, "{+/ ⍵} 1 2 3\n", "6"},
+      {Frontend::Vpl, "{⍵ × 2} 1 2 3\n", "2 4 6"},
+      {Frontend::Vpl, "1 2 3 {⍺ × ⍵} 4 5 6\n", "4 10 18"},
+      {Frontend::Vpl, "{⍵ , (⍵ + 1)} 4\n", "4 5"},
+      {Frontend::Vpl, "{+/ (⍵ + 1) 2 3} 4\n", "10"},
+      {Frontend::Vpl, "{+\\ ⍵ 2 3} 4\n", "4 6 9"},
+      {Frontend::Vpl, "{⍵[2]} 7 8 9\n", "9"},
+      {Frontend::Vpl, "v ← 7 8 9\nv[2]\n", "9"},
+      // One answer is a single value, and a matrix one too.
+      {Frontend::Vpl, "({+/ ⍵} 1 2 3) + 1 2 3\n", "7 8 9"},
+      {Frontend::Vpl, "⍴ {⍵ ∘.× ⍵} 1 2 3\n", "3 3"},
+      {Frontend::Vpl, "f ← {+/ ⍵}\ng ← {(f[⍵]) + f[⍵]}\ng[1 2 3]\n", "12"},
+      // Under the adverbs, as an operand of ∘. and in each other.
+      {Frontend::Vpl, "{⍵ × ⍵}¨ 1 2 3\n", "1 4 9"},
+      {Frontend::Vpl, "{⍺ + ⍵ × 2}/ 1 2 3\n", "17"},
+      {Frontend::Vpl, "{⍺ × ⍵}\\ 1 2 3\n", "1 2 6"},
+      {Frontend::Vpl, "⍴ 1 2 ∘.{⍺ × ⍵} 3 4 5\n", "2 3"},
+      {Frontend::Vpl, "{+/ {⍵ × 2}¨ ⍵} 1 2 3\n", "12"},
+      {Frontend::Vpl, "n ← 3\n{{⍵ + n} ⍵ × 10} 2\n", "23"},
+      // Passed on, with the arguments the callee gives it.
+      {Frontend::Vpl,
+       "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\nn ← 4\n"
+       "map[{⍵ + n}; 1 2 3]\n",
+       "5 6 7"},
+      {Frontend::Vpl,
+       "import 'lib:big' (fold '(Int Int -> Int) Int [Int] -> Int')\n"
+       "fold[{⍺ + ⍵}; 0; 1 2 3]\n",
+       "6"},
+      {Frontend::Vpl,
+       "import 'lib:big' (fold '(Int Int -> Int) Int [Int] -> Int')\n"
+       "fold[{⍵ + 1}; 0; 1 2 3]\n",
+       "3"},
+      {Frontend::Vpl, "import 'lib:up' (inc 'Int -> Int')\n{inc (inc ⍵)} 3\n",
+       "5"},
+      // Braces with a rule in them are still a shape.
+      {Frontend::Vpl, "{⍵ + 1}\n", "error: function"},
+      {Frontend::Vpl, "{⍺ + ⍵} 3\n", "error: reads ⍺ takes two arguments"},
+      {Frontend::Vpl, "{y ← ⍵} 3\n", "error: gives no name a value"},
+      {Frontend::Vpl, "{⍵ + y} 3\n", "error: unbound VPL identifier 'y'"},
+      {Frontend::Vpl, "f ← {f[⍵]}\nf[1]\n",
+       "error: unbound VPL identifier 'f'"},
+      {Frontend::Vpl, "{⍴ ⍵} (1 2 ∘.× 3 4 5)\n", "2"},
+      {Frontend::Vpl, "{} 3\n", "error: "},
+      {Frontend::Vpl, "{⍵ + 1 3\n", "error: "},
+  };
+  expectAll(kCases);
+}
+
+TEST_F(FunctionValueTest, AVplModuleAnswersAFunctionOfItsOwn) {
+  add("made.vpl", "import 'lib:up' (inc 'Int -> Int')\nn ← ⍵ × 2\n"
+                  "{⍺ + (inc n) × ⍵}\n");
+  ASSERT_NO_FATAL_FAILURE(file("lib:made"));
+  constexpr Case kCases[]{
+      {Frontend::Vquery,
+       "import \"lib:made\" (main \"Int -> (Int Int -> Int)\"); "
+       "(main(2))(1, 10) + 0",
+       "51"},
+      {Frontend::Vlace,
+       "import \"lib:made\" (main \"Int -> (Int Int -> Int)\");\n"
+       "(main 2) 1 10 + 0\n",
+       "51"},
+      {Frontend::Vpl,
+       "import 'lib:made' (main 'Int -> (Int Int -> Int)')\n"
+       "(main 2)[1; 10]\n",
+       "51"},
   };
   expectAll(kCases);
 }
