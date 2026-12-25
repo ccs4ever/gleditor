@@ -1202,9 +1202,8 @@ MetaRuntime::assertFact(std::string_view predicate, CellRef term, CellRef peer,
   if (same) return *same;
   auto clause = appendFact(predicate, term, peer, turn, std::nullopt, !known);
   if (clause && retired)
-    zigzag::expectWritten(
-        arena.link(*clause, core_.findOrMintDimension("d.supersedes"), Posward,
-                   *retired));
+    zigzag::expectWritten(arena.link(
+        *clause, core_.findOrMintDimension("d.supersedes"), Posward, *retired));
   return clause;
 }
 
@@ -1612,13 +1611,11 @@ MetaRuntime::tryNextPlan(CellRef intention, std::size_t whereFuel,
   setIntentionRef(intention, "plan", clause);
   if (const auto held = varsRecord(intention, "owner", /*mint=*/false))
     if (arena.linked(*held, core_.dims().values, Posward))
-      zigzag::expectWritten(
-          arena.unlink(*held, core_.dims().values, Posward));
+      zigzag::expectWritten(arena.unlink(*held, core_.dims().values, Posward));
   if (owner != noCell) setIntentionRef(intention, "owner", owner);
   if (const auto name = varsRecord(intention, "bodyName", /*mint=*/true)) {
     if (arena.linked(*name, core_.dims().values, Posward))
-      zigzag::expectWritten(
-          arena.unlink(*name, core_.dims().values, Posward));
+      zigzag::expectWritten(arena.unlink(*name, core_.dims().values, Posward));
     zigzag::expectWritten(arena.link(*name, core_.dims().values, Posward,
                                      arena.makeCell(bodyNameOf(clause))));
   }

@@ -556,8 +556,8 @@ private:
     if (found == resultTypes_.end()) return false;
     const auto &type = found->second;
     static const std::set<std::string_view> kBuiltIn{
-        "Int",   "Float", "Str",   "Bool",      "Cell", "Duration",
-        "Time",  "Agent", "Space", "Intention", "Timer"};
+        "Int",  "Float", "Str",   "Bool",      "Cell", "Duration",
+        "Time", "Agent", "Space", "Intention", "Timer"};
     return type.arguments.empty() && !type.name.empty() &&
            type.name.front() >= 'A' && type.name.front() <= 'Z' &&
            !kBuiltIn.contains(type.name);
@@ -1950,8 +1950,8 @@ private:
       const auto test    = mint(OpcodeKind::IsAbsent);
       bindIn(test, member);
       bindOut(test, missing);
-      spin(test, gate(missing, cells_->fail,
-                      copy(output, member, continuation)));
+      spin(test,
+           gate(missing, cells_->fail, copy(output, member, continuation)));
       return emit(*expression.children.front(), subject,
                   findOp(subject, expression.text, member, test));
     }
@@ -2018,7 +2018,7 @@ private:
           (callee.kind == ExprKind::Identifier && callee.text != "run" &&
            importOf(callee.text))) {
         const auto called = [&](const CellRef next) {
-          return held     ? emitHeldCall(expression, output, next)
+          return held      ? emitHeldCall(expression, output, next)
                  : !member ? emitImportedCall(expression, output, next)
                  : testedCalls_.contains(&expression)
                      ? emitTestedMemberCall(expression, output, next)
@@ -2449,8 +2449,10 @@ private:
     case OpcodeKind::HostRequest:
     case OpcodeKind::Force:
     case OpcodeKind::ForceDeep:
-    case OpcodeKind::UnifyLazy: return true;
-    default: return false;
+    case OpcodeKind::UnifyLazy:
+      return true;
+    default:
+      return false;
     }
   }
 
@@ -2460,9 +2462,9 @@ private:
   std::vector<CellRef>
   readAfterCalls(const CellRef entry,
                  const std::set<CellRef> &published) const {
-    const auto &arena    = core_.arena();
-    const auto &dims     = core_.dims();
-    const auto masterOf  = [&](const CellRef cell) {
+    const auto &arena   = core_.arena();
+    const auto &dims    = core_.dims();
+    const auto masterOf = [&](const CellRef cell) {
       return arena.cloneMaster(cell, dims.clone).value_or(cell);
     };
     const auto reachable = [&](std::vector<CellRef> pending) {
@@ -2473,7 +2475,8 @@ private:
         pending.pop_back();
         if (!vm_.getOpcodeKind(op) || !seen.insert(op).second) continue;
         out.push_back(op);
-        if (const auto next = arena.linked(op, dims.spin, zigzag::DimVector::POS))
+        if (const auto next =
+                arena.linked(op, dims.spin, zigzag::DimVector::POS))
           pending.push_back(*next);
         std::ranges::copy(core_.inputsOf(op), std::back_inserter(pending));
       }
@@ -2506,8 +2509,9 @@ private:
       for (const auto input : core_.inputsOf(op)) {
         take(input);
         // The rank a call reads its arguments from.
-        for (auto cell = arena.linked(input, dims.grab, zigzag::DimVector::POS); cell;
-             cell      = arena.linked(*cell, dims.step, zigzag::DimVector::POS))
+        for (auto cell = arena.linked(input, dims.grab, zigzag::DimVector::POS);
+             cell;
+             cell = arena.linked(*cell, dims.step, zigzag::DimVector::POS))
           take(*cell);
       }
     return out;
@@ -2801,7 +2805,8 @@ private:
     // The function's frame has the cells of every def it reaches, so it is
     // made once they are all emitted.
     const auto &target = fragments_->methods->at(name.text);
-    if (target.owned || target.frame != zigzag::noCell || !target.effectOf.empty())
+    if (target.owned || target.frame != zigzag::noCell ||
+        !target.effectOf.empty())
       refuse(name, DiagnosticCode::InvalidPosition,
              std::format("'{}' belongs to a skill or a behavior, and only a "
                          "'def' of the agent can be passed as a function",

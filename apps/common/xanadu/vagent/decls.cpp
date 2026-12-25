@@ -162,7 +162,7 @@ struct Lowerer {
       effective.push_back(Parameter{.name = "$owner", .type = Type{"Cell"}});
     const FragmentKey key{decl.loc, ordinal++};
     fragments.emplace(
-        key, FragmentRecord{.body = CodeBody{std::string{label}, effective,
+        key, FragmentRecord{.body     = CodeBody{std::string{label}, effective,
                                              cloneExpr(body)},
                             .closed   = true,
                             .stepwise = decl.kind == DeclKind::Plan});
@@ -251,7 +251,7 @@ struct Lowerer {
   /// Puts the name of each event that @p decl extends, and of each that one
   /// does, on the +d.extends rank of its symbol @p sym (§5.5).
   void mintSupertypes(const CellRef sym, const Decl &decl) {
-    const auto extends = core.findOrMintDimension("d.extends");
+    const auto extends            = core.findOrMintDimension("d.extends");
     std::vector<std::string> open = decl.names;
     std::set<std::string> done{decl.name};
     CellRef tail = sym;
@@ -311,8 +311,9 @@ struct Lowerer {
     const auto entry = arena.makeCell(name);
     zigzag::expectWritten(
         arena.link(entry, dims().values, DimVector::POS, holder));
-    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, *list, dims().step),
-                                     dims().step, DimVector::POS, entry));
+    zigzag::expectWritten(
+        arena.link(zigzag::rankTail(arena, *list, dims().step), dims().step,
+                   DimVector::POS, entry));
     installSlots_.emplace(name, holder);
     return holder;
   }
@@ -326,8 +327,8 @@ struct Lowerer {
     for (const auto &member : owner.members)
       if (member.kind == DeclKind::Method)
         out.emplace(member.name,
-                    MethodTarget{.head       = arena.makeCell(),
-                                 .result     = member.result.value_or(Type{"()"}),
+                    MethodTarget{.head   = arena.makeCell(),
+                                 .result = member.result.value_or(Type{"()"}),
                                  .parameters = member.parameters,
                                  .owned      = owned});
     for (const auto &member : owner.members) {
@@ -338,20 +339,18 @@ struct Lowerer {
             if (method.kind != DeclKind::Method) continue;
             const auto name = used + "." + method.name;
             if (out.contains(name)) continue;
-            MethodTarget target{
-                .head       = noCell,
-                .result     = method.result.value_or(Type{"()"}),
-                .parameters = method.parameters};
+            MethodTarget target{.head   = noCell,
+                                .result = method.result.value_or(Type{"()"}),
+                                .parameters = method.parameters};
             if (method.effect) {
               target.effectOf = used;
               effectSigs_.try_emplace(
                   name,
                   EffectSig{.preempts = method.preempts,
-                            .turns =
-                                method.deadline && method.deadline->kind ==
-                                                       ExprKind::Duration
-                                    ? std::stoll(method.deadline->text)
-                                    : 0});
+                            .turns = method.deadline && method.deadline->kind ==
+                                                            ExprKind::Duration
+                                         ? std::stoll(method.deadline->text)
+                                         : 0});
             } else {
               target.head  = installSlot(name);
               target.frame = installSlot(used);
@@ -671,9 +670,8 @@ struct Lowerer {
     // host-verb kind, the callee is what gave it away.
     if (const auto *effect = effectOf(expr)) {
       const auto &callee = *expr.children.front();
-      const auto &sig =
-          effectSigs_.at(effect->effectOf + "." + callee.text);
-      const auto step = arena.makeCell();
+      const auto &sig    = effectSigs_.at(effect->effectOf + "." + callee.text);
+      const auto step    = arena.makeCell();
       marks().markVerb(arena, step, HostVerb::EffectCall);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
@@ -1378,10 +1376,10 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
   const auto clause = mintClause(host, clauseName, *test, *body, decl.priority);
   if (decl.kind == DeclKind::Handler && severalRanks())
     if (const auto rec = varsRecord(arena, core, clause, kClausePosition, true))
-      zigzag::expectWritten(arena.link(
-          *rec, dims().values, DimVector::POS,
-          arena.makeScalarCell(
-              static_cast<std::int64_t>(image.clauses.size()))));
+      zigzag::expectWritten(
+          arena.link(*rec, dims().values, DimVector::POS,
+                     arena.makeScalarCell(
+                         static_cast<std::int64_t>(image.clauses.size()))));
   // A body with statement-position verbs gets the segment spine
   // alongside its spin head — the executor prefers +d.step when the
   // rank is non-empty (§3.8).
@@ -2304,8 +2302,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
             {.in    = decl.kind,
              .why   = {DiagnosticCode::InvalidDeclaration,
                        std::format("the field '{}' starts with a computed "
-                                   "value; give it a literal, and set it in "
-                                   "'on Initialize'",
+                                     "value; give it a literal, and set it in "
+                                     "'on Initialize'",
                                    name),
                        init.loc},
              .field = name});

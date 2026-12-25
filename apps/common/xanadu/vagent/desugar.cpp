@@ -201,9 +201,8 @@ private:
       if (const auto *call = effectCall(*statement, effects)) {
         const auto &method = *effects.at(calleeName(*call));
         auto test          = make(ExprKind::Block, "", statement->loc);
-        for (std::size_t i = 0; i < method.parameters.size() &&
-                                i + 1 < call->children.size();
-             ++i)
+        for (std::size_t i = 0;
+             i < method.parameters.size() && i + 1 < call->children.size(); ++i)
           test->children.push_back(
               let(method.parameters[i].name, cloneExpr(call->children[i + 1])));
         for (const auto &contract : method.contracts)
@@ -230,9 +229,8 @@ private:
   static void details(ExprPtr &expr, std::set<std::string> names) {
     if (!expr) return;
     // A name that a statement gives something else is no event there.
-    std::erase_if(names, [&](const std::string &name) {
-      return binds(*expr, {name});
-    });
+    std::erase_if(
+        names, [&](const std::string &name) { return binds(*expr, {name}); });
     replaceDetails(*expr, names);
   }
 

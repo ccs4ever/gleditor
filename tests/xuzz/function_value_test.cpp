@@ -420,6 +420,10 @@ TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
       "  def beyond(x: Int): Int { twice(inc, x) + x }\n"
       "  def base(x: Int): Int { got + x }\n"
       "  def odd(x: Int): Int { if x % 2 == 1 then x else fail }\n"
+      "  def plus(f: (Int) -> Int, x: Int): Int { let given := f(x)\n"
+      "    given + x }\n"
+      "  def down(x: Int): Int { if x == 0 then 1 else plus(down, x - 1) * x "
+      "}\n"
       "  def store(x: Int): Int { got := x\n    x }\n";
   const auto got = [&](const std::string_view body) {
     return plain(
@@ -440,6 +444,9 @@ TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
   EXPECT_EQ(got("got := twice(beyond, 1)"), "10");
   // It reads what the agent holds.
   EXPECT_EQ(got("got := 5\n    got := twice(base, 1)"), "11");
+  // A def that is running is called again through the function it is.
+  EXPECT_EQ(got("got := down(3)"), "18");
+  EXPECT_EQ(got("got := twice(down, 2)"), "84");
   // One that answers nothing fails the call, which may have another answer.
   EXPECT_EQ(got("let f := odd\n    let other := f(4) else 100\n"
                 "    got := f(3) + other"),

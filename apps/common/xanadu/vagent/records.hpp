@@ -58,9 +58,12 @@ inline constexpr std::string_view fragmentParamDimensionName =
 inline constexpr std::string_view imageFloorDimensionName = "d.image-floor";
 inline constexpr std::string_view imageOpsDimensionName   = "d.image-ops";
 inline constexpr std::array kFragmentRecordDimensionNames{
-    fragmentPureDimensionName,  fragmentClosedDimensionName,
-    fragmentArityDimensionName, fragmentParamDimensionName,
-    imageFloorDimensionName,    imageOpsDimensionName,
+    fragmentPureDimensionName,
+    fragmentClosedDimensionName,
+    fragmentArityDimensionName,
+    fragmentParamDimensionName,
+    imageFloorDimensionName,
+    imageOpsDimensionName,
     zigzag::vortex::bodyLocalsDimensionName,
 };
 
@@ -102,10 +105,10 @@ struct FragmentRecordDims {
 /// the d.dims rank, so call it outside a live mark.
 [[nodiscard]] inline FragmentRecordDims fragmentRecordDims(VortexCore &core) {
   return FragmentRecordDims{
-      .pure       = core.findOrMintDimension(fragmentPureDimensionName),
-      .closed     = core.findOrMintDimension(fragmentClosedDimensionName),
-      .arity      = core.findOrMintDimension(fragmentArityDimensionName),
-      .param      = core.findOrMintDimension(fragmentParamDimensionName),
+      .pure   = core.findOrMintDimension(fragmentPureDimensionName),
+      .closed = core.findOrMintDimension(fragmentClosedDimensionName),
+      .arity  = core.findOrMintDimension(fragmentArityDimensionName),
+      .param  = core.findOrMintDimension(fragmentParamDimensionName),
       .locals =
           core.findOrMintDimension(zigzag::vortex::bodyLocalsDimensionName),
       .imageFloor = core.findOrMintDimension(imageFloorDimensionName),
@@ -237,10 +240,10 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
 /// follows neither convention any more; 6 calls a capacity's method through the
 /// cells `install` fills (kInstallSlots) instead of a host step, and keeps the
 /// runtime's own records of an agent under names that begin with `$`, which no
-/// field has. Its fragment descriptors list the registers a call keeps. Agents regenerate from `.vagent`
-/// source, so an older store is refused by number rather than read in a
-/// shape the matchers no longer know: a belief of the old shape would match
-/// nothing, silently.
+/// field has. Its fragment descriptors list the registers a call keeps. Agents
+/// regenerate from `.vagent` source, so an older store is refused by number
+/// rather than read in a shape the matchers no longer know: a belief of the old
+/// shape would match nothing, silently.
 inline constexpr std::int64_t kLineageShapeVersion = 6;
 inline constexpr std::string_view kLineageShapeKey = "$lineageShape";
 

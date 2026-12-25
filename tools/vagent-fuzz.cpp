@@ -64,9 +64,8 @@ std::optional<Options> parse(const std::vector<std::string_view> &args) {
       return done.ec == std::errc{} && done.ptr == end ? std::optional{value}
                                                        : std::nullopt;
     };
-    if (args[i] == "--seed" || args[i] == "--count" ||
-               args[i] == "--jobs" || args[i] == "--show" ||
-               args[i] == "--seconds") {
+    if (args[i] == "--seed" || args[i] == "--count" || args[i] == "--jobs" ||
+        args[i] == "--show" || args[i] == "--seconds") {
       const auto which = args[i];
       const auto value = number();
       if (!value) return std::nullopt;

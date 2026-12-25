@@ -257,9 +257,9 @@ agent A {
 })",
        .sends  = kGo,
        .right  = {{"n", n(2123)}}},
-      {.name   = "BaseHandlerFirst",
-       .what   = "a handler of an extended event runs after those of the event, "
-                 "though it is declared first",
+      {.name = "BaseHandlerFirst",
+       .what = "a handler of an extended event runs after those of the event, "
+               "though it is declared first",
        .source = R"(event Seen
 event Go extends Seen
 agent A {
@@ -288,8 +288,8 @@ agent A {
 })",
        .sends  = kGo,
        .right  = {{"n", n(0)}}},
-      {.name   = "FieldNamedStopped",
-       .what   = "a field named like a mark of the runtime's own stops the agent",
+      {.name = "FieldNamedStopped",
+       .what = "a field named like a mark of the runtime's own stops the agent",
        .source = R"(event Go
 agent A {
   var stopped: Int := 5

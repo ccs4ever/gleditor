@@ -11,6 +11,8 @@
 #include "step_marks.hpp"
 #include "term_args.hpp"
 
+#include <limits>
+
 namespace xanadu::vagent {
 namespace {
 
@@ -22,7 +24,6 @@ using zigzag::vortex::WorkerContext;
 using zigzag::vortex::mesh::ActorError;
 using zigzag::vortex::mesh::ActorExecution;
 
-/// What a note calls a part of a body that runs in steps.
 /// What became of a body: it ran through, it failed and its changes go, or the
 /// turn cannot go on.
 enum class Ran : std::uint8_t { Through, Failed, Fault };
@@ -1241,7 +1242,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         verb == HostVerb::Revise) {
       // The belief family shares the `term` field — gating here, not
       // before the verb ladder, keeps a term-free verb (install,
-      // capcall, …) from being refused on a field it never claimed.
+      // adopt, …) from being refused on a field it never claimed.
       const auto term = field("term");
       if (term == noCell) return false;
       const auto pred = arena.textOf(term);
@@ -1592,9 +1593,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     for (const auto p :
          fragmentParameters(arena, dims.fragmentParam, *descriptor))
       last = p;
-    const auto name =
-        last != noCell ? arena.linked(last, core.dims().name, DimVector::POS)
-                       : std::nullopt;
+    const auto name   = last != noCell
+                            ? arena.linked(last, core.dims().name, DimVector::POS)
+                            : std::nullopt;
     const auto *owner = std::get_if<CellReference>(&args.back());
     return name && arena.textOf(*name) == "$owner" && owner ? owner->cell
                                                             : noCell;
@@ -1679,10 +1680,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto cell = referentOf(arena, *source))
         details.field("source", refCell(arena, core, *cell));
     const auto ordinal = held("ordinal");
-    details.field("ordinal",
-                  arena.makeScalarCell(
-                      ordinal ? arena.asInt64(*ordinal).value_or(0)
-                              : std::int64_t{0}));
+    details.field("ordinal", arena.makeScalarCell(
+                                 ordinal ? arena.asInt64(*ordinal).value_or(0)
+                                         : std::int64_t{0}));
     return details.build();
   };
 
@@ -1800,10 +1800,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             from, clauses.end(), [owner = from->second](const auto &each) {
               return each.second != owner;
             });
-        std::ranges::stable_sort(from, to, std::ranges::less{},
-                                 [&](const auto &each) {
-                                   return positionOf(each.first);
-                                 });
+        std::ranges::stable_sort(
+            from, to, std::ranges::less{},
+            [&](const auto &each) { return positionOf(each.first); });
         from = to;
       }
     std::stable_sort(clauses.begin(), clauses.end(),
@@ -2299,8 +2298,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         continue;
       }
       if (pname == "$owner") {
-        args.emplace_back(
-            CellReference{meta.intentionRef(intention, "owner").value_or(noCell)});
+        args.emplace_back(CellReference{
+            meta.intentionRef(intention, "owner").value_or(noCell)});
         continue;
       }
       if (position >= stored.size()) return false;
@@ -2337,8 +2336,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     const auto plan = meta.intentionRef(intention, "plan");
     raise("PlanFailed",
           {{"intention", refCell(arena, core, intention)},
-           {"plan",
-            arena.makeCell(plan ? clauseName(*plan) : std::string{})},
+           {"plan", arena.makeCell(plan ? clauseName(*plan) : std::string{})},
            {"cause", arena.makeCell(cause)}});
     const auto next = meta.tryNextPlan(
         intention,
@@ -2889,10 +2887,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // A step that the runtime refuses may be taken later, so it waits its turn
     // on the ladder; a plan whose body failed is over.
     const auto runPart = [&](const CellRef head) {
-      const auto before  = arena.mark();
-      const auto outcome = meta.runFragment(
-          head, withOwner(intentionArgs(intention), intention), exec.cursor,
-          maxCycles);
+      const auto before = arena.mark();
+      const auto outcome =
+          meta.runFragment(head, withOwner(intentionArgs(intention), intention),
+                           exec.cursor, maxCycles);
       const auto ran = ranFragment(planCell, outcome);
       zigzag::expectMarkOrder(ran == Ran::Fault ? arena.release(before)
                                                 : arena.discard(before));
@@ -3211,8 +3209,9 @@ void VagentExecutor::deliver(zigzag::ArenaManifold &arena,
             arena.link(*rec, core.dims().values, DimVector::POS,
                        refCell(arena, core, delivery.sender)));
     if (const auto rec = varsRecord(arena, core, seen, "ordinal", true))
-      zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
-                                       arena.makeScalarCell(*delivery.ordinal)));
+      zigzag::expectWritten(
+          arena.link(*rec, core.dims().values, DimVector::POS,
+                     arena.makeScalarCell(*delivery.ordinal)));
   }
   // The term envelope rides as a scalar ref — the durable record of
   // what the percept carried, so it must survive a fold as a marked

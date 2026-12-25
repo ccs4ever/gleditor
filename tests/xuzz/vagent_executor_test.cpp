@@ -958,9 +958,8 @@ TEST(VagentExecutorTest, AchieveGoalFailsWhenSucceedWhenFails) {
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
   EXPECT_FALSE(arena.linked(image->agentCell, iDim, DimVector::POS));
   std::vector<std::string> raised;
-  for (const CellRef cell :
-       zigzag::rankAfter(arena, image->agentCell,
-                         h.ctx.core.findOrMintDimension("d.seen")))
+  for (const CellRef cell : zigzag::rankAfter(
+           arena, image->agentCell, h.ctx.core.findOrMintDimension("d.seen")))
     raised.emplace_back(arena.textOf(cell));
   EXPECT_THAT(raised, testing::Contains("GoalFailed"));
   EXPECT_THAT(raised, testing::Not(testing::Contains("GoalAchieved")));
@@ -2443,7 +2442,8 @@ TEST(VagentExecutorTest, StopTargetsOnlySelfOrSpawnedChildren) {
               *arena.linked(m, h.ctx.core.dims().name, DimVector::POS)) == "A")
         spawned = m;
   ASSERT_NE(spawned, noCell);
-  const auto flag = varsRecord(arena, h.ctx.core, spawned, "$destroying", false);
+  const auto flag =
+      varsRecord(arena, h.ctx.core, spawned, "$destroying", false);
   ASSERT_TRUE(flag.has_value());
   EXPECT_EQ(arena
                 .asInt64(*arena.linked(*flag, h.ctx.core.dims().values,
@@ -2457,8 +2457,8 @@ TEST(VagentExecutorTest, StopTargetsOnlySelfOrSpawnedChildren) {
   EXPECT_EQ(exec.notes(),
             std::vector<std::string>{"on:Tock failed, and what it did is "
                                      "undone: its 'stop' was refused"});
-  EXPECT_FALSE(
-      varsRecord(arena, h.ctx.core, stranger, "$destroying", false).has_value());
+  EXPECT_FALSE(varsRecord(arena, h.ctx.core, stranger, "$destroying", false)
+                   .has_value());
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

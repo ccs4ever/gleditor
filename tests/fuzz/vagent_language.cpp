@@ -578,8 +578,8 @@ private:
         std::ranges::move(block(scope, 1, 2).kids,
                           std::back_inserter(body.kids));
       else if (result != Type::Int)
-        body.kids.push_back({.kind = Kind::Statement,
-                             .kids = {{.kind = Kind::Literal}}});
+        body.kids.push_back(
+            {.kind = Kind::Statement, .kids = {{.kind = Kind::Literal}}});
     }
     if (result == Type::Int) {
       Node last{.kind = Kind::Statement};
@@ -628,10 +628,8 @@ private:
         const bool counts = uses(Feature::Recursion);
         skill.kids.push_back(
             def("h0", scope, 1, Type::Int, uses(Feature::Contracts), counts));
-        scope.calls.push_back({.name      = "h0",
-                               .capacity  = {},
-                               .arguments = 1,
-                               .counts    = counts});
+        scope.calls.push_back(
+            {.name = "h0", .capacity = {}, .arguments = 1, .counts = counts});
       }
       skill.kids.push_back(
           def("m0", scope, 1, Type::Int, uses(Feature::Contracts)));
@@ -763,7 +761,7 @@ private:
       const auto name       = std::format("f{}", i);
       const auto parameters = choices_.below(3);
       const auto result     = choices_.chance(70) ? Type::Int : Type::Unit;
-      const bool counts = parameters > 0 && uses(Feature::Recursion);
+      const bool counts     = parameters > 0 && uses(Feature::Recursion);
       out.kids.push_back(def(name, scope, parameters, result,
                              uses(Feature::Contracts), counts));
       scope.calls.push_back({.name      = name,
@@ -1225,9 +1223,7 @@ private:
 
 } // namespace
 
-Node generate(Choices &choices) {
-  return Generator{choices}.program();
-}
+Node generate(Choices &choices) { return Generator{choices}.program(); }
 
 std::string sourceOf(const Node &program) { return Writer{}.program(program); }
 

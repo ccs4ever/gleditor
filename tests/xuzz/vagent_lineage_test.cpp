@@ -968,13 +968,12 @@ void expectProbed(const std::string_view source, const std::int64_t want) {
       test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image) << image.error().front().detail;
-  ASSERT_TRUE(image->unlowered.empty())
-      << image->unlowered.front().why.detail;
+  ASSERT_TRUE(image->unlowered.empty()) << image->unlowered.front().why.detail;
   const auto probed = [&](zigzag::vortex::WorkerContext &at,
                           const CellRef agent) -> std::optional<std::int64_t> {
     VagentExecutor exec;
     const auto dimension = at.core.dims().values;
-    const auto rec = varsRecord(at.arena, at.core, agent, "n", false);
+    const auto rec       = varsRecord(at.arena, at.core, agent, "n", false);
     const auto held =
         rec ? at.arena.linked(*rec, dimension, Posward) : std::nullopt;
     if (!held) return std::nullopt;
