@@ -135,9 +135,7 @@ Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
     return Type{"Str", {}};
   case Kind::List: {
     const auto element = signatureType(type.parts.front());
-    return element == kPassedOn || element.name == "Bool"
-               ? kPassedOn
-               : Type{"List", {element}};
+    return element == kPassedOn ? kPassedOn : Type{"List", {element}};
   }
   case Kind::Function: {
     Type function{std::string{kFunctionType}, {}};

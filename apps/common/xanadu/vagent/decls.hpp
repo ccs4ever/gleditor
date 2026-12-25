@@ -103,6 +103,16 @@ struct LoweredImage {
   // Qualified names of decls that took the Stub disposition — the
   // disposition table's audit trail.
   std::vector<std::string> stubbed;
+  /// Something the source says that the image does not do.
+  struct Gap {
+    /// The kind of declaration it is in.
+    DeclKind in;
+    Diagnostic why;
+  };
+  /// Why each body, step or starting value above was replaced by one that does
+  /// nothing. A host refuses to run an image for these, since nothing shows
+  /// them at run time.
+  std::vector<Gap> unlowered;
 };
 
 // Walk `program.declarations` into `core`'s arena and assemble the

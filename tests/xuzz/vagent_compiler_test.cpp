@@ -321,8 +321,8 @@ TEST(VAgentCompilerTest,
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
   for (const auto source :
-       {"unknown", "method()", "[1, 2]", "1 to 3", "while 1 < 2 do ()",
-        "for x in [1] do ()", "none", "1s"}) {
+       {"unknown", "method()", "[none]", "1 to 3", "while none do ()",
+        "for x in [none] do ()", "none", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);

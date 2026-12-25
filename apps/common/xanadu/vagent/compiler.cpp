@@ -47,9 +47,9 @@ enum class Scalar : std::uint8_t {
   Unit,
   Cell,
   CellList,
-  /// A list of scalars another module gave: a reference to its term, whose
-  /// parts are evaluated as they are read (ext.lazy). Locals, parameters and
-  /// results hold one; nothing stored does.
+  /// A list of scalars, written here or given by another module: a reference to
+  /// its term, whose parts are evaluated as they are read (ext.lazy). Locals,
+  /// parameters and results hold one; nothing stored does.
   List,
   Bottom
 };
@@ -67,9 +67,11 @@ std::optional<Scalar> scalarType(const Type &type) {
       type.arguments.front() == Type{"Cell", {}})
     return Scalar::CellList;
   if (type.name == "List" && type.arguments.size() == 1) {
+    if (type.arguments.front() == Type{"<any>", {}}) return Scalar::List;
     const auto element = scalarType(type.arguments.front());
     if (element == Scalar::Int || element == Scalar::Float ||
-        element == Scalar::Str || element == Scalar::List)
+        element == Scalar::Str || element == Scalar::Bool ||
+        element == Scalar::List)
       return Scalar::List;
   }
   // A lazy value is a value of its type to whatever looks at it.
@@ -90,6 +92,28 @@ std::optional<Scalar> scalarType(const Type &type) {
 bool heldByReference(const Type &type) {
   const auto scalar = scalarType(type);
   return scalar == Scalar::Cell || scalar == Scalar::List;
+}
+
+/// The type of an element nothing says, that of an empty list.
+const Type kAnyElement{"<any>", {}};
+
+/// The one type of two lists' elements, or of two lists; none if they differ.
+std::optional<Type> commonType(const Type &left, const Type &right) {
+  if (left == right || right == kAnyElement) return left;
+  if (left == kAnyElement) return right;
+  if (left.name != "List" || right.name != "List" ||
+      left.arguments.size() != 1 || right.arguments.size() != 1)
+    return std::nullopt;
+  const auto element =
+      commonType(left.arguments.front(), right.arguments.front());
+  if (!element) return std::nullopt;
+  return Type{"List", {*element}};
+}
+
+/// The scalar type of a list's element. A list that is always empty has none,
+/// which any use of an element agrees with.
+Scalar elementType(const Type &element) {
+  return element == kAnyElement ? Scalar::Bottom : scalarType(element).value();
 }
 
 /// The scalar type of a place that outlives the call: a field or a binding.
@@ -348,6 +372,9 @@ private:
       if (local != scope->end()) {
         localReferences_[&expression] = local->second.index;
         if (local->second.lazy) lazyReads_.insert(&expression);
+        if (local->second.init != nullptr &&
+            local->second.init->kind == ExprKind::Cells)
+          pathLocals_.insert(&expression);
         if (local->second.rich) resultTypes_[&expression] = *local->second.rich;
         return local->second.type;
       }
@@ -527,6 +554,26 @@ private:
     if (left != Scalar::Bottom && right != Scalar::Bottom && left != right)
       refuse(expression, DiagnosticCode::TypeMismatch,
              "scalar operands require the same static type");
+  }
+
+  /// The type of an element of @p list, whose scalar type is @p held; none if
+  /// it is no list. A [Cell] is a rank under the cell a path wrote it to, which
+  /// a copy of that cell's content does not have: only the path, or the name it
+  /// is bound to, has the elements.
+  std::optional<Type> elementOf(const Expr &list, const Scalar held) const {
+    if (held == Scalar::CellList) {
+      const bool bound =
+          list.kind == ExprKind::Identifier &&
+          (externalReferences_.contains(&list) || pathLocals_.contains(&list));
+      if (list.kind != ExprKind::Cells && !bound)
+        refuse(list, DiagnosticCode::InvalidDeclaration,
+               "the elements of a cell list are read from a cells path, or "
+               "from the name it is bound to");
+      return Type{"Cell", {}};
+    }
+    const auto rich = resultTypes_.find(&list);
+    if (held != Scalar::List || rich == resultTypes_.end()) return std::nullopt;
+    return rich->second.arguments.front();
   }
 
   static void conditionValue(const Expr &expression, Scalar type) {
@@ -810,8 +857,11 @@ private:
                 resultTypes_.find(expression.children.front().get());
             rich != resultTypes_.end())
           local.rich = rich->second;
-        if (expression.annotation && isFunctionType(*expression.annotation))
-          local.rich = *expression.annotation;
+        if (expression.annotation &&
+            (isFunctionType(*expression.annotation) || value == Scalar::List))
+          local.rich = isLazy(*expression.annotation)
+                           ? expression.annotation->arguments.front()
+                           : *expression.annotation;
         scopes_.back().emplace(expression.text, local);
       }
       localReferences_[&expression] = index;
@@ -851,15 +901,40 @@ private:
           return found == resultTypes_.end() ? std::nullopt
                                              : std::optional{found->second};
         };
-        const auto rich = richOf(thenType == Scalar::Bottom ? 2 : 1);
-        const bool alone =
-            thenType == Scalar::Bottom || elseType == Scalar::Bottom;
-        if (rich && (alone || rich == richOf(2)))
+        auto rich = richOf(thenType == Scalar::Bottom ? 2 : 1);
+        if (rich && thenType != Scalar::Bottom && elseType != Scalar::Bottom) {
+          const auto other = richOf(2);
+          rich             = other ? commonType(*rich, *other) : std::nullopt;
+        }
+        if (rich)
           resultTypes_[&expression] = *rich;
         else if (type == Scalar::List)
           refuse(expression, DiagnosticCode::TypeMismatch,
                  "value-producing conditional arms require a common type");
       }
+      break;
+    }
+    case ExprKind::List: {
+      Type element = kAnyElement;
+      for (const auto &item : expression.children) {
+        const auto held = preflight(*item, false, depth + 1, pure);
+        if (held == Scalar::Bottom) continue;
+        const auto rich = resultTypes_.find(item.get());
+        const auto own  = held == Scalar::List && rich != resultTypes_.end()
+                              ? std::optional{rich->second}
+                              : resultType(held);
+        if (!own || !scalarType(Type{"List", {*own}}) || held == Scalar::Cell)
+          refuse(*item, DiagnosticCode::InvalidDeclaration,
+                 "a list written here holds numbers, strings, Bools or lists "
+                 "of them");
+        const auto common = commonType(element, *own);
+        if (!common)
+          refuse(*item, DiagnosticCode::TypeMismatch,
+                 "the elements of a list require a common type");
+        element = *common;
+      }
+      type                      = Scalar::List;
+      resultTypes_[&expression] = Type{"List", {element}};
       break;
     }
     case ExprKind::Index: {
@@ -868,13 +943,22 @@ private:
       const auto held  = preflight(list, false, depth + 1, pure);
       const auto index =
           preflight(*expression.children[1], false, depth + 1, pure);
-      if (held != Scalar::List || !resultTypes_.contains(&list))
+      const auto element = elementOf(list, held);
+      if (!element)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "scalar lowering indexes only a list another module gave");
+               "only a list can be indexed here");
       requireSame(*expression.children[1], index, Scalar::Int);
-      const auto element        = resultTypes_.at(&list).arguments.front();
-      resultTypes_[&expression] = element;
-      type                      = scalarType(element).value();
+      if (*element != kAnyElement) resultTypes_[&expression] = *element;
+      type = elementType(*element);
+      break;
+    }
+    case ExprKind::While: {
+      arity(2);
+      const auto &test = *expression.children[0];
+      conditionValue(test, preflight(test, false, depth + 1, true));
+      preflight(*expression.children[1], bounded, depth + 1, pure, false,
+                ResultUse::Discard);
+      type = Scalar::Unit;
       break;
     }
     case ExprKind::For: {
@@ -886,17 +970,15 @@ private:
           requireSame(*bound, preflight(*bound, false, depth + 2, pure),
                       Scalar::Int);
         element = Type{"Int", {}};
-      } else if (preflight(over, false, depth + 1, pure) == Scalar::List &&
-                 resultTypes_.contains(&over)) {
-        element = resultTypes_.at(&over).arguments.front();
       } else {
-        refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "scalar lowering loops only over a range or a list another "
-               "module gave");
+        element = elementOf(over, preflight(over, false, depth + 1, pure));
+        if (!element)
+          refuse(expression, DiagnosticCode::InvalidDeclaration,
+                 "'for' loops only over a range or a list here");
       }
       // Every loop has a cell for its element, named or not.
       const auto index = localCount_++;
-      Local local{index, scalarType(*element).value()};
+      Local local{index, elementType(*element)};
       if (local.type == Scalar::List) local.rich = *element;
       localReferences_[&expression] = index;
       scopes_.emplace_back();
@@ -1146,9 +1228,10 @@ private:
             target = &it->second;
         if (!target)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
-                 "scalar lowering resolves calls only against member "
-                 "`def`s — '" +
-                     std::string(callee.text) + "'");
+                 std::format("'{0}' is no 'def' of this agent and no import; "
+                             "a skill's method is called as "
+                             "Capacity.{0}(...), in a statement of its own",
+                             callee.text));
         if (pure && target->callsOut) testedCalls_.insert(&expression);
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
           preflight(*expression.children[i], false, depth + 1, pure);
@@ -1272,7 +1355,7 @@ private:
              "substitutes every splice before compile");
     default:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
-             "construct is not supported by the scalar lowering iteration");
+             "this construct has no compiled form");
     }
     if (use == ResultUse::Discard) {
       discarded_.insert(&expression);
@@ -1861,8 +1944,12 @@ private:
       spin(readDepth, choice);
       return readDepth;
     }
+    case ExprKind::List:
+      return emitListLiteral(expression, output, continuation);
     case ExprKind::Index:
       return emitIndex(expression, output, continuation);
+    case ExprKind::While:
+      return emitWhile(expression, output, continuation);
     case ExprKind::For:
       return emitFor(expression, output, continuation);
     case ExprKind::Static:
@@ -2860,6 +2947,77 @@ private:
     return follow(list, core_.dims().grab, "d.grab", target, onSome, onNone);
   }
 
+  /// The value @p expression is written as, if it is a literal.
+  std::optional<CellValue> literalValue(const Expr &expression) const {
+    const auto known = literals_.find(&expression);
+    return known != literals_.end() ? std::optional{known->second}
+                                    : literalNumber(expression);
+  }
+  bool allLiterals(const Expr &list) const {
+    return std::ranges::all_of(list.children, [&](const auto &item) {
+      return item->kind == ExprKind::List ? allLiterals(*item)
+                                          : literalValue(*item).has_value();
+    });
+  }
+  /// The term of a list of literals, which every run of the code reads.
+  CellRef literalList(const Expr &expression) {
+    auto &arena  = core_.arena();
+    auto vlog    = core_.vlog();
+    CellRef list = arena.makeCell("[]");
+    for (const auto &item : std::views::reverse(expression.children)) {
+      const auto element =
+          item->kind == ExprKind::List
+              ? literalList(*item)
+              : zigzag::vortex::makeValueCell(arena, *literalValue(*item));
+      list = vlog.makeTerm(".", {element, list});
+    }
+    return list;
+  }
+
+  /// `[a, b]`: each element, left to right, into a cell of its own, and one
+  /// list of them, which @p output holds as a reference.
+  CellRef emitListLiteral(const Expr &expression, const CellRef output,
+                          const CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyKeep;
+    if (allLiterals(expression))
+      return copy(output, reference(literalList(expression)), continuation);
+    const auto elements = temporary();
+    const auto list     = temporary();
+    CellRef next        = emitList(expression, elements, list,
+                                   force(list, output, kHeld, continuation));
+    for (std::size_t i = expression.children.size(); i-- > 0;) {
+      const auto held   = temporary();
+      const auto own    = temporary();
+      const auto append = mint(OpcodeKind::StreamAppend);
+      bindIn(append, own);
+      bindOut(append, elements);
+      spin(append, next);
+      next = emit(*expression.children[i], held,
+                  force(held, own, lazyHeldOperand | lazyKeep, append));
+    }
+    const auto clear = mint(OpcodeKind::StreamClear);
+    bindOut(clear, elements);
+    spin(clear, next);
+    return clear;
+  }
+
+  // The cell the rank of the [Cell] @p list hangs under: the one its name is
+  // bound to, or @p held, where emitRank() writes a path's.
+  CellRef rankHead(const Expr &list, const CellRef held) const {
+    return list.kind == ExprKind::Identifier ? resolved(list) : held;
+  }
+  CellRef emitRank(const Expr &list, const CellRef held, const CellRef next) {
+    return list.kind == ExprKind::Identifier ? jump(next)
+                                             : emit(list, held, next);
+  }
+
+  // On from one element of a [Cell], in @p item, to the next: they are one rank
+  // under the head, where a list of scalars is a term in its rest.
+  CellRef nextCell(CellRef item, CellRef onSome, CellRef onNone) {
+    return follow(item, core_.dims().step, "d.step", item, onSome, onNone);
+  }
+
   // `xs[i]`, counted from 0: only the list's spine up to the element is
   // evaluated, and then the element. The expression fails past the end.
   /// What an identifier names outside the lazy body it stands in, as the key
@@ -2998,6 +3156,28 @@ private:
     const auto held  = temporary();
     const auto index = temporary();
     const auto left  = temporary();
+    if (types_.at(expression.children[0].get()) == Scalar::CellList) {
+      const auto item  = temporary();
+      const auto atEnd = temporary();
+      const auto below = temporary();
+      const auto fewer = temporary();
+      const auto head  = mint(OpcodeKind::Nop);
+      spin(head,
+           arithmetic(
+               OpcodeKind::Eq, left, cells_->zero, atEnd,
+               gate(atEnd, copy(output, item, continuation),
+                    arithmetic(OpcodeKind::Sub, left, scalar(std::int64_t{1}),
+                               fewer,
+                               copy(left, fewer,
+                                    nextCell(item, head, cells_->fail))))));
+      const auto &over = *expression.children[0];
+      const auto start = arithmetic(
+          OpcodeKind::Lt, index, cells_->zero, below,
+          gate(below, cells_->fail,
+               copy(left, index,
+                    firstOf(rankHead(over, held), item, head, cells_->fail))));
+      return emitRank(over, held, emit(*expression.children[1], index, start));
+    }
     const auto list  = temporary();
     const auto item  = temporary();
     const auto rest  = temporary();
@@ -3022,6 +3202,24 @@ private:
              copy(left, index, force(held, list, lazyHeldOperand, head))));
     return emit(*expression.children[0], held,
                 emit(*expression.children[1], index, start));
+  }
+
+  // `while c do body`: what the body did in one round stands in the next, and a
+  // body that fails fails the loop.
+  CellRef emitWhile(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    const auto head   = mint(OpcodeKind::Nop);
+    const auto depth  = scalar(std::int64_t{0});
+    const auto choice = mint(OpcodeKind::Choice);
+    bindIn(choice, copy(output, cells_->unit, continuation));
+    spin(choice,
+         emit(*expression.children[0], temporary(),
+              cut(depth, bounded(*expression.children[1], temporary(), head))));
+    const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+    bindOut(readDepth, depth);
+    spin(readDepth, choice);
+    spin(head, readDepth);
+    return jump(head);
   }
 
   // `for x in e do body`: the body runs once per element, each time bounded,
@@ -3057,8 +3255,15 @@ private:
                                   gate(past, done, copy(at, low, head)))));
     }
     const auto held = temporary();
-    const auto list = temporary();
     const auto item = temporary();
+    if (types_.at(&over) == Scalar::CellList) {
+      spin(head, copy(element, item,
+                      bounded(*expression.children[1], temporary(),
+                              nextCell(item, head, done))));
+      return emitRank(over, held,
+                      firstOf(rankHead(over, held), item, head, done));
+    }
+    const auto list = temporary();
     const auto rest = temporary();
     const auto onward =
         follow(item, core_.dims().step, "d.step", rest,
@@ -3345,6 +3550,8 @@ private:
   // unevaluated; the locals declared before each `lazy`; and, while a lazy
   // body is emitted, the cells that hold what it captured.
   std::unordered_set<const Expr *> lazyReads_;
+  // The identifiers that name a local bound to a cells path.
+  std::unordered_set<const Expr *> pathLocals_;
   // The names of defs and imports that stand for the function, each with the
   // type it is made with; and the calls of a function a local holds.
   std::unordered_map<const Expr *, Type> functions_;

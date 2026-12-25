@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -259,6 +260,16 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   auto &image          = (*compiled)->image;
   const bool importing = static_cast<bool>(options.imports.provide);
   const auto &vmSetup  = options.vmSetup;
+  // A body the compiler cannot lower does nothing when it runs, which would
+  // read as an answer.
+  if (!image.unlowered.empty()) {
+    std::vector<Diagnostic> found;
+    for (const auto &gap : image.unlowered) {
+      found.push_back(gap.why);
+      found.back().detail = "cannot be run yet: " + gap.why.detail;
+    }
+    return std::unexpected(diagnostics(found));
+  }
   auto loaded = loadAgentImage(&filed->fold, &lineage, compile.core, image,
                                vmSetup, options.imports);
   if (!loaded) return refused(loaded.error());
@@ -321,6 +332,7 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
     grant.immutable = true;
     return grant;
   });
+  std::set<std::string, std::less<>> told;
   runtime.setExecutor(
       [&](const ActorExecution &exec,
           WorkerContext &ctx) -> std::expected<std::string, ActorError> {
@@ -337,8 +349,24 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
             return std::unexpected(ActorError::ExecutionFailed);
           }
         TurnConsole console(ctx.vm, static_cast<bool>(options.output));
-        auto result = adapter(exec, ctx);
-        if (!result && options.turnFailed) options.turnFailed(console.refused);
+        std::string thrown;
+        auto result = [&]() -> std::expected<std::string, ActorError> {
+          // The runtime would drop what the exception says.
+          try {
+            return adapter(exec, ctx);
+          } catch (const std::exception &error) {
+            thrown = error.what();
+            return std::unexpected(ActorError::ExecutionFailed);
+          }
+        }();
+        const auto &turn = adapter.executor();
+        if (!result && options.turnFailed)
+          options.turnFailed(!console.refused.empty() ? console.refused
+                             : !thrown.empty()        ? thrown
+                                                      : turn.fault());
+        if (options.bodyFailed)
+          for (const auto &note : turn.notes())
+            if (told.insert(note).second) options.bodyFailed(note);
         if (result && !console.written.empty()) options.output(console.written);
         return result;
       });

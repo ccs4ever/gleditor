@@ -10,12 +10,15 @@
 // side marker.
 
 #include <bit>
+#include <charconv>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
+#include <variant>
 #include <vector>
 
 #include "common/xanadu/scalar.hpp"
@@ -36,6 +39,39 @@ using zigzag::CellRef;
 using zigzag::DimVector;
 using zigzag::Posward;
 using zigzag::vortex::VortexCore;
+
+/// The number an Integer or Float literal spells, as in `1_000`, `0x10` or
+/// `2.5`, or its negative; none if it spells none in range.
+[[nodiscard]] inline std::optional<zigzag::vortex::CellValue>
+literalNumber(const Expr &expr) {
+  const bool negative = expr.kind == ExprKind::Unary && expr.text == "-" &&
+                        expr.children.size() == 1;
+  const auto &number = negative ? *expr.children.front() : expr;
+  auto digits        = number.text;
+  std::erase(digits, '_');
+  const auto read = [&](auto &value, const auto format) {
+    const auto end  = digits.data() + digits.size();
+    const auto done = std::from_chars(digits.data(), end, value, format);
+    return done.ec == std::errc{} && done.ptr == end;
+  };
+  if (number.kind == ExprKind::Float) {
+    double value{};
+    if (!read(value, std::chars_format::general)) return std::nullopt;
+    return zigzag::vortex::CellValue{negative ? -value : value};
+  }
+  if (number.kind != ExprKind::Integer) return std::nullopt;
+  const bool hex = digits.starts_with("0x") || digits.starts_with("0X");
+  digits.replace(0, hex ? 2 : 0, negative ? "-" : "");
+  std::int64_t value{};
+  if (!read(value, hex ? 16 : 10)) return std::nullopt;
+  return zigzag::vortex::CellValue{value};
+}
+
+/// Why @p expr cannot be an argument that is made before the program runs.
+[[nodiscard]] inline Diagnostic notLiteral(const Expr &expr) {
+  return {DiagnosticCode::InvalidPosition,
+          "an argument here must be a literal, not a computed value", expr.loc};
+}
 
 /// The term cell for @p expr over already-marshalled @p values. Records label
 /// each argument with its field; a record that names a field twice has no
@@ -68,27 +104,24 @@ termOf(VortexCore &core, const Expr &expr, std::span<const CellRef> values) {
 [[nodiscard]] inline std::expected<CellRef, Diagnostic>
 marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
                 const Expr &expr) {
-  const auto namedLiteral = [&](const Expr &literal) -> CellRef {
+  const auto namedLiteral =
+      [&](const Expr &literal) -> std::expected<CellRef, Diagnostic> {
+    const auto number = literalNumber(literal);
+    if (!number &&
+        (literal.kind == ExprKind::Integer || literal.kind == ExprKind::Float))
+      return std::unexpected(notLiteral(literal));
     const auto cell = arena.makeCell(literal.text);
-    switch (literal.kind) {
-    case ExprKind::Integer:
-      zigzag::expectWritten(arena.setValueBits(
-          cell, xanadu::ValueKind::Int64,
-          std::bit_cast<std::uint64_t>(
-              static_cast<std::int64_t>(std::stoll(literal.text)))));
-      break;
-    case ExprKind::Float:
-      zigzag::expectWritten(arena.setValueBits(
-          cell, xanadu::ValueKind::Double,
-          xanadu::canonicalDoubleBits(std::stod(literal.text))));
-      break;
-    case ExprKind::Boolean:
+    if (literal.kind == ExprKind::Boolean)
       zigzag::expectWritten(arena.setValueBits(cell, xanadu::ValueKind::Bool,
                                                literal.text == "true" ? 1 : 0));
-      break;
-    default:
-      break;
-    }
+    else if (number && literal.kind == ExprKind::Integer)
+      zigzag::expectWritten(arena.setValueBits(
+          cell, xanadu::ValueKind::Int64,
+          std::bit_cast<std::uint64_t>(std::get<std::int64_t>(*number))));
+    else if (number)
+      zigzag::expectWritten(arena.setValueBits(
+          cell, xanadu::ValueKind::Double,
+          xanadu::canonicalDoubleBits(std::get<double>(*number))));
     return cell;
   };
   switch (expr.kind) {
@@ -108,11 +141,7 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   case ExprKind::Boolean:
     return namedLiteral(expr);
   default:
-    return std::unexpected(Diagnostic{
-        DiagnosticCode::InvalidPosition,
-        std::format("host-step term argument does not lower: kind {}",
-                    static_cast<int>(expr.kind)),
-        expr.loc});
+    return std::unexpected(notLiteral(expr));
   }
 }
 

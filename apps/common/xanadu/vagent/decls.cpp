@@ -183,13 +183,17 @@ struct Lowerer {
                const std::vector<Parameter> &params, std::string_view label,
                Type result, bool stubIsBoolean,
                std::optional<CellRef> presetHead = std::nullopt) {
-    if (auto head =
-            emitHead(decl, body, params, label, Type{result}, presetHead))
-      return head;
+    const auto head =
+        emitHead(decl, body, params, label, Type{result}, presetHead);
+    if (head) return head;
     // A pure body that refused emission is a gap, not the designed
     // spine-shadow — host-verb bodies stub by design (+d.step carries
     // them), so only the gap case joins the image's degraded audit.
     if (!bodyHasHostVerb(body)) image.stubbed.push_back(decl.name);
+    // Only a clause has a spine to carry them.
+    if (!bodyHasHostVerb(body) || decl.kind == DeclKind::Method ||
+        decl.kind == DeclKind::Answer)
+      image.unlowered.push_back({decl.kind, head.error()});
     Expr stub;
     stub.kind = stubIsBoolean ? ExprKind::Boolean : ExprKind::Unit;
     stub.text = stubIsBoolean ? "true" : "";
@@ -437,10 +441,10 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic> marshalArg(const Expr &expr) {
     switch (expr.kind) {
     case ExprKind::Integer:
-      return arena.makeScalarCell(
-          static_cast<std::int64_t>(std::stoll(expr.text)));
     case ExprKind::Float:
-      return arena.makeScalarCell(std::stod(expr.text));
+      if (const auto number = literalNumber(expr))
+        return zigzag::vortex::makeValueCell(arena, *number);
+      return std::unexpected(notLiteral(expr));
     case ExprKind::Boolean:
       return arena.makeScalarCell(expr.text == "true");
     case ExprKind::String:
@@ -462,11 +466,7 @@ struct Lowerer {
       return core.vlog().makeTerm(expr.children.front()->text, args);
     }
     default:
-      return std::unexpected(
-          Diagnostic{DiagnosticCode::InvalidPosition,
-                     std::format("goal-call argument does not marshal: kind {}",
-                                 static_cast<int>(expr.kind)),
-                     expr.loc});
+      return std::unexpected(notLiteral(expr));
     }
   }
 
@@ -1138,6 +1138,7 @@ struct Lowerer {
                          Type{"()"}, false);
         if (head) {
           linkMember(*head);
+          image.unlowered.push_back({decl.kind, step.error()});
         } else {
           errors.push_back(step.error());
         }
@@ -2070,6 +2071,11 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       // Module-scope vars are a different bank — nothing mints for a
       // member-less field outside the agent.
       image.stubbed.push_back(name);
+      image.unlowered.push_back(
+          {decl.kind,
+           {DiagnosticCode::InvalidDeclaration,
+            std::format("the field '{}' is outside an agent", name),
+            decl.loc}});
       return;
     }
     // The agent's state slot: a vars record whose +d.values child is
@@ -2094,15 +2100,26 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // a repoint would orphan the cell the fragment bindings resolved.
     marks().markVarSlot(arena, holder);
     if (decl.initializer) {
-      const auto &init = *decl.initializer;
+      const auto &init      = *decl.initializer;
+      const auto notLowered = [&] {
+        image.unlowered.push_back(
+            {decl.kind,
+             {DiagnosticCode::InvalidDeclaration,
+              std::format("the field '{}' starts with a computed value; give "
+                          "it a literal, and set it in 'on Initialize'",
+                          name),
+              init.loc}});
+      };
       switch (init.kind) {
       case ExprKind::Integer:
-        core.writeValue(holder, 0, std::nullopt,
-                        CellValue{std::stoll(init.text)});
-        break;
       case ExprKind::Float:
-        core.writeValue(holder, 0, std::nullopt,
-                        CellValue{std::stod(init.text)});
+      case ExprKind::Unary:
+        if (const auto number = literalNumber(init)) {
+          core.writeValue(holder, 0, std::nullopt, *number);
+          break;
+        }
+        image.stubbed.push_back(name);
+        notLowered();
         break;
       case ExprKind::Boolean:
         core.writeValue(holder, 0, std::nullopt,
@@ -2144,6 +2161,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           break;
         }
         image.stubbed.push_back(name);
+        notLowered();
         break;
       }
     }

@@ -138,6 +138,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
              std::cerr << path << ": turn failed (actor down)"
                        << (why.empty() ? "" : ": ") << why << '\n';
            },
+       .bodyFailed =
+           [path](const std::string_view what) {
+             std::cerr << path << ": " << what << '\n';
+           },
        .output = [](const std::string_view text) { std::cout << text; }});
   if (!run) {
     for (const auto &error : run.error())

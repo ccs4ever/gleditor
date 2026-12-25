@@ -44,10 +44,14 @@ struct LocalRunOptions {
   std::uint64_t maxSolutions{64};
   /// Turns pumped before the run is refused as not quiescent.
   std::size_t maxTurns{100'000};
-  /// Told of each turn whose executor failed; the actor is then down, but the
-  /// run goes on with the rest. Why, when a module it imports could not be
-  /// made ready; empty for a fault of the turn itself.
+  /// Told of each turn whose executor failed, and why; the actor is then down,
+  /// but the run goes on with the rest. @p why is empty for a cause nothing
+  /// names.
   std::function<void(std::string_view why)> turnFailed;
+  /// Told, once for each thing it says, what went wrong in a turn that did not
+  /// fail: a handler or a plan whose body failed, so that what it did is
+  /// undone.
+  std::function<void(std::string_view what)> bodyFailed;
   /// Given what the modules a turn called wrote, once the turn has finished; a
   /// turn that fails has written nothing. Without it they cannot write.
   std::function<void(std::string_view text)> output;

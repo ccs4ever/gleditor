@@ -21,6 +21,9 @@ using zigzag::vortex::WorkerContext;
 using zigzag::vortex::mesh::ActorError;
 using zigzag::vortex::mesh::ActorExecution;
 
+/// What a note calls a part of a body that runs in steps.
+constexpr std::string_view kStepOf = "a step of ";
+
 /// The dims the turn walks — every one resolved *before* the base CP:
 /// a mint under a live mark is the P17 desync the pre-mark block exists
 /// to prevent (§3.2; `findOrMintDimension` files the `d.dims` rank, and
@@ -195,6 +198,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   auto &core  = ctx.core;
   auto &vm    = ctx.vm;
   const KeptValues kept(vm);
+
+  fault_.clear();
+  notes_.clear();
 
   // Everything that mints dims or resolves the bind set happens before
   // any mark: arenaDims_ is untrailed (meta.hpp's P17 hazard), and
@@ -1521,15 +1527,46 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // fragment members through runFragment, host-step cells through the
   // verb table — in order, inside m0. `args` are the host call's
   // bound values — empty for `on` dispatch, the intention's for plans.
+  const auto clauseName = [&](const CellRef clause) {
+    const auto name = arena.linked(clause, core.dims().name, DimVector::POS);
+    return name ? std::string{arena.textOf(*name)} : std::string{};
+  };
+  // Whether the body of @p clause ran, or the step of it that @p part names,
+  // which is not to say that it succeeded: one that failed was undone, and the
+  // turn goes on.
+  const auto bodyRan = [&](const CellRef clause, const MetaRunOutcome &outcome,
+                           const std::string_view part = "") {
+    if (outcome.refusal != MetaRunOutcome::Refusal::None) {
+      fault_ = std::format("{}: {}", clauseName(clause), outcome.detail);
+      return false;
+    }
+    if (!outcome.produced)
+      notes_.push_back(std::format("{}{} failed, and what it did is undone",
+                                   part, clauseName(clause)));
+    return true;
+  };
+  // The same for a plan, whose fault stops the plan and not the turn.
+  const auto planRan = [&](const CellRef plan, const MetaRunOutcome &outcome,
+                           const std::string_view part = "") {
+    if (bodyRan(plan, outcome, part)) return true;
+    notes_.push_back(std::exchange(fault_, {}));
+    return false;
+  };
   runSpine = [&](CellRef clause, const std::vector<CellValue> &args) -> bool {
     for (const CellRef member :
          zigzag::rankAfter(arena, clause, core.dims().step)) {
-      if (marks.verbOf(arena, member)) {
-        if (!runHostStep(member, noCell)) return false;
-      } else {
-        const auto outcome =
-            meta.runFragment(member, args, exec.cursor, maxCycles);
-        if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
+      if (const auto verb = marks.verbOf(arena, member)) {
+        if (!runHostStep(member, noCell)) {
+          if (fault_.empty())
+            fault_ = std::format("{}: its '{}' was refused", clauseName(clause),
+                                 hostVerbName(*verb));
+          return false;
+        }
+      } else if (!bodyRan(
+                     clause,
+                     meta.runFragment(member, args, exec.cursor, maxCycles),
+                     kStepOf)) {
+        return false;
       }
     }
     return true;
@@ -1676,9 +1713,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             outcome = meta.runFragment(*head, args, exec.cursor, maxCycles);
         }
         // consumeWork exhaustion and VM faults surface as refusals — a
-        // turn fault (§3.2's fail path). An unproductive result (an
-        // empty or valueless body) is success, not a fault.
-        if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
+        // turn fault (§3.2's fail path). A body that fails is no fault.
+        if (!bodyRan(clause, outcome)) return false;
       }
       // `consume` inside the just-run handler spends the event for
       // later clauses — the running handler's own body is unaffected.
@@ -1783,9 +1819,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         fired = runSpine(beliefClause, args);
       } else if (const auto spin = arena.linked(beliefClause, core.dims().spin,
                                                 DimVector::POS)) {
-        const auto outcome =
-            meta.runFragment(*spin, args, exec.cursor, maxCycles);
-        fired = outcome.refusal == MetaRunOutcome::Refusal::None;
+        fired = bodyRan(beliefClause,
+                        meta.runFragment(*spin, args, exec.cursor, maxCycles));
       }
       if (!fired) return failTurn();
       continue;
@@ -2694,20 +2729,21 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           faultIntention(intention, "no_body");
           continue;
         }
-        const auto outcome = meta.runFragment(
-            *head, withOwner(intentionArgs(intention), intention), exec.cursor,
-            maxCycles);
-        ok = outcome.refusal == MetaRunOutcome::Refusal::None;
+        ok = planRan(planCell,
+                     meta.runFragment(
+                         *head, withOwner(intentionArgs(intention), intention),
+                         exec.cursor, maxCycles));
       }
     } else if (stepIdx < spine.size()) {
       const auto member = spine[stepIdx];
       if (marks.verbOf(arena, member))
         ok = runHostStep(member, intention);
       else {
-        const auto outcome = meta.runFragment(
-            member, withOwner(intentionArgs(intention), intention), exec.cursor,
-            maxCycles);
-        ok = outcome.refusal == MetaRunOutcome::Refusal::None;
+        ok = planRan(planCell,
+                     meta.runFragment(
+                         member, withOwner(intentionArgs(intention), intention),
+                         exec.cursor, maxCycles),
+                     kStepOf);
       }
     }
     if (!ok) {

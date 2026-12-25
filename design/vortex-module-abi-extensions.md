@@ -492,8 +492,9 @@ header says so. The owner reviews the admitted set; the 92 rows are in the file 
   never sees them. A host that sandboxes a VAgent image must disable graft and learn or give
   VAgent's validator the profile. Measured (`SandboxVagentFitTest`): nine of the ten
   `tests/samples/vagent/mini_*.vagent` programs fit `Isolated` and all ten fit `Full`; `mini_06` is
-  refused for a `RunResume`. The design expected `Isolated` to refuse VAgent because its fragments
-  use `RunCall`; the samples show that only a program that calls a logic fragment does. The owner
+  refused for a `RunResume`. A program that reads a list, as `mini_05` does, needs `ext.lazy`
+  enabled under either. The design expected `Isolated` to refuse VAgent because its fragments use
+  `RunCall`; the samples show that only a program that calls a logic fragment does. The owner
   accepted on 2026-12-14 that VAgent may run under `Full` (E-Q2).
 - **Two edge cases of the decode, both pinned.** A forged `Halt` ends the run in `run()` before any
   step decodes it, and the strict test sits after the `Halt` case in `stepImpl`, so it executes

@@ -57,6 +57,16 @@ ref-boxes under the bound output head's `+d.grab`/`+d.step` rank, replacing the 
 materialization on re-execution, guarding against cycles with a seen set, and honouring the arena
 work budget via `consumeWork`.
 
+A list literal lowers to the term every language's lists have: one of literals only is made once,
+with the image, and any other is gathered from a stream of its elements where it stands. `for` and
+an index walk that term, or the ref-boxes of a cell list, and `while` is a loop over one choice
+point per round.
+
+Lowering keeps the shape of a declaration whose body it refuses, with an empty body, so that the
+symbols, clauses and heads of the image are complete. `LoweredImage::unlowered` says why each was
+refused, and a host that runs the image refuses it for them: `vagent run`, a mesh job, and an import
+of a `def`. Without that, a handler with one unsupported expression ran as one that does nothing.
+
 ## First iteration commands and evidence
 
 The Makefile exposes:

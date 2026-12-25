@@ -219,6 +219,12 @@ Built compiledVagent(WorkerContext &at, const std::string &path,
       vagent::lowerProgram(artifacts->program, at.core, at.vm, {},
                            &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return told(image.error());
+  // A def that does nothing would answer its caller with nothing. The rest of
+  // an agent does not run in the module it is imported as.
+  std::vector<vagent::Diagnostic> gaps;
+  for (const auto &gap : image->unlowered)
+    if (gap.in == vagent::DeclKind::Method) gaps.push_back(gap.why);
+  if (!gaps.empty()) return told(gaps);
   auto module = vagent::agentModule(at.core, *image);
   if (!module) return std::unexpected(module.error().message);
   return std::move(*module);

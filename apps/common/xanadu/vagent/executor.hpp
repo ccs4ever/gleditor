@@ -149,6 +149,15 @@ public:
   operator()(const zigzag::vortex::mesh::ActorExecution &exec,
              zigzag::vortex::WorkerContext &ctx);
 
+  /// Why the last turn failed, in words for whoever runs the agent; empty if
+  /// it did not, or for a cause the turn does not know.
+  [[nodiscard]] const std::string &fault() const noexcept { return fault_; }
+  /// What went wrong in the last turn without failing it, in words: each body
+  /// that failed, which undoes what it did, and each plan that stopped.
+  [[nodiscard]] const std::vector<std::string> &notes() const noexcept {
+    return notes_;
+  }
+
   /// The §3.7 drain: a pure `rankAfter`/`linked` read of the agent's
   /// `+d.outbox` rank. ConsumeWork-free by construction — the adapter
   /// calls it only post-commit, where no mark is open and nothing mints.
@@ -282,6 +291,8 @@ private:
                                      std::int64_t fallback) const;
 
   std::function<std::optional<std::int64_t>(std::string_view)> settingReader_;
+  std::string fault_;
+  std::vector<std::string> notes_;
 };
 
 } // namespace xanadu::vagent
