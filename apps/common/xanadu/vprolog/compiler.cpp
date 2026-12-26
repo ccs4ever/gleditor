@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <stdexcept>
@@ -277,8 +278,13 @@ void Compiler::compileProgram(const Program &program) {
     if (directive(clause, "signature")) signatureDirective(clause);
   for (const auto &clause : program.clauses) {
     if (directive(clause, "signature")) continue;
-    if (directive(clause, "import"))
-      importDirective(clause);
+    if (directive(clause, "import")) importDirective(clause);
+    // Left out in silence, it would look as if it had run.
+    else if (clause.isDirective)
+      throw zigzag::vortex::logic::LogicRefusal(std::format(
+          "line {}: `{}` is no directive here, and no goal of a file runs; the "
+          "directives are `:- import(...).` and `:- signature(...).`",
+          clause.loc.line, formatClause(clause)));
     else
       compileClause(clause);
   }

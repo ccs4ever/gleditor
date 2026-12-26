@@ -668,9 +668,14 @@ std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
       expr.value() ? compileReached(*expr.value()) : std::nullopt;
   if (!valCell)
     throw std::invalid_argument("VPL assignment requires a compiled value");
-  CellRef bindOp = emitOp(OpcodeKind::Bind, "#BIND " + expr.target());
-  emitInputConstant(bindOp, expr.target());
-  emitInput(bindOp, *valCell);
+  // Nothing reads the name at run time in a module, whose code runs on its
+  // caller's cursor: there a Bind would give the caller's own variable of that
+  // name another value.
+  if (!buildingModule_) {
+    CellRef bindOp = emitOp(OpcodeKind::Bind, "#BIND " + expr.target());
+    emitInputConstant(bindOp, expr.target());
+    emitInput(bindOp, *valCell);
+  }
   varBindings_[expr.target()] = valCell;
   const auto axes             = rankAxes_.find(*valCell);
   const std::vector<zigzag::DirectedDim> bindingAxes =
@@ -1133,27 +1138,9 @@ CompilationResult VPLCompiler::compile(const Program &program,
   return result;
 }
 
-CompilationResult VPLCompiler::compileOnce(const Program &program,
-                                           const CompilationOptions &options) {
-  // The module and payload dimensions are minted before the compilation's
-  // mark, which a refusal releases and so would un-name them (§6.2).
-  std::optional<ViewPayloadDimensions> viewFields;
-  if (options.module) {
-    if (const auto dims = zigzag::vortex::abi::ensureModuleDimensions(core_);
-        !dims)
-      return CompilationResult{
-          .success          = false,
-          .entryOpcode      = std::nullopt,
-          .errorMessage     = "Compilation error: " + dims.error().message,
-          .generatedOpcodes = {},
-          .disassembly      = "",
-      };
-    viewFields = ensureViewPayloadDimensions(core_);
-  }
-  zigzag::vortex::AssemblyTransaction transaction(vm_);
+void VPLCompiler::start(const CompilationOptions &options) {
   entryOp_.reset();
   currentOp_.reset();
-  allOps_.clear();
   varBindings_.clear();
   varAxes_.clear();
   varReversed_.clear();
@@ -1179,17 +1166,8 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
   lastResultReversed_.clear();
   lastResultBounds_.clear();
   lastResultDependencies_.clear();
-  optimize_       = options.optimize;
-  buildingModule_ = options.module.has_value();
-  pendingLinkSites_.clear();
-  importedVerbs_.clear();
   version_.clear();
-  inWritten_            = false;
-  written_              = &program.functions();
-  const bool isFunction = options.module && !program.arguments().empty();
-  mayHoldTerms_         = !options.initialBindings.empty() ||
-                  !program.imports().empty() || !written_->empty() ||
-                  isFunction;
+  inWritten_ = false;
 
   for (const auto &[name, binding] : options.initialBindings) {
     std::optional<CellRef> cell = binding.origin();
@@ -1254,51 +1232,69 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
       varEnclosed_.insert(name);
     }
   }
+}
+
+void VPLCompiler::compileResult(const Program &program) {
+  const auto resultCell = compileProgram(program);
+  if (!lastResultCells_.empty() || !resultCell) return;
+  lastResultCells_.push_back(*resultCell);
+  if (const auto axes = rankAxes_.find(*resultCell); axes != rankAxes_.end())
+    lastResultAxes_ = axes->second;
+  if (const auto flags = rankReversed_.find(*resultCell);
+      flags != rankReversed_.end())
+    lastResultReversed_ = flags->second;
+  if (const auto stops = rankBounds_.find(*resultCell);
+      stops != rankBounds_.end())
+    lastResultBounds_ = stops->second;
+  lastResultDependencies_ = rankDependenciesOf(*resultCell);
+  recordResultFacts(*resultCell);
+}
+
+CompilationResult VPLCompiler::compileOnce(const Program &program,
+                                           const CompilationOptions &options) {
+  // The module and payload dimensions are minted before the compilation's
+  // mark, which a refusal releases and so would un-name them (§6.2).
+  std::optional<ViewPayloadDimensions> viewFields;
+  if (options.module) {
+    if (const auto dims = zigzag::vortex::abi::ensureModuleDimensions(core_);
+        !dims)
+      return CompilationResult{
+          .success          = false,
+          .entryOpcode      = std::nullopt,
+          .errorMessage     = "Compilation error: " + dims.error().message,
+          .generatedOpcodes = {},
+          .disassembly      = "",
+      };
+    viewFields = ensureViewPayloadDimensions(core_);
+  }
+  zigzag::vortex::AssemblyTransaction transaction(vm_);
+  allOps_.clear();
+  pendingLinkSites_.clear();
+  importedVerbs_.clear();
+  optimize_       = options.optimize;
+  buildingModule_ = options.module.has_value();
+  written_        = &program.functions();
+  mayHoldTerms_   = !options.initialBindings.empty() ||
+                  !program.imports().empty() || !written_->empty();
+  start(options);
 
   try {
     resolveImports(program);
-    std::optional<ViewCells> cells;
-    if (isFunction) cells = compileFunction(program);
-    const auto resultCell = isFunction ? std::nullopt : compileProgram(program);
-    if (lastResultCells_.empty() && resultCell) {
-      lastResultCells_.push_back(*resultCell);
-      if (const auto axes = rankAxes_.find(*resultCell);
-          axes != rankAxes_.end()) {
-        lastResultAxes_ = axes->second;
-      }
-      if (const auto flags = rankReversed_.find(*resultCell);
-          flags != rankReversed_.end()) {
-        lastResultReversed_ = flags->second;
-      }
-      if (const auto stops = rankBounds_.find(*resultCell);
-          stops != rankBounds_.end()) {
-        lastResultBounds_ = stops->second;
-      }
-      lastResultDependencies_ = rankDependenciesOf(*resultCell);
-      recordResultFacts(*resultCell);
-    }
-
-    // A module's view is called through the cells it presents, which its
-    // program yields one by one when it is entered for them.
-    if (options.module && !isFunction && lastResultCells_.size() == 1 &&
-        !lastResultDimensionValues_) {
-      LowerContext ctx(*this);
-      cells = lower::emitViewCells(ctx, lastResultCells_.front());
-    }
-
-    // Halt is a 0-in/0-out terminal. The program's results travel in
-    // resultSlots, not through an operand wing on the Halt.
-    const CellRef haltOp                  = emitOp(OpcodeKind::Halt, "#HALT");
-    const std::optional<CellRef> terminal = haltOp;
+    std::optional<CellRef> terminal;
     std::optional<CellRef> cursor;
     // A module is read through the module ABI, so nothing links it off
     // home: a link to home would put home in its closure (§6.4).
-    std::optional<zigzag::vortex::abi::ModuleBuilder> module;
-    if (options.module)
-      module = recordModule(*options.module, viewFields.value(), cells,
-                            program.arguments());
-    else
-      cursor = linkAsExecutable(entryOp_.value());
+    std::optional<ModuleParts> parts;
+    if (options.module) {
+      parts    = compileModule(program, options, viewFields.value());
+      terminal = parts->halt;
+    } else {
+      compileResult(program);
+      // Halt is a 0-in/0-out terminal. The program's results travel in
+      // resultSlots, not through an operand wing on the Halt.
+      terminal = emitOp(OpcodeKind::Halt, "#HALT");
+      cursor   = linkAsExecutable(entryOp_.value());
+    }
 
     std::string dis = disassemble(entryOp_);
     CompilationResult result{
@@ -1319,7 +1315,10 @@ CompilationResult VPLCompiler::compileOnce(const Program &program,
         .resultEnclosed        = lastResultEnclosed_,
         .resultPrint           = printRequested_,
         .resultDimensionValues = lastResultDimensionValues_,
-        .module                = std::move(module),
+        .module =
+            parts ? std::optional{std::move(parts->module)} : std::nullopt,
+        .leftOut = parts ? std::move(parts->leftOut)
+                         : std::vector<zigzag::vortex::abi::LeftOut>{},
     };
     transaction.commit();
     return result;

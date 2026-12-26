@@ -120,7 +120,7 @@ moduleContext(zigzag::vortex::abi::Runtime &runtime,
   if (!made) return nullptr;
   held->context = std::move(*made);
   auto &worker  = zigzag::vortex::abi::workerOf(*held->context);
-  if (!options.imports.provide(worker.core)) return nullptr;
+  if (!options.imports.provide(worker.vm)) return nullptr;
   return {held, &worker};
 }
 
@@ -194,7 +194,7 @@ compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
   if (options.compileSetup) options.compileSetup(context);
   const bool importing = static_cast<bool>(options.imports.provide);
   if (importing)
-    if (auto provided = options.imports.provide(context.core); !provided)
+    if (auto provided = options.imports.provide(context.vm); !provided)
       return refused(provided.error());
   // compileArtifacts, not plain compile, because a code"..." literal inside a
   // body emits through the expansion's fragment table, and runFile lowers what

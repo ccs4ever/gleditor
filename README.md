@@ -97,7 +97,9 @@ headless execution.
 
 `vquery`, `vpl`, `vprolog`, `vlace`, `vicon` and `vagent` programs can call code written in any of
 the six languages. `--library DIR` finds the module `lib:geo` as `geo` with a language's extension
-in that folder, and `--with lib:geo=FILE` names its file:
+in that folder, and `--with lib:geo=FILE` names its file, or the folder `vqueryc` or `vplc` saved it
+in. Importing a module runs nothing: it gives the definitions of the file, which are its `def`s,
+procedures, clauses, functions, or every name a VPL file sets.
 
 ```sh
 printf 'def pure inc($a: Int): Int := $a + 1;' > geo.vql

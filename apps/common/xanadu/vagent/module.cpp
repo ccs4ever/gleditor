@@ -320,7 +320,7 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   if (!context) return std::unexpected(describe("context", context.error()));
   auto *const vm = *vmSlot;
   if (imports.provide)
-    if (auto provided = imports.provide(vm->core()); !provided)
+    if (auto provided = imports.provide(*vm); !provided)
       return std::unexpected("imports: " + provided.error());
   auto builder = agentModule(compile, image);
   if (!builder) return std::unexpected(describe("module", builder.error()));

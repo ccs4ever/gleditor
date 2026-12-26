@@ -3089,8 +3089,9 @@ This section is normative for the migration. "Current" describes the tree at the
 (`X/vql/compile_call.cpp:1660`), so library mode exports selected named `def`s as `Generator`
 symbols with the `FrameRoutine` convention, and a call returns `Yielded` (§7.6). It may also export
 the whole query as a `GraphEntry`. A lambda is a `ClosureTemplate` whose frame has the same `Stream`
-result port, so a call of it returns `Yielded` as well. `targetLibrary`,
-`CompilationOptions::moduleName`, and `symbolName` are removed (`X/vql/compiler.hpp:156`).
+result port, so a call of it returns `Yielded` as well. A module that does not export the query
+holds none of its code. `targetLibrary`, `CompilationOptions::moduleName`, and `symbolName` are
+removed (`X/vql/compiler.hpp:156`).
 
 **Which defs are exportable.** VQL definitions are source ASTs (`DefDeclaration` in `definitions_`,
 `X/vql/compiler.hpp:999`) that the compiler lowers again at each call site, and a def's free names
@@ -3161,21 +3162,26 @@ opcode subset; a frame-using VQL module is never relabeled runnable.
 
 ### 11.2 VPL
 
-A VPL program exports its result as a `View` symbol (normally `main`), or as `Routine` symbols if a
-later VPL source adds parameterized definitions. `targetLibrary` is removed
-(`X/vpl/compiler.hpp:32`). `CompiledBinding` and `VplView` lower to a `vpl.view` payload block with
-origin, ordered axes, reversed flags, bounds, enclosure, and dependency reference cells. The block
-is a record on VPL's own `d.vpl.view-*` dimensions (`X/vpl/compile_module.cpp`) and is the export's
-definition; it is `required`, so a context registers the schema (`registerPayloadSchemas`) before
-`finish` accepts the module. A dimension-valued result has no cells and is refused by name.
-`initialBindings` are data bindings (`vpl.data-bindings`), not imports. `sys:array` is an ordinary
-dependency. A view's dependencies must be in the module closure, an explicit binding, or a portable
-reference; otherwise promotion refuses. VPL has no source closure or function export, so the ABI
-invents none. `Neg`, `Abs`, and `Not` always carry their operand: a rank operand, an empty one
-included, takes the elementwise rank walk (`lowerMonadicArithmeticOnRank`), whose result is an empty
-rank, and the zero-input scalar forms are refused after OAF-3. Transposed, reversed, bounded,
-enclosed, and ragged views keep their axes and dependencies across module boundaries; an importing
-module never receives a flattened vector or a padded rectangle.
+A VPL program exports every name it sets as itself, and the value it ends with, when its last
+statement sets no name, as `main` or the name `--view` gives. `modulePartsOf`
+(`X/vpl/module_parts.hpp`) splits it: each export is a program of the statements it reads and its
+value, compiled by itself, so entering one runs none of the others. An array is a `View` symbol; a
+name that holds a function in braces, and a program that reads `⍺` or `⍵` unset, is a `Generator`
+over its arguments. An export that does not compile, or holds a dimension, is left out with its
+reason (`CompilationResult::leftOut`), and the module is refused only when none is left.
+`targetLibrary` is removed (`X/vpl/compiler.hpp:32`). `CompiledBinding` and `VplView` lower to a
+`vpl.view` payload block with origin, ordered axes, reversed flags, bounds, enclosure, and
+dependency reference cells. The block is a record on VPL's own `d.vpl.view-*` dimensions
+(`X/vpl/compile_module.cpp`) and is the export's definition; it is `required`, so a context
+registers the schema (`registerPayloadSchemas`) before `finish` accepts the module. A
+dimension-valued result has no cells and is refused by name. `initialBindings` are data bindings
+(`vpl.data-bindings`), not imports. `sys:array` is an ordinary dependency. A view's dependencies
+must be in the module closure, an explicit binding, or a portable reference; otherwise promotion
+refuses. `Neg`, `Abs`, and `Not` always carry their operand: a rank operand, an empty one included,
+takes the elementwise rank walk (`lowerMonadicArithmeticOnRank`), whose result is an empty rank, and
+the zero-input scalar forms are refused after OAF-3. Transposed, reversed, bounded, enclosed, and
+ragged views keep their axes and dependencies across module boundaries; an importing module never
+receives a flattened vector or a padded rectangle.
 
 ### 11.3 VAgent
 
@@ -3334,8 +3340,12 @@ route today; module persistence is a later frontend card. As landed (OAF-17), a 
 `withExports()` emits the stubs and records every op it mints, and `Compiler::moduleOf` builds the
 module, with the `std:goal` generation of the compiling core as its dependency by exact id. A
 program suspended by `goalProduce` holds choice points, whose marks `build` refuses as `OpenScope`:
-that is how a live resume state stays out of a module. A procedure named `main` collides with the
-`main` export and is refused as `DuplicateExport`.
+that is how a live resume state stays out of a module. A `global` is a stub of no arguments over a
+procedure of its own, which works its initial value out once and answers it
+(`X/vicon/compile_globals.cpp`). The variables of a module carry its path in front of their names,
+since its code runs on the cursor of whoever calls it, and a procedure that reads a variable only
+the top of the file sets is refused. A procedure named `main` collides with the `main` export and is
+refused as `DuplicateExport`.
 
 ### 11.5 Vprolog
 
@@ -3351,7 +3361,9 @@ bookkeeping (OAF-16), and `importCells` leaves the rank's tail on a fresh cell o
 since every new Vlog variable is linked at the tail and a link onto a published cell is a write to
 it (§6.4). A query's candidates hold `std:logic`'s own predicates beside the module's, so a user
 predicate with the key of a `std:logic` one (`append/3`) answers once from each; that is existing
-Vlog behaviour, which OAF-17 does not change.
+Vlog behaviour, which OAF-17 does not change. A module is its clauses: `:- import` and
+`:- signature` are the only directives, and any other, such as `:- initialization(main).`, is
+refused in a program and in a module, since neither runs a goal of the file.
 
 OAF-40 adds dynamic predicates (designed in
 [`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md)): `:- dynamic foo/1.` marks a

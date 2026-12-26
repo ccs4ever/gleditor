@@ -53,6 +53,7 @@ public:
   /// predicate's types (signature_terms.hpp), which its module publishes. An
   /// answer it says is a function is one: each clause makes a function of the
   /// goal it ends with there.
+  /// Any other directive refuses with LogicRefusal: no goal of a file runs.
   void compileProgram(const Program &program);
 
   /// Compiles a single fact or rule clause and adds it to the predicate

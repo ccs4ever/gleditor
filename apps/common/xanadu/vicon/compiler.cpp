@@ -78,10 +78,20 @@ void collectProcedureCalls(const Expr &expr, std::vector<std::string> &calls) {
                [&](const Expr &child) { collectProcedureCalls(child, calls); });
 }
 
+/// The variable or function @p expr names, where it is a name or a call.
+std::optional<std::string> readName(const Expr &expr) {
+  if (const auto *name = std::get_if<EIdent>(&expr.node)) return name->name;
+  if (const auto *call = std::get_if<ECall>(&expr.node)) return call->name;
+  return std::nullopt;
+}
+
 std::optional<std::pair<std::string, SourceLocation>>
 recursiveProcedure(const Program &program) {
   std::unordered_set<std::string> declared;
   for (const auto &decl : program.procedures) declared.insert(decl.name);
+  // Reading a global may run its first value, so that counts as a call.
+  std::unordered_set<std::string> globals;
+  for (const auto &decl : program.globals) globals.insert(decl.name);
 
   std::unordered_map<std::string, std::vector<std::string>> graph;
   for (const auto &decl : program.procedures) {
@@ -94,7 +104,25 @@ recursiveProcedure(const Program &program) {
         graph[decl.name].push_back(std::move(name));
       }
     }
+    const auto reads = [&](const Expr &expr) {
+      if (const auto name = readName(expr);
+          name && globals.contains(*name) &&
+          !std::ranges::contains(decl.params, *name))
+        graph[decl.name].push_back(globalReader(*name));
+    };
+    if (decl.body) eachExpression(*decl.body, reads);
+    for (const auto &standard : decl.defaults)
+      if (standard) eachExpression(*standard, reads);
   }
+  for (const auto &decl : program.globals)
+    if (decl.initial)
+      eachExpression(*decl.initial, [&](const Expr &expr) {
+        const auto name = readName(expr);
+        if (name && globals.contains(*name))
+          graph[globalReader(decl.name)].push_back(globalReader(*name));
+        else if (name && declared.contains(*name))
+          graph[globalReader(decl.name)].push_back(*name);
+      });
 
   enum class Visit : std::uint8_t { Active, Complete };
   std::unordered_map<std::string, Visit> visits;
@@ -109,6 +137,9 @@ recursiveProcedure(const Program &program) {
     visits[name] = Visit::Complete;
     return false;
   };
+  for (const auto &decl : program.globals)
+    if (hasCycle(globalReader(decl.name)))
+      return std::pair{globalReader(decl.name), decl.loc};
   for (const auto &decl : program.procedures) {
     if (hasCycle(decl.name)) return std::pair{decl.name, decl.loc};
   }
@@ -284,10 +315,10 @@ std::expected<CellRef, CompileFailure> Compiler::emitExpr(const Expr &e) {
           if (const auto held = delayedName(n.name)) return emitDeliver(*held);
           CellRef tmp = core_.arena().makeCell();
           CellRef res = mintOp(OpcodeKind::Resolve, "VICON_IDENT");
-          core_.bindInput(res, core_.arena().makeCell(n.name));
+          core_.bindInput(res, core_.arena().makeCell(variableName(n.name)));
           core_.bindOutput(res, tmp);
           spin(res, emitDeliver(tmp));
-          return res;
+          return emitEnsured(n.name, res);
         } else if constexpr (std::is_same_v<T, EKeyword>) {
           if (n.name == "null") {
             return emitProduce(plumbing().nullCell);
@@ -483,9 +514,9 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
       return emitBounded(*b.right, res, set);
     }
     CellRef bind = mintOp(OpcodeKind::Bind, "VICON_ASSIGN");
-    core_.bindInput(bind, core_.arena().makeCell(id->name));
+    core_.bindInput(bind, core_.arena().makeCell(variableName(id->name)));
     core_.bindInput(bind, res);
-    spin(bind, emitDeliver(res));
+    spin(bind, emitSettled(id->name, emitDeliver(res)));
     return emitBounded(*b.right, res, bind);
   }
   case EBinary::Op::Pow:
@@ -872,8 +903,8 @@ Compiler::emitCall(const ECall &c, const SourceLocation loc) {
     return fail(CompileError::UnboundIdentifier,
                 "no procedure or builtin named " + c.name, {});
   }
-  const auto params = procParams_[c.name];
-  const CellRef rC  = procResultCells_[c.name];
+  const auto &params = procParams_[c.name];
+  const CellRef rC   = procResultCells_[c.name];
   // The call's produce continuation: copy the procedure's result cell into
   // the caller's produce sink and jump outward.
   const CellRef retCont = emitDeliver(rC);
@@ -902,21 +933,25 @@ Compiler::emitCall(const ECall &c, const SourceLocation loc) {
     if (defaults[i] == nullptr) continue;
     const CellRef value = core_.arena().makeCell();
     const CellRef bind  = mintOp(OpcodeKind::Bind, "VICON_CALL_DEFAULT");
-    core_.bindInput(bind, core_.arena().makeCell(params[i]));
+    core_.bindInput(bind,
+                    core_.arena().makeCell(parameterName(c.name, params[i])));
     core_.bindInput(bind, value);
     spin(bind, tail);
     const bool literal = std::holds_alternative<ELiteral>(defaults[i]->node);
+    const auto outer   = std::exchange(parametersOf_, c.name);
     auto made          = literal ? emitBounded(*defaults[i], value, bind)
                                  : withProduce(value, bind, [&] {
                             return emitDelay(*defaults[i], defaults[i]->loc);
                           });
+    parametersOf_      = outer;
     if (!made) return made;
     tail = *made;
   }
   const std::size_t bound = std::min(params.size(), c.args.size());
   for (std::size_t i = bound; i-- > 0;) {
     CellRef b = mintOp(OpcodeKind::Bind, "VICON_CALL_ARG");
-    core_.bindInput(b, core_.arena().makeCell(params[i]));
+    core_.bindInput(b,
+                    core_.arena().makeCell(parameterName(c.name, params[i])));
     core_.bindInput(b, argCells[i]);
     spin(b, tail);
     tail = b;
@@ -942,11 +977,13 @@ Compiler::resolveImports(const Program &program) {
           std::ranges::any_of(program.procedures, [&](const ProcDecl &proc) {
             return proc.name == name;
           });
-      if (procedure || name == "write")
+      if (procedure || name == "write" || globals_.contains(name))
         return std::unexpected(CompileFailure{
             .code   = CompileError::UnsupportedConstruct,
             .detail = "import of " + name + " from \"" + decl.modulePath +
-                      "\" clashes with the procedure of that name",
+                      "\" clashes with the " +
+                      (globals_.contains(name) ? "global" : "procedure") +
+                      " of that name",
             .loc = decl.loc});
       const abi::CalleeRequest request{.path     = decl.modulePath,
                                        .imported = imported,
@@ -1117,8 +1154,9 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
            {value});
       return value;
     }
+    if (const auto ready = ensuringCall(name)) chain.push_back(*ready);
     emit(OpcodeKind::Resolve, "VICON_CALL_VALUE",
-         {core_.arena().makeCell(name)}, {value});
+         {core_.arena().makeCell(variableName(name))}, {value});
     return value;
   };
 
@@ -1165,7 +1203,7 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
     // reference as what it refers to.
     const std::string name = "#argument " + std::to_string(index + 1);
     emit(OpcodeKind::Bind, "VICON_CALL_ARG",
-         {core_.arena().makeCell(name), cell}, {});
+         {core_.arena().makeCell(variableName(name)), cell}, {});
     return original(read(name));
   };
 
@@ -1371,7 +1409,8 @@ CellRef Compiler::emitExportStub(const ProcDecl &decl) {
   CellRef tail = callGo;
   for (std::size_t i = decl.params.size(); i-- > 0;) {
     const CellRef bind = mintOp(OpcodeKind::Bind, "VICON_CALL_ARG");
-    core_.bindInput(bind, core_.arena().makeCell(decl.params[i]));
+    core_.bindInput(
+        bind, core_.arena().makeCell(parameterName(decl.name, decl.params[i])));
     core_.bindInput(bind, actuals[i]);
     spin(bind, tail);
     tail = bind;
@@ -1392,10 +1431,13 @@ zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
 Compiler::moduleOf(const CompiledProgram &program, std::string path,
                    std::string versionLabel) {
   namespace abi = zigzag::vortex::abi;
-  if (program.exports.empty())
+  if (!exports_)
     return std::unexpected(abi::fault(
         zigzag::vortex::FaultKind::InvalidState,
         "the program was compiled without withExports(), so it has no stubs"));
+  if (program.exports.empty())
+    return std::unexpected(abi::fault(zigzag::vortex::FaultKind::InvalidState,
+                                      "it defines nothing to import"));
   auto made = abi::ModuleBuilder::create(core_, std::move(path),
                                          std::move(versionLabel));
   if (!made) return std::unexpected(std::move(made.error()));
@@ -1517,6 +1559,14 @@ Compiler::compile(const Program &program) {
   imports_.clear();
   importRequests_.clear();
   variables_.clear();
+  globals_.clear();
+  parametersOf_.reset();
+  if (auto checked = checkGlobals(program); !checked)
+    return std::unexpected(checked.error());
+  for (const auto &decl : program.globals) {
+    globals_.emplace(decl.name, &decl);
+    variables_.insert(decl.name);
+  }
   walksStreams_ = !program.imports.empty();
   links_.clear();
   if (auto resolved = resolveImports(program); !resolved)
@@ -1536,6 +1586,11 @@ Compiler::compile(const Program &program) {
   }
   for (const auto &statement : program.statements)
     if (statement) eachExpression(*statement, noteAssigned);
+  for (const auto &decl : program.globals)
+    if (decl.initial) eachExpression(*decl.initial, noteAssigned);
+  if (exports_)
+    if (auto alone = checkStandsAlone(program); !alone)
+      return std::unexpected(alone.error());
 
   // Register signatures first so calls (forward or recursive) can jump
   // through the indirection cell before its value is patched.
@@ -1551,6 +1606,14 @@ Compiler::compile(const Program &program) {
     procResultCells_[decl.name] = core_.arena().makeCell();
     GLEDITOR_LOG_DEBUG("vicon.compile", "registered procedure {}", decl.name);
   }
+  for (const auto &decl : program.globals) {
+    const auto name        = globalReader(decl.name);
+    procTargets_[name]     = mintOp(OpcodeKind::Nop, "VICON_GLOBAL");
+    procResultCells_[name] = core_.arena().makeCell();
+    auto &calls            = procCalls_[name];
+    if (decl.initial) collectProcedureCalls(*decl.initial, calls);
+    if (std::ranges::contains(calls, "write")) procWrites_.insert(name);
+  }
 
   lazy_ = holdsLazyValues(program);
 
@@ -1565,7 +1628,9 @@ Compiler::compile(const Program &program) {
     procRes_                = procResultCells_[decl.name];
     const std::size_t first = minted_.size();
     emitting_               = decl.name;
+    parametersOf_           = decl.name;
     auto body = emitInto(*decl.body, *procRes_, plumbing().retResolve);
+    parametersOf_.reset();
     emitting_.reset();
     procOps_[decl.name] = {first, minted_.size()};
     procRes_.reset();
@@ -1577,6 +1642,10 @@ Compiler::compile(const Program &program) {
     spin(procTargets_[decl.name], *body);
     procEntries_[decl.name] = *body;
   }
+
+  for (const auto &decl : program.globals)
+    if (auto made = emitGlobal(decl); !made)
+      return std::unexpected(made.error());
 
   closeEnds();
   if (auto finished = finishFunctions(); !finished)
@@ -1614,6 +1683,13 @@ Compiler::compile(const Program &program) {
       out.exports.push_back({.name  = decl.name,
                              .entry = emitExportStub(decl),
                              .arity = decl.params.size()});
+    // Another program reads a global by a call of no arguments.
+    for (const auto &decl : program.globals) {
+      ProcDecl reader;
+      reader.name = globalReader(decl.name);
+      out.exports.push_back(
+          {.name = decl.name, .entry = emitExportStub(reader), .arity = 0});
+    }
     out.ops   = minted_;
     out.links = links_;
   }

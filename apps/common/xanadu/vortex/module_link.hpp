@@ -121,6 +121,13 @@ inline constexpr std::string_view kOpenArgument{"_"};
 /// for a list calls instead.
 [[nodiscard]] std::string viewListKey(std::string_view name);
 
+/// A definition of a source file that its module does not export, and why: the
+/// others can still be imported.
+struct LeftOut {
+  std::string name;
+  std::string why;
+};
+
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
 /// (none: nothing is revoked). Unresolved{LinkDetail} for a module that is
 /// unpublished, superseded at its path or revoked; MissingSymbol for a key

@@ -378,6 +378,12 @@ std::expected<Program, ParseFailure> Parser::parseProgram() {
       prog.imports.push_back(std::move(*i));
       break;
     }
+    case TokenKind::Global: {
+      auto declared = parseGlobals();
+      if (!declared) return std::unexpected(declared.error());
+      std::ranges::move(*declared, std::back_inserter(prog.globals));
+      break;
+    }
     default: {
       auto e = parseExpr();
       if (!e) return std::unexpected(e.error());
@@ -764,8 +770,10 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
                 "'import' is only valid at top level", loc);
   case TokenKind::End:
     return perr(ParseError::UnexpectedToken, "'end' without 'procedure'", loc);
-  case TokenKind::Local:
   case TokenKind::Global:
+    return perr(ParseError::UnexpectedToken,
+                "'global' is only valid at top level", loc);
+  case TokenKind::Local:
   case TokenKind::Static:
     return perr(ParseError::Unimplemented,
                 "'" + std::string(t.text) +
@@ -1018,6 +1026,24 @@ std::expected<ImportDecl, ParseFailure> Parser::parseImport() {
   return decl;
 }
 
+std::expected<std::vector<GlobalDecl>, ParseFailure> Parser::parseGlobals() {
+  advance(); // global
+  std::vector<GlobalDecl> out;
+  do {
+    auto name = expect(TokenKind::Identifier, ParseError::UnexpectedToken,
+                       "a name after 'global'");
+    if (!name) return std::unexpected(name.error());
+    auto &decl =
+        out.emplace_back(std::string{name->text}, ExprPtr{}, name->loc);
+    if (accept(TokenKind::Assign)) {
+      auto e = parseExpr();
+      if (!e) return std::unexpected(e.error());
+      decl.initial = std::move(*e);
+    }
+  } while (accept(TokenKind::Comma));
+  return out;
+}
+
 std::expected<ProcDecl, ParseFailure> Parser::parseProcedure() {
   const SourceLocation loc = peek().loc;
   advance(); // procedure
@@ -1061,8 +1087,7 @@ std::expected<ProcDecl, ParseFailure> Parser::parseProcedure() {
     if (at(TokenKind::EndOfFile)) {
       return perr(ParseError::MissingEnd, "'end' to close procedure", loc);
     }
-    if (at(TokenKind::Local) || at(TokenKind::Global) ||
-        at(TokenKind::Static)) {
+    if (at(TokenKind::Local) || at(TokenKind::Static)) {
       // ProcDecl carries no declaration list, so these cannot be
       // represented — a named refusal, not a silent drop.
       return perr(ParseError::Unimplemented,

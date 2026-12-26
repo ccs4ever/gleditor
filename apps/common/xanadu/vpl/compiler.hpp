@@ -29,6 +29,7 @@
 #include <set>
 
 #include "common/xanadu/vpl/ast.hpp"
+#include "common/xanadu/vpl/module_parts.hpp"
 #include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vpl/view.hpp"
 
@@ -70,7 +71,8 @@ struct CompilationOptions {
   struct ModuleBuild {
     std::string path;
     std::string version{"1"};
-    /// The View export's name.
+    /// What the value the program ends with is exported as. Every name the
+    /// program sets is exported as itself.
     std::string view{"main"};
   };
 
@@ -125,6 +127,8 @@ struct CompilationResult {
   /// The module CompilationOptions::module asked for, recorded and not yet
   /// built.
   std::optional<zigzag::vortex::abi::ModuleBuilder> module{};
+  /// The names the program sets that the module does not export, with why.
+  std::vector<zigzag::vortex::abi::LeftOut> leftOut{};
 };
 
 /// The Generator a module exports beside its view, so that a call can read
@@ -239,23 +243,38 @@ private:
 
   // Library / Executable structure emission
   zigzag::CellRef linkAsExecutable(zigzag::CellRef entryOp);
-  /// Records the module: the result as a View whose definition is its
-  /// `vpl.view` record, and every op.
-  zigzag::vortex::abi::ModuleBuilder
-  recordModule(const CompilationOptions::ModuleBuild &build,
-               const ViewPayloadDimensions &fields,
-               const std::optional<ViewCells> &cells,
-               std::span<const ProgramArgument> arguments);
-  void recordView(zigzag::vortex::abi::ModuleBuilder &builder,
-                  const CompilationOptions::ModuleBuild &build,
+  /// Forgets what an earlier program, or an earlier export of this one, left
+  /// here, and gives the names their first values.
+  void start(const CompilationOptions &options);
+  /// Compiles @p program and records what it answers as the last result.
+  void compileResult(const Program &program);
+  struct ModuleParts {
+    zigzag::vortex::abi::ModuleBuilder module;
+    /// The Halt of the last export.
+    zigzag::CellRef halt;
+    std::vector<zigzag::vortex::abi::LeftOut> leftOut;
+  };
+  /// Compiles each export of @p program (modulePartsOf) by itself, so that a
+  /// call of one runs none of the others, and records the module: a value as a
+  /// View whose definition is its `vpl.view` record, a function as a
+  /// Generator, and every op.
+  ModuleParts compileModule(const Program &program,
+                            const CompilationOptions &options,
+                            const ViewPayloadDimensions &fields);
+  /// One export: the cells a call reads, and its Halt.
+  std::pair<ViewCells, zigzag::CellRef> compilePart(const ModulePart &part);
+  void recordPart(zigzag::vortex::abi::ModuleBuilder &builder,
+                  const ModulePart &part, const ViewCells &cells,
                   const ViewPayloadDimensions &fields);
+  void recordView(zigzag::vortex::abi::ModuleBuilder &builder,
+                  const std::string &name, const ViewPayloadDimensions &fields);
   /// One attempt at compile(), which leaves out the versions of a function
   /// that are in skippedVersions_.
   CompilationResult compileOnce(const Program &program,
                                 const CompilationOptions &options);
   /// The program as a function of its arguments, one version for each shape
   /// of them.
-  ViewCells compileFunction(const Program &program);
+  ViewCells compileFunction(const std::string &name, const Program &program);
   /// The function @p name, which the program writes in braces, for a call with
   /// @p arguments or, without them, with as many as it reads.
   zigzag::CellRef compileWritten(const std::string &name,

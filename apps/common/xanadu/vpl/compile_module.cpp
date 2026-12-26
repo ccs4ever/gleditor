@@ -6,6 +6,7 @@
  *        travel as cells and references and are never flattened.
  */
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -18,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/assembly_transaction.hpp"
 #include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
@@ -80,41 +82,64 @@ void registerPayloadSchemas(abi::Runtime &runtime) {
   runtime.registerPayloadSchema(std::string{kViewPayload}, kViewPayloadVersion);
 }
 
-abi::ModuleBuilder
-VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
-                          const ViewPayloadDimensions &fields,
-                          const std::optional<ViewCells> &cells,
-                          const std::span<const ProgramArgument> arguments) {
+std::pair<ViewCells, CellRef> VPLCompiler::compilePart(const ModulePart &part) {
+  const auto cells = [&] {
+    if (!part.program.arguments().empty())
+      return compileFunction(part.name, part.program);
+    compileResult(part.program);
+    if (lastResultDimensionValues_)
+      throw std::invalid_argument(
+          "a dimension value is compile-time structure with no cells to export "
+          "as a view");
+    if (lastResultCells_.size() != 1)
+      throw std::invalid_argument("a VPL module exports exactly one result");
+    LowerContext ctx(*this);
+    return lower::emitViewCells(ctx, lastResultCells_.front());
+  }();
+  return {cells, emitOp(zigzag::vortex::OpcodeKind::Halt, "#HALT")};
+}
+
+VPLCompiler::ModuleParts
+VPLCompiler::compileModule(const Program &program,
+                           const CompilationOptions &options,
+                           const ViewPayloadDimensions &fields) {
+  const auto &build = *options.module;
+  const auto parts  = modulePartsOf(program, build.view);
   auto builder =
       checked(abi::ModuleBuilder::create(core_, build.path, build.version));
-  if (arguments.empty()) recordView(builder, build, fields);
-  if (cells) {
-    for (const CellRef op : cells->ops) checked(builder.addOp(op));
-    const auto halt      = checked(builder.addDefinition(cells->halt));
-    const auto out       = checked(builder.addDefinition(cells->out));
-    const auto signature = signatureOf(arguments);
-    const auto generate  = [&](std::string key, const CellRef entry) {
-      checked(builder.addExport(
-          {.key        = std::move(key),
-            .kind       = abi::SymbolKind::Generator,
-            .definition = checked(builder.addDefinition(entry)),
-            .routine =
-               abi::RoutineDescriptor{
-                    .convention = abi::CallConvention::WingRoutine,
-                    .parameters =
-                       std::vector<abi::FormalParameter>(arguments.size()),
-                    .results      = {abi::ResultPort{}},
-                    .captures     = {},
-                    .namedActuals = abi::NamedActuals::Refuse,
-                    .yield = abi::YieldPoint{.haltOp = halt, .outCell = out}},
-            .payloads =
-               signature ? std::vector{abi::signaturePayload(core_, *signature)}
-                          : std::vector<abi::PayloadBlock>{}}));
-    };
-    generate(arguments.empty() ? abi::viewCellsKey(build.view) : build.view,
-             cells->entry);
-    generate(abi::viewListKey(build.view), cells->listEntry);
+  std::optional<CellRef> halt;
+  std::vector<abi::LeftOut> leftOut;
+  const bool terms = mayHoldTerms_;
+  for (const auto &part : parts) {
+    mayHoldTerms_      = terms || !part.program.arguments().empty();
+    const auto opCount = allOps_.size();
+    const auto sites   = std::ssize(pendingLinkSites_);
+    // Repeated while a version of a function has no meaning (compile).
+    std::optional<std::pair<ViewCells, CellRef>> compiled;
+    for (bool again = true; std::exchange(again, false);) {
+      zigzag::vortex::AssemblyTransaction attempt(vm_);
+      start(options);
+      try {
+        compiled = compilePart(part);
+        attempt.commit();
+      } catch (const std::exception &error) {
+        refusal_ = error.what();
+        allOps_.resize(opCount);
+        pendingLinkSites_.erase(std::next(pendingLinkSites_.begin(), sites),
+                                pendingLinkSites_.end());
+        again = !version_.empty() && skippedVersions_.insert(version_).second;
+      }
+    }
+    if (compiled) {
+      recordPart(builder, part, compiled->first, fields);
+      halt = compiled->second;
+    } else {
+      // The others can still be called.
+      leftOut.push_back({.name = part.name, .why = refusal_});
+    }
   }
+  version_.clear();
+  if (!halt) throw std::invalid_argument(leftOut.front().why);
   // Each imported verb's call is a LinkedCall whose holder names a binding
   // row of its dependency (OAF-23): one dependency per module, one binding
   // per distinct export, then a link site per call.
@@ -136,18 +161,46 @@ VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
     checked(
         builder.addLinkSite(site.holder, site.id, abi::ExportKey{site.key}));
   for (const CellRef op : allOps_) checked(builder.addOp(op));
-  return builder;
+  return {.module  = std::move(builder),
+          .halt    = *halt,
+          .leftOut = std::move(leftOut)};
+}
+
+void VPLCompiler::recordPart(abi::ModuleBuilder &builder,
+                             const ModulePart &part, const ViewCells &cells,
+                             const ViewPayloadDimensions &fields) {
+  const auto &arguments = part.program.arguments();
+  if (arguments.empty()) recordView(builder, part.name, fields);
+  for (const CellRef op : cells.ops) checked(builder.addOp(op));
+  const auto halt      = checked(builder.addDefinition(cells.halt));
+  const auto out       = checked(builder.addDefinition(cells.out));
+  const auto signature = signatureOf(arguments);
+  const auto generate  = [&](std::string key, const CellRef entry) {
+    checked(builder.addExport(
+        {.key        = std::move(key),
+          .kind       = abi::SymbolKind::Generator,
+          .definition = checked(builder.addDefinition(entry)),
+          .routine =
+             abi::RoutineDescriptor{
+                  .convention = abi::CallConvention::WingRoutine,
+                  .parameters =
+                     std::vector<abi::FormalParameter>(arguments.size()),
+                  .results      = {abi::ResultPort{}},
+                  .captures     = {},
+                  .namedActuals = abi::NamedActuals::Refuse,
+                  .yield = abi::YieldPoint{.haltOp = halt, .outCell = out}},
+          .payloads = signature
+                          ? std::vector{abi::signaturePayload(core_, *signature)}
+                          : std::vector<abi::PayloadBlock>{}}));
+  };
+  generate(arguments.empty() ? abi::viewCellsKey(part.name) : part.name,
+           cells.entry);
+  generate(abi::viewListKey(part.name), cells.listEntry);
 }
 
 void VPLCompiler::recordView(abi::ModuleBuilder &builder,
-                             const CompilationOptions::ModuleBuild &build,
+                             const std::string &name,
                              const ViewPayloadDimensions &fields) {
-  if (lastResultDimensionValues_)
-    throw std::invalid_argument(
-        "a dimension value is compile-time structure with no cells to export "
-        "as a view");
-  if (lastResultCells_.size() != 1)
-    throw std::invalid_argument("a VPL module exports exactly one result");
   auto &arena      = core_.arena();
   const auto &dims = core_.dims();
   const auto link  = [&](const CellRef from, const zigzag::DimRef dim,
@@ -191,7 +244,7 @@ void VPLCompiler::recordView(abi::ModuleBuilder &builder,
 
   const auto entry = checked(builder.addDefinition(record));
   checked(
-      builder.addExport({.key        = build.view,
+      builder.addExport({.key        = name,
                          .kind       = abi::SymbolKind::View,
                          .definition = entry,
                          .payloads = {{.namespaceId = std::string{kViewPayload},
@@ -258,7 +311,8 @@ WrittenAnswers VPLCompiler::compileVersions(
   return out;
 }
 
-ViewCells VPLCompiler::compileFunction(const Program &program) {
+ViewCells VPLCompiler::compileFunction(const std::string &name,
+                                       const Program &program) {
   std::vector<std::string> names;
   // The arguments that may each be one value or a list.
   std::vector<std::size_t> shaped;
@@ -268,7 +322,7 @@ ViewCells VPLCompiler::compileFunction(const Program &program) {
   }
   LowerContext ctx(*this);
   lower::FunctionBody body(ctx, names.size());
-  std::ignore = compileVersions("", body, names, shaped, [&] {
+  std::ignore = compileVersions(name, body, names, shaped, [&] {
     const auto result = compileProgram(program);
     if (!result || lastResultDimensionValues_)
       throw std::invalid_argument("a VPL function answers an array");

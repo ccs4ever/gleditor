@@ -37,6 +37,7 @@
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 namespace argparse {
@@ -94,7 +95,8 @@ takeModuleOptions(std::vector<std::string> &arguments);
 class ModuleHost {
 public:
   /// Refuses a `--with` that is not `path=file`, names a file that is not
-  /// there, repeats a path or names no language by its extension, and a
+  /// there or a folder with no module saved in it, repeats a path or names no
+  /// language by its extension, and a
   /// `--library` that is not a directory, or a `--grant` that is not
   /// `path=service`.
   [[nodiscard]] static std::expected<std::unique_ptr<ModuleHost>, std::string>
@@ -144,10 +146,17 @@ private:
   [[nodiscard]] std::expected<void, std::string>
   build(const std::string &path, ModuleLanguage language,
         const std::string &source, const std::vector<std::string> &imports);
+  /// Publishes the module at @p path from the store in @p folder, where it was
+  /// saved.
+  [[nodiscard]] std::expected<void, std::string>
+  takeSaved(const std::string &path, const std::filesystem::path &folder);
   /// Copies the module at @p path and every module it depends on, already
   /// provided here, onto @p core.
   [[nodiscard]] std::expected<void, std::string>
   copyTo(const std::string &path, zigzag::vortex::VortexCore &core) const;
+  /// Tells @p vm, whose programs may import the modules provided so far, what
+  /// each does not export and why.
+  void tellLeftOut(zigzag::vortex::VortexVM &vm) const;
   /// Whether the context has a module at @p path.
   [[nodiscard]] bool has(const std::string &path) const;
 
@@ -156,6 +165,8 @@ private:
   /// The services each module path was granted by name. A module that asks
   /// for anything else is refused it.
   std::set<std::pair<std::string, std::string>> grants_;
+  /// The definitions each module does not export, by its path, with why.
+  std::map<std::string, std::vector<zigzag::vortex::abi::LeftOut>> leftOut_;
   /// The id of each module built here, by its path.
   std::map<std::string, zigzag::vortex::abi::ModuleId> provided_;
   EngineLimits limits_;

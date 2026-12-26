@@ -166,7 +166,8 @@ struct CompilationOptions {
     /// def must be frame-eligible and closed; any other is refused by name.
     std::vector<std::string> definitions;
     /// Also export the whole query as the GraphEntry `main`, whose outputs
-    /// are the result slots.
+    /// are the result slots. Without it the module holds no code of the query,
+    /// which no importer could reach.
     bool entry{false};
   };
 
@@ -1450,6 +1451,21 @@ private:
   zigzag::CellRef compileShapePredicateImpl(const ShapeLiteral &shape,
                                             zigzag::CellRef candidate);
 };
+
+/// A module of every def of a query that can be one, and why the others cannot.
+struct DefinitionsModule {
+  /// The compilation of the module, or the first refusal when no def can be
+  /// exported.
+  CompilationResult compiled;
+  std::vector<zigzag::vortex::abi::LeftOut> leftOut;
+};
+/// Compiles the defs of @p query as the module @p path; the query itself is no
+/// part of it. A def that captures from its call sites, say, is left out and
+/// the rest are exported.
+[[nodiscard]] DefinitionsModule
+compileDefinitions(VQLCompiler &compiler, const QueryExpression &query,
+                   const std::string &path, const std::string &version,
+                   CompilationOptions options = {});
 
 } // namespace xanadu::vql
 

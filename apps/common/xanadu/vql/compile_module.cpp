@@ -364,4 +364,31 @@ VQLCompiler::recordModule(const CompilationOptions &options,
   return builder;
 }
 
+DefinitionsModule compileDefinitions(VQLCompiler &compiler,
+                                     const QueryExpression &query,
+                                     const std::string &path,
+                                     const std::string &version,
+                                     CompilationOptions options) {
+  const auto compile = [&](std::vector<std::string> names) {
+    options.module = CompilationOptions::ModuleBuild{
+        .path = path, .version = version, .definitions = std::move(names)};
+    return compiler.compile(query, options);
+  };
+  std::vector<std::string> names;
+  for (const auto &definition : query.defs) names.push_back(definition.name);
+  DefinitionsModule out{.compiled = compile(names), .leftOut = {}};
+  if (out.compiled.success) return out;
+  // One that cannot be exported keeps the others from being, so each is tried
+  // by itself.
+  std::erase_if(names, [&](const std::string &name) {
+    auto alone = compile({name});
+    if (!alone.success)
+      out.leftOut.push_back(
+          {.name = name, .why = std::move(alone.errorMessage)});
+    return !alone.success;
+  });
+  if (!names.empty()) out.compiled = compile(names);
+  return out;
+}
+
 } // namespace xanadu::vql

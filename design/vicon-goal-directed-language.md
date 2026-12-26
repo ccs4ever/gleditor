@@ -363,6 +363,30 @@ rules, and `d.x`, `-d.x` and `~d.x` as values, are in
 there makes a shape for each result, so `every holds(c, { +d.step: 1 to 3 })` tests three. A line
 that begins with a signed dimension begins a new statement. A variable may be called `d`.
 
+### 5.7 `global`
+
+```icon
+global base := 40, count
+procedure add(n) base + n end
+procedure tick() count := count + 1 end
+```
+
+`global`, at the top of a file, declares variables that every procedure of the file reads and sets,
+and that a module gives its importers as calls of no arguments (`base()`). An initial value is
+worked out where the variable is first read, once, with only its first result, so a file that
+another program imports runs nothing until one of its names is used. One given no initial value is
+`false` until it is set, which arithmetic reads as 0. An assignment before the first read takes the
+place of the initial value, which is then never worked out. Initial values may read each other; a
+circle is refused by name.
+
+A parameter belongs to its procedure: one that the procedure calls may have a parameter of the same
+name, and neither sees the other's.
+
+A variable that a statement at the top of the file sets, without `global`, belongs to the file run
+as a program. Procedures see it there. In a module no such statement runs, so a procedure that reads
+one it does not set itself is refused, with the `global` line to write. A module's variables are its
+own: neither its importer nor another module sees them, whatever they are called.
+
 ______________________________________________________________________
 
 ## 6. String scanning

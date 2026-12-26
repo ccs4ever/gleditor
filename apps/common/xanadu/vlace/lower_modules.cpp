@@ -10,6 +10,7 @@
  * compiles into; nothing is matched by a prefix or found by a first match.
  */
 #include <algorithm>
+#include <format>
 #include <map>
 #include <set>
 #include <string>
@@ -256,6 +257,34 @@ std::vector<abi::ImportedName> bindingsOf(const ImportDecl &decl,
       decl.names, std::back_inserter(out),
       [&](const abi::ImportedName &listed) { return listed.name == name; });
   return out;
+}
+
+/// The refusal of @p decl when it gives two exports one name, which would leave
+/// one of them unread.
+std::optional<EvalError> namedTwice(const ImportDecl &decl) {
+  std::map<std::string_view, std::string_view> given;
+  for (const auto &listed : decl.names)
+    if (const auto [at, fresh] = given.try_emplace(listed.local, listed.name);
+        !fresh && at->second != listed.name)
+      return EvalError{
+          .code   = CompileError::UnexpectedToken,
+          .detail = std::format("the import of \"{}\" calls both {} and {} {}",
+                                decl.modulePath, at->second, listed.name,
+                                listed.local),
+          .loc    = {}};
+  return std::nullopt;
+}
+
+/// The refusal of an import of @p name, which the module at @p path has not.
+EvalError notExported(const zigzag::vortex::VortexVM &vm,
+                      const std::string &path, const std::string &name) {
+  const auto why = vm.whyLeftOut(path, name);
+  return EvalError{
+      .code   = CompileError::UnboundIdentifier,
+      .detail = why ? std::format("module \"{}\" does not export {}: {}", path,
+                                  name, *why)
+                    : std::format("module \"{}\" exports no {}", path, name),
+      .loc    = {}};
 }
 
 /// @p target's callee for the import @p imported of @p path.
@@ -926,16 +955,8 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
   auto info = abi::readModuleInfo(ctx.vm(), *dims, *module);
   if (!info) return std::unexpected(moduleError(info.error(), loc));
 
-  // Two exports under one name would leave one of them unread.
-  std::map<std::string_view, std::string_view> given;
-  for (const auto &listed : d.names)
-    if (const auto [at, fresh] = given.try_emplace(listed.local, listed.name);
-        !fresh && at->second != listed.name)
-      return fail(CompileError::UnexpectedToken,
-                  "the import of \"" + d.modulePath + "\" calls both " +
-                      std::string{at->second} + " and " + listed.name + " " +
-                      listed.local,
-                  loc);
+  if (auto refusal = namedTwice(d))
+    return fail(refusal->code, std::move(refusal->detail), loc);
 
   std::set<std::string, std::less<>> boundNames;
   struct Binding {
@@ -1116,10 +1137,10 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
     boundNames.insert(imported.local);
   }
   for (const auto &listed : d.names)
-    if (!boundNames.contains(listed.local))
-      return fail(CompileError::UnboundIdentifier,
-                  "module \"" + d.modulePath + "\" exports no " + listed.name,
-                  loc);
+    if (!boundNames.contains(listed.local)) {
+      auto refusal = notExported(ctx.vm(), d.modulePath, listed.name);
+      return fail(refusal.code, std::move(refusal.detail), loc);
+    }
   return {};
 }
 
@@ -1351,9 +1372,17 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
                              : std::optional<CellRef>{};
     // Without its module the names it gives would read as unbound.
     if (!module) return std::unexpected(unknownModule(import->modulePath, {}));
-    // A name that is not there is lowering's to refuse, by name.
     const auto info = abi::readModuleInfo(vm_, *dims, *module);
     if (!info) continue;
+    if (auto refusal = namedTwice(*import))
+      return std::unexpected(*std::move(refusal));
+    // Its uses would read as unbound names.
+    for (const auto &listed : import->names)
+      if (std::ranges::none_of(info->exports, [&](const auto &exported) {
+            return importedNameOf(*info, exported) == listed.name;
+          }))
+        return std::unexpected(
+            notExported(vm_, import->modulePath, listed.name));
     for (const auto &exported : info->exports) {
       const auto name = importedNameOf(*info, exported);
       if (!name) continue;

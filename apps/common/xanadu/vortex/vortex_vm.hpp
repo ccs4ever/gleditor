@@ -16,6 +16,7 @@
 #include <expected>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -915,6 +916,22 @@ public:
 
   [[nodiscard]] VortexCore &core() noexcept { return core_; }
   [[nodiscard]] const VortexCore &core() const noexcept { return core_; }
+
+  // -- What an importer is told
+  // ------------------------------------------------
+  /// Notes why the module at @p path has no export @p name, which its source
+  /// defines, for the compiler that links against it here.
+  VortexVM *noteLeftOut(std::string path, std::string name, std::string why) {
+    leftOut_.insert_or_assign({std::move(path), std::move(name)},
+                              std::move(why));
+    return this;
+  }
+  [[nodiscard]] std::optional<std::string>
+  whyLeftOut(const std::string &path, const std::string &name) const {
+    const auto found = leftOut_.find({path, name});
+    if (found == leftOut_.end()) return std::nullopt;
+    return found->second;
+  }
 
   // -- Program Assembly Helpers -----------------------------------------------
   CellRef mintOpcode(OpcodeKind op, std::string_view label = {});
@@ -1937,6 +1954,8 @@ private:
   /// what this VM installed — a second VM over the same core that
   /// never installed leaves the first's guard in place.
   bool guardInstalled_{false};
+  /// Module path and name to why the module does not export it (noteLeftOut).
+  std::map<std::pair<std::string, std::string>, std::string> leftOut_;
 };
 
 } // namespace zigzag::vortex

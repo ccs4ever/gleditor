@@ -1595,7 +1595,9 @@ which a link to such an export was refused.
 `vicon`, `vprolog`, `vagent`) one runtime with `ext.linked-calls` enabled, one context whose VM the
 program runs on, and the sources of its imports:
 
-- `--with PATH=FILE` (repeatable) names the source file of the module at `PATH`.
+- `--with PATH=FILE` (repeatable) names the source file of the module at `PATH`, or the folder that
+  `vqueryc` or `vplc` saved it in with `--module PATH -o FOLDER`. A saved module has its text in the
+  permascroll of whoever saved it, like every store, and is read where that is.
 - `--library DIR` (repeatable) finds `lib:a/b` as `DIR/a/b` with the extension of one of the six
   languages (`.vql`, `.vpl`, `.vlace`, `.icn` or `.vicon`, `.pl` or `.vlog`, `.vagent`). The part up
   to the colon says whose module it is and is not looked up. A path never leaves its folder, and two
@@ -1606,15 +1608,16 @@ program runs on, and the sources of its imports:
 Before a program compiles, the modules it imports are built, each after the modules it imports
 itself; a circle is refused with its whole path. A module compiles in a context of its own over
 copies of its dependencies and is finished into the program's, so neither shares a compiler's
-tables. A VQL file exports every `def` that can be exported, a VPL file its value as `main`, and a
-VAgent file's `module` line has to agree with the path. `vagent run` gives each actor a module
-context over its lineage (`ActorOptions::makeContext`) with the same modules, and makes their
-scratch instances ready before each turn. The context never reclaims cells
-(`ContextOptions::hostUsesArena`), because the compilers and plain runs that share its arena keep
-cells that no handle names. A program given neither option runs in the same kind of context, so it
-can still import the `std:` modules, and an import of any other says which options there are. The
-desktop app's Vortex host (`VortexHost`) is not one of these programs yet: it still needs a setting
-for the folder and a way to ask for a grant.
+tables. A VQL file exports every `def` that can be exported, a VPL file every name it sets and the
+value it ends with as `main`, and a VAgent file's `module` line has to agree with the path. An
+import of a definition that its module had to leave out is refused with the reason
+(`VortexVM::whyLeftOut`). `vagent run` gives each actor a module context over its lineage
+(`ActorOptions::makeContext`) with the same modules, and makes their scratch instances ready before
+each turn. The context never reclaims cells (`ContextOptions::hostUsesArena`), because the compilers
+and plain runs that share its arena keep cells that no handle names. A program given neither option
+runs in the same kind of context, so it can still import the `std:` modules, and an import of any
+other says which options there are. The desktop app's Vortex host (`VortexHost`) is not one of these
+programs yet: it still needs a setting for the folder and a way to ask for a grant.
 
 **Calls from under a guard** (found and lifted 2026-12-24). A VQL `def` with a typed parameter keeps
 a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an
@@ -1652,11 +1655,13 @@ and `for` read, and any other in a `Cell`. `std:term` takes a term apart and mak
 `arity`, `arg`, `args`, `make`, `list`) for the languages with no syntax for it. An unbound variable
 inside a term goes through VLACE as it is; VLACE can pass it on and not look inside.
 
-**What a VPL and a VLACE module export** (amended 2026-12-24). A VPL program that reads `⍺` or `⍵`
-at its top level before it sets them is a function of them, exported as `main`. A view has a second
-generator beside `main.cells`, `main.list`, which answers the whole view as one nested list; an
-import whose signature answers a list calls it. A VLACE constant is a function of no arguments, read
-from the calling instance's own copy.
+**What a VPL and a VLACE module export** (amended 2026-12-24 and 2026-12-26). Every name a VPL
+program sets is an export, a function in braces as a function of its `⍺` and `⍵`, and a last
+statement that sets no name is exported as `main`. What an export reads of `⍺` or `⍵` at the top
+level before the program sets them is an argument of it. A view has a second generator beside
+`main.cells`, `main.list`, which answers the whole view as one nested list; an import whose
+signature answers a list calls it. A VLACE constant is a function of no arguments, read from the
+calling instance's own copy.
 
 **Agents** (amended 2026-12-24). A call in an agent's condition is kept out of the run by a
 `Collect` limited to one answer, so what the callee changed is undone and the condition stays pure.

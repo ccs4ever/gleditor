@@ -1,0 +1,288 @@
+/**
+ * @file module_definitions_test.cpp
+ * @brief A module is the definitions of its file: importing one runs nothing,
+ *        each language exports every definition it can, and one that it cannot
+ *        is refused with the reason
+ *        (design/vortex-module-abi-extensions.md §9.3). The calls run the
+ *        real programs under build/ as child processes.
+ */
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "../support/program_run.hpp"
+#include "common/xanadu/vpl/module_parts.hpp"
+#include "common/xanadu/vpl/parser.hpp"
+
+namespace {
+
+using testing::AllOf;
+using testing::ElementsAre;
+using testing::HasSubstr;
+using testing::Not;
+
+class ModuleDefinitionsTest : public test_support::ProgramTest {
+protected:
+  /// What a VQL program that imports @p names from `lib:it` answers for
+  /// @p query.
+  [[nodiscard]] std::string ask(const std::string &names,
+                                const std::string &query) const {
+    return run("vquery", fromLibrary() + " -f",
+               "import \"lib:it\" (" + names + "); " + query)
+        .output;
+  }
+  /// What a Vicon program of @p body that imports @p names prints.
+  [[nodiscard]] std::string icon(const std::string &names,
+                                 const std::string &body) const {
+    return run("vicon", fromLibrary(),
+               "import \"lib:it\" (" + names + ")\n" + body + "\n")
+        .output;
+  }
+};
+
+// -- VPL ----------------------------------------------------------------------
+
+constexpr std::string_view kVplFile = "base ← 40\n"
+                                      "inc ← {⍵ + 1}\n"
+                                      "plus ← {⍺ + ⍵ × base}\n"
+                                      "alias ← inc\n"
+                                      "twice ← {⍺⍺ ⍺⍺ ⍵}\n"
+                                      "list ← ⍳3\n"
+                                      "total ← +/ list\n"
+                                      "axis ← d.1\n"
+                                      "wrong ← nosuch + 1\n"
+                                      "shifted ← ⍵ + base\n"
+                                      "base ← base + 2\n"
+                                      "base + 1\n";
+
+TEST_F(ModuleDefinitionsTest, AVplFileExportsEveryNameItSets) {
+  add("it.vpl", kVplFile);
+  EXPECT_EQ(ask("inc", "inc(41)"), "42\n");
+  // A name keeps the value it had where the function was written.
+  EXPECT_EQ(ask("plus", "plus(2, 1)"), "42\n");
+  EXPECT_EQ(ask("alias", "alias(41)"), "42\n");
+  EXPECT_EQ(ask("total", "total()"), "6\n");
+  EXPECT_EQ(ask("shifted", "shifted(2)"), "42\n");
+  // A name set twice is what the file leaves in it.
+  EXPECT_EQ(ask("base", "base()"), "42\n");
+  EXPECT_EQ(ask("main", "main()"), "43\n");
+  EXPECT_EQ(icon("inc, twice", "twice(inc, 40)"), "42\n");
+}
+
+TEST_F(ModuleDefinitionsTest, EveryLanguageCallsAFunctionAVplFileNames) {
+  add("it.vpl", kVplFile);
+  EXPECT_EQ(icon("inc", "inc(41)"), "42\n");
+  EXPECT_THAT(
+      run("vlace", fromLibrary(), "import \"lib:it\" (inc);\ninc 41\n").output,
+      HasSubstr("42"));
+  EXPECT_EQ(
+      run("vpl", fromLibrary(), "import 'lib:it' (inc base)\n(inc 41), base\n")
+          .output,
+      "42 42\n");
+  EXPECT_THAT(run("vprolog", fromLibrary() + " -e 'ask(Y).'",
+                  ":- import(\"lib:it\", [inc]).\nask(Y) :- inc(41, Y).\n")
+                  .output,
+              HasSubstr("Y = 42."));
+  EXPECT_THAT(run("vagent", fromLibrary() + " run",
+                  "module app:ask\nimport lib:it (inc)\nagent Ask {\n"
+                  "  var found: Int := 0\n"
+                  "  on Initialize { found := inc(41) }\n}\n")
+                  .output,
+              HasSubstr("var found = 42"));
+}
+
+TEST_F(ModuleDefinitionsTest, AVplNameSetsNothingInItsCaller) {
+  add("it.vpl", kVplFile);
+  EXPECT_EQ(icon("base as held, plus", "base := 7\nn := held()\nplus(base, n)"),
+            "1687\n");
+}
+
+TEST_F(ModuleDefinitionsTest, AVplNameThatCannotBeExportedSaysWhy) {
+  add("it.vpl", kVplFile);
+  EXPECT_THAT(ask("axis", "axis()"),
+              AllOf(HasSubstr("does not export axis"), HasSubstr("dimension")));
+  EXPECT_THAT(ask("wrong", "wrong()"),
+              AllOf(HasSubstr("does not export wrong"), HasSubstr("nosuch")));
+  EXPECT_THAT(
+      run("vlace", fromLibrary(), "import \"lib:it\" (axis);\naxis\n").output,
+      AllOf(HasSubstr("does not export axis"), HasSubstr("dimension")));
+}
+
+TEST_F(ModuleDefinitionsTest, AVplFileOfDefinitionsHasNoMain) {
+  add("it.vpl", "inc ← {⍵ + 1}\n");
+  EXPECT_EQ(ask("inc", "inc(41)"), "42\n");
+  EXPECT_THAT(ask("main", "main()"), HasSubstr("exports no main"));
+  add("it.vpl", "main ← 3\nmain + 1\n");
+  EXPECT_THAT(ask("main", "main()"), HasSubstr("give the name another one"));
+}
+
+/// The parts of @p source, each as its name and how many statements and
+/// arguments it has.
+std::vector<std::string> partsOf(const std::string_view source) {
+  std::vector<std::string> out;
+  const auto file = xanadu::vpl::Parser(source).parseProgram();
+  for (const auto &part : xanadu::vpl::modulePartsOf(*file, "main"))
+    out.push_back(part.name + " " +
+                  std::to_string(part.program.expressions().size()) + " " +
+                  std::to_string(part.program.arguments().size()));
+  return out;
+}
+
+TEST(VplModulePartsTest, EachExportHoldsOnlyWhatItReads) {
+  EXPECT_THAT(partsOf("a ← 1\nb ← 2\nc ← a + 1\nc"),
+              ElementsAre("a 2 0", "b 2 0", "c 3 0", "main 3 0"));
+  // An assignment inside an expression sets a name too.
+  EXPECT_THAT(partsOf("x ← 1 + y ← 2"), ElementsAre("x 2 0", "y 2 0"));
+  EXPECT_THAT(partsOf("f ← {⍺ + ⍵ × n}\nn ← 3"), ElementsAre("f 1 2", "n 2 0"));
+  EXPECT_THAT(partsOf("n ← 3\nf ← {⍵ × n}\nn ← 4"),
+              ElementsAre("n 2 0", "f 2 1"));
+  // The file's own argument is not the one in the braces.
+  EXPECT_THAT(partsOf("n ← ⍵\nf ← {⍵ × n}"), ElementsAre("n 2 1", "f 3 1"));
+}
+
+// -- Vicon --------------------------------------------------------------------
+
+constexpr std::string_view kIconFile =
+    "global base := first(20) * 2, count, limit := base + 1\n"
+    "procedure first(n) n | 99 end\n"
+    "procedure add(n) base + n end\n"
+    "procedure tick() count := count + 1 end\n"
+    "procedure keep(n) secret := n end\n"
+    "procedure room() limit end\n"
+    "write(\"ran\")\n";
+
+TEST_F(ModuleDefinitionsTest, AViconGlobalIsWorkedOutWhenItIsRead) {
+  add("it.icn", kIconFile);
+  EXPECT_EQ(ask("add", "add(2)"), "42\n");
+  EXPECT_EQ(ask("base", "base()"), "40\n");
+  EXPECT_EQ(ask("room", "room()"), "41\n");
+  EXPECT_EQ(icon("tick", "tick()\ntick()\ntick()"), "3\n");
+  EXPECT_EQ(run("vpl", fromLibrary(), "import 'lib:it' (add)\nadd 2\n").output,
+            "42\n");
+  EXPECT_THAT(run("vprolog", fromLibrary() + " -e 'ask(Y).'",
+                  ":- import(\"lib:it\", [add]).\nask(Y) :- add(2, Y).\n")
+                  .output,
+              HasSubstr("Y = 42."));
+}
+
+TEST_F(ModuleDefinitionsTest, AViconModulesVariablesAreItsOwn) {
+  add("it.icn", kIconFile);
+  // The importer's variable of the same name is neither read nor written.
+  EXPECT_EQ(icon("add", "base := 7\nadd(2) + base"), "49\n");
+  EXPECT_EQ(icon("keep", "secret := 5\nkeep(9)\nsecret"), "5\n");
+}
+
+TEST_F(ModuleDefinitionsTest, AViconProgramReadsItsGlobalsToo) {
+  const auto answer = [&](const std::string &source) {
+    return run("vicon", "", source).output;
+  };
+  EXPECT_EQ(answer("global base := 40\nprocedure add(n) base + n end\nadd(2)"),
+            "42\n");
+  // An assignment before the first read takes the initial value's place.
+  EXPECT_EQ(answer("global base := 40\nprocedure add(n) base + n end\n"
+                   "base := 1\nadd(2)"),
+            "3\n");
+  EXPECT_THAT(answer("global a := b, b := a\na"), HasSubstr("a"));
+  EXPECT_THAT(answer("procedure p() global x end\np()"),
+              HasSubstr("top level"));
+}
+
+TEST_F(ModuleDefinitionsTest, AViconProceduresParametersAreItsOwn) {
+  const auto answer = [&](const std::string &source) {
+    return run("vicon", "", source).output;
+  };
+  EXPECT_EQ(answer("procedure first(n) n end\n"
+                   "procedure add(n) first(20) + n end\nadd(2)"),
+            "22\n");
+  EXPECT_EQ(answer("procedure up(n) n := n + 1; n end\n"
+                   "procedure add(n) up(10) + n end\nn := 7\nadd(1) + n"),
+            "19\n");
+  // A default reads the parameters of its own procedure.
+  EXPECT_EQ(answer("procedure g(x) x * 100 end\n"
+                   "procedure d(x, y := g(x) + 1) y + x end\nd(3)"),
+            "304\n");
+}
+
+TEST_F(ModuleDefinitionsTest,
+       AViconProcedureThatNeedsTheTopOfItsFileIsRefused) {
+  add("it.icn", "base := 40\nprocedure add(n) base + n end\nadd(1)\n");
+  EXPECT_THAT(ask("add", "add(2)"), AllOf(HasSubstr("procedure add reads base"),
+                                          HasSubstr("global base := ...")));
+  add("it.icn", "base := 40\nprocedure add(n) base := 2; base + n end\n");
+  EXPECT_EQ(ask("add", "add(40)"), "42\n");
+}
+
+// -- VQL ----------------------------------------------------------------------
+
+TEST_F(ModuleDefinitionsTest, AVqlModuleHoldsNothingOfTheFilesQuery) {
+  add("it.vql", "def pure inc($a: Int): Int := $a + 1;\n"
+                "nosuchfunction(1)\n");
+  // The query would not compile, and is no part of the module.
+  EXPECT_EQ(ask("inc", "inc(41)"), "42\n");
+}
+
+TEST_F(ModuleDefinitionsTest, AVqlDefThatCannotBeExportedSaysWhy) {
+  add("it.vql", "def pure inc($a: Int): Int := $a + 1;\n"
+                "def shift($a) := $a + $step;\n");
+  EXPECT_EQ(ask("inc", "inc(41)"), "42\n");
+  EXPECT_THAT(ask("shift", "shift(1)"),
+              AllOf(HasSubstr("does not export shift"),
+                    HasSubstr("captures $step from each call site")));
+}
+
+// -- Vprolog ------------------------------------------------------------------
+
+TEST_F(ModuleDefinitionsTest, AVprologDirectiveThatWouldNotRunIsRefused) {
+  const std::string source =
+      "inc(X, Y) :- Y is X + 1.\n:- initialization(main).\n";
+  add("it.pl", source);
+  const auto why =
+      AllOf(HasSubstr("line 2"), HasSubstr(":- initialization(main)."));
+  EXPECT_THAT(ask("inc", "inc(1, _)"), why);
+  EXPECT_THAT(run("vprolog", "-e 'inc(1, Y).'", source).output, why);
+}
+
+// -- Saved modules ------------------------------------------------------------
+
+TEST_F(ModuleDefinitionsTest, WithTakesAModuleThatWasSaved) {
+  const auto saved = [&](const std::string_view compiler,
+                         const std::string &path, const std::string &folder,
+                         const std::string &source) {
+    const auto to = (root_ / folder).string();
+    const auto ran =
+        run(compiler, "--module " + path + " -o '" + to + "'", source);
+    EXPECT_EQ(ran.exitCode, 0) << ran.output;
+    return "--with '" + path + "=" + to + "'";
+  };
+  const auto geo  = saved("vqueryc", "lib:geo", "geo",
+                          "def pure inc($a: Int): Int := $a + 1;\ninc(1)\n");
+  const auto view = saved("vplc", "lib:view", "view",
+                          "base ← 40\nplus ← {⍵ + base}\nplus[1]\n");
+  EXPECT_EQ(run("vicon", geo, "import \"lib:geo\" (inc)\ninc(41)\n").output,
+            "42\n");
+  EXPECT_EQ(
+      run("vquery", view + " -f", "import \"lib:view\" (plus); plus(2)").output,
+      "42\n");
+  EXPECT_THAT(run("vprolog", geo + " " + view + " -e 'ask(Y).'",
+                  ":- import(\"lib:geo\", [inc]).\n"
+                  ":- import(\"lib:view\", [plus]).\n"
+                  "ask(Y) :- plus(1, X), inc(X, Y).\n")
+                  .output,
+              HasSubstr("Y = 42."));
+  // A saved module keeps the path it was saved under.
+  EXPECT_THAT(run("vicon",
+                  "--with 'lib:other=" + (root_ / "geo").string() + "'",
+                  "import \"lib:other\" (inc)\ninc(41)\n")
+                  .output,
+              HasSubstr("it holds lib:geo"));
+  EXPECT_THAT(run("vicon", "--with 'lib:geo=" + library().string() + "'",
+                  "import \"lib:geo\" (inc)\ninc(41)\n")
+                  .output,
+              HasSubstr("no module is saved in that folder"));
+}
+
+} // namespace

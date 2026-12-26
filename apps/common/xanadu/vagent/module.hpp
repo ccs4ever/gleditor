@@ -107,8 +107,9 @@ void unregisterAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
 struct ImportedModules {
   /// Enables the extensions and payload schemas they need.
   std::function<void(zigzag::vortex::abi::Runtime &)> enable;
-  /// Publishes each on a core, with the modules it depends on.
-  std::function<std::expected<void, std::string>(VortexCore &)> provide;
+  /// Publishes each on the core of a VM, with the modules it depends on, and
+  /// tells the VM what each of them could not export.
+  std::function<std::expected<void, std::string>(VortexVM &)> provide;
   /// Decides on the capabilities they request of the agent's turns.
   zigzag::vortex::abi::CapabilityDecision grant;
 };

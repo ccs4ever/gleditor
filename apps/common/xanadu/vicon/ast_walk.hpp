@@ -5,7 +5,10 @@
 #ifndef COMMON_XANADU_VICON_AST_WALK_HPP
 #define COMMON_XANADU_VICON_AST_WALK_HPP
 
+#include <string>
+#include <tuple>
 #include <type_traits>
+#include <unordered_set>
 #include <variant>
 
 #include "common/xanadu/vicon/ast.hpp"
@@ -83,6 +86,72 @@ template <typename Visit>
 void eachExpression(const Expr &expr, const Visit &visit) {
   visit(expr);
   forEachChild(expr, [&](const Expr &child) { eachExpression(child, visit); });
+}
+
+/// Calls @p visit with each name @p expr reads, and where, that nothing in it
+/// has surely assigned by then. @p assigned holds the names set before it, and
+/// those it surely sets once it has given a result.
+template <typename Visit>
+void eachUnsetRead(const Expr &expr, std::unordered_set<std::string> &assigned,
+                   const Visit &visit) {
+  using Names     = std::unordered_set<std::string>;
+  const auto walk = [&visit](const ExprPtr &inner, Names &names) {
+    if (inner) eachUnsetRead(*inner, names, visit);
+  };
+  const auto read = [&](const std::string &name) {
+    if (!assigned.contains(name)) visit(name, expr.loc);
+  };
+  const auto apart = [&](const ExprPtr &inner) {
+    Names names = assigned;
+    walk(inner, names);
+    return names;
+  };
+  if (const auto *name = std::get_if<EIdent>(&expr.node)) {
+    read(name->name);
+  } else if (const auto *binary = std::get_if<EBinary>(&expr.node);
+             binary != nullptr && (binary->op == EBinary::Op::Assign ||
+                                   binary->op == EBinary::Op::RevAssign)) {
+    walk(binary->right, assigned);
+    if (const auto *target = std::get_if<EIdent>(&binary->left->node))
+      assigned.insert(target->name);
+  } else if (const auto *test = std::get_if<EIf>(&expr.node)) {
+    walk(test->cond, assigned);
+    const auto otherwise = apart(test->elseBranch);
+    walk(test->thenBranch, assigned);
+    // Without an else the `if` gives nothing where its condition fails.
+    if (test->elseBranch)
+      std::erase_if(assigned, [&](const std::string &each) {
+        return !otherwise.contains(each);
+      });
+  } else if (const auto *either = std::get_if<EAlternation>(&expr.node)) {
+    const auto second = apart(either->second);
+    walk(either->first, assigned);
+    std::erase_if(assigned, [&](const std::string &each) {
+      return !second.contains(each);
+    });
+  } else if (std::holds_alternative<EWhile>(expr.node) ||
+             std::holds_alternative<EUntil>(expr.node) ||
+             std::holds_alternative<EEvery>(expr.node) ||
+             std::holds_alternative<EDelay>(expr.node)) {
+    // Their insides run any number of times, or later.
+    Names inside = assigned;
+    forEachChild(
+        expr, [&](const Expr &child) { eachUnsetRead(child, inside, visit); });
+  } else if (const auto *choice = std::get_if<ECase>(&expr.node)) {
+    walk(choice->subject, assigned);
+    for (const auto &arm : choice->arms) {
+      Names names = assigned;
+      walk(arm.match, names);
+      walk(arm.body, names);
+    }
+    std::ignore = apart(choice->otherwise);
+  } else {
+    // The name of a call may be a variable that holds a function.
+    if (const auto *call = std::get_if<ECall>(&expr.node)) read(call->name);
+    forEachChild(expr, [&](const Expr &child) {
+      eachUnsetRead(child, assigned, visit);
+    });
+  }
 }
 
 } // namespace xanadu::vicon
