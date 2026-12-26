@@ -116,11 +116,11 @@ op shapes:
   head's trailing `$owner` is not on that rank (lineage shape 5, OAF-5); the full signature,
   `$owner` included, is the `d.fragment-param` record chain, which `parameterCells` and the executor
   read through `fragmentParameters` (`records.hpp`).
-- **The descriptor's kept registers** — `+d.vortex.body-locals` is the rank of the body's own cells that
-  it reads after code it calls (`Emitter::readAfterCalls`). `RunCall` copies what they hold onto the
-  frame it pushes and `Return` puts it back, which is the spill of vagent-agent-language.md §5.8: a
-  body that is running can be called again. The result and produced cells are not on it, since the
-  caller reads them after the return.
+- **The descriptor's kept registers** — `+d.vortex.body-locals` is the rank of the body's own cells
+  that it reads after code it calls (`Emitter::readAfterCalls`). `RunCall` copies what they hold
+  onto the frame it pushes and `Return` puts it back, which is the spill of vagent-agent-language.md
+  §5.8: a body that is running can be called again. The result and produced cells are not on it,
+  since the caller reads them after the return.
 - **Recipe tuples are name-keyed on the dim** — a link tuple on an unfiled dimension refuses at
   emission (`fragment.cpp:353-361`); the `+d.entry` tuple is required for self-contained copies
   (`:382-387`).
