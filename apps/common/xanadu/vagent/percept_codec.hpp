@@ -11,10 +11,10 @@
 // not a new wire format — the ActorMessage envelope is untouched.
 // Field names starting `__` are reserved for transport metadata the
 // receiver strips before the percept lands (`__kind`,
-// `__correlation`, `__ordinal`); a user field cannot be double-underscore-prefixed
-// through the record-literal grammar, so the prefix cannot collide.
-// A field named twice is refused: the payload cell is a record, whose fields
-// are unique.
+// `__correlation`, `__ordinal`); a user field cannot be
+// double-underscore-prefixed through the record-literal grammar, so the prefix
+// cannot collide. A field named twice is refused: the payload cell is a record,
+// whose fields are unique.
 
 #include <algorithm>
 #include <cctype>
