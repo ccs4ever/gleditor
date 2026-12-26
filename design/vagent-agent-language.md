@@ -27,7 +27,7 @@ The document separates what is built, what is a prerequisite specified elsewhere
 document owes. Version 4.1 incorporates goal-directed conditions and empty places: there is no
 surface `Bool` or `Opt<T>` type, and failed lookups or conversions fail as goals. It retains the
 approved language harmonization (Proposals P31–P35) and metacircular extensions (Proposals P26–P30,
-P36–P38), including universal 1-based indexing, delimiter orthogonality, epistemic ingestion,
+P36–P38), including 1-based string indexing (lists later amended to 0-based), delimiter orthogonality, epistemic ingestion,
 first-class ZigZag primitives, algebraic pattern matching, multi-arm plan guards, tree-backed maps,
 dynamic image spawning, and `MicroVersion` literals with hypertime substrate methods. All
 twenty-seven core and language proposals (P1–P14, P26–P38) are approved.
@@ -125,7 +125,7 @@ the lineage runner.
 | Metacircular Pipeline        | `behavior StagedCompiler` (synchronous) & `agent CompilerCoordinator` (Spool-Mesh swarm)                   | **approved**, P28; built in `.vagent`                                |
 | Dynamic Image Spawning       | `spawn image(root: Cell \| MicroVersion, grant)` via `MeshActorRuntime::spawn`                             | **approved**, P29, P38                                               |
 | Algebraic Pattern Matching   | `match ... with`, `let Pattern := Expr else Block`, lowered to deterministic `#Equal`/`#Branch` trees      | **approved**, P30                                                    |
-| Universal 1-Based Indexing   | All sequences/lists/grids 1-based $[1, N]$; $N+1$ append; static `E101` on literal 0; negative indexing    | **approved**, P31                                                    |
+| Indexing                     | Lists 0-based $[0, N-1]$, no wrap; strings 1-based $[1, N]$ with negative indexing and `E101` on literal 0 | **approved**, P31                                                    |
 | Places that may be empty     | `var x: T := none`; reading an empty place fails; `\|` supplies the fallback                               | **4.1**, supersedes P32                                              |
 | Lexical Disambiguation       | `TokenKind::LogicVariable`, `Ellipsis`; no `?.`/`??` tokens; structured `scan with` & inline `?`           | **approved**, P33                                                    |
 | Operator Hierarchy           | Banish `;` as disjunction; 3-tier evaluation (Sequencing, Goal-directed, Relational Horn queries)          | **approved**, P34                                                    |
@@ -320,12 +320,12 @@ completes and updated from the sender name and pid that every envelope carries. 
 lookup per send, and after a migration, messages to the old pid fail until the sender learns the new
 one (§4.5).
 
-**V17. Universal 1-based indexing (P31).** All user-facing sequences (strings, lists, grids) use
-discrete 1-based index domains $[1, N]$. Out-of-bounds subscripts fail goal-directed evaluation
-(`#Fail`). Index `0` is strictly invalid; literal `0` subscripts trigger compile-time fatal
-diagnostic `E101`. Symmetrical negative indexing addresses relative to the tail
-($-1 \equiv N, -N \equiv 1$). Index $N+1$ designates the append position. Slices use inclusive
-intervals $[start..end]$. *Price:* 0-based indexing from C/Java is refused across all VAgent code.
+**V17. Indexing (P31, amended).** Strings use discrete 1-based index domains $[1, N]$ with
+symmetrical negative indexing ($-1 \equiv N, -N \equiv 1$); a literal `0` string subscript is the
+compile-time diagnostic `E101`. Lists are Vlog cons terms indexed from 0 ($[0, N-1]$) with no
+negative wrap; an index outside the list fails goal-directed evaluation (`#Fail`). Slices use
+inclusive intervals $[start..end]$ in the base of the thing sliced, and `for i in a..b` is inclusive.
+*Price:* lists and strings count from different bases.
 
 **V18. Banishment of `;` as disjunction (P34).** The semicolon `;` is strictly and exclusively an
 optional procedural statement terminator or separator, completely interchangeable with newline `\n`.
@@ -773,7 +773,7 @@ the position rules of §8.3 are what make `:=` stand.
 | `Str`                      | one cell whose content is the text, interned in the arena's scratch                                                                                                                                                       | O(length) bytes                  |
 | record, event fields       | a value cell with a `d.vars` rank of name cells, each with its value on `+d.values` (`{ field: val }`)                                                                                                                    | O(fields)                        |
 | tuple `(T1, T2, …)`        | a value cell with elements chained sequentially along `+d.step` (fixed-arity heterogeneous tuple, P35)                                                                                                                    | O(arity)                         |
-| list `[T]`                 | a value cell with its first element on `+d.grab` and the rest chained on `+d.step` (1-based index $[1, N]$, spread `...`, P31/P35)                                                                                        | index and size O(n); `++` copies |
+| list `[T]`                 | a value cell with its first element on `+d.grab` and the rest chained on `+d.step` (0-based index $[0, N-1]$, spread `...`, P31/P35)                                                                                        | index and size O(n); `++` copies |
 | `Map<K, V>`                | 2-degree BST over orthogonal dimensions `d.left` and `d.right` (P37), anchored by `mapRoot` container cell; key cells link `+d.values` to value cells; symmetric in-order traversal along `+d.step` is rotation-invariant | lookup $O(\log N)$, iter $O(N)$  |
 | place that may be empty    | the place's own value cell, holding no value while empty                                                                                                                                                                  | as its type                      |
 | `MicroVersion`             | one unforgeable hypertime cell encoding canonical OSMIC microversion identity (`@<id>`, `@0`, `@HEAD`, P38)                                                                                                               | O(1)                             |
@@ -782,8 +782,8 @@ the position rules of §8.3 are what make `:=` stand.
 
 Because a list value is laid out as a term, `#Unify` works on list-valued belief arguments, element
 by element and only for lists of equal length (using `...` list spread patterns `[?h, ...?t]`), and
-`std:collections` functions apply from its first element. All sequence indexing is discrete and
-1-based $[1, N]$ (P31). A `for x in xs` over a list keeps the list and the walk position as an index
+`std:collections` functions apply from its first element. List indexing is discrete and
+0-based $[0, N-1]$; string indexing is 1-based (P31). A `for x in xs` over a list keeps the list and the walk position as an index
 in the frame, and resumes by walking to it. `for (k, v) in map` iterates the symmetric in-order rank
 along `+d.step`.
 
@@ -1398,54 +1398,46 @@ procedural control flow, goal-directed search, and relational Horn queries:
   matching any; an `if` in statement position may have arms of any type, whose values are discarded.
   So `if not charging then charging := adopt …` is well typed.
 
-### 8.3 Universal 1-based indexing, positions and assignment
+### 8.3 Indexing, positions and assignment
 
-#### Universal 1-Based Indexing (P31)
+#### Indexing (P31, amended)
 
-Across all sequences, lists, strings, grids, and tuple elements, indexing adheres strictly to
-discrete **1-based domains** $[1, N]$:
+Lists are Vlog cons terms (`.`(head, tail), ending in `[]`) and count from 0. Strings count from 1.
+Tuple elements keep the materialized rank and are read by position from 1.
 
 ```text
-Sequence of length N:
-Elements:      [  e_1  ,  e_2  ,  e_3  , ... ,  e_N  ]
-1-Based Index:     1       2       3             N
-Reverse Index:    -N    -(N-1)  -(N-2)          -1
+List of length N:    xs[0] ... xs[N-1]
+String of length N:  s[1] ... s[N]      (s[-N] ... s[-1] from the tail)
 ```
 
-1. **Domain & Subscripts**: For any sequence of length $N$, valid indices belong to the set
-   $\{1, 2, \dots, N\}$. `arr[1]` accesses the head; `arr[N]` accesses the last element.
-   Subscripting out of bounds fails goal-directed evaluation (`#Fail`), participating in
-   backtracking or recovering via `else`:
+1. **Lists**: valid indices are $\{0, \dots, N-1\}$. A negative index or one at or past the end
+   fails goal-directed evaluation (`#Fail`), participating in backtracking or recovering via `else`:
 
    ```vagent
-   let first := arr[1] else fail
+   let first := arr[0] else fail
    ```
 
-1. **Symmetrical Negative Indexing**: Negative indexing addresses from the tail:
+   There is no negative wrap and no append position.
+
+1. **List slices**: `xs[a..b]` is 0-based and inclusive, like `for i in a..b`. Its length is
+   $b - a + 1$; $b = a - 1$ gives the empty list; a bound outside $0..N-1$ fails.
+
+1. **Strings**: valid indices are $\{1, \dots, N\}$ and negative indices count from the tail:
 
    ```math
    \text{effective}(k) = \begin{cases} k & \text{if } k > 0 \\ N + 1 + k & \text{if } k < 0 \end{cases}
    ```
 
-   `arr[-1]` yields the last element ($N$); `arr[-2]` yields element $N-1$; `arr[-N]` yields element
-   1\.
-
-1. **Strict Rejection of Index 0 (`E101`)**: Index 0 does not belong to forward or reverse domains.
-   Subscripting with literal 0 (e.g. `arr[0]`, `str[0]`) triggers compile-time fatal diagnostic:
-   `error[E101]: 1-based indexing violation: index 0 is invalid in 1-based indexing`. Dynamic
-   evaluation resolving to 0 emits VM `#Fail`.
-
-1. **Append Position**: Index $N+1$ designates the append point.
-
-1. **Interval Slicing**: Slices use inclusive closed intervals $[start..end]$: `text[1..3]` yields
-   characters 1, 2, and 3 (length 3); `text[2..-1]` yields from character 2 to the end. Slice length
-   is $L = end - start + 1$.
+   `s[-1]` is the last character. A literal `s[0]` is the compile-time fatal diagnostic
+   `error[E101]: 1-based indexing violation: index 0 is invalid in 1-based indexing`; a dynamic 0
+   emits VM `#Fail`. String slices are inclusive: `text[1..3]` yields characters 1, 2 and 3 and
+   `text[2..-1]` yields from character 2 to the end.
 
 1. **Scanning Position vs Subscript**: Inter-character scanning positions in string scanning span
    $[1, N+1]$. `tab(0)` (or any non-positive target) wraps to the end position — the legacy Icon
    `tab(0)` idiom — and `tab(str_len(subject()) + 1)` reaches it explicitly. `tab_end` is
    checker-admitted but compiler-refused (phantom, §8.9); `subject().len()` is not a method — use
-   the `str_len` builtin. `byte_at(s, i)` is the deliberate 0-based exception to universal 1-based
+   the `str_len` builtin. `byte_at(s, i)` is a deliberate 0-based exception to 1-based string
    indexing: it reads byte `i` in $[0, size)$ and yields `none` outside (§10.1).
 
 #### Positions and Assignment
@@ -1492,7 +1484,7 @@ operators associate left unless marked.
 | 7     | Additive & Concatenation | `+`, `-`, `++`                   | `++` concatenates strings and lists                                                                                                                            |
 | 8     | Multiplicative           | `*`, `/`, `%`                    | arithmetic                                                                                                                                                     |
 | 9     | Unary                    | `-`, `!`, `*`                    | prefix `-e` negation; prefix `!e` generation (phantom today); prefix `*` size (phantom). `not` is **not** here — it binds at the comparison level (note below) |
-| 10    | Primary (Highest)        | call `()`, `[]`, `.`             | subscripting is 1-based $[1, N]$                                                                                                                               |
+| 10    | Primary (Highest)        | call `()`, `[]`, `.`             | lists subscript from 0, strings from 1                                                                                                                                     |
 
 `not` binds its operand at the **comparison level** (level 5), not at unary level: `not x == 2 | 3`
 parses as `(not (x == 2)) | 3`. The prefix `*` "size" operator is checker-admitted but
@@ -1666,8 +1658,8 @@ Delimiters are partitioned strictly:
 
 - `(...)`: Heterogeneous fixed-arity Tuples: `(?x, ?y)`, `(Int, Str)`. Single-element tuple is
   `(x,)`.
-- `[...]`: Homogeneous dynamic Lists: `[?head, ...?tail]`, `[Int]`, `arr[1]`. Universal 1-based
-  indexing $[1, N]$.
+- `[...]`: Homogeneous dynamic Lists: `[?head, ...?tail]`, `[Int]`, `arr[0]`. Lists index from 0
+  ($[0, N-1]$); strings from 1.
 - `{...}`: Structured Records, Event Payloads, and Map Literals.
 - `where`: Declaration guards, replacing legacy `[guard]` brackets.
 
@@ -1893,8 +1885,9 @@ Notes the grammar cannot carry:
 - **String scanning (P33).** VAgent supports structured `scan subject with { ... }` block form and
   inline `subject ? expr`. The scanning position and subject are queried via built-in `pos()` and
   `subject()`. Archaic Icon `&pos` and `&subject` are banished.
-- **Universal 1-based indexing (P31).** Subscripting `arr[i]` expects $1 \le i \le N$. Subscript `0`
-  is statically rejected via `E101`. Negative indexing computes $N + 1 + k$.
+- **Indexing (P31, amended).** List subscripting `arr[i]` expects $0 \le i < N$ and fails otherwise. String
+  subscripting expects $1 \le |i| \le N$; a literal string subscript `0` is statically rejected via
+  `E101`, and negative indexing computes $N + 1 + k$.
 - **No option operators (4.1).** There is no postfix `?` or `!`, `?.`, `??` or `Some` pattern; the
   parser reports each as gone. A `?` is always the level-2 infix scan `s ? e`, so `a? - 1` scans `a`
   for `-1`.
@@ -1956,7 +1949,7 @@ content identities or store URIs, and loader filesystem paths remain distinct (U
 
 | Concern              | vicon                                     | vagent                                      | Divergence and reason                                                                              |
 | -------------------- | ----------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| indexing             | 1-based $[1, N]$                          | 1-based $[1, N]$                            | harmonized: all sibling languages (VQL, VPL, VProlog, Vicon, VAgent) share 1-based indexing (P31)  |
+| indexing             | 1-based $[1, N]$                          | lists 0-based, strings 1-based              | VAgent lists are cons terms indexed from 0 (P31, amended); strings stay 1-based                    |
 | assignment           | `:=`, `<-` (both by `Bind`)               | `:=`, `<-` (by `Value` on a place)          | `:=` restricted to bounded positions (§8.3); places, not cursor-scope bindings (§5.8)              |
 | comparison           | `=`, `~=` numeric; `==`, `~==` lexical    | `==`, `!=`, typed                           | vagent is statically typed, so one `==` serves (V14)                                               |
 | concatenation        | `\|\|`                                    | `++`                                        | `\|\|` would read as boolean or to programmers from typed languages                                |
@@ -2009,8 +2002,8 @@ The last column names what each construct needs beyond `link`, `value` and the e
 | `yield`                                 | `ready` stamped; the step returns                                                                                                                                                                                  | adapter: wake                       |
 | `terminate`                             | `$terminating` set; the adapter runs `on Destroy` in a wake turn, then stops                                                                                                                                       | runtime: P7                         |
 | `requires`, `ensures`                   | the call site's `-d.contract`/`+d.contract` chains (Vortex §3)                                                                                                                                                     | none                                |
-| `e[i]` (1-based index)                  | test $1 \le i \le N$; if negative compute $N + 1 + k$; literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                                                            | none                                |
-| `e[i] := v`                             | 1-based list update, or append if $i = N + 1$ (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                                                          | none                                |
+| `e[i]` (list: 0-based; string: 1-based) | list: test $0 \le i < N$; string: test $1 \le i \le N$, negative computes $N + 1 + k$, literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                                                          | none                                |
+| `e[i] := v`                             | 0-based list update (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                                                          | none                                |
 | `scan s with { ... }`, `s ? e`          | sets scanner state (`subject()`, `pos() = 1`); evaluates scanner expressions; restores previous subject/pos (P33)                                                                                                  | none                                |
 | `Map<K, V>` lookup / map literal        | 2-degree BST traversal along `d.left`/`d.right`; rotation-invariant in-order on `+d.step`; calls `consumeWork()` per step ($O(\log N)$) (P37)                                                                      | none                                |
 | `MicroVersion` literal `@<id>`          | validated hexadecimal microversion cell; $O(\log N)$ LCA, depth, jump via `Chronofilade` (P38)                                                                                                                     | none                                |
@@ -2398,7 +2391,7 @@ document's language **P15** (`ActorExecution::spawnRequest`) and **P16** (`#Poin
 | P28 | Metacircular Pipeline & Swarm Coordination: `behavior StagedCompiler` for single-turn intra-file compilation; `agent CompilerCoordinator` for distributed mesh compilation exchanging immutable `MicroVersion` literals `@<id>`.                                                                                               | `apps/common/xanadu/vagent/stdlib/compiler.vagent`, `apps/common/xanadu/vagent/stdlib/*.vagent`                                                                                                                                                       | Orchestrating 11 stdlib compiler passes across actors requires shared coordination pattern preserving Spool-Mesh memory isolation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Compiler passes remain fragmented modules without an orchestrator; cannot compile multi-module projects.                                                                                                                                                                                                  | §10, §12.7                           |
 | P29 | Dynamic Image Spawning: Expose `spawn image(root, grant)` performative in `VagentAdapter` dispatching through `MeshActorRuntime::spawn` with cached `ActorLineage{fold, store}` and cooperative P4 wake.                                                                                                                       | `apps/vagent/main.cpp`, `apps/common/xanadu/vagent/adapter.{hpp,cpp}`, `executor.cpp`                                                                                                                                                                 | Live actors on the mesh can only be launched via C++ `MeshActorRuntime::spawn`. The adapter must validate manifold images and anchor rebuilt manifolds in runtime cache.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Standalone execution must exit to host C++ `main.cpp` runner to spawn actors.                                                                                                                                                                                                                             | §7.1, §9.1                           |
 | P30 | Algebraic Pattern Matching: `match ... with` and `let Pat := e else { b }` compiling to deterministic decision trees (`#Equal`, `#Branch`); zero `#Choice`/`#Fail` opcodes.                                                                                                                                                    | `apps/common/xanadu/vagent/token.hpp`, `lexer.cpp`, `parser.cpp`, `checker.cpp`, `compiler.cpp`                                                                                                                                                       | Pattern matching cannot use backtracking choice points without corrupting the VM choice stack and destroying the arena trail. Must be deterministic decision tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Prolix 50-line nested `if/else if` cascades with manual field projections. Fragile AST traversals.                                                                                                                                                                                                        | §8.8, §8.9, §9.1, §9.3               |
-| P31 | Strict 1-Based Indexing: Unify indexing across all collections to 1-based ($[1, N]$). Negative indexing $N + 1 + k$. Out-of-bounds yields `#Fail`. Static check `E101` rejects `[0]`. Update `ByteAt` and `StrSlice` opcodes to 1-based.                                                                                       | `apps/common/xanadu/vagent/checker.cpp`, `compiler.cpp`, `apps/common/xanadu/vortex/vortex_vm.cpp`                                                                                                                                                    | VM and compiler must enforce 1-based indexing uniformly across all collections and string slicing. Indexing 0 must be rejected statically.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Sibling languages remain fragmented (VQL/VPL/VProlog/Vicon 1-based vs VAgent 0-based), causing off-by-one errors.                                                                                                                                                                                         | §8.3, §9.1, V17                      |
+| P31 | Strict 1-Based Indexing (amended: VAgent lists are cons terms indexed from 0, strings stay 1-based, see §8.3): Unify indexing across all collections to 1-based ($[1, N]$). Negative indexing $N + 1 + k$. Out-of-bounds yields `#Fail`. Static check `E101` rejects `[0]`. Update `ByteAt` and `StrSlice` opcodes to 1-based.                                                                                       | `apps/common/xanadu/vagent/checker.cpp`, `compiler.cpp`, `apps/common/xanadu/vortex/vortex_vm.cpp`                                                                                                                                                    | VM and compiler must enforce 1-based indexing uniformly across all collections and string slicing. Indexing 0 must be rejected statically.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Sibling languages remain fragmented (VQL/VPL/VProlog/Vicon 1-based vs VAgent 0-based), causing off-by-one errors.                                                                                                                                                                                         | §8.3, §9.1, V17                      |
 | P32 | Canonical `Opt<T>` and Goal-Directed Failure: superseded by 4.1. There is no `Opt<T>`; a place initialised to `none` may be empty and fails when read empty; `?.`, `??`, `opt?` and `opt!` are gone.                                                                                                                           | `apps/common/xanadu/vagent/token.hpp`, `parser.cpp`, `checker.cpp`, `compiler.cpp`                                                                                                                                                                    | Superseded: reading an empty place emits `#Fail`, and `\|` supplies a fallback. Sentinels stay forbidden.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Fragile sentinel values and string leaks; inconsistent `is_some` checks across stdlib.                                                                                                                                                                                                                    | §8.7, §9.1, V19                      |
 | P33 | Lexical Disambiguation of `?` & Dual-Form Scanning: Lexer emits `TokenKind::LogicVariable` for `?ident`. (4.1 drops the `?.` and `??` tokens.) Delete `allowScan_` parser modal state. Fix `?` precedence below `&`. Implement `scan subject with { ... }`.                                                                    | `apps/common/xanadu/vagent/token.hpp`, `lexer.cpp`, `parser.cpp`                                                                                                                                                                                      | Modal parser state is fragile and context-dependent. The lexical scanner must distinguish `?ident`, `?.`, `??`, `?`, and `opt?` cleanly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Fragile modal parser state hacks and inverted scanning operator precedence.                                                                                                                                                                                                                               | §8.1, §8.4, §8.9                     |
 | P34 | Banishment of Semicolon as Disjunction: Enforce 4-tier operator hierarchy. Ban `;` as disjunction. Restrict `;` and `\n` to statement sequencing. Conjunction is `&`, alternation is `\|`. Automatically cut choice points at statement boundaries (`#CutChoiceDepth`).                                                        | `apps/common/xanadu/vagent/parser.cpp`, `compiler.cpp`                                                                                                                                                                                                | Semicolons must not leak choice points across procedural plan steps. Disjunction in procedural blocks creates catastrophic ambiguity.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Choice point leaks across plan steps; syntactic ambiguity between plan steps and Prolog disjunctions.                                                                                                                                                                                                     | §8.2, §8.4, V18                      |
@@ -3688,7 +3681,7 @@ ______________________________________________________________________
 | Capacity or plan identity by `Cell` or ordinal                | refs into the program drag it into checkpoints (V12) and change on `resume`; ordinals shift when behaviors are mounted                                        |
 | Sharing values by reference                                   | a second binding of a cell evicts the first; identities are names, values are copied (V11)                                                                    |
 | Arbitrary host filesystem writes (`no write_file`) (P26)      | violates Nelsonian persistence invariant (V9); primedia lives on permascroll, structure in Merkle spools, persistence exclusively via `std:zigzag:promote`    |
-| 0-based indexing for collections (P31)                        | violates 1-based domain $[1, N]$ shared across VQL, VPL, VProlog, and Vicon; out-of-range yields `#Fail`, 0 statically rejected via `E101`                    |
+| 0-based indexing for collections (P31)                        | rejected for strings; VAgent lists later adopted 0-based indexing (§8.3). Violates 1-based domain $[1, N]$ shared across VQL, VPL, VProlog, and Vicon; out-of-range yields `#Fail`, 0 statically rejected via `E101`                    |
 | Semicolon `;` as logical disjunction (P34)                    | causes catastrophic ambiguity with procedural plan statement termination; `;` is strictly an optional statement separator identical to newline                |
 | Overloaded square brackets `on Event [guard]` (P35)           | creates syntactic ambiguity with list literals and subscriptions; delimiter orthogonality reserves `[...]` for lists and `where` for declaration guards       |
 | Stringly-typed microversions (P38)                            | allows unvalidated arbitrary strings to masquerade as version identifiers; first-class `MicroVersion` literals (`@<id>`) provide static validation and typing |
@@ -4179,8 +4172,8 @@ that may be empty (§§5.5, 8.2, 8.3). See
 [the goal-directed truth plan](vagent-goal-directed-truth.md).
 
 **4.0 — Harmonized and metacircular.** Fully integrated approved proposals P26–P38. Harmonized
-1-based indexing across all collections, strings, and opcodes ($[1, N]$, $N + 1 + k$ negative
-indexing, $N + 1$ append, static `E101` on 0, P31). Banished Prolog `;` as disjunction; `;` is
+1-based string indexing and opcodes ($[1, N]$, $N + 1 + k$ negative
+indexing, static `E101` on 0, P31); VAgent lists were later made 0-based cons terms (§8.3). Banished Prolog `;` as disjunction; `;` is
 strictly an optional statement separator identical to newline, cutting statement choice points at
 boundaries (P34). Established delimiter orthogonality: `(...)` tuples, `[...]` lists with `...`
 spread, `{...}` records and maps, and `where` declaration guards replacing legacy `[guard]` (P35).

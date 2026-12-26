@@ -188,8 +188,8 @@ Delimiters in VAgent are strictly and orthogonally partitioned by construct:
 - **Parentheses `(...)`**: Fixed-arity heterogeneous tuples (e.g. `(?x, ?y)`, `(Int, Str)`),
   function call arguments, and expression grouping. Single-element tuple patterns require a trailing
   comma: `(?a,)`, distinguishing them from parenthesized grouping.
-- **Square brackets `[...]`**: Homogeneous dynamic lists (`[1, 2, 3]`, `[Int]`), 1-based element
-  subscripting (`arr[1]`), interval slicing (`text[1..3]`), and list destructuring patterns
+- **Square brackets `[...]`**: Homogeneous dynamic lists (`[1, 2, 3]`, `[Int]`), 0-based element
+  subscripting (`arr[0]`), inclusive slicing (`arr[0..2]`, `text[1..3]` for strings), and list destructuring patterns
   (`[?head, ...?tail]`). The ellipsis spread operator `...` avoids lexical collision with the
   alternation operator `|`.
 - **Curly braces `{...}`**: Structured records, event payloads, map literals, and procedural blocks
@@ -228,7 +228,7 @@ questions declare types; locals can infer their type from an initializer.
 | `Duration`, `Time`    | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
 | `Agent`, `Space`      | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
 | `Intention`, `Timer`  | Scalar ids used to refer to work within an agent.                                                                                                                         |
-| `[T]`                 | A homogeneous list. Values are copied when stored. 1-based indexing `[1..N]`.                                                                                             |
+| `[T]`                 | A homogeneous list. Values are copied when stored. 0-based indexing `[0..N-1]`.                                                                                          |
 | `Map<K, V>`           | Tree-backed associative key/value map on orthogonal dimensions `d.left` and `d.right`. Literals `map { k => v }`, with $O(\log N)$ lookup, insertion and membership.      |
 | `MicroVersion`        | An exact OSMIC hypertime commit point (`@0`, `@2a4`, `@17b1c3`) sealed in a Merkle ops spool. Passed to `spawn image` and `std:hypertime` navigation.                     |
 | `Cell`                | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
@@ -276,64 +276,48 @@ enclosing Move event supplies the delivery meaning. On a copy, change the last a
 **Check your reasoning.** The edit is accepted; the predicted last_x is 4. An Int cannot be
 substituted for the Point-valued destination.
 
-### Universal 1-based indexing and slicing
+### Indexing and slicing
 
-In harmony with relational logic, ISO Prolog, VQL, Vicon, and ZigZag manifold ranks (`+d.step`),
-indexing in VAgent is strictly **1-based**:
+Lists count from 0. Strings count from 1.
 
 ```text
-Sequence of length N:
-Elements:      [  e_1  ,  e_2  ,  e_3  , ... ,  e_N  ]
-1-Based Index:     1       2       3             N
-Reverse Index:    -N    -(N-1)  -(N-2)          -1
+List of length N:   xs[0] ... xs[N-1]        valid indices 0 .. N-1
+String of length N: s[1] ... s[N]            valid indices 1 .. N, or -N .. -1 from the tail
 ```
 
-- **Domain**: For any sequence of length $N$ (lists, strings, grids), valid element indices belong
-  to the closed integer set $\{1, 2, \dots, N\}$.
+- **Lists** are Vlog cons terms (`.`(head, tail), ending in `[]`). `xs[0]` is the first element and
+  `xs[N-1]` the last. A negative index, or one at or past the end, fails the statement; it does not
+  wrap. There is no append position: `xs[N]` fails.
 
-- **Subscript access**: `arr[1]` accesses the first element (head); `arr[N]` accesses the final
-  element.
+- **List slices** `xs[a..b]` are 0-based and inclusive, like `for i in a..b do`. `[10, 20, 30][1..2]`
+  is `[20, 30]`. The slice has length $b - a + 1$. When $b = a - 1$ the slice is the empty list.
+  Any bound outside $0..N-1$, or $b < a - 1$, fails.
 
-- **Symmetrical negative indexing**: Negative indices count backward from the tail:
+- **Strings** keep 1-based indexing with symmetrical negative indexing:
 
   ```math
   \text{effective}(k) = \begin{cases} k & \text{if } k > 0 \\ N + 1 + k & \text{if } k < 0 \end{cases}
   ```
 
-  `arr[-1]` yields element $N$ (the last element), `arr[-2]` yields element $N-1$, and `arr[-N]`
-  yields element 1.
-
-- **Strict rejection of index 0**: Index 0 does not belong to either forward or reverse element
-  coordinates. Subscripting with a literal integer `0` (e.g. `arr[0]`, `str[0]`) triggers a fatal
-  compile-time diagnostic:
+  `s[-1]` is the last character. A literal `s[0]` is a compile-time diagnostic, since 0 is neither a
+  forward nor a reverse position:
 
   ```text
   error[E101]: 1-based indexing violation: index 0 is invalid in 1-based indexing
   ```
 
-  At run time, an index expression evaluating to `0` triggers goal failure (`#Fail`) in
-  goal-directed contexts or raises `IndexOutOfBounds` in deterministic expressions.
+  A string slice `text[a..b]` is inclusive: `text[1..3]` yields characters 1, 2 and 3, and
+  `text[2..-1]` yields from character 2 to the end. When $b = a - 1$ the slice is empty; when
+  $b < a - 1$ it fails.
 
-- **Goal-directed out-of-bounds failure**: Subscripting beyond sequence bounds ($i < -N$ or $i > N$)
-  fails goal-directed evaluation (`#Fail`), participating directly in backtracking search or
+- **Out of range** fails goal-directed evaluation (`#Fail`), taking part in backtracking search or
   recovering via `else`:
 
   ```vagent-harmonized
-  let first := arr[1] else return none
+  let first := arr[0] else return none
   ```
 
-- **Inclusive interval slices**: Slicing uses closed inclusive intervals $[start..end]$:
-
-  ```vagent-harmonized
-  let sub := text[1..3]    // Yields characters 1, 2, and 3 (length 3)
-  let tail := text[2..-1]  // Yields from character 2 to the end
-  ```
-
-  Slice length is $L = end - start + 1$. When $end = start - 1$, an empty sequence is produced; when
-  $end < start - 1$, the slice fails (`#Fail`).
-
-- **Loop ranges**: Range iteration `for i in start..end do` iterates through inclusive values from
-  `start` to `end`.
+- **Loop ranges**: `for i in start..end do` iterates the inclusive values from `start` to `end`.
 
 ### No empty values, no sentinels
 
