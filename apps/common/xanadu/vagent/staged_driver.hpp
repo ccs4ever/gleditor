@@ -227,7 +227,9 @@ public:
   /// e0 `-step→` e1…, so the head is *not* an element; stdlib chain lists
   /// (`createList`/`#RANGE_LIST`/`#MAP_KEYS`/`pushBack`) head the chain
   /// themselves — head IS e0 `-step→` e1… — with no container or grab.
-  /// The walk distinguishes the two by the presence of a `+d.grab` rank.
+  /// A VAgent `List` is neither: it is a Vlog cons term, `.`(e0, `.`(e1, …
+  /// `[]`)), read argument by argument. The walk tells a cons term by its
+  /// `.` functor and the other two by the presence of a `+d.grab` rank.
   /// Elements are returned as cells: a scalar element reads through
   /// `arena.asInt64`/`textOf`, a nested collection through its own head.
   /// Empty for `noCell`, a non-sequence head, or the canonical empty list

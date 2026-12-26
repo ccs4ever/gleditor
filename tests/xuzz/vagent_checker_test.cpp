@@ -1576,18 +1576,7 @@ TEST(VagentCheckerTest, ScalarStringAndIntegerBuiltinsTypecheckAsPure) {
 }
 
 TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
-  // Rejects coll[0] with DiagnosticCode::InvalidPosition
-  rejects(
-      R"(
-    agent A {
-      def f(): Int {
-        let xs: List<Int> := [1, 2, 3]
-        xs[0]
-      }
-    }
-  )",
-      DiagnosticCode::InvalidPosition);
-
+  // A Str counts from 1: s[0] is refused with DiagnosticCode::InvalidPosition.
   rejects(
       R"(
     agent A {
@@ -1599,26 +1588,14 @@ TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
   )",
       DiagnosticCode::InvalidPosition);
 
-  rejects(
-      R"(
-    agent A {
-      def f(): Int {
-        let xs: List<Int> := [1, 2, 3]
-        xs[0] := 99
-        1
-      }
-    }
-  )",
-      DiagnosticCode::InvalidPosition);
-
-  // Accepts 1-based indexing
+  // A list counts from 0, so xs[0] reads and writes its first element.
   const auto valid = diagnostics(R"(
     agent A {
       def f(): Int {
         let xs: List<Int> := [10, 20, 30]
         let s: Str := "world"
-        let first: Int := xs[1]
-        let last: Int := xs[-1]
+        let first: Int := xs[0]
+        xs[0] := 99
         let ch: Str := s[1]
         first
       }
@@ -2047,7 +2024,7 @@ TEST(VagentCheckerTest, ZigzagSurfaceIsQualifierKeyedAndImportGated) {
     agent A {
       def f(): Int {
         let c: Cell := make_cell(42)
-        let d: Cell := zz.make_cell("x")
+        let e: Cell := zz.make_cell("x")
         1
       }
     }
@@ -2073,7 +2050,7 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
       def test_hypertime(v: MicroVersion): () {
         let p: MicroVersion := parent(v)
         let anc: () := is_ancestor_of(p, v)
-        let d: Int := depth(v)
+        let n: Int := depth(v)
         anc
       }
     }

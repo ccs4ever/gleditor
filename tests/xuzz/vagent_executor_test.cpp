@@ -3460,8 +3460,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(*s, want) << src;
   };
   // A host call that yields a List<Int> — #RANGE_LIST — returns the list
-  // head as a typed cell reference, so the elements are read back off the
-  // step-dim rank rather than compared as a scalar.
+  // as a typed cell reference to its cons term, so the elements are read
+  // back off the term rather than compared as a scalar.
   const auto expectList = [&](const char *src, const char *ops,
                               const std::vector<std::int64_t> &want) {
     const auto ro = runOne(src);
@@ -3470,9 +3470,17 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *head = std::get_if<zigzag::vortex::CellReference>(&*ro.result);
     ASSERT_NE(head, nullptr) << src << " expected list ref result";
-    const auto step = h.ctx.core.dims().step;
+    auto vlog = h.ctx.core.vlog();
+    std::vector<CellRef> cells;
+    for (CellRef cons = vlog.deref(head->cell);
+         h.ctx.arena.textOf(cons) == "." && cells.size() < 64;) {
+      const auto args = vlog.argumentsOf(cons);
+      ASSERT_EQ(args.size(), 2u) << src;
+      cells.push_back(vlog.deref(args[0]));
+      cons = vlog.deref(args[1]);
+    }
     std::vector<std::int64_t> got;
-    for (const CellRef cell : zigzag::rank(h.ctx.arena, head->cell, step)) {
+    for (const CellRef cell : cells) {
       const auto v = h.ctx.core.render(cell);
       ASSERT_TRUE(v.has_value()) << src << " unrenderable list element";
       const auto *iv = std::get_if<std::int64_t>(&*v);
@@ -5563,8 +5571,9 @@ TEST(VagentExecutorTest,
     return arena.asInt64(*val).value_or(-1);
   };
 
-  // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #RANK_AT /
-  // #RANK_SLICE, Map<Str, Int> -> #MAP_GET, plus descriptor metadata.
+  // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #LIST_AT /
+  // #LIST_SLICE (counted from 0), Map<Str, Int> -> #MAP_GET, plus
+  // descriptor metadata.
   {
     const CellRef pS = makeParam("s", "Str");
     auto r1          = parseSourceToR1(arena, core, "s[2]");
@@ -5606,7 +5615,7 @@ TEST(VagentExecutorTest,
     EXPECT_EQ(std::get<std::string>(*out.result), "ell");
   }
   {
-    auto r1 = parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[2] }");
+    auto r1 = parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[1] }");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;
@@ -5615,7 +5624,7 @@ TEST(VagentExecutorTest,
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    EXPECT_TRUE(hasNamedOp(*em.head, "#RANK_AT"));
+    EXPECT_TRUE(hasNamedOp(*em.head, "#LIST_AT"));
     EXPECT_EQ(descResultType(*em.head), "Int");
 
     auto out = meta.runFragment(*em.head, {});
@@ -5625,7 +5634,7 @@ TEST(VagentExecutorTest,
   }
   {
     auto r1 =
-        parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[2..3] }");
+        parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[1..2] }");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;
@@ -5634,19 +5643,25 @@ TEST(VagentExecutorTest,
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    EXPECT_TRUE(hasNamedOp(*em.head, "#RANK_SLICE"));
+    EXPECT_TRUE(hasNamedOp(*em.head, "#LIST_SLICE"));
     EXPECT_EQ(descResultType(*em.head), "List<Int>");
 
     auto out = meta.runFragment(*em.head, {});
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
-    // A List value is a reference to its rank head.
+    // A List value is a reference to its cons term, `.`(20, `.`(30, [])).
     const auto *const listRef =
         std::get_if<zigzag::vortex::CellReference>(&*out.result);
     ASSERT_NE(listRef, nullptr) << "got variant " << out.result->index();
-    const auto listHead = listRef->cell;
-    const auto elems    = zigzag::rank(arena, listHead, dims.step) |
-                       std::ranges::to<std::vector>();
+    auto vlog = core.vlog();
+    std::vector<CellRef> elems;
+    for (CellRef cons = vlog.deref(listRef->cell);
+         arena.textOf(cons) == "." && elems.size() < 8;) {
+      const auto args = vlog.argumentsOf(cons);
+      ASSERT_EQ(args.size(), 2u);
+      elems.push_back(vlog.deref(args[0]));
+      cons = vlog.deref(args[1]);
+    }
     ASSERT_EQ(elems.size(), 2u);
     EXPECT_EQ(arena.asInt64(elems[0]), 20);
     EXPECT_EQ(arena.asInt64(elems[1]), 30);
@@ -5875,7 +5890,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
         arena, core,
         "{ let xs := [10, 20, 30]; "
         "let m := Map { \"x\": 41 }; "
-        "(match xs with { [a, ...rest] => a + rest[1]; _ => 0 }) + "
+        "(match xs with { [a, ...rest] => a + rest[0]; _ => 0 }) + "
         "(m[\"x\"] + 1 | -1) + "
         "(m[\"missing\"] + 1 | -1) }");
     ASSERT_TRUE(r1.has_value()) << r1.error();
@@ -5892,9 +5907,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     EXPECT_EQ(intOf(*out.result), 71);
   }
 
-  // 5. `cells` literal path anchored at home (`List<Cell>` indexed at 1).
+  // 5. `cells` literal path anchored at home (`List<Cell>` indexed at 0).
   {
-    auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[1]");
+    auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[0]");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;
@@ -13510,7 +13525,7 @@ TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
                              "  var reg_turn: Str := \"\"\n"
                              "  var valid_turn: Int := 0\n"
                              "  on Probe as ev {\n"
-                             "    let d := dim_named(\"d.step\")\n"
+                             "    let dim := dim_named(\"d.step\")\n"
                              "    validate(ev.h)\n"
                              "    valid_turn := 1\n"
                              "    let reg := register(ev.h)\n"
@@ -16581,18 +16596,18 @@ TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {
 }
 
 TEST(VagentExecutorTest, LetBoundMetaCallResolvesInGuardHead) {
-  // `let d := dim_named(...)` binds d as an Opt<Cell> agent-var result.
-  // A spine `if` lowers its condition to a guard head — a separate
-  // fragment that must resolve d through the spine frame. Before the
-  // let-bound meta result registered a state-side binding, d was
+  // `let dim := dim_named(...)` binds dim as an Opt<Cell> agent-var
+  // result. A spine `if` lowers its condition to a guard head — a separate
+  // fragment that must resolve dim through the spine frame. Before the
+  // let-bound meta result registered a state-side binding, dim was
   // unbound there even though the host step wrote it at run time.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\nimport std:meta\nevent Tick\n"
                              "agent A {\n  var hits: Int := 0\n"
                              "  on Tick {\n"
-                             "    let d := dim_named(\"d.step\")\n"
-                             "    if d then {\n"
+                             "    let dim := dim_named(\"d.step\")\n"
+                             "    if dim then {\n"
                              "      hits := hits + 1\n"
                              "    }\n  }\n}\n");
   ASSERT_TRUE(image);
@@ -16988,9 +17003,9 @@ agent Stage {
     double(n) + sum_to(n, 0)
   }
   def tricky(n: Int): Int {
-    let d := double(n)
+    let twice := double(n)
     let s := sum_to(n, 0)
-    n + d + s
+    n + twice + s
   }
 }
 )vagent"));
@@ -17072,10 +17087,10 @@ agent Transport {
 }
 
 TEST(VagentExecutorTest, StagedDriverReadsSequenceElements) {
-  // resultCell names the product head; sequenceElements walks the
-  // materialize() layout — head +d.grab→first, then each element's +d.step
-  // →next — so a List/Tuple literal's contents are actually readable, not
-  // just a valid cell reference.
+  // resultCell names the product head; sequenceElements walks a List's
+  // cons term and a Tuple's materialize() layout (head +d.grab→first,
+  // then each element's +d.step →next), so a List/Tuple literal's
+  // contents are actually readable, not just a valid cell reference.
   StagedDriver driver;
   ASSERT_TRUE(driver.addModule(R"vagent(
 module std:test:sequences
@@ -17099,26 +17114,26 @@ agent Sequences {
   ASSERT_EQ(numbers.refusal, StageInvoke::Refusal::None) << numbers.detail;
   EXPECT_EQ(intsOf(numbers.resultCell), (std::vector<std::int64_t>{1, 2, 3}));
 
-  // A Tuple shares the same materialize layout.
+  // A Tuple is a materialized rank.
   const auto pair = driver.invoke("std:test:sequences", "pair", {});
   ASSERT_EQ(pair.refusal, StageInvoke::Refusal::None) << pair.detail;
   EXPECT_EQ(intsOf(pair.resultCell), (std::vector<std::int64_t>{4, 5}));
 
-  // `[]` is the canonical emptyListCell — no grab, so no elements.
+  // `[]` is the empty list, with no elements.
   const auto empty = driver.invoke("std:test:sequences", "empty", {});
   ASSERT_EQ(empty.refusal, StageInvoke::Refusal::None) << empty.detail;
   EXPECT_TRUE(driver.sequenceElements(empty.resultCell).empty());
 
-  // A nested element is itself a head: its cell holds the inner list's
-  // position as an int64, which sequenceElements reads once resolved to
-  // a CellRef — the same scalar/ref ambiguity resultCell disambiguates
-  // at the top level, now one rank down.
+  // A nested element is itself a list: in a list literal's cons term the
+  // element is the inner term, and in a rank its cell holds the inner
+  // head's position as an int64, which sequenceElements reads once
+  // resolved to a CellRef.
   const auto nested = driver.invoke("std:test:sequences", "nested", {});
   ASSERT_EQ(nested.refusal, StageInvoke::Refusal::None) << nested.detail;
   const auto outer = driver.sequenceElements(nested.resultCell);
   ASSERT_EQ(outer.size(), 2u);
   const auto innerHead = [&](std::size_t i) {
-    return namedCell(arena, outer.at(i)).value_or(zigzag::noCell);
+    return namedCell(arena, outer.at(i)).value_or(outer.at(i));
   };
   EXPECT_EQ(intsOf(innerHead(0)), (std::vector<std::int64_t>{7}));
   EXPECT_EQ(intsOf(innerHead(1)), (std::vector<std::int64_t>{8, 9}));

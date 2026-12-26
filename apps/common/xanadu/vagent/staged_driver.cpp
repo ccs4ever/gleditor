@@ -1139,8 +1139,30 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   //   * stdlib chain lists (createList/#RANGE_LIST/#MAP_KEYS/pushBack)
   //     head the chain themselves — head IS e0 -step→ e1… — with no
   //     container and no grab.
+  //   * a VAgent list is a Vlog cons term, `.`(e0, `.`(e1, … `[]`)), each
+  //     element the term's first argument (read through any clone).
   // Elements come back as cells so a nested collection keeps its head
   // identity; the canonical empty list carries neither shape.
+  {
+    auto vlog         = ctx_->core.vlog();
+    const auto isCons = [&](const CellRef cell) {
+      return arena.textOf(cell) == "." && vlog.argumentsOf(cell).size() == 2;
+    };
+    CellRef cursor = vlog.deref(head);
+    if (isCons(cursor)) {
+      std::vector<CellRef> seen;
+      while (isCons(cursor) && !std::ranges::contains(seen, cursor)) {
+        seen.push_back(cursor);
+        const auto args = vlog.argumentsOf(cursor);
+        elements.push_back(vlog.deref(args[0]));
+        cursor = vlog.deref(args[1]);
+      }
+      return elements;
+    }
+    if (arena.textOf(cursor) == "[]" &&
+        !arena.linked(cursor, dims.grab, DimVector::POS))
+      return elements;
+  }
   const auto grabbed = zigzag::rank(arena, head, dims.grab) |
                        std::views::drop(1) | std::ranges::to<std::vector>();
   if (!grabbed.empty()) {

@@ -143,6 +143,13 @@ std::optional<Type> commonType(const Type &left, const Type &right) {
   return Type{"List", {*element}};
 }
 
+/// The scalar type of a list's element. A list that is always empty, or one
+/// whose element has no scalar type of its own, holds Any: any use of an
+/// element agrees with it.
+Scalar elementType(const Type &element) {
+  return scalarType(element).value_or(Scalar::Any);
+}
+
 /// The scalar type of a place that outlives the call: a field or a binding.
 std::optional<Scalar> storedType(const Type &type) {
   return isFunctionType(type) ? std::nullopt : scalarType(type);
@@ -837,6 +844,29 @@ private:
         (expression.kind == ExprKind::Unary && expression.text == "lazy");
     if (lazy) passed_.insert(&expression);
     return lazy;
+  }
+
+  /// The type of an element of @p list, whose scalar type is @p held; none if
+  /// it is no list. A [Cell] is a rank under the cell a path wrote it to, which
+  /// a copy of that cell's content does not have: only the path, or the name it
+  /// is bound to, has the elements.
+  std::optional<Type> elementOf(const Expr &list, const Scalar held) const {
+    if (held == Scalar::CellList) {
+      const bool bound =
+          list.kind == ExprKind::Identifier &&
+          (externalReferences_.contains(&list) || pathLocals_.contains(&list));
+      if (list.kind != ExprKind::Cells && !bound)
+        refuse(list, DiagnosticCode::InvalidDeclaration,
+               "the elements of a cell list are read from a cells path, or "
+               "from the name it is bound to");
+      return Type{"Cell", {}};
+    }
+    if (held != Scalar::List) return std::nullopt;
+    const auto rich = resultTypes_.find(&list);
+    if (rich == resultTypes_.end() || rich->second.name != "List" ||
+        rich->second.arguments.size() != 1)
+      return kAnyElement;
+    return rich->second.arguments.front();
   }
 
   static bool numeric(Scalar type) {
@@ -1729,8 +1759,10 @@ private:
                             : open > 1       ? Type{"Cell", {}}
                             : foreign.sameAs ? given.at(*foreign.sameAs)
                                              : foreign.result;
-        // An agent holds any other value in a Cell and passes it on.
+        // An agent holds any other value in a Cell and passes it on, one whose
+        // type nothing says included.
         type = scalarType(result).value_or(Scalar::Cell);
+        if (type == Scalar::Any) type = Scalar::Cell;
         resultTypes_[&expression] =
             type == Scalar::List || isFunctionType(result) ? result
                                                            : *resultType(type);
@@ -2151,25 +2183,22 @@ private:
              "a residual splice reached lowering; the expand stage "
              "substitutes every splice before compile");
     case ExprKind::Index: {
-      // `base[i]` — the checker enforces 1-based indexing and types the
-      // result by the base: List<T>→T, Str→Str, Map<K,V>→Opt<V>. A
-      // literal-0 index is a static error, never a run-time fault.
+      // `base[i]`: a list counts from 0 and fails for a negative index or one
+      // past the end; a Str counts from 1 (a literal 0 is a static error, never
+      // a run-time fault); a Map is read by key, Opt<V> by the checker.
       arity(2);
       const auto &base  = *expression.children[0];
       const auto &index = *expression.children[1];
-      if (index.kind == ExprKind::Integer && magnitude(index) == 0)
-        refuse(index, DiagnosticCode::InvalidPosition,
-               "Index 0 is invalid in 1-based indexing; indices start at 1");
       // `coll[start..end]` — a two-child Range index is a slice: preflight
       // the bounds as Int and keep the container's type (Str→Str,
-      // List<T>/CellList→the same List<T>); the Range node is consumed as
-      // bounds, never emitted as a value. emitIndex lowers Str to
-      // StrSlice and List to #RANK_SLICE — both the 1-based inclusive
-      // interval. Map/tuple slicing still refuse, matching the checker.
+      // List<T>→the same List<T>); the Range node is consumed as bounds,
+      // never emitted as a value. emitIndex lowers Str to StrSlice (1-based,
+      // inclusive, from-end wrap) and a list to #LIST_SLICE (0-based,
+      // inclusive, no wrap). Map/tuple slicing still refuse, matching the
+      // checker.
       if (index.kind == ExprKind::Range && index.children.size() == 2) {
         const auto baseType = preflight(base, false, depth + 1, pure);
-        if (baseType != Scalar::Str && baseType != Scalar::List &&
-            baseType != Scalar::CellList)
+        if (baseType != Scalar::Str && baseType != Scalar::List)
           refuse(index, DiagnosticCode::TypeMismatch,
                  "range indexing (slicing) supports Str and List only");
         for (const auto &bound : index.children) {
@@ -2178,13 +2207,12 @@ private:
             refuse(*bound, DiagnosticCode::TypeMismatch,
                    "slice bounds must be Int");
         }
-        // A slice keeps the container's rich type: Str stays Str and a
-        // List<T>/CellList keeps its element domain on resultTypes_.
         if (baseType == Scalar::Str) {
           resultTypes_[&expression] = Type{"Str", {}};
-        } else if (const auto bit = resultTypes_.find(&base);
-                   bit != resultTypes_.end()) {
-          resultTypes_[&expression] = bit->second;
+        } else {
+          const auto element = elementOf(base, baseType);
+          resultTypes_[&expression] =
+              Type{"List", {element.value_or(kAnyElement)}};
         }
         type = baseType;
         break;
@@ -2194,10 +2222,6 @@ private:
       const auto baseRich  = resultTypes_.find(&base);
       const Type baseTypeName =
           baseRich != resultTypes_.end() ? baseRich->second : Type{};
-      const auto elemOf = [&](const Type &container) -> Type {
-        return !container.arguments.empty() ? container.arguments.front()
-                                            : Type{"<any>", {}};
-      };
       if (baseTypeName.name == "Map" && baseTypeName.arguments.size() == 2) {
         if (indexType != Scalar::Bottom &&
             scalarType(baseTypeName.arguments[0]) &&
@@ -2212,13 +2236,16 @@ private:
         if (indexType != Scalar::Int && indexType != Scalar::Bottom)
           refuse(index, DiagnosticCode::TypeMismatch,
                  "list index requires an Int");
-        resultTypes_[&expression] = elemOf(baseTypeName);
-        type = baseType == Scalar::CellList ? Scalar::Cell : Scalar::List;
-        if (const auto st = scalarType(resultTypes_[&expression]); st)
-          type = *st;
-        else
-          type = Scalar::Any;
+        const auto element = elementOf(base, baseType);
+        if (!element)
+          refuse(expression, DiagnosticCode::InvalidDeclaration,
+                 "only a list can be indexed here");
+        if (*element != kAnyElement) resultTypes_[&expression] = *element;
+        type = elementType(*element);
       } else if (baseType == Scalar::Str) {
+        if (index.kind == ExprKind::Integer && magnitude(index) == 0)
+          refuse(index, DiagnosticCode::InvalidPosition,
+                 "Index 0 is invalid in 1-based indexing; indices start at 1");
         if (indexType != Scalar::Int && indexType != Scalar::Bottom)
           refuse(index, DiagnosticCode::TypeMismatch,
                  "string index requires an Int");
@@ -2283,33 +2310,48 @@ private:
       break;
     }
     case ExprKind::List: {
-      // A `[…]` literal — homogeneous element type per the checker.
-      // List<Cell> is the cells-rank shape; anything else is a
-      // materialized value list the module layer carries.
-      Type element{"<any>", {}};
-      Scalar elementScalar = Scalar::Bottom;
-      for (const auto &child : expression.children) {
-        const auto childType = preflight(*child, false, depth + 1, pure);
-        if (elementScalar == Scalar::Bottom)
-          elementScalar = childType;
-        else if (childType != Scalar::Bottom && childType != elementScalar)
-          refuse(*child, DiagnosticCode::TypeMismatch,
-                 "list literal elements require a common type");
-        if (element.name == "<any>") {
-          if (const auto found = resultTypes_.find(child.get());
-              found != resultTypes_.end())
-            element = found->second;
-          else if (const auto rt = resultType(childType))
-            element = *rt;
+      // A `[…]` literal. Cells make a [Cell]: a materialized rank of them,
+      // which only a cells path or the name it is bound to is read from.
+      // Anything else is a list term (a Vlog cons term), whose elements are
+      // evaluated where the list is written.
+      Type element = kAnyElement;
+      bool cells   = false;
+      for (const auto &item : expression.children) {
+        const auto held = preflight(*item, false, depth + 1, pure);
+        if (held == Scalar::Bottom) continue;
+        if (held == Scalar::Cell) {
+          cells = true;
+          continue;
         }
+        const auto rich = resultTypes_.find(item.get());
+        const auto own  = rich != resultTypes_.end()
+                              ? std::optional{rich->second}
+                              : resultType(held);
+        if (!own || held == Scalar::Absent || held == Scalar::Unit ||
+            held == Scalar::CellList || held == Scalar::Range)
+          refuse(*item, DiagnosticCode::InvalidDeclaration,
+                 "a list written here holds numbers, strings, maps, tuples or "
+                 "lists of them");
+        auto common = commonType(element, *own);
+        // Maps, tuples and lists of one kind but different arguments have the
+        // kind's own type in common.
+        if (!common && held != Scalar::Int && held != Scalar::Float &&
+            held != Scalar::Str && scalarType(element) == held)
+          common = resultType(held);
+        if (!common)
+          refuse(*item, DiagnosticCode::TypeMismatch,
+                 "the elements of a list require a common type");
+        element = *common;
       }
-      if (expression.children.empty()) element = Type{"<any>", {}};
-      if (elementScalar == Scalar::Cell || element.name == "Cell") {
+      if (cells && element != kAnyElement)
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "list literal elements require a common type");
+      if (cells) {
         type                      = Scalar::CellList;
         resultTypes_[&expression] = Type{"List", {Type{"Cell", {}}}};
       } else {
-        resultTypes_[&expression] = Type{"List", {element}};
         type                      = Scalar::List;
+        resultTypes_[&expression] = Type{"List", {element}};
       }
       break;
     }
@@ -2374,11 +2416,11 @@ private:
     case ExprKind::For: {
       // `for x in list do body` and `for (k, v) in map do body` —
       // List/CellList single-binding and Map key/value destructuring.
-      // The collection evaluates once; a bare rank walks #RANK_SIZE/
-      // #RANK_AT directly, a Map first materializes #MAP_KEYS into the
-      // same rank shape and binds values through #MAP_GET. Range
-      // iterables and ForBelieves stay refused pending their protocols;
-      // for yields Unit.
+      // The collection evaluates once; a list's term is walked cell by
+      // cell and a [Cell]'s rank link by link (emitFor), a Map first
+      // makes the list of its keys with #MAP_KEYS and binds values
+      // through #MAP_GET. A range is walked arithmetically. ForBelieves
+      // stays refused pending its protocol; for yields Unit.
       arity(2);
       const bool destructure = expression.names.size() == 2;
       const bool singleBind  = expression.binding.has_value();
@@ -2434,32 +2476,49 @@ private:
         refuse(collection, DiagnosticCode::TypeMismatch,
                "for-in lowering currently supports list and map iterables");
       // The item a single binding receives: List<T>→T, Map<K,V>→K (the
-      // keys). A (k, v) pair binds K into names[0] and V into names[1].
+      // keys). A (k, v) pair binds K into names[0] and V into names[1]. A
+      // name holds the richer type of an element that has one, a list's say.
       Scalar item = Scalar::Any, value = Scalar::Any;
-      if (rich != resultTypes_.end()) {
-        if (rich->second.name == "List" && rich->second.arguments.size() == 1) {
-          if (const auto e = scalarType(rich->second.arguments.front()))
-            item = *e;
-        } else if (richMap) {
-          if (const auto k = scalarType(rich->second.arguments[0])) item = *k;
-          if (const auto v = scalarType(rich->second.arguments[1])) value = *v;
-        }
+      std::optional<Type> itemRich, valueRich;
+      if (richMap) {
+        const auto &key = rich->second.arguments[0];
+        item            = elementType(key);
+        value           = elementType(rich->second.arguments[1]);
+        if (!key.arguments.empty()) itemRich = key;
+        if (!rich->second.arguments[1].arguments.empty())
+          valueRich = rich->second.arguments[1];
+      } else if (!isMap) {
+        const auto element = elementOf(collection, collScalar);
+        if (!element)
+          refuse(expression, DiagnosticCode::InvalidDeclaration,
+                 "'for' loops only over a range or a list here");
+        item = elementType(*element);
+        if (!element->arguments.empty()) itemRich = *element;
       }
+      const auto local = [&](const std::size_t index, const Scalar scalar,
+                             const std::optional<Type> &richer) {
+        Local made{index, scalar};
+        made.rich = richer;
+        return made;
+      };
       scopes_.emplace_back();
       if (destructure) {
         const auto ki = localCount_++;
         const auto vi = localCount_++;
         if (expression.names[0] != "_")
-          scopes_.back().emplace(expression.names[0], Local{ki, item});
+          scopes_.back().emplace(expression.names[0],
+                                 local(ki, item, itemRich));
         if (expression.names[1] != "_")
-          scopes_.back().emplace(expression.names[1], Local{vi, value});
+          scopes_.back().emplace(expression.names[1],
+                                 local(vi, value, valueRich));
         preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
         scopes_.pop_back();
         forBindings_[&expression] = {ki, vi, isMap};
       } else {
         const auto index = localCount_++;
         if (*expression.binding != "_")
-          scopes_.back().emplace(*expression.binding, Local{index, item});
+          scopes_.back().emplace(*expression.binding,
+                                 local(index, item, itemRich));
         preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
         scopes_.pop_back();
         forBindings_[&expression] = {index, index, isMap};
@@ -3511,7 +3570,7 @@ private:
         if (expression.recovery)
           next = emit(*expression.recovery, temporary(), cells_->fail);
         const auto entry = copy(output, cells_->unit, continuation);
-        return emit(
+        return emitSubject(
             *expression.children[1], subject,
             emitPatternTest(*expression.children[0], subject, entry, next));
       }
@@ -3541,42 +3600,13 @@ private:
       spin(readDepth, choice);
       return readDepth;
     }
-    case ExprKind::While: {
-      // Bounded loop yielding Unit — no new opcode. The loop-head is the
-      // ChoiceDepth read, re-entered every iteration via the body's jump
-      // back, so `cut(depth)` clears that iteration's choice point and the
-      // choice stack stays O(1) rather than O(iterations). cond success →
-      // cut → body → jump(readDepth); cond failure → the Choice's else arm
-      // writes Unit and continues (the exit). The body value is discarded —
-      // while's result is Unit, produced only on exit.
-      const auto &cond     = *expression.children[0];
-      const auto &body     = *expression.children[1];
-      const auto depth     = scalar(std::int64_t{0});
-      const auto readDepth = mint(OpcodeKind::ChoiceDepth);
-      bindOut(readDepth, depth);
-      const auto choice = mint(OpcodeKind::Choice);
-      const auto onExit = copy(output, cells_->unit, continuation);
-      bindIn(choice, onExit);
-      const auto bodyEntry = emit(body, temporary(), readDepth);
-      spin(choice, emit(cond, temporary(), cut(depth, bodyEntry)));
-      spin(readDepth, choice);
-      return readDepth;
-    }
+    case ExprKind::While:
+      return emitWhile(expression, output, continuation);
     case ExprKind::For: {
-      // `for x in list` / `for (k, v) in map` — the iterable resolves to
-      // iterCell, the rank the loop walks: a List/CellList emits its head
-      // there directly, a Map routes the collection into mapCell and
-      // #MAP_KEYS materializes the keys rank into iterCell. #RANK_SIZE
-      // gives lenCell and a 1-based iCell counter walks #RANK_AT into the
-      // key slot each iteration; a (k,v) pair additionally #MAP_GETs the
-      // value into the value slot. The loop reuses While's bounded
-      // ChoiceDepth-head shape so the choice stack stays O(1); for yields
-      // Unit on exit. Range/ForBelieves never reach here — preflight
-      // refuses them.
+      // `for x in list` / `for (k, v) in map` / `for i in a..b`; see emitFor.
       const auto &collection = *expression.children[0];
       const auto &body       = *expression.children[1];
       const auto slots       = forBindings_.at(&expression);
-      const auto destructure = expression.names.size() == 2;
       if (slots.overRange) {
         // `for i in a..b` / `a to b [by c]` — inclusive Int range, no rank
         // and no `#` host op. lo/hi/step evaluate once; curCell runs the
@@ -3609,7 +3639,7 @@ private:
         const auto curTail = copy(curCell, curNext, readDepth);
         const auto curInc =
             arithmetic(OpcodeKind::Add, curCell, stepCell, curNext, curTail);
-        const auto bodyEntry = emit(body, temporary(), curInc);
+        const auto bodyEntry = bounded(body, temporary(), curInc);
         const auto bindKey =
             copy(localCells_.at(slots.key), curCell, bodyEntry);
         const auto gateOp = gate(condVal, cut(depth, bindKey), cells_->fail);
@@ -3631,49 +3661,7 @@ private:
             hasStep ? emit(*stepExpr, stepCell, initCur) : initCur;
         return emit(loExpr, loCell, emit(hiExpr, hiCell, afterHi));
       }
-      const auto iterCell  = temporary();
-      const auto mapCell   = slots.overMap ? temporary() : iterCell;
-      const auto keyCell   = temporary();
-      const auto valCell   = destructure ? temporary() : keyCell;
-      const auto lenCell   = temporary();
-      const auto iCell     = temporary();
-      const auto iNext     = temporary();
-      const auto condVal   = temporary();
-      const auto oneCell   = scalar(std::int64_t{1});
-      const auto depth     = scalar(std::int64_t{0});
-      const auto readDepth = mint(OpcodeKind::ChoiceDepth);
-      const auto choice    = mint(OpcodeKind::Choice);
-      const auto onExit    = copy(output, cells_->unit, continuation);
-      bindIn(choice, onExit);
-      const auto incTail = copy(iCell, iNext, readDepth);
-      const auto incEntry =
-          arithmetic(OpcodeKind::Add, iCell, oneCell, iNext, incTail);
-      const auto bodyEntry = emit(body, temporary(), incEntry);
-      const auto keySlot   = localCells_.at(slots.key);
-      const auto valSlot   = localCells_.at(slots.value);
-      // Innermost-last bind chain: value slot (destructure), then key
-      // slot, then the body — #MAP_GET feeds valCell ahead of both.
-      const auto bindKey = copy(keySlot, keyCell, bodyEntry);
-      const auto bindVal =
-          destructure ? copy(valSlot, valCell, bindKey) : bindKey;
-      const auto getVal = destructure ? hostCall("#MAP_GET", {mapCell, keyCell},
-                                                 valCell, bindVal)
-                                      : bindKey;
-      const auto fetchOp =
-          hostCall("#RANK_AT", {iterCell, iCell}, keyCell, getVal);
-      const auto gateOp = gate(condVal, cut(depth, fetchOp), cells_->fail);
-      const auto lteOp =
-          arithmetic(OpcodeKind::Lte, iCell, lenCell, condVal, gateOp);
-      spin(readDepth, choice);
-      spin(choice, lteOp);
-      bindOut(readDepth, depth);
-      const auto initIOp = copy(iCell, oneCell, readDepth);
-      const auto lenOp   = hostCall("#RANK_SIZE", {iterCell}, lenCell, initIOp);
-      if (slots.overMap) {
-        const auto keysOp = hostCall("#MAP_KEYS", {mapCell}, iterCell, lenOp);
-        return emit(collection, mapCell, keysOp);
-      }
-      return emit(collection, iterCell, lenOp);
+      return emitFor(expression, slots, output, continuation);
     }
     case ExprKind::Match: {
       const auto subject = temporary();
@@ -3714,7 +3702,7 @@ private:
         entry = emitPatternTest(pattern, subject, entry, next);
         next  = entry;
       }
-      return emit(*expression.children[0], subject, next);
+      return emitSubject(*expression.children[0], subject, next);
     }
     case ExprKind::Static:
       return copy(output, emitStaticCell(expression), continuation);
@@ -3816,8 +3804,12 @@ private:
     case ExprKind::Map:
       return emitMapLiteral(expression, output, continuation);
     case ExprKind::Tuple:
-    case ExprKind::List:
       return emitSequence(expression, output, continuation);
+    case ExprKind::List:
+      // A [Cell] is a rank of the cells; any other list is a term.
+      return types_.at(&expression) == Scalar::CellList
+                 ? emitSequence(expression, output, continuation)
+                 : emitListLiteral(expression, output, continuation);
     case ExprKind::Splice:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
@@ -4881,6 +4873,260 @@ private:
     return follow(item, core_.dims().step, "d.step", item, onSome, onNone);
   }
 
+  /// Evaluates every part of the list in @p source, on to @p next.
+  CellRef forceDeep(const CellRef source, const CellRef target,
+                    const std::int64_t mode, const CellRef next) {
+    const auto op = mint(OpcodeKind::ForceDeep);
+    bindIn(op, source);
+    bindIn(op, scalar(mode));
+    bindOut(op, target);
+    spin(op, jump(next));
+    return op;
+  }
+
+  /// The value a pattern is tested against, in @p subject: a list as a whole,
+  /// all its parts evaluated, since the list ops the patterns read it with
+  /// take values.
+  CellRef emitSubject(const Expr &expression, const CellRef subject,
+                      const CellRef next) {
+    if (types_.at(&expression) != Scalar::List)
+      return emit(expression, subject, next);
+    const auto held = temporary();
+    return emit(expression, held, forceDeep(held, subject, kHeld, next));
+  }
+
+  /// `[a, b]`: each element, left to right, into a cell of its own, and one
+  /// list of them, which @p output holds as a reference. A list of literals is
+  /// one term that every run of the code reads. `[]` is a `[]` cell of the
+  /// program's own, which every list op takes for the empty list as it does
+  /// core_.emptyListCell(): a sentinel minted under a mark may not outlive it.
+  CellRef emitListLiteral(const Expr &expression, const CellRef output,
+                          const CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyKeep;
+    if (allLiterals(expression))
+      return copy(output, reference(literalList(expression)), continuation);
+    const auto elements = temporary();
+    const auto list     = temporary();
+    CellRef next        = emitList(expression, elements, list,
+                                   force(list, output, kHeld, continuation));
+    for (std::size_t i = expression.children.size(); i-- > 0;) {
+      const auto held   = temporary();
+      const auto own    = temporary();
+      const auto append = mint(OpcodeKind::StreamAppend);
+      bindIn(append, own);
+      bindOut(append, elements);
+      spin(append, next);
+      next = emit(*expression.children[i], held,
+                  force(held, own, lazyHeldOperand | lazyKeep, append));
+    }
+    const auto clear = mint(OpcodeKind::StreamClear);
+    bindOut(clear, elements);
+    spin(clear, next);
+    return clear;
+  }
+
+  /// The value @p answer holds, or failure where it holds the canonical none
+  /// cell: how a read of a host answer that may be empty (#MAP_GET, #LIST_AT)
+  /// lowers.
+  CellRef answerOrFail(CellRef answer, CellRef output, CellRef continuation) {
+    const auto isSome = temporary();
+    const auto unwrap = hostCall("#OPT_UNWRAP", {answer}, output, continuation);
+    return hostCall("#OPT_IS_SOME", {answer}, isSome,
+                    gate(isSome, unwrap, cells_->fail));
+  }
+
+  // `base[i]`: a Map is read by key through std:map's d.left/d.right descent
+  // (#MAP_GET, never #FIND, which is named-member lookup); a Str through
+  // StrSlice's closed [k,k] interval, counted from 1; a list counted from 0,
+  // where only the spine up to the element is evaluated, and then the element.
+  // A list index fails for a negative index and past the end.
+  CellRef emitIndex(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyHeldResult;
+    const auto &base  = *expression.children[0];
+    const auto &index = *expression.children[1];
+    const auto baseT  = types_.at(&base);
+    const auto baseR  = resultTypes_.find(&base);
+    const bool isMap  = baseT == Scalar::Map || (baseR != resultTypes_.end() &&
+                                                baseR->second.name == "Map");
+    if (isMap) {
+      const auto mapCell = temporary();
+      const auto keyCell = temporary();
+      // A map key is used verbatim. A key with no entry fails the read.
+      const auto answer = temporary();
+      const auto op     = hostCall("#MAP_GET", {mapCell, keyCell}, answer,
+                                   answerOrFail(answer, output, continuation));
+      // Evaluate base then index, then the host call.
+      return emit(base, mapCell, emit(index, keyCell, op));
+    }
+    if (baseT == Scalar::Str) {
+      const auto strCell = temporary();
+      // `str[start..end]` — a two-child Range index is a slice: emit the
+      // bounds separately into StrSlice's 1-based inclusive interval
+      // rather than collapsing to the single-position [k,k] a scalar
+      // index uses. The op's own negative wrap and empty/fail edges
+      // cover the whole slice domain.
+      if (index.kind == ExprKind::Range && index.children.size() == 2) {
+        const auto loCell = temporary();
+        const auto hiCell = temporary();
+        const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, loCell, hiCell,
+                                  output, continuation);
+        return emit(base, strCell,
+                    emit(*index.children[0], loCell,
+                         emit(*index.children[1], hiCell, op)));
+      }
+      const auto idxCell = temporary();
+      // `s[k]` is the spec's 1-based element subscript yielding a
+      // character: the closed interval [k,k] through StrSlice produces
+      // the single-char Str directly, and the op's own negative
+      // from-end wrap (N+1+k) plus bounds failure covers the whole
+      // index domain — ByteAt is a byte-valued op, not the character
+      // surface, and its 1-based domain must not be shifted again.
+      const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, idxCell, idxCell,
+                                output, continuation);
+      return emit(base, strCell, emit(index, idxCell, op));
+    }
+    const auto held = temporary();
+    // `list[start..end]`: a two-child Range index is a slice. No scalar
+    // opcode walks a subrange, so it lowers to the #LIST_SLICE host op: the
+    // elements from start to end, both counted from 0 and both included, as a
+    // list of their own. It has no negative wrap; an index outside the list
+    // fails, and `end == start - 1` is the empty list.
+    if (index.kind == ExprKind::Range && index.children.size() == 2) {
+      const auto listCell = temporary();
+      const auto loCell   = temporary();
+      const auto hiCell   = temporary();
+      const auto answer   = temporary();
+      const auto op =
+          hostCall("#LIST_SLICE", {listCell, loCell, hiCell}, answer,
+                   answerOrFail(answer, output, continuation));
+      return emit(base, held,
+                  forceDeep(held, listCell, kHeld,
+                            emit(*index.children[0], loCell,
+                                 emit(*index.children[1], hiCell, op))));
+    }
+    const auto idx  = temporary();
+    const auto left = temporary();
+    if (baseT == Scalar::CellList) {
+      const auto item  = temporary();
+      const auto atEnd = temporary();
+      const auto below = temporary();
+      const auto fewer = temporary();
+      const auto head  = mint(OpcodeKind::Nop);
+      spin(head,
+           arithmetic(
+               OpcodeKind::Eq, left, cells_->zero, atEnd,
+               gate(atEnd, copy(output, item, continuation),
+                    arithmetic(OpcodeKind::Sub, left, scalar(std::int64_t{1}),
+                               fewer,
+                               copy(left, fewer,
+                                    nextCell(item, head, cells_->fail))))));
+      const auto start = arithmetic(
+          OpcodeKind::Lt, idx, cells_->zero, below,
+          gate(below, cells_->fail,
+               copy(left, idx,
+                    firstOf(rankHead(base, held), item, head, cells_->fail))));
+      return emitRank(base, held, emit(index, idx, start));
+    }
+    const auto list  = temporary();
+    const auto item  = temporary();
+    const auto rest  = temporary();
+    const auto atEnd = temporary();
+    const auto below = temporary();
+    const auto fewer = temporary();
+    const auto take =
+        force(item, output, lazyHeldOperand | lazyHeldResult, continuation);
+    const auto head   = mint(OpcodeKind::Nop);
+    const auto onward = arithmetic(
+        OpcodeKind::Sub, left, scalar(std::int64_t{1}), fewer,
+        copy(left, fewer,
+             follow(item, core_.dims().step, "d.step", rest,
+                    force(rest, list, lazyHeldOperand, head), cells_->fail)));
+    spin(head, firstOf(list, item,
+                       arithmetic(OpcodeKind::Eq, left, cells_->zero, atEnd,
+                                  gate(atEnd, take, onward)),
+                       cells_->fail));
+    const auto start = arithmetic(
+        OpcodeKind::Lt, idx, cells_->zero, below,
+        gate(below, cells_->fail,
+             copy(left, idx, force(held, list, lazyHeldOperand, head))));
+    return emit(base, held, emit(index, idx, start));
+  }
+
+  // The loop bindings of a `for`: see forBindings_.
+  struct ForSlots {
+    std::size_t key;
+    std::size_t value;
+    bool overMap;
+    bool overRange;
+  };
+
+  // `while c do body`: what the body did in one round stands in the next, and a
+  // body that fails fails the loop.
+  CellRef emitWhile(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    const auto head   = mint(OpcodeKind::Nop);
+    const auto depth  = scalar(std::int64_t{0});
+    const auto choice = mint(OpcodeKind::Choice);
+    bindIn(choice, copy(output, cells_->unit, continuation));
+    spin(choice,
+         emit(*expression.children[0], temporary(),
+              cut(depth, bounded(*expression.children[1], temporary(), head))));
+    const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+    bindOut(readDepth, depth);
+    spin(readDepth, choice);
+    spin(head, readDepth);
+    return jump(head);
+  }
+
+  // `for x in e do body` over a list, the cells of a path or a Map's keys (and
+  // `for (k, v) in map`): the body runs once per element, each time bounded, so
+  // nothing backtracks into an earlier turn and what the body did stands. An
+  // element, and the spine up to it, is evaluated when its turn comes. A map's
+  // keys are the list #MAP_KEYS makes of them, and each key's value is read
+  // when its turn comes.
+  CellRef emitFor(const Expr &expression, const ForSlots &slots, CellRef output,
+                  CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyHeldResult;
+    const auto &over   = *expression.children[0];
+    const auto &body   = *expression.children[1];
+    const auto element = localCells_.at(slots.key);
+    const auto done    = copy(output, cells_->unit, continuation);
+    const auto head    = mint(OpcodeKind::Nop);
+    const auto held    = temporary();
+    const auto item    = temporary();
+    if (types_.at(&over) == Scalar::CellList) {
+      spin(head, copy(element, item,
+                      bounded(body, temporary(), nextCell(item, head, done))));
+      return emitRank(over, held,
+                      firstOf(rankHead(over, held), item, head, done));
+    }
+    const auto list = temporary();
+    const auto rest = temporary();
+    const auto onward =
+        follow(item, core_.dims().step, "d.step", rest,
+               force(rest, list, lazyHeldOperand, head), cells_->fail);
+    const auto turn    = bounded(body, temporary(), onward);
+    const auto mapCell = temporary();
+    // The value of a (k, v) pair's key, into its own name.
+    const auto read = expression.names.size() == 2
+                          ? hostCall("#MAP_GET", {mapCell, element},
+                                     localCells_.at(slots.value), turn)
+                          : turn;
+    spin(head,
+         firstOf(list, item,
+                 force(item, element, lazyHeldOperand | lazyHeldResult, read),
+                 done));
+    if (slots.overMap)
+      return emit(over, mapCell,
+                  hostCall("#MAP_KEYS", {mapCell}, held,
+                           force(held, list, lazyHeldOperand, head)));
+    return emit(over, held, force(held, list, lazyHeldOperand, head));
+  }
+
   /// What an identifier names outside the lazy body it stands in, as the key
   /// of the value captured for it.
   std::string captureKey(const Expr &identifier) const {
@@ -5475,106 +5721,6 @@ private:
         gate(empty, cells_->fail, copy(output, value, continuation)));
   }
 
-  // The same for a host answer that reports "no answer" as the
-  // canonical none cell (#MAP_GET, #RANK_AT): its payload or failure.
-  CellRef answerOrFail(CellRef answer, CellRef output, CellRef continuation) {
-    const auto isSome = temporary();
-    const auto unwrap = hostCall("#OPT_UNWRAP", {answer}, output, continuation);
-    return hostCall("#OPT_IS_SOME", {answer}, isSome,
-                    gate(isSome, unwrap, cells_->fail));
-  }
-
-  // The canonical empty-list payload — the same emptyListCell reference
-  // `createList({})` and the rank ops' empty arm share. Cached per
-  // emitter like absentCell.
-  CellRef emptyListRef() {
-    if (!emptyList_)
-      emptyList_ = literalCell(
-          CellValue{zigzag::vortex::CellReference{core_.emptyListCell()}});
-    return *emptyList_;
-  }
-
-  // `base[i]` — map subscripts lower to std:map's logarithmic
-  // d.left/d.right descent via the #MAP_GET host op (never #FIND, which
-  // is named-member lookup); string indexing lowers to StrSlice's
-  // closed [k,k] interval so the character surface keeps the spec's
-  // 1-based domain with no arithmetic bridge; list indexing has no
-  // positional VM op yet, so it emits the host-call form the runtime's
-  // rank access will service.
-  CellRef emitIndex(const Expr &expression, CellRef output,
-                    CellRef continuation) {
-    const auto &base  = *expression.children[0];
-    const auto &index = *expression.children[1];
-    const auto baseT  = types_.at(&base);
-    const auto baseR  = resultTypes_.find(&base);
-    const bool isMap  = baseT == Scalar::Map || (baseR != resultTypes_.end() &&
-                                                baseR->second.name == "Map");
-    if (isMap) {
-      const auto mapCell = temporary();
-      const auto keyCell = temporary();
-      // `i` is 1-based for sequences but a map key is used verbatim. A
-      // key with no entry fails the read.
-      const auto answer = temporary();
-      const auto op     = hostCall("#MAP_GET", {mapCell, keyCell}, answer,
-                                   answerOrFail(answer, output, continuation));
-      // Evaluate base then index, then the host call.
-      return emit(base, mapCell, emit(index, keyCell, op));
-    }
-    if (baseT == Scalar::Str) {
-      const auto strCell = temporary();
-      // `str[start..end]` — a two-child Range index is a slice: emit the
-      // bounds separately into StrSlice's 1-based inclusive interval
-      // rather than collapsing to the single-position [k,k] a scalar
-      // index uses. The op's own negative wrap and empty/fail edges
-      // cover the whole slice domain.
-      if (index.kind == ExprKind::Range && index.children.size() == 2) {
-        const auto loCell = temporary();
-        const auto hiCell = temporary();
-        const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, loCell, hiCell,
-                                  output, continuation);
-        return emit(base, strCell,
-                    emit(*index.children[0], loCell,
-                         emit(*index.children[1], hiCell, op)));
-      }
-      const auto idxCell = temporary();
-      // `s[k]` is the spec's 1-based element subscript yielding a
-      // character: the closed interval [k,k] through StrSlice produces
-      // the single-char Str directly, and the op's own negative
-      // from-end wrap (N+1+k) plus bounds failure covers the whole
-      // index domain — ByteAt is a byte-valued op, not the character
-      // surface, and its 1-based domain must not be shifted again.
-      const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, idxCell, idxCell,
-                                output, continuation);
-      return emit(base, strCell, emit(index, idxCell, op));
-    }
-    // `list[start..end]` — a two-child Range index is a slice over the
-    // rank: no scalar opcode walks a subrange, so it lowers to the
-    // #RANK_SLICE host op (the same 1-based inclusive interval StrSlice
-    // uses; the op owns negative wrap and the empty/out-of-bounds split).
-    // Map/Tuple never reach here — the checker and preflight refuse
-    // their Range index before emission.
-    if (index.kind == ExprKind::Range && index.children.size() == 2) {
-      const auto listCell = temporary();
-      const auto loCell   = temporary();
-      const auto hiCell   = temporary();
-      const auto op       = hostCall("#RANK_SLICE", {listCell, loCell, hiCell},
-                                     output, continuation);
-      return emit(base, listCell,
-                  emit(*index.children[0], loCell,
-                       emit(*index.children[1], hiCell, op)));
-    }
-    // List / CellList positional access — no scalar opcode walks a rank
-    // to a position; emit the host-call form the runtime's rank-index
-    // op will service (the parallel runtime's #RANK_AT / list.get).
-    // A position past either end fails the read.
-    const auto listCell = temporary();
-    const auto idxCell  = temporary();
-    const auto answer   = temporary();
-    const auto op       = hostCall("#RANK_AT", {listCell, idxCell}, answer,
-                                   answerOrFail(answer, output, continuation));
-    return emit(base, listCell, emit(index, idxCell, op));
-  }
-
   // `Map{k: v, …}` — build through std:map:create then one #MAP_SET per
   // pair, threading the root cell. The marks operand (P39) is a bitmask
   // over the *emitted* channel: bit 0 set when the key operand is a Cell
@@ -5614,18 +5760,13 @@ private:
     return entry;
   }
 
-  // `(a, b, …)` / `[a, b, …]` — materialize the elements as a
+  // `(a, b, …)` and a `[Cell]` literal: materialize the elements as a
   // +d.grab/+d.step rank under a fresh head cell; the value is the head
-  // ref. Element temps hold the values at run time.
+  // ref. Element temps hold the values at run time. A list of anything else is
+  // a term (emitListLiteral).
   CellRef emitSequence(const Expr &expression, CellRef output,
                        CellRef continuation) {
     const std::size_t n = expression.children.size();
-    // `[]` names the canonical empty-list cell — a bare container head
-    // would read as a one-element list of empty content under the rank
-    // normalization (plan Track 3A). Tuples keep the materialized head:
-    // `()` is Unit, never a zero-child Tuple here.
-    if (n == 0 && expression.kind == ExprKind::List)
-      return copy(output, emptyListRef(), continuation);
     std::vector<CellRef> temps(n);
     for (auto &t : temps) t = temporary();
     const auto head = own(core_.arena().makeCell());
@@ -5723,12 +5864,6 @@ private:
   // Recorded in preflight once the element/key/value types are known so
   // emit can write each fetched item into the same slots the body's
   // names resolve to.
-  struct ForSlots {
-    std::size_t key;
-    std::size_t value;
-    bool overMap;
-    bool overRange;
-  };
   std::unordered_map<const Expr *, ForSlots> forBindings_;
   // §5.3's per-literal in-scope local snapshot — preflight's scopes_
   // is popped by emit, so each code"…" records its visible locals for
@@ -5828,7 +5963,6 @@ private:
   std::unordered_set<const Expr *> emptiableReads_;
   // The cached absence marker cell (absentCell).
   std::optional<CellRef> absent_;
-  std::optional<CellRef> emptyList_;
 };
 
 } // namespace

@@ -541,19 +541,19 @@ TEST(VAgentCompilerTest, StringSliceLowersToInclusiveStrSlice) {
   ASSERT_FALSE(mapSlice);
 }
 
-// `list[start..end]` lowers to the #RANK_SLICE host op — the rank analogue
-// of StrSlice's 1-based inclusive interval — so like `list[i]` it needs
-// HostHarness's WorkerContext stdlib handler. Slice then index to observe
-// the elements; the slice itself is a rank head ref, not a scalar.
+// `list[start..end]` lowers to the #LIST_SLICE host op: both bounds count
+// from 0 and are included, as a list index and `for i in a..b` do. It is a
+// `#` host op, so HostHarness's WorkerContext stdlib handler serves it. Slice
+// then index to observe the elements; the slice itself is a list, not a scalar.
 TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
   HostHarness h;
-  auto sum = h.compile("{ let s := [10, 20, 30, 40][2..3]; s[1] + s[2] }");
+  auto sum = h.compile("{ let s := [10, 20, 30, 40][1..2]; s[0] + s[1] }");
   ASSERT_TRUE(sum.has_value()) << (sum ? "" : sum.error().detail);
   h.run(*sum);
   EXPECT_EQ(h.ctx.core.render(sum->result), CellValue(std::int64_t{50}));
 
-  // `to` spells the same bounds; negative indices wrap from the end.
-  auto neg = h.compile("{ let s := [10, 20, 30, 40][-2..-1]; s[1] + s[2] }");
+  // A bound outside the list fails the slice; there is no wrap from the end.
+  auto neg = h.compile("{ let s := [10, 20, 30, 40][-2..-1]; s[0] } | 70");
   ASSERT_TRUE(neg.has_value()) << (neg ? "" : neg.error().detail);
   h.run(*neg);
   EXPECT_EQ(h.ctx.core.render(neg->result), CellValue(std::int64_t{70}));
@@ -568,19 +568,19 @@ TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
 // arithmetically, so indexing/slicing/nested-for all reuse list rules.
 TEST(VAgentCompilerTest, RangeLiteralMaterializesToListOfInt) {
   HostHarness h;
-  auto forward = h.compile("{ let r := 1..5; r[1] + r[5] }");
+  auto forward = h.compile("{ let r := 1..5; r[0] + r[4] }");
   ASSERT_TRUE(forward.has_value()) << (forward ? "" : forward.error().detail);
   h.run(*forward);
   EXPECT_EQ(h.ctx.core.render(forward->result), CellValue(std::int64_t{6}));
 
   // `by c` steps and descending bounds produce the same sequence `for`
   // would walk: 1 to 9 by 2 → [1,3,5,7,9]; 5 to 1 by -1 → [5..1].
-  auto stepped = h.compile("{ let r := 1 to 9 by 2; r[1] + r[4] }");
+  auto stepped = h.compile("{ let r := 1 to 9 by 2; r[0] + r[3] }");
   ASSERT_TRUE(stepped.has_value()) << (stepped ? "" : stepped.error().detail);
   h.run(*stepped);
   EXPECT_EQ(h.ctx.core.render(stepped->result), CellValue(std::int64_t{8}));
 
-  auto down = h.compile("{ let r := 5 to 1 by -1; r[1] + r[5] }");
+  auto down = h.compile("{ let r := 5 to 1 by -1; r[0] + r[4] }");
   ASSERT_TRUE(down.has_value()) << (down ? "" : down.error().detail);
   h.run(*down);
   EXPECT_EQ(h.ctx.core.render(down->result), CellValue(std::int64_t{6}));
@@ -1597,12 +1597,12 @@ TEST(VAgentCompilerTest, MatchLowersListSpread) {
     const char *source;
     CellValue expected;
   } cases[] = {
-      // [1,2,3,4] → h=1, t=[2,3,4] → t[1]+t[3]*10 = 2+40 = 42.
-      {"match [1, 2, 3, 4] with { [?h, ...?t] => { h + t[1] + t[3] * 10 "
+      // [1,2,3,4] → h=1, t=[2,3,4] → t[0]+t[2]*10 = 2+40 = 42.
+      {"match [1, 2, 3, 4] with { [?h, ...?t] => { h + t[0] + t[2] * 10 "
        "- h }; _ => { 0 } }",
        CellValue(std::int64_t{42})},
       // [...?t] alone binds the whole list.
-      {"match [4, 5] with { [...?t] => { t[1] + t[2] }; _ => { 0 } }",
+      {"match [4, 5] with { [...?t] => { t[0] + t[1] }; _ => { 0 } }",
        CellValue(std::int64_t{9})},
       // An exhausted tail is the canonical empty list — re-matching it
       // against [] succeeds.
@@ -1617,7 +1617,7 @@ TEST(VAgentCompilerTest, MatchLowersListSpread) {
        CellValue(std::int64_t{10})},
       // The tail is a real List<T>: nested spread re-matches it.
       {"match [1, 2, 3, 4] with { [?h, ...[?a, ...?t2]] => { h + a + "
-       "t2[1] }; _ => { 0 } }",
+       "t2[0] }; _ => { 0 } }",
        CellValue(std::int64_t{6})},
       // Spread over the canonical empty list binds [] — no phantom.
       {"match [] with { [...?t] => { match t with { [] => { 3 }; "
@@ -1680,8 +1680,8 @@ TEST(VAgentCompilerTest, EmptyListIsTheCanonicalCell) {
        CellValue(std::int64_t{9})},
       // A positional read past the end fails, so the alternation's
       // right side supplies the answer.
-      {"[9][2] | 5", CellValue(std::int64_t{5})},
-      {"[9, 8][2]", CellValue(std::int64_t{8})},
+      {"[9][1] | 5", CellValue(std::int64_t{5})},
+      {"[9, 8][1]", CellValue(std::int64_t{8})},
       // `#MAP_KEYS` on an empty map produces the same canonical cell —
       // the [] pattern matches it identically.
       {"match keys(Map {}) with { [] => { 3 }; _ => { 0 } }",

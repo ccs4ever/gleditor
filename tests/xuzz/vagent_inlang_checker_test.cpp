@@ -379,8 +379,9 @@ TEST(VAgentInlangCheckerTest, ControlFlowWhileMatchAndAggregates) {
   EXPECT_EQ(h.checkExpr("xs[2]", {{"xs", "List<Int>"}}).resultType, "Int");
   EXPECT_EQ(h.checkExpr("m[\"k\"]", {{"m", "Map<Str, Int>"}}).resultType,
             "Int");
-  // 1-based indexing rejects index 0
-  h.expectRefused("xs[0]", {{"xs", "List<Int>"}});
+  // A list counts from 0; a Str counts from 1 and rejects index 0
+  EXPECT_EQ(h.checkExpr("xs[0]", {{"xs", "List<Int>"}}).resultType, "Int");
+  h.expectRefused("s[0]", {{"s", "Str"}});
 
   // Map field access & list/map/range literals
   EXPECT_EQ(h.checkExpr("m.len", {{"m", "Map<Str, Int>"}}).resultType, "Int");

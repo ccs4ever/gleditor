@@ -1990,11 +1990,7 @@ Type Checker::place(const Expr &expression, Environment &env, Context context) {
     return unknown;
   }
   if (expression.kind == ExprKind::Index && expression.children.size() == 2) {
-    if (isLiteralZero(*expression.children[1])) {
-      report(DiagnosticCode::InvalidPosition,
-             "Index 0 is invalid in 1-based indexing; indices start at 1",
-             expression.children[1]->loc);
-    }
+    // A list place counts from 0 and a map's is a key, so 0 is either's.
     (void)place(*expression.children.front(), env, context);
     auto base  = infer(*expression.children.front(), env, operand(context));
     auto index = infer(*expression.children[1], env, operand(context));
@@ -2804,13 +2800,15 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Call:
     return call(expression, env, context);
   case ExprKind::Index: {
-    if (expression.children.size() >= 2 &&
+    auto value = child(0, operand(context));
+    // A Str counts from 1, so a literal 0 is refused here rather than failing
+    // at run time; a list counts from 0 and a map's index is a key.
+    if (value.name == "Str" && expression.children.size() >= 2 &&
         isLiteralZero(*expression.children[1])) {
       report(DiagnosticCode::InvalidPosition,
              "Index 0 is invalid in 1-based indexing; indices start at 1",
              expression.children[1]->loc);
     }
-    auto value = child(0, operand(context));
     auto index = child(1, operand(context));
     // `coll[start..end]` — a two-child Range index is a slice, not a
     // scalar position: its bounds were already required Int by Range's

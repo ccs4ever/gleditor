@@ -5,6 +5,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -1008,7 +1009,8 @@ std::string inferType(const ManifestExpr &e) {
 
 // `base[idx]` — emitIndex's dispatch needs the base's type: Map→#MAP_GET,
 // Str→StrSlice (scalar idx is the [k,k] interval; a `..`/`to` index is
-// the slice), sequences→#RANK_AT / #RANK_SLICE for range indexes.
+// the slice), lists→#LIST_AT / #LIST_SLICE and tuples→#RANK_AT /
+// #RANK_SLICE.
 // Untyped bases refuse rather than guess the op.
 CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                   std::string &err) {
@@ -1064,19 +1066,24 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     s.bindOut(op, out);
     return out;
   }
+  // A list and a cell list count from 0 (#LIST_AT, #LIST_SLICE: both bounds
+  // included, no wrap, out of range fails); a tuple's positions count from 1
+  // (#RANK_AT, #RANK_SLICE).
   if (baseType == "List" || baseType == "CellList" || baseType == "Tuple") {
+    const bool list = baseType != "Tuple";
     if (sliceForm) {
       const auto lo = emitExpr(s, p, idx.args.at(0), err);
       if (lo == noCell) return noCell;
       const auto hi = emitExpr(s, p, idx.args.at(1), err);
       if (hi == noCell) return noCell;
       const CellRef in[3] = {baseSlot, lo, hi};
-      return s.hostCall("#RANK_SLICE", in);
+      return list ? answerOrFail(s, s.hostCall("#LIST_SLICE", in))
+                  : s.hostCall("#RANK_SLICE", in);
     }
     const auto idxSlot = emitExpr(s, p, idx, err);
     if (idxSlot == noCell) return noCell;
     const CellRef in[2] = {baseSlot, idxSlot};
-    return answerOrFail(s, s.hostCall("#RANK_AT", in));
+    return answerOrFail(s, s.hostCall(list ? "#LIST_AT" : "#RANK_AT", in));
   }
   err = std::format("index on {} base unsupported", baseType);
   return noCell;
@@ -1216,11 +1223,11 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
   return head;
 }
 
-// `[a, b, …]` — emitSequence's shape: element values rank-linked under
+// `(a, b, …)` — emitSequence's shape: element values rank-linked under
 // a fresh head on +d.grab/+d.step, the value a ref-box scalar naming
-// the head. `[]` names the canonical empty-list cell.
-CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
-                 std::string &err) {
+// the head.
+CellRef emitTuple(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                  std::string &err) {
   if (e.args.empty()) {
     return s.refValue(s.core.emptyListCell());
   }
@@ -1239,6 +1246,42 @@ CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   for (std::size_t i = 1; i < elems.size(); ++i)
     link(elems[i - 1], s.core.dims().step, elems[i]);
   return s.refValue(head);
+}
+
+// `[a, b, …]`: compiler.cpp's list shape, a Vlog cons term, `.`(e0,
+// `.`(e1, … `[]`)), the value a ref-box scalar naming it. Each element is
+// the slot its operand writes, so the term reads what the elements hold when
+// it is read; a slot already linked on the term's dimensions (one named
+// twice, say) stands in it as a clone, as Vlog's own terms do. `[]` is a
+// `[]` cell, which every list op takes for the empty list.
+CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                 std::string &err) {
+  std::vector<CellRef> elems;
+  elems.reserve(e.args.size());
+  for (const auto &el : e.args) {
+    const auto slot = emitExpr(s, p, el, err);
+    if (slot == noCell) return noCell;
+    elems.push_back(slot);
+  }
+  const auto &dims = s.core.dims();
+  auto link        = [&](CellRef from, CellRef to, zigzag::DimRef dim) {
+    zigzag::expectWritten(s.arena.link(from, dim, Posward, to));
+  };
+  CellRef list = s.track(s.arena.makeCell("[]"));
+  for (auto element : std::views::reverse(elems)) {
+    if (s.arena.linked(element, dims.grab, zigzag::DimVector::NEG) ||
+        s.arena.linked(element, dims.step, zigzag::DimVector::NEG) ||
+        s.arena.linked(element, dims.step, Posward)) {
+      const auto twin = s.track(s.arena.makeCell());
+      link(zigzag::rankTail(s.arena, element, dims.clone), twin, dims.clone);
+      element = twin;
+    }
+    const auto cons = s.track(s.arena.makeCell("."));
+    link(cons, element, dims.grab);
+    link(element, list, dims.step);
+    list = cons;
+  }
+  return s.refValue(list);
 }
 
 // ManifestExpr → the typed Expr marshalTermExpr consumes. Only the
@@ -1350,10 +1393,11 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   case ManifestExprKind::Index:
     return emitIndex(s, p, e, err);
   case ManifestExprKind::List:
-  case ManifestExprKind::Tuple:
-    // Tuple lowers through the same emitSequence rank-materialization
-    // as List — compiler.cpp shares the arm.
     return emitList(s, p, e, err);
+  case ManifestExprKind::Tuple:
+    // Tuple lowers through emitSequence's rank-materialization, as
+    // compiler.cpp's does.
+    return emitTuple(s, p, e, err);
   case ManifestExprKind::CellsPath:
     return emitCellsPath(s, e, err);
   case ManifestExprKind::If:

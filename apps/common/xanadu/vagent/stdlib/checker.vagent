@@ -1040,10 +1040,12 @@ agent AstChecker {
       let coll := zz.follow(node, "d.grab")
       let idx := zz.follow(coll, "d.step")
       let ik := zz.text_of(idx)
-      if ik == "lit.int" & r1_tag(idx) == "0" then {
+      // A Str counts from 1, so a literal 0 is refused; a list counts from
+      // 0 and a map's index is a key.
+      let tc := r1_infer(coll, env, st, im)
+      if tc == "Str" & ik == "lit.int" & r1_tag(idx) == "0" then {
         r1_err(st, "Index 0 is invalid in 1-based indexing; indices start at 1")
       } else {
-        let tc := r1_infer(coll, env, st, im)
         let ti := if tc != "" then r1_infer(idx, env, st, im) else ""
         if tc == "" | ti == "" then {
           ""
