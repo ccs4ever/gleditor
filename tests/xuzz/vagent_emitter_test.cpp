@@ -962,11 +962,12 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
       },
       {
           .label  = "corpus:index_list",
-          .source = "{ let xs := [10, 20, 30, 40]; xs[idx] + xs[4] }",
+          .source = "{ let xs := [10, 20, 30, 40]; xs[idx] + xs[3] }",
           .params = {{"idx", "Int"}},
           .vectors =
               {
-                  {{std::int64_t{2}}, true, CellValue{std::int64_t{60}}},
+                  {{std::int64_t{1}}, true, CellValue{std::int64_t{60}}},
+                  {{std::int64_t{4}}, false, std::nullopt},
               },
       },
       {
