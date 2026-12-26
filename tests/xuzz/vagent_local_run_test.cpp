@@ -85,8 +85,8 @@ TEST(VagentLocalRunTest, AHandlerLoopsOverAList) {
   expectGot(agent("for s in [\"a\", \"b\"] do text := text ++ s"),
             std::string{"ab"}, "text");
   expectGot(agent("got := 7\n    for n in [] do got := 1"), std::int64_t{7});
-  expectGot(agent("for b in [true, false, true] do "
-                  "if b == true then got := got + 1"),
+  expectGot(agent("for b in [1, 0, 1] do "
+                  "if b == 1 then got := got + 1"),
             std::int64_t{2});
   std::string long_ = "0";
   for (int i = 1; i <= 500; ++i) long_ += std::format(", {}", i);
@@ -181,10 +181,17 @@ TEST(VagentLocalRunTest, ABodyThatCannotRunIsRefusedWithItsPlace) {
 }
 
 TEST(VagentLocalRunTest, AStepThatCannotRunIsRefusedWithItsPlace) {
-  const auto ran = run("event Done { n: Int }\nagent A {\n"
-                       "  var got: Int := 1\n"
-                       "  on Initialize { emit Done{n: got + 1} }\n}\n");
-  EXPECT_THAT(ran.errors, ElementsAre(HasSubstr("4:")));
+  // A capacity's def is not compiled into a step yet.
+  const auto ran = run("capacity Scale { def adjust(value: Int): Int }\n"
+                       "skill Double implements Scale {\n"
+                       "  def adjust(value: Int): Int { value * 2 }\n}\n"
+                       "event Done { n: Int }\nagent A {\n"
+                       "  uses Scale\n  install Double()\n"
+                       "  on Initialize { emit Done{n: adjust(3)} }\n}\n");
+  EXPECT_THAT(ran.errors, testing::Not(IsEmpty()));
+  EXPECT_THAT(ran.errors,
+              testing::Each(testing::AllOf(HasSubstr("9:"),
+                                           HasSubstr("cannot be run yet"))));
 }
 
 TEST(VagentLocalRunTest, AHandlerThatFailsIsToldOf) {
@@ -240,18 +247,18 @@ TEST_F(VagentJobTest, AJobLoopsOverAList) {
 }
 
 TEST_F(VagentJobTest, AnAgentLoopsOverAnotherLanguagesList) {
-  add("flags.vlace", "flags n = [1 < n, 3 < n, 2 < n];\n");
+  add("flags.vlace", "flags n = [n, 1, n];\n");
   add("ints.vlace",
       "sum xs = case xs of\n  [] => 0;\n  (h : t) => h + sum t;\n");
   file("lib:flags");
   file("lib:ints");
   // With and without the type the import says.
-  for (const std::string_view type : {" \"Int -> [Bool]\"", ""})
+  for (const std::string_view type : {" \"Int -> [Int]\"", ""})
     EXPECT_EQ(plain(ask(Frontend::Vagent,
                         std::format("import lib:flags (flags{})\n"
                                     "agent A {{\n  var got: Int := 0\n"
                                     "  on Initialize {{\n    for b in flags(3) "
-                                    "do if b == true then got := got + 1\n"
+                                    "do if b == 3 then got := got + 1\n"
                                     "  }}\n}}\n",
                                     type))),
               "2")

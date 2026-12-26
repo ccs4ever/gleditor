@@ -5091,6 +5091,7 @@ private:
                   CellRef continuation) {
     using zigzag::vortex::lazyHeldOperand;
     using zigzag::vortex::lazyHeldResult;
+    using zigzag::vortex::lazyKeep;
     const auto &over   = *expression.children[0];
     const auto &body   = *expression.children[1];
     const auto element = localCells_.at(slots.key);
@@ -5116,10 +5117,17 @@ private:
                           ? hostCall("#MAP_GET", {mapCell, element},
                                      localCells_.at(slots.value), turn)
                           : turn;
-    spin(head,
-         firstOf(list, item,
-                 force(item, element, lazyHeldOperand | lazyHeldResult, read),
-                 done));
+    // An element still to be evaluated answers into the Force's own result,
+    // which a frame refuses when it holds an Int (it reads as an opcode): the
+    // element's name does from the second turn on. So it is evaluated into a
+    // register that holds a reference, and its value goes on to the name.
+    const auto value = temporary();
+    spin(head, firstOf(list, item,
+                       force(item, value, lazyHeldOperand,
+                             force(value, element,
+                                   lazyHeldOperand | lazyHeldResult | lazyKeep,
+                                   read)),
+                       done));
     if (slots.overMap)
       return emit(over, mapCell,
                   hostCall("#MAP_KEYS", {mapCell}, held,
