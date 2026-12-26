@@ -83,6 +83,7 @@ private:
   // or produced a call another way (parenthesized), which is a check error.
   ExprPtr postfix(ExprPtr base, TokenKind *lastSuffix = nullptr);
   ExprPtr operand();
+  ExprPtr pattern();
   ExprPtr block();
   struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
   /// `{ … }` as an operand: a shape when it opens with a shape rule or a comma
@@ -113,6 +114,10 @@ private:
   bool allowRecord_{true};
   bool allowScan_{true};
   ShapeRoutines literals_;
+  // GoalPattern arguments follow the spec grammar where a bare identifier
+  // is a nullary CtorPattern and only '?x' binds a variable; the flag
+  // scopes that reading to the plan header's argument list.
+  bool goalPatternArgs_{false};
 };
 
 } // namespace xanadu::vagent

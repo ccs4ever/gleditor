@@ -36,15 +36,16 @@ Names sorted(Names names) {
   return names;
 }
 
-const Names kPersistent = sorted(
-    {"opcodeMap_", "cellReferences_", "streams_", "iterators_", "streamSlots_",
-     "iteratorSlots_", "groupIteratorSlots_", "memoizedOps_", "cursorPC_"});
+const Names kPersistent =
+    sorted({"opcodeMap_", "cellReferences_", "valueReferenceSlots_", "streams_",
+            "iterators_", "streamSlots_", "iteratorSlots_",
+            "groupIteratorSlots_", "memoizedOps_", "cursorPC_"});
 
 const auto namedByNothing = [](CellRef,
                                gleditor::cpp26::function_ref<void(CellRef)>) {};
 const auto anyMayMove     = [](CellRef) { return true; };
 
-TEST(VortexCellTablesTest, TheMacroDeclaresTwentyRowsInTwentyOneMembers) {
+TEST(VortexCellTablesTest, TheMacroDeclaresTwentyOneRowsInTwentyTwoMembers) {
   Rig rig;
   Names all, persistent, transient, restored, streamGroup, backingKeyed;
   rig.vm.forEachCellKeyedTable([&](const CellTableRow &row, const auto &) {
@@ -55,16 +56,16 @@ TEST(VortexCellTablesTest, TheMacroDeclaresTwentyRowsInTwentyOneMembers) {
     if (row.streamGroup) streamGroup.emplace_back(row.name);
     if (row.backingKeyed) backingKeyed.emplace_back(row.name);
   });
-  EXPECT_EQ(all.size(), 21U);
-  EXPECT_EQ(std::set<std::string>(all.begin(), all.end()).size(), 21U);
+  EXPECT_EQ(all.size(), 22U);
+  EXPECT_EQ(std::set<std::string>(all.begin(), all.end()).size(), 22U);
   EXPECT_EQ(sorted(persistent), kPersistent);
   // Eleven transient rows; the resume pair is one row in two members.
   EXPECT_EQ(transient.size(), 12U);
-  EXPECT_EQ(restored.size(), 16U);
+  EXPECT_EQ(restored.size(), 17U);
   EXPECT_EQ(sorted(streamGroup),
             sorted({"streams_", "iterators_", "groupIterators_",
                     "groupIteratorSlots_"}));
-  EXPECT_EQ(backingKeyed.size(), 8U);
+  EXPECT_EQ(backingKeyed.size(), 9U);
 }
 
 TEST(VortexCellTablesTest, AReleasedOpsNumberIsNoInstructionAgain) {

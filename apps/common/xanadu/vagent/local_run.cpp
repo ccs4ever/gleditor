@@ -84,6 +84,10 @@ std::string_view actorErrorText(ActorError error) {
     return "not quiescent";
   case ActorError::Refused:
     return "refused";
+  case ActorError::StaleRequest:
+    return "stale request";
+  case ActorError::ProgramPending:
+    return "program pending";
   }
   return "unknown error";
 }
@@ -288,6 +292,7 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   // An actor may be handed any sealed program, VQL contracts included; the
   // runtime itself names no frontend (module ABI §7.9).
   zigzag::vortex::mesh::ActorOptions actorOptions{.vmSetup = vmSetup};
+  actorOptions.readyPerMessage = options.readyPerMessage;
   if (importing)
     actorOptions.makeContext = [&host,
                                 &options](const zigzag::Manifold *base,
@@ -373,6 +378,7 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   runtime.setGenesisHook(
       [&](const ActorGenesis &genesis,
           WorkerContext &ctx) -> std::expected<void, ActorError> {
+        if (options.contextSetup) options.contextSetup(ctx);
         if (const auto outcome = adapter.genesis(genesis, ctx); !outcome)
           return outcome;
         // The host's sends land once the member exists: each stages a

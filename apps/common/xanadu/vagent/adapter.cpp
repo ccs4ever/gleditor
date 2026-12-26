@@ -3,6 +3,7 @@
 #include "../scalar.hpp"
 #include "../vortex/worker_context.hpp"
 #include "genesis.hpp"
+#include "image_spawn.hpp"
 #include "meta.hpp"
 #include "module.hpp"
 #include "percept_codec.hpp"
@@ -78,7 +79,7 @@ VagentAdapter::VagentAdapter(VagentExecutor executor)
 void VagentAdapter::bindNative(std::string_view capacity,
                                std::string_view method, NativeBody body) {
   natives_.emplace(std::pair{std::string{capacity}, std::string{method}},
-                   std::move(body));
+                   BoundNative{std::move(body)});
 }
 
 VagentAdapter *VagentAdapter::setSpawnSender(SpawnSender sender) {
@@ -88,6 +89,11 @@ VagentAdapter *VagentAdapter::setSpawnSender(SpawnSender sender) {
 
 VagentAdapter *VagentAdapter::setSendSender(SendSender sender) {
   sendSender_ = std::move(sender);
+  return this;
+}
+
+VagentAdapter *VagentAdapter::setImageSender(ImageSender sender) {
+  imageSender_ = std::move(sender);
   return this;
 }
 
@@ -212,13 +218,40 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
           const auto dirs   = core.findOrMintDimension("d.dirs");
           const auto agents = core.findOrMintDimension("d.agents");
           const auto fresh  = arena.makeCell();
-          for (const CellRef dir :
-               zigzag::rankAfter(arena, core.home(), dirs)) {
-            zigzag::expectWritten(
-                arena.link(zigzag::rankTail(arena, dir, agents), agents,
-                           DimVector::POS, fresh));
+          // The fresh incarnation files on the moved member's own
+          // directory — its type resolves through the same-name head
+          // there, and a sibling module's same-named agent is a
+          // different type. The receiver's vars records still name
+          // the previous incarnation (the rebind moved() performs), so
+          // its directory answers; the first directory is the fallback
+          // for a peer this receiver never recorded.
+          CellRef movedDir = noCell;
+          for (const CellRef rec :
+               zigzag::rankAfter(arena, *self, recordKeyDim(core))) {
+            const auto v =
+                arena.linked(rec, core.dims().values, DimVector::POS);
+            if (!v) continue;
+            const auto ref = arena.handleTarget(*v);
+            if (!ref) continue;
+            const auto held = *ref;
+            const auto hn =
+                arena.linked(held, core.dims().name, DimVector::POS);
+            if (!hn || arena.textOf(*hn) != movedName) continue;
+            if (const auto d =
+                    memberDirectoryOf(arena, core, dirs, agents, held))
+              movedDir = *d;
             break;
           }
+          if (movedDir == noCell)
+            for (const CellRef dir :
+                 zigzag::rankAfter(arena, core.home(), dirs)) {
+              movedDir = dir;
+              break;
+            }
+          if (movedDir != noCell)
+            zigzag::expectWritten(
+                arena.link(zigzag::rankTail(arena, movedDir, agents), agents,
+                           DimVector::POS, fresh));
           zigzag::expectWritten(arena.link(fresh, core.dims().name,
                                            DimVector::POS,
                                            arena.makeCell(movedName)));
@@ -310,7 +343,7 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
   }
 
   auto result = executor_(turn, ctx);
-  if (result && self) drain(ctx, *self);
+  if (result && self) drain(ctx, *self, &exec.grant);
   return result;
 }
 
@@ -335,12 +368,37 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
   // than refused, matching the learn gate's closed-by-absence rule.
   if (const auto *base = arena.base(); base != nullptr) {
     if (const auto *lineage = base->store(); lineage != nullptr) {
-      const CellRef programRoot = core.home();
+      CellRef programRoot = core.home();
+      // Track 4D: an image-spawned incarnation's programRef names the
+      // sealed image — "vagent-image:@<version>" for a MicroVersion root,
+      // plus ":<rootRef>" for a Cell root — so the ceremony verifies and
+      // registers the image's own band and records rather than the
+      // store-home program's. Member resolution stays home-rooted: the
+      // spawned actor is a new incarnation of the same society.
+      if (genesis.request != nullptr &&
+          genesis.request->programRef.starts_with(kImageProgramRefPrefix)) {
+        const auto rest =
+            genesis.request->programRef.substr(kImageProgramRefPrefix.size());
+        if (const auto colon = rest.rfind(':');
+            colon != std::string_view::npos) {
+          const auto digits = rest.substr(colon + 1);
+          if (!digits.empty() && std::ranges::all_of(digits, [](const char c) {
+                return c >= '0' && c <= '9';
+              })) {
+            try {
+              const auto ref =
+                  static_cast<CellRef>(std::stoull(std::string{digits}));
+              if (arena.contains(ref)) programRoot = ref;
+            } catch (...) {
+            }
+          }
+        }
+      }
       GenesisRoots roots{.programRoot = programRoot, .agentCell = self};
       // The agent's own declaration table, through the ownModule record
       // the runner filed — the table the turn's bind mint resolves bare
       // names in.
-      if (const auto table = ownDeclarations(arena, core, programRoot))
+      if (const auto table = agentDeclarations(arena, core, self))
         roots.ownModule = *table;
       if (const auto rec =
               varsRecord(arena, core, programRoot, "imageRecord", false))
@@ -383,11 +441,21 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
       parent            = arena.makeCell();
       const auto dirs   = core.findOrMintDimension("d.dirs");
       const auto agents = core.findOrMintDimension("d.agents");
-      for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs)) {
-        zigzag::expectWritten(arena.link(zigzag::rankTail(arena, dir, agents),
-                                         agents, DimVector::POS, parent));
-        break;
-      }
+      // The parent stands in the spawning member's society — its
+      // directory is the member's own module's, so a same-named agent
+      // in a sibling module stays a different type.
+      CellRef parentDir = noCell;
+      if (const auto own = memberDirectoryOf(arena, core, dirs, agents, self))
+        parentDir = *own;
+      else
+        for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs)) {
+          parentDir = dir;
+          break;
+        }
+      if (parentDir != noCell)
+        zigzag::expectWritten(
+            arena.link(zigzag::rankTail(arena, parentDir, agents), agents,
+                       DimVector::POS, parent));
       noteMemberPid(ctx, parent, *genesis.request->source);
     }
     if (const auto rec = varsRecord(arena, core, self, "$parentPid", true))
@@ -435,8 +503,8 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
   return {};
 }
 
-void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
-                          CellRef member) const {
+void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
+                          const mesh::ActorGrant *parentGrant) const {
   auto &arena        = ctx.arena;
   auto &core         = ctx.core;
   const auto selfKey = memberPidOf(arena, core, member);
@@ -567,7 +635,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       if (const auto fn =
               natives_.find(std::pair{entry.capacity, entry.payload});
           fn != natives_.end()) {
-        if (auto out = fn->second(ctx, entry.sender, entry.payloadCell))
+        if (auto out = fn->second.body(ctx, entry.sender, entry.payloadCell))
           result = *out;
         else
           fault = std::move(out.error());
@@ -622,6 +690,31 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       // half — the asynchronous one arrives through spawnOutcome.
       if (!sent)
         executor_.spawnFailed(arena, core, entry.sender, entry.payloadCell);
+      continue;
+    }
+    if (entry.kind == "image") {
+      // Track 4D: a staged image spawn — payloadCell is the Cell-arm
+      // image root, payload the MicroVersion text, entry.id the durable
+      // requestId. mayPromote is the parent's capability: absent it the
+      // entry is consumed undispatched rather than retried forever —
+      // the grant cannot grow mid-life. The sender itself re-checks
+      // before promote runs; the runtime attenuates the child grant to
+      // this parent's remaining budget.
+      if (entry.cell == noCell ||
+          varsRecord(arena, core, entry.cell, "dispatched", false) ||
+          !imageSender_)
+        continue;
+      const bool promotable = parentGrant != nullptr && parentGrant->mayPromote;
+      if (promotable) {
+        // The spawn is consumed either way — a refused image leaves no
+        // pending entry to retry, matching the dispatched mark below.
+        const auto spawned = imageSender_(ctx, entry, *parentGrant);
+        (void)spawned;
+      }
+      if (const auto rec =
+              varsRecord(arena, core, entry.cell, "dispatched", true))
+        zigzag::expectWritten(arena.link(*rec, core.dims().values,
+                                         DimVector::POS, arena.makeCell("1")));
       continue;
     }
     const auto deliveries =
@@ -789,9 +882,13 @@ void VagentAdapter::spawnOutcome(
       zigzag::expectWritten(
           arena.unlink(*rec, core.dims().values, DimVector::POS));
     } else if (!members.empty()) {
-      // §8.6: the requesting member is the directory's self —
-      // spawn minted the member under its own agent.
-      executor_.spawnFailed(arena, core, members.front(), member);
+      // §8.6: the requesting member is the child's $parent — the
+      // member whose spawn minted it; the directory head is the
+      // fallback for a child whose lineage record never landed.
+      const auto requester = parentMember(arena, core, member);
+      executor_.spawnFailed(arena, core,
+                            requester != noCell ? requester : members.front(),
+                            member);
     }
     return;
   }

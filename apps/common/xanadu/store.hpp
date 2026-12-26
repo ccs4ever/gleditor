@@ -33,6 +33,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -971,6 +972,9 @@ public:
 
   [[nodiscard]] bool isSystem() const { return isSystem_; }
   void setSystem(const bool sys) { isSystem_ = sys; }
+  [[nodiscard]] bool isReadOnly() const noexcept {
+    return opsSpool.isReadOnly();
+  }
 
   [[nodiscard]] const SegmentedPrimediaSpool &primedia() const {
     return userPermascroll_->spool();
@@ -1338,9 +1342,11 @@ public:
   /// Stream standard OSMIC text format of all operations on demand.
   void writeOsmicText(std::ostream &out) const;
 
-  /// Read back what save() or saveOsmicText() wrote. Auto-detects binary and
-  /// text formats. A directory with no store in it produces an empty one.
-  void load(const std::string &directory);
+  /// Read back what save() or saveOsmicText() wrote, auto-detecting text and
+  /// binary operations. A requested read-only load requires ops.nodes and
+  /// opens it without writable fallback; text-only and missing stores are
+  /// refused. A normal load of a missing store stays empty.
+  void load(const std::string &directory, bool readOnly = false);
 
   /**
    * @brief Every recorded operation, in the order they are serialized.
@@ -1372,6 +1378,7 @@ public:
   void adoptOpRecords(const std::vector<OpRecord> &records);
 
 private:
+  friend struct StoreTestAccess;
   friend class enfilade::Chronofilade;
   friend class OsmicWalker;
   /// Apply one recorded op to @p onto. The single replay path: everything that
@@ -1422,6 +1429,7 @@ private:
   [[nodiscard]] MicroversionId
   resolveTextContext(const MicroversionId &parent,
                      const std::optional<MicroversionId> &context) const;
+  [[nodiscard]] PrimediaSpan appendLocalPrimedia(std::string_view text) const;
 
   [[nodiscard]] std::optional<std::uint32_t>
   resolveXanadocBirth(const MicroversionId &version,
@@ -1476,6 +1484,7 @@ private:
   /// this -- a parallel std::map<MicroversionId, Op> used to answer most of
   /// them, holding the same operations a second time at about twice the size
   /// and three heap allocations apiece.
+  std::pmr::memory_resource *lookupResource_{std::pmr::get_default_resource()};
   SegmentedOpsSpool opsSpool;
   std::map<zigzag::CellRef, Link> linkTable;
   /// The first two cells minted, which is what genesis mints. Derived from the

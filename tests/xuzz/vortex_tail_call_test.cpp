@@ -49,7 +49,10 @@ TEST(TailCallRowsTest, TheTwoRowsAreAppendedAndNameTheirExtension) {
             kFirstExtensionOrdinal);
   EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::TailApplyClosure),
             kFirstExtensionOrdinal + 1);
-  EXPECT_EQ(opcodeCount, kFirstExtensionOrdinal + 12)
+  // The string, scanner, math and scoped-evaluation rows came after, then
+  // OAF-23's linked-call, host-request and lazy rows; the last of them closes
+  // the table.
+  EXPECT_EQ(opcodeCount, static_cast<std::size_t>(OpcodeKind::UnifyLazy) + 1)
       << "a later card appends after these; this pin moves with it";
   for (const auto kind :
        {OpcodeKind::TailInvokeFrame, OpcodeKind::TailApplyClosure}) {

@@ -7,17 +7,32 @@
 #include <filesystem>
 #include <gtest/gtest.h>
 #include <string>
+#include <string_view>
 
 namespace {
+
+std::string shellQuote(const std::string_view value) {
+  std::string quoted{"'"};
+  for (const char c : value) {
+    if (c == '\'')
+      quoted += "'\\''";
+    else
+      quoted += c;
+  }
+  quoted += '\'';
+  return quoted;
+}
 
 std::string runVpl(const std::string &expression) {
   const auto root = std::filesystem::current_path().string();
   const std::string command =
       "SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 "
       "XDG_DATA_HOME=" +
-      root + "/build/xdg/data XDG_CONFIG_HOME=" + root +
-      "/build/xdg/config XDG_CACHE_HOME=" + root + "/build/xdg/cache " + root +
-      "/build/vpl --headless -e '" + expression + "' 2>&1";
+      shellQuote(root + "/build/xdg/data") +
+      " XDG_CONFIG_HOME=" + shellQuote(root + "/build/xdg/config") +
+      " XDG_CACHE_HOME=" + shellQuote(root + "/build/xdg/cache") + " " +
+      shellQuote(root + "/build/vpl") + " --headless -e " +
+      shellQuote(expression) + " 2>&1";
   FILE *pipe = popen(command.c_str(), "r");
   if (pipe == nullptr) return {};
   std::string out;

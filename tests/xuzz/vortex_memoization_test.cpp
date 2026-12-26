@@ -63,7 +63,7 @@ TEST(VortexMemoizationTest, EveryIneligibleRowIsRefusedByNameWithoutEffects) {
     EXPECT_EQ(h.arena.cellCount(), before) << row.identifier;
     ++refused;
   }
-  EXPECT_EQ(refused, opcodeCount - 25U);
+  EXPECT_EQ(refused, opcodeCount - 33U);
 }
 
 TEST(VortexMemoizationTest, EveryEligibleRowCanOptIntoMemoization) {
@@ -79,7 +79,7 @@ TEST(VortexMemoizationTest, EveryEligibleRowCanOptIntoMemoization) {
     EXPECT_TRUE(h.vm.isMemoized(op)) << row.identifier;
     ++accepted;
   }
-  EXPECT_EQ(accepted, 25U);
+  EXPECT_EQ(accepted, 33U);
 }
 
 TEST(VortexMemoizationTest, ACellWithNoOpcodeKindIsRefusedWithoutAPin) {

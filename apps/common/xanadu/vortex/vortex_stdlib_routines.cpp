@@ -999,6 +999,34 @@ void VortexStdLib::buildZigzagModule(abi::ModuleInstaller &mod) {
       as.copyRef(copy, out);
     });
   });
+
+  // The cell access the self-hosted compiler calls: each entry is a
+  // `#`-labelled Nop that serviceHostOp() answers (host_ops.cpp).
+  const auto hostOp = [&](const std::string_view name,
+                          const std::string_view label,
+                          const std::size_t inputs) {
+    std::vector<CellRef> ins;
+    for (std::size_t i = 0; i < inputs; ++i)
+      ins.push_back(core_.arena().makeCell());
+    const CellRef out = core_.arena().makeCell();
+    const CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, label);
+    for (const CellRef in : ins) core_.bindInput(op, in);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = ins, .outputParams = {out}};
+    exportTo(mod, name, op);
+  };
+  // make_cell: text -> cell
+  hostOp("make_cell", "#ZZ_MAKE_CELL", 1);
+  // text_of: cell -> text
+  hostOp("text_of", "#ZZ_TEXT_OF", 1);
+  // set_text: cell, text -> bool
+  hostOp("set_text", "#ZZ_SET_TEXT", 2);
+  // set_value: cell, val -> bool
+  hostOp("set_value", "#ZZ_SET_VALUE", 2);
+  // resolve_dim: name -> dim
+  hostOp("resolve_dim", "#ZZ_RESOLVE_DIM", 1);
+  // promote: root, maxOps -> ver
+  hostOp("promote", "#ZZ_PROMOTE", 2);
 }
 
 // The goal routines that run whole: Icon's !x read at once, and its control

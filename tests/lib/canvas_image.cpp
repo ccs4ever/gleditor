@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -316,19 +317,32 @@ TEST_F(CanvasImageTest,
   ASSERT_GT(height, 5.0F);
   const auto fitted = gleditor::text::fit("W", font, {});
   canvas->setTag(render::tagKindOverlay, 42);
-  canvas->pushClip({3.1F, 2.1F, 3.8F, height - 4.2F});
+  // The same glyph unclipped first, to learn where its quad sits. Its height
+  // in the box follows the font's ascent and hinting, which vary with the
+  // installed fonts and FreeType, so the clipped row's vertical crop is
+  // measured from this rather than assumed.
+  canvas->addText(state, {0, 0, width, height}, fitted, 0xFFFFFFFFU, 0);
+  constexpr float clipBottom = 2.1F;
+  canvas->pushClip({3.1F, clipBottom, 3.8F, height - 4.2F});
   gleditor::text::ShapingStatsScope capture;
   canvas->addText(state, {0, 0, width, height}, fitted, 0xFFFFFFFFU, 0);
   canvas->commit();
   EXPECT_EQ(capture.stats().layoutCalls, 0U);
   EXPECT_EQ(capture.stats().harfbuzzCalls, 0U);
-  const auto row = device->glyphRowAt();
+  const auto whole = device->glyphRowAt(0);
+  const float wholeBottom =
+      whole.pos[1] - static_cast<float>((whole.quad >> 8U) & 0xFFFU) * 0.5F;
+  ASSERT_LT(wholeBottom, clipBottom);
+  // Whole texels, cropped inward: the first row the clip leaves is the
+  // first whole one at or above its edge.
+  const auto croppedRows =
+      static_cast<unsigned>(std::ceil(clipBottom - wholeBottom));
+  const auto row = device->glyphRowAt(1);
   EXPECT_FLOAT_EQ(row.pos[0], 5.0F);
   EXPECT_EQ(row.quad >> 20U, 2U);
   EXPECT_EQ(row.atlas >> 16U,
             static_cast<unsigned>(glyph->texCoords.topLeft.x) + 4U);
-  EXPECT_EQ(row.atlas & 65535U,
-            static_cast<unsigned>(glyph->texCoords.topLeft.y) + 2U);
+  EXPECT_EQ(row.atlas & 65535U, (whole.atlas & 65535U) + croppedRows);
   EXPECT_EQ(row.paper & 65535U, 42U);
   canvas->popClip();
   EXPECT_THROW(canvas->popClip(), std::logic_error);

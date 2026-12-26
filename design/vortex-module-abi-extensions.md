@@ -1438,7 +1438,7 @@ call's op, which the callee's exhaustion lands on; they are kept by that choice 
 outside the snapshots (`imageCallResumes_`). An argument with no value calls nothing: the hand-back
 form fails and the collecting form answers an empty stream.
 
-**Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 114, the
+**Two forms** (amended 2026-12-23, owner's choice of the hand-back). `LinkedCallEach` (row 135, the
 same operands) succeeds once per answer: each value the callee yields reaches the caller as a
 one-item stream while the callee's choice points stay, the caller's backtracking resumes it for the
 next, and its exhaustion fails the call. Its writes stand until the caller backtracks past the call.
@@ -1454,10 +1454,10 @@ writes. VPL and VLACE take a stream as a value, so they use this form, as VQL do
 the whole stream.
 
 **Collections that outlive backtracking** (amended 2026-12-23, owner's choice). The caller's side of
-the hand-back is two rows under the same extension. `Collect` (row 115; in: the end op as a control
+the hand-back is two rows under the same extension. `Collect` (row 136; in: the end op as a control
 target, a mode, a limit; out: the result) pushes a sentinel whose alternative is the end and opens a
 collection on the cursor, kept outside the choice snapshots with the collecting `LinkedCall`'s.
-`Keep` (row 116; in: what to keep, read as `StreamAppend` reads its operands) adds to the innermost
+`Keep` (row 137; in: what to keep, read as `StreamAppend` reads its operands) adds to the innermost
 open collection and goes on. When backtracking reaches the sentinel, the result is written (mode 0:
 the kept cells as a stream; mode 1: how many; mode 2: a copy of each kept term as it was when it was
 kept, its unbound variables fresh, which is what `findall/3` needs) and the run goes on at the end;
@@ -1489,7 +1489,7 @@ unless they are given one; given the context's, their plain programs call image 
 
 **Linked values** (amended 2026-12-24, owner's choice of lazy shared values). Code in a module never
 holds a dependency's cell (core §6.5), so a module that reads another module's *value*, not only
-calls its code, reads it through a third row under the same extension. `LinkedValue` (row 117; in:
+calls its code, reads it through a third row under the same extension. `LinkedValue` (row 138; in:
 flags, a reference, a payload namespace; out: a reference to the value) asks the context's value
 linker, which the VM holds as it holds the link resolver. With the `linked` flag (1) the reference
 names a binding row, resolved as a linked call's is (the generation current at the dependency's path
@@ -1506,7 +1506,7 @@ check the binding as a linked call's is. VLACE is the first consumer: a module b
 of an imported function as a linked `LinkedValue` of the export's `vlace.value` payload, so the call
 stays lazy (core §11.6); a use of a constant adds the `instance` flag, and reads the template
 through a second, plain linked `LinkedValue` only when its cell is blank. `ext.lazy`'s rows (§18)
-are 119 to 122.
+are 140 to 143.
 
 **Predicates** (amended 2026-12-24, owner's choice of open arguments). A `PredicateSet` export is an
 image callee of its arity, keyed by name and arity (`+d.module.arity` on the binding row). Its

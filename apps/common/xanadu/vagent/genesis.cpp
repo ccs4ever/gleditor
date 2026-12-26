@@ -10,6 +10,7 @@
 
 #include <bit>
 #include <format>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -163,14 +164,24 @@ sweepDimName(zigzag::ArenaManifold &arena, VortexCore &core,
                             std::string>
 sweepDimensionVocabulary(zigzag::ArenaManifold &arena, VortexCore &core,
                          CellRef agentCell, DimRef codeDim, DimRef recipeDim) {
-  auto names      = dimensionVocabulary(arena);
-  const auto step = core.dims().step;
-  const auto name = core.dims().name;
-  for (const auto head : zigzag::rankAfter(arena, agentCell, codeDim))
-    for (const auto member : stepChain(arena, head, recipeDim, step))
-      if (const auto nameCell = arena.linked(member, name, Posward))
-        if (auto text = arena.textOf(*nameCell); !text.empty())
-          names.insert(std::move(text));
+  auto names           = dimensionVocabulary(arena);
+  const auto step      = core.dims().step;
+  const auto name      = core.dims().name;
+  const auto scanRanks = [&](DimRef dim) {
+    if (dim == noCell) return;
+    for (const auto head : zigzag::rankAfter(arena, agentCell, dim))
+      for (const auto member : stepChain(arena, head, recipeDim, step))
+        if (const auto nameCell = arena.linked(member, name, Posward))
+          if (auto text = arena.textOf(*nameCell); !text.empty())
+            names.insert(std::move(text));
+  };
+  scanRanks(codeDim);
+  if (const auto kindRegDim = core.findDimension("d.kind-registered")) {
+    scanRanks(*kindRegDim);
+  } else if (const auto kindRegDim2 =
+                 arena.dimensionNamed("d.kind-registered")) {
+    scanRanks(*kindRegDim2);
+  }
 
   std::size_t resolved = 0;
   std::vector<std::string> minted;
@@ -310,6 +321,10 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
                                         /*mint=*/true))
           zigzag::expectWritten(arena.link(*rec, dims.values, Posward,
                                            arena.makeScalarCell(*priority)));
+    // learn_plan/learn_handler bypass those verbs on replay, so the
+    // clause owner stamp they now carry has to be re-applied here —
+    // the reincarnated agent inherits its own learned clauses.
+    meta.stampClauseOwner(clause);
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, *host, dims.clause), dims.clause,
                    Posward, clause));
@@ -419,7 +434,15 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
       const auto roleCell = arena.linked(record, dims.grab, Posward);
       const auto role     = roleCell ? arena.textOf(*roleCell) : std::string{};
       std::optional<CellRef> endpoint;
-      if (role == "call") {
+      if (role == "sentinel") {
+        // Core-minted ephemeral sentinels (`none` / `[]`) land at a fresh
+        // arena position per VortexCore instance and must rebind in (e).
+        if (label == "$none") {
+          endpoint = meta.core().noneCell();
+        } else if (label == "$empty_list") {
+          endpoint = meta.core().emptyListCell();
+        }
+      } else if (role == "call") {
         // module reference + Owner.name → the table's d.decl → +d.values → the
         // op-or-head hop: a rebind that only resolves *after* (d)'s
         // installs, which is why (e) runs last.
@@ -575,6 +598,132 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
 
   MetaRuntime meta(core, vm, *binds);
 
+  // (b½) — durable d.kind-registered heads rehydration before (d):
+  // walk agentCell +d.kind-registered, rehydrate dim records and P16-promoted
+  // OpHandle ref-records on each head, re-verify, re-bind opcodes in vm,
+  // ensure presence on d.code, and trip the circuit breaker on failures.
+  std::map<CellRef, std::set<CellRef>> preReboundDims;
+  if (out.binds.dims.kindRegistered != noCell &&
+      arena.contains(roots.agentCell)) {
+    std::vector<CellRef> kindRegHeads;
+    for (const auto h : zigzag::rankAfter(arena, roots.agentCell,
+                                          out.binds.dims.kindRegistered)) {
+      kindRegHeads.push_back(h);
+    }
+    std::size_t replayFailures = 0;
+    for (const auto head : kindRegHeads) {
+      const auto label = meta.labelOf(head).value_or("<unlabelled>");
+      // Skip if unlearned or faulted.
+      const std::string faultKey   = std::format("fault:{}", label);
+      const std::string unlearnKey = std::format("unlearn:{}", label);
+      if (varsRecord(arena, core, roots.agentCell, faultKey, /*mint=*/false)
+              .has_value() ||
+          varsRecord(arena, core, roots.agentCell, unlearnKey, /*mint=*/false)
+              .has_value()) {
+        continue;
+      }
+
+      if (replayFailures >= out.binds.limits.maxReplayFailures) {
+        // Circuit breaker tripped.
+        unlinkRank(arena, head, out.binds.dims.kindRegistered);
+        if (const auto rec = varsRecord(arena, core, roots.agentCell, faultKey,
+                                        /*mint=*/true)) {
+          zigzag::expectWritten(arena.link(*rec, core.dims().values, Posward,
+                                           arena.makeCell("circuit_breaker")));
+        }
+        out.faults.push_back(std::format(
+            "kind-registered '{}': circuit breaker tripped", label));
+        ++out.registeredHeadsDropped;
+        continue;
+      }
+
+      // Rebind dim records before collectCoveredOps/validate/verifyClosed
+      // read them. Ordinary references are reference cells, which promotion
+      // carries by what they name, so they need no rehydration here.
+      std::set<CellRef> dimHandled;
+      const auto dimsDone = rebindDimRecords(meta, arena, head,
+                                             out.binds.dims.recipe, dimHandled);
+      if (!dimsDone) return std::unexpected(dimsDone.error());
+
+      std::string failureReason;
+
+      // Re-verify head.
+      std::expected<std::vector<CellRef>, std::string> coveredOps =
+          std::unexpected(failureReason);
+      if (failureReason.empty()) {
+        coveredOps = meta.collectCoveredOps(head);
+        if (!coveredOps) {
+          failureReason = coveredOps.error();
+        } else {
+          const auto entryOp =
+              arena.linked(head, out.binds.dims.entry, Posward);
+          if (!entryOp || !arena.contains(*entryOp)) {
+            failureReason = "missing entry op";
+          } else {
+            bool expectPure = false;
+            if (const auto descriptor =
+                    arena.linked(head, core.dims().values, Posward)) {
+              // The purity record rides the descriptor's d.fragment-pure.
+              if (arena.contains(*descriptor))
+                if (const auto rec = arena.linked(
+                        *descriptor, fragmentRecordDims(core).pure, Posward))
+                  if (const auto flag =
+                          arena.linked(*rec, core.dims().values, Posward))
+                    expectPure = arena.asBool(*flag).value_or(false) ||
+                                 arena.asInt64(*flag).value_or(0) != 0;
+            }
+            const auto report = meta.validate(
+                *entryOp, MetaValidateOptions{.runReachable = true,
+                                              .expectPure   = expectPure});
+            if (!report.ok) {
+              failureReason = report.detail;
+            } else {
+              const auto closedReport = meta.verifyClosed(head);
+              if (!closedReport.closed) {
+                failureReason = closedReport.detail;
+              }
+            }
+          }
+        }
+      }
+
+      if (!failureReason.empty()) {
+        ++replayFailures;
+        ++out.registeredHeadsDropped;
+        unlinkRank(arena, head, out.binds.dims.kindRegistered);
+        unlinkRank(arena, head, out.binds.dims.code);
+        if (const auto rec = varsRecord(arena, core, roots.agentCell, faultKey,
+                                        /*mint=*/true)) {
+          zigzag::expectWritten(arena.link(*rec, core.dims().values, Posward,
+                                           arena.makeCell(failureReason)));
+        }
+        out.faults.push_back(
+            std::format("kind-registered '{}': {}", label, failureReason));
+      } else {
+        preReboundDims.emplace(head, std::move(dimHandled));
+        out.dimRecordsRebound += *dimsDone;
+        for (const auto op : *coveredOps) {
+          if (const auto kind = arena.asInt64(op)) {
+            vm.setOpcodeKind(op, static_cast<OpcodeKind>(*kind));
+          }
+        }
+        bool onCode = false;
+        for (const auto m :
+             zigzag::rankAfter(arena, roots.agentCell, out.binds.dims.code)) {
+          if (m == head) {
+            onCode = true;
+            break;
+          }
+        }
+        if (!onCode) {
+          (void)meta.registerHead(head);
+        }
+        ++out.registeredHeadsRehydrated;
+        out.opsRegistered += coveredOps->size();
+      }
+    }
+  }
+
   // (d) — the ordinal d.patch replay: rank order is append order, and
   // the recorded ordinal is the tie-break authority. Replay mints no
   // patch records and draws no patch:<n> serial.
@@ -611,17 +760,36 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   // (d)'s install set — the copies hang off program-side anchors a
   // head-only sweep never reaches.
   std::vector<CellRef> sweep;
+  std::set<CellRef> sweepSeen;
+  const auto addSweep = [&](CellRef head) {
+    if (head != noCell && arena.contains(head) &&
+        sweepSeen.insert(head).second) {
+      sweep.push_back(head);
+    }
+  };
   for (const auto head :
-       zigzag::rankAfter(arena, roots.agentCell, binds->dims.code))
-    sweep.push_back(head);
-  for (const auto copy : out.installedCopies)
-    if (std::ranges::find(sweep, copy) == sweep.end()) sweep.push_back(copy);
+       zigzag::rankAfter(arena, roots.agentCell, binds->dims.code)) {
+    addSweep(head);
+  }
+  if (binds->dims.kindRegistered != noCell) {
+    for (const auto head : zigzag::rankAfter(arena, roots.agentCell,
+                                             binds->dims.kindRegistered)) {
+      addSweep(head);
+    }
+  }
+  for (const auto copy : out.installedCopies) {
+    addSweep(copy);
+  }
   for (const auto head : sweep) {
     std::set<CellRef> dimHandled;
-    const auto dimsDone =
-        rebindDimRecords(meta, arena, head, binds->dims.recipe, dimHandled);
-    if (!dimsDone) return std::unexpected(dimsDone.error());
-    out.dimRecordsRebound += *dimsDone;
+    if (const auto it = preReboundDims.find(head); it != preReboundDims.end()) {
+      dimHandled = it->second;
+    } else {
+      const auto dimsDone =
+          rebindDimRecords(meta, arena, head, binds->dims.recipe, dimHandled);
+      if (!dimsDone) return std::unexpected(dimsDone.error());
+      out.dimRecordsRebound += *dimsDone;
+    }
     const auto refs = rebindRefs(meta, arena, head, dimHandled, out.faults);
     if (!refs) return std::unexpected(refs.error());
     out.nameRecordsRebound += *refs;

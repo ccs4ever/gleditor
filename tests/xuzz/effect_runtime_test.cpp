@@ -310,6 +310,8 @@ TEST_F(EffectRuntimeTest,
                            originalDocument + "-" + std::to_string(attempt) +
                            "-";
   std::filesystem::path receiptInbox;
+  // The inbox's owner lock file sits beside it with the same prefix, and the
+  // directory lists the two in no set order, so look for the directory.
   for (const auto &entry :
        std::filesystem::directory_iterator(path.parent_path())) {
     // The case's `<name>.owner.lock` sits beside it and shares the prefix; the

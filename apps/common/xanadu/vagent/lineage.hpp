@@ -76,11 +76,27 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
 /// The eleven apparatus dims §6.1's bind set carries — filed on the
 /// persistent `d.dims` rank like every other minted name. The bind set's
 /// bound non-dim members (program root, agent cell, `validate` constants)
-/// bind at genesis (c) and never file.
+/// bind at genesis (c) and never file. `d.marshal` joins them: it is
+/// minted lazily by `marshalTermExpr` (marshal.hpp) at runtime, so
+/// without filing a fresh context mints a twin the fold cannot resolve —
+/// the same fork the agent dims below guard against.
 inline constexpr std::string_view kMetaDimensionNames[] = {
-    "d.code",  "d.patch",      "d.weight",   "d.synapse",
-    "d.entry", "d.patch-head", "d.validate", "d.refs",
-    "d.ref",   "d.recipe",     "d.refFor",
+    "d.code",
+    "d.patch",
+    "d.weight",
+    "d.synapse",
+    "d.entry",
+    "d.patch-head",
+    "d.validate",
+    "d.refs",
+    "d.ref",
+    "d.recipe",
+    "d.refFor",
+    "d.lineage",
+    "d.kind-registered",
+    "d.pending-reg",
+    "d.ast.kinds",
+    "d.marshal",
 };
 
 /// The twenty-three `std:agent` dims the adapter `ensureDimension`-mints
@@ -145,6 +161,8 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.host-consume",
     "d.host-effectcall",
     "d.host-capcall",
+    "d.host-meta",
+    "d.host-membercall",
     "d.var-slot",
     "d.predicate-symbol",
     "d.parent-peer",
@@ -322,7 +340,8 @@ struct RegenesisResult {
 /// mint-and-repoint form.
 [[nodiscard]] std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, CellRef agentRoot,
-               std::uint32_t imageExtent);
+               std::uint32_t imageExtent,
+               std::uint32_t maxOps = zigzag::PromotionBudget{}.maxOps);
 
 } // namespace xanadu::vagent
 

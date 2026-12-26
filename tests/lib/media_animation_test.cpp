@@ -16,6 +16,7 @@
 namespace gleditor {
 namespace {
 
+#ifdef GLEDITOR_HAVE_DECODE_INDEX_GIF
 struct MemoryWriter {
   std::vector<std::byte> *buffer;
 };
@@ -26,6 +27,7 @@ int gifMemoryWrite(GifFileType *gif, const GifByteType *buf, int len) {
   dest->buffer->insert(dest->buffer->end(), b, b + len);
   return len;
 }
+#endif
 
 std::vector<std::byte> makeTestGif(const int width, const int height,
                                    const int frameCount = 2) {

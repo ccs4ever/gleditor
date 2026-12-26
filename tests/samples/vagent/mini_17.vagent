@@ -8,7 +8,7 @@ agent Reporter {
   on Withdraw { untell parent available("bolt") }
 }
 agent Receiver {
-  var reporter: Opt<Agent> := none
+  var reporter: Agent := none
   on Initialize { reporter := spawn Reporter() in inner }
   on RemoveOwn { forget available("bolt") }
 }

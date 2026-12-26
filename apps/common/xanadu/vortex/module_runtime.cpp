@@ -1771,11 +1771,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
 
   /// Pops choice points down to @p base. A step that stops short leaves the
   /// VM and the arena disagreeing, which poisons the context.
+  ///
+  /// The VM pops a point only for its owner: a call's points belong to the
+  /// pooled cursor that ran it, a detached evaluation's to no cursor. Each
+  /// step names the top point's own owner, so the unwind reaches @p base
+  /// whichever ran above it; the caller idles the cursors afterwards.
   void unwindTo(const std::size_t base) {
     const auto floor = vm().cutFloor();
     vm().setCutFloor(0);
     while (vm().choiceDepth() > base)
-      if (!vm().backtrack(std::nullopt)) break;
+      if (!vm().backtrack(vm().choiceStack().back().cursor)) break;
     vm().setCutFloor(floor);
     if (vm().choiceDepth() != base) poison();
   }
@@ -2185,10 +2190,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void blameFor(const CellRef module, const ModuleId &id, const CellRef cell,
                 WriteDetail &detail, std::optional<SymbolRef> &blame) {
     const auto dims = dimensionRank(core());
-    const ClosureWalkRequest request{.module     = module,
-                                     .home       = core().home(),
-                                     .dimensions = dims,
-                                     .maxCells = limits.moduleMaxClosureCells};
+    const ClosureWalkRequest request{
+        .module     = module,
+        .home       = core().home(),
+        .dimensions = dims,
+        .maxCells   = limits.closureCellsFor(arena().textOf(module))};
     if (const auto closure = walkModuleClosure(arena(), nullptr, request)) {
       const auto at = std::ranges::find(closure->digestSet, cell);
       if (at != closure->digestSet.end())
@@ -2247,7 +2253,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       vm().setCutFloor(vm().choiceDepth());
       vm().setStreamOwner(cursor);
       if (callee.convention == Convention::Host) {
-        auto ran = stdlib().runHostRoutine(callee.entry);
+        auto ran = stdlib().runHostRoutine(callee.entry, args);
         steps    = vm().totalCycles() - cyclesAtEntry;
         if (ran) {
           results = std::move(*ran);
@@ -3938,7 +3944,8 @@ const BaseRanges *Context::Impl::baseRanges() {
                             {.module     = module,
                              .home       = home,
                              .dimensions = dimensions,
-                             .maxCells   = limits.moduleMaxClosureCells});
+                             .maxCells   = limits.closureCellsFor(
+                                 source.textOf(module, *base->reader))});
       if (!closure || !closure->recordedId) continue;
       auto cells = closure->copySet;
       std::ranges::sort(cells);
@@ -4091,10 +4098,11 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                 std::ranges::binary_search(range.cells, shadow))
               walk = true;
   const auto dimensions = dimensionRank(core());
-  const ClosureWalkRequest request{.module     = entry.module,
-                                   .home       = core().home(),
-                                   .dimensions = dimensions,
-                                   .maxCells   = limits.moduleMaxClosureCells};
+  const ClosureWalkRequest request{
+      .module     = entry.module,
+      .home       = core().home(),
+      .dimensions = dimensions,
+      .maxCells   = limits.closureCellsFor(arena().textOf(entry.module))};
   if (walk) {
     auto closure = walkModuleClosure(arena(), nullptr, request);
     if (!closure) return std::unexpected(std::move(closure.error()));
@@ -4479,8 +4487,8 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
     const ClosureWalkRequest request{.module     = module.module,
                                      .home       = impl.core().home(),
                                      .dimensions = dimensions,
-                                     .maxCells =
-                                         impl.limits.moduleMaxClosureCells};
+                                     .maxCells   = impl.limits.closureCellsFor(
+                                         impl.arena().textOf(module.module))};
     const std::array<CellRef, 1> roots{entry};
     auto tree = walkPartialClosure(impl.arena(), nullptr, request, roots);
     if (!tree) return std::unexpected(std::move(tree.error()));
@@ -4923,11 +4931,11 @@ namespace {
   if (auto refusal = verifyInlineTemplates(impl.vm(), module, *info))
     return refusal;
   const auto dimensions = dimensionRank(core);
-  const ClosureWalkRequest request{.module     = module,
-                                   .home       = core.home(),
-                                   .dimensions = dimensions,
-                                   .maxCells =
-                                       impl.limits.moduleMaxClosureCells};
+  const ClosureWalkRequest request{
+      .module     = module,
+      .home       = core.home(),
+      .dimensions = dimensions,
+      .maxCells   = impl.limits.closureCellsFor(core.arena().textOf(module))};
   const FrameVerifyNames names{
       .exportOf =
           [&](const CellRef frame) {
@@ -5047,7 +5055,8 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                           {.module     = built->module,
                            .home       = source.home(),
                            .dimensions = sourceDims,
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+                           .maxCells   = impl.limits.closureCellsFor(
+                               source.arena().textOf(built->module))});
     if (!closure) return std::unexpected(std::move(closure.error()));
 
     CellRef module = built->module;
@@ -5087,12 +5096,12 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
       return ContextAccess::handle<ModuleHandle>(*bits);
     }
     // The id recomputed in the context equals the compiler's.
-    auto here =
-        walkModuleClosure(impl.arena(), nullptr,
-                          {.module     = module,
-                           .home       = impl.core().home(),
-                           .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    auto here = walkModuleClosure(
+        impl.arena(), nullptr,
+        {.module     = module,
+         .home       = impl.core().home(),
+         .dimensions = dimensionRank(impl.core()),
+         .maxCells = impl.limits.closureCellsFor(impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != built->id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -5175,12 +5184,12 @@ Context::verifyAndLink(const PackageView &package,
     for (const CellRef cell : closure.copySet)
       cells.push_back(imported->cellMap.at(cell));
 
-    auto here =
-        walkModuleClosure(impl.arena(), nullptr,
-                          {.module     = module,
-                           .home       = impl.core().home(),
-                           .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    auto here = walkModuleClosure(
+        impl.arena(), nullptr,
+        {.module     = module,
+         .home       = impl.core().home(),
+         .dimensions = dimensionRank(impl.core()),
+         .maxCells = impl.limits.closureCellsFor(impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != closure.id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -5452,6 +5461,8 @@ Runtime::create(const RuntimeOptions &options) noexcept {
     const RuntimeLimits &l                                = options.limits;
     const std::pair<const char *, std::uint64_t> fields[] = {
         {"vortex.module.max_closure_cells", l.moduleMaxClosureCells},
+        {"vortex.module.max_compiler_closure_cells",
+         l.moduleMaxCompilerClosureCells},
         {"vortex.module.max_manifest_bytes", l.moduleMaxManifestBytes},
         {"vortex.module.max_descriptor_records", l.moduleMaxDescriptorRecords},
         {"vortex.module.max_dependencies", l.moduleMaxDependencies},
