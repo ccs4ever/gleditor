@@ -1409,24 +1409,23 @@ TEST(VagentGenesisTest, StoreOfAnOlderLineageShapeIsRefusedNamingBoth) {
       << outcome.error();
 }
 
-// OAF-5 bumped the shape to 5: a member call's RunCall names the method's
-// head, and a member head's `$owner` is off the caller-bindable chain. A
-// shape-4 store would run with the VM following symbols and skipping
-// `$owner`, which it no longer does, so it is refused by its number.
-TEST(VagentGenesisTest, AStoreOfLineageShapeFourIsRefused) {
-  static_assert(kLineageShapeVersion == 5);
+// OAF-23 bumped the shape to 6: a skill's method is called through the cells
+// `install` fills. A shape-5 store calls it by a host verb that is gone, so it
+// is refused by its number.
+TEST(VagentGenesisTest, AStoreOfLineageShapeFiveIsRefused) {
+  static_assert(kLineageShapeVersion == 6);
   DurableProgram f;
-  f.shapeVersion = 4;
+  f.shapeVersion = 5;
   buildDurableProgram(f);
   auto gc = freshContext(f.store, f);
   const auto verdict =
       checkLineageShape(gc.context->arena, gc.context->core, f.agentCell);
   ASSERT_FALSE(verdict.has_value());
-  EXPECT_EQ(verdict.error().found, std::optional<std::int64_t>{4});
+  EXPECT_EQ(verdict.error().found, std::optional<std::int64_t>{5});
   auto outcome = runGenesis(f.store, f.store, gc.context->arena,
                             gc.context->core, gc.context->vm, gc.roots);
   ASSERT_FALSE(outcome.has_value());
-  EXPECT_NE(outcome.error().find("version 4 is not the supported version 5"),
+  EXPECT_NE(outcome.error().find("version 5 is not the supported version 6"),
             std::string::npos)
       << outcome.error();
 }

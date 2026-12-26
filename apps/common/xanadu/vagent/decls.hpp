@@ -108,11 +108,19 @@ struct LoweredImage {
     /// The kind of declaration it is in.
     DeclKind in;
     Diagnostic why;
+    /// Whether a `def` depends on it, which another program can import without
+    /// running the agent.
+    bool inDef{in == DeclKind::Method};
+    /// The field whose value is left out, if it is one.
+    std::string field{};
   };
   /// Why each body, step or starting value above was replaced by one that does
   /// nothing. A host refuses to run an image for these, since nothing shows
   /// them at run time.
   std::vector<Gap> unlowered;
+  /// Why a `def` has no value to read in a program that imports it without
+  /// running the agent.
+  std::vector<Diagnostic> unmade;
 };
 
 // Walk `program.declarations` into `core`'s arena and assemble the

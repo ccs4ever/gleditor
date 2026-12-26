@@ -137,6 +137,9 @@ struct FragmentBody {
   std::vector<EmissionLink> links;
   std::vector<EmissionLiteral> literals;
   std::vector<EmissionCapture> captures;
+  /// The cells the body reads after code it calls, which may be the body
+  /// itself.
+  std::vector<zigzag::CellRef> locals;
 };
 
 // A code"…" body ready for the scalar Emitter: declared parameters
@@ -160,6 +163,8 @@ struct FragmentBodyRequest {
   // map carries alias → field so the find hop names the field, not
   // the alias.
   const std::map<std::string, std::string, std::less<>> *capFieldNames{};
+  // Each statement of the body keeps what it did when a later one fails.
+  bool stepwise{false};
 };
 
 // First Vortex-lowering iteration: scalar literals/typed bindings, arithmetic,
