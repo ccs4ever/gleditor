@@ -286,9 +286,22 @@ public:
   /// The head of a non-empty list; empty input names `emptyListCell()`.
   std::optional<CellRef> createList(const std::vector<CellValue> &items,
                                     std::optional<DimRef> dim = std::nullopt);
-  /// The element sequence of either rank shape — the compiler's
-  /// container head (-grab→ e0 -step→ e1…) and the stdlib's own
-  /// element-headed chain — normalized to rendered values.
+  /// A list as VAgent holds one: a Vlog cons term (`.`(head, tail), ending in
+  /// a `[]` cell) of a cell for each of @p items; empty input names
+  /// `emptyListCell()`. The `#` host ops a VAgent program calls give this
+  /// shape.
+  CellRef createTermList(const std::vector<CellValue> &items);
+  /// Whether @p cell is the empty list: `emptyListCell()`, or any other cell
+  /// that reads `[]` and has no arguments (the end of a cons term).
+  [[nodiscard]] bool isEmptyList(CellRef cell) const;
+  /// The elements of the cons term @p head names, rendered; none if it is not
+  /// one. A nested list is a reference to its term.
+  [[nodiscard]] std::optional<std::vector<CellValue>>
+  termElements(CellRef head) const;
+  /// The element sequence of any list shape: a cons term (VAgent's own, the
+  /// `[]` cell included), the compiler's container head (-grab→ e0 -step→
+  /// e1…) and the stdlib's own element-headed chain, normalized to rendered
+  /// values.
   [[nodiscard]] std::vector<CellValue>
   rankElements(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   [[nodiscard]] std::vector<CellValue>

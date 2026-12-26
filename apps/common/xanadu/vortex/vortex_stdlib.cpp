@@ -780,14 +780,64 @@ VortexStdLib::createList(const std::vector<CellValue> &items,
                     listDim(dim));
 }
 
+CellRef VortexStdLib::createTermList(const std::vector<CellValue> &items) {
+  if (items.empty()) return core_.emptyListCell();
+  const auto cells = items | std::views::transform([this](const CellValue &v) {
+                       return valueCell(v);
+                     }) |
+                     std::ranges::to<std::vector>();
+  return makeList(std::span<const CellRef>{cells});
+}
+
+bool VortexStdLib::isEmptyList(CellRef cell) const {
+  if (cell == core_.emptyListCell()) return true;
+  if (cell == noCell || !core_.arena().contains(cell)) return false;
+  const auto content = core_.render(cell);
+  return content && std::holds_alternative<std::string>(*content) &&
+         std::get<std::string>(*content) == "[]" &&
+         !core_.arena().linked(cell, core_.dims().grab, DimVector::POS);
+}
+
+std::optional<std::vector<CellValue>>
+VortexStdLib::termElements(CellRef head) const {
+  auto vlog         = core_.vlog();
+  const auto isTerm = [&](const CellRef cell, const std::string_view name) {
+    const auto content = core_.render(cell);
+    return content && std::holds_alternative<std::string>(*content) &&
+           std::get<std::string>(*content) == name;
+  };
+  const auto isCons = [&](const CellRef cell) {
+    return isTerm(cell, ".") && vlog.argumentsOf(cell).size() == 2;
+  };
+  if (head == noCell || !core_.arena().contains(head)) return std::nullopt;
+  CellRef cursor = vlog.deref(head);
+  if (!isCons(cursor)) return std::nullopt;
+  std::vector<CellValue> items;
+  std::vector<CellRef> seen;
+  while (isCons(cursor) && !std::ranges::contains(seen, cursor)) {
+    seen.push_back(cursor);
+    const auto args    = vlog.argumentsOf(cursor);
+    const CellRef each = vlog.deref(args[0]);
+    // A nested list is the term itself, or the cell that references it.
+    if (isCons(each) || isEmptyList(each))
+      items.emplace_back(CellReference{each});
+    else
+      items.push_back(core_.render(each).value_or(CellValue{}));
+    cursor = vlog.deref(args[1]);
+  }
+  return items;
+}
+
 std::vector<CellValue>
 VortexStdLib::rankElements(CellRef head, std::optional<DimRef> dim) const {
-  // Two rank shapes reach the rank ops: the stdlib's own lists head the
-  // chain themselves (e0 -step→ e1…, `createList`/`pushBack`), while the
-  // compiler's sequence literals hang a container head off the first
+  // Three list shapes reach the list ops: VAgent's own lists are cons terms
+  // (`createTermList`, ending in a `[]` cell), the stdlib's lists head the
+  // chain themselves (e0 -step→ e1…, `createList`/`pushBack`), and the
+  // compiler's `[Cell]` and tuple literals hang a container head off the first
   // element — head -grab→ e0 then e0 -step→ e1… (`materialize`).
-  // Normalize both to the rendered element vector.
-  if (head == core_.emptyListCell()) return {};
+  // Normalize all of them to the rendered element vector.
+  if (isEmptyList(head)) return {};
+  if (auto terms = termElements(head)) return std::move(*terms);
   std::vector<CellValue> items;
   const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
                        std::views::drop(1) | std::ranges::to<std::vector>();
@@ -807,7 +857,7 @@ std::vector<CellValue>
 VortexStdLib::listToVector(CellRef head, std::optional<DimRef> dim) const {
   // The canonical empty cell has no rank — without this guard it would
   // read as a one-element list of its own "[]" text.
-  if (head == core_.emptyListCell()) return {};
+  if (isEmptyList(head)) return {};
   return rank(core_.arena(), head, listDim(dim)) |
          std::views::transform([this](const CellRef cell) {
            return core_.render(cell).value();
