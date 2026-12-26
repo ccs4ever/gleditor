@@ -1946,12 +1946,8 @@ private:
       // the expression's. A field that holds nothing fails, as `none` does.
       const auto subject = temporary();
       const auto member  = temporary();
-      const auto missing = temporary();
-      const auto test    = mint(OpcodeKind::IsAbsent);
-      bindIn(test, member);
-      bindOut(test, missing);
-      spin(test,
-           gate(missing, cells_->fail, copy(output, member, continuation)));
+      const auto test =
+          holds(member, copy(output, member, continuation), cells_->fail);
       return emit(*expression.children.front(), subject,
                   findOp(subject, expression.text, member, test));
     }
@@ -2709,15 +2705,11 @@ private:
     // its prologue reads, last, so that no argument's call has the name.
     CellRef tail = runCall;
     if (installed) {
-      const auto none  = temporary();
       const auto refer = mint(OpcodeKind::CellOfReference);
       bindIn(refer, target.head);
       bindOut(refer, head);
       spin(refer, bindOp("$owner", target.frame, runCall));
-      tail = mint(OpcodeKind::IsAbsent);
-      bindIn(tail, target.head);
-      bindOut(tail, none);
-      spin(tail, gate(none, cells_->fail, refer));
+      tail = holds(target.head, refer, cells_->fail);
     } else if (target.owned)
       tail = bindOp("$owner", ownCell(expression), tail);
     for (std::size_t i = argTemps.size(); i-- > 0;)
@@ -3110,17 +3102,23 @@ private:
     spin(op, jump(next));
     return op;
   }
+  /// @p onSome if @p cell holds anything, or @p onNone if it is absent, which
+  /// is no cell, its own neither.
+  CellRef holds(CellRef cell, CellRef onSome, CellRef onNone) {
+    const auto there = temporary();
+    const auto test  = mint(OpcodeKind::SameCell);
+    bindIn(test, cell);
+    bindIn(test, cell);
+    bindOut(test, there);
+    spin(test, gate(there, onSome, onNone));
+    return test;
+  }
   // @p from's neighbor on +@p dim into @p target, then @p onSome, or
   // @p onNone where there is none.
   CellRef follow(CellRef from, zigzag::DimRef dim, std::string_view name,
                  CellRef target, CellRef onSome, CellRef onNone) {
-    const auto there = temporary();
-    const auto test  = mint(OpcodeKind::SameCell);
-    bindIn(test, target);
-    bindIn(test, target);
-    bindOut(test, there);
-    spin(test, gate(there, onSome, onNone));
-    const auto op = mint(OpcodeKind::Link);
+    const auto test = holds(target, onSome, onNone);
+    const auto op   = mint(OpcodeKind::Link);
     bindIn(op, from);
     bindIn(op, dimOperand(dim, name));
     bindIn(op, scalar(std::int64_t{1}));

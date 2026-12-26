@@ -3214,7 +3214,7 @@ rules. A member head's trailing `$owner` stays off the descriptor's `+d.grab` ch
 signature, `$owner` included, is the `d.fragment-param` record chain the executor binds. `$owner` is
 bound in the callee prologue from the caller's vars. A capacity's method is called the same way: the
 callsite reads the head from the cell that `install` fills. The registers that a body reads after a
-call are the rank `d.fragment-locals` on its descriptor; `RunCall` keeps them on the frame and
+call are the rank `d.vortex.body-locals` on its descriptor; `RunCall` keeps them on the frame and
 `Return` puts them back, so a body may call itself. Lineage shape was 5 since OAF-5 and is 6 with
 these; a store of another shape is refused by number.
 
