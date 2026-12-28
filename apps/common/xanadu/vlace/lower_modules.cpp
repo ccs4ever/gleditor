@@ -215,24 +215,41 @@ lower::Operand listItems(lower::LowerContext &ctx, const lower::Operand value) {
   };
   const CellRef again    = ctx.mintLabel("#vlace_foreign_list_loop");
   const CellRef noFields = ctx.mintLabel("#vlace_foreign_list_atom");
+  const CellRef other    = ctx.mintLabel("#vlace_foreign_list_other");
   const CellRef single   = ctx.mintLabel("#vlace_foreign_list_single");
   const CellRef done     = ctx.mintLabel("#vlace_foreign_list_done");
+  // Only the initial value may stand for itself. Once a cons is consumed the
+  // list must end in structural nil, so a bad tail is refused.
+  const auto taken = ctx.newRegister();
+  lower::emitCopyReference(ctx, ctx.emitConstant(CellValue{false}), taken);
   lower::emitCopyReference(ctx, value, at);
   ctx.placeLabel(again);
   emitOp(ctx, OpcodeKind::Deref, "#vlace_foreign_list_value", {at.cell},
          {cell.cell});
   const auto head = next(cell.cell, grab);
   ctx.branchIfFalse(test(OpcodeKind::SameCell, head.cell, head.cell), noFields);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text(".")), single);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text(".")), other);
   const auto item = ctx.newRegister();
   emitOp(ctx, OpcodeKind::Deref, "#vlace_foreign_list_value", {head.cell},
          {item.cell});
   append(item.cell);
+  lower::emitCopyReference(ctx, ctx.emitConstant(CellValue{true}), taken);
   lower::emitCopyReference(ctx, next(head.cell, step), at);
   ctx.jumpTo(again);
   ctx.placeLabel(noFields);
-  ctx.branchIfFalse(structuralNil(cell.cell), single);
+  ctx.branchIfFalse(structuralNil(cell.cell), other);
   ctx.jumpTo(done);
+  ctx.placeLabel(other);
+  ctx.branchIfFalse(taken, single);
+  const auto refuse =
+      ctx.emitOp(OpcodeKind::Assert, "#vlace_foreign_list_open");
+  ctx.emitInput(refuse, ctx.emitConstant(CellValue{false}).cell);
+  ctx.emitInput(
+      refuse,
+      ctx
+          .emitConstant(CellValue{std::string{
+              "VLACE: a list handed to a foreign routine does not end in []"}})
+          .cell);
   ctx.placeLabel(single);
   append(cell.cell);
   ctx.placeLabel(done);

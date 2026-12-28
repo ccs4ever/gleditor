@@ -431,17 +431,20 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
     const CellRef head = args.empty() ? noCell : cellArg(args, 0);
     const std::int64_t skip =
         args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
-    if (head == noCell || isEmptyList(head) || skip <= 0) {
-      return {CellValue{CellReference{
-          head == noCell || isEmptyList(head) ? createTermList({}) : head}}};
+    if (head == noCell || isEmptyList(head)) {
+      return {CellValue{CellReference{createTermList({})}}};
     }
     if (isConsCell(head) && !termElements(head)) return {noneValue()};
     const auto items = rankElements(head);
-    if (static_cast<std::size_t>(skip) >= items.size()) {
+    // A drop count of zero or less drops nothing, but the tail is still a
+    // fresh copy of a proper list, never the subject itself.
+    const auto drop =
+        skip <= 0 ? std::size_t{0} : static_cast<std::size_t>(skip);
+    if (drop >= items.size()) {
       return {CellValue{CellReference{createTermList({})}}};
     }
-    return {CellValue{CellReference{createTermList(
-        std::vector<CellValue>(items.begin() + skip, items.end()))}}};
+    return {CellValue{CellReference{createTermList(std::vector<CellValue>(
+        items.begin() + static_cast<std::ptrdiff_t>(drop), items.end()))}}};
   }
   if (opName == "#RANK_SLICE") {
     // `list[lo..hi]`: a 0-based inclusive interval. There is no negative

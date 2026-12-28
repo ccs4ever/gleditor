@@ -29,8 +29,12 @@ using namespace zigzag::vortex;
 using zigzag::CellRef;
 using zigzag::DimVector;
 
-// The AST's clamp is the shared one, not a VQL copy.
-static_assert(std::is_same_v<xanadu::vql::RangeClamp, RangeClamp>);
+// The AST's clamp counts from 1 and the path cells' from 0; the conversion is
+// the one place the base changes.
+static_assert(xanadu::vql::toCellClamp({.start = 1, .end = 3}).start == 0);
+static_assert(xanadu::vql::toCellClamp({.start = 1, .end = 3}).end == 2);
+static_assert(xanadu::vql::toCellClamp({.start = -1}).start == -1);
+static_assert(xanadu::vql::fromCellClamp({.start = 0, .end = 2}).end == 3);
 
 TEST(VortexShapeVocabularyTest, TheCanonicalDimensionNamesLiveInVortex) {
   EXPECT_EQ(viewMarkerDimension, "d.vortex.view");

@@ -351,7 +351,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     as.copyRef(write.named(along(as, given), shape.dim), out);
   });
   // step: dimension -> the path of that step
-  // step_at: dimension, place -> only the cell at that place, from 1, or from
+  // step_at: dimension, place -> only the cell at that place, from 0, or from
   // -1 at the end
   // step_between: dimension, first, last -> the cells from the first place to
   // the last

@@ -108,11 +108,12 @@ TEST_F(VQLPathCellsTest, AMintedPathDecodesBackToItsSteps) {
   ASSERT_TRUE(back.has_value());
   EXPECT_EQ(*back, *steps);
   ASSERT_TRUE((*back)[0].clamp.has_value());
-  EXPECT_EQ((*back)[0].clamp->start, 1);
-  // The parser writes `[1]` as the window [1, 1]; both spellings round-trip.
-  EXPECT_EQ((*back)[0].clamp->end, 1);
+  // VQL writes places from 1; the cells hold them from 0, and -1 stays the
+  // end. The parser writes `[1]` as the window [1, 1], held as [0, 0].
+  EXPECT_EQ((*back)[0].clamp->start, 0);
+  EXPECT_EQ((*back)[0].clamp->end, 0);
   const std::vector<PathStepSpec> open{
-      {.dimension = "d.fwd", .clamp = RangeClamp{.start = 2}}};
+      {.dimension = "d.fwd", .clamp = zigzag::vortex::RangeClamp{.start = 2}}};
   const auto openPath = mintPath(engine.core(), dims(), open, ceiling);
   ASSERT_TRUE(openPath.has_value());
   const auto openBack = readPath(arena, dims(), *openPath, ceiling);
@@ -122,7 +123,7 @@ TEST_F(VQLPathCellsTest, AMintedPathDecodesBackToItsSteps) {
   EXPECT_EQ((*back)[1].direction, DimVector::NEG);
   EXPECT_TRUE((*back)[2].bidirectional);
   ASSERT_TRUE((*back)[2].clamp.has_value());
-  EXPECT_EQ((*back)[2].clamp->start, 2);
+  EXPECT_EQ((*back)[2].clamp->start, 1);
   EXPECT_EQ((*back)[2].clamp->end, -1);
   EXPECT_FALSE((*back)[4].clamp.has_value());
 }

@@ -211,7 +211,7 @@ VQLCompiler::pathHandleSteps(const std::string &name) const {
     step.selector   = SignedDimensionStep{.dimName   = spec.dimension,
                                           .direction = spec.direction,
                                           .isBidir   = spec.bidirectional};
-    step.rangeClamp = spec.clamp;
+    if (spec.clamp) step.rangeClamp = fromCellClamp(*spec.clamp);
     steps.push_back(std::move(step));
   }
   return steps;

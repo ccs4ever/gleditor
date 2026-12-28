@@ -258,6 +258,43 @@ TEST(ModuleCallTest, AStreamResultFrameIsAGeneratorThatYieldsItsResult) {
             RefusalReason::WrongValueClass);
 }
 
+TEST(ModuleCallTest, AStreamFormalTakesAListOnlyThatEndsInStructuralNil) {
+  Calls f;
+  auto vlog       = f.core.vlog();
+  const CellRef e = f.echo();
+  const auto m = f.module("lib:echo", f.one("echo", SymbolKind::Generator, e));
+  const auto callee = f.bound(m, "lib:echo", ExportKey{"echo"});
+  ASSERT_TRUE(callee) << callee.error().message;
+  const auto num = [&](const std::int64_t n) {
+    return f.arena.makeScalarCell(n);
+  };
+  const auto cons = [&](const CellRef h, const CellRef t) {
+    return vlog.makeTerm(".", std::vector<CellRef>{h, t});
+  };
+  const auto run = [&](const CellRef list) {
+    auto scope = f.context->beginScope({});
+    EXPECT_TRUE(scope);
+    const auto handle = adopt(*f.context, list);
+    EXPECT_TRUE(handle);
+    const auto done = f.call(*scope, *callee, {Value{Reference{*handle}}});
+    std::optional<std::vector<std::int64_t>> items;
+    if (const auto *yielded = std::get_if<Yielded>(&done.outcome)) {
+      items = f.drain(yielded->stream);
+      EXPECT_TRUE(f.context->close(yielded->stream, CloseMode::Commit));
+    }
+    EXPECT_TRUE(scope->end(ScopeEnd::Rollback));
+    return items;
+  };
+  EXPECT_EQ(run(cons(num(1), cons(num(2), vlog.makeNil()))),
+            (std::vector<std::int64_t>{1, 2}));
+  EXPECT_EQ(run(vlog.makeNil()), std::vector<std::int64_t>{});
+  // Only the initial value may stand for itself: a list that ends in anything
+  // but structural nil is no list, so `.(1, X)` is not the values 1, X.
+  EXPECT_FALSE(run(cons(num(1), vlog.makeVar())));
+  EXPECT_FALSE(run(cons(num(1), num(2))));
+  EXPECT_FALSE(run(cons(num(1), cons(num(2), f.arena.makeCell("[]")))));
+}
+
 TEST(ModuleCallTest, ARoutineWithAStreamResultIsRefusedAtFinish) {
   Calls f;
   const CellRef e = f.echo();

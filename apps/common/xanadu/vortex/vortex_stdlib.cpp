@@ -232,7 +232,7 @@ constexpr std::array<InstallerModuleRow, 20> kInstallerModules{{
     {"std:contract",
      "e9b987bee0722a82bbbe67d5c83d4373e08e90d5a1865d7ad8620944bf9fe874"},
     {"std:pipeline",
-     "8cc94ec8e3bd7253b993b7d85e512837c7a6fa1f509387489ed385c8c6504189"},
+     "574600b4d1067db1221549a7291fa91f0384168169eed587e63b9f9441cf10e5"},
     {"std:memoize",
      "423f86d7405e1e9ed26a9522f6f3be36090baf71a8df4e338d8e3fa97efc9957"},
     {"std:functional",
@@ -262,7 +262,7 @@ constexpr std::array<InstallerModuleRow, 20> kInstallerModules{{
     {"std:nav",
      "7f3a7797d30f51c03be5fad054e7453d814c56c35d28c73c43f37bbb5d5eb04a"},
     {"std:shape",
-     "945d826c34dbe435d6e07a3d87dd9f8c42eb8bb24aa446147d1eb9d2c523735f"},
+     "6a2a90e05f31b0c6b60637c7195dc1e37515bfd8536cc67fd9154b4baf573754"},
     // The self-hosted compiler's host modules, appended so no earlier id moves.
     {"std:env",
      "bf6230ef31e69fecaf69d4d4a3775d207142c79e3ca098a4fe20c0d45be5655a"},

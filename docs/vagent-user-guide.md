@@ -790,8 +790,8 @@ agent Loops {
 ```
 
 After one Run, total is 8: `vagent run loops.vagent --send Run` shows it. `1 to 3` would visit the
-same three integers, including both endpoints. `[4, 5][1]` is 5, counting from 0, and an index past
-the end fails the statement. A list holds numbers, strings or lists of them; a local, a
+same three integers, including both endpoints. `[4, 5][1]` is 4 and `[4, 5][2]` is 5, counting from 1 like strings and tuples, and an index
+past the end fails the statement. A list holds numbers, strings or lists of them; a local, a
 parameter or a result can be a list, and `vagent run` does not yet keep one in a field. A bounded
 `let x := ![1, 2, 3]` instead takes only the first generated element, which `vagent run` does not
 compile yet. There is no `every` loop, `break`, or `next`; express early termination with a `while`

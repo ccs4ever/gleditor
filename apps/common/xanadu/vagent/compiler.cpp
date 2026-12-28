@@ -4953,8 +4953,8 @@ private:
 
   /// `[a, b]`: each element, left to right, into a cell of its own, and one
   /// list of them, which @p output holds as a reference. A list of literals is
-  /// one term that every run of the code reads. `[]` is a `[]` cell of the
-  /// program's own, which every list op takes for the empty list as it does
+  /// one term that every run of the code reads. `[]` is structural nil, which
+  /// every list op tells apart from a user string "[]" as it does
   /// core_.emptyListCell(): a sentinel minted under a mark may not outlive it.
   CellRef emitListLiteral(const Expr &expression, const CellRef output,
                           const CellRef continuation) {

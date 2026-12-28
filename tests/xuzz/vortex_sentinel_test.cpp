@@ -276,6 +276,54 @@ TEST(VortexSentinelTest, OpenConsTailsAreNotClosedLists) {
   ASSERT_EQ(size.size(), 1u);
   EXPECT_EQ(std::get<zigzag::vortex::CellReference>(size.front()).cell,
             core.noneCell());
+
+  // A tail of an open list is refused for every drop count: zero and negative
+  // counts do not return the open cons as if it were a list.
+  for (const std::int64_t skip :
+       {std::int64_t{-1}, std::int64_t{0}, std::int64_t{1}, std::int64_t{5}}) {
+    SCOPED_TRACE(skip);
+    const auto tail =
+        stdlib.serviceHostOp(arena.makeCell("#RANK_TAIL"),
+                             {zigzag::vortex::CellReference{open}, skip});
+    ASSERT_EQ(tail.size(), 1u);
+    EXPECT_EQ(std::get<zigzag::vortex::CellReference>(tail.front()).cell,
+              core.noneCell());
+  }
+}
+
+TEST(VortexSentinelTest, ATailIsAFreshProperListForEveryDropCount) {
+  ArenaManifold arena;
+  VortexCore core(arena);
+  VortexVM vm(core);
+  VortexStdLib stdlib(core, vm);
+  auto vlog      = core.vlog();
+  const auto one = arena.makeScalarCell(std::int64_t{1});
+  const auto two = arena.makeScalarCell(std::int64_t{2});
+  const auto list =
+      vlog.makeTerm(".", {one, vlog.makeTerm(".", {two, vlog.makeNil()})});
+  const auto tail = [&](const zigzag::CellRef subject,
+                        const std::int64_t skip) {
+    const auto out =
+        stdlib.serviceHostOp(arena.makeCell("#RANK_TAIL"),
+                             {zigzag::vortex::CellReference{subject}, skip});
+    EXPECT_EQ(out.size(), 1u);
+    return std::get<zigzag::vortex::CellReference>(out.front()).cell;
+  };
+  for (const std::int64_t skip : {std::int64_t{-3}, std::int64_t{0}}) {
+    SCOPED_TRACE(skip);
+    const auto whole = tail(list, skip);
+    EXPECT_NE(whole, list) << "the tail never aliases the subject's spine";
+    const auto items = stdlib.termElements(whole);
+    ASSERT_TRUE(items.has_value());
+    EXPECT_EQ(items->size(), 2u);
+  }
+  const auto rest = stdlib.termElements(tail(list, 1));
+  ASSERT_TRUE(rest.has_value());
+  EXPECT_EQ(rest->size(), 1u);
+  // An exhausted tail is structural nil.
+  EXPECT_TRUE(vlog.isNil(tail(list, 2)));
+  EXPECT_TRUE(vlog.isNil(tail(vlog.makeNil(), 0)));
+  EXPECT_TRUE(vlog.isNil(tail(vlog.makeNil(), -1)));
 }
 
 } // namespace

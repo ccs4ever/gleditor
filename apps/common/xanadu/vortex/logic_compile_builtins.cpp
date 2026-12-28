@@ -646,9 +646,18 @@ namespace {
   };
   const Label again    = newLabel(ctx);
   const Label noFields = newLabel(ctx);
+  const Label other    = newLabel(ctx);
   const Label single   = newLabel(ctx);
   const Label done     = newLabel(ctx);
+  // Only the initial value may stand for itself. Once a cons is consumed the
+  // list must end in structural nil, so a bad tail fails instead of becoming
+  // one more value.
+  const CellRef taken = newLocal(ctx, scope);
+  const std::array<CellRef, 1> takenOut{taken};
+  const std::array<CellRef, 1> noneTaken{emitConstant(ctx, chain, false)};
+  const std::array<CellRef, 1> someTaken{emitConstant(ctx, chain, true)};
   appendOp(ctx, chain, OpcodeKind::StreamClear, {}, streamOut);
+  appendOp(ctx, chain, OpcodeKind::CopyCellRefs, noneTaken, takenOut);
   const std::array<CellRef, 1> given{value};
   appendOp(ctx, chain, OpcodeKind::CopyCellRefs, given, atOut);
   placeLabel(ctx, chain, again);
@@ -661,13 +670,17 @@ namespace {
   emitBranchUnless(ctx, chain,
                    op2(ctx, scope, chain, OpcodeKind::Eq, cell,
                        emitConstant(ctx, chain, std::string{"."})),
-                   single);
+                   other);
   append(op1(ctx, scope, chain, OpcodeKind::Deref, head));
+  appendOp(ctx, chain, OpcodeKind::CopyCellRefs, someTaken, takenOut);
   follow(head, dims.step, at);
   emitJump(ctx, chain, again);
   placeLabel(ctx, chain, noFields);
-  emitBranchUnless(ctx, chain, structuralNil(cell), single);
+  emitBranchUnless(ctx, chain, structuralNil(cell), other);
   emitJump(ctx, chain, done);
+  placeLabel(ctx, chain, other);
+  emitBranchUnless(ctx, chain, taken, single);
+  emitFailNow(ctx, scope, chain);
   placeLabel(ctx, chain, single);
   append(cell);
   placeLabel(ctx, chain, done);

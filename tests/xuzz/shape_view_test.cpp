@@ -134,10 +134,14 @@ std::string pathOf(std::string_view walk) {
     auto step      = walk.substr(0, end);
     walk.remove_prefix(std::min(end + 1, walk.size()));
     std::string made;
-    if (const auto at = step.find('['); at != step.npos)
+    if (const auto at = step.find('['); at != step.npos) {
+      // VQL counts places from 1 and from -1 at the end; the library counts
+      // from 0 and from -1 at the end.
+      const auto place =
+          std::stoll(std::string{step.substr(at + 1, step.size() - at - 2)});
       made = std::format("step_at(\"{}\", {})", step.substr(0, at),
-                         step.substr(at + 1, step.size() - at - 2));
-    else
+                         place > 0 ? place - 1 : place);
+    } else
       made = std::format("step(\"{}\")", step);
     out = out.empty() ? made : "join(" + out + ", " + made + ")";
   }

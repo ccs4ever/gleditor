@@ -1405,11 +1405,13 @@ procedural control flow, goal-directed search, and relational Horn queries:
 
 #### Indexing (P31, amended)
 
-Lists are Vlog cons terms (`.`(head, tail), ending in `[]`) and count from 0. Strings count from 1.
+VAgent counts positions from 1 for strings, lists and tuples. Lists are Vlog cons terms
+(`.`(head, tail), ending in structural nil). The VM's positional ops count from 0, and VAgent
+translates its 1-based operands when it lowers; the base is the frontend's choice, not the VM's.
 Tuple elements keep the materialized rank and are read by position from 1.
 
 ```text
-List of length N:    xs[0] ... xs[N-1]
+List of length N:    xs[1] ... xs[N]
 String of length N:  s[1] ... s[N]      (s[-N] ... s[-1] from the tail)
 ```
 
@@ -1490,7 +1492,7 @@ operators associate left unless marked.
 | 7     | Additive & Concatenation | `+`, `-`, `++`                   | `++` concatenates strings and lists                                                                                                                            |
 | 8     | Multiplicative           | `*`, `/`, `%`                    | arithmetic                                                                                                                                                     |
 | 9     | Unary                    | `-`, `!`, `*`                    | prefix `-e` negation; prefix `!e` generation (phantom today); prefix `*` size (phantom). `not` is **not** here — it binds at the comparison level (note below) |
-| 10    | Primary (Highest)        | call `()`, `[]`, `.`             | lists subscript from 0, strings from 1                                                                                                                                     |
+| 10    | Primary (Highest)        | call `()`, `[]`, `.`             | lists, strings and tuples subscript from 1                                                                                                                                   |
 
 `not` binds its operand at the **comparison level** (level 5), not at unary level: `not x == 2 | 3`
 parses as `(not (x == 2)) | 3`. The prefix `*` "size" operator is checker-admitted but
@@ -1664,8 +1666,8 @@ Delimiters are partitioned strictly:
 
 - `(...)`: Heterogeneous fixed-arity Tuples: `(?x, ?y)`, `(Int, Str)`. Single-element tuple is
   `(x,)`.
-- `[...]`: Homogeneous dynamic Lists: `[?head, ...?tail]`, `[Int]`, `arr[0]`. Lists index from 0
-  ($[0, N-1]$); strings from 1.
+- `[...]`: Homogeneous dynamic Lists: `[?head, ...?tail]`, `[Int]`, `arr[1]`. Lists, strings and
+  tuples index from 1 ($[1, N]$).
 - `{...}`: Structured Records, Event Payloads, and Map Literals.
 - `where`: Declaration guards, replacing legacy `[guard]` brackets.
 
@@ -1891,9 +1893,9 @@ Notes the grammar cannot carry:
 - **String scanning (P33).** VAgent supports structured `scan subject with { ... }` block form and
   inline `subject ? expr`. The scanning position and subject are queried via built-in `pos()` and
   `subject()`. Archaic Icon `&pos` and `&subject` are banished.
-- **Indexing (P31, amended).** List subscripting `arr[i]` expects $0 \le i < N$ and fails otherwise. String
-  subscripting expects $1 \le |i| \le N$; a literal string subscript `0` is statically rejected via
-  `E101`, and negative indexing computes $N + 1 + k$.
+- **Indexing (P31, amended).** List subscripting `arr[i]` expects $1 \le i \le N$ and fails otherwise. String
+  subscripting expects $1 \le |i| \le N$; a literal `0` subscript of a list or string is
+  statically rejected via `E101`, and negative string indexing computes $N + 1 + k$.
 - **No option operators (4.1).** There is no postfix `?` or `!`, `?.`, `??` or `Some` pattern; the
   parser reports each as gone. A `?` is always the level-2 infix scan `s ? e`, so `a? - 1` scans `a`
   for `-1`.

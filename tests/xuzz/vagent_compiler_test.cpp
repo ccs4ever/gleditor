@@ -1663,8 +1663,8 @@ TEST(VAgentCompilerTest, MatchLowersListSpread) {
       // [...?t] alone binds the whole list.
       {"match [4, 5] with { [...?t] => { t[1] + t[2] }; _ => { 0 } }",
        CellValue(std::int64_t{9})},
-      // An exhausted tail is the canonical empty list — re-matching it
-      // against [] succeeds.
+      // An exhausted tail is structural nil — re-matching it against []
+      // succeeds.
       {"match [1, 2] with { [?a, ?b, ...?t] => { match t with { [] => "
        "{ 9 }; _ => { 0 } } }; _ => { 0 } }",
        CellValue(std::int64_t{9})},

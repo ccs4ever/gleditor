@@ -2561,12 +2561,18 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// The values of @p value where a Stream formal takes a list: the elements
   /// of a cons list, or the one value anything else is. Structural nil is no
   /// values. This is the ABI's counterpart of the compilers' list marshalling,
-  /// so a direct call reads a list the same way a language does.
+  /// so a direct call reads a list the same way a language does. Only the
+  /// initial value may stand for itself: once a cons is consumed, the list
+  /// must end in structural nil, and an open or cyclic tail is refused.
   [[nodiscard]] std::optional<std::vector<CellValue>>
   streamItems(VortexCore &core, const CellRef cell) {
     auto vlog   = core.vlog();
     auto &arena = core.arena();
     const auto at = [&](const CellRef ref) { return vlog.deref(ref); };
+    const auto improper = [] {
+      return std::runtime_error(
+          "a Stream formal's list does not end in structural nil");
+    };
     std::vector<CellValue> items;
     std::unordered_set<CellRef> seen;
     CellRef cursor = at(cell);
@@ -2574,15 +2580,17 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (vlog.isNil(cursor) || cursor == core.emptyListCell()) return items;
       const auto head = arena.linked(cursor, core.dims().grab, DimVector::POS);
       if (!head || arena.textOf(cursor) != ".") {
+        if (!items.empty()) throw improper();
         items.push_back(CellReference{cursor});
         return items;
       }
-      if (!seen.insert(cursor).second) return std::nullopt;
+      if (!seen.insert(cursor).second) throw improper();
       items.push_back(CellReference{at(*head)});
       const auto next = arena.linked(*head, core.dims().step, DimVector::POS);
-      if (!next) return std::nullopt;
+      if (!next) throw improper();
       cursor = at(*next);
     }
+    if (!items.empty()) throw improper();
     return std::nullopt;
   }
 

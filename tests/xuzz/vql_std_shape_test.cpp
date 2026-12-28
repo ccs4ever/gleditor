@@ -272,14 +272,14 @@ TEST_F(StdShapeTest, CombiningLeavesEachShapeAsItWas) {
   const auto tagged = made("has_value", {text("d.tag"), inner});
   const auto along  = made(
       "has_value", {text("d.items"),
-                     made("step_between", {text("d.items"), num(1), num(1)})});
+                     made("step_between", {text("d.items"), num(0), num(0)})});
   const auto before = rulesOf(cellOf(tagged));
   const auto path   = rulesOf(cellOf(along));
   const auto both   = made("combine", {tagged, along});
   const auto twice  = made("combine", {both, tagged});
   EXPECT_EQ(rulesOf(cellOf(tagged)), before);
   EXPECT_EQ(rulesOf(cellOf(along)), path);
-  EXPECT_THAT(path, ElementsAre(HasSubstr("via /+d.items[1,1]")));
+  EXPECT_THAT(path, ElementsAre(HasSubstr("via /+d.items[0,0]")));
   EXPECT_THAT(rulesOf(cellOf(both)), ElementsAre(before.front(), path.front()));
   EXPECT_THAT(rulesOf(cellOf(twice)),
               ElementsAre(before.front(), path.front(), before.front()));
@@ -365,19 +365,44 @@ TEST_F(StdShapeTest, ReachWalksAPathFromEachCell) {
   const auto next = made("step", {text("d.items")});
   EXPECT_THAT(cells("reach", {refTo(a), next}), ElementsAre(b, c, d));
   EXPECT_THAT(cells("reach", {refTo(a), made("step_between",
-                                             {refTo(items), num(2), num(3)})}),
+                                             {refTo(items), num(1), num(2)})}),
               ElementsAre(c, d));
   const auto tags =
-      made("join", {made("step_between", {text("d.items"), num(1), num(1)}),
+      made("join", {made("step_between", {text("d.items"), num(0), num(0)}),
                     made("step", {text("d.tag")})});
   EXPECT_THAT(cells("reach", {refTo(a), tags}),
               ElementsAre(*arena.linked(b, tag, DimVector::POS)));
 }
 
+TEST_F(StdShapeTest, StepPlacesCountFromZeroAndFromMinusOneAtTheEnd) {
+  // d.items holds b, c, d after a.
+  const auto at = [&](const std::int64_t place) {
+    return cells("reach",
+                 {refTo(a), made("step_at", {text("d.items"), num(place)})});
+  };
+  EXPECT_THAT(at(0), ElementsAre(b));
+  EXPECT_THAT(at(1), ElementsAre(c));
+  EXPECT_THAT(at(2), ElementsAre(d));
+  EXPECT_THAT(at(-1), ElementsAre(d));
+  EXPECT_THAT(at(-3), ElementsAre(b));
+  // One past either end is the end's.
+  EXPECT_THAT(at(3), ElementsAre(d));
+  EXPECT_THAT(at(-4), ElementsAre(b));
+  const auto between = [&](const std::int64_t first, const std::int64_t last) {
+    return cells("reach",
+                 {refTo(a), made("step_between",
+                                 {text("d.items"), num(first), num(last)})});
+  };
+  EXPECT_THAT(between(0, 1), ElementsAre(b, c));
+  EXPECT_THAT(between(1, 2), ElementsAre(c, d));
+  EXPECT_THAT(between(0, -1), ElementsAre(b, c, d));
+  EXPECT_THAT(between(2, 1), IsEmpty());
+}
+
 TEST_F(StdShapeTest, AStepKeepsAWholeDoubleBoundAsAnInteger) {
   const auto between =
-      made("step_between", {text("d.items"), CellValue{2.0}, CellValue{3.0}});
-  EXPECT_EQ(stepsOf(cellOf(between)), "/+d.items[2,3]");
+      made("step_between", {text("d.items"), CellValue{1.0}, CellValue{2.0}});
+  EXPECT_EQ(stepsOf(cellOf(between)), "/+d.items[1,2]");
   EXPECT_THAT(cells("reach", {refTo(a), between}), ElementsAre(c, d));
   const auto from = made("step_at", {text("d.items"), CellValue{-1.0}});
   EXPECT_EQ(stepsOf(cellOf(from)), "/+d.items[-1]");

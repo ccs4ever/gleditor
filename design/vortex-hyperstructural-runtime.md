@@ -1136,7 +1136,7 @@ section specifies:
    | `open(shape)`, `exact(shape)`                           | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
    | `dimension(dim)`                                        | the dimension's own cell                                              |                           |
    | `step(dim)`                                             | a path of one step                                                    | `/+d.x`                   |
-   | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
+   | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 0 (VQL writes from 1) | `/+d.x[2]`, `/+d.x[2, 3]` |
    | `join(path, path)`                                      | the path of the steps of both; a dimension is one step                | `/+d.x/+d.y`              |
    | `holds(cell, shape)`                                    | whether the cell has the shape                                        | `[$s]`                    |
    | `select(cells, shape)`                                  | those of the cells that have it                                       | `$cells[$s]`              |

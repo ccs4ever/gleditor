@@ -873,6 +873,27 @@ TEST(PolyglotModuleTest, FrontendsMakeAndUseShapesAndPaths) {
             std::vector<std::int64_t>{2});
 }
 
+TEST(PolyglotModuleTest, ALogicListThatEndsInNoNilIsNoStreamOfValues) {
+  // `[1, 2|a]` is a cons whose tail is no list. Only a first value may stand
+  // for itself: after a cons, a tail that is not structural nil fails the goal
+  // instead of becoming one more value of the stream.
+  Polyglot f;
+  const std::array<abi::QueryArgument, 2> open{abi::Value{std::int64_t{5}},
+                                               abi::Unbound{}};
+  const auto logic = f.logic(":- import(\"std:list\", [drop]).\n"
+                             "closed(_, X) :- drop(1, [1, 2], X).\n"
+                             "tailed(_, X) :- drop(1, [1, 2|a], X).\n"
+                             "loose(_, X) :- drop(1, [1, 2|_], X).\n",
+                             "lib:ends");
+  const auto at    = f.instantiate(logic);
+  const auto ask   = [&](const std::string &name) {
+    return f.query(logic, at, PredicateKey{name, 2}, open, "lib:ends");
+  };
+  EXPECT_EQ(ask("closed"), std::vector<std::string>{"2"});
+  EXPECT_EQ(ask("tailed"), std::vector<std::string>{});
+  EXPECT_EQ(ask("loose"), std::vector<std::string>{});
+}
+
 TEST(PolyglotModuleTest, TheLibraryReadsAListHoweverALanguageWritesOne) {
   // VLACE and Vprolog build a list out of cells; the library's routines take
   // its values. A list in a list stays one value.
@@ -930,7 +951,7 @@ TEST(PolyglotModuleTest, ALanguagesOwnFunctionTakesAConditionAStageOrAMemory) {
       "def kept($n) := (memoize(\\($x, $y) $x + $y))($n, 3) + 0; "
       "def small($n) := (requires(\\($x) $x > 0, \"positive\", "
       "\\($x) $x + 1))($n) + 0; "
-      "def late($n) := (before(1, \\($x) $x + 10, \\($x) $x + 1))($n) + 0; "
+      "def late($n) := (before(0, \\($x) $x + 10, \\($x) $x + 1))($n) + 0; "
       "##",
       "lib:vql", {"next", "down", "kept", "small", "late"});
   const auto at      = f.instantiate(query);
@@ -1427,6 +1448,30 @@ TEST(PolyglotModuleTest, AViewOfAnyShapeIsRead) {
   same("7");
   same("0↑⍳5");
   EXPECT_EQ(f.vpl("import 'vpl:shape0' (main)\n+/ main"), f.vpl("+/ ⍳5"));
+}
+
+TEST(PolyglotModuleTest, AnAnswerThatEndsInNoNilIsNotSpreadIntoValues) {
+  Facts f;
+  f.logic("closed([1, 2]). tailed([1, 2|a]). bare(a).", "lib:ends");
+  // A proper list spreads into its values, and an answer that is no list is
+  // the one value it is.
+  EXPECT_EQ(f.vpl("import 'lib:ends' (closed bare)\nclosed _"),
+            (Answers{1, 2}));
+  // After a cons, the tail must be structural nil: `.(1, .(2, a))` is not the
+  // values 1, 2, a, and none of its elements are emitted before it is refused.
+  xanadu::vpl::Executor executor(f.core, f.vm);
+  const auto spread = executor.execute("import 'lib:ends' (tailed)\ntailed _");
+  ASSERT_FALSE(spread) << "the improper list was spread into values";
+  EXPECT_THAT(spread.error().message, testing::HasSubstr("does not end in []"));
+  // VLACE builds the term with std:term, then hands it to a routine that takes
+  // a list: a tail that is not structural nil is refused.
+  const std::string imports = "import \"std:list\" (length);\n"
+                              "import \"std:term\" (make);\n";
+  EXPECT_THAT(f.vlace(imports + "length (make \".\" [1, 2])"),
+              testing::HasSubstr("does not end in []"));
+  EXPECT_THAT(f.vlace(imports + "length (make \".\" [1, make \".\" [2, 3]])"),
+              testing::HasSubstr("does not end in []"));
+  EXPECT_EQ(f.vlace(imports + "length (make \".\" [1, make \"[]\" []])"), "1");
 }
 
 TEST(PolyglotModuleTest, CompoundValuesCrossBothWays) {
