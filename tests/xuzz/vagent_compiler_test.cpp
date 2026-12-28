@@ -1074,6 +1074,54 @@ TEST(VAgentCompilerTest, CellsAStepAfterMultiCreationIsRefused) {
   EXPECT_EQ(h.arena.cellCount(), before);
 }
 
+// `cells"…"[lo..hi]`: a [Cell] slice takes VAgent's 1-based inclusive bounds
+// with from-end wrap, lowered to the VM's 0-based #RANK_SLICE through the
+// rank head. The slice is a list of the same cells. HostHarness serves the
+// host op.
+TEST(VAgentCompilerTest, CellListSliceLowersToRankSlice) {
+  HostHarness h;
+  const auto items = h.ctx.core.findOrMintDimension("d.items");
+  CellRef tail     = h.ctx.core.home();
+  std::vector<CellRef> rank;
+  for (const char *const text : {"a", "b", "c", "d"}) {
+    const auto cell = h.ctx.arena.makeCell(std::string{text});
+    ASSERT_TRUE(h.ctx.arena.link(tail, items, zigzag::DimVector::POS, cell));
+    rank.push_back(cell);
+    tail = cell;
+  }
+  const auto value =
+      [&](const std::string &source) -> std::optional<CellValue> {
+    auto statement = h.compile(source);
+    EXPECT_TRUE(statement.has_value())
+        << source << ": "
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return std::nullopt;
+    h.run(*statement);
+    if (!h.produced(*statement)) return std::nullopt;
+    return h.ctx.core.render(statement->result);
+  };
+  const auto ref = [](const CellRef cell) {
+    return std::optional<CellValue>{zigzag::vortex::CellReference{cell}};
+  };
+  const std::string f = R"({ let f := cells"##/d.items"; )";
+
+  // [2..3] is the second and third cell; a path slices as its name does.
+  EXPECT_EQ(value(f + "f[2..3][1] }"), ref(rank[1]));
+  EXPECT_EQ(value(f + "f[2..3][2] }"), ref(rank[2]));
+  EXPECT_EQ(value(R"(cells"##/d.items"[2..3][1])"), ref(rank[1]));
+  EXPECT_EQ(value(f + "let s := f[2..3]; if s[1] == f[2] then 1 else 0 }"),
+            std::optional<CellValue>{std::int64_t{1}});
+  // Negative bounds count from the end: [-2..-1] is the last two.
+  EXPECT_EQ(value(f + "f[-2..-1][1] }"), ref(rank[2]));
+  EXPECT_EQ(value(f + "f[2..-1][3] }"), ref(rank[3]));
+  // hi == lo-1 is the empty slice; a bound outside the list fails.
+  EXPECT_EQ(value(f + "f[3..2][1] | f[4] }"), ref(rank[3]));
+  EXPECT_EQ(value(f + "let s := f[3..2]; 8 }"),
+            std::optional<CellValue>{std::int64_t{8}});
+  EXPECT_EQ(value(f + "let s := f[1..5]; 8 }"), std::nullopt);
+  EXPECT_EQ(value(f + "let s := f[0..2]; 8 }"), std::nullopt);
+}
+
 TEST(VAgentCompilerTest, CellsFilterKeepsOnlyMembersLinkedOnTheFilterDim) {
   CellsHarness h;
   const auto items = h.core.findOrMintDimension("d.items");

@@ -1303,6 +1303,20 @@ bool Parser::opensShape() const {
       if (depth == 0) return false;
       --depth;
       break;
+    case TokenKind::Less:
+      // `Map<K, V>`: the comma separates type arguments, not shape rules.
+      if (depth == 0 && at > 0 &&
+          (peek(at - 1).kind == TokenKind::KwMap ||
+           (peek(at - 1).kind == TokenKind::Identifier &&
+            peek(at - 1).text == "Map"))) {
+        for (std::size_t angle = 0;; ++at) {
+          const auto kind = peek(at).kind;
+          if (kind == TokenKind::Less) ++angle;
+          if (kind == TokenKind::Greater && --angle == 0) break;
+          if (kind == TokenKind::EndOfFile) return false;
+        }
+      }
+      break;
     case TokenKind::Comma:
       if (depth == 0) return true;
       break;

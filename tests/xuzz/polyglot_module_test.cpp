@@ -29,6 +29,7 @@
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
 #include "common/xanadu/vagent/decls.hpp"
+#include "common/xanadu/vagent/foreign_types.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
@@ -2017,6 +2018,78 @@ TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBoolAsInt) {
   EXPECT_EQ(run("is_big", 2), Answers{0});
   EXPECT_EQ(run("small", 5), Answers{0});
   EXPECT_EQ(run("small", 2), Answers{1});
+}
+
+// A Bool inside a list answer is not converted, so VAgent must not take the
+// answer for an Int or for the Ints a [Int] holds: it is an opaque Cell,
+// passed on unread, and arithmetic or indexing on it is refused. A direct
+// Bool stays an Int.
+TEST(PolyglotLazyTest, VagentRefusesAVlaceBoolListAsInts) {
+  LazyPolyglot f;
+  const std::string text = "flags n = [n > 1, n > 3];\nbig n = n > 3;\n";
+  std::ignore            = publishFun(f, text, "vlace:flags");
+  std::ignore            = publishFun(f.source, text, "vlace:flags");
+  const auto body        = [](const std::string &def) {
+    return "module lib:flags\nimport vlace:flags (flags, big)\nevent Boot\n"
+           "agent A {\n  " +
+           def + "\n  on Boot { }\n}\n";
+  };
+  for (const std::string def : {"def a(i: Int): Int { flags(i) + 1 }",
+                                "def a(i: Int): Int { flags(i)[1] }",
+                                "def a(i: Int): Int { flags(i) * 2 }"}) {
+    SCOPED_TRACE(def);
+    try {
+      std::ignore = f.agent(body(def));
+      ADD_FAILURE() << "a Bool list was taken for Ints";
+    } catch (const std::runtime_error &error) {
+      EXPECT_THAT(error.what(), testing::Not(testing::HasSubstr("no module")));
+    }
+  }
+  // Both foreign-signature paths agree: the ABI signature and the VLACE
+  // scheme an unsigned export carries. The name Bool never becomes a VAgent
+  // type.
+  const auto bools = [](const auto &self,
+                        const xanadu::vagent::Type &type) -> bool {
+    return type.name == "Bool" ||
+           std::ranges::any_of(type.arguments, [&](const auto &argument) {
+             return self(self, argument);
+           });
+  };
+  const xanadu::vagent::Type opaque{"<any>", {}};
+  for (const bool signed_ : {true, false}) {
+    SCOPED_TRACE(signed_ ? "signed" : "scheme");
+    auto list =
+        abi::findImportTarget(f.source.vm, "vlace:flags",
+                              abi::ExportKey{std::string{"flags"}}, "test");
+    auto one = abi::findImportTarget(
+        f.source.vm, "vlace:flags", abi::ExportKey{std::string{"big"}}, "test");
+    ASSERT_TRUE(list.has_value() && one.has_value());
+    ASSERT_TRUE(list->signature.has_value() && one->signature.has_value());
+    if (signed_) {
+      EXPECT_EQ(xanadu::vagent::signatureType(list->signature->answer), opaque);
+      EXPECT_EQ(xanadu::vagent::signatureType(one->signature->answer),
+                (xanadu::vagent::Type{"Int", {}}));
+      continue;
+    }
+    list->signature.reset();
+    one->signature.reset();
+    const auto listed = xanadu::vagent::foreignSignature(f.source.core, *list);
+    EXPECT_EQ(listed.result, opaque);
+    EXPECT_FALSE(listed.boolResult);
+    const std::vector<xanadu::vagent::Type> intParameter{{"Int", {}}};
+    EXPECT_EQ(listed.parameters, intParameter);
+    const auto direct = xanadu::vagent::foreignSignature(f.source.core, *one);
+    EXPECT_EQ(direct.result, (xanadu::vagent::Type{"Int", {}}));
+    EXPECT_TRUE(direct.boolResult);
+    for (const auto &type : {listed.result, direct.result})
+      EXPECT_FALSE(bools(bools, type));
+  }
+  // Held and left unread it is harmless; the scalar Bool is still an Int.
+  const auto agent =
+      f.agent(body("def a(i: Int): Int { let xs := flags(i)\n big(i) }"));
+  const auto at = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, at, "lib:flags", "a", {abi::Value{std::int64_t{5}}}),
+            Answers{1});
 }
 
 TEST(PolyglotLazyTest, VlaceLeavesAnArgumentALazyFormalMayNotUse) {

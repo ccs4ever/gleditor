@@ -2218,16 +2218,19 @@ private:
       const auto &index = *expression.children[1];
       // `coll[start..end]` — a two-child Range index is a slice: preflight
       // the bounds as Int and keep the container's type (Str→Str,
-      // List<T>→the same List<T>); the Range node is consumed as bounds,
-      // never emitted as a value. emitIndex lowers Str to StrSlice and a list
-      // to #RANK_SLICE. Both VAgent intervals are 1-based inclusive with
-      // from-end wrap, translated to the VM's 0-based operands. Map/tuple
-      // slicing still refuse, matching the checker.
+      // List<T>→the same List<T>, [Cell]→List<Cell>); the Range node is
+      // consumed as bounds, never emitted as a value. emitIndex lowers Str to
+      // StrSlice and a list or [Cell] rank to #RANK_SLICE. Both VAgent
+      // intervals are 1-based inclusive with from-end wrap, translated to the
+      // VM's 0-based operands. Map/tuple slicing still refuse, matching the
+      // checker.
       if (index.kind == ExprKind::Range && index.children.size() == 2) {
         const auto baseType = preflight(base, false, depth + 1, pure);
-        if (baseType != Scalar::Str && baseType != Scalar::List)
+        if (baseType != Scalar::Str && baseType != Scalar::List &&
+            baseType != Scalar::CellList)
           refuse(index, DiagnosticCode::TypeMismatch,
-                 "range indexing (slicing) supports Str and List only");
+                 "range indexing (slicing) supports Str, List and [Cell] "
+                 "only");
         for (const auto &bound : index.children) {
           const auto bt = preflight(*bound, false, depth + 1, pure);
           if (bt != Scalar::Int && bt != Scalar::Bottom)
@@ -2241,7 +2244,9 @@ private:
           resultTypes_[&expression] =
               Type{"List", {element.value_or(kAnyElement)}};
         }
-        type = baseType;
+        // A slice of a [Cell] rank is a term list of its cell references,
+        // not a rank, so it is held as a List.
+        type = baseType == Scalar::CellList ? Scalar::List : baseType;
         break;
       }
       const auto baseType  = preflight(base, false, depth + 1, pure);
@@ -5078,6 +5083,15 @@ private:
       const auto normalizeLo = normalizeBound(rawLo, size, loCell, normalizeHi);
       const auto measure =
           hostCall("#RANK_SIZE", {listCell}, size, normalizeLo);
+      if (baseT == Scalar::CellList) {
+        // A [Cell] rank is named by its head cell, which the host ops read
+        // through a reference cell, as #RANK_AT does. Its elements are cells,
+        // so there is nothing to force.
+        const auto bounds = emit(*index.children[0], rawLo,
+                                 emit(*index.children[1], rawHi, measure));
+        return emitRank(base, held,
+                        emitReference(rankHead(base, held), listCell, bounds));
+      }
       return emit(base, held,
                   forceDeep(held, listCell, kHeld,
                             emit(*index.children[0], rawLo,

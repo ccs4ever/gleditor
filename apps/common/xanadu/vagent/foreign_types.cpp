@@ -136,7 +136,10 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
     out.boolParameters[parameter++] = isBool(type);
     at        = &at->arguments[1];
   }
-  out.result = typeOf(*at, Type{"Int", {}});
+  // A Bool nested in a list, function or composite answer cannot be converted
+  // here, so the answer stays opaque rather than a mistyped Int.
+  out.result = containsBool(*at) && !isBool(*at) ? kPassedOn
+                                                 : typeOf(*at, Type{"Int", {}});
   out.boolResult = isBool(*at);
   if (isVariable(*at))
     if (const auto same = std::ranges::find(variables, at->name);

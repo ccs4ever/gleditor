@@ -1229,6 +1229,81 @@ TEST(VAgentEmitterTest, CheckerAndEmitterPreserveUnrelatedRelocationMarkers) {
   }
 }
 
+// A slice of a [Cell] keeps VAgent's 1-based inclusive bounds and from-end
+// wrap, lowered to the VM's 0-based #RANK_SLICE; its elements are the cells
+// of the rank. #RANK_SLICE is a host op, so WorkerContext serves it.
+TEST(VAgentEmitterTest, EmitsCellListSlices) {
+  WorkerContext ctx;
+  auto &arena      = ctx.arena;
+  const auto &dims = ctx.core.dims();
+  auto binds =
+      mintMetaBindSet(arena, ctx.core, ctx.core.home(), arena.makeCell());
+  ASSERT_TRUE(binds.has_value());
+  MetaRuntime meta(ctx.core, ctx.vm, *binds);
+
+  const auto sl   = ctx.core.findOrMintDimension("d.sl");
+  const auto root = arena.makeCell();
+  std::vector<CellRef> rank;
+  CellRef tail = root;
+  for (const char *const text : {"a", "b", "c"}) {
+    const auto cell = arena.makeCell(std::string{text});
+    zigzag::expectWritten(arena.link(tail, sl, Posward, cell));
+    rank.push_back(cell);
+    tail = cell;
+  }
+  const auto pLo = arena.makeCell("lo");
+  zigzag::expectWritten(
+      arena.link(pLo, dims.values, Posward, arena.makeCell("Int")));
+  const auto pHi = arena.makeCell("hi");
+  zigzag::expectWritten(
+      arena.link(pHi, dims.values, Posward, arena.makeCell("Int")));
+  const auto pR = arena.makeCell("r");
+  zigzag::expectWritten(
+      arena.link(pR, dims.values, Posward, arena.makeCell("Cell")));
+  zigzag::expectWritten(arena.link(pLo, dims.step, Posward, pHi));
+  zigzag::expectWritten(arena.link(pHi, dims.step, Posward, pR));
+
+  const auto emit = [&](std::string_view key, std::string_view src) {
+    auto r1 = parseSourceToR1(arena, ctx.core, src);
+    EXPECT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, ctx.core, ctx.vm, meta, *r1, pLo, true);
+    EXPECT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, ctx.core, ctx.vm, meta, key, *r1, pLo);
+    EXPECT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+    return em.head;
+  };
+  const auto run = [&](const CellRef head, const std::int64_t lo,
+                       const std::int64_t hi) -> std::optional<CellRef> {
+    const auto out =
+        meta.runFragment(head, {lo, hi, zigzag::vortex::CellReference{root}});
+    if (!out.produced || !out.result) return std::nullopt;
+    const auto *ref = std::get_if<zigzag::vortex::CellReference>(&*out.result);
+    if (ref == nullptr) return noCell;
+    return ref->cell;
+  };
+
+  // The first and (for positive bounds) last cell of `f[lo..hi]`.
+  const auto first =
+      emit("cells:slice_first", "{ let f := cells\"$r +d.sl\"; f[lo..hi][1] }");
+  const auto last = emit("cells:slice_last",
+                         "{ let f := cells\"$r +d.sl\"; let s := f[lo..hi]; "
+                         "s[hi - lo + 1] }");
+  ASSERT_TRUE(first.has_value() && last.has_value());
+  EXPECT_EQ(run(*first, 2, 3), rank[1]);
+  EXPECT_EQ(run(*last, 2, 3), rank[2]);
+  EXPECT_EQ(run(*first, 1, 1), rank[0]);
+  EXPECT_EQ(run(*last, 1, 1), rank[0]);
+  // Negative bounds count from the end: [-2..-1] is the last two.
+  EXPECT_EQ(run(*first, -2, -1), rank[1]);
+  EXPECT_EQ(run(*first, 2, -1), rank[1]);
+  // hi == lo-1 is the empty slice, which has no first element; a bound
+  // outside the list fails the slice itself.
+  EXPECT_EQ(run(*first, 3, 2), std::nullopt);
+  EXPECT_EQ(run(*first, 1, 4), std::nullopt);
+  EXPECT_EQ(run(*first, 0, 2), std::nullopt);
+}
+
 TEST(VAgentEmitterTest, EmitsComparisonsAsGoals) {
   EmitterHarness h;
   auto &arena      = h.arena;

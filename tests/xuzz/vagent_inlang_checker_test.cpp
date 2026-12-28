@@ -700,8 +700,8 @@ TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {
   EXPECT_TRUE(tupleLet.ok) << tupleLet.error;
   EXPECT_EQ(tupleLet.resultType, "Tuple<List<Int>, Str>");
 
-  // Deep nesting: Map<Str, [[Int]]>
-  const auto deepParam = h.checkExpr("d", {{"d", "Map<Str, [[Int]]>"}});
+  // Deep nesting: Map<Str, [[Int]]>. (`d` is reserved for d.NAME.)
+  const auto deepParam = h.checkExpr("dm", {{"dm", "Map<Str, [[Int]]>"}});
   EXPECT_TRUE(deepParam.ok) << deepParam.error;
   EXPECT_EQ(deepParam.resultType, "Map<Str, List<List<Int>>>");
 }

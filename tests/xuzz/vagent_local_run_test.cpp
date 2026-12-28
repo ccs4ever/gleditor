@@ -151,6 +151,36 @@ TEST(VagentLocalRunTest, ACellListIsLoopedOverAndIndexed) {
             std::int64_t{12});
 }
 
+// A slice of a [Cell] keeps VAgent's 1-based inclusive bounds and from-end
+// wrap, and its elements are the same cells.
+TEST(VagentLocalRunTest, ACellListIsSliced) {
+  const std::string made  = "cells\"##/+d.trial%\\\"a\\\"\"\n"
+                            "    cells\"##/+d.trial%\\\"b\\\"\"\n"
+                            "    cells\"##/+d.trial%\\\"c\\\"\"\n    ";
+  const std::string found = "let found := cells\"##/+d.trial\"\n    ";
+  expectGot(agent(made + found +
+                  "let s := found[2..3]\n"
+                  "    for c in s do got := got + 1\n"
+                  "    if s[1] == found[2] then got := got + 10\n"
+                  "    if s[2] == found[3] then got := got + 100"),
+            std::int64_t{112});
+  // Negative bounds count from the end: [-2..-1] is the last two.
+  expectGot(agent(made + found +
+                  "let s := found[-2..-1]\n"
+                  "    for c in s do got := got + 1\n"
+                  "    if s[1] == found[2] then got := got + 10"),
+            std::int64_t{12});
+  // hi == lo-1 is empty; a bound outside the list fails the turn.
+  expectGot(agent(made + found +
+                  "let s := found[2..1]\n"
+                  "    for c in s do got := got + 1"),
+            std::int64_t{0});
+  const auto outside = run(agent(made + found +
+                                 "got := 5\n"
+                                 "    let s := found[1..4]"));
+  EXPECT_THAT(outside.failedBodies, testing::Not(IsEmpty()));
+}
+
 TEST(VagentLocalRunTest, AHandlerLoopsWhileAConditionHolds) {
   expectGot(agent("for n in [1, 2, 3] do got := got + n\n"
                   "    while got < 8 do got := got + 1"),
