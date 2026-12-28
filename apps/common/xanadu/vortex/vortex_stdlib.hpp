@@ -770,10 +770,10 @@ private:
   /// @p node's child on d.left (left=true) or d.right.
   [[nodiscard]] std::optional<CellRef> mapChild(CellRef node, bool left) const;
   /// Rotations of the subtree rooted at @p x; @return its new root.
-  CellRef mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
-                        DimRef parentDim);
-  CellRef mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
-                         DimRef parentDim);
+  CellRef mapRotateLeft(CellRef mapRoot, CellRef x,
+                        std::optional<CellRef> parent, DimRef parentDim);
+  CellRef mapRotateRight(CellRef mapRoot, CellRef x,
+                         std::optional<CellRef> parent, DimRef parentDim);
   xanadu::Store *boundStore_{nullptr};
   std::vector<std::string> cliArgs_;
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller

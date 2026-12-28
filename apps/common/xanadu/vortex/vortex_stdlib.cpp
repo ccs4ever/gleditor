@@ -139,8 +139,9 @@ bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
       if (name == "d.dims" || name == "d.stdlib" || name == "d.symbols" ||
           name == "d.vars")
         continue;
-      if (edge.pos != noCell) out.emplace_back(edge.dim, true, edge.pos);
-      if (edge.neg != noCell &&
+      if (zigzag::present(edge.pos))
+        out.emplace_back(edge.dim, true, edge.pos);
+      if (zigzag::present(edge.neg) &&
           !(edge.dim == core_.dims().values && kind &&
             arena.linked(edge.neg, *kind, DimVector::POS)))
         out.emplace_back(edge.dim, false, edge.neg);
@@ -789,7 +790,7 @@ CellRef VortexStdLib::createTermList(const std::vector<CellValue> &items) {
 
 bool VortexStdLib::isEmptyList(CellRef cell) const {
   if (cell == core_.emptyListCell()) return true;
-  if (cell == noCell || !core_.arena().contains(cell)) return false;
+  if (!core_.arena().contains(cell)) return false;
   // A term is held through a reference cell (vortex_lazy's held result), and
   // a structural nil is such a term: follow the reference before asking, so a
   // list's empty answer is not read as the text "[]".
@@ -800,7 +801,7 @@ bool VortexStdLib::isEmptyList(CellRef cell) const {
 }
 
 bool VortexStdLib::isConsCell(CellRef cell) const {
-  if (cell == noCell || !core_.arena().contains(cell)) return false;
+  if (!core_.arena().contains(cell)) return false;
   auto vlog          = core_.vlog();
   const CellRef term = vlog.deref(cell);
   const auto content = core_.render(term);
@@ -820,7 +821,7 @@ VortexStdLib::termElements(CellRef head) const {
   const auto isCons = [&](const CellRef cell) {
     return isTerm(cell, ".") && vlog.argumentsOf(cell).size() == 2;
   };
-  if (head == noCell || !core_.arena().contains(head)) return std::nullopt;
+  if (!core_.arena().contains(head)) return std::nullopt;
   CellRef cursor = vlog.deref(head);
   if (isEmptyList(cursor)) return std::vector<CellValue>{};
   if (!isCons(cursor)) return std::nullopt;
@@ -885,7 +886,7 @@ void VortexStdLib::pushBack(CellRef head, const CellValue &val,
                             std::optional<DimRef> dim) {
   // Structural nil is immutable — appending to it awaits the copy-on-write
   // `++` lowering; mutating it would corrupt every `[]`.
-  if (head == noCell || isEmptyList(head)) return;
+  if (isEmptyList(head)) return;
   const DimRef linkDim = listDim(dim);
   zigzag::expectWritten(
       core_.arena().link(rankTail(core_.arena(), head, linkDim), linkDim,
@@ -923,17 +924,16 @@ std::optional<CellRef> VortexStdLib::mapChild(const CellRef node,
 
 std::optional<std::int64_t>
 VortexStdLib::mapStoredHeight(const CellRef node) const {
-  DimRef hdim = mapHeightDim_.value_or(noCell);
-  if (hdim == noCell) {
+  std::optional<DimRef> hdim = mapHeightDim_;
+  if (!hdim) {
     // Read-only resolution: the name may already be filed on a legacy fold's
     // d.dims rank even though SystemDimensions never learned the member.
-    hdim = xanadu::findDimensionByName(core_.arena(), "d.height", &core_)
-               .value_or(noCell);
+    hdim = xanadu::findDimensionByName(core_.arena(), "d.height", &core_);
   }
-  if (hdim == noCell || node == noCell) {
+  if (!hdim) {
     return std::nullopt;
   }
-  const auto hc = step(core_.arena(), node, hdim);
+  const auto hc = step(core_.arena(), node, *hdim);
   if (!hc) {
     return std::nullopt;
   }
@@ -954,9 +954,6 @@ void VortexStdLib::mapSetNodeHeight(const CellRef node,
 }
 
 std::int64_t VortexStdLib::mapNodeHeight(const CellRef node) {
-  if (node == noCell) {
-    return 0;
-  }
   if (const auto stored = mapStoredHeight(node)) {
     return *stored;
   }
@@ -1006,7 +1003,8 @@ void VortexStdLib::mapUpdateHeight(const CellRef node) {
   mapSetNodeHeight(node, 1 + std::max(childHeight(true), childHeight(false)));
 }
 
-CellRef VortexStdLib::mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
+CellRef VortexStdLib::mapRotateLeft(CellRef mapRoot, CellRef x,
+                                    std::optional<CellRef> parent,
                                     DimRef parentDim) {
   auto &arena         = core_.arena();
   const DimRef dLeft  = mapLeftDim_;
@@ -1016,20 +1014,20 @@ CellRef VortexStdLib::mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
     return x;
   }
   const CellRef r = *rOpt;
-  const CellRef b = step(arena, r, dLeft).value_or(noCell);
+  const auto b    = step(arena, r, dLeft);
   // Detach x's parent edge first: link() clears displaced occupants as a
   // side effect, and a stale parent pointer still on x would be cleared as
   // one mid-rotation — taking the reciprocal we are about to write with it.
-  if (parent != noCell) {
-    zigzag::expectWritten(arena.unlink(parent, parentDim, DimVector::POS));
+  if (parent) {
+    zigzag::expectWritten(arena.unlink(*parent, parentDim, DimVector::POS));
   }
   zigzag::expectWritten(arena.unlink(x, dRight, DimVector::POS));
   zigzag::expectWritten(arena.unlink(r, dLeft, DimVector::POS));
   zigzag::expectWritten(arena.link(r, dLeft, DimVector::POS, x));
   zigzag::expectWritten(
-      arena.link(x, dRight, DimVector::POS, zigzag::present(b)));
-  if (parent != noCell) {
-    zigzag::expectWritten(arena.link(parent, parentDim, DimVector::POS, r));
+      arena.link(x, dRight, DimVector::POS, b));
+  if (parent) {
+    zigzag::expectWritten(arena.link(*parent, parentDim, DimVector::POS, r));
   } else {
     zigzag::expectWritten(
         arena.link(mapRoot, core_.dims().grab, DimVector::POS, r));
@@ -1039,7 +1037,8 @@ CellRef VortexStdLib::mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
   return r;
 }
 
-CellRef VortexStdLib::mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
+CellRef VortexStdLib::mapRotateRight(CellRef mapRoot, CellRef x,
+                                     std::optional<CellRef> parent,
                                      DimRef parentDim) {
   auto &arena         = core_.arena();
   const DimRef dLeft  = mapLeftDim_;
@@ -1049,17 +1048,17 @@ CellRef VortexStdLib::mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
     return x;
   }
   const CellRef l  = *lOpt;
-  const CellRef lr = step(arena, l, dRight).value_or(noCell);
-  if (parent != noCell) {
-    zigzag::expectWritten(arena.unlink(parent, parentDim, DimVector::POS));
+  const auto lr    = step(arena, l, dRight);
+  if (parent) {
+    zigzag::expectWritten(arena.unlink(*parent, parentDim, DimVector::POS));
   }
   zigzag::expectWritten(arena.unlink(x, dLeft, DimVector::POS));
   zigzag::expectWritten(arena.unlink(l, dRight, DimVector::POS));
   zigzag::expectWritten(arena.link(l, dRight, DimVector::POS, x));
   zigzag::expectWritten(
-      arena.link(x, dLeft, DimVector::POS, zigzag::present(lr)));
-  if (parent != noCell) {
-    zigzag::expectWritten(arena.link(parent, parentDim, DimVector::POS, l));
+      arena.link(x, dLeft, DimVector::POS, lr));
+  if (parent) {
+    zigzag::expectWritten(arena.link(*parent, parentDim, DimVector::POS, l));
   } else {
     zigzag::expectWritten(
         arena.link(mapRoot, core_.dims().grab, DimVector::POS, l));
@@ -1071,7 +1070,7 @@ CellRef VortexStdLib::mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
 
 std::optional<CellRef> VortexStdLib::mapKeyCell(CellRef mapRoot,
                                                 const CellValue &key) const {
-  if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
+  if (!core_.arena().contains(mapRoot)) {
     return std::nullopt;
   }
   auto current = step(core_.arena(), mapRoot, core_.dims().grab);
@@ -1099,7 +1098,7 @@ std::optional<CellRef> VortexStdLib::mapKeyCell(CellRef mapRoot,
 
 bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
                           const CellValue &val, std::int64_t marks) {
-  if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
+  if (!core_.arena().contains(mapRoot)) {
     return false;
   }
   auto &arena = core_.arena();
@@ -1208,13 +1207,16 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       const std::int64_t bf = nodeHeight(false) - nodeHeight(true);
       if (bf > 1 || bf < -1) {
         const bool rightHeavy  = bf > 1;
-        const CellRef heavy    = mapChild(node, !rightHeavy).value_or(noCell);
+        const auto heavyChild  = mapChild(node, !rightHeavy);
+        if (!heavyChild) continue;
+        const CellRef heavy    = *heavyChild;
         const auto grandHeight = [&](const bool left) -> std::int64_t {
           return mapChild(heavy, left)
               .transform([&](const CellRef c) { return mapNodeHeight(c); })
               .value_or(0);
         };
-        const CellRef parent = i > 0 ? path[i - 1].first : noCell;
+        const std::optional<CellRef> parent =
+            i > 0 ? std::optional{path[i - 1].first} : std::nullopt;
         const DimRef parentDim =
             i > 0 ? (path[i - 1].second ? mapLeftDim_ : mapRightDim_)
                   : core_.dims().grab;
@@ -1277,7 +1279,6 @@ void VortexStdLib::mapSet(CellRef mapRoot, std::string_view key,
 
 std::optional<CellValue> VortexStdLib::mapGet(CellRef mapRoot,
                                               const CellValue &key) const {
-  if (mapRoot == noCell) return std::nullopt;
   return mapKeyCell(mapRoot, key)
       .and_then(hop(core_.arena(), core_.dims().values))
       .transform(
@@ -1298,7 +1299,7 @@ bool VortexStdLib::mapHas(CellRef mapRoot, std::string_view key) const {
 }
 
 std::vector<CellValue> VortexStdLib::mapKeys(CellRef mapRoot) const {
-  if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
+  if (!core_.arena().contains(mapRoot)) {
     return {};
   }
   std::vector<CellValue> result;
@@ -1312,7 +1313,7 @@ std::vector<CellValue> VortexStdLib::mapKeys(CellRef mapRoot) const {
 }
 
 std::size_t VortexStdLib::mapLen(CellRef mapRoot) const {
-  if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
+  if (!core_.arena().contains(mapRoot)) {
     return 0;
   }
   return static_cast<std::size_t>(std::ranges::distance(
@@ -2377,8 +2378,7 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
 std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
                                                  const CellRef haltOp,
                                                  const std::string_view name) {
-  if (entryOp == noCell || haltOp == noCell ||
-      !core_.arena().contains(entryOp)) {
+  if (!core_.arena().contains(entryOp)) {
     return std::nullopt;
   }
   const std::size_t base = vm_.choiceDepth();
@@ -2408,9 +2408,6 @@ std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
 std::optional<CellRef> VortexStdLib::goalResume(const CellRef cursor,
                                                 const CellRef failOp,
                                                 const CellRef haltOp) {
-  if (cursor == noCell || failOp == noCell) {
-    return std::nullopt;
-  }
   // Landing on a #Fail is Icon's resumption: backtrack pops the top choice
   // point, releases its Mark, and continues at the recorded altOp.
   vm_.setCursorOpcode(cursor, failOp);
@@ -2464,7 +2461,7 @@ std::optional<CellRef> VortexStdLib::scanPush(const CellRef subject) {
 }
 
 void VortexStdLib::scanPop(const CellRef cursor) {
-  if (cursor == noCell || !core_.arena().contains(cursor)) {
+  if (!core_.arena().contains(cursor)) {
     return;
   }
   const auto prev =
@@ -2510,11 +2507,11 @@ bool VortexStdLib::scanSetPos(const std::int64_t pos) {
 std::optional<std::int64_t>
 VortexStdLib::scanPos(std::optional<std::int64_t> target,
                       std::optional<CellRef> cursor) {
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
+  const CellRef cur = *found;
   const auto maybePos = core_.arena().asInt64(cur);
   if (!maybePos.has_value()) {
     return std::nullopt;
@@ -2542,11 +2539,11 @@ VortexStdLib::scanPos(std::optional<std::int64_t> target,
 std::optional<std::string>
 VortexStdLib::scanTab(const std::int64_t targetPos,
                       std::optional<CellRef> cursor) {
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2577,11 +2574,11 @@ VortexStdLib::scanTab(const std::int64_t targetPos,
 std::optional<std::string>
 VortexStdLib::scanMove(const std::int64_t offset,
                        std::optional<CellRef> cursor) {
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
+  const CellRef cur = *found;
   const auto maybePos = core_.arena().asInt64(cur);
   if (!maybePos.has_value()) {
     return std::nullopt;
@@ -2592,11 +2589,11 @@ VortexStdLib::scanMove(const std::int64_t offset,
 std::optional<std::int64_t>
 VortexStdLib::scanMatch(const std::string_view prefix,
                         std::optional<CellRef> cursor) {
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2623,11 +2620,11 @@ std::vector<std::int64_t>
 VortexStdLib::scanFind(const std::string_view needle,
                        std::optional<CellRef> cursor) {
   std::vector<std::int64_t> matches;
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return matches;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return matches;
@@ -2654,11 +2651,11 @@ std::vector<std::int64_t>
 VortexStdLib::scanUpto(const std::string_view cset,
                        std::optional<CellRef> cursor) {
   std::vector<std::int64_t> matches;
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return matches;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return matches;
@@ -2681,11 +2678,11 @@ VortexStdLib::scanUpto(const std::string_view cset,
 std::optional<std::int64_t>
 VortexStdLib::scanAny(const std::string_view cset,
                       std::optional<CellRef> cursor) {
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2709,11 +2706,11 @@ VortexStdLib::scanAny(const std::string_view cset,
 std::optional<std::int64_t>
 VortexStdLib::scanMany(const std::string_view cset,
                        std::optional<CellRef> cursor) {
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2744,11 +2741,11 @@ std::vector<std::int64_t> VortexStdLib::scanBal(const std::string_view cset,
                                                 const std::string_view close,
                                                 std::optional<CellRef> cursor) {
   std::vector<std::int64_t> matches;
-  const CellRef cur =
-      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
-  if (cur == noCell || !core_.arena().contains(cur)) {
+  const std::optional<CellRef> found = cursor ? cursor : scanCursor();
+  if (!found || !core_.arena().contains(*found)) {
     return matches;
   }
+  const CellRef cur = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return matches;
@@ -3055,7 +3052,7 @@ void VortexStdLib::buildGCModule(abi::ModuleInstaller &mod) {
 
 std::optional<CellRef> VortexStdLib::zzStep(std::optional<CellRef> cursor,
                                             DimRef dim, DimVector dir) {
-  if (!cursor || *cursor == noCell || !core_.arena().contains(*cursor)) {
+  if (!cursor || !core_.arena().contains(*cursor)) {
     return std::nullopt;
   }
   auto res = core_.readLink(*cursor, dim, dir);
@@ -3065,7 +3062,7 @@ std::optional<CellRef> VortexStdLib::zzStep(std::optional<CellRef> cursor,
 std::optional<CellRef> VortexStdLib::zzInsert(CellRef cursor, DimRef dim,
                                               DimVector dir,
                                               std::string_view text) {
-  if (cursor == noCell || !core_.arena().contains(cursor)) {
+  if (!core_.arena().contains(cursor)) {
     return std::nullopt;
   }
   return core_.newCell(cursor, dim, dir, std::string(text));
@@ -3073,7 +3070,7 @@ std::optional<CellRef> VortexStdLib::zzInsert(CellRef cursor, DimRef dim,
 
 std::optional<CellRef> VortexStdLib::zzUnlink(CellRef cursor, DimRef dim,
                                               DimVector dir) {
-  if (cursor == noCell || !core_.arena().contains(cursor)) {
+  if (!core_.arena().contains(cursor)) {
     return std::nullopt;
   }
   return core_.breakLink(cursor, dim, dir);
@@ -3081,23 +3078,22 @@ std::optional<CellRef> VortexStdLib::zzUnlink(CellRef cursor, DimRef dim,
 
 std::optional<CellRef> VortexStdLib::zzLink(CellRef cellA, CellRef cellB,
                                             DimRef dim, DimVector dir) {
-  if (cellA == noCell || !core_.arena().contains(cellA) || cellB == noCell ||
-      !core_.arena().contains(cellB)) {
+  if (!core_.arena().contains(cellA) || !core_.arena().contains(cellB)) {
     return std::nullopt;
   }
   return core_.setLink(cellA, dim, dir, cellB);
 }
 
 std::optional<CellRef> VortexStdLib::zzDelete(CellRef cell) {
-  if (cell == noCell || !core_.arena().contains(cell)) {
+  if (!core_.arena().contains(cell)) {
     return std::nullopt;
   }
   auto dims = core_.arena().dimensionsOf(cell);
   for (const auto &dLink : dims) {
-    if (dLink.pos != noCell) {
+    if (zigzag::present(dLink.pos)) {
       core_.breakLink(cell, dLink.dim, DimVector::POS);
     }
-    if (dLink.neg != noCell) {
+    if (zigzag::present(dLink.neg)) {
       core_.breakLink(cell, dLink.dim, DimVector::NEG);
     }
   }
@@ -3106,8 +3102,8 @@ std::optional<CellRef> VortexStdLib::zzDelete(CellRef cell) {
 
 std::optional<CellRef> VortexStdLib::zzCloneToChain(CellRef symbolOp,
                                                     CellRef targetCell) {
-  if (symbolOp == noCell || !core_.arena().contains(symbolOp) ||
-      targetCell == noCell || !core_.arena().contains(targetCell)) {
+  if (!core_.arena().contains(symbolOp) ||
+      !core_.arena().contains(targetCell)) {
     return std::nullopt;
   }
   CellRef clone = core_.arena().makeCell();
@@ -3271,7 +3267,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
         if (edges.size() != 2) continue;
         for (const auto &edge : edges) {
           for (const CellRef partner : {edge.pos, edge.neg}) {
-            if (partner == noCell || !namesNoCell(partner)) continue;
+            if (!zigzag::present(partner) || !namesNoCell(partner)) continue;
             bookkeeping.insert({record, partner, rank.dim, edge.dim});
           }
         }
@@ -3282,7 +3278,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   std::vector<CellRef> order;
   for (const auto &slot : srcManifold.cells()) {
     const CellRef srcRef = slot.birthOp;
-    if (srcRef != noCell && home != srcRef && !isDimension.contains(srcRef) &&
+    if (zigzag::present(srcRef) && home != srcRef && !isDimension.contains(srcRef) &&
         !bookkeeping.contains(srcRef))
       order.push_back(srcRef);
   }
@@ -3316,29 +3312,28 @@ std::optional<CellRef> VortexStdLib::zzMakeCell(std::string_view text) {
 }
 
 std::optional<std::string> VortexStdLib::zzTextOf(CellRef cell) {
-  if (cell == noCell || !core_.arena().contains(cell)) {
+  if (!core_.arena().contains(cell)) {
     return std::nullopt;
   }
   return core_.arena().textOf(cell);
 }
 
 bool VortexStdLib::zzSetText(CellRef cell, std::string_view text) {
-  if (cell == noCell || !core_.arena().contains(cell)) {
+  if (!core_.arena().contains(cell)) {
     return false;
   }
   return core_.arena().setText(cell, text).has_value();
 }
 
 bool VortexStdLib::zzSetValue(CellRef cell, const CellValue &val) {
-  if (cell == noCell || !core_.arena().contains(cell)) {
+  if (!core_.arena().contains(cell)) {
     return false;
   }
   return core_.writeValue(cell, 0, std::nullopt, val).has_value();
 }
 
 std::optional<DimRef> VortexStdLib::zzResolveDim(std::string_view name) {
-  if (core_.dims().dims == noCell ||
-      !core_.arena().contains(core_.dims().dims)) {
+  if (!core_.arena().contains(core_.dims().dims)) {
     return std::nullopt;
   }
   std::string target(name);
@@ -3359,15 +3354,11 @@ VortexStdLib::zzPromote(CellRef root, std::optional<std::size_t> maxOps) {
     return std::nullopt;
   }
   std::vector<CellRef> extraRoots;
-  if (core_.dims().dims != noCell) {
-    extraRoots.push_back(core_.dims().dims);
-  }
-  if (root != noCell) {
-    if (const auto relocDim = zzResolveDim("mesh.relocation")) {
-      if (const auto target =
-              core_.arena().linked(root, *relocDim, DimVector::POS)) {
-        extraRoots.push_back(*target);
-      }
+  extraRoots.push_back(core_.dims().dims);
+  if (const auto relocDim = zzResolveDim("mesh.relocation")) {
+    if (const auto target =
+            core_.arena().linked(root, *relocDim, DimVector::POS)) {
+      extraRoots.push_back(*target);
     }
   }
   // P39: a marked Int64 payload names its referent in scalar bits the

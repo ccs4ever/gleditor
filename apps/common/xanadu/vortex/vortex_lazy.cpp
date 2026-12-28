@@ -206,7 +206,7 @@ VortexVM::demand(LazyRun &run, CellRef cell, const CellRef slot,
       applyClosureValue({.who = opcodeInfo(*getOpcodeKind(run.op)).identifier,
                          .handle    = code,
                          .mode      = ClosureCallMode::Explicit,
-                         .context   = noCell,
+                         .context   = std::nullopt,
                          .arguments = {},
                          .nameSlots = nullptr,
                          .tail      = false},
@@ -295,28 +295,29 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
   // One value, for a language that holds it as the content of a cell: a term
   // or a lazy value as a reference to it, and a scalar as itself. A lazyKeep
   // that does not hold it so names it, a scalar in a fresh cell.
-  const auto writeHeld = [&](const CellRef value) {
+  const auto writeHeld = [&](const std::optional<CellRef> value) {
     auto &arena = core_.arena();
-    const CellRef named =
-        value == noCell
-            ? noCell
-            : arena.cloneMaster(value, core_.dims().clone).value_or(value);
+    const std::optional<CellRef> heldNamed =
+        value ? std::optional{arena.cloneMaster(*value, core_.dims().clone)
+                                  .value_or(*value)}
+              : std::nullopt;
     const bool structuralNil =
-        named != noCell &&
-        (core_.vlog().isNil(named) || named == core_.emptyListCell());
+        heldNamed &&
+        (core_.vlog().isNil(*heldNamed) || *heldNamed == core_.emptyListCell());
     const bool compound =
-        named != noCell &&
-        (structuralNil || lazyCell(named) ||
-         (arena.linked(named, core_.dims().grab, DimVector::POS) &&
-          !getOpcodeKind(named)));
+        heldNamed &&
+        (structuralNil || lazyCell(*heldNamed) ||
+         (arena.linked(*heldNamed, core_.dims().grab, DimVector::POS) &&
+          !getOpcodeKind(*heldNamed)));
     const auto content = [&] {
-      return value == noCell ? CellValue{Absent{}}
-                             : core_.render(value).value_or(Absent{});
+      return !value ? CellValue{Absent{}}
+                    : core_.render(*value).value_or(Absent{});
     };
     // A scalar that is a copy stays one, and so does the copy of what a lazy
     // value came to.
     const auto origin = [&]() -> std::optional<CellRef> {
-      if (named == noCell || compound) return std::nullopt;
+      if (!heldNamed || compound) return std::nullopt;
+      const CellRef named = *heldNamed;
       if (const auto original = core_.originOf(named)) return original;
       if (run->items.empty()) return std::nullopt;
       if (run->namesOrigin) return named;
@@ -329,12 +330,12 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
       cellReferences_.erase(to);
       if (run->heldResult) {
         if (compound)
-          core_.setReference(to, named);
+          core_.setReference(to, *heldNamed);
         else
           core_.writeValue(to, 0, std::nullopt, content());
         if (origin && *origin != to) core_.setOrigin(to, *origin);
       } else if (compound) {
-        cellReferences_[to] = named;
+        cellReferences_[to] = *heldNamed;
       } else {
         const CellRef own = arena.makeCell();
         core_.writeValue(own, 0, std::nullopt, content());
@@ -406,8 +407,9 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
       if ((*raw & lazyKeep) != 0) {
         if (run->stream || run->items.size() > 1)
           return fail("keeps one value as it is, not a stream");
-        CellRef value = run->items.empty() ? noCell : run->items.front();
-        if (value != noCell && run->heldOperand) value = heldValue(value);
+        std::optional<CellRef> value;
+        if (!run->items.empty()) value = run->items.front();
+        if (value && run->heldOperand) value = heldValue(*value);
         writeHeld(value);
         return {};
       }
@@ -510,8 +512,8 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
   }
 
   if (run->heldResult) {
-    const CellRef value =
-        run->values.empty() ? noCell : heldValue(run->values.front());
+    std::optional<CellRef> value;
+    if (!run->values.empty()) value = heldValue(run->values.front());
     writeHeld(value);
     return {};
   }

@@ -1749,7 +1749,8 @@ private:
     /// The cell the mode was read from, for an AnswerMode input; none for a
     /// call that takes a fully evaluated answer.
     std::optional<CellRef> modeCell{std::nullopt};
-    CellRef context{};
+    /// The slot of the hidden context stream; none for a call with none.
+    std::optional<CellRef> context;
     std::span<const CellRef> arguments;
     /// One slot per argument holding its label; null when every argument is
     /// positional.
