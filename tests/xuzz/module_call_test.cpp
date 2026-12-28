@@ -619,7 +619,7 @@ TEST(ModuleCallTest, RunOfAGraphEntryYieldsItsOutputsInOrder) {
 /// deferred to OAF-17, whose Vprolog packages need it).
 CellRef listFacts(Calls &f) {
   auto vlog       = f.core.vlog();
-  const auto nil  = [&] { return f.arena.makeCell(std::string_view{"[]"}); };
+  const auto nil  = [&] { return vlog.makeNil(); };
   const auto cons = [&](const CellRef h, const CellRef t) {
     return vlog.makeTerm(".", std::vector<CellRef>{h, t});
   };

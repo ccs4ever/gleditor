@@ -5532,6 +5532,34 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // the produced values land on `outputs`, the same contract
     // `VortexStdLib::serviceHostOp(CellRef, args)` honours for module ops. An
     // unlabelled Nop (or one with no handler) stays inert.
+    //
+    // `#IS_EMPTY_LIST` is the structural nil predicate, a question about the
+    // arena alone, so the VM answers it itself, as
+    // VortexStdLib::isEmptyList does: a stdlib routine or a lowered program
+    // that tests for nil runs the same with or without a host-op handler.
+    if (core_.arena().textOf(opcode) == "#IS_EMPTY_LIST") {
+      const auto isNil = [this](CellRef cell) {
+        for (;;) {
+          if (cell == core_.emptyListCell()) return true;
+          if (!core_.arena().contains(cell)) return false;
+          const auto target = core_.referenceTarget(cell);
+          if (!target || *target == cell) return core_.vlog().isNil(cell);
+          cell = *target;
+        }
+      };
+      // The operand arrives as the reference it is, or as the cell's number
+      // (the same two forms serviceHostOp's cellArg reads).
+      std::optional<CellRef> operand;
+      if (!inputs.empty()) {
+        if (const auto *reference = std::get_if<CellReference>(&inputs[0]))
+          operand = reference->cell;
+        else if (const auto *number = std::get_if<std::int64_t>(&inputs[0]);
+                 number != nullptr && *number > 0)
+          operand = static_cast<CellRef>(*number);
+      }
+      outputs.emplace_back(operand && isNil(*operand));
+      break;
+    }
     if (hostOp_) {
       const auto label = core_.arena().textOf(opcode);
       if (label.starts_with("#")) {
