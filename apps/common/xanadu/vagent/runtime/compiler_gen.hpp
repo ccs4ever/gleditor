@@ -1229,6 +1229,7 @@ private:
   /// call on `Cap.method`. Nullopt when the callee is not one of them.
   std::optional<Ty> capacityCall(const ECall &c, CellRef out,
                                  SourceLocation loc);
+  void wrapFromEnd(CellRef v, CellRef len);
   Ty index(const EIndex &i, CellRef out);
   Ty field(const EField &f, CellRef out, SourceLocation loc);
   Ty list(const EList &l, CellRef out);

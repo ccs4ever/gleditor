@@ -500,9 +500,9 @@ TEST(VagentCompiler, ListsIterateIndexConcatenateAndCopy) {
   var n: Int := 0
   on Tick {
     for v in xs do total := total + v
-    second := xs[1]
+    second := xs[2]
     ys := xs ++ [4, 5]
-    xs[0] := 10
+    xs[1] := 10
     n := *ys
   }
 )vagent"),
@@ -518,6 +518,113 @@ TEST(VagentCompiler, ListsIterateIndexConcatenateAndCopy) {
   EXPECT_EQ(h.listValues(h.fieldCell("ys")),
             (std::vector<CellValue>{I(1), I(2), I(3), I(4), I(5)}));
   EXPECT_EQ(h.listValues(h.fieldCell("xs")).front(), I(10));
+}
+
+// Positions count from 1. A handler whose index fails undoes its writes, so a
+// flag set after the index stays 0 exactly when the position was refused.
+TEST(VagentCompiler, ListPositionsCountFromOne) {
+  Harness h;
+  ASSERT_TRUE(h.compile(program(R"vagent(
+  var xs: [Int] := [10, 20, 30]
+  var first: Int := 0
+  var last: Int := 0
+  var zeroOk: Int := 0
+  var pastOk: Int := 0
+  var negOk: Int := 0
+  var k: Int := 0
+  on Tick priority 5 {
+    first := xs[1]
+    last := xs[3]
+  }
+  on Tick priority 4 {
+    k := 0
+    first := xs[k]
+    zeroOk := 1
+  }
+  on Tick priority 3 {
+    k := 4
+    first := xs[k]
+    pastOk := 1
+  }
+  on Tick priority 2 {
+    k := -1
+    first := xs[k]
+    negOk := 1
+  }
+)vagent"),
+                        "A"))
+      << h.lastError;
+  ASSERT_TRUE(h.init());
+  ASSERT_TRUE(h.dispatch("Tick", {{"x", I(0)}})) << h.lastError;
+  EXPECT_EQ(h.intField("first"), 10);
+  EXPECT_EQ(h.intField("last"), 30);
+  EXPECT_EQ(h.intField("zeroOk"), 0);
+  EXPECT_EQ(h.intField("pastOk"), 0);
+  EXPECT_EQ(h.intField("negOk"), 0);
+}
+
+TEST(VagentCompiler, StringPositionsCountFromOneAndWrapFromTheEnd) {
+  Harness h;
+  ASSERT_TRUE(h.compile(program(R"vagent(
+  var s: Str := "abcde"
+  var a: Str := ""
+  var b: Str := ""
+  var c: Str := ""
+  var mid: Str := ""
+  var tail: Str := ""
+  var empty: Str := "x"
+  var whole: Str := ""
+  var scratch: Str := ""
+  var zeroOk: Int := 0
+  var pastOk: Int := 0
+  var wrapOk: Int := 0
+  var sliceOk: Int := 0
+  var k: Int := 0
+  on Tick priority 9 {
+    a := s[1]
+    b := s[5]
+    c := s[-1]
+    mid := s[2 to 4]
+    tail := s[-3 to -1]
+    empty := "<" ++ s[3 to 2] ++ ">"
+    whole := s[1 to 5]
+  }
+  on Tick priority 8 {
+    k := 0
+    scratch := s[k]
+    zeroOk := 1
+  }
+  on Tick priority 7 {
+    k := 6
+    scratch := s[k]
+    pastOk := 1
+  }
+  on Tick priority 6 {
+    k := -6
+    scratch := s[k]
+    wrapOk := 1
+  }
+  on Tick priority 5 {
+    k := 6
+    scratch := s[1 to k]
+    sliceOk := 1
+  }
+)vagent"),
+                        "A"))
+      << h.lastError;
+  ASSERT_TRUE(h.init());
+  ASSERT_TRUE(h.dispatch("Tick", {{"x", I(0)}})) << h.lastError;
+  EXPECT_EQ(h.strField("a"), "a");
+  EXPECT_EQ(h.strField("b"), "e");
+  EXPECT_EQ(h.strField("c"), "e");
+  EXPECT_EQ(h.strField("mid"), "bcd");
+  EXPECT_EQ(h.strField("tail"), "cde");
+  EXPECT_EQ(h.strField("empty"), "<>");
+  EXPECT_EQ(h.strField("whole"), "abcde");
+  EXPECT_EQ(h.intField("zeroOk"), 0);
+  EXPECT_EQ(h.intField("pastOk"), 0);
+  EXPECT_EQ(h.intField("wrapOk"), 0);
+  EXPECT_EQ(h.intField("sliceOk"), 0);
 }
 
 TEST(VagentCompiler, EmitStagesAnEventEntryAtTheOutboxTail) {

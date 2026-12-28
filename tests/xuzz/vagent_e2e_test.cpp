@@ -198,7 +198,7 @@ agent SearchCoordinator(partitions: Int) {
 
   on SearchQuery as q [q.space == outer] {
     for i in 0 to partitions - 1 do
-      emit SubTask{query_id: q.query_id, partition: i, pattern: q.pattern} in inner for workers[i]
+      emit SubTask{query_id: q.query_id, partition: i, pattern: q.pattern} in inner for workers[i + 1]
   }
 
   on PartitionResult as r [r.space == inner] {
@@ -306,7 +306,7 @@ agent SearchCoordinator(partitions: Int) {
   on SearchQuery as q [q.space == outer] {
     believe pending(q.query_id)
     for i in 0 to partitions - 1 do
-      emit SubTask{query_id: q.query_id, partition: i, pattern: q.pattern} in inner for workers[i]
+      emit SubTask{query_id: q.query_id, partition: i, pattern: q.pattern} in inner for workers[i + 1]
   }
 
   // A duplicate delivery of one partition fails the guard and changes nothing.

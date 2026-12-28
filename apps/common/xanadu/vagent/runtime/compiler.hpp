@@ -18,6 +18,11 @@
  * (field lookup, append, deep copy, outbox push) are called with `#Call` and
  * globals for arguments.
  *
+ * Positions of a string or list count from 1 (design/vagent-agent-language.md
+ * V17): the lowering translates them to the VM's 0-based operands, wraps a
+ * negative string position from the end, and fails a position outside the
+ * collection.
+ *
  * Refuses by returning std::expected<_, CompileFailure>; user input never
  * throws out of this API.
  */

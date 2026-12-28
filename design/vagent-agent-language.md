@@ -1441,6 +1441,12 @@ String of length N:  s[1] ... s[N]      (s[-N] ... s[-1] from the tail)
    emits VM `#Fail`. String slices are inclusive: `text[1..3]` yields characters 1, 2 and 3 and
    `text[2..-1]` yields from character 2 to the end.
 
+   The runner dialect (`vagent check-runtime`, `run --engine=runtime`) counts the same way. Its
+   `s[i]`, `xs[i]` and `xs[i] := v` are 1-based, `s[i]` and a string slice `s[lo to hi]` (inclusive)
+   wrap negative positions from the tail, a list position does not wrap, and a position outside the
+   collection fails the handler. A literal 0 subscript or slice bound is the checker error
+   `InvalidPosition`. The dialect slices strings only.
+
 1. **Scanning Position vs Subscript**: Inter-character scanning positions in string scanning span
    $[1, N+1]$. `tab(0)` (or any non-positive target) wraps to the end position — the legacy Icon
    `tab(0)` idiom — and `tab(str_len(subject()) + 1)` reaches it explicitly. `tab_end` is

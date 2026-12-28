@@ -120,9 +120,9 @@ agent Hub {
   }
   on +ready(?w) { plus := plus + 1 }
   on -ready(?w) { minus := minus + 1 }
-  on Retract as r [r.space == outer] { emit Retract{} in inner for workers[0] }
-  on Soothe as s [s.space == outer] { tell workers[0] mood("calm") }
-  on Calm as s [s.space == outer] { untell workers[0] mood("calm") }
+  on Retract as r [r.space == outer] { emit Retract{} in inner for workers[1] }
+  on Soothe as s [s.space == outer] { tell workers[1] mood("calm") }
+  on Calm as s [s.space == outer] { untell workers[1] mood("calm") }
   on Moody { moods := moods + 1 }
 }
 )vagent";
@@ -287,8 +287,8 @@ agent Top {
   on Initialize { mid := mid ++ [spawn Mid() in inner] }
   on Quit { terminate }
   on QuitKeeping { terminate keeping children }
-  on KillMid { stop mid[0] }
-  on KillMidKeeping { stop mid[0] keeping children }
+  on KillMid { stop mid[1] }
+  on KillMidKeeping { stop mid[1] keeping children }
   on Ping { emit Pong{who: "top"} in outer }
 }
 )vagent";

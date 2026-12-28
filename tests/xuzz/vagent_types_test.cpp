@@ -342,7 +342,7 @@ agent Top {
   var stopping: Agent := none
   var why: Str := ""
   on Initialize { kid := kid ++ [spawn Leaf() in inner] }
-  on Stop { stop kid[0] }
+  on Stop { stop kid[1] }
   on Quit { terminate keeping children }
   on ChildStopping as s { stopping := s.child; why := s.cause }
   on ChildDown as d { down := d.child }
