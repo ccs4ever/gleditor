@@ -318,9 +318,9 @@ TEST_F(ShapeLiteralTest, ANameKeepsTheLinksOfTheCellACallAnswered) {
       {Frontend::Vpl, "c ← apply[iota[1]; { +d.x: 7 }]\nreach[c; step[d.x]]",
        "7"},
       {Frontend::Vagent,
-       "agent Ask {\n  var got: Bool := false\n  on Initialize { let c := "
+       "agent Ask {\n  var got: Int := 0\n  on Initialize { let c := "
        "iota(4)\n got := holds(c, { +d.step: 2 }) }\n}",
-       "true"},
+       "1"},
   };
   for (const auto &[language, text, answer] : programs) {
     const auto source = withLibrary(language, text);
@@ -636,14 +636,16 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
   };
   const auto truth = [&](const std::string_view members,
                          const std::string_view value) {
-    return with(std::format("var got: Bool := false\n  {}", members),
+    return with(std::format("var got: Int := 0\n  {}", members),
                 std::format("got := {}", value));
   };
   const auto number = [&](const std::string_view then) {
     return with("var got: Int := 0", then);
   };
-  const auto answered = truth("def s(v: Int): Cell { { +d.step: v } }",
-                              "holds(iota(4), { s(2), !d.tag })");
+  const auto answered = with("var got: Int := 0\n"
+                               "  def s(v: Int): Cell { { +d.step: v } }",
+                               "let shape := s(2)\n"
+                               "    got := holds(iota(4), { shape, !d.tag })");
   const auto lines =
       truth("", "holds(iota(4), {\n    +d.step: 2,\n    !d.tag\n  })");
   const auto code  = truth("", "splice code\"holds(iota(4), { +d.step: 3 })\"");
@@ -651,43 +653,43 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
   const auto block = number("got := { let x := 3\n x * 2 }");
   const auto named = number("let d := 3\n got := 3");
   // A field may start with one.
-  const auto starts = with("var got: Bool := false\n"
+  const auto starts = with("var got: Int := 0\n"
                            "  var kept: Cell := { +d.step: 2 }",
                            "got := holds(iota(4), kept)");
   const auto along  = with("var got: Int := 0\n  var way: Cell := -d.x",
                            "got := reach(apply(iota(1), { -d.x: 7 }), way)");
   const auto later  = withLibrary(
       Frontend::Vagent,
-      "event Next\nagent Ask {\n  var got: Bool := false\n"
+      "event Next\nagent Ask {\n  var got: Int := 0\n"
        "  var kept: Cell := { +d.step: 2 }\n  on Initialize { emit Next{} }\n"
        "  on Next { got := holds(iota(4), kept) }\n}");
   // So may a skill's, which its members then read and write.
   const auto skill = [](const std::string_view first) {
     return withLibrary(
         Frontend::Vagent,
-        std::format("capacity Look {{ def seen(): Bool }}\n"
+        std::format("capacity Look {{ def seen(): Int }}\n"
                     "skill Eye implements Look {{\n"
                     "  var kept: Cell := {{ +d.step: 2 }}\n"
-                    "  def seen(): Bool {{ {} holds(iota(4), kept) }}\n}}\n"
-                    "agent Ask {{\n  var got: Bool := false\n"
+                    "  def seen(): Int {{ {} holds(iota(4), kept) }}\n}}\n"
+                    "agent Ask {{\n  var got: Int := 0\n"
                     "  install Eye()\n  uses Look\n"
                     "  on Initialize {{ got := Look.seen() }}\n}}",
                     first));
   };
   const auto owned   = skill("");
   const auto rewrote = skill("kept := { +d.step: 3 }\n");
-  const auto bare    = truth("def s(v: Int): Cell { +d.step: v }", "true");
+  const auto bare    = truth("def s(v: Int): Cell { +d.step: v }", "1");
   const Case cases[]{
-      {agent, answered, "true"},
-      {agent, lines, "true"},
-      {agent, code, "false"},
+      {agent, answered, "1"},
+      {agent, lines, "1"},
+      {agent, code, "0"},
       {agent, field, "7"},
       {agent, block, "6"},
-      {agent, starts, "true kept"},
+      {agent, starts, "1 kept"},
       {agent, along, "7 way"},
-      {agent, later, "true kept"},
-      {agent, owned, "true"},
-      {agent, rewrote, "false"},
+      {agent, later, "1 kept"},
+      {agent, owned, "1"},
+      {agent, rewrote, "0"},
       {agent, named,
        "error: 7:23: InvalidIdentifier: 'd' is reserved: d.NAME is the "
        "dimension of that name; declarations and bindings may not shadow it"},

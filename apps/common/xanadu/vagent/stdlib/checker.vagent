@@ -1031,6 +1031,35 @@ agent AstChecker {
 
   // A list or map index that misses fails, so the result is the element
   // or value type itself.
+  // A positional collection's type prefix: a Str, a List<...> (CellList is
+  // List<Cell>) or a Tuple<...>. A map's index is a key, so this fails for a
+  // Map and the caller's condition takes its else arm rather than binding an
+  // empty type.
+  def r1_positional(tc: Str): Str {
+    tc == "Str" | r1_starts_with(tc, "List<") |
+      r1_starts_with(tc, "Tuple<")
+  }
+
+  // Whether a literal is zero, including a unary-minus zero. The C++
+  // checker's isLiteralZero has the same shape.
+  def r1_literal_zero(node: Cell): Int {
+    let nk := zz.text_of(node)
+    if nk == "lit.int" & r1_tag(node) == "0" then 1
+    else if nk == "unary" & r1_tag(node) == "-" then
+      r1_literal_zero(zz.follow(node, "d.grab")) | 0
+    else 0
+  }
+
+  // A negative integer literal, excluding -0. A variable's negative value is
+  // a runtime concern, not a syntax error.
+  def r1_negative_int_literal(node: Cell): Int {
+    if zz.text_of(node) == "unary" & r1_tag(node) == "-" then {
+      let operand := zz.follow(node, "d.grab")
+      if zz.text_of(operand) == "lit.int" & r1_tag(operand) != "0" then 1
+      else 0
+    } else 0
+  }
+
   def r1_infer_index(node: Cell, env: Cell, st: Cell, im: Int): Str {
     if not zz.follow(node, "d.grab") then {
       r1_err(st, "index missing collection")
@@ -1040,11 +1069,15 @@ agent AstChecker {
       let coll := zz.follow(node, "d.grab")
       let idx := zz.follow(coll, "d.step")
       let ik := zz.text_of(idx)
-      // A Str counts from 1, so a literal 0 is refused; a list counts from
-      // 0 and a map's index is a key.
+      // Str, List<T>, CellList (List<Cell>) and Tuple positions count from 1,
+      // so a literal 0 is refused; a negative list index has no from-end
+      // form. A map's index is a key, so zero remains valid there.
       let tc := r1_infer(coll, env, st, im)
-      if tc == "Str" & ik == "lit.int" & r1_tag(idx) == "0" then {
+      if r1_positional(tc) & r1_literal_zero(idx) == 1 then {
         r1_err(st, "Index 0 is invalid in 1-based indexing; indices start at 1")
+      } else if r1_starts_with(tc, "List<") &
+                r1_negative_int_literal(idx) == 1 then {
+        r1_err(st, "negative list indices do not wrap; indices start at 1")
       } else {
         let ti := if tc != "" then r1_infer(idx, env, st, im) else ""
         if tc == "" | ti == "" then {

@@ -502,9 +502,9 @@ std::expected<CellRef, CompileFailure> Compiler::emitElements(const EUnary &e) {
       op(OpcodeKind::Link, "VICON_BANG_FIRST", {term, grab, one}, {field});
   const CellRef some =
       op(OpcodeKind::SameCell, "VICON_BANG_SOME", {field, field}, {there});
-  // The empty list has no elements; a scalar is no list at all.
-  const CellRef end = op(OpcodeKind::Eq, "VICON_BANG_NIL",
-                         {term, arena.makeCell("[]")}, {isList});
+  // The empty list has no elements; a scalar is no list at all. The runtime's
+  // structural nil predicate distinguishes it from a user string "[]".
+  const CellRef end = op(OpcodeKind::Nop, "#IS_EMPTY_LIST", {term}, {isList});
   const CellRef known =
       op(OpcodeKind::Assert, "VICON_BANG_LIST",
          {isList, arena.makeCell("!x generates the elements of a list or the "

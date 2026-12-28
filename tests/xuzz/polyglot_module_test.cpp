@@ -777,7 +777,7 @@ TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
                                     "def size($n) := length(range($n)); "
                                     "def back($n) := reverse(range($n)); "
                                     "def mid($n) := drop(1, take(3, range($n))); "
-                                    "def third($n) := nth(3, reverse(range($n))); "
+                                    "def third($n) := nth(2, reverse(range($n))); "
                                     "##",
                                   "lib:vql", {"size", "back", "mid", "third"});
   const auto queryAt = f.instantiate(query);
@@ -883,7 +883,7 @@ TEST(PolyglotModuleTest, TheLibraryReadsAListHoweverALanguageWritesOne) {
                     "[length [], length [7], length [[1, 2], [3]], length 4]"),
             "[0, 1, 2, 1]");
   const auto logic = f.logic(":- import(\"std:list\", [nth, take, drop]).\n"
-                             "third(L, X) :- nth(3, L, X).\n"
+                             "third(L, X) :- nth(2, L, X).\n"
                              "held(N, X) :- L = [a, [b, c], N], third(L, X).\n"
                              "none(_, X) :- take(1, [], X).\n"
                              "back(N, X) :- drop(1, [1, 2, N], X).\n",
@@ -1602,7 +1602,7 @@ TEST(PolyglotModuleTest, AnAgentAsksWhetherAPredicateHolds) {
 import lib:facts (likes)
 event Boot
 agent A {
-  def known(x: Int): Bool { likes(x, 10) }
+  def known(x: Int): Int { if likes(x, 10) then 1 else 0 }
   on Boot { }
 }
 )");
@@ -1905,11 +1905,11 @@ TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
               "    (if i > 1 then nats(10) else nats(20))[i] }\n"
               "  def held(i: Int): Int {\n"
               "    let xs := if i > 1 then nats(10) else nats(20)\n"
-              "    xs[0] + xs[i] }\n"
+              "    xs[1] + xs[i] }\n"
               "  on Boot { }\n}\n");
   const auto at = f.instantiate(agent);
   std::vector<std::int64_t> read;
-  for (std::int64_t i = 0; i < 20; ++i)
+  for (std::int64_t i = 1; i <= 20; ++i)
     for (const auto value :
          f.call(agent, at, "lib:agent", "nth", {abi::Value{i}}))
       read.push_back(value);
@@ -1918,14 +1918,14 @@ TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
   EXPECT_EQ(read, twenty);
   EXPECT_EQ(
       f.call(agent, at, "lib:agent", "sum", {abi::Value{std::int64_t{2}}}),
-      std::vector<std::int64_t>{7});
+      std::vector<std::int64_t>{5});
   // A list may come out of a conditional.
   const auto pick = [&](const std::string &name, const std::int64_t i) {
     return f.call(agent, at, "lib:agent", name, {abi::Value{i}});
   };
-  EXPECT_EQ(pick("either", 2), std::vector<std::int64_t>{12});
-  EXPECT_EQ(pick("either", 1), std::vector<std::int64_t>{21});
-  EXPECT_EQ(pick("held", 3), std::vector<std::int64_t>{23});
+  EXPECT_EQ(pick("either", 2), std::vector<std::int64_t>{11});
+  EXPECT_EQ(pick("either", 1), std::vector<std::int64_t>{20});
+  EXPECT_EQ(pick("held", 3), std::vector<std::int64_t>{22});
 }
 
 TEST(PolyglotLazyTest, VplReadsTheStartOfAnEndlessVlaceList) {
@@ -1995,7 +1995,7 @@ TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
             std::vector<std::int64_t>{1});
 }
 
-TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
+TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBoolAsInt) {
   LazyPolyglot f;
   std::ignore =
       publishFun(f, "big n = n > 3;\nflip b = if b then False else True;\n",
@@ -2006,8 +2006,8 @@ TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
   const auto agent =
       f.agent("module lib:truth\nimport vlace:truth (big, flip)\nevent Boot\n"
               "agent A {\n"
-              "  def is_big(i: Int): Bool { big(i) }\n"
-              "  def small(i: Int): Bool { flip(big(i)) }\n"
+              "  def is_big(i: Int): Int { big(i) }\n"
+              "  def small(i: Int): Int { flip(big(i)) }\n"
               "  on Boot { }\n}\n");
   const auto at  = f.instantiate(agent);
   const auto run = [&](const std::string &name, const std::int64_t i) {

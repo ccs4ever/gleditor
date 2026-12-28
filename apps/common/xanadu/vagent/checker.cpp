@@ -26,6 +26,9 @@ namespace {
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
 inline bool isLiteralZero(const Expr &expr) noexcept {
+  if (expr.kind == ExprKind::Unary && expr.text == "-" &&
+      !expr.children.empty())
+    return isLiteralZero(*expr.children.front());
   if (expr.kind != ExprKind::Integer) return false;
   auto text = expr.text;
   std::erase(text, '_');
@@ -36,6 +39,12 @@ inline bool isLiteralZero(const Expr &expr) noexcept {
                       val, hex ? 16 : 10);
   return (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
           val == 0);
+}
+inline bool isNegativeIntegerLiteral(const Expr &expr) noexcept {
+  if (expr.kind != ExprKind::Unary || expr.text != "-" || expr.children.empty())
+    return false;
+  const auto &operand = *expr.children.front();
+  return operand.kind == ExprKind::Integer && !isLiteralZero(operand);
 }
 inline bool isRefutablePattern(const Expr &pat) noexcept {
   switch (pat.kind) {
@@ -1990,11 +1999,20 @@ Type Checker::place(const Expr &expression, Environment &env, Context context) {
     return unknown;
   }
   if (expression.kind == ExprKind::Index && expression.children.size() == 2) {
-    // A list place counts from 0 and a map's is a key, so 0 is either's.
+    // A list position counts from 1; a map's index is a key, so 0 is valid
+    // there. Assignment to a list place uses the same surface base as a read.
     (void)place(*expression.children.front(), env, context);
     auto base  = infer(*expression.children.front(), env, operand(context));
     auto index = infer(*expression.children[1], env, operand(context));
     if (base.name == "List" && base.arguments.size() == 1) {
+      if (isLiteralZero(*expression.children[1]))
+        report(DiagnosticCode::InvalidPosition,
+               "Index 0 is invalid in 1-based indexing; indices start at 1",
+               expression.children[1]->loc);
+      else if (isNegativeIntegerLiteral(*expression.children[1]))
+        report(DiagnosticCode::InvalidPosition,
+               "negative list indices do not wrap; indices start at 1",
+               expression.children[1]->loc);
       expectType(index, named("Int"), expression.children[1]->loc);
       return base.arguments.front();
     }
@@ -2801,13 +2819,23 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return call(expression, env, context);
   case ExprKind::Index: {
     auto value = child(0, operand(context));
-    // A Str counts from 1, so a literal 0 is refused here rather than failing
-    // at run time; a list counts from 0 and a map's index is a key.
-    if (value.name == "Str" && expression.children.size() >= 2 &&
-        isLiteralZero(*expression.children[1])) {
+    // Str, List<T> and CellList positions count from 1, so a literal 0 is
+    // refused here rather than failing at run time. A list has no from-end
+    // form, so a negative literal is refused too; a map's index is a key and
+    // keeps 0.
+    if (expression.children.size() >= 2) {
+      const auto &indexExpr = *expression.children[1];
+      const bool positional = value.name == "Str" || value.name == "List" ||
+                              value.name == "CellList" || value.name == "Tuple";
+      if (positional && isLiteralZero(indexExpr)) {
       report(DiagnosticCode::InvalidPosition,
              "Index 0 is invalid in 1-based indexing; indices start at 1",
-             expression.children[1]->loc);
+               indexExpr.loc);
+      } else if (value.name == "List" && isNegativeIntegerLiteral(indexExpr)) {
+        report(DiagnosticCode::InvalidPosition,
+               "negative list indices do not wrap; indices start at 1",
+               indexExpr.loc);
+      }
     }
     auto index = child(1, operand(context));
     // `coll[start..end]` — a two-child Range index is a slice, not a

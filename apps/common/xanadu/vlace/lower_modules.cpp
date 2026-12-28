@@ -198,6 +198,17 @@ lower::Operand listItems(lower::LowerContext &ctx, const lower::Operand value) {
            {out.cell});
     return out;
   };
+  const auto structuralNil = [&](const CellRef cell) {
+    // The runtime predicate resolves the nil dimension structurally: a module
+    // instantiated beside another core's dimension still recognizes nil.
+    const auto refer = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::MakeReference, "#vlace_foreign_list_nil_ref",
+           {cell}, {refer.cell});
+    const auto marked = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer.cell},
+           {marked.cell});
+    return marked;
+  };
   const auto append = [&](const CellRef item) {
     emitOp(ctx, OpcodeKind::StreamAppend, "#vlace_foreign_list_item", {item},
            {stream.cell});
@@ -220,7 +231,7 @@ lower::Operand listItems(lower::LowerContext &ctx, const lower::Operand value) {
   lower::emitCopyReference(ctx, next(head.cell, step), at);
   ctx.jumpTo(again);
   ctx.placeLabel(noFields);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text("[]")), single);
+  ctx.branchIfFalse(structuralNil(cell.cell), single);
   ctx.jumpTo(done);
   ctx.placeLabel(single);
   append(cell.cell);

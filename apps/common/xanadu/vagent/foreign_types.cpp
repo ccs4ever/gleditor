@@ -68,14 +68,24 @@ bool isVariable(const Scheme &scheme) {
          scheme.name.front() <= 'z';
 }
 
+/// Whether @p scheme is the foreign Bool. VAgent has no Bool: a direct one is
+/// an Int here, and one inside a container is opaque rather than a wrong Int.
+bool isBool(const Scheme &scheme) {
+  return scheme.arguments.empty() && scheme.name == "Bool";
+}
+bool containsBool(const Scheme &scheme) {
+  if (isBool(scheme)) return true;
+  return std::ranges::any_of(scheme.arguments, containsBool);
+}
+
 /// The type here of a value of type @p scheme, or @p otherwise for one an agent
-/// has no type for.
+/// has no type for. A foreign Bool is an Int, 1 for true and 0 for false.
 Type typeOf(const Scheme &scheme, const Type &otherwise) {
-  if (scheme.name == "Int" || scheme.name == "Bool")
-    return Type{std::string{scheme.name}, {}};
+  if (scheme.name == "Int" || isBool(scheme)) return Type{"Int", {}};
   if (scheme.name == "Float") return Type{"Float", {}};
   if (scheme.name == "String") return Type{"Str", {}};
   if (scheme.name == "List" && scheme.arguments.size() == 1) {
+    if (containsBool(scheme.arguments.front())) return otherwise;
     auto element = typeOf(scheme.arguments.front(), kPassedOn);
     if (element != kPassedOn) return Type{"List", {std::move(element)}};
   }
@@ -91,6 +101,19 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
   ForeignSignature out{.parameters =
                            std::vector<Type>(target.link.maxFormals, kPassedOn),
                        .result = Type{"Int", {}}};
+  out.boolParameters.assign(target.link.maxFormals, false);
+  // A signed target carries its ABI signature. A direct Bool is an Int here,
+  // converted at the call; a Bool inside a container stays opaque.
+  if (target.signature) {
+    for (std::size_t i = 0;
+         i < target.signature->parameters.size() && i < out.boolParameters.size();
+         ++i)
+      out.boolParameters[i] =
+          target.signature->parameters[i].type.kind ==
+          zigzag::vortex::abi::SignatureType::Kind::Bool;
+    out.boolResult = target.signature->answer.kind ==
+                     zigzag::vortex::abi::SignatureType::Kind::Bool;
+  }
   const auto dims   = abi::findModuleDimensions(core);
   const auto module = abi::findModuleByPath(core, target.path);
   if (!dims || !module) return out;
@@ -104,14 +127,17 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
   if (!scheme) return out;
   const Scheme *at = &*scheme;
   std::vector<std::string_view> variables;
-  for (Type &parameter : out.parameters) {
+  std::size_t parameter = 0;
+  for (Type &outParameter : out.parameters) {
     if (at->name != "->" || at->arguments.size() != 2) return out;
     const Scheme &type = at->arguments[0];
     variables.push_back(isVariable(type) ? type.name : std::string_view{});
-    parameter = typeOf(type, kPassedOn);
+    outParameter = typeOf(type, kPassedOn);
+    out.boolParameters[parameter++] = isBool(type);
     at        = &at->arguments[1];
   }
   out.result = typeOf(*at, Type{"Int", {}});
+  out.boolResult = isBool(*at);
   if (isVariable(*at))
     if (const auto same = std::ranges::find(variables, at->name);
         same != variables.end())
@@ -122,6 +148,15 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
   return out;
 }
 
+bool isBoolType(const zigzag::vortex::abi::SignatureType &type) {
+  return type.kind == zigzag::vortex::abi::SignatureType::Kind::Bool;
+}
+
+bool containsBoolType(const zigzag::vortex::abi::SignatureType &type) {
+  if (isBoolType(type)) return true;
+  return std::ranges::any_of(type.parts, containsBoolType);
+}
+
 Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
   using Kind = zigzag::vortex::abi::SignatureType::Kind;
   switch (type.kind) {
@@ -130,14 +165,23 @@ Type signatureType(const zigzag::vortex::abi::SignatureType &type) {
   case Kind::Float:
     return Type{"Float", {}};
   case Kind::Bool:
-    return Type{"Bool", {}};
+    // VAgent has no Bool. A direct foreign Bool is an Int here, converted at
+    // the import boundary.
+    return Type{"Int", {}};
   case Kind::Str:
     return Type{"Str", {}};
   case Kind::List: {
+    // Converting one Bool inside a list would need an element-wise copy.
+    // Keep it opaque rather than mistyping it as List<Int>.
+    if (type.parts.empty() || containsBoolType(type.parts.front()))
+      return kPassedOn;
     const auto element = signatureType(type.parts.front());
     return element == kPassedOn ? kPassedOn : Type{"List", {element}};
   }
   case Kind::Function: {
+    // A function's Bool parameters and answers would need conversion inside
+    // its own calls. Keep such a function opaque rather than mistyping it.
+    if (containsBoolType(type)) return kPassedOn;
     Type function{std::string{kFunctionType}, {}};
     for (const auto &part : type.parts)
       function.arguments.push_back(signatureType(part));
@@ -162,7 +206,6 @@ zigzag::vortex::abi::SignatureType publishedType(const Type &type) {
   if (type.name == "Int") return {.kind = Kind::Int, .name = {}, .parts = {}};
   if (type.name == "Float")
     return {.kind = Kind::Float, .name = {}, .parts = {}};
-  if (type.name == "Bool") return {.kind = Kind::Bool, .name = {}, .parts = {}};
   if (type.name == "Str") return {.kind = Kind::Str, .name = {}, .parts = {}};
   if (type.name == "List" && type.arguments.size() == 1)
     return {.kind  = Kind::List,

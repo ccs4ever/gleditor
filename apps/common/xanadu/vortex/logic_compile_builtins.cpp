@@ -627,6 +627,23 @@ namespace {
     const std::array<CellRef, 1> in{item};
     appendOp(ctx, chain, OpcodeKind::StreamAppend, in, streamOut);
   };
+  // Structural nil is a `[]` term whose d.nil link names itself, or the
+  // canonical empty-list cell. A user string "[]" is neither, and neither is
+  // a cell that merely carries a d.role self-link.
+  const CellRef nilDim = ctx.core.findOrMintDimension(zigzag::kNilDimension);
+  const auto structuralNil = [&](const CellRef cell) {
+    const CellRef neighbor = newLocal(ctx, scope);
+    follow(cell, nilDim, neighbor);
+    const CellRef present =
+        op2(ctx, scope, chain, OpcodeKind::SameCell, neighbor, neighbor);
+    const CellRef same =
+        op2(ctx, scope, chain, OpcodeKind::SameCell, cell, neighbor);
+    const CellRef marked =
+        op2(ctx, scope, chain, OpcodeKind::And, present, same);
+    const CellRef canonical = op2(ctx, scope, chain, OpcodeKind::SameCell, cell,
+                                  ctx.core.emptyListCell());
+    return op2(ctx, scope, chain, OpcodeKind::Or, marked, canonical);
+  };
   const Label again    = newLabel(ctx);
   const Label noFields = newLabel(ctx);
   const Label single   = newLabel(ctx);
@@ -649,10 +666,7 @@ namespace {
   follow(head, dims.step, at);
   emitJump(ctx, chain, again);
   placeLabel(ctx, chain, noFields);
-  emitBranchUnless(ctx, chain,
-                   op2(ctx, scope, chain, OpcodeKind::Eq, cell,
-                       emitConstant(ctx, chain, std::string{"[]"})),
-                   single);
+  emitBranchUnless(ctx, chain, structuralNil(cell), single);
   emitJump(ctx, chain, done);
   placeLabel(ctx, chain, single);
   append(cell);

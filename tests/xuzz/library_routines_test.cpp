@@ -78,6 +78,76 @@ struct Library : test_support::AbiFixture {
     return answer ? "it returned" : answer.error().message;
   }
 
+  /// A routine whose result port is a list answers as a materialized stream.
+  /// Collect it into the values a caller sees, so a list-shaped routine can
+  /// be tested directly.
+  std::expected<std::vector<CellValue>, zigzag::vortex::abi::Fault>
+  invokeValues(const std::string_view path, const std::string_view name,
+               const std::vector<CellValue> &args) {
+    namespace abi = zigzag::vortex::abi;
+    auto callee   = callable(path, name);
+    if (!callee) return std::unexpected(callee.error());
+    auto scope = context->beginScope({});
+    if (!scope) return std::unexpected(scope.error());
+    std::vector<std::string> texts;
+    std::vector<abi::Value> values;
+    for (const auto &arg : args) {
+      auto value = toValue(arg, texts);
+      if (!value) return std::unexpected(value.error());
+      values.push_back(*value);
+    }
+    const auto release = [&] {
+      for (const auto &value : values)
+        if (const auto *ref = std::get_if<abi::Reference>(&value))
+          std::ignore = context->release(ref->target);
+    };
+    const auto done =
+        context->invoke(*scope, abi::CallRequest{.callee       = *callee,
+                                                 .positional   = values,
+                                                 .named        = {},
+                                                 .budget       = {},
+                                                 .cancellation = {}});
+    std::vector<CellValue> results;
+    const auto collect = [&](const std::vector<abi::OwnedValue> &owned) {
+      for (const auto &value : owned) results.push_back(cellValue(value));
+    };
+    if (const auto *failed = std::get_if<abi::Failed>(&done.outcome)) {
+      release();
+      std::ignore = scope->end(abi::ScopeEnd::Rollback);
+      return std::unexpected(failed->fault);
+    }
+    if (const auto *returned = std::get_if<abi::Returned>(&done.outcome)) {
+      collect(returned->values);
+    } else if (const auto *yielded = std::get_if<abi::Yielded>(&done.outcome)) {
+      while (true) {
+        const auto pulled = context->pull(yielded->stream, {});
+        if (const auto *item = std::get_if<abi::Item>(&pulled.outcome)) {
+          collect(item->values);
+          continue;
+        }
+        if (std::holds_alternative<abi::End>(pulled.outcome)) break;
+        if (const auto *failed = std::get_if<abi::Failed>(&pulled.outcome)) {
+          std::ignore =
+              context->close(yielded->stream, abi::CloseMode::Abandon);
+          release();
+          std::ignore = scope->end(abi::ScopeEnd::Rollback);
+          return std::unexpected(failed->fault);
+        }
+        break;
+      }
+      std::ignore = context->close(yielded->stream, abi::CloseMode::Commit);
+    } else {
+      release();
+      std::ignore = scope->end(abi::ScopeEnd::Rollback);
+      return std::unexpected(abi::fault(zigzag::vortex::FaultKind::Internal,
+                                        "the call did not return values"));
+    }
+    release();
+    // Read before the scope ends: a Reference names a cell of the scope.
+    std::ignore = scope->end(abi::ScopeEnd::Commit);
+    return results;
+  }
+
   /// The routine @p body writes as a function value: what a program in any
   /// language passes for `fn`.
   template <typename Body> CellValue function(Body body) {
@@ -417,7 +487,7 @@ std::vector<CellValue> inOrder(Library &lib, const std::string_view name,
     as.copyRef(as.copyOf(found), out);
   });
   std::vector<CellValue> out;
-  for (std::int64_t at = 1; at <= static_cast<std::int64_t>(items.size());
+  for (std::int64_t at = 0; at < static_cast<std::int64_t>(items.size());
        ++at) {
     const DimRef one = lib.dim("d.one");
     const auto found = lib.rank("std:functional", "map",
@@ -427,6 +497,56 @@ std::vector<CellValue> inOrder(Library &lib, const std::string_view name,
     out.insert(out.end(), found.begin(), found.end());
   }
   return out;
+}
+
+TEST(LibraryRoutinesTest, LengthOfTermList) {
+  Library lib;
+  const auto one = lib.arena.makeScalarCell(std::int64_t{1});
+  const auto two = lib.arena.makeScalarCell(std::int64_t{2});
+  const auto list = lib.stdlib.makeList({one, two});
+  const auto value = lib.value("std:list", "length", {refTo(list)});
+  ASSERT_TRUE(value.has_value());
+  EXPECT_EQ(*value, num(2));
+}
+
+TEST(LibraryRoutinesTest, TakeOfStructuralNilIsEmpty) {
+  Library lib;
+  const auto nil = lib.core.vlog().makeNil();
+  const auto values =
+      lib.invokeValues("std:list", "take", {num(1), refTo(nil)});
+  ASSERT_TRUE(values.has_value()) << values.error().message;
+  EXPECT_TRUE(values->empty());
+}
+
+TEST(LibraryRoutinesTest, TermItemsAcceptsStructuralNilAndRejectsOpenTails) {
+  Library lib;
+  auto vlog = lib.core.vlog();
+
+  const auto nil     = vlog.makeNil();
+  const auto one     = lib.arena.makeScalarCell(std::int64_t{1});
+  const auto bracket = lib.arena.makeCell("[]");
+  const auto list    = lib.stdlib.makeList({one, bracket});
+  const auto values  = lib.invokeValues("std:term", "items", {refTo(list)});
+  ASSERT_TRUE(values.has_value()) << values.error().message;
+  ASSERT_EQ(values->size(), 2u);
+  const auto *first  = std::get_if<CellReference>(&(*values)[0]);
+  const auto *second = std::get_if<CellReference>(&(*values)[1]);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(lib.core.render(first->cell), num(1));
+  EXPECT_EQ(lib.core.render(second->cell), CellValue{std::string{"[]"}});
+  EXPECT_EQ(second->cell, bracket);
+  EXPECT_FALSE(vlog.isNil(second->cell));
+
+  const auto empty = lib.invokeValues("std:term", "items", {refTo(nil)});
+  ASSERT_TRUE(empty.has_value()) << empty.error().message;
+  EXPECT_TRUE(empty->empty());
+
+  const auto open =
+      vlog.makeTerm(".", {lib.arena.makeScalarCell(std::int64_t{1}),
+                          lib.stdlib.makeVar("Tail")});
+  const auto refused = lib.invokeValues("std:term", "items", {refTo(open)});
+  EXPECT_FALSE(refused.has_value());
 }
 
 TEST(LibraryRoutinesTest, SortTakesAnyCompareRuleAndKeepsEqualsInOrder) {

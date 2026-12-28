@@ -29,7 +29,7 @@ constexpr std::string_view kEmptyList = "[]";
 /// One list term of the values of @p stream, in order.
 CellRef listOf(RoutineAssembler &as, const CellRef stream) {
   const CellRef out = as.local();
-  as.op(OpcodeKind::BoxScalar, {as.constant(kEmptyList)}, {out});
+  as.op(OpcodeKind::MakeTerm, {as.constant(kEmptyList)}, {out});
   as.forEachIn(
       stream,
       [&](const CellRef item) {
@@ -141,15 +141,14 @@ private:
     as_.op(OpcodeKind::Link, {cell, dimension, as_.one()}, {out});
     return out;
   }
-  /// Goes to @p otherwise unless @p cell is a list: `[]`, or a pair, which has
-  /// two fields.
+  /// Goes to @p otherwise unless @p cell is a list: structural nil, or a pair,
+  /// which has two fields.
   void requireList(const CellRef cell, const Label otherwise) {
     const Label pair   = as_.label();
     const Label known  = as_.label();
     const CellRef some = as_.present(fieldsOf(cell));
     as_.branchUnless(negated(some), pair);
-    as_.branchUnless(test(OpcodeKind::Eq, cell, as_.constant(kEmptyList)),
-                     otherwise);
+    as_.branchUnless(as_.structuralNil(cell, core_.dims().role), otherwise);
     as_.jump(known).placeLabel(pair);
     as_.branchUnless(test(OpcodeKind::Eq, cell, as_.constant(kPair)),
                      otherwise);
@@ -688,10 +687,11 @@ Result<ImportTarget> findSignedTarget(const VortexVM &vm,
                                       const Signature &signature,
                                       const std::string &caller) {
   if (signature.count != AnswerCount::Any &&
-      signature.answer.kind == Kind::List)
-    if (auto listed =
-            findImportTarget(vm, path, ExportKey{viewListKey(name)}, caller))
-      return listed;
+      signature.answer.kind == Kind::List) {
+    auto listed =
+        findImportTarget(vm, path, ExportKey{viewListKey(name)}, caller);
+    if (listed) return listed;
+  }
   auto found = findImportTarget(vm, path, ExportKey{name}, caller);
   if (!found) return found;
   // Only its arguments pick a predicate among those of one name: all of them,

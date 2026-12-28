@@ -91,8 +91,9 @@ CellRef VortexVM::heldValue(const CellRef cell) const {
   const auto named = core_.referenceTarget(cell);
   if (!named || !core_.arena().contains(*named)) return cell;
   const bool term =
-      core_.arena().linked(*named, core_.dims().grab, DimVector::POS) &&
-      !getOpcodeKind(*named);
+      (core_.arena().linked(*named, core_.dims().grab, DimVector::POS) &&
+       !getOpcodeKind(*named)) ||
+      core_.vlog().isNil(*named) || *named == core_.emptyListCell();
   return term || lazyCell(*named) ? *named : cell;
 }
 
@@ -248,8 +249,12 @@ VortexVM::forceParts(LazyRun &run, const CellRef slot, const CellRef cursor) {
       }
       if (fields.empty()) {
         // A lazy part that came to a scalar becomes the scalar, so a reader
-        // that knows nothing of lazy values reads it.
-        if (lazy && answer->cells.size() == 1)
+        // that knows nothing of lazy values reads it. Structural nil is a
+        // term, not a scalar: rewriting it as its rendered text would turn
+        // the terminator into a user string "[]".
+        const bool structuralNil = core_.vlog().isNil(value) ||
+                                   value == core_.emptyListCell();
+        if (lazy && !structuralNil && answer->cells.size() == 1)
           if (const auto held = core_.render(value);
               held && !std::holds_alternative<CellReference>(*held)) {
             zigzag::expectWritten(arena.link(lazy->cell,
@@ -296,9 +301,12 @@ ExecutionResult VortexVM::executeLazyOpcode(const OpcodeKind kind,
         value == noCell
             ? noCell
             : arena.cloneMaster(value, core_.dims().clone).value_or(value);
+    const bool structuralNil =
+        named != noCell &&
+        (core_.vlog().isNil(named) || named == core_.emptyListCell());
     const bool compound =
         named != noCell &&
-        (lazyCell(named) ||
+        (structuralNil || lazyCell(named) ||
          (arena.linked(named, core_.dims().grab, DimVector::POS) &&
           !getOpcodeKind(named)));
     const auto content = [&] {

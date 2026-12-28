@@ -283,27 +283,32 @@ public:
   CellRef createToUpperPipeline();
 
   // -- Module 5: std:collections ----------------------------------------------
-  /// The head of a non-empty list; empty input names `emptyListCell()`.
+  /// The head of a non-empty list; empty input names the structural nil.
   std::optional<CellRef> createList(const std::vector<CellValue> &items,
                                     std::optional<DimRef> dim = std::nullopt);
   /// A list as VAgent holds one: a Vlog cons term (`.`(head, tail), ending in
-  /// a `[]` cell) of a cell for each of @p items; empty input names
-  /// `emptyListCell()`. The `#` host ops a VAgent program calls give this
-  /// shape.
+  /// structural nil) of a cell for each of @p items; empty input is structural
+  /// nil. The `#` host ops a VAgent program calls give this shape.
   CellRef createTermList(const std::vector<CellValue> &items);
-  /// Whether @p cell is the empty list: `emptyListCell()`, or any other cell
-  /// that reads `[]` and has no arguments (the end of a cons term).
+  /// Whether @p cell is the structural empty list: the VM's canonical empty
+  /// cell or a `[]` term carrying the nil role marker. A bare string "[]"
+  /// is not empty.
   [[nodiscard]] bool isEmptyList(CellRef cell) const;
-  /// The elements of the cons term @p head names, rendered; none if it is not
-  /// one. A nested list is a reference to its term.
+  /// Whether @p cell is a two-argument `.` cons, proper or not.
+  [[nodiscard]] bool isConsCell(CellRef cell) const;
+  /// The elements of a proper cons list ending in structural nil; nullopt for
+  /// an open or cyclic tail, or a value that is not a list. A nested list is a
+  /// reference to its term.
   [[nodiscard]] std::optional<std::vector<CellValue>>
   termElements(CellRef head) const;
   /// The element sequence of any list shape: a cons term (VAgent's own, the
-  /// `[]` cell included), the compiler's container head (-grab→ e0 -step→
-  /// e1…) and the stdlib's own element-headed chain, normalized to rendered
-  /// values.
+  /// structural `[]` included), the compiler's container head (-grab→ e0
+  /// -step→ e1…) and the stdlib's own element-headed chain, normalized to
+  /// rendered values. An open or cyclic cons tail yields no elements.
   [[nodiscard]] std::vector<CellValue>
   rankElements(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
+  /// The values of a rank list. Structural nil has no rank; a user string
+  /// "[]" remains a one-element value.
   [[nodiscard]] std::vector<CellValue>
   listToVector(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   void pushBack(CellRef head, const CellValue &val,

@@ -5,6 +5,7 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <unordered_set>
 
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
@@ -1139,10 +1140,13 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   //   * stdlib chain lists (createList/#RANGE_LIST/#MAP_KEYS/pushBack)
   //     head the chain themselves — head IS e0 -step→ e1… — with no
   //     container and no grab.
-  //   * a VAgent list is a Vlog cons term, `.`(e0, `.`(e1, … `[]`)), each
-  //     element the term's first argument (read through any clone).
+  //   * a VAgent list is a Vlog cons term, `.`(e0, `.`(e1, … structural
+  //     nil)), each element the term's first argument (read through any
+  //     clone). Only a proper tail is a list; an open or cyclic tail yields
+  //     no elements rather than a closed prefix.
   // Elements come back as cells so a nested collection keeps its head
-  // identity; the canonical empty list carries neither shape.
+  // identity; structural nil and the VM's canonical empty list carry none of
+  // these shapes.
   {
     auto vlog         = ctx_->core.vlog();
     const auto isCons = [&](const CellRef cell) {
@@ -1150,17 +1154,18 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
     };
     CellRef cursor = vlog.deref(head);
     if (isCons(cursor)) {
-      std::vector<CellRef> seen;
-      while (isCons(cursor) && !std::ranges::contains(seen, cursor)) {
-        seen.push_back(cursor);
+      std::unordered_set<CellRef> seen;
+      while (isCons(cursor)) {
+        if (!seen.insert(cursor).second) return {};
         const auto args = vlog.argumentsOf(cursor);
         elements.push_back(vlog.deref(args[0]));
         cursor = vlog.deref(args[1]);
       }
+      if (vlog.isNil(cursor) || cursor == ctx_->core.emptyListCell())
       return elements;
+      return {};
     }
-    if (arena.textOf(cursor) == "[]" &&
-        !arena.linked(cursor, dims.grab, DimVector::POS))
+    if (vlog.isNil(cursor) || cursor == ctx_->core.emptyListCell())
       return elements;
   }
   const auto grabbed = zigzag::rank(arena, head, dims.grab) |

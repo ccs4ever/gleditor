@@ -368,7 +368,7 @@ void VortexStdLib::buildListModule(abi::ModuleInstaller &mod) {
   };
   cut("take", true);
   cut("drop", false);
-  // nth: n, list -> its value at place n, counted from 1; none past the end
+  // nth: n, list -> its value at place n, counted from 0; none past the end
   routine("nth", [](RoutineAssembler &as) {
     const CellRef n    = as.argument();
     const CellRef list = as.listArgument();
@@ -378,10 +378,10 @@ void VortexStdLib::buildListModule(abi::ModuleInstaller &mod) {
     const auto done    = as.label();
     as.forEachIn(list, [&](const CellRef item) {
       const auto next = as.label();
-      increment(as, i);
       as.op(OpcodeKind::Eq, {i, n}, {here});
       as.branchUnless(here, next);
       as.copyRef(item, out).jump(done).placeLabel(next);
+      increment(as, i);
     });
     as.placeLabel(done);
   });
@@ -765,7 +765,7 @@ void VortexStdLib::buildTermModule(abi::ModuleInstaller &mod) {
                    [&](CellRef) { increment(as, count); });
     as.op(OpcodeKind::BoxScalar, {count}, {out});
   });
-  // arg: n, term -> its argument at place n, counted from 1; none past the end
+  // arg: n, term -> its argument at place n, counted from 0; none past the end
   routine("arg", [&](RoutineAssembler &as) {
     const CellRef n    = as.argument();
     const CellRef term = as.argument();
@@ -776,11 +776,11 @@ void VortexStdLib::buildTermModule(abi::ModuleInstaller &mod) {
     as.forEachFrom(opened(as, term).first, step, as.one(),
                    [&](const CellRef item) {
                      const auto next = as.label();
-                     increment(as, i);
                      as.op(OpcodeKind::Eq, {i, n}, {here});
                      as.branchUnless(here, next);
                      as.op(OpcodeKind::Deref, {item}, {out});
                      as.jump(done).placeLabel(next);
+                     increment(as, i);
                    });
     as.placeLabel(done);
   });
@@ -802,7 +802,7 @@ void VortexStdLib::buildTermModule(abi::ModuleInstaller &mod) {
     const CellRef test  = as.local();
     const auto again    = as.label();
     const auto closed   = as.label();
-    const auto notEmpty = as.label();
+    const auto terminal = as.label();
     const auto done     = as.label();
     as.copyRef(list, at).placeLabel(again);
     as.op(OpcodeKind::Deref, {at}, {cell});
@@ -812,23 +812,24 @@ void VortexStdLib::buildTermModule(abi::ModuleInstaller &mod) {
     as.placeLabel(closed);
     as.op(OpcodeKind::Link, {cell, grab, as.one()}, {head});
     const CellRef pair = as.present(head);
-    as.op(OpcodeKind::Not, {pair}, {test});
-    as.branchUnless(test, notEmpty);
-    as.op(OpcodeKind::Eq, {cell, as.constant("[]")}, {test});
-    as.require(test, "type error: a list is needed");
-    as.jump(done).placeLabel(notEmpty);
+    as.branchUnless(pair, terminal);
     as.op(OpcodeKind::Eq, {cell, as.constant(".")}, {test});
     as.require(test, "type error: a list is needed");
     as.append(out, head);
     as.op(OpcodeKind::Link, {head, step, as.one()}, {at});
-    as.jump(again).placeLabel(done);
+    as.jump(again).placeLabel(terminal);
+    const CellRef structural = as.structuralNil(cell, core_.dims().role);
+    as.require(structural, "type error: a list is needed");
+    as.placeLabel(done);
   });
   // list: list -> the one list term of its values
   routine("list", [](RoutineAssembler &as) {
     const CellRef list = as.listArgument();
     const CellRef out  = as.result();
     const CellRef made = as.local();
-    as.op(OpcodeKind::BoxScalar, {as.constant("[]")}, {out});
+    // The empty tail is structural nil, not a text cell: a user string "[]"
+    // must stay an ordinary element.
+    as.op(OpcodeKind::MakeTerm, {as.constant("[]")}, {out});
     as.forEachIn(
         list,
         [&](const CellRef item) {

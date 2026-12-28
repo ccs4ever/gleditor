@@ -273,7 +273,11 @@ struct MetaValidateOptions {
 class MetaRuntime {
 public:
   MetaRuntime(VortexCore &core, VortexVM &vm, MetaBindSet binds)
-      : core_(core), vm_(vm), binds_(binds) {}
+      : core_(core), vm_(vm), binds_(binds) {
+    // Structural nil is a self-link on d.nil; make the dimension available to
+    // set_link/append_link before any emitter constructs an empty list.
+    core_.findOrMintDimension(zigzag::kNilDimension);
+  }
 
   [[nodiscard]] const MetaBindSet &binds() const noexcept { return binds_; }
   [[nodiscard]] const MetaRuntimeLimits &limits() const noexcept {

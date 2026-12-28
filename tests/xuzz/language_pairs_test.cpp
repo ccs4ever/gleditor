@@ -281,7 +281,7 @@ protected:
       return std::format(
           "module app:ask\n{}import std:shape (holds)\n"
           "import sys:array (iota \"Int -> _\")\n"
-          "agent Ask {{\n  var got: Bool := false\n"
+          "agent Ask {{\n  var got: Int := 0\n"
           "  on Initialize {{ got := holds(iota(4), before({}{})) }}\n}}\n",
           agentImport(module, name, "before", type), value, open(module));
     }
@@ -355,11 +355,12 @@ TEST_F(SharedShapeTest, EveryLanguageBuildsAndAnswersShapes) {
       {Frontend::Vagent,
        "module app:ask\nimport std:shape (combine, has, has_value, holds)\n"
        "import sys:array (iota \"Int -> _\")\n"
-       "agent Ask {\n  var got: Bool := false\n"
+       "agent Ask {\n  var got: Int := 0\n"
        "  def wanted(v: Int): Cell {\n"
        "    combine(has(\"d.step\"), has_value(\"d.step\", v))\n  }\n"
-       "  on Initialize { got := holds(iota(4), wanted(2)) }\n}\n",
-       "true"},
+       "  on Initialize { let shape := wanted(2)\n"
+       "    got := holds(iota(4), shape) }\n}\n",
+       "1"},
       // Paths too.
       {Frontend::Vlace,
        "import \"std:shape\" (join, reach, step);\n"
@@ -376,7 +377,8 @@ TEST_F(SharedShapeTest, EveryLanguageBuildsAndAnswersShapes) {
        "import sys:array (iota \"Int -> _\")\n"
        "agent Ask {\n  var got: Int := 0\n"
        "  def two(): Cell { join(step(\"d.step\"), step(\"d.step\")) }\n"
-       "  on Initialize { got := reach(iota(4), two()) }\n}\n",
+       "  on Initialize { let path := two()\n"
+       "    got := reach(iota(4), path) }\n}\n",
        "3"},
       // What a shape is made of are cells of the run, so it reads as its kind.
       {Frontend::Vquery, "import \"std:shape\" (has); has(\"d.step\")",
@@ -398,10 +400,12 @@ TEST_F(SharedShapeTest, EveryLanguageUsesAShapeEveryOneMakes) {
       for (const auto &[value, answer] :
            {std::pair{2, "true"}, std::pair{9, "false"}}) {
         const auto source = program(caller.language, module, value);
-        // VPL shows a truth value as a number.
-        const std::string_view shown = caller.language != Frontend::Vpl ? answer
-                                       : value == 2                     ? "1"
-                                                                        : "0";
+        // VPL and VAgent show a foreign truth value as a number.
+        const std::string_view shown =
+            caller.language != Frontend::Vpl && caller.language != Frontend::Vagent
+                ? answer
+            : value == 2 ? "1"
+                          : "0";
         EXPECT_EQ(plain(ask(caller.language, source)), shown)
             << caller.name << " with lib:" << module << "\n"
             << source;

@@ -1009,9 +1009,18 @@ std::string inferType(const ManifestExpr &e) {
 
 // `base[idx]` — emitIndex's dispatch needs the base's type: Map→#MAP_GET,
 // Str→StrSlice (scalar idx is the [k,k] interval; a `..`/`to` index is
-// the slice), lists→#LIST_AT / #LIST_SLICE and tuples→#RANK_AT /
-// #RANK_SLICE.
+// the slice), sequences→#RANK_AT / #RANK_SLICE with VAgent's 1-based
+// surface translated to the VM's 0-based operands.
 // Untyped bases refuse rather than guess the op.
+CellRef emitComputed(EmitterState &s, const OpcodeKind kind,
+                     const std::initializer_list<CellRef> in) {
+  const auto out = s.track(s.arena.makeCell());
+  const auto op  = s.mintOp(kind);
+  for (const auto cell : in) s.bindIn(op, cell);
+  s.bindOut(op, out);
+  return out;
+}
+
 CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                   std::string &err) {
   const auto &base = e.args.at(0);
@@ -1066,24 +1075,43 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     s.bindOut(op, out);
     return out;
   }
-  // A list and a cell list count from 0 (#LIST_AT, #LIST_SLICE: both bounds
-  // included, no wrap, out of range fails); a tuple's positions count from 1
-  // (#RANK_AT, #RANK_SLICE).
+  // A list, CellList and tuple count from 1 at VAgent's surface. Translate a
+  // scalar position to the VM's 0-based #RANK_AT. For a slice, translate both
+  // bounds: a non-negative k becomes k-1 and a negative k becomes N+k, then
+  // call the VM's 0-based inclusive #RANK_SLICE.
   if (baseType == "List" || baseType == "CellList" || baseType == "Tuple") {
-    const bool list = baseType != "Tuple";
+    const auto one  = s.track(s.arena.makeScalarCell(std::int64_t{1}));
+    const auto zero = s.track(s.arena.makeScalarCell(std::int64_t{0}));
     if (sliceForm) {
-      const auto lo = emitExpr(s, p, idx.args.at(0), err);
-      if (lo == noCell) return noCell;
-      const auto hi = emitExpr(s, p, idx.args.at(1), err);
-      if (hi == noCell) return noCell;
+      const auto rawLo = emitExpr(s, p, idx.args.at(0), err);
+      if (rawLo == noCell) return noCell;
+      const auto rawHi = emitExpr(s, p, idx.args.at(1), err);
+      if (rawHi == noCell) return noCell;
+      const CellRef sizeIn[1] = {baseSlot};
+      const auto size         = s.hostCall("#RANK_SIZE", sizeIn);
+      const auto normalize    = [&](const CellRef raw) {
+        const auto negative = emitComputed(s, OpcodeKind::Lt, {raw, zero});
+        const auto normal   = emitComputed(s, OpcodeKind::Sub, {raw, one});
+        const auto span     = emitComputed(s, OpcodeKind::Add, {size, one});
+        const auto scaled = emitComputed(s, OpcodeKind::Mul, {negative, span});
+        return emitComputed(s, OpcodeKind::Add, {normal, scaled});
+      };
+      const auto lo       = normalize(rawLo);
+      const auto hi       = normalize(rawHi);
       const CellRef in[3] = {baseSlot, lo, hi};
-      return list ? answerOrFail(s, s.hostCall("#LIST_SLICE", in))
-                  : s.hostCall("#RANK_SLICE", in);
+      return answerOrFail(s, s.hostCall("#RANK_SLICE", in));
     }
     const auto idxSlot = emitExpr(s, p, idx, err);
     if (idxSlot == noCell) return noCell;
-    const CellRef in[2] = {baseSlot, idxSlot};
-    return answerOrFail(s, s.hostCall(list ? "#LIST_AT" : "#RANK_AT", in));
+    const auto zeroBased = emitComputed(s, OpcodeKind::Sub, {idxSlot, one});
+    // A CellList is a rank named by its head cell, whereas a list value is
+    // already a reference. A host op receives rendered operands, so name the
+    // rank head through a reference cell; otherwise its text would arrive
+    // and name no cell.
+    const auto subject =
+        baseType == "CellList" ? s.refValue(s.operandCell(baseSlot)) : baseSlot;
+    const CellRef in[2] = {subject, zeroBased};
+    return answerOrFail(s, s.hostCall("#RANK_AT", in));
   }
   err = std::format("index on {} base unsupported", baseType);
   return noCell;
@@ -1249,11 +1277,11 @@ CellRef emitTuple(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 }
 
 // `[a, b, …]`: compiler.cpp's list shape, a Vlog cons term, `.`(e0,
-// `.`(e1, … `[]`)), the value a ref-box scalar naming it. Each element is
-// the slot its operand writes, so the term reads what the elements hold when
-// it is read; a slot already linked on the term's dimensions (one named
-// twice, say) stands in it as a clone, as Vlog's own terms do. `[]` is a
-// `[]` cell, which every list op takes for the empty list.
+// `.`(e1, … structural nil)), the value a ref-box scalar naming it. Each
+// element is the slot its operand writes, so the term reads what the elements
+// hold when it is read; a slot already linked on the term's dimensions (one
+// named twice, say) stands in it as a clone, as Vlog's own terms do. The tail
+// carries the nil role marker, not a bare "[]" text cell.
 CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   std::vector<CellRef> elems;
@@ -1267,7 +1295,7 @@ CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   auto link        = [&](CellRef from, CellRef to, zigzag::DimRef dim) {
     zigzag::expectWritten(s.arena.link(from, dim, Posward, to));
   };
-  CellRef list = s.track(s.arena.makeCell("[]"));
+  CellRef list = s.track(s.core.vlog().makeNil());
   for (auto element : std::views::reverse(elems)) {
     if (s.arena.linked(element, dims.grab, zigzag::DimVector::NEG) ||
         s.arena.linked(element, dims.step, zigzag::DimVector::NEG) ||

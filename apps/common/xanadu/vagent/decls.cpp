@@ -4013,11 +4013,11 @@ zigzag::vortex::abi::Signature signatureOf(const Decl &method) {
         {.type = publishedType(parameter.type), .several = false});
   if (!method.result) {
     out.count = zigzag::vortex::abi::AnswerCount::Any;
-  } else if (method.result->name == "Opt" &&
-             method.result->arguments.size() == 1) {
-    out.answer = publishedType(method.result->arguments.front());
-    out.count  = zigzag::vortex::abi::AnswerCount::AtMostOne;
   } else {
+    // A def's answer count is `One` unless it has no result, which is `Any`.
+    // An empty-or-value answer is an emptiable place in VAgent, not an Opt
+    // type: import signatures write that case with `?`, and no VAgent
+    // declaration publishes one here.
     out.answer = publishedType(*method.result);
   }
   return out;

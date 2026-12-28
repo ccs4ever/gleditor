@@ -1588,20 +1588,64 @@ TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
   )",
       DiagnosticCode::InvalidPosition);
 
-  // A list counts from 0, so xs[0] reads and writes its first element.
+  // Lists count from 1 too, for reads, writes and slices.
   const auto valid = diagnostics(R"(
     agent A {
       def f(): Int {
         let xs: List<Int> := [10, 20, 30]
         let s: Str := "world"
-        let first: Int := xs[0]
-        xs[0] := 99
+        let first: Int := xs[1]
+        xs[1] := 99
         let ch: Str := s[1]
+        let tail: List<Int> := xs[2..3]
         first
       }
     }
   )");
   EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let xs: List<Int> := [10, 20, 30]
+        xs[0]
+      }
+    }
+  )",
+      DiagnosticCode::InvalidPosition);
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let xs: List<Int> := [10, 20, 30]
+        xs[0] := 99
+        xs[1]
+      }
+    }
+  )",
+      DiagnosticCode::InvalidPosition);
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let xs: List<Int> := [10, 20, 30]
+        xs[-1]
+      }
+    }
+  )",
+      DiagnosticCode::InvalidPosition);
+
+  // A map index is a key, not a position, so 0 is valid there.
+  const auto mapKey = diagnostics(R"(
+    agent A {
+      def f(): Str {
+        let m: Map<Int, Str> := Map { 0: "zero" }
+        m[0]
+      }
+    }
+  )");
+  EXPECT_TRUE(mapKey.empty()) << describe(mapKey);
 }
 
 TEST(VagentCheckerTest, AMissingAnswerFailsAndAlternationSuppliesTheFallback) {

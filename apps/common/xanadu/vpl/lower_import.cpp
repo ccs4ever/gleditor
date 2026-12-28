@@ -368,10 +368,23 @@ std::pair<CellRef, CellRef> firstOf(LowerContext &ctx, CellRef stream) {
   return {item, held};
 }
 
+/// True when `cell` is structural nil: a `[]` term whose d.nil link names
+/// itself, or the VM's canonical empty-list cell. A user string "[]" is not.
+/// The operand is wrapped as a reference: a host op receives rendered input,
+/// so a bare text cell reading "[]" would otherwise arrive as a string.
+CellRef structuralNil(LowerContext &ctx, const CellRef cell,
+                      const std::string_view label) {
+  const auto refer = computed(ctx, OpcodeKind::MakeReference, label, {cell});
+  return computed(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer});
+}
+
 /// The items of `stream` as one list term.
 CellRef listOf(LowerContext &ctx, CellRef stream) {
   const auto list = ctx.core().arena().makeCell();
-  copyRegister(ctx, textConstant(ctx, kEmptyList), list, "#IMPORT_LIST_END");
+  copyRegister(ctx,
+               computed(ctx, OpcodeKind::MakeTerm, "#IMPORT_LIST_NIL",
+                        {textConstant(ctx, "[]")}),
+               list, "#IMPORT_LIST_END");
   forEachIn(
       ctx, stream,
       [&](CellRef item) {
@@ -400,9 +413,7 @@ void forEachElement(LowerContext &ctx, CellRef term, CellRef otherwise,
                       computed(ctx, OpcodeKind::Not, "#IMPORT_LIST_ENDS",
                                {emit::namesCell(ctx, fields)}),
                       pair, "#IMPORT_LIST_IF_END");
-  emit::branchIfFalse(ctx,
-                      computed(ctx, OpcodeKind::Eq, "#IMPORT_LIST_IS_EMPTY",
-                               {at, textConstant(ctx, kEmptyList)}),
+  emit::branchIfFalse(ctx, structuralNil(ctx, at, "#IMPORT_LIST_IS_EMPTY"),
                       otherwise, "#IMPORT_LIST_IF_EMPTY");
   emit::branchAlways(ctx, done, "#IMPORT_LIST_FINISHED");
   emit::placeLabel(ctx, pair);
@@ -1179,10 +1190,7 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
   emit::branchAlways(ctx, top, "#LAZY_LIST_LOOP");
   // The end of a list, or an answer that is no list: one element, itself.
   emit::placeLabel(ctx, scalar);
-  emit::branchIfFalse(ctx,
-                      emitBinaryOp(ctx, OpcodeKind::Eq, "#LAZY_LIST_IS_NIL",
-                                   current,
-                                   ctx.emitConstant(std::string{"[]"})),
+  emit::branchIfFalse(ctx, structuralNil(ctx, current, "#LAZY_LIST_NIL"),
                       single, "#LAZY_LIST_IF_NIL");
   emit::branchAlways(ctx, end, "#LAZY_LIST_NIL");
   emit::placeLabel(ctx, single);
@@ -1375,7 +1383,6 @@ void answerCall(LowerContext &ctx, const CellRef result, const CellRef wanted,
                 const CellRef answers) {
   const std::string name{"main"};
   const auto cells = argumentStream(ctx, name, result);
-  // A matrix or an enclosed value passes as a list already.
   const bool isList = ctx.isEnclosed(result) || ctx.valenceOf(result) > 1;
   const auto single = emit::mintLabel(ctx, "#VIEW_ONE_BY_ONE");
   const auto done   = emit::mintLabel(ctx, "#VIEW_ANSWERED");
@@ -1405,9 +1412,14 @@ CellRef yieldedAs(LowerContext &ctx, const CellRef item) {
   const auto cell  = computed(ctx, OpcodeKind::Deref, "#VIEW_ITEM", {item});
   const auto plain = emit::mintLabel(ctx, "#VIEW_ITEM_PLAIN");
   const auto done  = emit::mintLabel(ctx, "#VIEW_ITEM_HELD");
-  emit::branchIfFalse(
-      ctx, emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
-      plain, "#VIEW_IF_TERM");
+  // A term names its arguments, and structural nil names itself on d.nil.
+  // Both have to travel as the cell they are: copying only the "[]" text
+  // would turn the empty list into a user string.
+  const auto isTerm = computed(
+      ctx, OpcodeKind::Or, "#VIEW_ITEM_IS_TERM",
+      {emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
+       structuralNil(ctx, cell, "#VIEW_ITEM_IS_NIL")});
+  emit::branchIfFalse(ctx, isTerm, plain, "#VIEW_IF_TERM");
   copyRegister(ctx,
                computed(ctx, OpcodeKind::MakeReference, "#VIEW_TERM", {cell}),
                held, "#VIEW_TERM_HELD");
@@ -1479,7 +1491,9 @@ void requireShape(LowerContext &ctx, const CellRef cell, const bool list,
   const auto fits   = emit::mintLabel(ctx, "#ARGUMENT_FITS");
   const auto fields = linked(ctx, at, ctx.core().dims().grab);
   const auto check  = [&](const std::string_view functor) {
-    const auto same = computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
+    const auto same = functor == kEmptyList
+                          ? structuralNil(ctx, at, "#ARGUMENT_IS_LIST")
+                          : computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
                                 {at, textConstant(ctx, functor)});
     emit::branchIfFalse(
         ctx,

@@ -159,6 +159,10 @@ Compiler::lowerTerm(const Term &term,
 
   if (const auto *atom = term.asAtom()) {
     usesLibrary_ = usesLibrary_ || isLibraryPredicate(atom->name);
+    // `[]` is Prolog's empty list. Lower it to Vlog's structural nil so a
+    // user string "[]" stays an ordinary atom and every frontend reads the
+    // same list terminator.
+    if (atom->name == "[]") return vlog_.makeNil();
     return core_.arena().makeCell(atom->name);
   }
 

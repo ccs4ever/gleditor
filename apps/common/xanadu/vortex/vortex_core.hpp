@@ -493,8 +493,10 @@ public:
   /// and open terms included. Built here so no caller can leave one out.
   [[nodiscard]] zigzag::Vlog vlog() {
     const auto &d = dims();
-    zigzag::Vlog made{arena_, d.clone, d.grab, d.step,
-                      d.vars, d.name,  d.open, d.varName};
+    zigzag::Vlog made{
+        arena_, d.clone,   d.grab,
+        d.step, d.vars,    d.name,
+        d.open, d.varName, findOrMintDimension(zigzag::kNilDimension)};
     if (const auto thunk = thunkDimension())
       made.lazy = zigzag::Vlog::Lazy{.dim = *thunk, .done = lazyDone};
     return made;

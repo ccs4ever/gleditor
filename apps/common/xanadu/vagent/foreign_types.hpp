@@ -22,7 +22,19 @@ struct ForeignSignature {
   bool pure{false};
   /// The parameter whose type the answer has, whatever that is.
   std::optional<std::size_t> sameAs{};
+  /// Where the foreign signature is a Bool. VAgent has no Bool, so each of
+  /// these is an Int here: 0 for false and 1 for true, converted at the
+  /// import boundary. Nested Bool containers are opaque instead.
+  std::vector<bool> boolParameters{};
+  bool boolResult{false};
 };
+
+/// Whether @p type is the ABI's Bool.
+[[nodiscard]] bool isBoolType(
+    const zigzag::vortex::abi::SignatureType &type);
+/// Whether @p type is or contains the ABI's Bool.
+[[nodiscard]] bool containsBoolType(
+    const zigzag::vortex::abi::SignatureType &type);
 
 /// The signature of @p target, one parameter per formal. A VLACE export
 /// carries its type, and an `Int`, `Float`, `String` or list of them there is

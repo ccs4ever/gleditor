@@ -95,11 +95,11 @@ TEST(VagentLocalRunTest, AHandlerLoopsOverAList) {
 }
 
 TEST(VagentLocalRunTest, AHandlerIndexesAList) {
-  expectGot(agent("got := [5, 6][1]"), std::int64_t{6});
-  expectGot(agent("let xs := [5, 6]\n    got := xs[0] + xs[1]"),
+  expectGot(agent("got := [5, 6][1]"), std::int64_t{5});
+  expectGot(agent("let xs := [5, 6]\n    got := xs[1] + xs[2]"),
             std::int64_t{11});
-  expectGot(agent("text := [\"a\", \"b\"][0]"), std::string{"a"}, "text");
-  expectGot(agent("got := [[1, 2], [], [3]][2][0]"), std::int64_t{3});
+  expectGot(agent("text := [\"a\", \"b\"][1]"), std::string{"a"}, "text");
+  expectGot(agent("got := [[1, 2], [], [3]][3][1]"), std::int64_t{3});
 }
 
 // Every turn of the loop makes a list of its own, over the same code.
@@ -118,7 +118,7 @@ TEST(VagentLocalRunTest, AListKeepsTheValuesItWasMadeOf) {
 TEST(VagentLocalRunTest, ADefTakesAndGivesLists) {
   expectGot(agent("got := total([1, 2, 3])",
                   "  def total(xs: List<Int>): Int {\n"
-                  "    if 1 < 2 then xs[0] + xs[2] else 0\n  }"),
+                  "    if 1 < 2 then xs[1] + xs[3] else 0\n  }"),
             std::int64_t{4});
   expectGot(agent("for n in pair(4) do got := got * 10 + n",
                   "  def pair(n: Int): List<Int> { [n, n + 1] }"),
@@ -128,7 +128,7 @@ TEST(VagentLocalRunTest, ADefTakesAndGivesLists) {
             std::int64_t{8});
   // A list is made where it stands, of what its elements are worth there.
   expectGot(agent("got := 2\n    let xs := [got, got + 1, -got]\n"
-                  "    got := xs[0] * 100 + xs[1] * 10 + xs[2]"),
+                  "    got := xs[1] * 100 + xs[2] * 10 + xs[3]"),
             std::int64_t{228});
 }
 
@@ -146,8 +146,8 @@ TEST(VagentLocalRunTest, ACellListIsLoopedOverAndIndexed) {
             std::int64_t{2});
   expectGot(agent(made + "let found := cells\"##/+d.trial\"\n"
                          "    for c in found do got := got + 1\n"
-                         "    if found[0] == found[0] then got := got + 10\n"
-                         "    if found[0] == found[1] then got := 0"),
+                         "    if found[1] == found[1] then got := got + 10\n"
+                         "    if found[1] == found[2] then got := 0"),
             std::int64_t{12});
 }
 
@@ -248,9 +248,11 @@ TEST_F(VagentJobTest, AJobLoopsOverAList) {
 
 TEST_F(VagentJobTest, AnAgentLoopsOverAnotherLanguagesList) {
   add("flags.vlace", "flags n = [n, 1, n];\n");
+  add("words.vlace", "words n = [\"a\", \"b\"];\n");
   add("ints.vlace",
       "sum xs = case xs of\n  [] => 0;\n  (h : t) => h + sum t;\n");
   file("lib:flags");
+  file("lib:words");
   file("lib:ints");
   // With and without the type the import says.
   for (const std::string_view type : {" \"Int -> [Int]\"", ""})
@@ -262,6 +264,18 @@ TEST_F(VagentJobTest, AnAgentLoopsOverAnotherLanguagesList) {
                                     "  }}\n}}\n",
                                     type))),
               "2")
+        << type;
+  // A list of strings crosses the same boundary: foreign lists are not all
+  // Int, and VAgent sees their element type.
+  for (const std::string_view type : {" \"Int -> [Str]\"", ""})
+    EXPECT_EQ(plain(ask(Frontend::Vagent,
+                        std::format("import lib:words (words{})\n"
+                                    "agent A {{\n  var text: Str := \"\"\n"
+                                    "  on Initialize {{\n"
+                                    "    for b in words(0) do text := text ++ b\n"
+                                    "  }}\n}}\n",
+                                    type))),
+              "text=ab")
         << type;
   // And gives it one written there.
   EXPECT_EQ(plain(ask(Frontend::Vagent,
@@ -277,7 +291,7 @@ TEST_F(VagentJobTest, AnAgentsDefGivesAnotherLanguageAList) {
       "module lib:pairs\nagent A {\n"
       "  def pair(n: Int): List<Int> { [n, n + 1] }\n"
       "  def fixed(n: Int): List<Int> { let xs := lazy [1, 2, 3]\n    xs }\n"
-      "  def total(xs: List<Int>): Int {\n    [0, xs[0] + xs[1]][1]\n  }\n}\n");
+      "  def total(xs: List<Int>): Int {\n    [0, xs[1] + xs[2]][2]\n  }\n}\n");
   file("lib:pairs");
   EXPECT_EQ(
       plain(ask(Frontend::Vlace,
@@ -299,9 +313,9 @@ TEST_F(VagentJobTest, APassedDefLoopsAndALoopTestsACallOut) {
                         "  def grow(x: Int): Int {{\n"
                         "    for n in [1, x] do sum := sum + n\n"
                         "    while sum < 10 do sum := sum + 1\n"
-                        "    [sum, 0][0]\n  }}\n"
+                        "    [sum, 0][1]\n  }}\n"
                         "  def next(x: Int): Int {{ x + 1 }}\n"
-                        "  def limit(): Int {{ [1, 4][1] }}\n"
+                        "  def limit(): Int {{ [1, 4][2] }}\n"
                         "  on Initialize {{\n    {}\n  }}\n}}\n",
                         body)));
   };
@@ -324,7 +338,7 @@ TEST_F(VagentJobTest, AnAgentLoopsOverTheCellsOfAView) {
                 "    for c in cells\"$seen/+d.next\" do got := got + 1\n"
                 "    let all := cells\"$seen/+d.next\"\n"
                 "    for c in all do got := got + 10\n"
-                "    if all[0] == all[0] then got := got + 100\n"
+                "    if all[1] == all[1] then got := got + 100\n"
                 "  }\n}\n")),
       testing::StartsWith("111"));
 }

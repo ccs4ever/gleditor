@@ -188,8 +188,8 @@ Delimiters in VAgent are strictly and orthogonally partitioned by construct:
 - **Parentheses `(...)`**: Fixed-arity heterogeneous tuples (e.g. `(?x, ?y)`, `(Int, Str)`),
   function call arguments, and expression grouping. Single-element tuple patterns require a trailing
   comma: `(?a,)`, distinguishing them from parenthesized grouping.
-- **Square brackets `[...]`**: Homogeneous dynamic lists (`[1, 2, 3]`, `[Int]`), 0-based element
-  subscripting (`arr[0]`), inclusive slicing (`arr[0..2]`, `text[1..3]` for strings), and list destructuring patterns
+- **Square brackets `[...]`**: Homogeneous dynamic lists (`[1, 2, 3]`, `[Int]`), 1-based element
+  subscripting (`arr[1]`), inclusive slicing (`arr[1..3]`, `text[1..3]` for strings), and list destructuring patterns
   (`[?head, ...?tail]`). The ellipsis spread operator `...` avoids lexical collision with the
   alternation operator `|`.
 - **Curly braces `{...}`**: Structured records, event payloads, map literals, and procedural blocks
@@ -228,7 +228,7 @@ questions declare types; locals can infer their type from an initializer.
 | `Duration`, `Time`    | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
 | `Agent`, `Space`      | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
 | `Intention`, `Timer`  | Scalar ids used to refer to work within an agent.                                                                                                                         |
-| `[T]`                 | A homogeneous list. Values are copied when stored. 0-based indexing `[0..N-1]`.                                                                                          |
+| `[T]`                 | A homogeneous list. Values are copied when stored. 1-based indexing `[1..N]`.                                                                                          |
 | `Map<K, V>`           | Tree-backed associative key/value map on orthogonal dimensions `d.left` and `d.right`. Literals `map { k => v }`, with $O(\log N)$ lookup, insertion and membership.      |
 | `MicroVersion`        | An exact OSMIC hypertime commit point (`@0`, `@2a4`, `@17b1c3`) sealed in a Merkle ops spool. Passed to `spawn image` and `std:hypertime` navigation.                     |
 | `Cell`                | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
@@ -278,20 +278,22 @@ substituted for the Point-valued destination.
 
 ### Indexing and slicing
 
-Lists count from 0. Strings count from 1.
+Lists, strings and tuples count from 1. The VM's positional operations are 0-based and carry no
+from-end policy; VAgent applies its 1-based surface at the lowering boundary.
 
 ```text
-List of length N:   xs[0] ... xs[N-1]        valid indices 0 .. N-1
-String of length N: s[1] ... s[N]            valid indices 1 .. N, or -N .. -1 from the tail
+List of length N:   xs[1] ... xs[N]            valid indices 1 .. N
+String of length N: s[1] ... s[N]              valid indices 1 .. N, or -N .. -1 from the tail
 ```
 
-- **Lists** are Vlog cons terms (`.`(head, tail), ending in `[]`). `xs[0]` is the first element and
-  `xs[N-1]` the last. A negative index, or one at or past the end, fails the statement; it does not
-  wrap. There is no append position: `xs[N]` fails.
+- **Lists** are Vlog cons terms (`.`(head, tail), ending in structural `[]`). `xs[1]` is the first
+  element and `xs[N]` the last. A negative index, or one at or past the end, fails the statement;
+  scalar list indexing does not wrap. There is no append position: `xs[N + 1]` fails.
 
-- **List slices** `xs[a..b]` are 0-based and inclusive, like `for i in a..b do`. `[10, 20, 30][1..2]`
-  is `[20, 30]`. The slice has length $b - a + 1$. When $b = a - 1$ the slice is the empty list.
-  Any bound outside $0..N-1$, or $b < a - 1$, fails.
+- **List slices** `xs[a..b]` are 1-based and inclusive, with the same from-end wrap as strings:
+  `[10, 20, 30][1..2]` is `[10, 20]`, and `[10, 20, 30][-2..-1]` is `[20, 30]`. The slice has
+  length $b - a + 1$. When $b = a - 1$ the slice is the empty list. Any bound outside the list, or
+  $b < a - 1$, fails.
 
 - **Strings** keep 1-based indexing with symmetrical negative indexing:
 
@@ -314,7 +316,7 @@ String of length N: s[1] ... s[N]            valid indices 1 .. N, or -N .. -1 f
   recovering via `else`:
 
   ```vagent-harmonized
-  let first := arr[0] else return none
+  let first := arr[1] else return none
   ```
 
 - **Loop ranges**: `for i in start..end do` iterates the inclusive values from `start` to `end`.
@@ -789,7 +791,7 @@ agent Loops {
 
 After one Run, total is 8: `vagent run loops.vagent --send Run` shows it. `1 to 3` would visit the
 same three integers, including both endpoints. `[4, 5][1]` is 5, counting from 0, and an index past
-the end fails the statement. A list holds numbers, strings, Bools or lists of them; a local, a
+the end fails the statement. A list holds numbers, strings or lists of them; a local, a
 parameter or a result can be a list, and `vagent run` does not yet keep one in a field. A bounded
 `let x := ![1, 2, 3]` instead takes only the first generated element, which `vagent run` does not
 compile yet. There is no `every` loop, `break`, or `next`; express early termination with a `while`
@@ -828,14 +830,15 @@ a `def` parameter holds one with the type `Lazy<T>`:
 ```vagent
 agent Chooser {
   def slow(n: Int): Int { if n == 0 then 0 else slow(n - 1) }
-  def choose(first: Bool, a: Lazy<Int>, b: Lazy<Int>): Int {
-    if first == true then a else b
+  def choose(first: Int, a: Lazy<Int>, b: Lazy<Int>): Int {
+    if first == 1 then a else b
   }
-  def quick(): Int { choose(true, lazy 6 * 7, lazy slow(1000)) }
+  def quick(): Int { choose(1, lazy 6 * 7, lazy slow(1000)) }
 }
 ```
 
-`quick` gives 42 and `slow` never runs. Reading `a` where an `Int` is expected evaluates it; passing
+`quick` gives 42 and `slow` never runs. `choose` takes an Int, not a truth value: the caller says
+which branch it wants with 1 or 0. Reading `a` where an `Int` is expected evaluates it; passing
 it on to another `Lazy<Int>` does not. An ordinary value may be given where a `Lazy<T>` is asked
 for. `force e` evaluates a value completely, with everything inside it.
 
@@ -1716,7 +1719,7 @@ agent Counter {
 `twice` calls `add` two times, the second time with the answer of the first, and `sum` ends at 22. It
 does so too where `twice` is another module's, in any language: the field keeps its value even where
 the caller backtracks past the call, as text that a function printed stays printed. Only a turn that fails leaves the field as it was. This holds for a field
-that has a number, a `Bool` or a string. A `def` that makes cells or gives a field a list is still
+that has a number or a string. A `def` that makes cells or gives a field a list is still
 refused, and so is one that changes anything where a condition or an answer would pass it on. A list
 that comes back from a call given a function is worked out in full, so that every change is made
 before the agent goes on.
@@ -1727,7 +1730,9 @@ function. It is no `(Int) -> List<Int>`, which answers one list, and the checker
 other. The name of an import stands for whichever of the two the place wants.
 
 Shapes of `std:shape` are `Cell`s to an agent, and are written in braces:
-`holds(first, { +d.tag: "red", !d.done })` is a `Bool`. `d.tag` alone is the dimension itself, and
+`holds(first, { +d.tag: "red", !d.done })` answers 1 when the shape holds and 0 otherwise. Its
+published ABI type is Bool for languages that have one; VAgent has no Bool, so the import
+boundary converts that direct answer to Int. `d.tag` alone is the dimension itself, and
 `-d.tag` the dimension taken the other way, as in `reach(first, -d.tag)`. A method's body has braces
 of its own around those of the shape it answers:
 

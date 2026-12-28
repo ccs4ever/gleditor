@@ -242,21 +242,21 @@ constexpr std::array<InstallerModuleRow, 20> kInstallerModules{{
     {"std:string",
      "07d9c61ebb80485938ec10beaab5e380118d91e0a77eed69e3c11dd45f94d542"},
     {"std:logic",
-     "7950735dcf3f3454432b6f6ca1b8614a32b11da5dc8154f14bbbe28332642722"},
+     "6ab384654873516ad7943f246e70f54defa6a9a914c3e12d924aa9b63f46acd0"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
-     "3a4b46909a0a1540250ff0bc5edaca01aa9b315b311ba666d83d4266d19fdecd"},
+     "40817ba5aa1a55ab9d6b8088515e209be2e60fe4e43f2854f96bf3c53c92a108"},
     {"sys:array",
      "dcb315ab08692afe4ef6bee34e4471a48d2b5115a09dcb8dd57c46a56f9fd122"},
     {"std:list",
-     "f060edc0c82663eb969c735e5515c96e057f6e88a427eea17725cb016135b306"},
+     "73fd8568778575f7234b68d77e723aa169d659bbf91b11839d187e9b270f22d2"},
     {"std:term",
-     "1597192c9aeab83f38bcfc9546f7d670f9316ae3e623b40fa048556259b0abc9"},
+     "5bb1a5a43ad79d3598f39421f1a887d9c6b4819e33471985e27949bd8a5632b7"},
     {"std:vql",
      "931faa1fb16c9f8909817159c10939557d9a8bb67200e1d00bdf194b1ed2fbbb"},
     {"std:zigzag",
-     "5c4d5cfab9f7b5c1ab6833ba1bfad58751559ae5c0d68b8a34787bd28b0a3984"},
+     "472122eb2688f5815c09eb69ca411670e77c13ef254f4406064e27648c43a0fc"},
     {"std:gc",
      "7aa624fef1cb1ade0933f06177a780562220805049bee9563cd6ab0ef22b56ee"},
     {"std:nav",
@@ -769,10 +769,9 @@ CellRef VortexStdLib::createToUpperPipeline() {
 std::optional<CellRef>
 VortexStdLib::createList(const std::vector<CellValue> &items,
                          std::optional<DimRef> dim) {
-  // Empty input names the canonical empty-list cell rather than
-  // collapsing to noCell — every `List<T>` producer shares the one
-  // identity the rank ops and `[]` literal already use.
-  if (items.empty()) return core_.emptyListCell();
+  // Empty input is the structural nil, not a rendered "[]": the rank ops and
+  // a user string "[]" must stay distinguishable.
+  if (items.empty()) return core_.vlog().makeNil();
   return chainCells(core_.arena(),
                     items | std::views::transform([this](const CellValue &v) {
                       return valueCell(v);
@@ -781,7 +780,6 @@ VortexStdLib::createList(const std::vector<CellValue> &items,
 }
 
 CellRef VortexStdLib::createTermList(const std::vector<CellValue> &items) {
-  if (items.empty()) return core_.emptyListCell();
   const auto cells = items | std::views::transform([this](const CellValue &v) {
                        return valueCell(v);
                      }) |
@@ -792,10 +790,23 @@ CellRef VortexStdLib::createTermList(const std::vector<CellValue> &items) {
 bool VortexStdLib::isEmptyList(CellRef cell) const {
   if (cell == core_.emptyListCell()) return true;
   if (cell == noCell || !core_.arena().contains(cell)) return false;
-  const auto content = core_.render(cell);
+  // A term is held through a reference cell (vortex_lazy's held result), and
+  // a structural nil is such a term: follow the reference before asking, so a
+  // list's empty answer is not read as the text "[]".
+  if (const auto target = core_.referenceTarget(cell);
+      target && *target != cell)
+    return isEmptyList(*target);
+  return core_.vlog().isNil(cell);
+}
+
+bool VortexStdLib::isConsCell(CellRef cell) const {
+  if (cell == noCell || !core_.arena().contains(cell)) return false;
+  auto vlog          = core_.vlog();
+  const CellRef term = vlog.deref(cell);
+  const auto content = core_.render(term);
   return content && std::holds_alternative<std::string>(*content) &&
-         std::get<std::string>(*content) == "[]" &&
-         !core_.arena().linked(cell, core_.dims().grab, DimVector::POS);
+         std::get<std::string>(*content) == "." &&
+         vlog.argumentsOf(term).size() == 2;
 }
 
 std::optional<std::vector<CellValue>>
@@ -811,11 +822,13 @@ VortexStdLib::termElements(CellRef head) const {
   };
   if (head == noCell || !core_.arena().contains(head)) return std::nullopt;
   CellRef cursor = vlog.deref(head);
+  if (isEmptyList(cursor)) return std::vector<CellValue>{};
   if (!isCons(cursor)) return std::nullopt;
   std::vector<CellValue> items;
-  std::vector<CellRef> seen;
-  while (isCons(cursor) && !std::ranges::contains(seen, cursor)) {
-    seen.push_back(cursor);
+  std::unordered_set<CellRef> seen;
+  while (true) {
+    if (isEmptyList(cursor)) return items;
+    if (!isCons(cursor) || !seen.insert(cursor).second) return std::nullopt;
     const auto args    = vlog.argumentsOf(cursor);
     const CellRef each = vlog.deref(args[0]);
     // A nested list is the term itself, or the cell that references it.
@@ -825,19 +838,20 @@ VortexStdLib::termElements(CellRef head) const {
       items.push_back(core_.render(each).value_or(CellValue{}));
     cursor = vlog.deref(args[1]);
   }
-  return items;
 }
 
 std::vector<CellValue>
 VortexStdLib::rankElements(CellRef head, std::optional<DimRef> dim) const {
   // Three list shapes reach the list ops: VAgent's own lists are cons terms
-  // (`createTermList`, ending in a `[]` cell), the stdlib's lists head the
+  // (`createTermList`, ending in structural nil), the stdlib's lists head the
   // chain themselves (e0 -step→ e1…, `createList`/`pushBack`), and the
   // compiler's `[Cell]` and tuple literals hang a container head off the first
   // element — head -grab→ e0 then e0 -step→ e1… (`materialize`).
-  // Normalize all of them to the rendered element vector.
+  // Normalize all of them to the rendered element vector. An open or cyclic
+  // cons tail is not a list, so it yields no elements rather than a prefix.
   if (isEmptyList(head)) return {};
   if (auto terms = termElements(head)) return std::move(*terms);
+  if (isConsCell(head)) return {};
   std::vector<CellValue> items;
   const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
                        std::views::drop(1) | std::ranges::to<std::vector>();
@@ -855,9 +869,11 @@ VortexStdLib::rankElements(CellRef head, std::optional<DimRef> dim) const {
 
 std::vector<CellValue>
 VortexStdLib::listToVector(CellRef head, std::optional<DimRef> dim) const {
-  // The canonical empty cell has no rank — without this guard it would
-  // read as a one-element list of its own "[]" text.
+  // Structural nil has no rank. A user string "[]" does not have that role
+  // marker, so it remains an ordinary one-element rank value.
   if (isEmptyList(head)) return {};
+  if (isConsCell(head))
+    return termElements(head).value_or(std::vector<CellValue>{});
   return rank(core_.arena(), head, listDim(dim)) |
          std::views::transform([this](const CellRef cell) {
            return core_.render(cell).value();
@@ -867,9 +883,9 @@ VortexStdLib::listToVector(CellRef head, std::optional<DimRef> dim) const {
 
 void VortexStdLib::pushBack(CellRef head, const CellValue &val,
                             std::optional<DimRef> dim) {
-  // The canonical empty cell is immutable — appending to it awaits the
-  // copy-on-write `++` lowering; mutating it would corrupt every `[]`.
-  if (head == noCell || head == core_.emptyListCell()) return;
+  // Structural nil is immutable — appending to it awaits the copy-on-write
+  // `++` lowering; mutating it would corrupt every `[]`.
+  if (head == noCell || isEmptyList(head)) return;
   const DimRef linkDim = listDim(dim);
   zigzag::expectWritten(
       core_.arena().link(rankTail(core_.arena(), head, linkDim), linkDim,
@@ -878,7 +894,9 @@ void VortexStdLib::pushBack(CellRef head, const CellValue &val,
 
 std::size_t VortexStdLib::listLength(CellRef head,
                                      std::optional<DimRef> dim) const {
-  if (head == core_.emptyListCell()) return 0;
+  if (isEmptyList(head)) return 0;
+  if (isConsCell(head))
+    return termElements(head).value_or(std::vector<CellValue>{}).size();
   return static_cast<std::size_t>(
       std::ranges::distance(rank(core_.arena(), head, listDim(dim))));
 }
@@ -1485,7 +1503,7 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
   // append([H | T], L, [H | R]) :- append(T, L, R).
   {
     predAppend_       = createPredicate("append");
-    CellRef emptyList = core_.arena().makeCell("[]");
+    CellRef emptyList = core_.vlog().makeNil();
     CellRef l1        = makeVar();
     CellRef head1     = makeTerm("append", {emptyList, l1, l1});
     addClause(predAppend_, head1);
@@ -1506,7 +1524,7 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
   // length([_ | T], N) :- length(T, M), N is M + 1.
   {
     predLength_       = createPredicate("length");
-    CellRef emptyList = core_.arena().makeCell("[]");
+    CellRef emptyList = core_.vlog().makeNil();
     CellRef zero  = core_.arena().makeScalarCell(static_cast<std::int64_t>(0));
     CellRef head1 = makeTerm("length", {emptyList, zero});
     addClause(predLength_, head1);
@@ -2962,7 +2980,7 @@ CellRef VortexStdLib::makeList(std::initializer_list<CellRef> elements) {
 }
 
 CellRef VortexStdLib::makeList(std::span<const CellRef> elements) {
-  CellRef tail = core_.arena().makeCell("[]");
+  CellRef tail = core_.vlog().makeNil();
   for (unsigned int element : std::views::reverse(elements)) {
     tail = makeCons(element, tail);
   }

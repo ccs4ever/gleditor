@@ -966,8 +966,9 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
           .params = {{"idx", "Int"}},
           .vectors =
               {
-                  {{std::int64_t{1}}, true, CellValue{std::int64_t{60}}},
-                  {{std::int64_t{4}}, false, std::nullopt},
+                  {{std::int64_t{1}}, true, CellValue{std::int64_t{40}}},
+                  {{std::int64_t{4}}, true, CellValue{std::int64_t{70}}},
+                  {{std::int64_t{5}}, false, std::nullopt},
               },
       },
       {

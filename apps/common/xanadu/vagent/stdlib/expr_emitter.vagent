@@ -58,8 +58,7 @@ import std:zigzag as zz
 // arm, ident (post-resolve), if/block/let/static, field (base.name →
 // Find), and, in deferred fragment mode (EmitExprFrag), `s ? body` scan
 // (`Binary "?"` via ScanPush/ChoiceDepth/Choice/ScanPop/Cut),
-// type-directed `index` (#MAP_GET/StrSlice/#LIST_AT/#LIST_SLICE, or
-// #RANK_AT/#RANK_SLICE for a tuple, selected
+// type-directed `index` (#MAP_GET/StrSlice/#RANK_AT/#RANK_SLICE, selected
 // via the base node's `+d.values` type annotation; a miss fails),
 // `list`/`tuple`/`record`/`map` cell-graph construction (head-grab→step
 // rank materialization and #MAP_CREATE/#MAP_SET), `match` (literal,
@@ -1231,7 +1230,6 @@ agent ExprEmitter {
       "StrSlice" => 3
       "#RANGE_LIST" => 3
       "#RANK_SLICE" => 3
-      "#LIST_SLICE" => 3
       "#RANK_SIZE" => 1
       "#MAP_KEYS" => 1
       "#MAP_LEN" => 1
@@ -1319,7 +1317,6 @@ agent ExprEmitter {
       "ScanSubject" => "Str"
       "#RANGE_LIST" => "List"
       "#RANK_SLICE" => "List"
-      "#LIST_SLICE" => "List"
       "#RANK_TAIL" => "List"
       "#MAP_KEYS" => "List"
       "#MAP_CREATE" => "Map"
@@ -1384,7 +1381,7 @@ agent ExprEmitter {
     push_result()
   }
 
-  // A host answer that may be empty (#MAP_GET, #LIST_AT): #OPT_IS_SOME
+  // A host answer that may be empty (#MAP_GET, #RANK_AT): #OPT_IS_SOME
   // gates #OPT_UNWRAP against Fail, so a miss backtracks and a hit yields
   // the value itself (materialize.cpp's answerOrFail). The host ABI still
   // speaks Maybe; the language never sees it.
@@ -2651,6 +2648,34 @@ agent ExprEmitter {
     }
   }
 
+  // Emit one runtime op over already-evaluated operand cells and hand back
+  // its output. The caller sets the op's arity through emit_op_f's table.
+  def emit_runtime_op_f(erop: Str, era: Cell, erb: Cell, erc: Cell): Cell {
+    lres := era
+    rres := erb
+    xres3 := erc
+    opcname := erop
+    emit_op_f()
+    pop_result()
+    xpop
+  }
+
+  // VAgent's 1-based bound to the VM's 0-based bound, with from-end wrap:
+  // raw - 1 + (raw < 0) * (N + 1). Bool arithmetic is 0/1.
+  def normalize_bound_f(nb: Cell, nsz: Cell): Cell {
+    let nb_zero := make_cell(0)
+    let nb_one := make_cell(1)
+    let nbneg := emit_runtime_op_f("Lt", nb, nb_zero, nb_zero)
+    let nbnormal := emit_runtime_op_f("Sub", nb, nb_one, nb_zero)
+    let nbspan := emit_runtime_op_f("Add", nsz, nb_one, nb_zero)
+    let nbscaled := emit_runtime_op_f("Mul", nbneg, nbspan, nb_zero)
+    emit_runtime_op_f("Add", nbnormal, nbscaled, nb_zero)
+    // A member call in tail position leaves runSpine no scalar tail to
+    // hand back, so the helper's result would stay in its own xpop.
+    // Re-yield it here as this def's tail value.
+    xpop
+  }
+
   def emit_index_f(): () {
     let ix_bopt := link_of(in_node, "d.grab")
     let ix_bnode := ix_bopt
@@ -2705,18 +2730,26 @@ agent ExprEmitter {
     pop_result()
     let ixr_lov := xpop
     ctx_pop()
-    lres := ctxv
+    let ixr_basev := ctxv
     ctx_pop()
     let ixr_bty_s := zz.text_of(ctxv)
-    rres := ixr_lov
-    xres3 := ixr_hiv
-    // A list's bounds count from 0 (#LIST_SLICE, which fails out of range);
-    // a tuple's from 1.
-    opcname := if ixr_bty_s == "Str" then "StrSlice"
-               else if starts_with(ixr_bty_s, "Tuple") == 1 then "#RANK_SLICE"
-               else "#LIST_SLICE"
-    emit_op_f()
-    if opcname == "#LIST_SLICE" then {
+    if ixr_bty_s == "Str" then {
+      lres := ixr_basev
+      rres := ixr_lov
+      xres3 := ixr_hiv
+      opcname := "StrSlice"
+      emit_op_f()
+    } else {
+      let ixr_zero := make_cell(0)
+      let ixr_size := emit_runtime_op_f("#RANK_SIZE", ixr_basev,
+                                        ixr_zero, ixr_zero)
+      let ixr_nlo := normalize_bound_f(ixr_lov, ixr_size)
+      let ixr_nhi := normalize_bound_f(ixr_hiv, ixr_size)
+      lres := ixr_basev
+      rres := ixr_nlo
+      xres3 := ixr_nhi
+      opcname := "#RANK_SLICE"
+      emit_op_f()
       emit_answer_gate_f()
     }
   }
@@ -2732,18 +2765,35 @@ agent ExprEmitter {
     pop_result()
     let ixs_iv := xpop
     ctx_pop()
-    lres := ctxv
+    let ixs_basev := ctxv
     ctx_pop()
     let ixs_bty_s := zz.text_of(ctxv)
-    rres := ixs_iv
-    xres3 := ixs_iv
     let ixs_is_map := if starts_with(ixs_bty_s, "Map<") == 1 then 1
                       else if ixs_bty_s == "Map" then 1 else 0
-    // A list counts from 0 (#LIST_AT); a tuple's positions from 1 (#RANK_AT).
-    let ixs_is_tuple := starts_with(ixs_bty_s, "Tuple")
-    opcname := if ixs_is_map == 1 then "#MAP_GET" else (if ixs_bty_s == "Str" then "StrSlice" else (if ixs_is_tuple == 1 then "#RANK_AT" else "#LIST_AT"))
-    emit_op_f()
-    if opcname == "#MAP_GET" | opcname == "#RANK_AT" | opcname == "#LIST_AT" then {
+    // Map keys are not positions. Every sequence position is translated
+    // from VAgent's 1-based surface to the VM's 0-based #RANK_AT.
+    if ixs_is_map == 1 then {
+      lres := ixs_basev
+      rres := ixs_iv
+      xres3 := ixs_iv
+      opcname := "#MAP_GET"
+      emit_op_f()
+      emit_answer_gate_f()
+    } else if ixs_bty_s == "Str" then {
+      lres := ixs_basev
+      rres := ixs_iv
+      xres3 := ixs_iv
+      opcname := "StrSlice"
+      emit_op_f()
+    } else {
+      let ixs_one := make_cell(1)
+      let ixs_z := make_cell(0)
+      let ixs_zero := emit_runtime_op_f("Sub", ixs_iv, ixs_one, ixs_z)
+      lres := ixs_basev
+      rres := ixs_zero
+      xres3 := ixs_zero
+      opcname := "#RANK_AT"
+      emit_op_f()
       emit_answer_gate_f()
     }
     if opcname == "#MAP_HAS" then {
@@ -2802,6 +2852,7 @@ agent ExprEmitter {
       emit_list_step()
       if ls_cons == 1 then {
         let ls_nil := make_cell("[]")
+        let ls_mark := set_link(ls_nil, "d.nil", ls_nil)
         frtin := ls_nil
         track_f()
         let ls_ln := set_link(ls_tail, "d.step", ls_nil)
@@ -3556,7 +3607,7 @@ agent ExprEmitter {
       ctxv := pt_subj
       ctx_push()
       pt_cur := ptt_first
-      pt_idx := 1
+      pt_idx := 0
       emit_pat_tuple_step()
       ctx_pop()
       pt_subj := ctxv
@@ -3684,7 +3735,7 @@ agent ExprEmitter {
       ctxv := pt_subj
       ctx_push()
       pt_cur := ptls_first
-      pt_idx := 1
+      pt_idx := 0
       emit_pat_list_elems()
       ctx_pop()
       pt_subj := ctxv
@@ -3713,7 +3764,7 @@ agent ExprEmitter {
   }
 
   def emit_pat_list_spread(): () {
-    let ptsp_fc := make_cell(pt_idx - 1)
+    let ptsp_fc := make_cell(pt_idx)
     let ptsp_tl := make_cell(0)
     let ptsp_topopt := mint_op("#RANK_TAIL")
     let ptsp_top := ptsp_topopt | agent_cell()
@@ -4251,7 +4302,8 @@ agent ExprEmitter {
     pop_result()
     opcname := value_of(xpop)
     emit_op_f()
-    if opcname == "#MAP_GET" | opcname == "#RANK_AT" | opcname == "#LIST_AT" | opcname == "#LIST_SLICE" then {
+    if opcname == "#MAP_GET" | opcname == "#RANK_AT" |
+       opcname == "#RANK_SLICE" then {
       emit_answer_gate_f()
     }
     if opcname == "#MAP_HAS" then {

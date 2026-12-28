@@ -2558,6 +2558,34 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return out;
   }
 
+  /// The values of @p value where a Stream formal takes a list: the elements
+  /// of a cons list, or the one value anything else is. Structural nil is no
+  /// values. This is the ABI's counterpart of the compilers' list marshalling,
+  /// so a direct call reads a list the same way a language does.
+  [[nodiscard]] std::optional<std::vector<CellValue>>
+  streamItems(VortexCore &core, const CellRef cell) {
+    auto vlog   = core.vlog();
+    auto &arena = core.arena();
+    const auto at = [&](const CellRef ref) { return vlog.deref(ref); };
+    std::vector<CellValue> items;
+    std::unordered_set<CellRef> seen;
+    CellRef cursor = at(cell);
+    while (arena.contains(cursor)) {
+      if (vlog.isNil(cursor) || cursor == core.emptyListCell()) return items;
+      const auto head = arena.linked(cursor, core.dims().grab, DimVector::POS);
+      if (!head || arena.textOf(cursor) != ".") {
+        items.push_back(CellReference{cursor});
+        return items;
+      }
+      if (!seen.insert(cursor).second) return std::nullopt;
+      items.push_back(CellReference{at(*head)});
+      const auto next = arena.linked(*head, core.dims().step, DimVector::POS);
+      if (!next) return std::nullopt;
+      cursor = at(*next);
+    }
+    return std::nullopt;
+  }
+
   /// One InvokeFrame naming the descriptor and one operand per argument
   /// port, its result slots fresh, then a Halt of its own.
   [[nodiscard]] Trampoline frameTrampoline(const CallableRecord &callee,
@@ -2566,8 +2594,23 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     const auto frame = vm().frameDescriptor(callee.entry);
     if (!frame) throw std::runtime_error(frame.error().message);
     std::vector<CellRef> inputs{callee.entry};
-    for (std::size_t i = 0; i < frame->argumentPorts.size(); ++i)
-      inputs.push_back(portOperand(t, actuals.perFormal[i]));
+    for (std::size_t i = 0; i < frame->argumentPorts.size(); ++i) {
+      const auto &given = actuals.perFormal[i];
+      // A Stream formal takes a list's values. A host call passes one Value,
+      // so a reference to a cons list (or structural nil) is expanded here
+      // exactly as a language compiler marshals it; anything else is the one
+      // value it is.
+      if (frame->argumentPorts[i].kind == FramePortKind::Stream &&
+          given.size() == 1) {
+        if (const auto *ref = std::get_if<CellReference>(&given.front())) {
+          if (auto items = streamItems(core(), ref->cell)) {
+            inputs.push_back(portOperand(t, *items));
+            continue;
+          }
+        }
+      }
+      inputs.push_back(portOperand(t, given));
+    }
     for (std::size_t i = 0; i < frame->resultPorts.size(); ++i)
       t.results.push_back(keep(t, arena().makeCell()));
     append(t, OpcodeKind::InvokeFrame, inputs, t.results);

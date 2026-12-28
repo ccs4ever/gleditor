@@ -5571,9 +5571,9 @@ TEST(VagentExecutorTest,
     return arena.asInt64(*val).value_or(-1);
   };
 
-  // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #LIST_AT /
-  // #LIST_SLICE (counted from 0), Map<Str, Int> -> #MAP_GET, plus
-  // descriptor metadata.
+  // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #RANK_AT /
+  // #RANK_SLICE (VAgent 1-based, VM 0-based), Map<Str, Int> -> #MAP_GET,
+  // plus descriptor metadata.
   {
     const CellRef pS = makeParam("s", "Str");
     auto r1          = parseSourceToR1(arena, core, "s[2]");
@@ -5615,7 +5615,7 @@ TEST(VagentExecutorTest,
     EXPECT_EQ(std::get<std::string>(*out.result), "ell");
   }
   {
-    auto r1 = parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[1] }");
+    auto r1 = parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[2] }");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;
@@ -5624,7 +5624,7 @@ TEST(VagentExecutorTest,
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    EXPECT_TRUE(hasNamedOp(*em.head, "#LIST_AT"));
+    EXPECT_TRUE(hasNamedOp(*em.head, "#RANK_AT"));
     EXPECT_EQ(descResultType(*em.head), "Int");
 
     auto out = meta.runFragment(*em.head, {});
@@ -5634,7 +5634,7 @@ TEST(VagentExecutorTest,
   }
   {
     auto r1 =
-        parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[1..2] }");
+        parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[2..3] }");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;
@@ -5643,7 +5643,7 @@ TEST(VagentExecutorTest,
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    EXPECT_TRUE(hasNamedOp(*em.head, "#LIST_SLICE"));
+    EXPECT_TRUE(hasNamedOp(*em.head, "#RANK_SLICE"));
     EXPECT_EQ(descResultType(*em.head), "List<Int>");
 
     auto out = meta.runFragment(*em.head, {});
@@ -5890,7 +5890,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
         arena, core,
         "{ let xs := [10, 20, 30]; "
         "let m := Map { \"x\": 41 }; "
-        "(match xs with { [a, ...rest] => a + rest[0]; _ => 0 }) + "
+        "(match xs with { [a, ...rest] => a + rest[1]; _ => 0 }) + "
         "(m[\"x\"] + 1 | -1) + "
         "(m[\"missing\"] + 1 | -1) }");
     ASSERT_TRUE(r1.has_value()) << r1.error();
@@ -5907,9 +5907,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     EXPECT_EQ(intOf(*out.result), 71);
   }
 
-  // 5. `cells` literal path anchored at home (`List<Cell>` indexed at 0).
+  // 5. `cells` literal path anchored at home (`List<Cell>` indexed from 1).
   {
-    auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[0]");
+    auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[1]");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;
@@ -15660,8 +15660,8 @@ TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
 
 TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
   // Index dispatch needs the base type: sig params carry it, literal
-  // bases infer it. xs[0] on List<Int> → #RANK_AT, s[1..3] on Str →
-  // StrSlice with the .. bounds verbatim, [1,2][0] infers List.
+  // bases infer it. xs[1] on List<Int> → #RANK_AT, s[1..3] on Str →
+  // StrSlice with the .. bounds verbatim, [1,2][1] infers List.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
   const auto host = h.lower("agent Host {}");
@@ -15677,7 +15677,7 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
                             "tok\tKeyword\treturn\n"
                             "tok\tIdentifier\txs\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "frag\t1\tdecl.fn\tg\t-\n"
@@ -15700,7 +15700,7 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
                             "tok\tInteger\t2\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t3\n";
@@ -15718,7 +15718,7 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
 
 TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
   // `let p := x + 1` binds p to an Add result — Binary roots infer no
-  // type and aren't aliases — so p[0] refuses rather than guess
+  // type and aren't aliases — so p[1] refuses rather than guess
   // between #RANK_AT/#MAP_GET/StrSlice.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
@@ -15740,7 +15740,7 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
                             "tok\tNewline\t\n"
                             "tok\tIdentifier\tp\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t1\n";
@@ -15754,7 +15754,7 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
 
 TEST(VagentExecutorTest, StagedMaterializeLetTypePropagation) {
   // `let p := xs` aliases the param's type head; `let q : List < Int >
-  // := xs` carries the declared annotation. Both feed p[0]/q[1] →
+  // := xs` carries the declared annotation. Both feed p[1]/q[2] →
   // #RANK_AT under #ADD — before this, aliases stayed untyped.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
@@ -15783,12 +15783,12 @@ TEST(VagentExecutorTest, StagedMaterializeLetTypePropagation) {
                             "tok\tNewline\t\n"
                             "tok\tIdentifier\tp\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "op\t0\t#ADD\t+\n"
                             "tok\tIdentifier\tq\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t1\n"
+                            "tok\tInteger\t2\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t1\n";

@@ -647,7 +647,11 @@ CellRef ScopeCodec::materialize(const ScopeValue &value,
     case ScopeType::Cursor:
       invalid(ScopedRefusal::TypeMismatch, "Cursor cannot be published");
     case ScopeType::List: {
-      root       = v.content ? restoreContent(*v.content) : a.makeCell("[]");
+      if (v.children.empty() && !v.content) {
+        root = core_.vlog().makeNil();
+        break;
+      }
+      root       = v.content ? restoreContent(*v.content) : a.makeCell();
       auto tail  = root;
       bool first = true;
       for (auto child : v.children) {

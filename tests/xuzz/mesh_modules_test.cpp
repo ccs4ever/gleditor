@@ -99,7 +99,7 @@ TEST_F(MeshModulesTest, ACompoundViconResultCrossesWhole) {
 TEST_F(MeshModulesTest, AnUnsetVariableIsNotAnEmptyText) {
   const auto answer =
       ask(Frontend::Vagent, "module app:vars\nagent Vars {\n"
-                            "  var unset: Opt<Str> := none\n"
+                            "  var unset: Str := none\n"
                             "  var empty: Str := \"\"\n"
                             "  on Initialize { empty := \"\" }\n}\n");
   EXPECT_EQ(answer, "unset empty=");

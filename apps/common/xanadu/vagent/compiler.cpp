@@ -624,6 +624,33 @@ private:
     return it != kMethods.end() ? &it->second : nullptr;
   }
 
+  static bool literalZero(const Expr &expression) {
+    if (expression.kind == ExprKind::Unary && expression.text == "-" &&
+        !expression.children.empty())
+      return literalZero(*expression.children.front());
+    if (expression.kind != ExprKind::Integer) return false;
+    auto spelling = expression.text;
+    std::erase(spelling, '_');
+    std::string_view digits = spelling;
+    int radix               = 10;
+    if (digits.starts_with("0x") || digits.starts_with("0X")) {
+      digits.remove_prefix(2);
+      radix = 16;
+    }
+    std::uint64_t value{};
+    const auto parsed = std::from_chars(
+        digits.data(), digits.data() + digits.size(), value, radix);
+    return parsed.ec == std::errc{} &&
+           parsed.ptr == digits.data() + digits.size() && value == 0;
+  }
+  static bool negativeIntegerLiteral(const Expr &expression) {
+    if (expression.kind != ExprKind::Unary || expression.text != "-" ||
+        expression.children.empty())
+      return false;
+    const auto &operand = *expression.children.front();
+    return operand.kind == ExprKind::Integer && !literalZero(operand);
+  }
+
   static std::uint64_t magnitude(const Expr &expression) {
     auto spelling = expression.text;
     std::erase(spelling, '_');
@@ -2183,19 +2210,19 @@ private:
              "a residual splice reached lowering; the expand stage "
              "substitutes every splice before compile");
     case ExprKind::Index: {
-      // `base[i]`: a list counts from 0 and fails for a negative index or one
-      // past the end; a Str counts from 1 (a literal 0 is a static error, never
-      // a run-time fault); a Map is read by key, Opt<V> by the checker.
+      // `base[i]`: every positional collection counts from 1 and fails for a
+      // negative index or one past the end; a literal 0 is a static error,
+      // never a run-time fault. A Map is read by key, Opt<V> by the checker.
       arity(2);
       const auto &base  = *expression.children[0];
       const auto &index = *expression.children[1];
       // `coll[start..end]` — a two-child Range index is a slice: preflight
       // the bounds as Int and keep the container's type (Str→Str,
       // List<T>→the same List<T>); the Range node is consumed as bounds,
-      // never emitted as a value. emitIndex lowers Str to StrSlice (1-based,
-      // inclusive, from-end wrap) and a list to #LIST_SLICE (0-based,
-      // inclusive, no wrap). Map/tuple slicing still refuse, matching the
-      // checker.
+      // never emitted as a value. emitIndex lowers Str to StrSlice and a list
+      // to #RANK_SLICE. Both VAgent intervals are 1-based inclusive with
+      // from-end wrap, translated to the VM's 0-based operands. Map/tuple
+      // slicing still refuse, matching the checker.
       if (index.kind == ExprKind::Range && index.children.size() == 2) {
         const auto baseType = preflight(base, false, depth + 1, pure);
         if (baseType != Scalar::Str && baseType != Scalar::List)
@@ -2233,6 +2260,12 @@ private:
         resultTypes_[&expression] = baseTypeName.arguments[1];
         type = scalarType(baseTypeName.arguments[1]).value_or(Scalar::Any);
       } else if (baseType == Scalar::CellList || baseType == Scalar::List) {
+        if (literalZero(index))
+          refuse(index, DiagnosticCode::InvalidPosition,
+                 "Index 0 is invalid in 1-based indexing; indices start at 1");
+        if (negativeIntegerLiteral(index))
+          refuse(index, DiagnosticCode::InvalidPosition,
+                 "negative list indices do not wrap; indices start at 1");
         if (indexType != Scalar::Int && indexType != Scalar::Bottom)
           refuse(index, DiagnosticCode::TypeMismatch,
                  "list index requires an Int");
@@ -2243,7 +2276,7 @@ private:
         if (*element != kAnyElement) resultTypes_[&expression] = *element;
         type = elementType(*element);
       } else if (baseType == Scalar::Str) {
-        if (index.kind == ExprKind::Integer && magnitude(index) == 0)
+        if (literalZero(index))
           refuse(index, DiagnosticCode::InvalidPosition,
                  "Index 0 is invalid in 1-based indexing; indices start at 1");
         if (indexType != Scalar::Int && indexType != Scalar::Bottom)
@@ -2808,6 +2841,20 @@ private:
     spin(op, jump(continuation));
     return op;
   }
+  /// A foreign Bool is an Int here, 1 for true and 0 for false. Add reads a
+  /// Bool as its number, so adding integer 0 converts the cell's kind.
+  CellRef foreignBoolAsInt(const CellRef value, const CellRef output,
+                           const CellRef continuation) {
+    return arithmetic(OpcodeKind::Add, value, cells_->zero, output,
+                      continuation);
+  }
+  /// An Int 0/1 an agent passes where the ABI takes a Bool. Neq yields the
+  /// Bool scalar the signature check admits.
+  CellRef intAsForeignBool(const CellRef value, const CellRef output,
+                           const CellRef continuation) {
+    return arithmetic(OpcodeKind::Neq, value, cells_->zero, output,
+                      continuation);
+  }
   CellRef unaryOp(OpcodeKind kind, CellRef input, CellRef output,
                   CellRef continuation) {
     const auto op = mint(kind);
@@ -3201,8 +3248,8 @@ private:
       return emitFieldPatternTests(subject, fields, entry, next);
     }
     case ExprKind::TuplePattern: {
-      // `(p0, …, pn)` — position i reads through #RANK_AT's 1-based
-      // positional access on the sequence's rank; the reads chain
+      // `(p0, …, pn)` — surface position i + 1 reads through #RANK_AT's
+      // 0-based positional access on the sequence's rank; the reads chain
       // ahead of the test chain exactly like the record fields do.
       const std::size_t n = pattern.children.size();
       if (n == 0) return entry;
@@ -3216,15 +3263,17 @@ private:
       CellRef cursor = tests;
       for (std::size_t i = n; i-- > 0;)
         cursor = hostCall("#RANK_AT",
-                          {subject, scalar(static_cast<std::int64_t>(i + 1))},
+                          {subject, scalar(static_cast<std::int64_t>(i))},
                           temps[i], cursor);
       return cursor;
     }
     case ExprKind::ListPattern: {
       // `[p0, …, pn]` needs #RANK_SIZE == n; `[p0, …, pn, ...rest]`
       // relaxes the gate to >= n and binds the tail through #RANK_TAIL
-      // as a fresh List<T>. Either way a short list falls through to
-      // `next` without binding partial variables.
+      // as a fresh List<T>. The surface positions are 1-based; #RANK_AT takes
+      // the 0-based slot i and #RANK_TAIL drops the 0-based count `fixed`.
+      // A short list falls through to `next` without binding partial
+      // variables.
       std::size_t fixed       = pattern.children.size();
       bool hasSpread          = false;
       const Expr *spreadInner = nullptr;
@@ -3260,7 +3309,7 @@ private:
                           tailTemp, cursor);
       for (std::size_t i = fixed; i-- > 0;)
         cursor = hostCall("#RANK_AT",
-                          {subject, scalar(static_cast<std::int64_t>(i + 1))},
+                          {subject, scalar(static_cast<std::int64_t>(i))},
                           temps[i], cursor);
       const auto size   = temporary();
       const auto sizeOk = temporary();
@@ -4842,11 +4891,13 @@ private:
                                           : literalValue(*item).has_value();
     });
   }
-  /// The term of a list of literals, which every run of the code reads.
+  /// The term of a list of literals, which every run of the code reads. Its
+  /// tail is structural nil, never a bare `[]` string: the list ops tell the
+  /// empty list structurally, so a user string "[]" stays an element.
   CellRef literalList(const Expr &expression) {
     auto &arena  = core_.arena();
     auto vlog    = core_.vlog();
-    CellRef list = arena.makeCell("[]");
+    CellRef list = vlog.makeNil();
     for (const auto &item : std::views::reverse(expression.children)) {
       const auto element =
           item->kind == ExprKind::List
@@ -4927,7 +4978,7 @@ private:
   }
 
   /// The value @p answer holds, or failure where it holds the canonical none
-  /// cell: how a read of a host answer that may be empty (#MAP_GET, #LIST_AT)
+  /// cell: how a read of a host answer that may be empty (#MAP_GET, #RANK_AT)
   /// lowers.
   CellRef answerOrFail(CellRef answer, CellRef output, CellRef continuation) {
     const auto isSome = temporary();
@@ -4938,9 +4989,10 @@ private:
 
   // `base[i]`: a Map is read by key through std:map's d.left/d.right descent
   // (#MAP_GET, never #FIND, which is named-member lookup); a Str through
-  // StrSlice's closed [k,k] interval, counted from 1; a list counted from 0,
-  // where only the spine up to the element is evaluated, and then the element.
-  // A list index fails for a negative index and past the end.
+  // StrSlice's closed [k,k] interval; every sequence through #RANK_AT. VAgent
+  // counts positions from 1, so a sequence operand is translated to the VM's
+  // 0-based position. A sequence index fails for a negative index and past
+  // the end.
   CellRef emitIndex(const Expr &expression, CellRef output,
                     CellRef continuation) {
     using zigzag::vortex::lazyHeldOperand;
@@ -4989,47 +5041,71 @@ private:
       return emit(base, strCell, emit(index, idxCell, op));
     }
     const auto held = temporary();
+    // VAgent's surface positions are 1-based; the VM's #RANK_AT/#RANK_SLICE
+    // operands are 0-based. `normalizeBound` applies the frontend's from-end
+    // wrap first: a negative 1-based bound k names N+1+k, which is N+k as a
+    // 0-based slot; a positive bound k names slot k-1. A bound outside the
+    // list fails in the host op, and `hi == lo-1` yields the empty list.
+    const auto one            = scalar(std::int64_t{1});
+    const auto zero           = scalar(std::int64_t{0});
+    const auto normalizeBound = [&](const CellRef raw, const CellRef size,
+                                    const CellRef out, const CellRef next) {
+      const auto negative = temporary();
+      const auto normal   = temporary();
+      const auto span     = temporary();
+      const auto scaled   = temporary();
+      CellRef step = arithmetic(OpcodeKind::Add, normal, scaled, out, next);
+      step         = arithmetic(OpcodeKind::Mul, negative, span, scaled, step);
+      step         = arithmetic(OpcodeKind::Add, size, one, span, step);
+      step         = arithmetic(OpcodeKind::Sub, raw, one, normal, step);
+      return arithmetic(OpcodeKind::Lt, raw, zero, negative, step);
+    };
     // `list[start..end]`: a two-child Range index is a slice. No scalar
-    // opcode walks a subrange, so it lowers to the #LIST_SLICE host op: the
-    // elements from start to end, both counted from 0 and both included, as a
-    // list of their own. It has no negative wrap; an index outside the list
-    // fails, and `end == start - 1` is the empty list.
+    // opcode walks a subrange, so it lowers to the #RANK_SLICE host op with
+    // both bounds translated to the VM's 0-based inclusive interval.
     if (index.kind == ExprKind::Range && index.children.size() == 2) {
       const auto listCell = temporary();
+      const auto rawLo    = temporary();
+      const auto rawHi    = temporary();
+      const auto size     = temporary();
       const auto loCell   = temporary();
       const auto hiCell   = temporary();
       const auto answer   = temporary();
       const auto op =
-          hostCall("#LIST_SLICE", {listCell, loCell, hiCell}, answer,
+          hostCall("#RANK_SLICE", {listCell, loCell, hiCell}, answer,
                    answerOrFail(answer, output, continuation));
+      const auto normalizeHi = normalizeBound(rawHi, size, hiCell, op);
+      const auto normalizeLo = normalizeBound(rawLo, size, loCell, normalizeHi);
+      const auto measure =
+          hostCall("#RANK_SIZE", {listCell}, size, normalizeLo);
       return emit(base, held,
                   forceDeep(held, listCell, kHeld,
-                            emit(*index.children[0], loCell,
-                                 emit(*index.children[1], hiCell, op))));
+                            emit(*index.children[0], rawLo,
+                                 emit(*index.children[1], rawHi, measure))));
     }
     const auto idx  = temporary();
-    const auto left = temporary();
+    const auto zeroBased = temporary();
+    const auto answer    = temporary();
+    // The host op operand is the resolved cell head for a [Cell] rank and the
+    // forced list cell for a cons-term list. The former is read without
+    // ForceDeep: its elements are cells, not lazy values.
     if (baseT == Scalar::CellList) {
-      const auto item  = temporary();
-      const auto atEnd = temporary();
-      const auto below = temporary();
-      const auto fewer = temporary();
-      const auto head  = mint(OpcodeKind::Nop);
-      spin(head,
-           arithmetic(
-               OpcodeKind::Eq, left, cells_->zero, atEnd,
-               gate(atEnd, copy(output, item, continuation),
-                    arithmetic(OpcodeKind::Sub, left, scalar(std::int64_t{1}),
-                               fewer,
-                               copy(left, fewer,
-                                    nextCell(item, head, cells_->fail))))));
-      const auto start = arithmetic(
-          OpcodeKind::Lt, idx, cells_->zero, below,
-          gate(below, cells_->fail,
-               copy(left, idx,
-                    firstOf(rankHead(base, held), item, head, cells_->fail))));
-      return emitRank(base, held, emit(index, idx, start));
+      // A [Cell] rank's head is a cell, not a value held in one. The host op
+      // receives rendered operands, so pass it through a reference cell;
+      // otherwise its text would arrive and name no cell.
+      const auto listRef = temporary();
+      const auto at      = hostCall("#RANK_AT", {listRef, zeroBased}, answer,
+                                    answerOrFail(answer, output, continuation));
+      const auto position =
+          arithmetic(OpcodeKind::Sub, idx, one, zeroBased, at);
+      return emitRank(base, held,
+                      emitReference(rankHead(base, held), listRef,
+                                    emit(index, idx, position)));
     }
+    // A cons-term list may be lazy and may have no end, so only the spine up
+    // to the wanted element is forced, one layer at a time. #RANK_AT would
+    // take the whole list first, which an endless one never finishes.
+    const auto left  = temporary();
     const auto list  = temporary();
     const auto item  = temporary();
     const auto rest  = temporary();
@@ -5040,19 +5116,22 @@ private:
         force(item, output, lazyHeldOperand | lazyHeldResult, continuation);
     const auto head   = mint(OpcodeKind::Nop);
     const auto onward = arithmetic(
-        OpcodeKind::Sub, left, scalar(std::int64_t{1}), fewer,
+        OpcodeKind::Sub, left, one, fewer,
         copy(left, fewer,
              follow(item, core_.dims().step, "d.step", rest,
                     force(rest, list, lazyHeldOperand, head), cells_->fail)));
     spin(head, firstOf(list, item,
-                       arithmetic(OpcodeKind::Eq, left, cells_->zero, atEnd,
+                       arithmetic(OpcodeKind::Eq, left, zero, atEnd,
                                   gate(atEnd, take, onward)),
                        cells_->fail));
     const auto start = arithmetic(
-        OpcodeKind::Lt, idx, cells_->zero, below,
+        OpcodeKind::Lt, zeroBased, zero, below,
         gate(below, cells_->fail,
-             copy(left, idx, force(held, list, lazyHeldOperand, head))));
-    return emit(base, held, emit(index, idx, start));
+             copy(left, zeroBased,
+                  force(held, list, lazyHeldOperand, head))));
+    const auto position =
+        arithmetic(OpcodeKind::Sub, idx, one, zeroBased, start);
+    return emit(base, held, emit(index, idx, position));
   }
 
   // The loop bindings of a `for`: see forBindings_.
@@ -5282,6 +5361,23 @@ private:
     // passes every argument, so the call's own count picks it.
     const auto &target = importOf(callee.text)->forArguments(argCount);
     const auto &link   = target.link;
+    // The ABI may call a value Bool. VAgent has no Bool: a direct one is an
+    // Int 0/1 at this boundary, converted on the way in and on the way out.
+    const auto foreign = foreignSignature(core_, target);
+    std::vector<bool> boolArgument(argCount, false);
+    for (std::size_t i = 0; i < argCount; ++i) {
+      if (target.signature && i < target.signature->parameters.size())
+        boolArgument[i] = target.signature->parameters[i].type.kind ==
+                          abi::SignatureType::Kind::Bool;
+      else if (i < foreign.boolParameters.size())
+        boolArgument[i] = foreign.boolParameters[i];
+    }
+    const bool boolAnswer =
+        target.signature
+            ? target.signature->answer.kind == abi::SignatureType::Kind::Bool
+            : foreign.boolResult;
+    const bool answerAsInt =
+        boolAnswer && types_.at(&expression) == Scalar::Int;
     if (!fragments_->linkSites)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a call of the import '" + std::string(callee.text) +
@@ -5337,6 +5433,15 @@ private:
         });
     const auto received = [&](const CellRef value, const CellRef next) {
       const bool cell = types_.at(&expression) == Scalar::Cell;
+      // A direct foreign Bool answer is an Int here. Force a lazy answer
+      // first, then convert its truth to 1/0.
+      if (answerAsInt) {
+        const auto raw = lazy && !cell ? temporary() : value;
+        const auto converted = foreignBoolAsInt(raw, output, next);
+        if (raw == value) return converted;
+        return takesFunction ? forceWhole(value, raw, kHeld, converted)
+                             : force(value, raw, kHeld, converted);
+      }
       if (whole || (lazy && !cell))
         return takesFunction ? forceWhole(value, output, kHeld, next)
                              : force(value, output, kHeld, next);
@@ -5390,11 +5495,31 @@ private:
       bindOut(after, iterator);
       spin(after, next);
     }
+    // A lazy answer may keep an argument after the call, when the cell it was
+    // evaluated into may hold another. A predicate keeps terms, so only one
+    // passed unevaluated needs a cell of its own. A Cell names one already.
+    const auto ownsCell = [&](const std::size_t i) {
+      const Expr *const argument = expression.children[i + 1].get();
+      if (cellPorts[i] || (link.predicate() && isOpenArgument(*argument)) ||
+          passedImports_.contains(argument) ||
+          types_.at(argument) == Scalar::Cell)
+        return false;
+      return lazy || (link.takesLazy(i) &&
+                      (!link.predicate() || passed_.contains(argument)));
+    };
     std::vector<CellRef> argTemps;
+    // The value actually passed: a Bool argument's converted cell, a lazy
+    // argument's owned cell, or the argument's own temporary.
+    std::vector<CellRef> given;
     std::vector<CellRef> actuals;
     for (std::size_t i = 0; i < argCount; ++i) {
       argTemps.push_back(temporary());
-      actuals.push_back(cellPorts[i] ? argTemps.back() : temporary());
+      const auto raw = argTemps.back();
+      const auto value = boolArgument[i] || (!cellPorts[i] && ownsCell(i))
+                             ? temporary()
+                             : raw;
+      given.push_back(value);
+      actuals.push_back(cellPorts[i] ? value : temporary());
     }
     const auto call = mint(target.local ? OpcodeKind::InvokeFrame
                                         : OpcodeKind::LinkedCallEach);
@@ -5434,30 +5559,31 @@ private:
     };
     if (streamAnswer) clear(answer);
     if (context) clear(*context);
-    // A lazy answer may keep an argument after the call, when the cell it was
-    // evaluated into may hold another. A predicate keeps terms, so only one
-    // passed unevaluated needs a cell of its own. A Cell names one already.
-    const auto ownsCell = [&](const std::size_t i) {
-      const Expr *const argument = expression.children[i + 1].get();
-      if (cellPorts[i] || (link.predicate() && isOpenArgument(*argument)) ||
-          passedImports_.contains(argument) ||
-          types_.at(argument) == Scalar::Cell)
-        return false;
-      return lazy || (link.takesLazy(i) &&
-                      (!link.predicate() || passed_.contains(argument)));
-    };
     for (std::size_t i = argCount; i-- > 0;) {
       if (cellPorts[i]) continue;
-      const auto kept   = ownsCell(i) ? temporary() : argTemps[i];
       const auto append = mint(OpcodeKind::StreamAppend);
-      bindIn(append, kept);
+      bindIn(append, given[i]);
       bindOut(append, actuals[i]);
       spin(append, tail);
       tail = append;
-      if (kept != argTemps[i])
-        tail = force(argTemps[i], kept,
-                     zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep,
+      if (boolArgument[i]) {
+        if (ownsCell(i)) {
+          // Evaluate a lazy argument, then convert it before the append.
+          const auto raw = temporary();
+          tail = intAsForeignBool(raw, given[i], tail);
+          tail = force(argTemps[i], raw,
+                       zigzag::vortex::lazyHeldOperand |
+                           zigzag::vortex::lazyKeep,
+                       tail);
+        } else {
+          tail = intAsForeignBool(argTemps[i], given[i], tail);
+        }
+      } else if (given[i] != argTemps[i]) {
+        tail = force(argTemps[i], given[i],
+                     zigzag::vortex::lazyHeldOperand |
+                         zigzag::vortex::lazyKeep,
                      tail);
+      }
       clear(actuals[i]);
     }
     if (undone) tail = collect(undone->first, 1, undone->second, tail);
@@ -5470,9 +5596,13 @@ private:
         continue;
       }
       if (!link.predicate() || !isOpenArgument(argument)) {
-        // A list in a cell of its own goes on as it is.
-        tail = ownsCell(i) ? emit(argument, argTemps[i], tail)
-                           : emitActual(argument, argTemps[i], tail);
+        // A list in a cell of its own goes on as it is. A Bool argument goes
+        // through its Int-to-Bool conversion before the call.
+        CellRef next = tail;
+        if (boolArgument[i] && cellPorts[i])
+          next = intAsForeignBool(argTemps[i], given[i], next);
+        tail = ownsCell(i) ? emit(argument, argTemps[i], next)
+                           : emitActual(argument, argTemps[i], next);
         continue;
       }
       const auto open = mint(OpcodeKind::MakeVar);

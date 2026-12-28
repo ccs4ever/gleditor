@@ -68,7 +68,7 @@ std::expected<CellRef, EvalError> Compiler::toVlogTerm(const ValuePtr &value) {
       if (w.args.size() < w.ctorArity)
         return refusal("the partial constructor " + w.tag +
                        " has no Vlog term");
-      if (w.tag == "Nil") return arena.makeCell("[]");
+      if (w.tag == "Nil") return vlog.makeNil();
       if (w.tag == "True" || w.tag == "False")
         return arena.makeCell(w.tag == "True" ? "true" : "false");
       std::vector<CellRef> args;
@@ -124,6 +124,8 @@ std::expected<ValuePtr, EvalError> Compiler::fromVlogTerm(const CellRef term) {
     const CellRef cell = vlog.deref(ref);
     if (vlog.isUnbound(cell))
       return refusal("an unbound variable has no VLACE value");
+    if (vlog.isNil(cell) || cell == core_.emptyListCell())
+      return construct("Nil", {});
     const auto args = vlog.argumentsOf(cell);
     if (args.empty()) {
       const auto content = core_.render(cell);
@@ -136,7 +138,6 @@ std::expected<ValuePtr, EvalError> Compiler::fromVlogTerm(const CellRef term) {
                           std::is_same_v<T, bool>) {
               return arena.makeScalarCell(held);
             } else if constexpr (std::is_same_v<T, std::string>) {
-              if (held == "[]") return construct("Nil", {});
               if (held == "true" || held == "false")
                 return arena.makeScalarCell(held == "true");
               return arena.makeCell(held);

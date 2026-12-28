@@ -172,12 +172,21 @@ void RoutineAssembler::chain(const CellRef instruction) {
   tail_ = instruction;
 }
 
+CellRef RoutineAssembler::namedOp(const std::string_view name,
+                                  const OpcodeKind kind,
+                             const std::span<const CellRef> inputs,
+                             const std::span<const CellRef> outputs) {
+  const CellRef made = instructions_.emplace_back(vm_.mintOpcode(kind, name));
+  for (const CellRef input : inputs) core_.bindInput(made, input);
+  for (const CellRef output : outputs) core_.bindOutput(made, output);
+  chain(made);
+  return made;
+}
+
 CellRef RoutineAssembler::op(const OpcodeKind kind,
                              const std::span<const CellRef> inputs,
                              const std::span<const CellRef> outputs) {
-  const CellRef made = emit(kind, inputs, outputs);
-  chain(made);
-  return made;
+  return namedOp(name_, kind, inputs, outputs);
 }
 
 RoutineAssembler::Label RoutineAssembler::label() {
@@ -204,6 +213,23 @@ RoutineAssembler &RoutineAssembler::copyRef(const CellRef from,
                                             const CellRef to) {
   op(OpcodeKind::CopyCellRefs, {from}, {to});
   return *this;
+}
+
+CellRef RoutineAssembler::structuralNil(const CellRef cell,
+                                        const DimRef roleDim) {
+  // Ask the runtime's structural predicate: the nil dimension may differ
+  // after a module or arena crossing, so a local link test is not enough.
+  // The operand has to arrive as a reference to the cell. A text cell read
+  // directly as a host-op input would render as its content, and a structural
+  // nil's content is the string "[]", which the predicate must not accept.
+  static_cast<void>(roleDim);
+  const CellRef refer = local();
+  op(OpcodeKind::MakeReference, {cell}, {refer});
+  const CellRef marked = local();
+  const CellRef in[1]  = {refer};
+  const CellRef out[1] = {marked};
+  namedOp("#IS_EMPTY_LIST", OpcodeKind::Nop, in, out);
+  return marked;
 }
 
 CellRef RoutineAssembler::present(const CellRef slot) {

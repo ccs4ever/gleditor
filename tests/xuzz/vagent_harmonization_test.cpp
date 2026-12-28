@@ -2,7 +2,8 @@
 // from 1 with literal-0 refusal, Opt soft-unwrap/coalesce/safe-nav
 // through the erased-Opt host ops, delimiter orthogonality for tuple/
 // list/record literals, and the goal-alternation/sequence tiers.
-// List positional indexing counts from 0 and walks the list's cons term.
+// List positional indexing counts from 1 and translates to the VM's 0-based
+// #RANK_AT.
 
 #include <cstdint>
 #include <optional>
@@ -113,17 +114,17 @@ TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
     EXPECT_TRUE(ran.success) << ran.errorMessage;
     return *statement;
   };
-  // Positional reads counted from 0. An index past the end fails, so the
+  // Positional reads counted from 1. An index past the end fails, so the
   // alternation's right side answers.
   const struct {
     const char *source;
     CellValue expected;
   } cases[] = {
-      {"[10, 20, 30][0]", CellValue(std::int64_t{10})},
-      {"[10, 20, 30][1]", CellValue(std::int64_t{20})},
-      {"[10, 20, 30][2]", CellValue(std::int64_t{30})},
-      {"[10, 20, 30][0 + 1]", CellValue(std::int64_t{20})},
-      {"[10, 20, 30][3] | 7", CellValue(std::int64_t{7})},
+      {"[10, 20, 30][1]", CellValue(std::int64_t{10})},
+      {"[10, 20, 30][2]", CellValue(std::int64_t{20})},
+      {"[10, 20, 30][3]", CellValue(std::int64_t{30})},
+      {"[10, 20, 30][1 + 1]", CellValue(std::int64_t{20})},
+      {"[10, 20, 30][4] | 7", CellValue(std::int64_t{7})},
   };
   for (const auto &testCase : cases) {
     SCOPED_TRACE(testCase.source);
@@ -136,14 +137,12 @@ TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
 }
 
 TEST(VAgentHarmonizationTest, LiteralZeroIndexIsAStaticRefusal) {
-  // Only a Str counts from 1. A list counts from 0 and a map's index is a
-  // key, so 0 is either's.
+  // Str and list positions count from 1, so literal 0 is refused for both.
+  // A map's index is a key, so 0 stays valid there.
   HarmHarness h;
   EXPECT_FALSE(h.compile("\"abc\"[0]").has_value());
-  for (const char *source : {"[1, 2, 3][0]", "Map{0: 1}[0]"}) {
-    SCOPED_TRACE(source);
-    EXPECT_TRUE(h.compile(source).has_value()) << source;
-  }
+  EXPECT_FALSE(h.compile("[1, 2, 3][0]").has_value());
+  EXPECT_TRUE(h.compile("Map{0: 1}[0]").has_value());
 }
 
 TEST(VAgentHarmonizationTest, AMapMissFallsBackThroughAlternation) {

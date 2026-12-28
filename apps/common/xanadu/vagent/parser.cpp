@@ -1226,7 +1226,9 @@ struct Parser::ShapeSyntax {
     case ShapeMark::Value:
       return take({TokenKind::Colon});
     case ShapeMark::Default:
-      return take({TokenKind::Scan, TokenKind::Colon});
+      // `?` is a Question token; the Scan spelling is the older name.
+      return take({TokenKind::Question, TokenKind::Colon}) ||
+             take({TokenKind::Scan, TokenKind::Colon});
     case ShapeMark::Computed:
       return take({TokenKind::Assign});
     case ShapeMark::Pivot:

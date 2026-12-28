@@ -217,11 +217,11 @@ TEST(MeshEvaluatorTest, ViconResultsAndCyclesAreBounded) {
 
 constexpr std::string_view counterAgent = R"(agent Counter {
   var count: Int := 0
-  var ready: Bool := false
+  var ready: Int := 0
   var label: Str := "start"
   on Initialize {
     count := 41 + 1
-    ready := true
+    ready := 1
     label := "done"
   }
 }
@@ -238,7 +238,7 @@ TEST(MeshEvaluatorTest, AVagentRunAnswersTheAgentsVariables) {
   EXPECT_EQ(arena.textOf((*rows)[0]), "count");
   EXPECT_EQ(arena.asInt64(valueAlong(arena, (*rows)[0], "d.mesh.value")), 42);
   EXPECT_EQ(arena.textOf((*rows)[1]), "ready");
-  EXPECT_EQ(arena.asBool(valueAlong(arena, (*rows)[1], "d.mesh.value")), true);
+  EXPECT_EQ(arena.asInt64(valueAlong(arena, (*rows)[1], "d.mesh.value")), 1);
   EXPECT_EQ(arena.textOf((*rows)[2]), "label");
   EXPECT_EQ(arena.textOf(valueAlong(arena, (*rows)[2], "d.mesh.value")),
             "done");
@@ -247,7 +247,7 @@ TEST(MeshEvaluatorTest, AVagentRunAnswersTheAgentsVariables) {
 TEST(MeshEvaluatorTest, AVagentVariableHoldingAnAgentAnswersNoValue) {
   auto result = xanadu::frontend_runner::evaluate(
       Frontend::Vagent,
-      "agent Holder {\n  var peer: Opt<Agent> := none\n  var n: Int := 7\n}\n",
+      "agent Holder {\n  var peer: Agent := none\n  var n: Int := 7\n}\n",
       budget);
   ASSERT_TRUE(result) << result.error();
   const auto rows = readResultCells(*result);

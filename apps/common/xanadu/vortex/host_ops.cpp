@@ -394,24 +394,29 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
     // `x ?? d`: some → payload, none → the default operand.
     return {isNoneAt(0) && args.size() > 1 ? args[1] : args[0]};
   }
+  // `#IS_EMPTY_LIST` is the structural nil predicate: true only for a `[]`
+  // term carrying the nil dimension self-link (or the VM's canonical empty
+  // cell), never for a user string "[]".
+  if (opName == "#IS_EMPTY_LIST") {
+    return {isEmptyList(args.empty() ? noCell : cellArg(args, 0))};
+  }
   // The list ops read any list shape (rankElements): a cons term, which is how
   // VAgent holds a list and what every op here that gives a list gives, a
-  // stdlib rank or a container head. `#RANK_AT`, `#RANK_SIZE`, `#RANK_TAIL` and
-  // `#RANK_SLICE` count from 1, as a tuple's positions and a string's do;
-  // `#LIST_AT` and `#LIST_SLICE` count from 0, as VAgent's own lists do.
-  if (opName == "#RANK_AT" || opName == "#LIST_AT") {
+  // stdlib rank or a container head. Every positional operation is 0-based:
+  // #RANK_AT reads position 0 first, #RANK_SLICE is an inclusive 0-based
+  // interval, and #RANK_TAIL drops a count. Each frontend owns its own surface
+  // base and any negative-from-end policy.
+  if (opName == "#RANK_AT") {
     // `list[i]`: a positional read; a position outside the list is the
     // canonical none, which fails the read.
-    const bool fromZero = opName == "#LIST_AT";
     const CellRef head  = args.empty() ? noCell : cellArg(args, 0);
     const std::int64_t index =
-        (args.size() > 1 ? toInt64(args[1]) : std::int64_t{0}) +
-        (fromZero ? 1 : 0);
-    if (head == noCell || isEmptyList(head) || index < 1) {
+        args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
+    if (head == noCell || isEmptyList(head) || index < 0) {
       return {noneValue()};
     }
     const auto items = rankElements(head);
-    const auto pos   = static_cast<std::size_t>(index - 1);
+    const auto pos   = static_cast<std::size_t>(index);
     if (pos >= items.size()) {
       return {noneValue()};
     }
@@ -419,63 +424,47 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
   }
   if (opName == "#RANK_TAIL") {
     // `[p…, ...rest]` — the tail is a fresh list of the elements after
-    // position `skip` (0-based). Rebuilt through createTermList so the tail
-    // never aliases the subject's spine — push/pop mutate links in
-    // place, and a shared tail would corrupt the parent list. An
-    // exhausted tail is the canonical empty-list cell.
+    // position `skip` (a 0-based drop count). Rebuilt through createTermList so
+    // the tail never aliases the subject's spine — push/pop mutate links in
+    // place, and a shared tail would corrupt the parent list. An exhausted tail
+    // is structural nil. An open or cyclic cons tail is refused.
     const CellRef head = args.empty() ? noCell : cellArg(args, 0);
     const std::int64_t skip =
         args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
     if (head == noCell || isEmptyList(head) || skip <= 0) {
       return {CellValue{CellReference{
-          head == noCell || isEmptyList(head) ? core_.emptyListCell() : head}}};
+          head == noCell || isEmptyList(head) ? createTermList({}) : head}}};
     }
+    if (isConsCell(head) && !termElements(head)) return {noneValue()};
     const auto items = rankElements(head);
     if (static_cast<std::size_t>(skip) >= items.size()) {
-      return {CellValue{CellReference{core_.emptyListCell()}}};
+      return {CellValue{CellReference{createTermList({})}}};
     }
     return {CellValue{CellReference{createTermList(
         std::vector<CellValue>(items.begin() + skip, items.end()))}}};
   }
-  if (opName == "#RANK_SLICE" || opName == "#LIST_SLICE") {
-    // `list[start..end]`: the list analogue of StrSlice. `#RANK_SLICE` is a
-    // 1-based inclusive interval with the same negative from-end wrap (N+1+k)
-    // and the same empty (`end == start-1`) vs out-of-bounds split.
-    // `#LIST_SLICE` is VAgent's: counted from 0, inclusive, with no wrap, so a
-    // negative index is out of bounds. Rebuilt through createTermList so the
-    // slice never aliases the subject's spine, matching #RANK_TAIL's copy
-    // discipline. An out-of-bounds slice names noneCell, the same failure
-    // channel #RANK_AT uses for an out-of-range position.
-    const bool fromZero      = opName == "#LIST_SLICE";
+  if (opName == "#RANK_SLICE") {
+    // `list[lo..hi]`: a 0-based inclusive interval. There is no negative
+    // from-end policy here; a frontend normalizes its own bounds before the
+    // call. `hi == lo-1` within [0,size] gives the empty list, while any
+    // bound outside the list fails through noneValue(). Rebuilt through
+    // createTermList so the slice never aliases the subject's spine.
     const CellRef head       = args.empty() ? noCell : cellArg(args, 0);
-    const std::int64_t rawLo = args.size() > 1 ? toInt64(args[1]) : 0;
-    const std::int64_t rawHi = args.size() > 2 ? toInt64(args[2]) : 0;
+    const std::int64_t lo = args.size() > 1 ? toInt64(args[1]) : 0;
+    const std::int64_t hi = args.size() > 2 ? toInt64(args[2]) : 0;
+    if (isConsCell(head) && !termElements(head)) return {noneValue()};
     const auto items         = head == noCell || isEmptyList(head)
                                    ? std::vector<CellValue>{}
                                    : rankElements(head);
     const auto sz            = static_cast<std::int64_t>(items.size());
-    std::int64_t lo          = rawLo;
-    std::int64_t hi          = rawHi;
-    if (fromZero) {
-      ++lo;
-      ++hi;
-    } else {
-      if (lo < 0) lo = sz + 1 + lo;
-      if (hi < 0) hi = sz + 1 + hi;
+    if (lo >= 0 && lo <= sz && hi == lo - 1) {
+      return {CellValue{CellReference{createTermList({})}}};
     }
-    if (hi == lo - 1 && (!fromZero || (lo >= 1 && lo <= sz + 1))) {
-      return {CellValue{CellReference{core_.emptyListCell()}}};
-    }
-    if (head == noCell || isEmptyList(head)) {
-      return fromZero ? std::vector<CellValue>{noneValue()}
-                      : std::vector<CellValue>{
-                            CellValue{CellReference{core_.emptyListCell()}}};
-    }
-    if (lo < 1 || hi > sz || hi < lo - 1) {
+    if (head == noCell || isEmptyList(head) || lo < 0 || hi >= sz || lo > hi) {
       return {noneValue()};
     }
-    return {CellValue{CellReference{createTermList(std::vector<CellValue>(
-        items.begin() + (lo - 1), items.begin() + hi))}}};
+    return {CellValue{CellReference{createTermList(
+        std::vector<CellValue>(items.begin() + lo, items.begin() + hi + 1))}}};
   }
   if (opName == "#RANGE_LIST") {
     // `a..b [by c]` materialized to List<Int> — the inclusive Int sequence
@@ -499,13 +488,15 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
   }
   if (opName == "#RANK_SIZE") {
     // Length probe for any list shape: a cons term or a rank, counted on the
-    // links alone, without rendering every element of a rank.
+    // links alone, without rendering every element of a rank. A malformed
+    // cons tail has no length.
     const CellRef head = args.empty() ? noCell : cellArg(args, 0);
     if (head == noCell || isEmptyList(head)) {
       return {std::int64_t{0}};
     }
     if (const auto terms = termElements(head))
       return {static_cast<std::int64_t>(terms->size())};
+    if (isConsCell(head)) return {noneValue()};
     const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
                          std::views::drop(1) | std::ranges::to<std::vector>();
     std::size_t size = 0;

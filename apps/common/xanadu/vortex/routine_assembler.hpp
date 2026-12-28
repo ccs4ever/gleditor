@@ -79,12 +79,21 @@ public:
   }
   CellRef op(OpcodeKind kind, std::span<const CellRef> inputs,
              std::span<const CellRef> outputs);
+  /// Appends one instruction whose label is a host-op dispatch name.
+  CellRef namedOp(std::string_view name, OpcodeKind kind,
+                  std::span<const CellRef> inputs,
+                  std::span<const CellRef> outputs);
   [[nodiscard]] Label label();
   RoutineAssembler &placeLabel(Label label);
   RoutineAssembler &jump(Label target);
   RoutineAssembler &branchUnless(CellRef condition, Label target);
   /// Points @p to at the cell @p from names; absent when it names none.
   RoutineAssembler &copyRef(CellRef from, CellRef to);
+  /// A register that is true when @p cell is structural nil: a `[]` term with
+  /// a self-link on the dedicated nil dimension. A user string "[]" has no
+  /// such link. The @p nilDim argument is retained for call-site compatibility;
+  /// the runtime predicate resolves the dimension structurally.
+  CellRef structuralNil(CellRef cell, DimRef nilDim);
   /// A register that is true when @p slot names a cell.
   CellRef present(CellRef slot);
   /// Stops the run with @p message unless @p condition is true.
