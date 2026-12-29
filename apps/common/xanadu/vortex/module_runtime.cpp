@@ -28,6 +28,7 @@
 
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vortex/logic_clause_index.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_capability.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
@@ -161,6 +162,10 @@ struct InstanceBody {
   std::unordered_map<PredicateKey, CellRef, logic::PredicateKeyHash>
       predicateFrames;
   std::shared_ptr<logic::CompileContext> relations;
+  /// The clauses of this module's predicates and their first-argument
+  /// indexes, remembered across the queries and calls that compile them.
+  std::shared_ptr<logic::ClauseIndexCache> clauseIndexes =
+      std::make_shared<logic::ClauseIndexCache>();
   /// ext.sandbox: shared by every body of the root's closure, so a call that
   /// enters through any of them runs under the root's profile and spends the
   /// root's quota (§4.4). Null for an instance with no sandbox.
@@ -770,6 +775,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
             core(), vm(), stdlib(), predicates, stdlib().logicCycleBudget()));
     context->libraryPredicates.insert(context->libraryPredicates.begin(),
                                       library.begin(), library.end());
+    context->clauseCache = body.clauseIndexes;
     if (auto refused = linkForeignPredicates(*context, members))
       return std::unexpected(std::move(*refused));
     return context;

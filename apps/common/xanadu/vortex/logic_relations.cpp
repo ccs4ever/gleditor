@@ -19,6 +19,7 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/logic_clause_index.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/logic_relations_internal.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
@@ -1118,6 +1119,7 @@ std::size_t settingsModelBuilds() noexcept {
 }
 
 void installRelationProvider(CompileContext &ctx) {
+  installClauseIndexes(ctx);
   // Taken here, before the query is lowered, so the compiled program and
   // everything the run mints sit above it and stay invisible to a scan.
   const std::size_t scanEnd = ctx.core.arena().cellCount();
