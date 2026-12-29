@@ -24,6 +24,10 @@ namespace xanadu::vagent {
 
 namespace {
 
+/// An emitter's answer: the cell holding the expression's value, or none when
+/// it refused, with the reason in its `err` argument.
+using Emitted = std::optional<CellRef>;
+
 using zigzag::CellRef;
 using zigzag::noCell;
 using zigzag::Posward;
@@ -59,8 +63,8 @@ struct EmitterState {
   std::map<std::string, std::string> types;
   // The bind-set roots `program()`/`agent_cell()` resolve to — filled
   // from the MetaRuntime's binds at materializeFragment entry.
-  CellRef programRoot{noCell};
-  CellRef agentRoot{noCell};
+  std::optional<CellRef> programRoot;
+  std::optional<CellRef> agentRoot;
   // Body-phase impurity for the spec's `pure` var — meta.cpp's
   // kImpure set. emitBody flips false before the epilogue so the
   // epilogue's own Value op doesn't flag every fragment impure.
@@ -69,7 +73,7 @@ struct EmitterState {
   // The fragment's Fail op — scan builtins bind a ref-box naming it as
   // their failure target. Minted unchained: it is a jump target, not a
   // sequential op (compiler.cpp's cells_->fail).
-  CellRef failOp_{noCell};
+  std::optional<CellRef> failOp_;
   // name → registered head for user `def` calls — filled from
   // materializeFragment's callTargets; builtins always win first.
   const std::map<std::string, CellRef> *callTargets{nullptr};
@@ -92,11 +96,11 @@ struct EmitterState {
   // rawNextMint makes the next mintNamedOp skip its spin link, and
   // mintCapture records which op that was (arm entry for Choice/Cut).
   bool rawNextMint{false};
-  CellRef *mintCapture{nullptr};
+  std::optional<CellRef> *mintCapture{nullptr};
 
   CellRef failOp() {
-    if (failOp_ == noCell) failOp_ = track(vm.mintOpcode(OpcodeKind::Fail));
-    return failOp_;
+    if (!failOp_) failOp_ = track(vm.mintOpcode(OpcodeKind::Fail));
+    return *failOp_;
   }
 
   CellRef track(CellRef c) {
@@ -193,23 +197,23 @@ struct EmitterState {
   }
 };
 
-CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err);
-CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                std::string &err);
 CellRef answerOrFail(EmitterState &s, CellRef answer);
 CellRef truthOrFail(EmitterState &s, CellRef truth);
 CellRef hostAnswer(EmitterState &s, std::string_view label,
                    std::span<const CellRef> in, std::string_view abi);
-CellRef emitNegation(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitNegation(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err);
-CellRef emitAlternation(EmitterState &s, const ExprParse &p,
+Emitted emitAlternation(EmitterState &s, const ExprParse &p,
                         const ManifestExpr &e, std::string &err);
-CellRef emitConjunction(EmitterState &s, const ExprParse &p,
+Emitted emitConjunction(EmitterState &s, const ExprParse &p,
                         const ManifestExpr &e, std::string &err);
-CellRef emitScanChoice(EmitterState &s, const ExprParse &p,
+Emitted emitScanChoice(EmitterState &s, const ExprParse &p,
                        const ManifestExpr &e, std::string &err);
-CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err);
 
 CellRef textCell(zigzag::ArenaManifold &arena, std::string_view text) {
@@ -236,7 +240,7 @@ OpcodeKind binaryOpcode(std::string_view op, bool &known) {
   return OpcodeKind::Nop;
 }
 
-CellRef emitUnary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitUnary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                   std::string &err) {
   // `not e` succeeds with () when e fails (compiler.cpp's Unary arm).
   // Prefix `!` is generation over a Str or List, which fragments do
@@ -244,12 +248,13 @@ CellRef emitUnary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   if (e.op == "not") return emitNegation(s, p, e, err);
   if (e.op != "#NEG") {
     err = std::format("unsupported unary op {}", e.op);
-    return noCell;
+    return std::nullopt;
   }
-  const auto operand = emitExpr(s, p, e.args.at(0), err);
-  if (operand == noCell) return noCell;
-  const auto out = s.track(s.arena.makeCell());
-  const auto op  = s.mintOp(OpcodeKind::Neg);
+  const Emitted operandEmitted = emitExpr(s, p, e.args.at(0), err);
+  if (!operandEmitted) return std::nullopt;
+  const CellRef operand = *operandEmitted;
+  const auto out        = s.track(s.arena.makeCell());
+  const auto op         = s.mintOp(OpcodeKind::Neg);
   s.bindIn(op, operand);
   s.bindOut(op, out);
   return out;
@@ -263,7 +268,7 @@ bool isComparison(OpcodeKind kind) {
 
 CellRef resultWrite(EmitterState &s, CellRef result, CellRef val);
 
-CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                    std::string &err) {
   // Goal operators before the scalar table: `|`/`&` are ordered
   // choice/conjunction over the Choice/Fail substrate, not logical
@@ -276,14 +281,17 @@ CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // (compiler.cpp's Range arm).
   if ((e.op == "to" || e.op == "..") &&
       (e.args.size() == 2 || e.args.size() == 3)) {
-    const auto lo = emitExpr(s, p, e.args[0], err);
-    if (lo == noCell) return noCell;
-    const auto hi = emitExpr(s, p, e.args[1], err);
-    if (hi == noCell) return noCell;
-    CellRef step = s.track(s.arena.makeScalarCell(std::int64_t{1}));
+    const Emitted loEmitted = emitExpr(s, p, e.args[0], err);
+    if (!loEmitted) return std::nullopt;
+    const CellRef lo        = *loEmitted;
+    const Emitted hiEmitted = emitExpr(s, p, e.args[1], err);
+    if (!hiEmitted) return std::nullopt;
+    const CellRef hi = *hiEmitted;
+    CellRef step     = s.track(s.arena.makeScalarCell(std::int64_t{1}));
     if (e.args.size() == 3) {
-      step = emitExpr(s, p, e.args[2], err);
-      if (step == noCell) return noCell;
+      const Emitted stepEmitted = emitExpr(s, p, e.args[2], err);
+      if (!stepEmitted) return std::nullopt;
+      step = *stepEmitted;
     }
     const CellRef in[3] = {lo, hi, step};
     return s.hostCall("#RANGE_LIST", in);
@@ -292,14 +300,16 @@ CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   const auto kind = binaryOpcode(e.op, known);
   if (!known) {
     err = std::format("unsupported binary op {}", e.op);
-    return noCell;
+    return std::nullopt;
   }
-  const auto left = emitExpr(s, p, e.args.at(0), err);
-  if (left == noCell) return noCell;
-  const auto right = emitExpr(s, p, e.args.at(1), err);
-  if (right == noCell) return noCell;
-  const auto out = s.track(s.arena.makeCell());
-  const auto op  = s.mintOp(kind);
+  const Emitted leftEmitted = emitExpr(s, p, e.args.at(0), err);
+  if (!leftEmitted) return std::nullopt;
+  const CellRef left         = *leftEmitted;
+  const Emitted rightEmitted = emitExpr(s, p, e.args.at(1), err);
+  if (!rightEmitted) return std::nullopt;
+  const CellRef right = *rightEmitted;
+  const auto out      = s.track(s.arena.makeCell());
+  const auto op       = s.mintOp(kind);
   s.bindIn(op, left);
   s.bindIn(op, right);
   s.bindOut(op, out);
@@ -315,16 +325,15 @@ CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   s.bindIn(branch, out);
   const auto failJump = s.mintOp(OpcodeKind::Jump);
   s.bindIn(failJump, s.refCell(s.failOp()));
-  CellRef writeEntry = noCell;
-  s.rawNextMint      = true;
-  s.mintCapture      = &writeEntry;
+  std::optional<CellRef> writeEntry;
+  s.rawNextMint = true;
+  s.mintCapture = &writeEntry;
   resultWrite(s, result, right);
-  if (writeEntry == noCell) writeEntry = s.opChain.back();
-  s.bindIn(branch, s.refCell(writeEntry));
+  s.bindIn(branch, s.refCell(writeEntry.value_or(s.opChain.back())));
   return result;
 }
 
-CellRef emitLiteral(EmitterState &s, const ManifestExpr &e, std::string &err) {
+Emitted emitLiteral(EmitterState &s, const ManifestExpr &e, std::string &err) {
   const auto &t = e.text;
   // Literals are tracked like inlang's lit.* arms — the spec's refs
   // wing must cover every cell the fragment can reach, result_slot
@@ -352,14 +361,14 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e, std::string &err) {
     const auto [ptr, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
     if (ec != std::errc{} || ptr != t.data() + t.size()) {
       err = std::format("integer literal '{}' out of range", t);
-      return noCell;
+      return std::nullopt;
     }
     return s.track(s.arena.makeScalarCell(v));
   }
   // Float/Duration/MicroVersion toks parse as Literal but have no
   // scalar-cell lowering yet — refuse rather than degrade to text.
   err = std::format("literal '{}' unsupported", t);
-  return noCell;
+  return std::nullopt;
 }
 
 // §5.2 caller-save spill names — `#f<site>.<index>` carries characters
@@ -426,13 +435,13 @@ CellRef emitCallOps(EmitterState &s, CellRef box, CellRef argsRankRef,
 // emitMemberCall shape with a compile-time head instead of a module
 // symbol: args stage left-to-right on +d.grab/+d.step, then emitCallOps
 // emits the RunCall/RunResume pair and the spill.
-CellRef emitUserCall(EmitterState &s, std::string_view name,
+Emitted emitUserCall(EmitterState &s, std::string_view name,
                      std::span<const CellRef> args, std::size_t spillMark,
                      std::string &err) {
   const auto it = s.callTargets->find(std::string{name});
   if (it == s.callTargets->end()) {
     err = std::format("call to '{}' unsupported", name);
-    return noCell;
+    return std::nullopt;
   }
   const auto head     = it->second;
   const auto argsRank = s.track(s.arena.makeCell());
@@ -452,7 +461,7 @@ CellRef emitUserCall(EmitterState &s, std::string_view name,
 // head→entry at run time and no callTargets entry is needed. The
 // args list literal's rank already carries the +d.grab/+d.step walk
 // emitList builds — it doubles as the staged-args rank.
-CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
+Emitted emitRunCall(EmitterState &s, const ManifestExpr &e,
                     std::span<const CellRef> args, std::size_t spillMark,
                     std::string &err) {
   // e.args = [run, operand] or [run, operand, argsList]; `args` holds
@@ -461,7 +470,7 @@ CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
   if (args.size() == 2) {
     if (e.args[2].kind != ManifestExprKind::List) {
       err = "'run' args must be a list literal";
-      return noCell;
+      return std::nullopt;
     }
     argsRankRef = args[1]; // emitList's reference(head) — the rank ref
   } else if (args.size() == 1) {
@@ -469,7 +478,7 @@ CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
     argsRankRef         = argsRank;
   } else {
     err = "'run' takes an operand and an optional args list";
-    return noCell;
+    return std::nullopt;
   }
   return emitCallOps(s, args[0], argsRankRef, spillMark);
 }
@@ -610,26 +619,27 @@ void appendMapSetMarks(EmitterState &s, const ManifestExpr &call,
 // ':') or an import alias the caller resolved through moduleAliases.
 // Operands are the call args in order — no receiver prepend, unlike
 // the method form.
-CellRef emitModuleCall(EmitterState &s, const ExprParse &p,
+Emitted emitModuleCall(EmitterState &s, const ExprParse &p,
                        const ManifestExpr &e, std::string_view module,
                        std::string &err) {
   const auto &callee = e.args.front();
   const auto *spec   = moduleCallSpec(module, callee.text);
   if (!spec) {
     err = std::format("module call '{}.{}' unsupported", module, callee.text);
-    return noCell;
+    return std::nullopt;
   }
   const auto arity = e.args.size() - 1;
   if (static_cast<int>(arity) != spec->arity) {
     err = std::format("'{}' takes {} argument{}", callee.text, spec->arity,
                       spec->arity == 1 ? "" : "s");
-    return noCell;
+    return std::nullopt;
   }
   std::vector<CellRef> operands;
   operands.reserve(arity);
   for (std::size_t i = 1; i < e.args.size(); ++i) {
-    const auto slot = emitExpr(s, p, e.args[i], err);
-    if (slot == noCell) return noCell;
+    const Emitted slotEmitted = emitExpr(s, p, e.args[i], err);
+    if (!slotEmitted) return std::nullopt;
+    const CellRef slot = *slotEmitted;
     operands.push_back(slot);
   }
   if (spec->label == "#MAP_SET") appendMapSetMarks(s, e, operands);
@@ -671,20 +681,20 @@ void appendMapSetMarks(EmitterState &s, const ManifestExpr &call,
 // `recv.method(args…)` — the std:map method surface. The receiver
 // must be a Map-typed binding; the method's own args follow it as
 // host-call operands.
-CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
+Emitted emitMapMethodCall(EmitterState &s, const ExprParse &p,
                           const ManifestExpr &e, std::string &err) {
   const auto &callee = e.args.front();
   const auto &recv   = callee.args.front();
   const auto *spec   = mapMethodSpec(callee.text);
   if (!spec) {
     err = "member/module callees unsupported";
-    return noCell;
+    return std::nullopt;
   }
   const auto arity = e.args.size() - 1;
   if (static_cast<int>(arity) != spec->userArity) {
     err = std::format("'{}' takes {} argument{}", callee.text, spec->userArity,
                       spec->userArity == 1 ? "" : "s");
-    return noCell;
+    return std::nullopt;
   }
   std::string rtype;
   if (const auto it = s.types.find(recv.text); it != s.types.end())
@@ -692,19 +702,20 @@ CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
   if (rtype != "Map") {
     err = std::format("method '{}' on {} base", callee.text,
                       rtype.empty() ? "untyped" : rtype);
-    return noCell;
+    return std::nullopt;
   }
   const auto rit = s.env.find(recv.text);
   if (rit == s.env.end()) {
     err = std::format("unbound receiver '{}'", recv.text);
-    return noCell;
+    return std::nullopt;
   }
   std::vector<CellRef> operands;
   operands.reserve(arity + 2);
   operands.push_back(rit->second);
   for (std::size_t i = 1; i < e.args.size(); ++i) {
-    const auto slot = emitExpr(s, p, e.args[i], err);
-    if (slot == noCell) return noCell;
+    const Emitted slotEmitted = emitExpr(s, p, e.args[i], err);
+    if (!slotEmitted) return std::nullopt;
+    const CellRef slot = *slotEmitted;
     operands.push_back(slot);
   }
   if (spec->label == "#MAP_SET") appendMapSetMarks(s, e, operands);
@@ -715,7 +726,7 @@ CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
 // emitBuiltinCall lowers to scalar ops and one host call. The callee
 // must be a bare identifier; member/module callees, `run`, the scan
 // builtins and the cell-program specials stay named refusals.
-CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   const auto &callee = e.args.front();
   // `recv.method(…)` — Access callees split on the base: a
@@ -736,7 +747,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   }
   if (callee.kind != ManifestExprKind::Ident) {
     err = "member/module callees unsupported";
-    return noCell;
+    return std::nullopt;
   }
   const auto &name = callee.text;
   const auto arity = e.args.size() - 1;
@@ -747,8 +758,9 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   std::vector<CellRef> args;
   args.reserve(arity);
   for (std::size_t i = 1; i < e.args.size(); ++i) {
-    const auto slot = emitExpr(s, p, e.args[i], err);
-    if (slot == noCell) return noCell;
+    const Emitted slotEmitted = emitExpr(s, p, e.args[i], err);
+    if (!slotEmitted) return std::nullopt;
+    const CellRef slot = *slotEmitted;
     args.push_back(slot);
   }
   const auto need = [&](std::size_t n) {
@@ -769,7 +781,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 
   // `head_of(e)` is the identity arm — the argument slot is the value.
   if (name == "head_of") {
-    if (!need(1)) return noCell;
+    if (!need(1)) return std::nullopt;
     return args[0];
   }
   // 1→1 opcode builtins — emitBuiltinCall's unary arm.
@@ -784,23 +796,23 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   };
   for (const auto &[n, k] : kUnaryOps) {
     if (name == n) {
-      if (!need(1)) return noCell;
+      if (!need(1)) return std::nullopt;
       return opN(k, args);
     }
   }
   if (name == "min" || name == "max") {
-    if (!need(2)) return noCell;
+    if (!need(2)) return std::nullopt;
     return opN(name == "min" ? OpcodeKind::Min : OpcodeKind::Max, args);
   }
   if (name == "clamp") {
-    if (!need(3)) return noCell;
+    if (!need(3)) return std::nullopt;
     return opN(OpcodeKind::Clamp, args);
   }
   // `byte_at(s,i)` — the surface op is 0-based with `none` outside
   // [0,size); the VM's ByteAt is 1-based/from-end, so the index is
   // clamped at -1 then shifted +1 (emitBuiltinCall's byte_at arm).
   if (name == "byte_at") {
-    if (!need(2)) return noCell;
+    if (!need(2)) return std::nullopt;
     const CellRef floorIn[2] = {args[1], scalar(-1)};
     const auto floor         = opN(OpcodeKind::Max, floorIn);
     const CellRef adjIn[2]   = {floor, scalar(1)};
@@ -811,7 +823,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // `str_slice(s,start,end)` — 0-based end-exclusive vs the VM's
   // 1-based closed interval: start shifts +1, end passes through.
   if (name == "str_slice") {
-    if (!need(3)) return noCell;
+    if (!need(3)) return std::nullopt;
     const CellRef adjIn[2]   = {args[1], scalar(1)};
     const auto adjStart      = opN(OpcodeKind::Add, adjIn);
     const CellRef sliceIn[3] = {args[0], adjStart, args[2]};
@@ -823,7 +835,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // `#ZZ_MAKE_CELL` call answers a reference to a fresh cell each run and
   // `#ZZ_SET_VALUE` writes v there. The result is that reference.
   if (name == "make_cell") {
-    if (!need(1)) return noCell;
+    if (!need(1)) return std::nullopt;
     const auto made        = s.hostCall("#ZZ_MAKE_CELL", {});
     const CellRef setIn[2] = {made, args[0]};
     s.hostCall("#ZZ_SET_VALUE", setIn);
@@ -832,19 +844,18 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // `program()`/`agent_cell()` — ref-boxes naming the bind-set roots;
   // an unbound root degrades to home like compiler.cpp's fallback.
   if (name == "program" || name == "agent_cell") {
-    if (!need(0)) return noCell;
-    auto root = name == "program" ? s.programRoot : s.agentRoot;
-    if (root == noCell) root = s.core.home();
-    return s.refValue(root);
+    if (!need(0)) return std::nullopt;
+    const auto root = name == "program" ? s.programRoot : s.agentRoot;
+    return s.refValue(root.value_or(s.core.home()));
   }
   // `boot_writer()`/`boot_linker()` — the staged bootstrap pair heads,
   // minted once and filed on the program root's vars by the runtime.
   if (name == "boot_writer" || name == "boot_linker") {
-    if (!need(0)) return noCell;
+    if (!need(0)) return std::nullopt;
     const auto boot = ensureBootstrapPair(s.core, s.vm, s.core.home());
     if (!boot) {
       err = boot.error();
-      return noCell;
+      return std::nullopt;
     }
     const auto head = name == "boot_writer" ? boot->writer : boot->linker;
     return s.refValue(head);
@@ -860,7 +871,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   };
   for (const auto &[n, k] : kScanOps) {
     if (name == n) {
-      if (!need(1)) return noCell;
+      if (!need(1)) return std::nullopt;
       const auto out = s.track(s.arena.makeCell());
       const auto op  = s.mintOp(k);
       s.bindIn(op, args[0]);
@@ -876,7 +887,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     if (arity > maxArity) {
       err = std::format("'{}' takes {} argument{}", name, maxArity,
                         maxArity == 1 ? "" : "s");
-      return noCell;
+      return std::nullopt;
     }
     const auto out = s.track(s.arena.makeCell());
     const auto op =
@@ -905,13 +916,13 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     if (static_cast<int>(arity) != spec->arity) {
       err = std::format("'{}' takes {} argument{}", name, spec->arity,
                         spec->arity == 1 ? "" : "s");
-      return noCell;
+      return std::nullopt;
     }
     if (spec->label == "#MAP_SET") appendMapSetMarks(s, e, args);
     return hostAnswer(s, spec->label, args, spec->resultType);
   }
   err = std::format("call to '{}' unsupported", name);
-  return noCell;
+  return std::nullopt;
 }
 
 // The type-head of a sig/annotation spelling — "List < Int >" →
@@ -1021,7 +1032,7 @@ CellRef emitComputed(EmitterState &s, const OpcodeKind kind,
   return out;
 }
 
-CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                   std::string &err) {
   const auto &base = e.args.at(0);
   const auto &idx  = e.args.at(1);
@@ -1031,17 +1042,18 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     if (it != s.types.end()) baseType = it->second;
     if (baseType.empty()) {
       err = std::format("index on untyped identifier '{}'", base.text);
-      return noCell;
+      return std::nullopt;
     }
   } else {
     baseType = inferType(base);
     if (baseType.empty()) {
       err = "index on untyped expression";
-      return noCell;
+      return std::nullopt;
     }
   }
-  const auto baseSlot = emitExpr(s, p, base, err);
-  if (baseSlot == noCell) return noCell;
+  const Emitted baseSlotEmitted = emitExpr(s, p, base, err);
+  if (!baseSlotEmitted) return std::nullopt;
+  const CellRef baseSlot = *baseSlotEmitted;
 
   // A `..`/`to` index with two operands is the slice form — lo/hi go
   // to the slice op verbatim (its own negative-wrap/bounds edges own
@@ -1051,24 +1063,25 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                          (idx.op == ".." || idx.op == "to");
 
   if (baseType == "Map") {
-    const auto keySlot = emitExpr(s, p, idx, err);
-    if (keySlot == noCell) return noCell;
-    const CellRef in[2] = {baseSlot, keySlot};
+    const Emitted keySlotEmitted = emitExpr(s, p, idx, err);
+    if (!keySlotEmitted) return std::nullopt;
+    const CellRef keySlot = *keySlotEmitted;
+    const CellRef in[2]   = {baseSlot, keySlot};
     return answerOrFail(s, s.hostCall("#MAP_GET", in));
   }
   if (baseType == "Str") {
-    CellRef lo, hi;
+    Emitted lo, hi;
     if (sliceForm) {
       lo = emitExpr(s, p, idx.args.at(0), err);
-      if (lo == noCell) return noCell;
+      if (!lo) return std::nullopt;
       hi = emitExpr(s, p, idx.args.at(1), err);
-      if (hi == noCell) return noCell;
+      if (!hi) return std::nullopt;
     } else {
       lo = emitExpr(s, p, idx, err);
-      if (lo == noCell) return noCell;
+      if (!lo) return std::nullopt;
       hi = lo; // `s[k]` is the [k,k] interval
     }
-    const CellRef in[3] = {baseSlot, lo, hi};
+    const CellRef in[3] = {baseSlot, *lo, *hi};
     const auto out      = s.track(s.arena.makeCell());
     const auto op       = s.mintOp(OpcodeKind::StrSlice);
     for (const auto c : in) s.bindIn(op, c);
@@ -1083,10 +1096,12 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     const auto one  = s.track(s.arena.makeScalarCell(std::int64_t{1}));
     const auto zero = s.track(s.arena.makeScalarCell(std::int64_t{0}));
     if (sliceForm) {
-      const auto rawLo = emitExpr(s, p, idx.args.at(0), err);
-      if (rawLo == noCell) return noCell;
-      const auto rawHi = emitExpr(s, p, idx.args.at(1), err);
-      if (rawHi == noCell) return noCell;
+      const Emitted rawLoEmitted = emitExpr(s, p, idx.args.at(0), err);
+      if (!rawLoEmitted) return std::nullopt;
+      const CellRef rawLo        = *rawLoEmitted;
+      const Emitted rawHiEmitted = emitExpr(s, p, idx.args.at(1), err);
+      if (!rawHiEmitted) return std::nullopt;
+      const CellRef rawHi     = *rawHiEmitted;
       const CellRef sizeIn[1] = {baseSlot};
       const auto size         = s.hostCall("#RANK_SIZE", sizeIn);
       const auto normalize    = [&](const CellRef raw) {
@@ -1101,9 +1116,10 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
       const CellRef in[3] = {baseSlot, lo, hi};
       return answerOrFail(s, s.hostCall("#RANK_SLICE", in));
     }
-    const auto idxSlot = emitExpr(s, p, idx, err);
-    if (idxSlot == noCell) return noCell;
-    const auto zeroBased = emitComputed(s, OpcodeKind::Sub, {idxSlot, one});
+    const Emitted idxSlotEmitted = emitExpr(s, p, idx, err);
+    if (!idxSlotEmitted) return std::nullopt;
+    const CellRef idxSlot = *idxSlotEmitted;
+    const auto zeroBased  = emitComputed(s, OpcodeKind::Sub, {idxSlot, one});
     // A CellList is a rank named by its head cell, whereas a list value is
     // already a reference. A host op receives rendered operands, so name the
     // rank head through a reference cell; otherwise its text would arrive
@@ -1114,7 +1130,7 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return answerOrFail(s, s.hostCall("#RANK_AT", in));
   }
   err = std::format("index on {} base unsupported", baseType);
-  return noCell;
+  return std::nullopt;
 }
 
 // `cells"…"` — emitCells' lowering: parseCellsPath reads the anchor
@@ -1126,35 +1142,37 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 // filter is present — and a path with no traversal materializes a
 // rank of ref-boxes under a fresh head. The VM reads scalar values,
 // so fresh -1/0/1 cells stand in for the canonical zero/minusOne.
-CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
+Emitted emitCellsPath(EmitterState &s, const ManifestExpr &e,
                       std::string &err) {
   const auto path = parseCellsPath(e.text, SourceLocation{});
   if (!path) {
     err = std::format("cells path: {}", path.error().detail);
-    return noCell;
+    return std::nullopt;
   }
-  CellRef subject = noCell;
-  bool follow     = false;
-  switch (path->anchor.kind) {
-  case CellsPath::Anchor::Kind::Home:
-    subject = s.core.home();
-    break;
-  case CellsPath::Anchor::Kind::LiteralCell:
-    err = "cells-path literal-cell anchor unsupported";
-    return noCell;
-  case CellsPath::Anchor::Kind::Variable: {
-    const auto it = s.env.find(path->anchor.variable);
-    if (it == s.env.end()) {
-      err =
-          std::format("cells-path anchor '{}' unbound", path->anchor.variable);
-      return noCell;
+  bool follow            = false;
+  const Emitted anchored = [&]() -> Emitted {
+    switch (path->anchor.kind) {
+    case CellsPath::Anchor::Kind::Home:
+      return s.core.home();
+    case CellsPath::Anchor::Kind::LiteralCell:
+      err = "cells-path literal-cell anchor unsupported";
+      return std::nullopt;
+    case CellsPath::Anchor::Kind::Variable: {
+      const auto it = s.env.find(path->anchor.variable);
+      if (it == s.env.end()) {
+        err = std::format("cells-path anchor '{}' unbound",
+                          path->anchor.variable);
+        return std::nullopt;
+      }
+      // The binding is a ref-box; follow makes Linked read through it.
+      follow = true;
+      return it->second;
     }
-    // The binding is a ref-box; follow makes Linked read through it.
-    subject = it->second;
-    follow  = true;
-    break;
-  }
-  }
+    }
+    return std::nullopt;
+  }();
+  if (!anchored) return std::nullopt;
+  CellRef subject = *anchored;
 
   // Scalar constants the VM reads by value — fresh cells stand in for
   // compiler.cpp's canonical zero/minusOne/true literals.
@@ -1174,7 +1192,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
   // ops run in order here (compiler.cpp mints temporaries up front for
   // its continuation-style emission).
   std::vector<std::vector<CellRef>> created(path->steps.size());
-  CellRef result = noCell;
+  Emitted result;
   for (std::size_t i = 0; i < path->steps.size(); ++i) {
     const auto &step = path->steps[i];
     if (!step.create) {
@@ -1254,7 +1272,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
 // `(a, b, …)` — emitSequence's shape: element values rank-linked under
 // a fresh head on +d.grab/+d.step, the value a ref-box scalar naming
 // the head.
-CellRef emitTuple(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitTuple(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                   std::string &err) {
   if (e.args.empty()) {
     return s.refValue(s.core.emptyListCell());
@@ -1262,8 +1280,9 @@ CellRef emitTuple(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   std::vector<CellRef> elems;
   elems.reserve(e.args.size());
   for (const auto &el : e.args) {
-    const auto slot = emitExpr(s, p, el, err);
-    if (slot == noCell) return noCell;
+    const Emitted slotEmitted = emitExpr(s, p, el, err);
+    if (!slotEmitted) return std::nullopt;
+    const CellRef slot = *slotEmitted;
     elems.push_back(slot);
   }
   const auto head = s.track(s.arena.makeCell());
@@ -1282,13 +1301,14 @@ CellRef emitTuple(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 // hold when it is read; a slot already linked on the term's dimensions (one
 // named twice, say) stands in it as a clone, as Vlog's own terms do. The tail
 // carries the nil role marker, not a bare "[]" text cell.
-CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   std::vector<CellRef> elems;
   elems.reserve(e.args.size());
   for (const auto &el : e.args) {
-    const auto slot = emitExpr(s, p, el, err);
-    if (slot == noCell) return noCell;
+    const Emitted slotEmitted = emitExpr(s, p, el, err);
+    if (!slotEmitted) return std::nullopt;
+    const CellRef slot = *slotEmitted;
     elems.push_back(slot);
   }
   const auto &dims = s.core.dims();
@@ -1359,7 +1379,7 @@ ExprPtr manifestToExpr(const ManifestExpr &e, const ExprParse &p,
   return nullptr;
 }
 
-CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err) {
   switch (e.kind) {
   case ManifestExprKind::Literal:
@@ -1379,12 +1399,13 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     if (e.text.find('.') != std::string::npos ||
         e.text.find('/') != std::string::npos) {
       err = std::format("cells-path access {} unsupported", e.text);
-      return noCell;
+      return std::nullopt;
     }
-    const auto base = emitExpr(s, p, e.args.at(0), err);
-    if (base == noCell) return noCell;
-    const auto out = s.track(s.arena.makeCell());
-    const auto op  = s.mintOp(OpcodeKind::Find);
+    const Emitted baseEmitted = emitExpr(s, p, e.args.at(0), err);
+    if (!baseEmitted) return std::nullopt;
+    const CellRef base = *baseEmitted;
+    const auto out     = s.track(s.arena.makeCell());
+    const auto op      = s.mintOp(OpcodeKind::Find);
     s.bindIn(op, base);
     s.bindIn(op, textCell(s.arena, e.text));
     s.bindOut(op, out);
@@ -1398,7 +1419,7 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     auto ast = manifestToExpr(e, p, convErr);
     if (!ast) {
       err = convErr;
-      return noCell;
+      return std::nullopt;
     }
     const auto marshaled = marshalTermExpr(
         s.arena, s.core, *ast, [&](std::string_view name) -> CellRef {
@@ -1408,7 +1429,7 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     if (!marshaled) {
       err = std::format("record literal does not marshal: {}",
                         marshaled.error().detail);
-      return noCell;
+      return std::nullopt;
     }
     // The value is the ref to the term cell — compiler.cpp's
     // recordCells_ arm emits literalCell(int64(term)), not the term
@@ -1436,10 +1457,10 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return s.track(s.arena.makeCell());
   case ManifestExprKind::Other:
     err = std::format("unparsed expression extent: {}", e.text);
-    return noCell;
+    return std::nullopt;
   }
   err = "unknown expression kind";
-  return noCell;
+  return std::nullopt;
 }
 
 // `if c then a [else b]` — compiler.cpp's Choice/ChoiceDepth/Cut
@@ -1452,7 +1473,7 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 // terminal Jump defers to the next minted op — the chain's natural
 // continuation. Arms that mint no ops (literals) converge on their
 // Value op, which doubles as the arm entry.
-CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                std::string &err) {
   const auto result = s.track(s.arena.makeCell());
   const auto zero   = s.track(s.arena.makeScalarCell(std::int64_t{0}));
@@ -1463,67 +1484,65 @@ CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   s.bindOut(readDepth, depthCell);
   const auto choice = s.mintOp(OpcodeKind::Choice);
 
-  const auto condCell = emitExpr(s, p, e.args[0], err);
-  if (condCell == noCell) return noCell;
+  const Emitted condCellEmitted = emitExpr(s, p, e.args[0], err);
+  if (!condCellEmitted) return std::nullopt;
   const auto cutOp = s.mintOp(OpcodeKind::Cut);
   s.bindIn(cutOp, depthCell);
 
   // Else arm first (physical order is irrelevant — entries are refs).
-  CellRef elseEntry   = noCell;
-  CellRef elseVal     = noCell;
-  CellRef elseEndJump = noCell;
+  std::optional<CellRef> elseEntry;
+  std::optional<CellRef> elseEndJump;
   {
     const bool hasElse = e.args.size() == 3;
     s.rawNextMint      = true;
     s.mintCapture      = &elseEntry;
-    elseVal =
+    const Emitted elseVal =
         hasElse
             ? emitExpr(s, p, e.args[2], err)
             : emitExpr(s, p, ManifestExpr{.kind = ManifestExprKind::Unit}, err);
-    if (elseVal == noCell) {
+    if (!elseVal) {
       s.rawNextMint = false;
       s.mintCapture = nullptr;
-      return noCell;
+      return std::nullopt;
     }
     const auto out     = s.track(s.arena.makeCell());
     const auto valueOp = s.mintOp(OpcodeKind::Value);
     s.bindIn(valueOp, result);
     s.bindIn(valueOp, zero);
     s.bindIn(valueOp, minus1);
-    s.bindIn(valueOp, elseVal);
+    s.bindIn(valueOp, *elseVal);
     s.bindOut(valueOp, out);
-    if (elseEntry == noCell) elseEntry = valueOp;
+    if (!elseEntry) elseEntry = valueOp;
     // The join target doesn't exist until the whole `if` is emitted —
     // registering now would let the then-arm's first mint claim it.
     elseEndJump = s.mintOp(OpcodeKind::Jump);
   }
 
-  CellRef thenEntry = noCell;
-  CellRef thenVal   = noCell;
+  std::optional<CellRef> thenEntry;
   {
-    s.rawNextMint = true;
-    s.mintCapture = &thenEntry;
-    thenVal       = emitExpr(s, p, e.args[1], err);
-    if (thenVal == noCell) {
+    s.rawNextMint         = true;
+    s.mintCapture         = &thenEntry;
+    const Emitted thenVal = emitExpr(s, p, e.args[1], err);
+    if (!thenVal) {
       s.rawNextMint = false;
       s.mintCapture = nullptr;
-      return noCell;
+      return std::nullopt;
     }
     const auto out     = s.track(s.arena.makeCell());
     const auto valueOp = s.mintOp(OpcodeKind::Value);
     s.bindIn(valueOp, result);
     s.bindIn(valueOp, zero);
     s.bindIn(valueOp, minus1);
-    s.bindIn(valueOp, thenVal);
+    s.bindIn(valueOp, *thenVal);
     s.bindOut(valueOp, out);
-    if (thenEntry == noCell) thenEntry = valueOp;
+    if (!thenEntry) thenEntry = valueOp;
   }
 
   // Only now is the join known: the next mintImpl after emitIf returns
   // is the continuation both arms must reach.
-  s.pendingJoin.push_back(elseEndJump);
-  s.spinLink(cutOp, thenEntry);
-  s.bindIn(choice, s.refCell(elseEntry));
+  s.pendingJoin.push_back(*elseEndJump);
+  s.spinLink(cutOp, *thenEntry);
+  s.bindIn(choice, s.refCell(*elseEntry));
   return result;
 }
 
@@ -1537,13 +1556,12 @@ CellRef answerOrFail(EmitterState &s, CellRef answer) {
   s.bindIn(branch, isSome);
   const auto failJump = s.mintOp(OpcodeKind::Jump);
   s.bindIn(failJump, s.refCell(s.failOp()));
-  CellRef thenEntry         = noCell;
+  std::optional<CellRef> thenEntry;
   s.rawNextMint             = true;
   s.mintCapture             = &thenEntry;
   const CellRef unwrapArg[] = {answer};
   const auto inner          = s.hostCall("#OPT_UNWRAP", unwrapArg);
-  if (thenEntry == noCell) thenEntry = s.opChain.back();
-  s.bindIn(branch, s.refCell(thenEntry));
+  s.bindIn(branch, s.refCell(thenEntry.value_or(s.opChain.back())));
   return inner;
 }
 
@@ -1555,12 +1573,11 @@ CellRef truthOrFail(EmitterState &s, CellRef truth) {
   s.bindIn(branch, truth);
   const auto failJump = s.mintOp(OpcodeKind::Jump);
   s.bindIn(failJump, s.refCell(s.failOp()));
-  CellRef thenEntry = noCell;
-  s.rawNextMint     = true;
-  s.mintCapture     = &thenEntry;
+  std::optional<CellRef> thenEntry;
+  s.rawNextMint = true;
+  s.mintCapture = &thenEntry;
   resultWrite(s, result, unit);
-  if (thenEntry == noCell) thenEntry = s.opChain.back();
-  s.bindIn(branch, s.refCell(thenEntry));
+  s.bindIn(branch, s.refCell(thenEntry.value_or(s.opChain.back())));
   return result;
 }
 
@@ -1577,26 +1594,25 @@ CellRef hostAnswer(EmitterState &s, std::string_view label,
 // If e succeeds the Cut drops the choice and the Jump fails outward; if
 // e fails it backtracks into the success arm, which writes () and
 // falls through to the continuation.
-CellRef emitNegation(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitNegation(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err) {
   const auto result    = s.track(s.arena.makeCell());
   const auto unit      = s.track(s.arena.makeCell());
   const auto depthCell = s.track(s.arena.makeScalarCell(std::int64_t{0}));
   const auto readDepth = s.mintOp(OpcodeKind::ChoiceDepth);
   s.bindOut(readDepth, depthCell);
-  const auto choice  = s.mintOp(OpcodeKind::Choice);
-  const auto operand = emitExpr(s, p, e.args.at(0), err);
-  if (operand == noCell) return noCell;
+  const auto choice            = s.mintOp(OpcodeKind::Choice);
+  const Emitted operandEmitted = emitExpr(s, p, e.args.at(0), err);
+  if (!operandEmitted) return std::nullopt;
   const auto cutOp = s.mintOp(OpcodeKind::Cut);
   s.bindIn(cutOp, depthCell);
   const auto failJump = s.mintOp(OpcodeKind::Jump);
   s.bindIn(failJump, s.refCell(s.failOp()));
-  CellRef success = noCell;
-  s.rawNextMint   = true;
-  s.mintCapture   = &success;
+  std::optional<CellRef> success;
+  s.rawNextMint = true;
+  s.mintCapture = &success;
   resultWrite(s, result, unit);
-  if (success == noCell) success = s.opChain.back();
-  s.bindIn(choice, s.refCell(success));
+  s.bindIn(choice, s.refCell(success.value_or(s.opChain.back())));
   return result;
 }
 
@@ -1621,7 +1637,7 @@ CellRef resultWrite(EmitterState &s, CellRef result, CellRef val) {
 // arm to the continuation. A failing left backtracks into the right
 // alternative. The right arm is physically last, so its write reaches
 // the continuation directly.
-CellRef emitAlternation(EmitterState &s, const ExprParse &p,
+Emitted emitAlternation(EmitterState &s, const ExprParse &p,
                         const ManifestExpr &e, std::string &err) {
   const auto &leftE  = e.args.at(0);
   const auto &rightE = e.args.at(1);
@@ -1630,26 +1646,26 @@ CellRef emitAlternation(EmitterState &s, const ExprParse &p,
   const auto choice = s.mintOp(OpcodeKind::Choice);
 
   // Left arm — the choice's spin continuation, runs first.
-  const auto leftVal = emitExpr(s, p, leftE, err);
-  if (leftVal == noCell) return noCell;
+  const Emitted leftValEmitted = emitExpr(s, p, leftE, err);
+  if (!leftValEmitted) return std::nullopt;
+  const CellRef leftVal = *leftValEmitted;
   resultWrite(s, result, leftVal);
   // Skips the right arm — binds to the next mint after this expr.
   const auto leftEndJump = s.mintOp(OpcodeKind::Jump);
 
   // Right arm — raw-minted so its head is a backtrack target, not a
   // spin continuation; the Choice's alternative names it once minted.
-  CellRef rightEntry  = noCell;
-  s.rawNextMint       = true;
-  s.mintCapture       = &rightEntry;
-  const auto rightVal = emitExpr(s, p, rightE, err);
-  if (rightVal == noCell) {
+  std::optional<CellRef> rightEntry;
+  s.rawNextMint          = true;
+  s.mintCapture          = &rightEntry;
+  const Emitted rightVal = emitExpr(s, p, rightE, err);
+  if (!rightVal) {
     s.rawNextMint = false;
     s.mintCapture = nullptr;
-    return noCell;
+    return std::nullopt;
   }
-  resultWrite(s, result, rightVal);
-  if (rightEntry == noCell) rightEntry = s.opChain.back();
-  s.bindIn(choice, s.refCell(rightEntry));
+  resultWrite(s, result, *rightVal);
+  s.bindIn(choice, s.refCell(rightEntry.value_or(s.opChain.back())));
   s.pendingJoin.push_back(leftEndJump);
   return result;
 }
@@ -1657,13 +1673,14 @@ CellRef emitAlternation(EmitterState &s, const ExprParse &p,
 // `a & b` — compiler.cpp's conjunction arm: both sides must succeed.
 // The result is the right side's value — the left's is effect-only,
 // and the left spins straight into the right.
-CellRef emitConjunction(EmitterState &s, const ExprParse &p,
+Emitted emitConjunction(EmitterState &s, const ExprParse &p,
                         const ManifestExpr &e, std::string &err) {
-  const auto result  = s.track(s.arena.makeCell());
-  const auto leftVal = emitExpr(s, p, e.args.at(0), err);
-  if (leftVal == noCell) return noCell;
-  const auto rightVal = emitExpr(s, p, e.args.at(1), err);
-  if (rightVal == noCell) return noCell;
+  const auto result            = s.track(s.arena.makeCell());
+  const Emitted leftValEmitted = emitExpr(s, p, e.args.at(0), err);
+  if (!leftValEmitted) return std::nullopt;
+  const Emitted rightValEmitted = emitExpr(s, p, e.args.at(1), err);
+  if (!rightValEmitted) return std::nullopt;
+  const CellRef rightVal = *rightValEmitted;
   resultWrite(s, result, rightVal);
   return result;
 }
@@ -1676,14 +1693,15 @@ CellRef emitConjunction(EmitterState &s, const ExprParse &p,
 // ScanPop→Jump(Fail). The popFail/failJump pair mints raw after the
 // join jump so no spin ever targets them, and the join registers last
 // so it binds the real continuation, not the fail branch.
-CellRef emitScanChoice(EmitterState &s, const ExprParse &p,
+Emitted emitScanChoice(EmitterState &s, const ExprParse &p,
                        const ManifestExpr &e, std::string &err) {
   const auto &leftE  = e.args.at(0);
   const auto &rightE = e.args.at(1);
   const auto result  = s.track(s.arena.makeCell());
 
-  const auto leftVal = emitExpr(s, p, leftE, err);
-  if (leftVal == noCell) return noCell;
+  const Emitted leftValEmitted = emitExpr(s, p, leftE, err);
+  if (!leftValEmitted) return std::nullopt;
+  const CellRef leftVal = *leftValEmitted;
 
   const auto cursorTemp = s.track(s.arena.makeCell());
   const auto pushOp     = s.mintOp(OpcodeKind::ScanPush);
@@ -1696,8 +1714,9 @@ CellRef emitScanChoice(EmitterState &s, const ExprParse &p,
 
   const auto choice = s.mintOp(OpcodeKind::Choice);
 
-  const auto rightVal = emitExpr(s, p, rightE, err);
-  if (rightVal == noCell) return noCell;
+  const Emitted rightValEmitted = emitExpr(s, p, rightE, err);
+  if (!rightValEmitted) return std::nullopt;
+  const CellRef rightVal = *rightValEmitted;
   resultWrite(s, result, rightVal);
 
   const auto popSuccess = s.mintOp(OpcodeKind::ScanPop);
@@ -1720,10 +1739,10 @@ CellRef emitScanChoice(EmitterState &s, const ExprParse &p,
 // is compiler.cpp's temps_: all temporaries minted before the callsite.
 // Recursive children push through this wrapper too, matching how
 // compiler's arg/subexpression temporaries all land in temps_.
-CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+Emitted emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   const auto slot = emitExprNode(s, p, e, err);
-  if (slot != noCell) s.spillCells.push_back(slot);
+  if (slot) s.spillCells.push_back(*slot);
   return slot;
 }
 
@@ -1944,7 +1963,7 @@ materializeFragment(zigzag::ArenaManifold &arena,
     result.error = "fragment has no body statements";
     return result;
   }
-  CellRef resultSlot = noCell;
+  std::optional<CellRef> resultSlot;
   for (std::size_t i = 0; i < body.size(); ++i) {
     const auto &stmt = body[i];
     if (!stmt.stmtKeyword.empty()) {
@@ -1953,11 +1972,12 @@ materializeFragment(zigzag::ArenaManifold &arena,
       return result;
     }
     std::string err;
-    const auto slot = emitExpr(s, stmt.expr, stmt.expr.root, err);
-    if (slot == noCell) {
+    const Emitted emitted = emitExpr(s, stmt.expr, stmt.expr.root, err);
+    if (!emitted) {
       result.error = std::format("{} in frag {}", err, frag.name);
       return result;
     }
+    const CellRef slot = *emitted;
     if (stmt.letBinding) {
       s.env[stmt.name] = slot;
       // The declared annotation wins; then literal-kind inference — a
@@ -1984,7 +2004,7 @@ materializeFragment(zigzag::ArenaManifold &arena,
       resultSlot = slot;
     }
   }
-  if (resultSlot == noCell) {
+  if (!resultSlot) {
     result.error = "fragment produced no result slot";
     return result;
   }
@@ -2025,7 +2045,7 @@ materializeFragment(zigzag::ArenaManifold &arena,
         arena, zigzag::vortex::CellReference{target});
   };
   addVar("entry", refTo(entryOp));
-  addVar("result_slot", refTo(resultSlot));
+  addVar("result_slot", refTo(*resultSlot));
   addVar("produced_slot", refTo(prodCell));
 
   std::string resType = "Int";
@@ -2041,30 +2061,30 @@ materializeFragment(zigzag::ArenaManifold &arena,
          arena.makeScalarCell(bodyImpure ? std::int64_t{0} : std::int64_t{1}));
   addVar("closed", arena.makeScalarCell(std::int64_t{1}));
 
-  CellRef pTail = noCell;
+  std::optional<CellRef> pTail;
   for (const auto &p : paramDescs) {
     const auto pCell = arena.makeCell(p.name);
     zigzag::expectWritten(
         arena.link(pCell, dims.values, Posward, arena.makeCell(p.typeName)));
-    if (pTail == noCell) {
+    if (!pTail) {
       zigzag::expectWritten(arena.link(spec, dims.grab, Posward, pCell));
     } else {
-      zigzag::expectWritten(arena.link(pTail, dims.step, Posward, pCell));
+      zigzag::expectWritten(arena.link(*pTail, dims.step, Posward, pCell));
     }
     pTail = pCell;
   }
 
   const auto refsDim = core.findOrMintDimension("d.refs");
-  CellRef rTail      = noCell;
+  std::optional<CellRef> rTail;
   for (const auto c : s.bodyCells) {
     // A spec member names its cell by reference, as buildFragmentFromSpec
     // reads it.
     const auto r = zigzag::vortex::makeReferenceCell(
         arena, zigzag::vortex::CellReference{c});
-    if (rTail == noCell) {
+    if (!rTail) {
       zigzag::expectWritten(arena.link(spec, refsDim, Posward, r));
     } else {
-      zigzag::expectWritten(arena.link(rTail, dims.step, Posward, r));
+      zigzag::expectWritten(arena.link(*rTail, dims.step, Posward, r));
     }
     rTail = r;
   }
