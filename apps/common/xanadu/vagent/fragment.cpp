@@ -380,9 +380,15 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     const auto pushMember = [&](CellRef member) {
       records.recipeMember(member);
     };
-    for (const auto &entry : body->literals)
-      pushMember(records.member(entry.cell));
-    for (const auto cell : apparatusCells) pushMember(records.member(cell));
+    // A head that is not replayable (checker.hpp: FragmentInfo::replayable)
+    // keeps only the members genesis reads: the refs inventory and the
+    // dimension-bearing ref-capture members.
+    const bool replayable = info->second.replayable;
+    if (replayable) {
+      for (const auto &entry : body->literals)
+        pushMember(records.member(entry.cell));
+      for (const auto cell : apparatusCells) pushMember(records.member(cell));
+    }
     const auto linkTuple = [&](CellRef from, DimRef dim, bool neg, CellRef to,
                                std::string_view dimName) {
       // Reify resolves tuple dims by name only — a name-less link
@@ -401,6 +407,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
       pushMember(records.member(to));
     };
     for (const auto &link : body->links) {
+      if (!replayable) break;
       // An uncovered endpoint is an external/state-side cell — the
       // tuple would twin it, so the link does not record (the clone-
       // rank append of a capture slot rides the capture record
@@ -410,14 +417,16 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         continue;
       linkTuple(link.from, link.dim, link.neg, link.to, link.dimName);
     }
-    for (const auto &link : apparatusLinks)
-      linkTuple(link.from, link.dim, link.neg, link.to, link.dimName);
+    if (replayable)
+      for (const auto &link : apparatusLinks)
+        linkTuple(link.from, link.dim, link.neg, link.to, link.dimName);
     // The head's own entry edge: reify maps the head to the copy's
     // head, so the tuple replays as newHead +d.entry → the entry twin —
     // a self-contained graph, never a delegation. head +d.name and the
     // +d.refs/+d.recipe chains are excluded on purpose: reify owns the
     // copy's label and regenerates both chains from its map.
-    linkTuple(head, fdims.entry, false, body->entry, "d.entry");
+    if (replayable)
+      linkTuple(head, fdims.entry, false, body->entry, "d.entry");
 
     // Ref-capture members — every EmissionRef's slot rebinds its
     // int64 referent through the old→new map (internal → twin,
@@ -425,6 +434,11 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // joins the refs inventory (name-records carrying +d.name and the
     // callsite role under +d.grab).
     for (const auto &entry : body->refs) {
+      if (!replayable && entry.dimName.empty()) {
+        if (!entry.slot && entry.name)
+          records.refsRecord(entry.cell, *entry.name, entry.role);
+        continue;
+      }
       const auto m = records.member(entry.cell);
       zigzag::expectWritten(
           arena.link(m, fdims.refFor, DimVector::POS, entry.cell));

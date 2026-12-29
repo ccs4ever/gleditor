@@ -50,7 +50,7 @@ struct Seeded {
 };
 
 constexpr Seeded kMigrated[]{
-    {"vortex.module.max_closure_cells", 200'000},
+    {"vortex.module.max_closure_cells", 500'000},
     {"vortex.module.max_compiler_closure_cells", 2'000'000},
     {"vortex.module.max_manifest_bytes", 4'194'304},
     {"vortex.module.max_descriptor_records", 65'536},
@@ -71,6 +71,8 @@ constexpr Seeded kMigrated[]{
     {"vortex.shape.max_depth", 128},
     {"vortex.path.max_steps", 64},
     {"vql.reclaim.trigger_cells", 16'384},
+    {"vql.expression.max_depth", 256},
+    {"vql.contract.max_emissions", 262'144},
     {"vortex.scheduler.cycle_budget", 1000}, // was vortex.cycle_budget
     {"vortex.scheduler.gc_interval_frames",
      300}, // was vortex.gc_interval_frames

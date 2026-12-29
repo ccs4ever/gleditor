@@ -470,14 +470,15 @@ CompilationResult VQLCompiler::compile(std::string_view queryString,
 
 std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
   // Before the marking, which walks the same tree with no eye for a cycle.
-  const auto eligible = [](const QueryExpression &tree) {
-    auto analyzed = analyzeFrameEligibility(tree);
+  const auto eligible = [this](const QueryExpression &tree) {
+    auto analyzed = analyzeFrameEligibility(
+        tree, {.maxDepth = frameDepthForTerms(shapeLimits_.maxExprDepth)});
     if (!analyzed)
       throw QueryRefusal(QueryErrorCategory::Budget, analyzed.error().message);
     return std::move(*analyzed);
   };
   const auto written = eligible(query);
-  if (const auto marked = markLazyValues(query))
+  if (const auto marked = markLazyValues(query, shapeLimits_.maxExprDepth))
     return compileMarkedQuery(*marked, eligible(*marked));
   return compileMarkedQuery(query, written);
 }

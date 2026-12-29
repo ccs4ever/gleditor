@@ -93,6 +93,19 @@ inline std::vector<std::size_t> sizes() {
   return out;
 }
 
+/// @p fixed, or the sizes $GLEDITOR_SCALE_SIZES names.
+inline std::vector<std::size_t> sizesOr(const std::vector<std::size_t> &fixed) {
+  return std::getenv("GLEDITOR_SCALE_SIZES") != nullptr ? sizes() : fixed;
+}
+
+/// @p big when $GLEDITOR_SCALE_MAX names at least that size, else @p small:
+/// a size that takes tens of seconds at -O0 is opt-in.
+inline std::size_t bigOr(const std::size_t big, const std::size_t small) {
+  if (const char *env = std::getenv("GLEDITOR_SCALE_MAX"))
+    if (std::strtoull(env, nullptr, 10) >= big) return big;
+  return small;
+}
+
 using Clock = std::chrono::steady_clock;
 
 inline double msSince(const Clock::time_point since) {
@@ -247,10 +260,16 @@ inline double stepLimitMs() {
   return 1000;
 }
 
+/// Runs @p body at each size of @p which. A @p required run is a promise of
+/// the runtime, not a measurement: no size is skipped for taking long, and a
+/// limit at any size fails the test.
 inline std::vector<Row> run(const std::string &frontend,
                             const std::string &shape, const CaseFn &body,
-                            const std::vector<std::size_t> &which = sizes()) {
+                            const std::vector<std::size_t> &which = sizes(),
+                            const bool required = false) {
   std::vector<Row> rows;
+  // Sizes a caller names through $GLEDITOR_SCALE_SIZES are a measurement.
+  const bool mustPass = required && std::getenv("GLEDITOR_SCALE_SIZES") == nullptr;
   for (const std::size_t n : which) {
     Row row;
     row.frontend = frontend;
@@ -267,6 +286,9 @@ inline std::vector<Row> run(const std::string &frontend,
       row.limit = true;
       row.note  = std::string{"LIMIT: "} + error.what();
       if (row.note.size() > 160) row.note.resize(160);
+      if (mustPass)
+        ADD_FAILURE() << frontend << "/" << shape << " n=" << n
+                      << " must pass: " << error.what();
       // A limit the runtime states ("exceeds") is a finding; anything else at
       // a small size is a broken generator.
       if (n <= 100 && !isFinding(error.what()))
@@ -279,7 +301,12 @@ inline std::vector<Row> run(const std::string &frontend,
     const double took = msSince(began);
     std::fprintf(stderr, "[scale]   done n=%zu in %.0f ms\n", n, took);
     if (const double cap = stepLimitMs();
+<<<<<<< HEAD
         cap > 0 && took > cap && n != kBaseSize && n != which.back()) {
+=======
+        !mustPass && cap > 0 && took > cap && n != kBaseSize &&
+                                          n != which.back()) {
+>>>>>>> raise-limits
       Row skipped = row;
       skipped.n =
           which[std::find(which.begin(), which.end(), n) - which.begin() + 1];
@@ -677,9 +704,14 @@ TEST(PolyglotScaleTest, VagentManyDefs) {
     const auto lib    = m.install([&] { return m.f.agent(src); });
     const auto at     = m.f.instantiate(lib);
     for (const std::size_t i : {std::size_t{1}, n / 2, n})
+<<<<<<< HEAD
       m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i),
                    {anInt(7)}, Answers{std::int64_t(7 + i)});
   }));
+=======
+      m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+  }, scale::sizesOr({scale::kBaseSize, 1'000}), true));
+>>>>>>> raise-limits
 }
 
 TEST(PolyglotScaleTest, VagentLongBody) {
@@ -803,9 +835,14 @@ TEST(PolyglotScaleTest, VlaceManyFunctions) {
     const auto lib    = m.install([&] { return m.f.fun(src, "vlace:big"); });
     const auto at     = m.f.instantiate(lib);
     for (const std::size_t i : {std::size_t{1}, n / 2, n})
+<<<<<<< HEAD
       m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i),
                    {anInt(7)}, Answers{std::int64_t(7 + i)});
   }));
+=======
+      m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+  }, scale::sizesOr({scale::kBaseSize, scale::bigOr(1'000, 320)}), true));
+>>>>>>> raise-limits
 }
 
 TEST(PolyglotScaleTest, VlaceLongListLiteral) {
@@ -871,7 +908,7 @@ TEST(PolyglotScaleTest, VqlManyDefsAndLongExpression) {
       m.expectCall(name, lib, at, "vql:big", name, {anInt(7)},
                    Answers{std::int64_t(7 + i)});
     }
-  }));
+ }, scale::sizesOr({scale::kBaseSize, 100, scale::bigOr(1'000, 100)}), true));
   scale::report(scale::run("VQL", "n-term-expr", [](Meter &m, std::size_t n) {
     std::string src = "def pure total($a: Int): Int := $a";
     for (std::size_t i = 1; i <= n; ++i) src += " + 1";
@@ -881,9 +918,14 @@ TEST(PolyglotScaleTest, VqlManyDefsAndLongExpression) {
     const auto lib =
         m.install([&] { return publishVql(m.f, src, "vql:expr", {"total"}); });
     const auto at = m.f.instantiate(lib);
+<<<<<<< HEAD
     m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)},
                  Answers{std::int64_t(n)});
   }));
+=======
+    m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)}, Answers{std::int64_t(n)});
+  }, scale::sizesOr({scale::kBaseSize, 60, 256}), true));
+>>>>>>> raise-limits
 }
 
 TEST(PolyglotScaleTest, ViconManyProcedures) {
@@ -940,6 +982,7 @@ TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
   }));
 }
 
+<<<<<<< HEAD
 /// What a query cost: the answers (as @ref Polyglot::query renders them), and
 /// the VM cycles and cells each pull spent, the last pull being the one that
 /// ends the stream.
@@ -1194,4 +1237,94 @@ TEST(PolyglotScaleTest, MixedChainsOfLinkedModules) {
   });
 }
 
+=======
+/// Publishes a VPL module of @p n statements in a fresh context whose closure
+/// cap is @p cap cells. Empty when it published, the refusal otherwise.
+std::string vplModuleUnderCap(const std::uint32_t cap, const std::size_t n) {
+  try {
+    zigzag::vortex::RuntimeLimits limits;
+    limits.moduleMaxClosureCells = cap;
+    Polyglot f(limits);
+    std::string src;
+    for (std::size_t i = 1; i <= n; ++i)
+      src += scale::letters(i) + " \u2190 " + asText(i) + "\n";
+    src += scale::letters(n) + " + " + scale::letters(1);
+    publishView(f, src, "vpl:cap");
+    return {};
+  } catch (const std::exception &error) {
+    return error.what();
+  }
+}
+
+/// The most statements that fit under @p cap: the answer of a bisection, so
+/// the first size past it is refused and the one at it is not.
+std::size_t largestVplModuleUnder(const std::uint32_t cap, std::size_t guess) {
+  std::size_t pass = 0;
+  std::size_t fail = 0;
+  for (std::size_t n = std::max<std::size_t>(guess, 2); fail == 0; n *= 2)
+    (vplModuleUnderCap(cap, n).empty() ? pass : fail) = n;
+  while (fail - pass > 1) {
+    const std::size_t mid = pass + (fail - pass) / 2;
+    (vplModuleUnderCap(cap, mid).empty() ? pass : fail) = mid;
+  }
+  return pass;
+}
+
+TEST(PolyglotScaleTest, TheDefaultClosureCapIsFiveHundredThousandCells) {
+  EXPECT_EQ(zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells, 500'000U);
+}
+
+TEST(PolyglotScaleTest, AModuleJustUnderTheClosureCapPassesAndJustOverIsRefused) {
+  // The same bisection as the 500,000-cell boundary below, at a cap small
+  // enough to run in every build.
+  constexpr std::uint32_t kCap = 3'000;
+  const std::size_t fits       = largestVplModuleUnder(kCap, 128);
+  ASSERT_GT(fits, 100U);
+  EXPECT_EQ(vplModuleUnderCap(kCap, fits), "");
+  const std::string over = vplModuleUnderCap(kCap, fits + 1);
+  EXPECT_THAT(over, testing::HasSubstr("the module closure exceeds 3000 cells"))
+      << "refused at " << fits + 1 << " statements";
+  std::printf("[scale] closure cap %u: %zu statements fit, %zu is refused\n",
+              kCap, fits, fits + 1);
+}
+
+TEST(PolyglotScaleTest, TheDefaultClosureCapBoundaryAtFiveHundredThousandCells) {
+  // Opt in: GLEDITOR_SCALE_MAX=100000 (a module near the cap takes about a
+  // minute to publish at -O0). The statements per cell come from two small
+  // caps, which predicts the size at the default cap; a module 2% under it
+  // passes and one 2% over is refused.
+  const char *max = std::getenv("GLEDITOR_SCALE_MAX");
+  if (max == nullptr || std::strtoull(max, nullptr, 10) < 100'000)
+    GTEST_SKIP() << "set GLEDITOR_SCALE_MAX=100000 for the 500,000-cell boundary";
+  const std::size_t small = largestVplModuleUnder(3'000, 128);
+  const std::size_t large = largestVplModuleUnder(6'000, small * 2);
+  const double perStatement = 3'000.0 / double(large - small);
+  const double fixed        = 3'000.0 - perStatement * double(small);
+  const auto cap     = zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells;
+  const auto fits    = static_cast<std::size_t>((double(cap) - fixed) / perStatement);
+  std::printf("[scale] %.2f cells per statement, %.0f fixed: about %zu statements fit under %u cells\n",
+              perStatement, fixed, fits, cap);
+  EXPECT_EQ(vplModuleUnderCap(cap, fits - fits / 50), "");
+  EXPECT_THAT(vplModuleUnderCap(cap, fits + fits / 50),
+              testing::HasSubstr("the module closure exceeds 500000 cells"));
+}
+
+TEST(PolyglotScaleTest, AVqlExpressionPastTheTermLimitIsRefusedByName) {
+  // 256 terms pass (VqlManyDefsAndLongExpression); a chain well past it is
+  // refused by the budget, not by a stack overflow.
+  Polyglot f;
+  std::string src = "def pure total($a: Int): Int := $a";
+  for (std::size_t i = 0; i < 1'200; ++i) src += " + 1";
+  src += "; ##";
+  try {
+    publishVql(f, src, "vql:toolong", {"total"});
+    ADD_FAILURE() << "a 1,200-term expression was admitted";
+  } catch (const std::exception &error) {
+    EXPECT_THAT(std::string{error.what()},
+                testing::AnyOf(testing::HasSubstr("vql.expression.max_depth"),
+                               testing::HasSubstr("AST depth budget exhausted")));
+  }
+}
+
+>>>>>>> raise-limits
 } // namespace

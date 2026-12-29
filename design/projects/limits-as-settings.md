@@ -112,7 +112,7 @@ are already UI settings and bound nothing that can be exhausted, and `libgledito
 ### 1.2 Module ABI (`vortex/runtime_limits.hpp`, §7.8 of `design/vortex-module-abi.md`)
 
 Thirteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_limits.hpp:26-55`):
-`vortex.module.max_{closure_cells 200'000, manifest_bytes 4 MiB, descriptor_records 65'536, dependencies 1024}`,
+`vortex.module.max_{closure_cells 500'000, manifest_bytes 4 MiB, descriptor_records 65'536, dependencies 1024}`,
 `vortex.abi.{max_handles 1'048'576, max_scope_depth 128, reclaim_cells 16'384}`,
 `vortex.call.max_{fuel 100M, cells 1'048'576, scratch_bytes 64 MiB, depth 128, cycles 100'000}`,
 `vortex.mesh.max_artifact_nodes 512`. Read at
@@ -138,6 +138,8 @@ Thirteen rows, all **yes** and all with `RuntimeLimits{}` defaults (`runtime_lim
 | shape depth                  | `shape_limits.hpp:28`              | 128                                                                                                                                              | nest of shapes; one native recursion per level | **yes** (`vortex.shape.max_depth`)    |
 | path steps                   | `shape_limits.hpp:34`              | 64                                                                                                                                               | functor-tier path                              | **yes** (`vortex.path.max_steps`)     |
 | reclaim trigger              | `shape_limits.hpp:46-52`           | 16'384 cells                                                                                                                                     | cells grown before a collection                | **yes** (`vql.reclaim.trigger_cells`) |
+| expression depth             | `shape_limits.hpp` (`defaultExpressionMaxDepth`) | 256 terms (frame eligibility walk 5 levels per term, lazy marker 4 plus 16)                                                        | terms of one VQL expression; one native recursion per level | **yes** (`vql.expression.max_depth`)  |
+| contract emissions           | `shape_limits.hpp` (`defaultContractMaxEmissions`) | 262'144 opcodes (was 65'536, which refused about 1,000 exported defs at about 65 each)                                                  | opcodes of one module's compiled contract graph | **yes** (`vql.contract.max_emissions`) |
 | `CompilationOptions::Limits` | `vql/compiler.hpp:131-145`         | named frame variants 1024, generated opcodes 100'000, frame descriptor records 100'000, closed-functor template work 1M, closure capture work 1M | one compile request                            | no (N=5)                              |
 | `ContractLimits`             | `contract_cells.hpp:66-69`         | nodes 65'536, nesting 128                                                                                                                        | one contract's cells                           | no (N=2)                              |
 | `StaticFunctorProgramLimits` | `static_functor_program.hpp:21-25` | nodes 100'000, depth 256, work 1M                                                                                                                | static functor evaluation                      | no (N=3)                              |
