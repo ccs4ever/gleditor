@@ -2552,15 +2552,15 @@ TEST(PolyglotModuleTest, EveryAgentsDefOfAMultiAgentModuleIsCallable) {
   // agent, so a call must enter the agent that declares it. A VLACE module
   // calls all three through links.
   Polyglot f;
-  const auto lib = f.agent(
-      "module lib:three\nevent Boot\n"
-      "agent A1 {\n  def h1(x: Int): Int { x + 1 }\n"
-      "  def d1(x: Int): Int { h1(x) * 2 }\n  on Boot { }\n}\n"
-      "agent A2 {\n  def h2(x: Int): Int { x + 20 }\n"
-      "  def d2(x: Int): Int { h2(x) * 3 }\n  on Boot { }\n}\n"
-      "agent A3 {\n  def h3(x: Int): Int { x + 300 }\n"
-      "  def d3(x: Int): Int { h3(x) * 4 }\n  on Boot { }\n}\n");
-  const auto at = f.instantiate(lib);
+  const auto lib =
+      f.agent("module lib:three\nevent Boot\n"
+              "agent A1 {\n  def h1(x: Int): Int { x + 1 }\n"
+              "  def d1(x: Int): Int { h1(x) * 2 }\n  on Boot { }\n}\n"
+              "agent A2 {\n  def h2(x: Int): Int { x + 20 }\n"
+              "  def d2(x: Int): Int { h2(x) * 3 }\n  on Boot { }\n}\n"
+              "agent A3 {\n  def h3(x: Int): Int { x + 300 }\n"
+              "  def d3(x: Int): Int { h3(x) * 4 }\n  on Boot { }\n}\n");
+  const auto at   = f.instantiate(lib);
   const auto five = std::vector<abi::Value>{abi::Value{std::int64_t{5}}};
   EXPECT_EQ(f.call(lib, at, "lib:three", "d1", five),
             std::vector<std::int64_t>{12});
@@ -2572,11 +2572,11 @@ TEST(PolyglotModuleTest, EveryAgentsDefOfAMultiAgentModuleIsCallable) {
             std::vector<std::int64_t>{305});
   // A VAgent def answers through a closure, which VLACE reads as a list of
   // its answers unless the import says it answers one Int.
-  const auto fun = f.fun(
-      "import \"lib:three\" (d1 \"Int -> Int\", d2 \"Int -> Int\", "
-      "d3 \"Int -> Int\");\n"
-      "all x = d1 x + d2 x + d3 x;\n",
-      "vlace:three");
+  const auto fun =
+      f.fun("import \"lib:three\" (d1 \"Int -> Int\", d2 \"Int -> Int\", "
+            "d3 \"Int -> Int\");\n"
+            "all x = d1 x + d2 x + d3 x;\n",
+            "vlace:three");
   EXPECT_EQ(f.call(fun, f.instantiate(fun), "vlace:three", "all", five),
             std::vector<std::int64_t>{12 + 75 + 1220});
 }
@@ -2595,13 +2595,14 @@ Published publishChainModule(Polyglot &f, const Lang lang, const std::size_t k,
   const std::string prev = "chain:m" + std::to_string(k - 1);
   const std::string top  = "top" + std::to_string(k);
   const std::string last = "top" + std::to_string(k - 1);
-  const auto name = [&](const std::size_t j) {
+  const auto name        = [&](const std::size_t j) {
     return "g" + std::to_string(k) + "_" + std::to_string(j);
   };
   std::string src;
   switch (lang) {
   case Lang::Vlace:
-    if (k > 1) src += "import \"" + prev + "\" (" + last + " \"Int -> Int\");\n";
+    if (k > 1)
+      src += "import \"" + prev + "\" (" + last + " \"Int -> Int\");\n";
     for (std::size_t j = 1; j <= filler; ++j)
       src += name(j) + " x = x + " + std::to_string(j) + ";\n";
     src += top + " x = " + (k > 1 ? last + " x + 1" : "x + 1") + ";\n";
@@ -2611,8 +2612,8 @@ Published publishChainModule(Polyglot &f, const Lang lang, const std::size_t k,
     for (std::size_t j = 1; j <= filler; ++j)
       src += "def pure " + name(j) + "($a: Int): Int := $a + " +
              std::to_string(j) + "; ";
-    src += "def pure " + top + "($a: Int): Int := " +
-           (k > 1 ? last + "($a)" : "$a") + " + 1; ##";
+    src += "def pure " + top +
+           "($a: Int): Int := " + (k > 1 ? last + "($a)" : "$a") + " + 1; ##";
     return publishVql(f, src, path, {top});
   case Lang::Vicon:
     if (k > 1) src += "import \"" + prev + "\" (" + last + ")\n";
@@ -2634,14 +2635,17 @@ std::vector<std::int64_t> runChain(const std::vector<Lang> &langs,
     std::ignore = publishChainModule(f, langs[k - 1], k, filler);
   const auto set = f.context->moduleSet();
   if (!set) throw std::runtime_error(set.error().message);
-  const auto id = f.context->lookup(*set, "chain:m" + std::to_string(langs.size()));
+  const auto id =
+      f.context->lookup(*set, "chain:m" + std::to_string(langs.size()));
   if (!id) throw std::runtime_error("no top module");
   const Published top{*id, *set};
-  return f.call(top, f.instantiate(top), "chain:m" + std::to_string(langs.size()),
-                "top" + std::to_string(langs.size()), {abi::Value{std::int64_t{0}}});
+  return f.call(
+      top, f.instantiate(top), "chain:m" + std::to_string(langs.size()),
+      "top" + std::to_string(langs.size()), {abi::Value{std::int64_t{0}}});
 }
 
-TEST(PolyglotModuleTest, AVlaceModuleTakingAListOfAnswersForOneIsRefusedByName) {
+TEST(PolyglotModuleTest,
+     AVlaceModuleTakingAListOfAnswersForOneIsRefusedByName) {
   // A bare import of a Vicon procedure or a VQL def answers the list of its
   // answers. Adding one to that list is refused when the module is built,
   // naming the import, rather than when it runs, where the list's cell read
@@ -2652,10 +2656,10 @@ TEST(PolyglotModuleTest, AVlaceModuleTakingAListOfAnswersForOneIsRefusedByName) 
   const auto five = std::vector<abi::Value>{abi::Value{std::int64_t{5}}};
   for (const std::string name : {"p", "q"}) {
     const std::string from = name == "p" ? "icon:p" : "vql:q";
-    const auto refused = thrown([&] {
+    const auto refused     = thrown([&] {
       f.fun("import \"" + from + "\" (" + name + ");\nt x = " + name +
-                " x + 1;\n",
-            "vlace:bare_" + name);
+                    " x + 1;\n",
+                "vlace:bare_" + name);
     });
     EXPECT_NE(refused.find("'" + name + "' answers the list of its answers"),
               std::string::npos)
@@ -2663,20 +2667,21 @@ TEST(PolyglotModuleTest, AVlaceModuleTakingAListOfAnswersForOneIsRefusedByName) 
     const auto first = f.fun("import \"" + from + "\" (" + name +
                                  ");\nt x = head (" + name + " x) + 1;\n",
                              "vlace:head_" + name);
-    EXPECT_EQ(f.call(first, f.instantiate(first), "vlace:head_" + name, "t",
-                     five),
-              std::vector<std::int64_t>{7});
-    const auto signed_ = f.fun("import \"" + from + "\" (" + name +
-                                   " \"Int -> Int\");\nt x = " + name +
-                                   " x + 1;\n",
-                               "vlace:signed_" + name);
+    EXPECT_EQ(
+        f.call(first, f.instantiate(first), "vlace:head_" + name, "t", five),
+        std::vector<std::int64_t>{7});
+    const auto signed_ =
+        f.fun("import \"" + from + "\" (" + name +
+                  " \"Int -> Int\");\nt x = " + name + " x + 1;\n",
+              "vlace:signed_" + name);
     EXPECT_EQ(f.call(signed_, f.instantiate(signed_), "vlace:signed_" + name,
                      "t", five),
               std::vector<std::int64_t>{7});
   }
 }
 
-TEST(PolyglotModuleTest, ChainsOfVlaceAndVqlModulesInAnyOrderAnswerTheirLength) {
+TEST(PolyglotModuleTest,
+     ChainsOfVlaceAndVqlModulesInAnyOrderAnswerTheirLength) {
   // A VQL def's typed parameter holds a guard; a VLACE callee below it writes
   // its own cells, so the guard joins the group of the VQL caller above and is
   // validated at the def's ReturnFrame.
@@ -2695,7 +2700,8 @@ TEST(PolyglotModuleTest, ChainsOfVlaceAndVqlModulesInAnyOrderAnswerTheirLength) 
   }
 }
 
-TEST(PolyglotModuleTest, AChainOfAlternatingVlaceAndVqlModulesAnswersItsLength) {
+TEST(PolyglotModuleTest,
+     AChainOfAlternatingVlaceAndVqlModulesAnswersItsLength) {
   for (const std::size_t n : {2, 3, 4, 8}) {
     std::vector<Lang> langs;
     for (std::size_t k = 1; k <= n; ++k)

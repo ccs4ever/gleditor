@@ -850,18 +850,19 @@ private:
   std::vector<CellRef> suppressedHostOps_;
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
-  std::optional<CellRef> goalHalt_;     ///< the produce-side Jump target
-  std::optional<CellRef> goalFail_;     ///< the resume-side backtrack entry
-  std::optional<CellRef> goalSentinel_; ///< activation floor for host-driven drains
+  std::optional<CellRef> goalHalt_; ///< the produce-side Jump target
+  std::optional<CellRef> goalFail_; ///< the resume-side backtrack entry
+  std::optional<CellRef>
+      goalSentinel_; ///< activation floor for host-driven drains
 
   std::optional<CellRef> predEqual_;
   std::optional<CellRef> predUnify_;
   std::optional<CellRef> predMember_;
   std::optional<CellRef> predAppend_;
   std::optional<CellRef> predLength_;
-  std::size_t bootstrapCells_{0}; ///< cell count when the constructor ended
-  bool bootstrapped_{false};      ///< bootstrap() has built the modules
-  std::optional<CellRef> predEval_;      ///< '$eval'/2, internal; never exported
+  std::size_t bootstrapCells_{0};   ///< cell count when the constructor ended
+  bool bootstrapped_{false};        ///< bootstrap() has built the modules
+  std::optional<CellRef> predEval_; ///< '$eval'/2, internal; never exported
   std::optional<CellRef> predVortexFunction_;
   std::optional<CellRef> predVortexModule_;
   std::optional<CellRef> predVortexInstruction_;

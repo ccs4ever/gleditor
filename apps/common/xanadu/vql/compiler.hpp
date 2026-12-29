@@ -58,10 +58,10 @@ namespace xanadu::vql {
 using zigzag::vortex::carriesForeignViewMarker;
 using zigzag::vortex::carriesShapeMarker;
 using zigzag::vortex::carriesViewMarker;
+using zigzag::vortex::defaultContractMaxEmissions;
 using zigzag::vortex::defaultPathMaxSteps;
 using zigzag::vortex::defaultReclaimTriggerCells;
 using zigzag::vortex::defaultShapeMaxDepth;
-using zigzag::vortex::defaultContractMaxEmissions;
 using zigzag::vortex::defaultShapeMaxRules;
 using zigzag::vortex::dimensionEdgeDimension;
 using zigzag::vortex::ensurePathDimensions;

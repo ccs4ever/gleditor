@@ -65,7 +65,7 @@
 8 apps/common/xanadu/view/transductive_view.cpp
 3 apps/common/xanadu/view/view_manifold.cpp
 1 apps/common/xanadu/view/view_manifold.hpp
-2 apps/common/xanadu/vlace/lower_kernel.cpp
+1 apps/common/xanadu/vlace/lower_kernel.cpp
 1 apps/common/xanadu/vlace/lower_modules.cpp
 18 apps/common/xanadu/vortex/epistemic_op_emitter.hpp
 1 apps/common/xanadu/vortex/function_value.hpp

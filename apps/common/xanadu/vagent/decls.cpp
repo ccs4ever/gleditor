@@ -253,15 +253,14 @@ struct Lowerer {
         key, FragmentRecord{.body   = CodeBody{std::string{label}, effective,
                                              cloneExpr(body)},
                             .closed = true});
-    infos.emplace(key,
-                  FragmentInfo{.result      = std::move(result),
-                               .pure        = false,
-                               .closed      = true,
-                               .arity       = effective.size(),
-                               .condition   = condition,
-                               .replayable  = metaImported_ ||
-                                              decl.kind != DeclKind::Method,
-                               .ownerFields = memberFields_});
+    infos.emplace(key, FragmentInfo{.result     = std::move(result),
+                                    .pure       = false,
+                                    .closed     = true,
+                                    .arity      = effective.size(),
+                                    .condition  = condition,
+                                    .replayable = metaImported_ ||
+                                                  decl.kind != DeclKind::Method,
+                                    .ownerFields = memberFields_});
     const auto object = compileFragment(literal, context, compiler, nullptr,
                                         nullptr, presetHead);
     if (!object) return std::unexpected(object.error());
@@ -4239,8 +4238,8 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
       lowerer.errors = std::move(drained.error());
   if (!lowerer.errors.empty())
     return std::unexpected(std::move(lowerer.errors));
-  auto &image = lowerer.image;
-  image.ops   = lowerer.compiler.programOps();
+  auto &image   = lowerer.image;
+  image.ops     = lowerer.compiler.programOps();
   image.methods = std::move(lowerer.exportedMethods);
   for (const auto &decl : program.declarations)
     for (const auto &member : decl.members)

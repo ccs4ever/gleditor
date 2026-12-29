@@ -599,8 +599,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (member == root->closure.end())
         return VortexVM::ImageLinkFailure{
             .message = "a lazy value's code is in " +
-                       (owner.module->first ? std::string{arena().textOf(*owner.module->first)}
-                                            : std::string{}) +
+                       (owner.module->first
+                            ? std::string{arena().textOf(*owner.module->first)}
+                            : std::string{}) +
                        ", which the running instance's sandbox was not "
                        "checked against",
             .kind  = FaultKind::Unsupported,
@@ -3678,7 +3679,8 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
             fault(FaultKind::Unsupported, "a GraphEntry is entered with run"));
       if (exported != body->exports.end() &&
           exported->second.kind == SymbolKind::Fragment) {
-        auto routine = deriveFragment(impl.core(), exported->second.entry.value());
+        auto routine =
+            deriveFragment(impl.core(), exported->second.entry.value());
         if (!routine) return std::unexpected(std::move(routine.error()));
         const auto entryDim = impl.core().findDimension("d.entry");
         if (!entryDim)
@@ -5624,7 +5626,8 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     // lies inside the base region and no collection ever moves it.
     impl->pool.reserve(limits_.abiMaxScopeDepth);
     for (std::uint32_t i = 0; i < limits_.abiMaxScopeDepth; ++i) {
-      const CellRef cursor = w.vm.spawnCursor(w.stdlib.goalSentinelOp().value());
+      const CellRef cursor =
+          w.vm.spawnCursor(w.stdlib.goalSentinelOp().value());
       w.vm.setCursorOpcode(cursor, std::nullopt);
       impl->pool.push_back(cursor);
     }

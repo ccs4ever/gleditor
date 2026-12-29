@@ -425,8 +425,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // a self-contained graph, never a delegation. head +d.name and the
     // +d.refs/+d.recipe chains are excluded on purpose: reify owns the
     // copy's label and regenerates both chains from its map.
-    if (replayable)
-      linkTuple(head, fdims.entry, false, body->entry, "d.entry");
+    if (replayable) linkTuple(head, fdims.entry, false, body->entry, "d.entry");
 
     // Ref-capture members — every EmissionRef's slot rebinds its
     // int64 referent through the old→new map (internal → twin,

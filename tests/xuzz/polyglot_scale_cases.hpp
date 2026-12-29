@@ -266,10 +266,11 @@ inline double stepLimitMs() {
 inline std::vector<Row> run(const std::string &frontend,
                             const std::string &shape, const CaseFn &body,
                             const std::vector<std::size_t> &which = sizes(),
-                            const bool required = false) {
+                            const bool required                   = false) {
   std::vector<Row> rows;
   // Sizes a caller names through $GLEDITOR_SCALE_SIZES are a measurement.
-  const bool mustPass = required && std::getenv("GLEDITOR_SCALE_SIZES") == nullptr;
+  const bool mustPass =
+      required && std::getenv("GLEDITOR_SCALE_SIZES") == nullptr;
   for (const std::size_t n : which) {
     Row row;
     row.frontend = frontend;
@@ -300,13 +301,8 @@ inline std::vector<Row> run(const std::string &frontend,
     rows.push_back(row);
     const double took = msSince(began);
     std::fprintf(stderr, "[scale]   done n=%zu in %.0f ms\n", n, took);
-    if (const double cap = stepLimitMs();
-<<<<<<< HEAD
-        cap > 0 && took > cap && n != kBaseSize && n != which.back()) {
-=======
-        !mustPass && cap > 0 && took > cap && n != kBaseSize &&
-                                          n != which.back()) {
->>>>>>> raise-limits
+    if (const double cap = stepLimitMs(); !mustPass && cap > 0 && took > cap &&
+                                          n != kBaseSize && n != which.back()) {
       Row skipped = row;
       skipped.n =
           which[std::find(which.begin(), which.end(), n) - which.begin() + 1];
@@ -693,25 +689,23 @@ TEST(PolyglotScaleTest, VprologFactsReadAcrossModules) {
 }
 
 TEST(PolyglotScaleTest, VagentManyDefs) {
-  scale::report(scale::run("VAGENT", "defs", [](Meter &m, std::size_t n) {
-    std::string src = "module lib:big\nevent Boot\nagent A {\n";
-    for (std::size_t i = 1; i <= n; ++i)
-      src +=
-          "  def f" + asText(i) + "(x: Int): Int { x + " + asText(i) + " }\n";
-    src += "  on Boot { }\n}\n";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib    = m.install([&] { return m.f.agent(src); });
-    const auto at     = m.f.instantiate(lib);
-    for (const std::size_t i : {std::size_t{1}, n / 2, n})
-<<<<<<< HEAD
-      m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i),
-                   {anInt(7)}, Answers{std::int64_t(7 + i)});
-  }));
-=======
-      m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
-  }, scale::sizesOr({scale::kBaseSize, 1'000}), true));
->>>>>>> raise-limits
+  scale::report(scale::run(
+      "VAGENT", "defs",
+      [](Meter &m, std::size_t n) {
+        std::string src = "module lib:big\nevent Boot\nagent A {\n";
+        for (std::size_t i = 1; i <= n; ++i)
+          src += "  def f" + asText(i) + "(x: Int): Int { x + " + asText(i) +
+                 " }\n";
+        src += "  on Boot { }\n}\n";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib    = m.install([&] { return m.f.agent(src); });
+        const auto at     = m.f.instantiate(lib);
+        for (const std::size_t i : {std::size_t{1}, n / 2, n})
+          m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i),
+                       {anInt(7)}, Answers{std::int64_t(7 + i)});
+      },
+      scale::sizesOr({scale::kBaseSize, 1'000}), true));
 }
 
 TEST(PolyglotScaleTest, VagentLongBody) {
@@ -826,23 +820,21 @@ TEST(PolyglotScaleTest, VagentManyAgents) {
 }
 
 TEST(PolyglotScaleTest, VlaceManyFunctions) {
-  scale::report(scale::run("VLACE", "functions", [](Meter &m, std::size_t n) {
-    std::string src;
-    for (std::size_t i = 1; i <= n; ++i)
-      src += "f" + asText(i) + " x = x + " + asText(i) + ";\n";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib    = m.install([&] { return m.f.fun(src, "vlace:big"); });
-    const auto at     = m.f.instantiate(lib);
-    for (const std::size_t i : {std::size_t{1}, n / 2, n})
-<<<<<<< HEAD
-      m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i),
-                   {anInt(7)}, Answers{std::int64_t(7 + i)});
-  }));
-=======
-      m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
-  }, scale::sizesOr({scale::kBaseSize, scale::bigOr(1'000, 320)}), true));
->>>>>>> raise-limits
+  scale::report(scale::run(
+      "VLACE", "functions",
+      [](Meter &m, std::size_t n) {
+        std::string src;
+        for (std::size_t i = 1; i <= n; ++i)
+          src += "f" + asText(i) + " x = x + " + asText(i) + ";\n";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib = m.install([&] { return m.f.fun(src, "vlace:big"); });
+        const auto at  = m.f.instantiate(lib);
+        for (const std::size_t i : {std::size_t{1}, n / 2, n})
+          m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i),
+                       {anInt(7)}, Answers{std::int64_t(7 + i)});
+      },
+      scale::sizesOr({scale::kBaseSize, scale::bigOr(1'000, 320)}), true));
 }
 
 TEST(PolyglotScaleTest, VlaceLongListLiteral) {
@@ -888,44 +880,45 @@ TEST(PolyglotScaleTest, VplLongProgram) {
 }
 
 TEST(PolyglotScaleTest, VqlManyDefsAndLongExpression) {
-  scale::report(scale::run("VQL", "defs", [](Meter &m, std::size_t n) {
-    std::string src;
-    std::vector<std::string> names;
-    for (std::size_t i = 1; i <= n; ++i) names.push_back("d" + asText(i));
-    const std::vector<std::string> probes{"d1", "d" + asText(n / 2),
-                                          "d" + asText(n)};
-    for (std::size_t i = 1; i <= n; ++i)
-      src += "def pure d" + asText(i) + "($a: Int): Int := $a + " + asText(i) +
-             "; ";
-    src += "##";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib =
-        m.install([&] { return publishVql(m.f, src, "vql:big", names); });
-    const auto at = m.f.instantiate(lib);
-    for (const auto &name : probes) {
-      const std::size_t i = std::stoull(name.substr(1));
-      m.expectCall(name, lib, at, "vql:big", name, {anInt(7)},
-                   Answers{std::int64_t(7 + i)});
-    }
- }, scale::sizesOr({scale::kBaseSize, 100, scale::bigOr(1'000, 100)}), true));
-  scale::report(scale::run("VQL", "n-term-expr", [](Meter &m, std::size_t n) {
-    std::string src = "def pure total($a: Int): Int := $a";
-    for (std::size_t i = 1; i <= n; ++i) src += " + 1";
-    src += "; ##";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib =
-        m.install([&] { return publishVql(m.f, src, "vql:expr", {"total"}); });
-    const auto at = m.f.instantiate(lib);
-<<<<<<< HEAD
-    m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)},
-                 Answers{std::int64_t(n)});
-  }));
-=======
-    m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)}, Answers{std::int64_t(n)});
-  }, scale::sizesOr({scale::kBaseSize, 60, 256}), true));
->>>>>>> raise-limits
+  scale::report(scale::run(
+      "VQL", "defs",
+      [](Meter &m, std::size_t n) {
+        std::string src;
+        std::vector<std::string> names;
+        for (std::size_t i = 1; i <= n; ++i) names.push_back("d" + asText(i));
+        const std::vector<std::string> probes{"d1", "d" + asText(n / 2),
+                                              "d" + asText(n)};
+        for (std::size_t i = 1; i <= n; ++i)
+          src += "def pure d" + asText(i) + "($a: Int): Int := $a + " +
+                 asText(i) + "; ";
+        src += "##";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib =
+            m.install([&] { return publishVql(m.f, src, "vql:big", names); });
+        const auto at = m.f.instantiate(lib);
+        for (const auto &name : probes) {
+          const std::size_t i = std::stoull(name.substr(1));
+          m.expectCall(name, lib, at, "vql:big", name, {anInt(7)},
+                       Answers{std::int64_t(7 + i)});
+        }
+      },
+      scale::sizesOr({scale::kBaseSize, 100, scale::bigOr(1'000, 100)}), true));
+  scale::report(scale::run(
+      "VQL", "n-term-expr",
+      [](Meter &m, std::size_t n) {
+        std::string src = "def pure total($a: Int): Int := $a";
+        for (std::size_t i = 1; i <= n; ++i) src += " + 1";
+        src += "; ##";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib    = m.install(
+            [&] { return publishVql(m.f, src, "vql:expr", {"total"}); });
+        const auto at = m.f.instantiate(lib);
+        m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)},
+                     Answers{std::int64_t(n)});
+      },
+      scale::sizesOr({scale::kBaseSize, 60, 256}), true));
 }
 
 TEST(PolyglotScaleTest, ViconManyProcedures) {
@@ -982,7 +975,6 @@ TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
   }));
 }
 
-<<<<<<< HEAD
 /// What a query cost: the answers (as @ref Polyglot::query renders them), and
 /// the VM cycles and cells each pull spent, the last pull being the one that
 /// ends the stream.
@@ -1039,7 +1031,8 @@ TEST(PolyglotScaleTest, VprologIndexKeepsClauseOrderAndSemantics) {
   // must answer what a scan of all clauses in order does.
   std::string program;
   for (int i = 1; i <= 20; ++i)
-    program += "kind(" + std::to_string(i) + ", v_" + std::to_string(i) + ").\n";
+    program +=
+        "kind(" + std::to_string(i) + ", v_" + std::to_string(i) + ").\n";
   program += "kind(a, atom_a).\n"
              "kind(f(x), fx).\n"
              "kind(f(x, y), fxy).\n"
@@ -1132,8 +1125,8 @@ TEST(PolyglotScaleTest, VprologIndexLookupCostDoesNotGrowWithFactCount) {
   };
   const auto measure = [](std::size_t n) {
     Polyglot f;
-    const auto lib = f.logic(edgeFacts(n), "lib:big");
-    const auto at  = f.instantiate(lib);
+    const auto lib  = f.logic(edgeFacts(n), "lib:big");
+    const auto at   = f.instantiate(lib);
     const auto cost = [&](std::size_t key) {
       const std::array<abi::QueryArgument, 2> args{anInt(key), abi::Unbound{}};
       return costOf(f, lib, at, PredicateKey{"edge", 2}, args, "lib:big");
@@ -1217,7 +1210,8 @@ TEST(PolyglotScaleTest, MixedChainsOfLinkedModules) {
       const std::size_t per = std::max<std::size_t>(2, n / kModules);
       m.row.statements      = per * kModules;
       for (std::size_t k = 1; k <= kModules; ++k)
-        m.install([&] { return publishChainModule(m.f, langOf(k), k, per - 1); });
+        m.install(
+            [&] { return publishChainModule(m.f, langOf(k), k, per - 1); });
       const auto set = m.f.context->moduleSet();
       ASSERT_TRUE(set) << set.error().message;
       const std::string path = "chain:m" + asText(kModules);
@@ -1237,7 +1231,6 @@ TEST(PolyglotScaleTest, MixedChainsOfLinkedModules) {
   });
 }
 
-=======
 /// Publishes a VPL module of @p n statements in a fresh context whose closure
 /// cap is @p cap cells. Empty when it published, the refusal otherwise.
 std::string vplModuleUnderCap(const std::uint32_t cap, const std::size_t n) {
@@ -1274,7 +1267,8 @@ TEST(PolyglotScaleTest, TheDefaultClosureCapIsFiveHundredThousandCells) {
   EXPECT_EQ(zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells, 500'000U);
 }
 
-TEST(PolyglotScaleTest, AModuleJustUnderTheClosureCapPassesAndJustOverIsRefused) {
+TEST(PolyglotScaleTest,
+     AModuleJustUnderTheClosureCapPassesAndJustOverIsRefused) {
   // The same bisection as the 500,000-cell boundary below, at a cap small
   // enough to run in every build.
   constexpr std::uint32_t kCap = 3'000;
@@ -1288,21 +1282,25 @@ TEST(PolyglotScaleTest, AModuleJustUnderTheClosureCapPassesAndJustOverIsRefused)
               kCap, fits, fits + 1);
 }
 
-TEST(PolyglotScaleTest, TheDefaultClosureCapBoundaryAtFiveHundredThousandCells) {
+TEST(PolyglotScaleTest,
+     TheDefaultClosureCapBoundaryAtFiveHundredThousandCells) {
   // Opt in: GLEDITOR_SCALE_MAX=100000 (a module near the cap takes about a
   // minute to publish at -O0). The statements per cell come from two small
   // caps, which predicts the size at the default cap; a module 2% under it
   // passes and one 2% over is refused.
   const char *max = std::getenv("GLEDITOR_SCALE_MAX");
   if (max == nullptr || std::strtoull(max, nullptr, 10) < 100'000)
-    GTEST_SKIP() << "set GLEDITOR_SCALE_MAX=100000 for the 500,000-cell boundary";
-  const std::size_t small = largestVplModuleUnder(3'000, 128);
-  const std::size_t large = largestVplModuleUnder(6'000, small * 2);
+    GTEST_SKIP()
+        << "set GLEDITOR_SCALE_MAX=100000 for the 500,000-cell boundary";
+  const std::size_t small   = largestVplModuleUnder(3'000, 128);
+  const std::size_t large   = largestVplModuleUnder(6'000, small * 2);
   const double perStatement = 3'000.0 / double(large - small);
   const double fixed        = 3'000.0 - perStatement * double(small);
-  const auto cap     = zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells;
-  const auto fits    = static_cast<std::size_t>((double(cap) - fixed) / perStatement);
-  std::printf("[scale] %.2f cells per statement, %.0f fixed: about %zu statements fit under %u cells\n",
+  const auto cap = zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells;
+  const auto fits =
+      static_cast<std::size_t>((double(cap) - fixed) / perStatement);
+  std::printf("[scale] %.2f cells per statement, %.0f fixed: about %zu "
+              "statements fit under %u cells\n",
               perStatement, fixed, fits, cap);
   EXPECT_EQ(vplModuleUnderCap(cap, fits - fits / 50), "");
   EXPECT_THAT(vplModuleUnderCap(cap, fits + fits / 50),
@@ -1320,11 +1318,11 @@ TEST(PolyglotScaleTest, AVqlExpressionPastTheTermLimitIsRefusedByName) {
     publishVql(f, src, "vql:toolong", {"total"});
     ADD_FAILURE() << "a 1,200-term expression was admitted";
   } catch (const std::exception &error) {
-    EXPECT_THAT(std::string{error.what()},
-                testing::AnyOf(testing::HasSubstr("vql.expression.max_depth"),
-                               testing::HasSubstr("AST depth budget exhausted")));
+    EXPECT_THAT(
+        std::string{error.what()},
+        testing::AnyOf(testing::HasSubstr("vql.expression.max_depth"),
+                       testing::HasSubstr("AST depth budget exhausted")));
   }
 }
 
->>>>>>> raise-limits
 } // namespace

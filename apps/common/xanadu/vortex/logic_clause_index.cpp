@@ -74,7 +74,7 @@ std::optional<std::uint64_t> keyOf(VortexCore &core, const VortexStdLib &stdlib,
   const std::string text = arena.textOf(*actual);
   // A Boolean from another language unifies with these atoms.
   if (args.empty() && (text == "true" || text == "false")) return std::nullopt;
-  return mix(std::hash<std::string_view>{}(text) * kNameSalt + args.size());
+  return mix(std::hash<std::string_view>{}(text)*kNameSalt + args.size());
 }
 
 /// Whether @p term is a ground term of the plain kinds copyGround rebuilds
@@ -188,7 +188,7 @@ std::shared_ptr<ClauseIndex> buildIndex(CompileContext &ctx,
   auto index       = std::make_shared<ClauseIndex>();
   index->arity     = key.arity;
   index->relation  = "$clauses " + key.display() + " #" +
-                     std::to_string(static_cast<std::uint64_t>(clauses.front()));
+                    std::to_string(static_cast<std::uint64_t>(clauses.front()));
   index->slots.reserve(clauses.size());
   for (std::uint32_t ordinal = 0; ordinal < clauses.size(); ++ordinal) {
     arena.consumeWork();
@@ -218,7 +218,7 @@ std::shared_ptr<ClauseIndex> buildIndex(CompileContext &ctx,
   return index;
 }
 
-constexpr unsigned kCursorShift = 32;
+constexpr unsigned kCursorShift     = 32;
 constexpr std::uint64_t kCursorMask = 0xffffffffULL;
 
 /// The next clause of @p index that can unify with the goal in @p query, at or
@@ -239,7 +239,8 @@ zigzag::vortex::RelationResult lookup(const ClauseIndex &index,
                            std::to_string(index.arity + 2) + " arguments");
   const auto none = zigzag::vortex::RelationResult{
       std::optional<zigzag::vortex::RelationAnswer>{}};
-  const auto position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.position));
+  const auto position =
+      static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.position));
   std::uint32_t ordinal{};
   std::uint64_t next{};
   bool more{};
@@ -250,11 +251,10 @@ zigzag::vortex::RelationResult lookup(const ClauseIndex &index,
     const auto hi = std::ranges::upper_bound(
         lo, keyed.end(),
         std::pair<std::uint64_t, std::uint32_t>{*first, UINT32_MAX});
-    auto passedKeyed = position >> kCursorShift;
-    auto passedWild  = position & kCursorMask;
-    const auto keyedLeft =
-        static_cast<std::uint64_t>(hi - lo) > passedKeyed;
-    const auto wildLeft = index.wild.size() > passedWild;
+    auto passedKeyed     = position >> kCursorShift;
+    auto passedWild      = position & kCursorMask;
+    const auto keyedLeft = static_cast<std::uint64_t>(hi - lo) > passedKeyed;
+    const auto wildLeft  = index.wild.size() > passedWild;
     if (!keyedLeft && !wildLeft) return none;
     if (keyedLeft &&
         (!wildLeft || (lo + static_cast<std::ptrdiff_t>(passedKeyed))->second <
@@ -280,7 +280,8 @@ zigzag::vortex::RelationResult lookup(const ClauseIndex &index,
   std::int64_t kind = -1;
   if (slot.rule >= 0) {
     answers.assign(q.arguments.begin(),
-                   q.arguments.begin() + static_cast<std::ptrdiff_t>(index.arity));
+                   q.arguments.begin() +
+                       static_cast<std::ptrdiff_t>(index.arity));
     kind = slot.rule;
   } else {
     const auto head = core.vlog().argumentsOf(slot.head);
@@ -293,9 +294,10 @@ zigzag::vortex::RelationResult lookup(const ClauseIndex &index,
   answers.push_back(q.arena.makeScalarCell(kind));
   answers.push_back(q.arena.makeScalarCell(more));
   return std::optional<zigzag::vortex::RelationAnswer>{
-      zigzag::vortex::RelationAnswer{.nextPosition = static_cast<std::int64_t>(next),
-                                     .limit        = 0,
-                                     .answers      = std::move(answers)}};
+      zigzag::vortex::RelationAnswer{.nextPosition =
+                                         static_cast<std::int64_t>(next),
+                                     .limit   = 0,
+                                     .answers = std::move(answers)}};
 }
 
 /// `kind op zero` as a fresh Bool local.
@@ -323,8 +325,8 @@ bool emitIndexedClauses(CompileContext &ctx, FrameScope &scope, Chain &chain,
   if (!entry.index) return false;
   const ClauseIndex &index = *entry.index;
 
-  const CellRef zero = emitConstant(ctx, chain, std::int64_t{0});
-  const CellRef name = emitConstant(ctx, chain, index.relation);
+  const CellRef zero  = emitConstant(ctx, chain, std::int64_t{0});
+  const CellRef name  = emitConstant(ctx, chain, index.relation);
   const CellRef pos   = newLocal(ctx, scope);
   const CellRef limit = newLocal(ctx, scope);
   const std::array<CellRef, 2> zeros{zero, zero};
@@ -375,7 +377,8 @@ bool emitIndexedClauses(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
   const Label fact = newLabel(ctx);
   emitBranchIf(ctx, chain,
-               compareKind(ctx, scope, chain, OpcodeKind::Lt, kind, zero), fact);
+               compareKind(ctx, scope, chain, OpcodeKind::Lt, kind, zero),
+               fact);
   std::vector<Label> ruleLabels;
   for (std::size_t j = 0; j < index.rules.size(); ++j) {
     ruleLabels.push_back(newLabel(ctx));

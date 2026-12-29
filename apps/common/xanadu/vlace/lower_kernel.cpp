@@ -2455,21 +2455,26 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   }
   auto result = toWhnf(ctx, callee, loc);
   if (!result) return std::unexpected(result.error());
-  auto passed = Lowered<CellRef>(zigzag::noCell);
-  if (spec.answersFunction != nullptr)
-    passed = passedCallable(ctx, *spec.answersFunction, loc);
-  if (!passed) return std::unexpected(passed.error());
+  std::optional<CellRef> passed;
+  if (spec.answersFunction != nullptr) {
+    const auto made = passedCallable(ctx, *spec.answersFunction, loc);
+    if (!made) return std::unexpected(made.error());
+    passed = *made;
+  }
 
   // The answer, as the call's mode operand asks for it (ext.lazy). A caller
   // that says nothing of it gets a value evaluated fully first, up to the
   // setting vortex.lazy.max_deep_nodes, as a list's elements in order or as
   // the one item. A caller that can hold lazy values gets the value as it is
   // (callAnswerLazy), or a list's elements one at a time (callAnswerEach).
-  const auto grab   = ctx.core().dims().grab;
-  const auto step   = ctx.core().dims().step;
-  const auto toTerm = spec.scalarAnswer ? Lowered<CellRef>(zigzag::noCell)
-                                        : toTermFrameDescriptor(ctx);
-  if (!toTerm) return std::unexpected(toTerm.error());
+  const auto grab = ctx.core().dims().grab;
+  const auto step = ctx.core().dims().step;
+  std::optional<CellRef> toTerm;
+  if (!spec.scalarAnswer) {
+    const auto made = toTermFrameDescriptor(ctx);
+    if (!made) return std::unexpected(made.error());
+    toTerm = *made;
+  }
   const auto equals = [&](const CellRef cell, const CellValue &value) {
     const auto test = ctx.newRegister();
     emit(ctx, OpcodeKind::Eq, "#vlace_callable_test",

@@ -1193,7 +1193,8 @@ Compiler::lowerModule(const Program &prog, std::string path,
         names += (names.empty() ? "'" : ", '") + name + "'";
       return std::unexpected(EvalError{
           .code   = checked.error().code,
-          .detail = checked.error().detail + "; an import without a "
+          .detail = checked.error().detail +
+                    "; an import without a "
                     "signature of another language's " +
                     names +
                     " answers the list of its answers: take one with head, "
@@ -1268,7 +1269,8 @@ Compiler::lowerModule(const Program &prog, std::string path,
         // spares its callable the code that walks one.
         bool scalarAnswer = false;
         if (const auto signature =
-                typed ? checker.signatureOf(name, arity->second) : std::nullopt) {
+                typed ? checker.signatureOf(name, arity->second)
+                      : std::nullopt) {
           std::ranges::transform(signature->parameters, parameters.begin(),
                                  &abi::SignatureParameter::type);
           using Kind   = abi::SignatureType::Kind;
@@ -1278,9 +1280,8 @@ Compiler::lowerModule(const Program &prog, std::string path,
                           signature->answer.kind == Kind::Bool);
         }
         const bool performs = !typed || checker.answersAction(name);
-        auto callable       = lower::exportCallable(ctx, name, parameters,
-                                                    performs, {},
-                                                    scalarAnswer && !performs);
+        auto callable = lower::exportCallable(ctx, name, parameters, performs,
+                                              {}, scalarAnswer && !performs);
         if (!callable) return std::unexpected(callable.error());
         callables.emplace(name, *callable);
         auto function = lower::exportFunctionValue(ctx, name, {});
