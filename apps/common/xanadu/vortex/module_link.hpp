@@ -138,7 +138,7 @@ resolveLink(const VortexVM &vm, const ModuleDimensions &dims, CellRef binding,
 /// same rules each time its code is about to run (ext.lazy).
 [[nodiscard]] std::optional<Fault>
 versionRefusal(const VortexCore &core, const ModuleDimensions &dims,
-               CellRef module, const SymbolRef &target,
+               std::optional<CellRef> module, const SymbolRef &target,
                const std::string &subject,
                const RevocationList::Snapshot *revocations);
 

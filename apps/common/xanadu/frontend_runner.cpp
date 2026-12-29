@@ -449,7 +449,7 @@ public:
     if (const auto owner = vm.streamOwner();
         !owner || !vm.getCursorOpcode(*owner))
       vm.setStreamOwner(entry);
-    vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp());
+    vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp().value());
     std::size_t cycles = budget.maxCycles;
     std::vector<LogicValue> results;
     std::size_t captured = 0;

@@ -561,14 +561,19 @@ public:
   /// The shared suspension point every std:goal producer's `cont` operand
   /// names by default: run() stops on it without executing, which *is*
   /// Icon's suspension.
-  [[nodiscard]] CellRef goalHaltOp() const noexcept { return goalHalt_; }
+  /// Absent until bootstrap() weaves std:goal.
+  [[nodiscard]] std::optional<CellRef> goalHaltOp() const noexcept {
+    return goalHalt_;
+  }
   /// The shared resume op: landing a suspended cursor on it backtracks into
   /// the generator's top choice point.
-  [[nodiscard]] CellRef goalFailOp() const noexcept { return goalFail_; }
+  [[nodiscard]] std::optional<CellRef> goalFailOp() const noexcept {
+    return goalFail_;
+  }
   /// The Halt a host-driven activation pushes beneath its generator's frames
   /// so a drained sequence lands on it instead of consuming choice points
   /// that are not its own.
-  [[nodiscard]] CellRef goalSentinelOp() const noexcept {
+  [[nodiscard]] std::optional<CellRef> goalSentinelOp() const noexcept {
     return goalSentinel_;
   }
 
@@ -577,12 +582,14 @@ public:
   /// cursor on produce (its `out` operand holds the result, and the cursor
   /// may be resumed); nullopt is Icon failure, not an error.
   [[nodiscard]] std::optional<CellRef>
-  goalProduce(CellRef entryOp, CellRef haltOp, std::string_view name = {});
+  goalProduce(CellRef entryOp, std::optional<CellRef> haltOp,
+              std::string_view name = {});
   /// Resume @p cursor's generator once: land it on @p failOp and run to the
   /// next produce (PC == @p haltOp). nullopt when the #Fail found nothing --
   /// the sequence ran dry.
   [[nodiscard]] std::optional<CellRef>
-  goalResume(CellRef cursor, CellRef failOp, CellRef haltOp);
+  goalResume(CellRef cursor, std::optional<CellRef> failOp,
+             std::optional<CellRef> haltOp);
 
   /// The operand cells bound for routine @p entryOp: the argument cells
   /// Context::invoke writes, in contract order. Empty for an unregistered op.
@@ -797,12 +804,12 @@ private:
   void registerEpistemicRoutine(std::string_view name,
                                 const EpistemicBodyBuilder &buildBody);
   struct EpistemicHarness {
-    CellRef invokeOp{noCell};
-    CellRef argsRecord{noCell};
-    CellRef destRecord{noCell};
-    CellRef destResetName{noCell};
-    CellRef pinArgs{noCell};
-    CellRef pinRoot{noCell};
+    CellRef invokeOp;
+    CellRef argsRecord;
+    CellRef destRecord;
+    CellRef destResetName;
+    CellRef pinArgs;
+    CellRef pinRoot;
     std::vector<CellRef> userArgCells;
     std::vector<std::string> userArgKinds;
     std::vector<std::string> resultFieldOrder;
@@ -843,32 +850,32 @@ private:
   std::vector<CellRef> suppressedHostOps_;
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
-  CellRef goalHalt_{noCell};     ///< the produce-side Jump target
-  CellRef goalFail_{noCell};     ///< the resume-side backtrack entry
-  CellRef goalSentinel_{noCell}; ///< activation floor for host-driven drains
+  std::optional<CellRef> goalHalt_;     ///< the produce-side Jump target
+  std::optional<CellRef> goalFail_;     ///< the resume-side backtrack entry
+  std::optional<CellRef> goalSentinel_; ///< activation floor for host-driven drains
 
-  CellRef predEqual_{noCell};
-  CellRef predUnify_{noCell};
-  CellRef predMember_{noCell};
-  CellRef predAppend_{noCell};
-  CellRef predLength_{noCell};
+  std::optional<CellRef> predEqual_;
+  std::optional<CellRef> predUnify_;
+  std::optional<CellRef> predMember_;
+  std::optional<CellRef> predAppend_;
+  std::optional<CellRef> predLength_;
   std::size_t bootstrapCells_{0}; ///< cell count when the constructor ended
   bool bootstrapped_{false};      ///< bootstrap() has built the modules
-  CellRef predEval_{noCell};      ///< '$eval'/2, internal; never exported
-  CellRef predVortexFunction_{noCell};
-  CellRef predVortexModule_{noCell};
-  CellRef predVortexInstruction_{noCell};
-  CellRef predVortexContract_{noCell};
-  CellRef predVortexParam_{noCell};
-  CellRef predSetting_{noCell};
-  CellRef predSettingShape_{noCell};
-  CellRef predSettingDefault_{noCell};
-  CellRef predCellValue_{noCell};
-  CellRef predCellLink_{noCell};
-  CellRef predTransclude_{noCell};
-  CellRef predXanalink_{noCell};
-  CellRef predCellSpan_{noCell};
-  CellRef predBridgeEdge_{noCell};
+  std::optional<CellRef> predEval_;      ///< '$eval'/2, internal; never exported
+  std::optional<CellRef> predVortexFunction_;
+  std::optional<CellRef> predVortexModule_;
+  std::optional<CellRef> predVortexInstruction_;
+  std::optional<CellRef> predVortexContract_;
+  std::optional<CellRef> predVortexParam_;
+  std::optional<CellRef> predSetting_;
+  std::optional<CellRef> predSettingShape_;
+  std::optional<CellRef> predSettingDefault_;
+  std::optional<CellRef> predCellValue_;
+  std::optional<CellRef> predCellLink_;
+  std::optional<CellRef> predTransclude_;
+  std::optional<CellRef> predXanalink_;
+  std::optional<CellRef> predCellSpan_;
+  std::optional<CellRef> predBridgeEdge_;
 };
 
 } // namespace zigzag::vortex

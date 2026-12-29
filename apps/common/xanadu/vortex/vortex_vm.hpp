@@ -594,7 +594,7 @@ struct ImageCall {
   /// straight to the caller.
   bool collect{false};
   /// The op the callee's turn ends on (Yield, Halt); unused for Return.
-  CellRef stopOp{noCell};
+  std::optional<CellRef> stopOp;
   /// The cell whose value is the answer (Yield, Halt), when there is one; a
   /// yield point without an item answers true.
   std::optional<CellRef> item;
@@ -648,7 +648,7 @@ struct Collection {
   /// The choice depth below the sentinel; back at it, with the cursor at
   /// @p endOp, the collection is finished.
   std::size_t base{0};
-  CellRef endOp{noCell};
+  CellRef endOp;
   /// The sentinel's choice identity: only backtracking into that choice
   /// point ends this collection, never a stale entry's depth and op.
   std::uint64_t sentinel{0};
@@ -1369,13 +1369,14 @@ public:
   /// inputs; the plan says where its turn ends and what it answers there.
   /// @p endOp is the alternative of a collecting call's sentinel.
   struct ImageCallPlan {
-    CellRef entry{noCell};
-    CellRef endOp{noCell};
+    CellRef entry;
+    CellRef endOp;
     ImageCallStop stop{ImageCallStop::Yield};
-    CellRef stopOp{noCell};
+    /// Where a Halt or Yield stop ends the turn; absent, any Halt does.
+    std::optional<CellRef> stopOp;
     std::optional<CellRef> item;
     std::vector<CellRef> outputs;
-    CellRef image{noCell};
+    CellRef image;
     std::string what;
     /// A predicate call: see ImageCall::solution and ImageCall::open.
     bool solution{false};

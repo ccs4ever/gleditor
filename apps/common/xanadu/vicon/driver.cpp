@@ -52,7 +52,7 @@ std::optional<zigzag::CellRef> Driver::resume() {
   if (!cursor_) {
     cursor_ = vm.spawnCursor(program_.entry, "vicon");
     if (ownsStreams()) vm.setStreamOwner(cursor_);
-    vm.pushChoicePoint(*cursor_, compiler_.stdlib().goalSentinelOp());
+    vm.pushChoicePoint(*cursor_, compiler_.stdlib().goalSentinelOp().value());
   } else {
     vm.setCursorOpcode(*cursor_, program_.failOp);
   }

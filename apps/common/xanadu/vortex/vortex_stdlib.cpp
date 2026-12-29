@@ -1462,8 +1462,8 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     predEqual_   = createPredicate("equal");
     CellRef x    = makeVar();
     CellRef head = makeTerm("equal", {x, x});
-    addClause(predEqual_, head);
-    exportTo(mod, "equal", predEqual_);
+    addClause(*predEqual_, head);
+    exportTo(mod, "equal", *predEqual_);
   }
 
   // Predicate: =/2
@@ -1472,8 +1472,8 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     predUnify_   = createPredicate("=");
     CellRef x    = makeVar();
     CellRef head = makeTerm("=", {x, x});
-    addClause(predUnify_, head);
-    exportTo(mod, "=", predUnify_);
+    addClause(*predUnify_, head);
+    exportTo(mod, "=", *predUnify_);
   }
 
   // Predicate: member/2
@@ -1484,16 +1484,16 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     CellRef x1    = makeVar();
     CellRef wild1 = makeVar();
     CellRef head1 = makeTerm("member", {x1, makeCons(x1, wild1)});
-    addClause(predMember_, head1);
+    addClause(*predMember_, head1);
 
     CellRef x2    = makeVar();
     CellRef wild2 = makeVar();
     CellRef t2    = makeVar();
     CellRef head2 = makeTerm("member", {x2, makeCons(wild2, t2)});
     CellRef body2 = makeTerm("member", {x2, t2});
-    addClause(predMember_, head2, std::span<const CellRef>{&body2, 1});
+    addClause(*predMember_, head2, std::span<const CellRef>{&body2, 1});
 
-    exportTo(mod, "member", predMember_);
+    exportTo(mod, "member", *predMember_);
   }
 
   // Predicate: append/3
@@ -1504,7 +1504,7 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     CellRef emptyList = core_.vlog().makeNil();
     CellRef l1        = makeVar();
     CellRef head1     = makeTerm("append", {emptyList, l1, l1});
-    addClause(predAppend_, head1);
+    addClause(*predAppend_, head1);
 
     CellRef h     = makeVar();
     CellRef t     = makeVar();
@@ -1512,9 +1512,9 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     CellRef r     = makeVar();
     CellRef head2 = makeTerm("append", {makeCons(h, t), l2, makeCons(h, r)});
     CellRef body2 = makeTerm("append", {t, l2, r});
-    addClause(predAppend_, head2, std::span<const CellRef>{&body2, 1});
+    addClause(*predAppend_, head2, std::span<const CellRef>{&body2, 1});
 
-    exportTo(mod, "append", predAppend_);
+    exportTo(mod, "append", *predAppend_);
   }
 
   // Predicate: length/2
@@ -1525,7 +1525,7 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     CellRef emptyList = core_.vlog().makeNil();
     CellRef zero  = core_.arena().makeScalarCell(static_cast<std::int64_t>(0));
     CellRef head1 = makeTerm("length", {emptyList, zero});
-    addClause(predLength_, head1);
+    addClause(*predLength_, head1);
 
     // length([_ | T], N) :- length(T, M), N is M + 1.
     // Replaces the old host fast path: a proper list counts, an unbound list
@@ -1539,9 +1539,9 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     const CellRef body2[] = {
         makeTerm("length", {tail, count}),
         makeTerm("is", {parent, makeTerm("+", {count, one})})};
-    addClause(predLength_, head2, body2);
+    addClause(*predLength_, head2, body2);
 
-    exportTo(mod, "length", predLength_);
+    exportTo(mod, "length", *predLength_);
   }
 
   // Predicate: '$eval'/2, the run-time half of `is` and the comparisons.
@@ -1559,13 +1559,13 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
     const CellRef unboundBody[] = {
         makeTerm("$var", {unbound}), cut(),
         makeTerm("$raise", {core_.arena().makeCell("instantiation")})};
-    addClause(predEval_, makeTerm("$eval", {unbound, ignored}), unboundBody);
+    addClause(*predEval_, makeTerm("$eval", {unbound, ignored}), unboundBody);
 
     CellRef number             = makeVar();
     CellRef numberOut          = makeVar();
     const CellRef numberBody[] = {makeTerm("$number", {number}), cut(),
                                   makeTerm("=", {numberOut, number})};
-    addClause(predEval_, makeTerm("$eval", {number, numberOut}), numberBody);
+    addClause(*predEval_, makeTerm("$eval", {number, numberOut}), numberBody);
 
     for (const std::string_view op : {"+", "-", "*", "/", "//", "mod", "rem"}) {
       CellRef a            = makeVar();
@@ -1576,7 +1576,7 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
       const CellRef body[] = {
           cut(), makeTerm("$eval", {a, left}), makeTerm("$eval", {b, right}),
           makeTerm("is", {out, makeTerm(op, {left, right})})};
-      addClause(predEval_, makeTerm("$eval", {makeTerm(op, {a, b}), out}),
+      addClause(*predEval_, makeTerm("$eval", {makeTerm(op, {a, b}), out}),
                 body);
     }
     for (const std::string_view op : {"-", "+"}) {
@@ -1585,57 +1585,57 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
       CellRef x            = makeVar("Operand");
       const CellRef body[] = {cut(), makeTerm("$eval", {a, x}),
                               makeTerm("is", {out, makeTerm(op, {x})})};
-      addClause(predEval_, makeTerm("$eval", {makeTerm(op, {a}), out}), body);
+      addClause(*predEval_, makeTerm("$eval", {makeTerm(op, {a}), out}), body);
     }
     // Nothing above matched: an atom, a Bool or an unknown functor.
     const CellRef rest[] = {
         makeTerm("$raise", {core_.arena().makeCell("type")})};
-    addClause(predEval_, makeTerm("$eval", {makeVar(), makeVar()}), rest);
+    addClause(*predEval_, makeTerm("$eval", {makeVar(), makeVar()}), rest);
   }
 
   // Predicate: vortex_function/2 and vortex_module/1 introspection
   {
     predVortexFunction_ = createPredicate("vortex_function");
-    exportTo(mod, "vortex_function", predVortexFunction_);
+    exportTo(mod, "vortex_function", *predVortexFunction_);
 
     predVortexModule_ = createPredicate("vortex_module");
-    exportTo(mod, "vortex_module", predVortexModule_);
+    exportTo(mod, "vortex_module", *predVortexModule_);
 
     predVortexInstruction_ = createPredicate("vortex_instruction");
-    exportTo(mod, "vortex_instruction", predVortexInstruction_);
+    exportTo(mod, "vortex_instruction", *predVortexInstruction_);
 
     predVortexContract_ = createPredicate("vortex_contract");
-    exportTo(mod, "vortex_contract", predVortexContract_);
+    exportTo(mod, "vortex_contract", *predVortexContract_);
 
     predVortexParam_ = createPredicate("vortex_param");
-    exportTo(mod, "vortex_param", predVortexParam_);
+    exportTo(mod, "vortex_param", *predVortexParam_);
 
     predSetting_ = createPredicate("setting");
-    exportTo(mod, "setting", predSetting_);
+    exportTo(mod, "setting", *predSetting_);
 
     predSettingShape_ = createPredicate("setting_shape");
-    exportTo(mod, "setting_shape", predSettingShape_);
+    exportTo(mod, "setting_shape", *predSettingShape_);
 
     predSettingDefault_ = createPredicate("setting_default");
-    exportTo(mod, "setting_default", predSettingDefault_);
+    exportTo(mod, "setting_default", *predSettingDefault_);
 
     predCellValue_ = createPredicate("cell_value");
-    exportTo(mod, "cell_value", predCellValue_);
+    exportTo(mod, "cell_value", *predCellValue_);
 
     predCellLink_ = createPredicate("cell_link");
-    exportTo(mod, "cell_link", predCellLink_);
+    exportTo(mod, "cell_link", *predCellLink_);
 
     predTransclude_ = createPredicate("transclude");
-    exportTo(mod, "transclude", predTransclude_);
+    exportTo(mod, "transclude", *predTransclude_);
 
     predXanalink_ = createPredicate("xanalink");
-    exportTo(mod, "xanalink", predXanalink_);
+    exportTo(mod, "xanalink", *predXanalink_);
 
     predCellSpan_ = createPredicate("cell_span");
-    exportTo(mod, "cell_span", predCellSpan_);
+    exportTo(mod, "cell_span", *predCellSpan_);
 
     predBridgeEdge_ = createPredicate("bridge_edge");
-    exportTo(mod, "bridge_edge", predBridgeEdge_);
+    exportTo(mod, "bridge_edge", *predBridgeEdge_);
   }
 }
 
@@ -1680,7 +1680,7 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
   // graph self-contained: produce suspends on it until a caller points the
   // reference at its own continuation.
   const auto contCell = [this] {
-    return core_.makeReference(goalHalt_).value();
+    return core_.makeReference(goalHalt_.value()).value();
   };
 
   const CellRef zero   = lit(0);
@@ -2190,10 +2190,10 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
   }
 
   // fail: #Fail alone -- the exhausted generator as a symbol.
-  routineBindings_[goalHalt_] = {.inputParams = {}, .outputParams = {}};
-  exportTo(mod, "halt", goalHalt_);
-  routineBindings_[goalFail_] = {.inputParams = {}, .outputParams = {}};
-  exportTo(mod, "fail", goalFail_);
+  routineBindings_[*goalHalt_] = {.inputParams = {}, .outputParams = {}};
+  exportTo(mod, "halt", *goalHalt_);
+  routineBindings_[*goalFail_] = {.inputParams = {}, .outputParams = {}};
+  exportTo(mod, "fail", *goalFail_);
 
   // succeed: produce &null once -- the bare cell, an empty result.
   // in: out, cont.
@@ -2372,11 +2372,13 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
                      "std:goal woven: generators, limit, cmp, scan plumbing");
 }
 
-std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
-                                                 const CellRef haltOp,
-                                                 const std::string_view name) {
-  // noCell is in no arena, so an unwoven std:goal's ops refuse here.
-  if (!core_.arena().contains(entryOp) || !core_.arena().contains(haltOp)) {
+std::optional<CellRef>
+VortexStdLib::goalProduce(const CellRef entryOp,
+                          const std::optional<CellRef> haltOp,
+                          const std::string_view name) {
+  // An unwoven std:goal has no ops, so it refuses here.
+  if (!core_.arena().contains(entryOp) || !haltOp ||
+      !core_.arena().contains(*haltOp)) {
     return std::nullopt;
   }
   const std::size_t base = vm_.choiceDepth();
@@ -2390,7 +2392,7 @@ std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
   // The sentinel frame sits beneath the generator's own: when the sequence
   // runs dry the drain lands on it -- a Halt -- instead of consuming choice
   // points that are not this activation's.
-  vm_.pushChoicePoint(cursor, goalSentinel_);
+  vm_.pushChoicePoint(cursor, goalSentinel_.value());
   const auto res = vm_.run(cursor);
   if (res.success && vm_.getCursorOpcode(cursor) == haltOp) {
     return cursor;
@@ -2403,17 +2405,19 @@ std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
   return std::nullopt;
 }
 
-std::optional<CellRef> VortexStdLib::goalResume(const CellRef cursor,
-                                                const CellRef failOp,
-                                                const CellRef haltOp) {
-  if (!core_.arena().contains(cursor) || !core_.arena().contains(failOp)) {
+std::optional<CellRef>
+VortexStdLib::goalResume(const CellRef cursor,
+                         const std::optional<CellRef> failOp,
+                         const std::optional<CellRef> haltOp) {
+  if (!core_.arena().contains(cursor) || !failOp ||
+      !core_.arena().contains(*failOp)) {
     return std::nullopt;
   }
   // Landing on a #Fail is Icon's resumption: backtrack pops the top choice
   // point, releases its Mark, and continues at the recorded altOp.
   vm_.setCursorOpcode(cursor, failOp);
   const auto res = vm_.run(cursor);
-  if (res.success && vm_.getCursorOpcode(cursor) == haltOp) {
+  if (res.success && haltOp && vm_.getCursorOpcode(cursor) == haltOp) {
     return cursor;
   }
   const auto choices = vm_.choiceStack();
