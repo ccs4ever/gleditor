@@ -25,11 +25,12 @@ KeptValues::KeptValues(zigzag::vortex::VortexVM &vm) : vm_(vm) {
   std::ignore = vm.setHostService(
       std::string{kKeptService},
       [this](const HostRequest &request) -> HostAnswer {
-        auto &core       = request.core;
-        const auto field = request.arguments.size() == 1
-                               ? core.arena().textOf(request.arguments[0])
-                               : std::string_view{};
-        const auto found = values_.find(std::string{field});
+        auto &core = request.core;
+        const std::string field =
+            request.arguments.size() == 1
+                ? core.arena().textOf(request.arguments[0])
+                : std::string{};
+        const auto found = values_.find(field);
         if (found == values_.end())
           return std::unexpected(
               "the agent handed over no value of its field '" +
