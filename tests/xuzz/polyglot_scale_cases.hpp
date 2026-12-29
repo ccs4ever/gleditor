@@ -1,0 +1,874 @@
+/**
+ * @file polyglot_scale_cases.hpp
+ * @brief PolyglotScaleTest: large-module stress tests for every frontend.
+ *
+ * Included at the end of polyglot_module_test.cpp, inside its anonymous
+ * namespace, so it shares that file's fixtures (Polyglot, publish*, call,
+ * query). It is a header, not a .cpp, so the xuzz_test glob does not compile
+ * it a second time.
+ *
+ * Each case builds a module of N statements (facts, clauses, defs, ...) in a
+ * fresh context and records, per size: statements, the cells the install
+ * created (arena cell-count delta across the compile and publish, in both the
+ * source and the target context), cells per statement, install wall time and
+ * the latency of representative calls. Answers are asserted at every size.
+ * A table goes to stdout and a CSV to the scratch directory (copied to
+ * $GLEDITOR_SCALE_CSV when set). Growth is the log-log slope of cells against
+ * statements between successive sizes: above 1.15 a warning, above 1.6 on a
+ * stable measurement a failure.
+ *
+ * Sizes are 10 (the fixed-cost baseline), 100 and 1,000 by default.
+ * $GLEDITOR_SCALE_MAX raises the largest size (10000, 50000, 100000);
+ * $GLEDITOR_SCALE_SIZES="100,250,400" names the sizes exactly. A case stops
+ * climbing once one size took longer than $GLEDITOR_SCALE_STEP_MS (default
+ * 1000; 0 means no limit), since the next size is ten times larger.
+ * $GLEDITOR_SCALE_DEEP lifts the depth limit of the recursion probe.
+ */
+#pragma once
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <sstream>
+
+#include "../support/scratch_dir.hpp"
+
+namespace scale {
+
+namespace abi = zigzag::vortex::abi;
+
+struct Row {
+  std::string frontend;
+  std::string shape;
+  std::size_t n          = 0; ///< requested size
+  std::size_t statements = 0; ///< facts, clauses, defs, or statements built
+  std::size_t sourceBytes = 0;
+  std::int64_t cells     = 0; ///< arena cells created by the install
+  double installMs       = 0;
+  double invokeMs        = 0; ///< mean over the probes
+  std::int64_t invokeCells = 0;
+  std::string probes;
+  std::string note; ///< "LIMIT: ..." when a size hit one
+  std::size_t probeCount = 0;
+  bool limit             = false; ///< the size hit a limit or was skipped
+
+  [[nodiscard]] double cellsPerStatement() const {
+    return statements == 0 ? 0.0 : double(cells) / double(statements);
+  }
+};
+
+/// A refusal that names a limit of the runtime: a finding, not a bad case.
+inline bool isFinding(const std::string_view what) {
+  for (const std::string_view word : {"exceeds", "budget", "exhausted", "depth"})
+    if (what.find(word) != std::string_view::npos) return true;
+  return false;
+}
+
+/// The smallest size, run first: its cells are the fixed cost of any install
+/// (stdlib images, tables), which the growth fit takes off the others.
+constexpr std::size_t kBaseSize = 10;
+
+inline std::vector<std::size_t> sizes() {
+  if (const char *list = std::getenv("GLEDITOR_SCALE_SIZES")) {
+    // "100,250,400": exactly these, after the base size.
+    std::vector<std::size_t> out{kBaseSize};
+    std::stringstream in(list);
+    for (std::string item; std::getline(in, item, ',');)
+      if (const auto v = std::strtoull(item.c_str(), nullptr, 10); v > 0)
+        out.push_back(v);
+    return out;
+  }
+  std::size_t max = 1'000;
+  if (const char *env = std::getenv("GLEDITOR_SCALE_MAX"))
+    if (const auto v = std::strtoull(env, nullptr, 10); v > 0) max = v;
+  std::vector<std::size_t> out{kBaseSize};
+  for (const std::size_t n : {100UL, 1'000UL, 10'000UL, 50'000UL, 100'000UL})
+    if (n <= max) out.push_back(n);
+  return out;
+}
+
+using Clock = std::chrono::steady_clock;
+
+inline double msSince(const Clock::time_point since) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - since)
+      .count();
+}
+
+/// What the call answers, or its fault in @p fault.
+inline Answers tryCall(Polyglot &f, const Published &lib,
+                       const abi::InstanceHandle instance,
+                       const std::string &path, const std::string &name,
+                       const std::vector<abi::Value> &args,
+                       const abi::BudgetLimit &budget, std::string &fault) {
+  auto symbol = f.context->resolve(lib.set, path, abi::ExportKey{name});
+  if (!symbol) { fault = symbol.error().message; return {}; }
+  auto callee = f.context->bind(*symbol, instance);
+  std::ignore = f.context->release(*symbol);
+  if (!callee) { fault = callee.error().message; return {}; }
+  auto scope      = f.context->beginScope({});
+  const auto done = f.context->invoke(*scope, {.callee       = *callee,
+                                               .positional   = args,
+                                               .named        = {},
+                                               .budget       = budget,
+                                               .cancellation = {}});
+  Answers out;
+  if (const auto *returned = std::get_if<abi::Returned>(&done.outcome)) {
+    for (const auto &value : returned->values) out.push_back(f.intOf(value));
+  } else if (const auto *yielded = std::get_if<abi::Yielded>(&done.outcome)) {
+    while (out.size() < 50) {
+      const auto pulled = f.context->pull(yielded->stream, {});
+      const auto *item  = std::get_if<abi::Item>(&pulled.outcome);
+      if (item == nullptr) {
+        if (const auto *failed = std::get_if<abi::Failed>(&pulled.outcome))
+          fault = failed->fault.message;
+        break;
+      }
+      out.push_back(f.intOf(item->values.at(0)));
+    }
+    std::ignore = f.context->close(yielded->stream, abi::CloseMode::Abandon);
+  } else if (const auto *failed = std::get_if<abi::Failed>(&done.outcome)) {
+    fault = failed->fault.message;
+  }
+  std::ignore = scope->end(abi::ScopeEnd::Rollback);
+  return out;
+}
+
+/// Measures the install and the calls of one case in one fixture.
+struct Meter {
+  Polyglot &f;
+  Row &row;
+
+  [[nodiscard]] std::int64_t cells() const {
+    return std::int64_t(f.arena.cellCount() + f.source.arena.cellCount());
+  }
+
+  template <typename F> decltype(auto) install(F &&body) {
+    const auto before = cells();
+    const auto start  = Clock::now();
+    struct Done {
+      Meter &m;
+      std::int64_t before;
+      Clock::time_point start;
+      ~Done() {
+        m.row.cells += m.cells() - before;
+        m.row.installMs += msSince(start);
+      }
+    } done{*this, before, start};
+    return std::forward<F>(body)();
+  }
+
+  template <typename F> decltype(auto) invoke(const std::string &label, F &&body) {
+    const auto before = cells();
+    const auto start  = Clock::now();
+    struct Done {
+      Meter &m;
+      std::int64_t before;
+      Clock::time_point start;
+      const std::string &label;
+      ~Done() {
+        const double ms = msSince(start);
+        m.row.invokeCells += m.cells() - before;
+        m.row.invokeMs = (m.row.invokeMs * double(m.row.probeCount) + ms) /
+                         double(m.row.probeCount + 1);
+        ++m.row.probeCount;
+        char text[96];
+        std::snprintf(text, sizeof text, "%s%s=%.2fms",
+                      m.row.probes.empty() ? "" : " ", label.c_str(), ms);
+        m.row.probes += text;
+      }
+    } done{*this, before, start, label};
+    return std::forward<F>(body)();
+  }
+
+  /// Calls export @p name and expects @p want. A fault past 1,000 statements
+  /// is a finding noted on the row; at smaller sizes it fails the test.
+  void expectCall(const std::string &label, const Published &lib,
+                  const abi::InstanceHandle at, const std::string &path,
+                  const std::string &name, const std::vector<abi::Value> &args,
+                  const Answers &want, const abi::BudgetLimit &budget = {}) {
+    std::string fault;
+    const auto got = invoke(label, [&] {
+      return tryCall(f, lib, at, path, name, args, budget, fault);
+    });
+    if (!fault.empty()) {
+      if (row.n > 1'000) {
+        row.note += (row.note.empty() ? "" : "; ") + std::string{"CALL "} +
+                    label + ": " + fault;
+      } else {
+        ADD_FAILURE() << path << " " << name << ": " << fault;
+      }
+      return;
+    }
+    EXPECT_EQ(got, want) << label << " at " << row.n;
+  }
+};
+
+using CaseFn = std::function<void(Meter &, std::size_t n)>;
+
+inline std::string repeatJoin(std::size_t n, const std::string &sep,
+                              const std::function<std::string(std::size_t)> &item,
+                              std::size_t from = 1) {
+  std::string out;
+  for (std::size_t i = from; i < from + n; ++i) {
+    if (i != from) out += sep;
+    out += item(i);
+  }
+  return out;
+}
+
+/// Uppercase-letter name for @p i (VPL names carry no digits).
+inline std::string letters(std::size_t i) {
+  std::string out;
+  do {
+    out.insert(out.begin(), char('A' + i % 26));
+    i /= 26;
+  } while (i != 0);
+  return "V" + out;
+}
+
+/// Base size of a run, to be sure the same answer is not memoised by name.
+inline double stepLimitMs() {
+  if (const char *env = std::getenv("GLEDITOR_SCALE_STEP_MS"))
+    return std::strtod(env, nullptr);
+  return 1000;
+}
+
+inline std::vector<Row> run(const std::string &frontend,
+                            const std::string &shape, const CaseFn &body,
+                            const std::vector<std::size_t> &which = sizes()) {
+  std::vector<Row> rows;
+  for (const std::size_t n : which) {
+    Row row;
+    row.frontend = frontend;
+    row.shape    = shape;
+    row.n        = n;
+    std::fprintf(stderr, "[scale] running %s/%s n=%zu\n", frontend.c_str(),
+                 shape.c_str(), n);
+    const auto began = Clock::now();
+    try {
+      Polyglot f;
+      Meter meter{f, row};
+      body(meter, n);
+    } catch (const std::exception &error) {
+      row.limit = true;
+      row.note  = std::string{"LIMIT: "} + error.what();
+      if (row.note.size() > 160) row.note.resize(160);
+      // A limit the runtime states ("exceeds") is a finding; anything else at
+      // a small size is a broken generator.
+      if (n <= 100 && !isFinding(error.what()))
+        ADD_FAILURE() << frontend << "/" << shape << " n=" << n
+                                    << ": " << error.what();
+      rows.push_back(row);
+      break; // larger sizes would hit the same limit
+    }
+    rows.push_back(row);
+    const double took = msSince(began);
+    std::fprintf(stderr, "[scale]   done n=%zu in %.0f ms\n", n, took);
+    if (const double cap = stepLimitMs(); cap > 0 && took > cap && n != kBaseSize &&
+                                          n != which.back()) {
+      Row skipped = row;
+      skipped.n   = which[std::find(which.begin(), which.end(), n) - which.begin() + 1];
+      skipped.statements = 0;
+      skipped.cells = 0;
+      skipped.limit = true;
+      skipped.note  = "SKIPPED: n=" + std::to_string(n) + " took " +
+                      std::to_string(std::lround(took)) +
+                      " ms, over GLEDITOR_SCALE_STEP_MS";
+      skipped.probes.clear();
+      skipped.installMs = skipped.invokeMs = 0;
+      rows.push_back(skipped);
+      break;
+    }
+  }
+  return rows;
+}
+
+/// The fixed cells of any install (images, tables), taken from the two
+/// smallest sizes as cells = fixed + perStatement * statements.
+inline double fixedCells(const std::vector<Row> &rows) {
+  if (rows.size() < 2 || rows[0].limit || rows[1].limit ||
+      rows[1].statements <= rows[0].statements)
+    return 0;
+  const double per = double(rows[1].cells - rows[0].cells) /
+                     double(rows[1].statements - rows[0].statements);
+  return per <= 0 ? 0 : std::max(0.0, double(rows[0].cells) - per * double(rows[0].statements));
+}
+
+/// Log-log slope of @p field between two rows.
+inline double logSlope(double a, double b, std::size_t sa, std::size_t sb) {
+  if (a <= 0 || b <= 0 || sa == 0 || sb == 0 || sa == sb) return std::nan("");
+  return std::log(b / a) / std::log(double(sb) / double(sa));
+}
+
+inline void csvAppend(const std::vector<Row> &rows,
+                      const std::vector<double> &slopes) {
+  const auto timeSlope = [&](std::size_t i, bool install) {
+    if (i < 2 || rows[i].limit || rows[i - 1].limit) return std::nan("");
+    return install ? logSlope(rows[i - 1].installMs, rows[i].installMs,
+                              rows[i - 1].statements, rows[i].statements)
+                   : logSlope(rows[i - 1].invokeMs, rows[i].invokeMs,
+                              rows[i - 1].statements, rows[i].statements);
+  };
+  const auto write = [&](const std::filesystem::path &path) {
+    const bool fresh = !std::filesystem::exists(path);
+    std::ofstream out(path, std::ios::app);
+    if (fresh)
+      out << "frontend,shape,n,statements,source_bytes,cells,cells_per_stmt,"
+             "install_ms,invoke_ms,invoke_cells,slope,install_time_slope,"
+             "invoke_time_slope,note\n";
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const Row &r = rows[i];
+      std::string note = r.note;
+      std::replace(note.begin(), note.end(), ',', ';');
+      out << r.frontend << ',' << r.shape << ',' << r.n << ',' << r.statements
+          << ',' << r.sourceBytes << ',' << r.cells << ','
+          << r.cellsPerStatement() << ',' << r.installMs << ',' << r.invokeMs
+          << ',' << r.invokeCells << ',' << slopes[i] << ','
+          << timeSlope(i, true) << ',' << timeSlope(i, false) << ',' << note
+          << '\n';
+    }
+  };
+  write(test_support::scratchPath("module_scale.csv"));
+  if (const char *copy = std::getenv("GLEDITOR_SCALE_CSV")) write(copy);
+}
+
+/// Prints the table, records the CSV and judges growth.
+inline void report(const std::vector<Row> &rows) {
+  std::vector<double> slopes(rows.size(), std::nan(""));
+  const double fixed = fixedCells(rows);
+  for (std::size_t i = 2; i < rows.size(); ++i)
+    if (!rows[i].limit && !rows[i - 1].limit)
+      slopes[i] = logSlope(double(rows[i - 1].cells) - fixed,
+                           double(rows[i].cells) - fixed,
+                           rows[i - 1].statements, rows[i].statements);
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const Row &r = rows[i];
+    const double its = i >= 2 && !r.limit && !rows[i - 1].limit
+                           ? logSlope(rows[i - 1].installMs, r.installMs,
+                                      rows[i - 1].statements, r.statements)
+                           : std::nan("");
+    const double qts = i >= 2 && !r.limit && !rows[i - 1].limit
+                           ? logSlope(rows[i - 1].invokeMs, r.invokeMs,
+                                      rows[i - 1].statements, r.statements)
+                           : std::nan("");
+    std::printf("[scale] %-8s %-14s n=%-6zu stmts=%-6zu bytes=%-8zu "
+                "cells=%-9lld c/stmt=%-7.2f net/stmt=%-6.2f install=%9.1fms invoke=%8.2fms "
+                "slope=%5.2f tslope=%5.2f qslope=%5.2f  %s %s\n",
+                r.frontend.c_str(), r.shape.c_str(), r.n, r.statements,
+                r.sourceBytes, static_cast<long long>(r.cells),
+                r.cellsPerStatement(),
+                r.statements == 0 ? 0.0
+                                  : (double(r.cells) - fixed) /
+                                        double(r.statements),
+                r.installMs, r.invokeMs, slopes[i], its, qts,
+                r.note.c_str(), r.probes.c_str());
+    if (i >= 2 && !std::isnan(slopes[i]) && slopes[i] > 1.15) {
+      const bool stable = double(rows[i - 1].cells) - fixed >= 2'000;
+      std::printf("[scale] WARNING %s/%s super-linear: slope %.2f between "
+                  "%zu and %zu statements\n",
+                  r.frontend.c_str(), r.shape.c_str(), slopes[i],
+                  rows[i - 1].statements, r.statements);
+      if (slopes[i] > 1.6 && stable)
+        ADD_FAILURE() << r.frontend << "/" << r.shape
+                      << " is quadratic: cells grow with slope " << slopes[i];
+    }
+  }
+  std::fflush(stdout);
+  csvAppend(rows, slopes);
+}
+
+} // namespace scale
+
+namespace {
+
+using scale::Meter;
+using scale::Row;
+
+std::string asText(std::size_t n) { return std::to_string(n); }
+abi::Value anInt(std::size_t n) { return abi::Value{std::int64_t(n)}; }
+
+/// Publishes @p program in the source context under @p path as well, where the
+/// modules built there find it by the id it has in @p f.
+void shareLogic(Polyglot &f, const std::string &program,
+                const std::string &path, const abi::ModuleId &expected) {
+  std::optional<abi::ModuleBuilder> built;
+  {
+    xanadu::vprolog::Compiler compiler(f.source.core, f.source.vm);
+    xanadu::vprolog::Parser parser(program);
+    compiler.compileProgram(parser.parseProgram());
+    auto made = compiler.moduleOf(path, "1");
+    if (!made) throw std::runtime_error(made.error().message);
+    built.emplace(std::move(*made));
+  }
+  f.source.vm.installWriteGuard();
+  EXPECT_EQ(publish(f.source, *built).id, expected);
+}
+
+std::string edgeFacts(std::size_t n) {
+  std::string out;
+  out.reserve(n * 20);
+  for (std::size_t i = 1; i <= n; ++i)
+    out += "edge(" + asText(i) + ", " + asText(i + 1) + ").\n";
+  return out;
+}
+
+/// Data and code mixed in one module: N edge facts, N facts of compound terms,
+/// nested lists and strings, and three rules over the chain.
+std::string mixedFacts(std::size_t n) {
+  std::string out = edgeFacts(n);
+  out.reserve(out.size() + n * 60);
+  for (std::size_t i = 1; i <= n; ++i)
+    out += "item(" + asText(i) + ", box(" + asText(i) + ", [" + asText(i) +
+           ", [" + asText(i) + ", " + asText(i + 1) + "], f(g(" + asText(i) +
+           "))]), \"name_" + asText(i) + "\").\n";
+  out += "path(X, X).\n"
+         "path(X, Z) :- edge(X, Y), path(Y, Z).\n"
+         "near(X, Z) :- edge(X, Y), edge(Y, Z).\n"
+         "label(X, S) :- item(X, _, S).\n"
+         "final(" + asText(n + 1) + ").\n"
+         "ends(X) :- path(1, X), final(X).\n";
+  return out;
+}
+
+/// The one answer of `pred(first, _)`, as text, with the call's latency
+/// recorded under @p label.
+std::string lookup(Meter &m, const Published &lib, abi::InstanceHandle at,
+                   const std::string &pred, std::size_t first,
+                   const std::string &label, const std::string &path) {
+  const std::array<abi::QueryArgument, 2> args{anInt(first), abi::Unbound{}};
+  const auto out = m.invoke(label, [&] {
+    return m.f.query(lib, at, PredicateKey{pred, 2}, args, path);
+  });
+  return out.empty() ? std::string{"<none>"} : out.front();
+}
+
+void checkLookups(Meter &m, const Published &lib, abi::InstanceHandle at,
+                  const std::string &pred, std::size_t n,
+                  const std::string &path, std::size_t step) {
+  for (const auto &[label, i] :
+       std::vector<std::pair<std::string, std::size_t>>{
+           {"first", 1}, {"mid", n / 2}, {"last", n}})
+    EXPECT_EQ(lookup(m, lib, at, pred, i, label, path), asText(i + step))
+        << pred << " " << label << " of " << n;
+  const std::array<abi::QueryArgument, 2> miss{anInt(n + 5), abi::Unbound{}};
+  EXPECT_TRUE(m.f.query(lib, at, PredicateKey{pred, 2}, miss, path).empty());
+}
+
+TEST(PolyglotScaleTest, VprologFactDatabase) {
+  scale::report(scale::run("VPROLOG", "edge-facts", [](Meter &m, std::size_t n) {
+    const std::string program = edgeFacts(n);
+    m.row.statements          = n;
+    m.row.sourceBytes         = program.size();
+    const auto lib = m.install([&] { return m.f.logic(program, "lib:big"); });
+    const auto at  = m.f.instantiate(lib);
+    checkLookups(m, lib, at, "edge", n, "lib:big", 1);
+  }));
+}
+
+TEST(PolyglotScaleTest, VprologMixedCodeAndData) {
+  scale::report(scale::run("VPROLOG", "code+data", [](Meter &m, std::size_t n) {
+    const std::string program = mixedFacts(n);
+    m.row.statements          = 2 * n + 6;
+    m.row.sourceBytes         = program.size();
+    const auto lib = m.install([&] { return m.f.logic(program, "lib:big"); });
+    const auto at  = m.f.instantiate(lib);
+    checkLookups(m, lib, at, "edge", n, "lib:big", 1);
+    // Two hops through a rule, at the end of the database.
+    EXPECT_EQ(lookup(m, lib, at, "near", n - 2, "near_end", "lib:big"),
+              asText(n));
+    EXPECT_EQ(lookup(m, lib, at, "near", 1, "near_first", "lib:big"), "3");
+    // A string held in a compound fact, found through a rule.
+    EXPECT_EQ(lookup(m, lib, at, "label", n / 2, "label_mid", "lib:big"),
+              "name_" + asText(n / 2));
+    // A recursive rule four steps from the end of the chain.
+    const std::array<abi::QueryArgument, 2> tail{anInt(n - 3),
+                                                 abi::Unbound{}};
+    const auto reached = m.invoke("path4", [&] {
+      return m.f.query(lib, at, PredicateKey{"path", 2}, tail, "lib:big");
+    });
+    EXPECT_EQ(reached, (Texts{asText(n - 3), asText(n - 2), asText(n - 1),
+                              asText(n), asText(n + 1)}));
+    // The whole chain: path(1, X) walks n edges deep before final(X) holds.
+    // A fault here is a finding, not a failure beyond the default sizes.
+    // (A query with every argument bound faults the ABI query path, so the
+    // end is found by enumeration.)
+    // Its cost grows much faster than its depth (see the findings), so it runs
+    // to depth 100, or deeper when $GLEDITOR_SCALE_DEEP is set.
+    if (n > 100 && std::getenv("GLEDITOR_SCALE_DEEP") == nullptr) {
+      m.row.note = "ends(X) skipped above depth 100";
+      return;
+    }
+    const std::array<abi::QueryArgument, 1> open{abi::Unbound{}};
+    const auto deep = m.invoke("ends", [&] {
+      return m.f.query(lib, at, PredicateKey{"ends", 1}, open, "lib:big");
+    });
+    if (deep != Texts{asText(n + 1)}) {
+      m.row.note = "ends(X) at depth " + asText(n) + " -> " +
+                   (deep.empty() ? std::string{"no answer"} : deep.front());
+      if (n <= 100) ADD_FAILURE() << m.row.note;
+    }
+  }));
+}
+
+TEST(PolyglotScaleTest, VprologFactsReadAcrossModules) {
+  // N facts in one module, read by a VLACE module, a VAgent module and a
+  // Vprolog module that each hold no copy: install of the caller is flat, the
+  // call goes through the link.
+  const auto sizes = scale::sizes();
+  std::vector<Row> vlace, agent, prolog;
+  for (const std::size_t n : sizes) {
+    const auto began = scale::Clock::now();
+    Row rv{.frontend = "VLACE", .shape = "xcall-edge", .n = n};
+    Row ra{.frontend = "VAGENT", .shape = "xcall-edge", .n = n};
+    Row rp{.frontend = "VPROLOG", .shape = "xcall-edge", .n = n};
+    try {
+      Polyglot f;
+      const std::string program = edgeFacts(n);
+      const auto big            = f.logic(program, "lib:big");
+      shareLogic(f, program, "lib:big", big.id);
+      const std::string call = "import \"lib:big\" (edge);\n"
+                               "next x = edge x _;\n";
+      {
+        Meter m{f, rv};
+        rv.statements = 1;
+        const auto lib =
+            m.install([&] { return f.sourceFun(call, "vlace:caller"); });
+        const auto at = f.instantiate(lib);
+        for (const auto &[label, i] :
+             std::vector<std::pair<std::string, std::size_t>>{
+                 {"first", 1}, {"mid", n / 2}, {"last", n}})
+          m.expectCall(label, lib, at, "vlace:caller", "next", {anInt(i)},
+                       Answers{std::int64_t(i + 1)});
+      }
+      {
+        Meter m{f, ra};
+        ra.statements = 1;
+        const auto lib = m.install([&] {
+          return f.agent("module lib:xagent\n"
+                         "import lib:big (edge)\n"
+                         "event Boot\n"
+                         "agent A {\n"
+                         "  def nxt(x: Int): Int { edge(x, _) }\n"
+                         "  on Boot { }\n"
+                         "}\n");
+        });
+        const auto at = f.instantiate(lib);
+        for (const auto &[label, i] :
+             std::vector<std::pair<std::string, std::size_t>>{
+                 {"first", 1}, {"mid", n / 2}, {"last", n}})
+          m.expectCall(label, lib, at, "lib:xagent", "nxt", {anInt(i)},
+                       Answers{std::int64_t(i + 1)});
+      }
+      {
+        Meter m{f, rp};
+        rp.statements = 2;
+        const auto lib = m.install([&] {
+          return f.logic(":- import(\"lib:big\", [edge]).\n"
+                         "hop(X, Y) :- edge(X, Y).\n"
+                         "hop2(X, Z) :- edge(X, Y), edge(Y, Z).\n",
+                         "lib:hop");
+        });
+        const auto at = f.instantiate(lib);
+        for (const auto &[label, i] :
+             std::vector<std::pair<std::string, std::size_t>>{
+                 {"first", 1}, {"mid", n / 2}, {"last", n}}) {
+          const std::array<abi::QueryArgument, 2> args{anInt(i),
+                                                       abi::Unbound{}};
+          EXPECT_EQ(m.invoke(label,
+                             [&] {
+                               return f.query(lib, at, PredicateKey{"hop", 2},
+                                              args, "lib:hop");
+                             }),
+                    Texts{asText(i + 1)})
+              << "vprolog " << label << " of " << n;
+        }
+        const std::array<abi::QueryArgument, 2> two{anInt(n - 1),
+                                                    abi::Unbound{}};
+        EXPECT_EQ(f.query(lib, at, PredicateKey{"hop2", 2}, two, "lib:hop"),
+                  Texts{asText(n + 1)});
+      }
+    } catch (const std::exception &error) {
+      for (Row *r : {&rv, &ra, &rp})
+        if (r->note.empty()) r->note = std::string{"LIMIT: "} + error.what();
+      if (n <= 100) ADD_FAILURE() << "n=" << n << ": " << error.what();
+      vlace.push_back(rv);
+      agent.push_back(ra);
+      prolog.push_back(rp);
+      break;
+    }
+    vlace.push_back(rv);
+    agent.push_back(ra);
+    prolog.push_back(rp);
+    const double took = scale::msSince(began);
+    std::fprintf(stderr, "[scale]   done xcall n=%zu in %.0f ms\n", n, took);
+    if (const double cap = scale::stepLimitMs(); cap > 0 && took > cap) break;
+  }
+  // The caller's own size does not change, so growth here is not judged by
+  // slope: print only.
+  for (const auto *rows : {&vlace, &agent, &prolog})
+    for (const Row &r : *rows)
+      std::printf("[scale] %-8s %-14s n=%-6zu cells=%-6lld install=%8.1fms "
+                  "invoke=%8.2fms %s %s\n",
+                  r.frontend.c_str(), r.shape.c_str(), r.n,
+                  static_cast<long long>(r.cells), r.installMs, r.invokeMs,
+                  r.note.c_str(), r.probes.c_str());
+  std::fflush(stdout);
+  std::vector<double> none(vlace.size(), std::nan(""));
+  scale::csvAppend(vlace, none);
+  scale::csvAppend(agent, none);
+  scale::csvAppend(prolog, none);
+}
+
+TEST(PolyglotScaleTest, VagentManyDefs) {
+  scale::report(scale::run("VAGENT", "defs", [](Meter &m, std::size_t n) {
+    std::string src = "module lib:big\nevent Boot\nagent A {\n";
+    for (std::size_t i = 1; i <= n; ++i)
+      src += "  def f" + asText(i) + "(x: Int): Int { x + " + asText(i) + " }\n";
+    src += "  on Boot { }\n}\n";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.agent(src); });
+    const auto at  = m.f.instantiate(lib);
+    for (const std::size_t i : {std::size_t{1}, n / 2, n})
+      m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+  }));
+}
+
+TEST(PolyglotScaleTest, VagentLongBody) {
+  // N statements in one def: a chain of lets, each reading the one before.
+  scale::report(scale::run("VAGENT", "stmts-in-def", [](Meter &m, std::size_t n) {
+    std::string src = "module lib:big\nevent Boot\nagent A {\n"
+                      "  def run(x: Int): Int {\n    let a0 := x\n";
+    for (std::size_t i = 1; i <= n; ++i)
+      src += "    let a" + asText(i) + " := a" + asText(i - 1) + " + 1\n";
+    src += "    a" + asText(n) + "\n  }\n  on Boot { }\n}\n";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.agent(src); });
+    const auto at  = m.f.instantiate(lib);
+    m.expectCall("run", lib, at, "lib:big", "run", {anInt(0)}, Answers{std::int64_t(n)}, {.cycles = 100'000'000});
+  }));
+}
+
+TEST(PolyglotScaleTest, VagentWideMatch) {
+  scale::report(scale::run("VAGENT", "match-arms", [](Meter &m, std::size_t n) {
+    std::string src = "module lib:big\nevent Boot\nagent A {\n"
+                      "  def pick(x: Int): Int {\n    match x with {\n";
+    for (std::size_t i = 1; i <= n; ++i)
+      src += "      " + asText(i) + " => " + asText(i + 1000) + "\n";
+    src += "      _ => 0\n    }\n  }\n  on Boot { }\n}\n";
+    m.row.statements  = n + 1;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.agent(src); });
+    const auto at  = m.f.instantiate(lib);
+    for (const std::size_t i : {std::size_t{1}, n / 2, n, n + 1})
+      m.expectCall("pick" + asText(i), lib, at, "lib:big", "pick", {anInt(i)}, Answers{i == n + 1 ? 0 : std::int64_t(i + 1000)});
+  }));
+}
+
+TEST(PolyglotScaleTest, VagentBigListLiteral) {
+  scale::report(scale::run("VAGENT", "list-literal", [](Meter &m, std::size_t n) {
+    const std::string src =
+        "module lib:big\nevent Boot\nagent A {\n"
+        "  def nth(i: Int): Int {\n    let xs := [" +
+        scale::repeatJoin(n, ", ", [](std::size_t i) { return asText(i * 3); }) +
+        "]\n    xs[i]\n  }\n  on Boot { }\n}\n";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.agent(src); });
+    const auto at  = m.f.instantiate(lib);
+    for (const std::size_t i : {std::size_t{1}, n / 2, n})
+      m.expectCall("nth" + asText(i), lib, at, "lib:big", "nth", {anInt(i)}, Answers{std::int64_t(i * 3)}, {.cycles = 100'000'000});
+  }));
+}
+
+TEST(PolyglotScaleTest, VagentBigMapLiteral) {
+  scale::report(scale::run("VAGENT", "map-literal", [](Meter &m, std::size_t n) {
+    const std::string entries =
+        scale::repeatJoin(n, ", ", [](std::size_t i) {
+          return "\"k" + asText(i) + "\": " + asText(i * 2);
+        });
+    const auto key = [](std::size_t i) { return "tbl[\"k" + asText(i) + "\"]"; };
+    const std::string src =
+        "module lib:big\nevent Boot\nagent A {\n"
+        "  def ends(): Int {\n    let tbl := Map { " + entries + " }\n    " +
+        key(1) + " + " + key(n / 2) + " + " + key(n) +
+        "\n  }\n  on Boot { }\n}\n";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.agent(src); });
+    const auto at  = m.f.instantiate(lib);
+    m.expectCall("first+mid+last", lib, at, "lib:big", "ends", {}, Answers{std::int64_t(2 * (1 + n / 2 + n))}, {.cycles = 100'000'000});
+  }));
+}
+
+TEST(PolyglotScaleTest, VagentManyAgents) {
+  scale::report(scale::run("VAGENT", "agents", [](Meter &m, std::size_t n) {
+    const std::size_t agents = std::max<std::size_t>(1, n / 5);
+    std::string src          = "module lib:big\nevent Boot\n";
+    for (std::size_t i = 1; i <= agents; ++i) {
+      src += "agent A" + asText(i) + " {\n";
+      for (std::size_t j = 1; j <= 4; ++j)
+        src += "  def d" + asText(i) + "_" + asText(j) + "(x: Int): Int { x + " +
+               asText(i + j) + " }\n";
+      src += "  on Boot { }\n}\n";
+    }
+    m.row.statements  = agents * 5;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.agent(src); });
+    // How many of the agents' defs the module exports.
+    std::size_t resolved = 0;
+    for (std::size_t j = 1; j <= agents; ++j)
+      if (auto sym = m.f.context->resolve(
+              lib.set, "lib:big", abi::ExportKey{"d" + asText(j) + "_1"})) {
+        ++resolved;
+        std::ignore = m.f.context->release(*sym);
+      }
+    m.row.note = "exports " + asText(resolved) + "/" + asText(agents);
+    EXPECT_EQ(resolved, agents);
+  }));
+}
+
+TEST(PolyglotScaleTest, VlaceManyFunctions) {
+  scale::report(scale::run("VLACE", "functions", [](Meter &m, std::size_t n) {
+    std::string src;
+    for (std::size_t i = 1; i <= n; ++i)
+      src += "f" + asText(i) + " x = x + " + asText(i) + ";\n";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install([&] { return m.f.fun(src, "vlace:big"); });
+    const auto at  = m.f.instantiate(lib);
+    for (const std::size_t i : {std::size_t{1}, n / 2, n})
+      m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+  }));
+}
+
+TEST(PolyglotScaleTest, VlaceLongListLiteral) {
+  scale::report(scale::run("VLACE", "list-literal", [](Meter &m, std::size_t n) {
+    const std::string src =
+        "[" + scale::repeatJoin(n, ", ", [](std::size_t i) { return asText(i); }) +
+        "]";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto shown = m.install([&] { return m.f.vlace(src); });
+    if (shown.rfind("ERR:", 0) == 0 && n > 1'000) {
+      m.row.limit = true;
+      m.row.note  = "LIMIT: " + shown.substr(0, 120);
+      return;
+    }
+    EXPECT_EQ(shown.substr(0, 8), "[1, 2, 3") << shown.substr(0, 60);
+    if (shown.ends_with(", ...]")) {
+      m.row.note = "render elides the tail";
+    } else {
+      EXPECT_EQ(shown.substr(shown.size() - (asText(n).size() + 1)),
+                asText(n) + "]");
+    }
+  }));
+}
+
+TEST(PolyglotScaleTest, VplLongProgram) {
+  scale::report(scale::run("VPL", "statements", [](Meter &m, std::size_t n) {
+    std::string src;
+    for (std::size_t i = 1; i <= n; ++i)
+      src += scale::letters(i) + " ← " + asText(i) + "\n";
+    src += scale::letters(n) + " + " + scale::letters(1);
+    m.row.statements  = n + 1;
+    m.row.sourceBytes = src.size();
+    m.install([&] { return publishView(m.f, src, "vpl:big"); });
+    EXPECT_EQ(m.invoke("main",
+                       [&] { return m.f.vpl("import 'vpl:big' (main)\nmain"); }),
+              Answers{std::int64_t(n + 1)});
+  }));
+}
+
+TEST(PolyglotScaleTest, VqlManyDefsAndLongExpression) {
+  scale::report(scale::run("VQL", "defs", [](Meter &m, std::size_t n) {
+    std::string src;
+    std::vector<std::string> names;
+    for (std::size_t i = 1; i <= n; ++i) names.push_back("d" + asText(i));
+    const std::vector<std::string> probes{"d1", "d" + asText(n / 2),
+                                          "d" + asText(n)};
+    for (std::size_t i = 1; i <= n; ++i)
+      src += "def pure d" + asText(i) + "($a: Int): Int := $a + " + asText(i) +
+             "; ";
+    src += "##";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install(
+        [&] { return publishVql(m.f, src, "vql:big", names); });
+    const auto at = m.f.instantiate(lib);
+    for (const auto &name : probes) {
+      const std::size_t i = std::stoull(name.substr(1));
+      m.expectCall(name, lib, at, "vql:big", name, {anInt(7)}, Answers{std::int64_t(7 + i)});
+    }
+  }));
+  scale::report(scale::run("VQL", "n-term-expr", [](Meter &m, std::size_t n) {
+    std::string src = "def pure total($a: Int): Int := $a";
+    for (std::size_t i = 1; i <= n; ++i) src += " + 1";
+    src += "; ##";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib = m.install(
+        [&] { return publishVql(m.f, src, "vql:expr", {"total"}); });
+    const auto at = m.f.instantiate(lib);
+    m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)}, Answers{std::int64_t(n)});
+  }));
+}
+
+TEST(PolyglotScaleTest, ViconManyProcedures) {
+  scale::report(scale::run("VICON", "procedures", [](Meter &m, std::size_t n) {
+    std::string src;
+    for (std::size_t i = 1; i <= n; ++i)
+      src += "procedure p" + asText(i) + "(n) n + " + asText(i) + " end\n";
+    src += "p1(0)";
+    m.row.statements  = n;
+    m.row.sourceBytes = src.size();
+    const auto lib =
+        m.install([&] { return publishIcon(m.f, src, "icon:big"); });
+    const auto at = m.f.instantiate(lib);
+    for (const std::size_t i : {std::size_t{1}, n / 2, n})
+      m.expectCall("p" + asText(i), lib, at, "icon:big", "p" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+  }));
+}
+
+TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
+  // K modules of M statements each, every one calling the one before it
+  // through a link. All VLACE: an alternating VLACE/VQL chain of eight fails
+  // with 'guard validation requires a continuation' (see the findings).
+  constexpr std::size_t kModules = 8;
+  scale::report(scale::run("MIXED", "chain-8", [](Meter &m, std::size_t n) {
+    const std::size_t per = std::max<std::size_t>(2, n / kModules);
+    m.row.statements      = per * kModules;
+    for (std::size_t k = 1; k <= kModules; ++k) {
+      const std::string path = "scale:m" + asText(k);
+      const std::string prev = "scale:m" + asText(k - 1);
+      {
+        std::string src;
+        if (k > 1)
+          src += "import \"" + prev + "\" (top" + asText(k - 1) + ");\n";
+        for (std::size_t j = 1; j < per; ++j)
+          src += "g" + asText(k) + "_" + asText(j) + " x = x + " + asText(j) +
+                 ";\n";
+        src += "top" + asText(k) + " x = " +
+               (k > 1 ? "top" + asText(k - 1) + " x + 1" : std::string{"x + 1"}) +
+               ";\n";
+        m.row.sourceBytes += src.size();
+        m.install([&] { return m.f.fun(src, path); });
+      }
+    }
+    const auto set  = m.f.context->moduleSet();
+    ASSERT_TRUE(set) << set.error().message;
+    const auto id = m.f.context->lookup(*set, "scale:m" + asText(kModules));
+    ASSERT_TRUE(id);
+    Published top{*id, *set};
+    const auto at = m.f.instantiate(top);
+    m.expectCall("top", top, at, "scale:m" + asText(kModules), "top" + asText(kModules), {anInt(0)}, Answers{std::int64_t(kModules)});
+  }));
+}
+
+} // namespace

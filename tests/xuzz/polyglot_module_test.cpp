@@ -2542,3 +2542,6 @@ TEST(PolyglotLazyTest, TheSharedCompareRuleReadsALazyValue) {
 }
 
 } // namespace
+
+// PolyglotScaleTest: large-module stress and cell-growth measurements.
+#include "polyglot_scale_cases.hpp"
