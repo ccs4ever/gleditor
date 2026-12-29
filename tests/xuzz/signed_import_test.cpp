@@ -143,6 +143,46 @@ TEST_F(SignedImportTest, EveryTypeGoesThereAndBackInEveryPair) {
       }
 }
 
+TEST_F(SignedImportTest, AViewsListIsOneAnswerOfAnyType) {
+  ASSERT_NO_FATAL_FAILURE(fileAll());
+  // One answer of any type is the view's one list, so an empty list is one
+  // answer, []; every answer is its cells, and an empty list has none.
+  const auto call = [&](const Frontend language, const std::string_view value,
+                        const std::string_view answer) {
+    const auto signature = std::format("[Int] -> {}", answer);
+    switch (language) {
+    case Frontend::Vlace:
+      return plain(ModuleJobs::ask(
+          language, std::format("import \"lib:values\" ({0});\n"
+                                "import \"lib:view\" (main as same \"{1}\");"
+                                "\nsame {0}\n",
+                                value, signature)));
+    case Frontend::Vprolog:
+      return plain(ModuleJobs::ask(
+          language,
+          std::format(":- import(\"lib:values\", [as({0}, {0}, \"[Int]\")]).\n"
+                      ":- import(\"lib:view\", [as(main, same, \"{1}\")]).\n"
+                      "?- {0}(X), same(X, Y).\n",
+                      value, signature)));
+    default:
+      return plain(ModuleJobs::ask(
+          language, std::format("import \"lib:values\" ({0} \"[Int]\"); "
+                                "import \"lib:view\" (main as same \"{1}\"); "
+                                "same({0}())",
+                                value, signature)));
+    }
+  };
+  for (const auto language :
+       {Frontend::Vquery, Frontend::Vlace, Frontend::Vprolog}) {
+    EXPECT_EQ(call(language, "empty", "_"), "[]") << static_cast<int>(language);
+    EXPECT_EQ(call(language, "ints", "_"), ".(1, .(2, .(3, [])))")
+        << static_cast<int>(language);
+  }
+  EXPECT_EQ(call(Frontend::Vquery, "empty", "[Int]"), "[]");
+  EXPECT_EQ(call(Frontend::Vquery, "empty", "_*"), "");
+  EXPECT_EQ(call(Frontend::Vquery, "ints", "_*"), "1 2 3");
+}
+
 class CallShapeTest : public SignedImportTest {
 protected:
   void SetUp() override {
