@@ -14,14 +14,29 @@
 #include <unordered_set>
 #include <vector>
 
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vql/ast.hpp"
 #include "common/xanadu/vql/static_functor_program.hpp"
 
 namespace xanadu::vql {
 
+/// AST levels the frame eligibility walk spends on each term of an expression
+/// chain: the term, its value wrapper, its operand and the walk's own two
+/// steps. Measured on `a + 1 + 1 ...`, which needed a little over four per
+/// term.
+inline constexpr std::size_t kFrameLevelsPerTerm = 5;
+
+/// The walk's depth ceiling for expressions of @p terms terms
+/// (`vql.expression.max_depth`).
+[[nodiscard]] constexpr std::size_t
+frameDepthForTerms(const std::size_t terms) noexcept {
+  return terms * kFrameLevelsPerTerm;
+}
+
 struct FrameEligibilityLimits {
   std::size_t maxNodes{100'000};
-  std::size_t maxDepth{256};
+  std::size_t maxDepth{
+      frameDepthForTerms(zigzag::vortex::defaultExpressionMaxDepth)};
   /// Total AST-node and copied metadata units for one bounded scope walk.
   std::size_t maxWork{1'000'000};
 };

@@ -33,7 +33,7 @@ inline constexpr std::size_t defaultFrameMaxDepth = 128;
 struct RuntimeLimits {
   /// `vortex.module.max_closure_cells`: cells one module's closure walk and
   /// promotion may copy.
-  std::uint32_t moduleMaxClosureCells{200'000};
+  std::uint32_t moduleMaxClosureCells{500'000};
   /// `vortex.module.max_compiler_closure_cells`: the same bound for the
   /// self-hosted compiler's own modules (paths under `std:compiler:`), whose
   /// emitters are several times an ordinary module's size.

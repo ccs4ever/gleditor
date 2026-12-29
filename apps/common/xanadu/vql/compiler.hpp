@@ -61,6 +61,7 @@ using zigzag::vortex::carriesViewMarker;
 using zigzag::vortex::defaultPathMaxSteps;
 using zigzag::vortex::defaultReclaimTriggerCells;
 using zigzag::vortex::defaultShapeMaxDepth;
+using zigzag::vortex::defaultContractMaxEmissions;
 using zigzag::vortex::defaultShapeMaxRules;
 using zigzag::vortex::dimensionEdgeDimension;
 using zigzag::vortex::ensurePathDimensions;
@@ -181,7 +182,7 @@ struct CompilationOptions {
   /// The session's mounts, by dimension name; the compiler consults them for
   /// every dimension step and adds the query's own declarations in order.
   std::unordered_map<std::string, Mount> mounts;
-  std::size_t maxContractEmissions{65536};
+  std::size_t maxContractEmissions{defaultContractMaxEmissions};
   Limits limits{};
 };
 
