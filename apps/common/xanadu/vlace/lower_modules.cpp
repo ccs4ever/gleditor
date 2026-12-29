@@ -1179,7 +1179,29 @@ Compiler::lowerModule(const Program &prog, std::string path,
   bool typed = false;
   if (auto declared = declareImportTypes(checker, prog); !declared)
     return std::unexpected(declared.error());
-  typed              = checker.checkProgram(prog).has_value();
+  const auto checked = checker.checkProgram(prog);
+  typed              = checked.has_value();
+  // A program the checker refuses only because it takes a list of another
+  // language's answers for one answer fails when it runs, where the list's
+  // cell reads as a string to the arithmetic: refused here, by name.
+  if (!typed) {
+    TypeChecker relaxed;
+    std::vector<std::string> listed;
+    if (declareImportTypes(relaxed, prog, &listed) && !listed.empty() &&
+        relaxed.checkProgram(prog)) {
+      std::string names;
+      for (const auto &name : listed)
+        names += (names.empty() ? "'" : ", '") + name + "'";
+      return std::unexpected(EvalError{
+          .code   = checked.error().code,
+          .detail = checked.error().detail + "; an import without a "
+                    "signature of another language's " +
+                    names +
+                    " answers the list of its answers: take one with head, "
+                    "or import it with a signature such as \"Int -> Int\"",
+          .loc = checked.error().loc});
+    }
+  }
   const auto typesOf = [&](const std::string &name) -> std::optional<CellRef> {
     if (!typed) return std::nullopt;
     const auto text = checker.schemeText(name);
@@ -1364,7 +1386,8 @@ Compiler::publishModule(const Program &prog, std::string path,
 }
 
 std::expected<void, EvalError>
-Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
+Compiler::declareImportTypes(TypeChecker &checker, const Program &prog,
+                             std::vector<std::string> *listedAsOne) {
   const auto typeError = [](const TypeError &e) {
     return EvalError{.code = e.code, .detail = e.detail, .loc = e.loc};
   };
@@ -1422,8 +1445,12 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
               checker.declarePredicate(bound, overload.link.maxFormals);
             continue;
           }
+          const bool listed = answersWithStream(vm_, target->link);
+          if (listed && listedAsOne != nullptr &&
+              !std::ranges::contains(*listedAsOne, bound))
+            listedAsOne->push_back(bound);
           checker.declareForeign(bound, target->link.minFormals,
-                                 answersWithStream(vm_, target->link));
+                                 listed && listedAsOne == nullptr);
           continue;
         }
         if (exported.kind != abi::SymbolKind::Data && !value) continue;
