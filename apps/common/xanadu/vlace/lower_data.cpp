@@ -165,12 +165,6 @@ Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   return out;
 }
 
-void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
-                   CellRef target) {
-  emit(ctx, OpcodeKind::Link, "#vlace_data_link_write",
-       {subject, dim, intConstant(ctx, linkPosward), target});
-}
-
 /// A fresh cell holding a copy of the scalar in @p constant (BoxScalar mints
 /// a new cell on every execution, so a frame that runs often gets a distinct
 /// one each time).
