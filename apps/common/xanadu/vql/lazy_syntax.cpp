@@ -185,7 +185,9 @@ private:
   }
 
   [[nodiscard]] FunctionInvocation look(const std::string &name) const {
-    std::vector<ValueExpr> arguments{ValueExpr{.kind = name}};
+    std::vector<ValueExpr> arguments;
+    arguments.reserve(2);
+    arguments.push_back(ValueExpr{.kind = name});
     if (const auto &type = names_.at(name).type)
       arguments.push_back(ValueExpr{
           .kind = std::make_shared<PathLambda>(PathLambda{
