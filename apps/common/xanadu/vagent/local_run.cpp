@@ -313,10 +313,15 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
   // contexts seen in executor turns feed the deadline sweep, spawn-request
   // outcomes queue until the requester's next turn can drain them.
   std::map<std::string, std::pair<ActorPid, WorkerContext *>> actors;
-  std::map<
-      std::string,
-      std::vector<std::pair<ActorMessage, std::expected<ActorPid, ActorError>>>>
-      outcomes;
+  // A struct rather than a std::pair: libc++ looks for == on the map's and
+  // vector's iterators in the classes their template arguments name, and a
+  // std::expected among them brings in an operator== whose constraint
+  // recurses and stops the build.
+  struct SpawnOutcome {
+    ActorMessage request;
+    std::expected<ActorPid, ActorError> result;
+  };
+  std::map<std::string, std::vector<SpawnOutcome>> outcomes;
 
   runtime.setAuthorizer([&options](const Fingerprint &,
                                    const ActorMessage &request)
@@ -408,7 +413,7 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
       [&outcomes](const ActorMessage &request,
                   const std::expected<ActorPid, ActorError> &result) {
         if (request.source)
-          outcomes[pidKey(*request.source)].emplace_back(request, result);
+          outcomes[pidKey(*request.source)].push_back({request, result});
       });
   runtime.setSender(
       [&](std::string_view destination, const ActorMessage &message) -> bool {

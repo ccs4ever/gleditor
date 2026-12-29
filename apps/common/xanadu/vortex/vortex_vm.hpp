@@ -2057,7 +2057,13 @@ private:
     RelationProvider call;
   };
   std::unordered_map<std::string, HeldRelationProvider> relationProviders_;
-  std::unordered_map<std::string, HostService> hostServices_;
+  /// Held the same way as a relation provider, for the same reason: a
+  /// HostService's std::expected result would otherwise reach the map's
+  /// iterator comparisons.
+  struct HeldHostService {
+    HostService call;
+  };
+  std::unordered_map<std::string, HeldHostService> hostServices_;
   std::optional<std::span<const std::string>> allowedHostServices_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
