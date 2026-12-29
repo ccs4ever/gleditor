@@ -843,8 +843,7 @@ TEST(PolyglotScaleTest, ViconManyProcedures) {
 
 TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
   // K modules of M statements each, every one calling the one before it
-  // through a link. All VLACE: an alternating VLACE/VQL chain of eight fails
-  // with 'guard validation requires a continuation' (see the findings).
+  // through a link. All VLACE here; the mixed chains follow.
   constexpr std::size_t kModules = 8;
   scale::report(scale::run("MIXED", "chain-8", [](Meter &m, std::size_t n) {
     const std::size_t per = std::max<std::size_t>(2, n / kModules);
@@ -874,6 +873,36 @@ TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
     const auto at = m.f.instantiate(top);
     m.expectCall("top", top, at, "scale:m" + asText(kModules), "top" + asText(kModules), {anInt(0)}, Answers{std::int64_t(kModules)});
   }));
+}
+
+TEST(PolyglotScaleTest, MixedChainsOfLinkedModules) {
+  // Eight modules of M statements each, as ModuleGraphOfLinkedModules builds,
+  // in two mixes: VLACE and VQL alternating, and VLACE with a Vicon module in
+  // the middle of the chain.
+  constexpr std::size_t kModules = 8;
+  const auto chain = [](const std::string &shape, const auto langOf) {
+    scale::report(scale::run("MIXED", shape, [&](Meter &m, std::size_t n) {
+      const std::size_t per = std::max<std::size_t>(2, n / kModules);
+      m.row.statements      = per * kModules;
+      for (std::size_t k = 1; k <= kModules; ++k)
+        m.install([&] { return publishChainModule(m.f, langOf(k), k, per - 1); });
+      const auto set = m.f.context->moduleSet();
+      ASSERT_TRUE(set) << set.error().message;
+      const std::string path = "chain:m" + asText(kModules);
+      const auto id          = m.f.context->lookup(*set, path);
+      ASSERT_TRUE(id);
+      Published top{*id, *set};
+      const auto at = m.f.instantiate(top);
+      m.expectCall("top", top, at, path, "top" + asText(kModules), {anInt(0)},
+                   Answers{std::int64_t(kModules)});
+    }));
+  };
+  chain("chain-8-vlace-vql", [](const std::size_t k) {
+    return k % 2 == 1 ? Lang::Vlace : Lang::Vql;
+  });
+  chain("chain-8-vicon", [](const std::size_t k) {
+    return k == kModules / 2 ? Lang::Vicon : Lang::Vlace;
+  });
 }
 
 } // namespace
