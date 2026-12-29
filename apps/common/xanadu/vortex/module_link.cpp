@@ -71,10 +71,12 @@ linkFault(const SymbolRef &target, const std::string &subject,
 
 std::optional<Fault>
 versionRefusal(const VortexCore &core, const ModuleDimensions &dims,
-               const CellRef module, const SymbolRef &target,
+               const std::optional<CellRef> module, const SymbolRef &target,
                const std::string &subject,
                const RevocationList::Snapshot *revocations) {
-  const std::string path = core.arena().textOf(module);
+  // A module whose publication is gone has no path, so it is superseded.
+  const std::string path =
+      module ? std::string{core.arena().textOf(*module)} : std::string{};
   if (revocations != nullptr)
     if (const auto *revoked = revocations->find(target.module))
       return linkFault(target, subject, LinkRefusal::Revoked,

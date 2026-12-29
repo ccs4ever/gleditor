@@ -86,7 +86,7 @@
 7 apps/common/xanadu/vortex/module_loader.cpp
 1 apps/common/xanadu/vortex/module_package.hpp
 1 apps/common/xanadu/vortex/module_promotion.hpp
-28 apps/common/xanadu/vortex/module_runtime.cpp
+4 apps/common/xanadu/vortex/module_runtime.cpp
 1 apps/common/xanadu/vortex/module_target.cpp
 2 apps/common/xanadu/vortex/module_template.hpp
 7 apps/common/xanadu/vortex/or_parallel.cpp
@@ -95,12 +95,11 @@
 3 apps/common/xanadu/vortex/vortex_core.cpp
 4 apps/common/xanadu/vortex/vortex_core.hpp
 1 apps/common/xanadu/vortex/vortex_frames.cpp
-29 apps/common/xanadu/vortex/vortex_stdlib.hpp
 7 apps/common/xanadu/vortex/vortex_stdlib_epistemic_pool.cpp
 2 apps/common/xanadu/vortex/vortex_stdlib_epistemic_score.cpp
 6 apps/common/xanadu/vortex/vortex_streams.cpp
 17 apps/common/xanadu/vortex/vortex_vm.cpp
-17 apps/common/xanadu/vortex/vortex_vm.hpp
+11 apps/common/xanadu/vortex/vortex_vm.hpp
 2 apps/common/xanadu/vpl/compile_module.cpp
 1 apps/common/xanadu/vpl/compiler.hpp
 9 apps/common/xanadu/vpl/lower_import.cpp

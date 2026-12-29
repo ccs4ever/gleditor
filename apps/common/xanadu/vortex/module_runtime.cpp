@@ -84,7 +84,7 @@ unpackHandle(const std::uint64_t bits) noexcept {
 /// publish or retire never rewrites it. The path and id indexes are caches
 /// derived from the rank order.
 struct SetEntry {
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
   ModulePath path;
   /// A module the context's stdlib installed in place (§7.10).
@@ -100,8 +100,8 @@ using SetRef = std::shared_ptr<const SetSnapshot>;
 struct SymbolRecord {
   SetRef set;
   std::size_t module{};
-  CellRef symbol{noCell};
-  CellRef entry{noCell};
+  CellRef symbol;
+  CellRef entry;
   ExportKey key;
   /// The kind row.
   std::optional<SymbolKind> kind;
@@ -110,14 +110,14 @@ struct SymbolRecord {
 /// Where a generator over a wing routine parks (§7.6): its Halt and the cell
 /// it writes each item to (absent: the item is `true`).
 struct YieldCells {
-  CellRef halt{noCell};
+  CellRef halt;
   std::optional<CellRef> out;
 };
 
 /// The image-class export of an instance, entered in the instance image.
 struct ImageExport {
   SymbolKind kind{SymbolKind::Routine};
-  CellRef entry{noCell};
+  std::optional<CellRef> entry;
   std::optional<YieldCells> yield;
   /// A GraphEntry's output slots in the image, in program order (§7.6).
   std::vector<CellRef> outputs;
@@ -132,7 +132,7 @@ struct ForeignLinkRefused {};
 
 struct InstanceBody {
   ModuleId id;
-  CellRef module{noCell};
+  CellRef module;
   bool installer{false};
   /// The image's module cell, for a module with image-class exports.
   std::optional<CellRef> image;
@@ -188,10 +188,10 @@ struct InstanceRecord {
 enum class Convention : std::uint8_t { Host, Wing, Frame, Closure, Fragment };
 struct CallableRecord {
   std::uint64_t instance{}; ///< the instance handle's bits
-  CellRef module{noCell};
+  CellRef module;
   /// A wing routine's entry op; a frame or closure callee's descriptor; a
   /// fragment's head.
-  CellRef entry{noCell};
+  CellRef entry;
   Convention convention{Convention::Wing};
   std::vector<CellRef> inputs;
   std::vector<CellRef> outputs;
@@ -215,12 +215,12 @@ struct CallableRecord {
 
 /// A ViewHandle: the copy of a View export's tree in a scope (§9.5).
 struct ViewRecord {
-  CellRef cell{noCell};
+  CellRef cell;
   ArenaManifold::ReleaseEpoch epoch{};
 };
 
 struct CellRecord {
-  CellRef cell{noCell};
+  CellRef cell;
   ArenaManifold::ReleaseEpoch epoch{};
   /// The entry the handle ends with; absent for a context-level handle
   /// (adopt, makeScalar), which is a root of every collection.
@@ -230,7 +230,7 @@ struct CellRecord {
 /// A built module: its cells in this arena, roots of every collection until
 /// it is published.
 struct ModuleRecord {
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
   std::vector<CellRef> cells;
   bool published{false};
@@ -261,7 +261,7 @@ struct StreamRecord {
   Fault terminalFault;
   bool started{false};
   std::vector<std::uint32_t> itemHandles;
-  CellRef cursorTail{noCell};
+  CellRef cursorTail;
   std::vector<CellRef> actuals;
   /// A Materialized stream's cells and the next to hand out.
   std::vector<CellRef> items;
@@ -269,10 +269,10 @@ struct StreamRecord {
   /// A query: the variable of each Unbound argument, in argument order, and
   /// the compile context its run reads relations through.
   std::vector<CellRef> variables;
-  CellRef resume{noCell};
+  std::optional<CellRef> resume;
   std::shared_ptr<logic::CompileContext> logic;
   /// Where the first pull starts a backtracking stream.
-  CellRef start{noCell};
+  std::optional<CellRef> start;
 };
 
 using Payload = std::variant<std::monostate, SetRef, SymbolRecord,
@@ -296,7 +296,7 @@ struct Slot {
 struct Entry {
   std::uint64_t serial{};
   std::size_t base{};
-  CellRef cursor{noCell};
+  CellRef cursor;
   BudgetLimit remainder;
   std::vector<std::uint32_t> handles;
   /// A stream's entry: the slot of its StreamRecord.
@@ -313,7 +313,7 @@ struct Region {
 /// A generation this context published, with its write range: the cells of
 /// S_copy, sorted (§6.4).
 struct Generation {
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
   std::vector<CellRef> cells;
   bool retired{false};
@@ -357,7 +357,7 @@ template <class T>
 /// module on the base's d.stdlib rank that has an id row, instantiated or
 /// not, read from the base itself and never from a context's arena.
 struct BaseModuleRange {
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
   std::vector<CellRef> cells;
 };
@@ -469,7 +469,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   struct CachedLink {
     std::uint64_t epoch{};
     std::uint64_t revocations{};
-    CellRef descriptor{noCell};
+    CellRef descriptor;
     ResolvedLink link;
   };
   std::unordered_map<CellRef, CachedLink> linkCache;
@@ -488,16 +488,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// cells, or a new revocation.
   struct LazyOwner {
     std::uint64_t revocations{};
-    std::optional<std::pair<CellRef, ModuleId>> module;
+    std::optional<std::pair<std::optional<CellRef>, ModuleId>> module;
     std::optional<Fault> refusal;
   };
   std::unordered_map<CellRef, LazyOwner> lazyOwners;
 
   /// The code cells of an instance that is gone, whose module a lazy value that
   /// outlives the instance still belongs to. A collection drops the cells it
-  /// frees. The module is noCell once its publication is gone.
+  /// frees. The module is absent once its publication is gone.
   struct LeftCode {
-    CellRef module{noCell};
+    std::optional<CellRef> module;
     ModuleId id;
     std::vector<CellRef> cells;
   };
@@ -505,11 +505,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
 
   /// The module whose code @p descriptor is: a published cell of it, or a cell
   /// of the image an instance of it runs, or ran, from.
-  [[nodiscard]] std::optional<std::pair<CellRef, ModuleId>>
+  [[nodiscard]] std::optional<std::pair<std::optional<CellRef>, ModuleId>>
   codeOwner(const CellRef descriptor) {
     if (auto published = publishedOwner(descriptor)) return published;
     const auto among = [&](const InstanceBody &root)
-        -> std::optional<std::pair<CellRef, ModuleId>> {
+        -> std::optional<std::pair<std::optional<CellRef>, ModuleId>> {
       for (const auto &member : root.closure)
         if (std::ranges::contains(member->imageCells, descriptor))
           return std::pair{member->module, member->id};
@@ -599,7 +599,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (member == root->closure.end())
         return VortexVM::ImageLinkFailure{
             .message = "a lazy value's code is in " +
-                       std::string{arena().textOf(owner.module->first)} +
+                       (owner.module->first ? std::string{arena().textOf(*owner.module->first)}
+                                            : std::string{}) +
                        ", which the running instance's sandbox was not "
                        "checked against",
             .kind  = FaultKind::Unsupported,
@@ -726,7 +727,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (link.predicate())
       return ImageTarget{.member = member,
                          .image  = ImageExport{.kind    = link.kind,
-                                               .entry   = noCell,
+                                               .entry   = std::nullopt,
                                                .yield   = {},
                                                .outputs = {}},
                          .blame  = std::move(blame),
@@ -894,7 +895,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     plan.entry    = t.entry;
     plan.stop     = ImageCallStop::Yield;
     plan.stopOp   = append(t, OpcodeKind::Halt, {}, {});
-    plan.endOp    = stdlib().goalSentinelOp();
+    plan.endOp    = stdlib().goalSentinelOp().value();
     plan.image    = frame->second;
     plan.what     = target.what;
     plan.solution = true;
@@ -1155,11 +1156,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (image.kind == SymbolKind::PredicateSet)
       return planPredicate(*target, args, lazyAnswer);
     VortexVM::ImageCallPlan plan;
-    plan.endOp = stdlib().goalSentinelOp();
+    plan.endOp = stdlib().goalSentinelOp().value();
     plan.image = target->member->image.value_or(target->member->module);
     plan.what  = target->what;
     if (image.kind == SymbolKind::Fragment) {
-      auto routine        = deriveFragment(core(), image.entry);
+      auto routine        = deriveFragment(core(), image.entry.value());
       const auto entryDim = core().findDimension("d.entry");
       if (!routine || !entryDim)
         return std::unexpected(Failure{
@@ -1168,7 +1169,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
             .steps   = 0});
       CallableRecord callee{.instance   = 0,
                             .module     = target->member->module,
-                            .entry      = image.entry,
+                            .entry      = image.entry.value(),
                             .convention = Convention::Fragment,
                             .inputs     = {},
                             .outputs    = {},
@@ -1176,7 +1177,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                             .yield      = {},
                             .body       = target->member};
       callee.entryDimension = *entryDim;
-      const auto cells      = cellParameters(core(), image.entry);
+      const auto cells      = cellParameters(core(), image.entry.value());
       Actuals actuals;
       for (std::size_t at = 0; at < args.size(); ++at) {
         const auto &[value, from] = args[at];
@@ -1189,11 +1190,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       const Trampoline t = fragmentTrampoline(callee, actuals);
       plan.entry         = t.entry;
       plan.stop          = ImageCallStop::Halt;
-      plan.stopOp        = t.halt.value_or(noCell);
+      plan.stopOp        = t.halt;
       if (!t.results.empty()) plan.item = t.results.front();
       return plan;
     }
-    const auto inputs = core().inputsOf(image.entry);
+    const auto inputs = core().inputsOf(image.entry.value());
     if (inputs.size() < args.size())
       return std::unexpected(Failure{.message = target->what + " takes " +
                                                 std::to_string(inputs.size()) +
@@ -1203,14 +1204,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     // The VM writes the arguments to the entry's inputs once the call has
     // begun.
     plan.takesInputs = true;
-    plan.entry       = image.entry;
+    plan.entry       = image.entry.value();
     if (image.yield) {
       plan.stop   = ImageCallStop::Yield;
       plan.stopOp = image.yield->halt;
       plan.item   = image.yield->out;
     } else {
       plan.stop    = ImageCallStop::Return;
-      plan.outputs = core().outputsOf(image.entry);
+      plan.outputs = core().outputsOf(image.entry.value());
     }
     return plan;
   }
@@ -1958,7 +1959,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           return generation.module == module;
         });
         for (LeftCode &left : leftCode)
-          if (left.module == module) left.module = noCell;
+          if (left.module == module) left.module.reset();
       }
       regions.pop_back();
       popped = true;
@@ -1976,7 +1977,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         if (!bodies.insert(member.get()).second) continue;
         if (member->image) visit(*member->image);
         for (auto &[symbol, exported] : member->exports) {
-          visit(exported.entry);
+          if (exported.entry) visit(*exported.entry);
           if (exported.yield) {
             visit(exported.yield->halt);
             if (exported.yield->out) visit(*exported.yield->out);
@@ -2253,7 +2254,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     CallOutcome outcome{Cancelled{}};
     std::vector<CellValue> results;
     try {
-      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp());
+      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp().value());
       entered = true;
       // A barrier-0 Cut in the callee cannot pop below the call's sentinel.
       vm().setCutFloor(vm().choiceDepth());
@@ -2364,7 +2365,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// what bind and createCallable call through.
   struct SharedEntry {
     Convention convention{Convention::Frame};
-    CellRef entry{noCell};
+    CellRef entry;
     RoutineDescriptor routine;
     SymbolKind kind{SymbolKind::Routine};
   };
@@ -2414,7 +2415,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// off the graph), the result slots it reads, and every cell, which the
   /// call end forgets as table keys (§7.14).
   struct Trampoline {
-    CellRef entry{noCell};
+    CellRef entry;
     std::optional<CellRef> halt;
     std::vector<CellRef> results;
     std::vector<CellRef> cells;
@@ -2750,7 +2751,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     Trampoline t;
     std::vector<CellRef> cells;
     try {
-      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp());
+      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp().value());
       entered = true;
       // A barrier-0 Cut in the callee cannot pop below the call's sentinel.
       vm().setCutFloor(vm().choiceDepth());
@@ -3609,7 +3610,7 @@ Result<CallScope> Context::beginScope(const ScopeOptions &options) noexcept {
     }
     const CellRef cursor   = impl.pool[impl.stack.size()];
     const std::size_t base = impl.vm().choiceDepth();
-    impl.vm().pushChoicePoint(cursor, impl.stdlib().goalSentinelOp());
+    impl.vm().pushChoicePoint(cursor, impl.stdlib().goalSentinelOp().value());
     const auto serial = impl.nextSerial++;
     impl.stack.push_back(Entry{.serial    = serial,
                                .base      = base,
@@ -3677,7 +3678,7 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
             fault(FaultKind::Unsupported, "a GraphEntry is entered with run"));
       if (exported != body->exports.end() &&
           exported->second.kind == SymbolKind::Fragment) {
-        auto routine = deriveFragment(impl.core(), exported->second.entry);
+        auto routine = deriveFragment(impl.core(), exported->second.entry.value());
         if (!routine) return std::unexpected(std::move(routine.error()));
         const auto entryDim = impl.core().findDimension("d.entry");
         if (!entryDim)
@@ -3686,12 +3687,12 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
               "fragment " + keyName((*sym)->key) +
                   " is entered along d.entry, which the core does not name"));
         callable.convention     = Convention::Fragment;
-        callable.entry          = exported->second.entry;
+        callable.entry          = exported->second.entry.value();
         callable.routine        = std::move(*routine);
         callable.entryDimension = *entryDim;
         callable.body           = body;
       } else if (exported != body->exports.end()) {
-        callable.entry   = exported->second.entry;
+        callable.entry   = exported->second.entry.value();
         callable.inputs  = impl.core().inputsOf(callable.entry);
         callable.outputs = impl.core().outputsOf(callable.entry);
         callable.yield   = exported->second.yield;
@@ -4313,7 +4314,7 @@ Context::Impl::runInitializers(const std::shared_ptr<InstanceBody> &root,
       // and mark, and its Returned end is scanned (§6.4).
       const CellRef cursor   = pool[0];
       const std::size_t base = vm().choiceDepth();
-      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp());
+      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp().value());
       const auto serial = nextSerial++;
       stack.push_back(Entry{.serial    = serial,
                             .base      = base,
@@ -4324,10 +4325,10 @@ Context::Impl::runInitializers(const std::shared_ptr<InstanceBody> &root,
       CallableRecord callee{
           .instance   = 0,
           .module     = member->module,
-          .entry      = exported.entry,
+          .entry      = exported.entry.value(),
           .convention = Convention::Wing,
           .inputs     = {},
-          .outputs    = core().outputsOf(exported.entry),
+          .outputs    = core().outputsOf(exported.entry.value()),
           .blame      = SymbolRef{.module = member->id, .key = std::string{}},
           .yield      = {},
           .body       = member,
@@ -4640,7 +4641,7 @@ Invocation Context::run(CallScope &scope, const RunRequest &request) noexcept {
     const CallableRecord callee{
         .instance   = bitsOf(request.instance),
         .module     = module.module,
-        .entry      = exported->second.entry,
+        .entry      = exported->second.entry.value(),
         .convention = Convention::Wing,
         .inputs     = {},
         .outputs    = {},
@@ -4718,7 +4719,7 @@ Result<StreamHandle> Context::query(CallScope &scope,
     logic::LoweredQuery lowered;
     std::optional<Fault> refusal;
     try {
-      impl.vm().pushChoicePoint(cursor, impl.stdlib().goalSentinelOp());
+      impl.vm().pushChoicePoint(cursor, impl.stdlib().goalSentinelOp().value());
       // The goal term (§7.6): a Value is a constant, a Reference the term
       // cell it names, an Unbound a fresh variable.
       auto vlog = impl.core().vlog();
@@ -5623,7 +5624,7 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     // lies inside the base region and no collection ever moves it.
     impl->pool.reserve(limits_.abiMaxScopeDepth);
     for (std::uint32_t i = 0; i < limits_.abiMaxScopeDepth; ++i) {
-      const CellRef cursor = w.vm.spawnCursor(w.stdlib.goalSentinelOp());
+      const CellRef cursor = w.vm.spawnCursor(w.stdlib.goalSentinelOp().value());
       w.vm.setCursorOpcode(cursor, std::nullopt);
       impl->pool.push_back(cursor);
     }

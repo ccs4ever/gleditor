@@ -15,7 +15,7 @@
 namespace zigzag::vortex {
 
 std::vector<CellRef> VortexStdLib::stdlibPredicates() const {
-  const CellRef seeded[] = {
+  const std::optional<CellRef> seeded[] = {
       predEqual_,          predUnify_,          predMember_,
       predAppend_,         predLength_,         predEval_,
       predVortexFunction_, predVortexModule_,   predVortexInstruction_,
@@ -24,8 +24,8 @@ std::vector<CellRef> VortexStdLib::stdlibPredicates() const {
       predCellLink_,       predTransclude_,     predXanalink_,
       predCellSpan_,       predBridgeEdge_};
   std::vector<CellRef> cells;
-  for (const CellRef cell : seeded) {
-    if (core_.arena().contains(cell)) cells.push_back(cell);
+  for (const auto &cell : seeded) {
+    if (cell && core_.arena().contains(*cell)) cells.push_back(*cell);
   }
   return cells;
 }
