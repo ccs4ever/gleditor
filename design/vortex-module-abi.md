@@ -491,10 +491,10 @@ the promoted variables at the end of the store's rank, which is all `Vlog::isUnb
 variable. The change moved one installer id, `std:logic`'s, which `ModuleInstallerTest` recomputes.
 
 *Closure freshness witnesses (amended 2026-12-24, owner's choice).* A closure value's root links
-`+d.vortex.epoch` to an Int64 box of the epoch of the arena that made it, which `ApplyClosure` checks
-so a closure from a released arena is refused (`V/closure_witness.hpp`). The epoch says when a cell
-was made, not what the code is, so the digest spells such a box as the leaf `["witness"]` in place
-of its value, and `importCells` refreshes every copied witness to the destination's epoch. Two
+`+d.vortex.epoch` to an Int64 box of the epoch of the arena that made it, which `ApplyClosure`
+checks so a closure from a released arena is refused (`V/closure_witness.hpp`). The epoch says when
+a cell was made, not what the code is, so the digest spells such a box as the leaf `["witness"]` in
+place of its value, and `importCells` refreshes every copied witness to the destination's epoch. Two
 builds of one source therefore get one `ModuleId` across arenas, and a module imported into another
 arena runs its closures there. No installer id moved, since no installer module holds a closure; a
 VLACE module that exports a function did change id.
@@ -733,27 +733,28 @@ are others.
 
 ### 6.6 Export and symbol kinds
 
-| Kind              | Meaning                                                   | ABI entry point                                                                                      |
-| ----------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `GraphEntry`      | Whole-program entry (an executable query or script)       | `Context::run`; always `Yielded` over the entry's outputs (§7.6); not a function                     |
-| `Routine`         | Parameterized callable                                    | `Context::invoke`                                                                                    |
-| `HostRoutine`     | In-tree native stdlib routine (the `RoutineKind` rows)    | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
-| `ClosureTemplate` | Code plus capture layout                                  | `Context::createCallable`, then `invoke`                                                             |
-| `Fragment`        | Dynamically invocable head                                | `RunCall`/`RunResume` in compiled code; `Context::invoke` for any descriptor the §7.6 entry supports |
-| `Generator`       | Resumable routine                                         | `Context::invoke` returning `Yielded`, then `pull`                                                   |
-| `PredicateSet`    | One `(functor, arity)` logic export                       | `Context::query`, returning a stream                                                                 |
-| `View`            | Array/view value with frontend payload                    | `Context::readExport`                                                                                |
-| `Data`            | Immutable value or table                                  | `Context::readExport`                                                                                |
-| `Initializer`     | Module-instance entry, at most one per module             | Run by `instantiate`                                                                                 |
+| Kind              | Meaning                                                | ABI entry point                                                                                      |
+| ----------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `GraphEntry`      | Whole-program entry (an executable query or script)    | `Context::run`; always `Yielded` over the entry's outputs (§7.6); not a function                     |
+| `Routine`         | Parameterized callable                                 | `Context::invoke`                                                                                    |
+| `HostRoutine`     | In-tree native stdlib routine (the `RoutineKind` rows) | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
+| `ClosureTemplate` | Code plus capture layout                               | `Context::createCallable`, then `invoke`                                                             |
+| `Fragment`        | Dynamically invocable head                             | `RunCall`/`RunResume` in compiled code; `Context::invoke` for any descriptor the §7.6 entry supports |
+| `Generator`       | Resumable routine                                      | `Context::invoke` returning `Yielded`, then `pull`                                                   |
+| `PredicateSet`    | One `(functor, arity)` logic export                    | `Context::query`, returning a stream                                                                 |
+| `View`            | Array/view value with frontend payload                 | `Context::readExport`                                                                                |
+| `Data`            | Immutable value or table                               | `Context::readExport`                                                                                |
+| `Initializer`     | Module-instance entry, at most one per module          | Run by `instantiate`                                                                                 |
 
 `SymbolKind` enumerates these kinds in table order, as an append-only ordinal (§6.2).
 
 `HostRoutine` exists so the standard library loads when package `Native` modules are refused. It
 describes the in-process routines that `VortexStdLib::runHostRoutine` runs in C++: the collector's
-sweep and a host's acknowledged effects. Everything else the library exports is Vortex code. Its `ModuleId` input is the routine kind's identifier and the label
-table, not machine code. Only the stdlib installer, which is part of the runtime, registers them. A
-package that declares one is `FaultKind::Malformed` with `RefusalReason::MalformedPackage`.
-Third-party native code is a different thing, a reserved extension (§17).
+sweep and a host's acknowledged effects. Everything else the library exports is Vortex code. Its
+`ModuleId` input is the routine kind's identifier and the label table, not machine code. Only the
+stdlib installer, which is part of the runtime, registers them. A package that declares one is
+`FaultKind::Malformed` with `RefusalReason::MalformedPackage`. Third-party native code is a
+different thing, a reserved extension (§17).
 
 `GraphEntry` is for executable programs. It is not a function, and `targetLibrary` stops using it
 for a callable. There is no `Internal` visibility: a definition that is not exported is a
@@ -3846,8 +3847,9 @@ after both). OAF-11a landed these, and nothing else:
   (only a positive value that fits replaces a default), and the host applies the two that existing
   code reads, `vortex.call.max_cycles` (`VortexStdLib::setCallCycleBudget`, which replaces the two
   `100` literals) and `vortex.goal.max_iterations` (`VortexStdLib::setGoalIterationBound`, which
-  replaces the `100000` literal), to its primary and worker stdlibs. The goal bound is gone since: `std:goal`'s loops are Vortex
-  code, so `vortex.call.max_cycles` bounds them as it bounds any routine.
+  replaces the `100000` literal), to its primary and worker stdlibs. The goal bound is gone since:
+  `std:goal`'s loops are Vortex code, so `vortex.call.max_cycles` bounds them as it bounds any
+  routine.
 - **PR-19.** `ArenaManifold::scratchLimit()`, `scratchBytes()`, `setScratchLimit`, and
   `setCellCeiling` (the renamed `setAllocationLimitForTesting`). `BudgetExhausted` carries an
   optional `BudgetDimension`; the arena's fuel, scratch, and cell stops name theirs, and the cell
@@ -3954,9 +3956,9 @@ lifecycle, instances, and the write scan. Part 1 landed these:
   `module_runtime.hpp` is the engine side: `workerOf`, `cellOf`, `symbolEntry`, and
   `installerModuleId`.
 - **Runtime and contexts.** `Runtime::create` refuses a zero limit by name and keeps the fourteen
-  settings; `createContext` builds the `WorkerContext`, applies its settings to its stdlib, runs `ContextBase::setup` and keeps the services it
-  returns, mints the module dimensions, spawns the pool of `vortex.abi.max_scope_depth` idle
-  cursors, and closes the base region.
+  settings; `createContext` builds the `WorkerContext`, applies its settings to its stdlib, runs
+  `ContextBase::setup` and keeps the services it returns, mints the module dimensions, spawns the
+  pool of `vortex.abi.max_scope_depth` idle cursors, and closes the base region.
 - **Scopes and calls.** The LIFO stack, `NotInnermost`, the per-call sentinel on the next pooled
   cursor, the cut floor around each call, `end` and the destructor's rules (an outer end unwinds the
   inner, a second end succeeds), `OpenScope` for `makeScalar` and `instantiate`, and poisoning when
@@ -4223,11 +4225,12 @@ OAF-8 landed these:
   `Routine`, anything else `Data`. `abi::installModule` is a host catalog's one call.
 - **The core stdlib.** `VortexStdLib::bootstrap` installs the 15 core modules of `kInstallerModules`
   through installers (`std:collections`, whose exports never answered, was removed). Of the 119
-  `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo` calls on them and 20 left with the UI, bridge, and application builders, whose catalogs are
-  tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds every
-  module by path and id and writes nothing. A module whose generation is already on the rank (a base
-  the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog and
-  Vicon compilers make on their caller's VM) is not installed again: one id is one module, and the
+  `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo` calls on them and 20 left
+  with the UI, bridge, and application builders, whose catalogs are tables;
+  `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds every module by
+  path and id and writes nothing. A module whose generation is already on the rank (a base the
+  VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog and Vicon
+  compilers make on their caller's VM) is not installed again: one id is one module, and the
   library's routines are its own cells. `mintAcknowledgement` and `registerWingRoutine` are public,
   for a host's catalog.
 - **UI and application modules.** `std:ui`, `std:nav-actions` (the moved `std:nav` action list),

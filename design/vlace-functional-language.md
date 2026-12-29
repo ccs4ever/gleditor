@@ -467,9 +467,9 @@ A **dimension** and a **shape** are written as VQL writes them; what each means,
 in `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`). `d.x` is a `Dim`, as `makeDim "d.x"` is,
 and `linked` and `setLink` take `-d.x` for the other way. After `:=` comes a function of the cell,
 `view c { +d.n := fn t => size t + 1 }`, or a literal value; `linked`, `setLink` and `cellText` take
-a view where they take a `Cell`. The sign belongs to the dimension, so
-`f -d.x` applies `f`. `d.f` with no space is the dimension, so the composition of a function called
-`d` needs the spaces: `d . f`. The `:` after a rule's dimension is the rule's, not `cons`.
+a view where they take a `Cell`. The sign belongs to the dimension, so `f -d.x` applies `f`. `d.f`
+with no space is the dimension, so the composition of a function called `d` needs the spaces:
+`d . f`. The `:` after a rule's dimension is the rule's, not `cons`.
 
 ### 5.2 `let`, `letrec`, and lexical scope as a `d.vars` rank
 
