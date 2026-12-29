@@ -22,7 +22,6 @@ namespace mesh = zigzag::vortex::mesh;
 using xanadu::identity::MessageType;
 using zigzag::CellRef;
 using zigzag::DimVector;
-using zigzag::noCell;
 
 /// The text a wire requestId carries for its target, so one broadcast cannot
 /// collide with itself across members. It is encoded here at the boundary,
@@ -58,17 +57,16 @@ memberPidOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
 }
 
 /// The member cell @p member's `$parent` record names — the scalar-ref
-/// convention every vars-bound member rides. noCell for a top-level
+/// convention every vars-bound member rides. Absent for a top-level
 /// member.
-[[nodiscard]] CellRef parentMember(zigzag::ArenaManifold &arena,
-                                   zigzag::vortex::VortexCore &core,
-                                   CellRef member) {
+[[nodiscard]] std::optional<CellRef>
+parentMember(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+             CellRef member) {
   const auto rec = varsRecord(arena, core, member, "$parent", false);
-  if (!rec) return noCell;
+  if (!rec) return std::nullopt;
   const auto v = arena.linked(*rec, core.dims().values, DimVector::POS);
-  if (!v) return noCell;
-  const auto r = referentOf(arena, *v);
-  return r ? *r : noCell;
+  if (!v) return std::nullopt;
+  return referentOf(arena, *v);
 }
 
 } // namespace
@@ -225,7 +223,7 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
           // the previous incarnation (the rebind moved() performs), so
           // its directory answers; the first directory is the fallback
           // for a peer this receiver never recorded.
-          CellRef movedDir = noCell;
+          std::optional<CellRef> movedDir;
           for (const CellRef rec :
                zigzag::rankAfter(arena, *self, recordKeyDim(core))) {
             const auto v =
@@ -242,15 +240,15 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
               movedDir = *d;
             break;
           }
-          if (movedDir == noCell)
+          if (!movedDir)
             for (const CellRef dir :
                  zigzag::rankAfter(arena, core.home(), dirs)) {
               movedDir = dir;
               break;
             }
-          if (movedDir != noCell)
+          if (movedDir)
             zigzag::expectWritten(
-                arena.link(zigzag::rankTail(arena, movedDir, agents), agents,
+                arena.link(zigzag::rankTail(arena, *movedDir, agents), agents,
                            DimVector::POS, fresh));
           zigzag::expectWritten(arena.link(fresh, core.dims().name,
                                            DimVector::POS,
@@ -286,13 +284,13 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
         // pid must be the member $parent records. Anyone else's stop
         // is consumed and dropped — no refuse kind is defined for it.
         const auto parent = parentMember(arena, core, *self);
-        if (parent != noCell &&
-            memberPidOf(arena, core, parent) == exec.message->source) {
+        if (parent &&
+            memberPidOf(arena, core, *parent) == exec.message->source) {
           executor_.stoppedByParent(arena, core, *self);
           // §4.5's announcement returns over the same arm — the
           // parent hears ChildStopping{cause:"stop"} from the
           // member's own drain, not the mesh.
-          stageSend(ctx, *self, parent, "ChildStopping",
+          stageSend(ctx, *self, *parent, "ChildStopping",
                     {{"cause", std::string{"stop"}}}, {});
         }
         turn.message.reset();
@@ -332,8 +330,7 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
           }
           fields.push_back(f);
         }
-        const auto sender =
-            memberForPid(ctx, *exec.message->source).value_or(noCell);
+        const auto sender = memberForPid(ctx, *exec.message->source);
         executor_.injectPercept(arena, core, *self, spec->name, fields,
                                 exec.message->requestId, kind, correlation,
                                 sender);
@@ -411,7 +408,7 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
                 arena.linked(*rec, core.dims().values, DimVector::POS))
           if (const auto extent = arena.asInt64(*v); extent && *extent > 0)
             roots.imageExtent = static_cast<std::uint32_t>(*extent);
-      if (roots.imageRecord != noCell && roots.imageExtent.has_value()) {
+      if (zigzag::present(roots.imageRecord) && roots.imageExtent.has_value()) {
         const auto &received =
             genesis.transported != nullptr ? *genesis.transported : *lineage;
         // A refusal here is the pairwise comparand failing closed —
@@ -435,16 +432,15 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
   // edges do.
   if (genesis.transported == nullptr && genesis.request != nullptr &&
       genesis.request->source && *genesis.request->source != genesis.pid) {
-    CellRef parent =
-        memberForPid(ctx, *genesis.request->source).value_or(noCell);
-    if (parent == noCell) {
+    std::optional<CellRef> parent = memberForPid(ctx, *genesis.request->source);
+    if (!parent) {
       parent            = arena.makeCell();
       const auto dirs   = core.findOrMintDimension("d.dirs");
       const auto agents = core.findOrMintDimension("d.agents");
       // The parent stands in the spawning member's society — its
       // directory is the member's own module's, so a same-named agent
       // in a sibling module stays a different type.
-      CellRef parentDir = noCell;
+      std::optional<CellRef> parentDir;
       if (const auto own = memberDirectoryOf(arena, core, dirs, agents, self))
         parentDir = *own;
       else
@@ -452,11 +448,11 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
           parentDir = dir;
           break;
         }
-      if (parentDir != noCell)
+      if (parentDir)
         zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, parentDir, agents), agents,
-                       DimVector::POS, parent));
-      noteMemberPid(ctx, parent, *genesis.request->source);
+            arena.link(zigzag::rankTail(arena, *parentDir, agents), agents,
+                       DimVector::POS, *parent));
+      noteMemberPid(ctx, *parent, *genesis.request->source);
     }
     if (const auto rec = varsRecord(arena, core, self, "$parentPid", true))
       writePid(arena, core, *rec, *genesis.request->source);
@@ -490,10 +486,11 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
     if (const auto n = arena.linked(self, core.dims().name))
       selfName = std::string{arena.textOf(*n)};
     std::vector<CellRef> targets;
-    if (const auto parent = parentMember(arena, core, self); parent != noCell)
-      targets.push_back(parent);
+    if (const auto parent = parentMember(arena, core, self))
+      targets.push_back(*parent);
     for (const CellRef peer : directoryMembers(arena, core))
-      if (parentMember(arena, core, peer) == self) targets.push_back(peer);
+      if (parentMember(arena, core, peer) == std::optional{self})
+        targets.push_back(peer);
     for (const CellRef target : targets)
       if (const auto key = memberPidOf(arena, core, target);
           key && key != selfKey)
@@ -516,8 +513,8 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
   // collide with itself across members.
   const auto remoteSend = [&](const OutboxEntry &entry,
                               const mesh::ActorPid &target) {
-    if (entry.cell == noCell ||
-        varsRecord(arena, core, entry.cell, "dispatched", false))
+    if (!entry.cell ||
+        varsRecord(arena, core, *entry.cell, "dispatched", false))
       return;
     if (!sendSender_) {
       executor_.deliveryFailed(arena, core, entry, DeliveryCause::Transport);
@@ -537,14 +534,14 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
     // request id so the reply wakes the parked wait.
     const auto percept = entry.percept.empty() ? entry.payload : entry.percept;
     PerceptSpec spec{.name = percept};
-    if (entry.payloadCell != noCell) {
+    if (entry.payloadCell) {
       // The flat Name{f: v} codec admits only named scalar fields.
       // An unnamed argument would silently drop off the field list, a
       // nested term has no scalar spelling, and a reference cell is a
       // live arena position that means nothing off-node. Any of them
       // renders a corrupt percept — refuse the send honestly instead,
       // the same deliveryFailed arm transport faults take.
-      const auto args = termArgs(core, entry.payloadCell);
+      const auto args = termArgs(core, *entry.payloadCell);
       for (const auto &arg : args) {
         if (!arg.name || isCompound(core, arg.value) ||
             arena.handleTarget(arg.value).has_value()) {
@@ -587,15 +584,15 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
       return;
     }
     if (const auto rec =
-            varsRecord(arena, core, entry.cell, "dispatched", true))
+            varsRecord(arena, core, *entry.cell, "dispatched", true))
       zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                        arena.makeCell("1")));
   };
   for (const auto &entry : VagentExecutor::drainOutbox(arena, core, member)) {
-    if (entry.targetMember != noCell) {
+    if (entry.targetMember) {
       // Member-addressed entries bypass name routing entirely — the
       // target's pid record decides wire-vs-local.
-      if (const auto targetKey = memberPidOf(arena, core, entry.targetMember);
+      if (const auto targetKey = memberPidOf(arena, core, *entry.targetMember);
           targetKey && targetKey != selfKey) {
         remoteSend(entry, *targetKey);
       } else {
@@ -621,21 +618,21 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
       // `dispatched` mark is what makes "performed once" durable: the
       // outbox rank persists, so without it every drain would re-run
       // the body and a checkpoint would replay it.
-      if (entry.cell == noCell ||
-          varsRecord(arena, core, entry.cell, "dispatched", false))
+      if (!entry.cell ||
+          varsRecord(arena, core, *entry.cell, "dispatched", false))
         continue;
       if (const auto rec =
-              varsRecord(arena, core, entry.cell, "dispatched", true))
+              varsRecord(arena, core, *entry.cell, "dispatched", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                          DimVector::POS, arena.makeCell("1")));
       if (entry.kind != "effect") continue;
 
-      zigzag::CellRef result = noCell;
+      std::optional<zigzag::CellRef> result;
       std::string fault;
       if (const auto fn =
               natives_.find(std::pair{entry.capacity, entry.payload});
           fn != natives_.end()) {
-        if (auto out = fn->second.body(ctx, entry.sender, entry.payloadCell))
+        if (auto out = fn->second.body(ctx, *entry.sender, entry.payloadCell))
           result = *out;
         else
           fault = std::move(out.error());
@@ -646,10 +643,10 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
                      .percept = fault.empty() ? "EffectDone" : "EffectFailed",
                      .id      = entry.id + ":effect",
                      .kind    = "effect",
-                     .payloadCell = noCell,
+                     .payloadCell = std::nullopt,
                      .correlation = entry.id,
                      .sender      = entry.sender,
-                     .delegator   = noCell,
+                     .delegator   = std::nullopt,
                      .fault       = fault};
       if (fault.empty()) {
         reply.payloadCell = result;
@@ -676,20 +673,20 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
       // installed leaves the entry pending — a member is a live
       // language-side child either way; the mesh spawn is the
       // integration layer's choice.
-      if (entry.cell == noCell || entry.payloadCell == noCell ||
-          varsRecord(arena, core, entry.cell, "dispatched", false) ||
+      if (!entry.cell || !entry.payloadCell ||
+          varsRecord(arena, core, *entry.cell, "dispatched", false) ||
           !spawnSender_)
         continue;
-      noteSpawnRequest(ctx, entry.payloadCell, entry.id);
-      const auto sent = spawnSender_(ctx, entry.payloadCell, entry.id);
+      noteSpawnRequest(ctx, *entry.payloadCell, entry.id);
+      const auto sent = spawnSender_(ctx, *entry.payloadCell, entry.id);
       if (const auto rec =
-              varsRecord(arena, core, entry.cell, "dispatched", true))
+              varsRecord(arena, core, *entry.cell, "dispatched", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                          DimVector::POS, arena.makeCell("1")));
       // A send that can't even leave is the refusal's synchronous
       // half — the asynchronous one arrives through spawnOutcome.
       if (!sent)
-        executor_.spawnFailed(arena, core, entry.sender, entry.payloadCell);
+        executor_.spawnFailed(arena, core, *entry.sender, *entry.payloadCell);
       continue;
     }
     if (entry.kind == "image") {
@@ -700,8 +697,8 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
       // the grant cannot grow mid-life. The sender itself re-checks
       // before promote runs; the runtime attenuates the child grant to
       // this parent's remaining budget.
-      if (entry.cell == noCell ||
-          varsRecord(arena, core, entry.cell, "dispatched", false) ||
+      if (!entry.cell ||
+          varsRecord(arena, core, *entry.cell, "dispatched", false) ||
           !imageSender_)
         continue;
       const bool promotable = parentGrant != nullptr && parentGrant->mayPromote;
@@ -712,7 +709,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
         (void)spawned;
       }
       if (const auto rec =
-              varsRecord(arena, core, entry.cell, "dispatched", true))
+              varsRecord(arena, core, *entry.cell, "dispatched", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                          DimVector::POS, arena.makeCell("1")));
       continue;
@@ -734,7 +731,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
       // record naming another incarnation turns the delivery into a
       // wire send; the requestId's target key keeps a broadcast to
       // two remote members from colliding on the wire's dedupe.
-      if (const auto targetKey = memberPidOf(arena, core, delivery.agent);
+      if (const auto targetKey = memberPidOf(arena, core, *delivery.agent);
           targetKey && targetKey != selfKey) {
         remoteSend(entry, *targetKey);
       } else {
@@ -886,8 +883,7 @@ void VagentAdapter::spawnOutcome(
       // member whose spawn minted it; the directory head is the
       // fallback for a child whose lineage record never landed.
       const auto requester = parentMember(arena, core, member);
-      executor_.spawnFailed(arena, core,
-                            requester != noCell ? requester : members.front(),
+      executor_.spawnFailed(arena, core, requester.value_or(members.front()),
                             member);
     }
     return;

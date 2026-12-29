@@ -30,14 +30,11 @@
 3 apps/common/xanadu/system_docs.hpp
 1 apps/common/xanadu/tension_layout.hpp
 3 apps/common/xanadu/universal_link_endpoint.hpp
-26 apps/common/xanadu/vagent/adapter.cpp
 3 apps/common/xanadu/vagent/bootstrap.cpp
 2 apps/common/xanadu/vagent/bootstrap.hpp
 4 apps/common/xanadu/vagent/compiler.cpp
 50 apps/common/xanadu/vagent/decls.cpp
 7 apps/common/xanadu/vagent/decls.hpp
-215 apps/common/xanadu/vagent/executor.cpp
-9 apps/common/xanadu/vagent/executor.hpp
 9 apps/common/xanadu/vagent/fragment.cpp
 5 apps/common/xanadu/vagent/genesis.cpp
 5 apps/common/xanadu/vagent/genesis.hpp

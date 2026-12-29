@@ -464,7 +464,7 @@ TEST(VagentAdapterTest, NativeBodyRepliesDoneAndBindsTheResult) {
   auto &core  = h.ctx.core;
   int invoked = 0;
   h.adapter.bindNative("Navigation", "read",
-                       [&](WorkerContext &c, CellRef, CellRef) {
+                       [&](WorkerContext &c, CellRef, std::optional<CellRef>) {
                          ++invoked;
                          return c.arena.makeCell("berries");
                        });
@@ -503,8 +503,8 @@ TEST(VagentAdapterTest, NativeFaultCarriesTheCauseIntoElse) {
   auto &arena = h.ctx.arena;
   auto &core  = h.ctx.core;
   h.adapter.bindNative("Navigation", "read",
-                       [](WorkerContext &, CellRef,
-                          CellRef) -> std::expected<CellRef, std::string> {
+                       [](WorkerContext &, CellRef, std::optional<CellRef>)
+                           -> std::expected<CellRef, std::string> {
                          return std::unexpected("denied");
                        });
   ASSERT_TRUE(h.adapter(h.execution(h.send("Tick")), h.ctx));
@@ -558,7 +558,7 @@ TEST(VagentAdapterTest, HandlerFormEffectDispatchesItsReply) {
               "}");
   ASSERT_TRUE(image);
   h.adapter.bindNative("Navigation", "ping",
-                       [](WorkerContext &c, CellRef, CellRef) {
+                       [](WorkerContext &c, CellRef, std::optional<CellRef>) {
                          return c.arena.makeCell("pong");
                        });
   // The handler form parks nothing — the reply arrives as an ordinary
@@ -2261,12 +2261,12 @@ TEST(VagentAdapterTest, NativesWhoseJoinedNamesCollideStayDistinct) {
   int decoy = 0, real = 0;
   // Joined with a dot these spell the same key as Navigation.read.
   h.adapter.bindNative("Navigation.read", "",
-                       [&](WorkerContext &c, CellRef, CellRef) {
+                       [&](WorkerContext &c, CellRef, std::optional<CellRef>) {
                          ++decoy;
                          return c.arena.makeCell("wrong");
                        });
   h.adapter.bindNative("Navigation", "read",
-                       [&](WorkerContext &c, CellRef, CellRef) {
+                       [&](WorkerContext &c, CellRef, std::optional<CellRef>) {
                          ++real;
                          return c.arena.makeCell("berries");
                        });
