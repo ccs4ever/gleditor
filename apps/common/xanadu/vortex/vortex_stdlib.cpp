@@ -2378,7 +2378,8 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
 std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
                                                  const CellRef haltOp,
                                                  const std::string_view name) {
-  if (!core_.arena().contains(entryOp)) {
+  // noCell is in no arena, so an unwoven std:goal's ops refuse here.
+  if (!core_.arena().contains(entryOp) || !core_.arena().contains(haltOp)) {
     return std::nullopt;
   }
   const std::size_t base = vm_.choiceDepth();
@@ -2408,6 +2409,9 @@ std::optional<CellRef> VortexStdLib::goalProduce(const CellRef entryOp,
 std::optional<CellRef> VortexStdLib::goalResume(const CellRef cursor,
                                                 const CellRef failOp,
                                                 const CellRef haltOp) {
+  if (!core_.arena().contains(cursor) || !core_.arena().contains(failOp)) {
+    return std::nullopt;
+  }
   // Landing on a #Fail is Icon's resumption: backtrack pops the top choice
   // point, releases its Mark, and continues at the recorded altOp.
   vm_.setCursorOpcode(cursor, failOp);
