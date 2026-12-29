@@ -731,6 +731,11 @@ TEST(PolyglotScaleTest, VagentManyAgents) {
       }
     m.row.note = "exports " + asText(resolved) + "/" + asText(agents);
     EXPECT_EQ(resolved, agents);
+    // Every agent's defs run, not only the last agent's.
+    const auto at = m.f.instantiate(lib);
+    for (const std::size_t i : {std::size_t{1}, (agents + 1) / 2, agents})
+      m.expectCall("d" + asText(i), lib, at, "lib:big", "d" + asText(i) + "_1",
+                   {anInt(7)}, Answers{std::int64_t(7 + i + 1)});
   }));
 }
 

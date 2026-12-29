@@ -2541,6 +2541,40 @@ TEST(PolyglotLazyTest, TheSharedCompareRuleReadsALazyValue) {
             Texts{"box(1, 2)"});
 }
 
+TEST(PolyglotModuleTest, EveryAgentsDefOfAMultiAgentModuleIsCallable) {
+  // Each of three agents exports one def, and each def reads a def of its own
+  // agent, so a call must enter the agent that declares it. A VLACE module
+  // calls all three through links.
+  Polyglot f;
+  const auto lib = f.agent(
+      "module lib:three\nevent Boot\n"
+      "agent A1 {\n  def h1(x: Int): Int { x + 1 }\n"
+      "  def d1(x: Int): Int { h1(x) * 2 }\n  on Boot { }\n}\n"
+      "agent A2 {\n  def h2(x: Int): Int { x + 20 }\n"
+      "  def d2(x: Int): Int { h2(x) * 3 }\n  on Boot { }\n}\n"
+      "agent A3 {\n  def h3(x: Int): Int { x + 300 }\n"
+      "  def d3(x: Int): Int { h3(x) * 4 }\n  on Boot { }\n}\n");
+  const auto at = f.instantiate(lib);
+  const auto five = std::vector<abi::Value>{abi::Value{std::int64_t{5}}};
+  EXPECT_EQ(f.call(lib, at, "lib:three", "d1", five),
+            std::vector<std::int64_t>{12});
+  EXPECT_EQ(f.call(lib, at, "lib:three", "d2", five),
+            std::vector<std::int64_t>{75});
+  EXPECT_EQ(f.call(lib, at, "lib:three", "d3", five),
+            std::vector<std::int64_t>{1220});
+  EXPECT_EQ(f.call(lib, at, "lib:three", "h3", five),
+            std::vector<std::int64_t>{305});
+  // A VAgent def answers through a closure, which VLACE reads as a list of
+  // its answers unless the import says it answers one Int.
+  const auto fun = f.fun(
+      "import \"lib:three\" (d1 \"Int -> Int\", d2 \"Int -> Int\", "
+      "d3 \"Int -> Int\");\n"
+      "all x = d1 x + d2 x + d3 x;\n",
+      "vlace:three");
+  EXPECT_EQ(f.call(fun, f.instantiate(fun), "vlace:three", "all", five),
+            std::vector<std::int64_t>{12 + 75 + 1220});
+}
+
 } // namespace
 
 // PolyglotScaleTest: large-module stress and cell-growth measurements.

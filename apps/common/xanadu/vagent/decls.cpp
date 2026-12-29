@@ -123,6 +123,8 @@ struct Lowerer {
   // destructure a declaration that appears later in program order.
   std::map<std::string, std::vector<Parameter>, std::less<>> ctorParams;
   std::map<std::string, MethodTarget, std::less<>> methods;
+  /// The `def`s of every agent walked so far, by name, with their heads.
+  std::vector<std::pair<std::string, CellRef>> exportedMethods;
   // The agent's `Field` member names — the only `:=` targets a
   // value-position spine call may bind through `member:call`'s
   // result/out channel. Scoped and cleared with `methods` per agent
@@ -3052,6 +3054,14 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     for (const auto &member : decl.members)
       if (member.kind != DeclKind::Field) lowerDecl(member, true);
     context.methods = prevMethods;
+    // Every agent's defs are exports of the module, not only the last
+    // agent's: `methods` is rebuilt per agent, so the heads are kept here.
+    // A name an earlier agent already exports stays that agent's.
+    for (const auto &[name, target] : methods)
+      if (std::ranges::none_of(exportedMethods, [&](const auto &have) {
+            return have.first == name;
+          }))
+        exportedMethods.emplace_back(name, target.head);
     // The fields have their values before any member form runs (§8.3).
     if (!startingValues_.empty()) {
       Expr assignments;
@@ -4224,8 +4234,7 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
     return std::unexpected(std::move(lowerer.errors));
   auto &image = lowerer.image;
   image.ops   = lowerer.compiler.programOps();
-  for (const auto &[name, target] : lowerer.methods)
-    image.methods.emplace_back(name, target.head);
+  image.methods = std::move(lowerer.exportedMethods);
   for (const auto &decl : program.declarations)
     for (const auto &member : decl.members)
       if (member.kind == DeclKind::Method)
