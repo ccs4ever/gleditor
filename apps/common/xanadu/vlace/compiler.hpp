@@ -125,8 +125,14 @@ public:
   /// `vlace.types` payload carries, another frontend's Routine or Generator
   /// by its arity alone. A module or name that is not there is left for
   /// lowering to refuse. Run before checkProgram.
+  ///
+  /// An unsigned import of another frontend's export that answers a stream is
+  /// a function to the list of its answers. With @p listedAsOne it is typed
+  /// as answering one value instead, and its name is added to the vector: a
+  /// program that checks only so uses a list of answers as one answer.
   [[nodiscard]] std::expected<void, EvalError>
-  declareImportTypes(TypeChecker &checker, const Program &prog);
+  declareImportTypes(TypeChecker &checker, const Program &prog,
+                     std::vector<std::string> *listedAsOne = nullptr);
 
   // -- The Vlog bridge (OAF-23 step 5)
   // ----------------------------------------------------

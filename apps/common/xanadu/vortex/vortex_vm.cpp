@@ -3297,7 +3297,13 @@ GuardDriveResult VortexVM::driveGuardValidation(const CellRef cursor,
     removeValidatedGuardObligations(cursor, validated);
     return {.execution = {}, .state = GuardDriveState::Complete};
   }
-  if (!arena.linked(resumeOpcode, core_.dims().spin, false))
+  // Each validator returns to @p resumeOpcode, which runs again and goes on
+  // where it goes: CheckGuards and EndMutationGroup along +d.spin, so they need
+  // a next op, and ReturnFrame to its caller, so it needs none. A frame whose
+  // guards joined a caller's mutation group (a nested call that wrote under
+  // them) is validated at its ReturnFrame.
+  if (getOpcodeKind(resumeOpcode) != OpcodeKind::ReturnFrame &&
+      !arena.linked(resumeOpcode, core_.dims().spin, false))
     return fail("guard validation requires a continuation");
   if (guards->size() > guardLimits_.maxGuards) {
     auto spent            = fail("guard count budget limit exceeded");
