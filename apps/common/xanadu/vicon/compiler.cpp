@@ -1544,7 +1544,8 @@ Compiler::compile(const Program &program) {
     procParams_[decl.name]  = decl.params;
     auto &calls             = procCalls_[decl.name];
     if (decl.body) collectProcedureCalls(*decl.body, calls);
-    if (std::ranges::contains(calls, "write")) procWrites_.insert(decl.name);
+    if (std::ranges::contains(calls, std::string{"write"}))
+      procWrites_.insert(decl.name);
     auto &defaults = procDefaults_[decl.name];
     for (const auto &standard : decl.defaults)
       defaults.push_back(standard.get());
