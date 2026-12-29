@@ -897,4 +897,228 @@ TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
   }));
 }
 
+/// What a query cost: the answers (as @ref Polyglot::query renders them), and
+/// the VM cycles and cells each pull spent, the last pull being the one that
+/// ends the stream.
+struct QueryCost {
+  Texts answers;
+  std::vector<std::uint64_t> cycles;
+  std::vector<std::uint32_t> cells;
+};
+
+QueryCost costOf(Polyglot &f, const Published &lib, abi::InstanceHandle at,
+                 const PredicateKey &key,
+                 std::span<const abi::QueryArgument> args,
+                 const std::string &path) {
+  QueryCost cost;
+  auto predicate = f.context->resolve(lib.set, path, key);
+  EXPECT_TRUE(predicate);
+  if (!predicate) return cost;
+  auto scope  = f.context->beginScope({});
+  auto stream = f.context->query(*scope, {.predicate    = *predicate,
+                                          .instance     = at,
+                                          .arguments    = args,
+                                          .budget       = {},
+                                          .cancellation = {}});
+  std::ignore = f.context->release(*predicate);
+  EXPECT_TRUE(stream);
+  if (!stream) return cost;
+  for (;;) {
+    const auto pulled = f.context->pull(*stream, {});
+    cost.cycles.push_back(pulled.usage.cycles);
+    cost.cells.push_back(pulled.usage.cells);
+    const auto *item = std::get_if<abi::Item>(&pulled.outcome);
+    if (item == nullptr) {
+      EXPECT_TRUE(std::holds_alternative<abi::End>(pulled.outcome));
+      break;
+    }
+    if (item->values.empty()) {
+      cost.answers.push_back("true");
+      continue;
+    }
+    const auto *ref = std::get_if<abi::Reference>(&item->values.back().view());
+    auto text       = ref ? f.context->renderTerm(ref->target)
+                          : std::expected<std::string, abi::Fault>{"?"};
+    cost.answers.push_back(text ? *text : std::string{"?"});
+  }
+  EXPECT_TRUE(f.context->close(*stream, abi::CloseMode::Abandon));
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+  return cost;
+}
+
+TEST(PolyglotScaleTest, VprologIndexKeepsClauseOrderAndSemantics) {
+  // 20 numbered facts, then clauses that put the same and other keys behind
+  // them: a duplicate key, atoms, compounds of two arities, a clause with a
+  // variable first argument, one with a body, and a late fact. Every query
+  // must answer what a scan of all clauses in order does.
+  std::string program;
+  for (int i = 1; i <= 20; ++i)
+    program += "kind(" + std::to_string(i) + ", v_" + std::to_string(i) + ").\n";
+  program += "kind(a, atom_a).\n"
+             "kind(f(x), fx).\n"
+             "kind(f(x, y), fxy).\n"
+             "kind(3, three_again).\n"
+             "kind(_, wild).\n"
+             "kind(7, seven_late).\n"
+             "kind(N, big) :- integer(N), N > 18.\n"
+             "kind(\"s\", str).\n"
+             "kind([1, 2], list).\n"
+             // Goals whose first argument is known when the caller compiles,
+             // and goals whose first argument a unification binds first.
+             "pa(V) :- kind(a, V).\n"
+             "pfx(V) :- kind(f(x), V).\n"
+             "pfxy(V) :- kind(f(x, y), V).\n"
+             "pfz(V) :- kind(f(z), V).\n"
+             "pl(V) :- kind([1, 2], V).\n"
+             "ps(V) :- kind(\"s\", V).\n"
+             "pfloat(V) :- kind(1.0, V).\n"
+             "ptrue(V) :- kind(true, V).\n"
+             "pbound(K, V) :- K = f(x), kind(K, V).\n"
+             "pjoin(K, V) :- kind(K, V), K = 3.\n"
+             "pcut(V) :- kind(3, V), !.\n"
+             "pnone(V) :- kind(zzz, V).\n";
+  Polyglot f;
+  const auto lib = f.logic(program, "lib:kinds");
+  const auto at  = f.instantiate(lib);
+  const auto one = [&](std::int64_t k) {
+    const std::array<abi::QueryArgument, 2> args{abi::Value{k}, abi::Unbound{}};
+    return f.query(lib, at, PredicateKey{"kind", 2}, args, "lib:kinds");
+  };
+  const auto goal = [&](const char *name) {
+    const std::array<abi::QueryArgument, 1> args{abi::Unbound{}};
+    return f.query(lib, at, PredicateKey{name, 1}, args, "lib:kinds");
+  };
+  EXPECT_EQ(one(1), (Texts{"v_1", "wild"}));
+  EXPECT_EQ(one(3), (Texts{"v_3", "three_again", "wild"}));
+  EXPECT_EQ(one(7), (Texts{"v_7", "wild", "seven_late"}));
+  EXPECT_EQ(one(19), (Texts{"v_19", "wild", "big"}));
+  EXPECT_EQ(one(20), (Texts{"v_20", "wild", "big"}));
+  EXPECT_EQ(one(21), (Texts{"wild", "big"}));
+  EXPECT_EQ(one(-4), (Texts{"wild"}));
+  EXPECT_EQ(goal("pa"), (Texts{"atom_a", "wild"}));
+  EXPECT_EQ(goal("pfx"), (Texts{"fx", "wild"}));
+  EXPECT_EQ(goal("pfxy"), (Texts{"fxy", "wild"}));
+  EXPECT_EQ(goal("pfz"), (Texts{"wild"}));
+  EXPECT_EQ(goal("pl"), (Texts{"wild", "list"}));
+  EXPECT_EQ(goal("ps"), (Texts{"wild", "str"}));
+  EXPECT_EQ(goal("pfloat"), (Texts{"wild"}));
+  EXPECT_EQ(goal("ptrue"), (Texts{"wild"}));
+  EXPECT_EQ(goal("pcut"), (Texts{"v_3"}));
+  EXPECT_EQ(goal("pnone"), (Texts{"wild"}));
+  // The first argument bound by an earlier goal, then by the caller's own.
+  const std::array<abi::QueryArgument, 2> open{abi::Unbound{}, abi::Unbound{}};
+  EXPECT_EQ(f.query(lib, at, PredicateKey{"pbound", 2}, open, "lib:kinds"),
+            (Texts{"fx", "wild"}));
+  const std::array<abi::QueryArgument, 2> joinOne{abi::Unbound{},
+                                                  abi::Unbound{}};
+  // pjoin(K, V): kind(K, V) with K open walks every clause; only the ones that
+  // leave K to unify with 3 survive, in clause order.
+  EXPECT_EQ(f.query(lib, at, PredicateKey{"pjoin", 2}, joinOne, "lib:kinds"),
+            (Texts{"v_3", "three_again", "wild"}));
+  // The first argument open: all clauses in order, so the first 20 answers are
+  // the numbered facts'.
+  Texts expected;
+  for (int i = 1; i <= 20; ++i) expected.push_back("v_" + std::to_string(i));
+  EXPECT_EQ(f.query(lib, at, PredicateKey{"kind", 2}, open, "lib:kinds"),
+            expected);
+  // Every argument bound: one solution when the pair is a clause's, none
+  // otherwise.
+  const std::array<abi::QueryArgument, 2> both{
+      abi::Value{std::int64_t{3}}, abi::Value{abi::TextRef{"three_again"}}};
+  EXPECT_EQ(f.query(lib, at, PredicateKey{"kind", 2}, both, "lib:kinds"),
+            (Texts{"true"}));
+  const std::array<abi::QueryArgument, 2> viaWild{
+      abi::Value{std::int64_t{3}}, abi::Value{abi::TextRef{"wild"}}};
+  EXPECT_EQ(f.query(lib, at, PredicateKey{"kind", 2}, viaWild, "lib:kinds"),
+            (Texts{"true"}));
+  const std::array<abi::QueryArgument, 2> neither{
+      abi::Value{std::int64_t{3}}, abi::Value{abi::TextRef{"nope"}}};
+  EXPECT_TRUE(
+      f.query(lib, at, PredicateKey{"kind", 2}, neither, "lib:kinds").empty());
+}
+
+TEST(PolyglotScaleTest, VprologIndexLookupCostDoesNotGrowWithFactCount) {
+  // The cycles and cells one lookup spends are the same at 200 and at 2,000
+  // facts, whichever key it asks, and a key with one fact leaves nothing to
+  // retry: the pull after the answer ends the stream at once.
+  struct Measure {
+    QueryCost first, middle, last, bound, miss;
+  };
+  const auto measure = [](std::size_t n) {
+    Polyglot f;
+    const auto lib = f.logic(edgeFacts(n), "lib:big");
+    const auto at  = f.instantiate(lib);
+    const auto cost = [&](std::size_t key) {
+      const std::array<abi::QueryArgument, 2> args{anInt(key), abi::Unbound{}};
+      return costOf(f, lib, at, PredicateKey{"edge", 2}, args, "lib:big");
+    };
+    // The first query of an instance builds the index: not what is measured.
+    EXPECT_EQ(cost(1).answers, (Texts{"2"}));
+    Measure m;
+    m.first  = cost(1);
+    m.middle = cost(n / 2);
+    m.last   = cost(n);
+    const std::array<abi::QueryArgument, 2> both{anInt(n / 2),
+                                                 anInt(n / 2 + 1)};
+    m.bound = costOf(f, lib, at, PredicateKey{"edge", 2}, both, "lib:big");
+    m.miss  = cost(n + 7);
+    return m;
+  };
+  const Measure small = measure(200);
+  const Measure large = measure(2000);
+  EXPECT_EQ(large.first.answers, (Texts{"2"}));
+  EXPECT_EQ(large.middle.answers, (Texts{"1001"}));
+  EXPECT_EQ(large.last.answers, (Texts{"2001"}));
+  EXPECT_EQ(large.bound.answers, (Texts{"true"}));
+  EXPECT_TRUE(large.miss.answers.empty());
+  const auto total = [](const std::vector<std::uint64_t> &v) {
+    std::uint64_t sum = 0;
+    for (const auto c : v) sum += c;
+    return sum;
+  };
+  for (const auto &[label, a, b] :
+       {std::tuple<const char *, const QueryCost &, const QueryCost &>{
+            "first", small.first, large.first},
+        {"middle", small.middle, large.middle},
+        {"last", small.last, large.last},
+        {"bound", small.bound, large.bound},
+        {"miss", small.miss, large.miss}}) {
+    std::fprintf(stderr, "[index] %-6s cycles %llu -> %llu, cells %u -> %u\n",
+                 label, static_cast<unsigned long long>(total(a.cycles)),
+                 static_cast<unsigned long long>(total(b.cycles)),
+                 a.cells.empty() ? 0U : a.cells.front(),
+                 b.cells.empty() ? 0U : b.cells.front());
+    // Ten times the facts, at most a few more cycles (the key hashes to the
+    // same run); a scan would spend ten times as many.
+    EXPECT_LE(total(b.cycles), total(a.cycles) + total(a.cycles) / 2 + 20)
+        << label;
+    EXPECT_LE(b.cells.empty() ? 0U : b.cells.front(),
+              (a.cells.empty() ? 0U : a.cells.front()) + 16)
+        << label;
+  }
+  // One answer, then the end: the pull after the answer retries nothing.
+  ASSERT_EQ(large.middle.cycles.size(), 2U);
+  // (A leftover choice point costs the retry about five cycles more.)
+  EXPECT_LE(large.middle.cycles.back(), 2U);
+}
+
+TEST(PolyglotScaleTest, VlaceCallsVprologPredicateOfThousandsOfFacts) {
+  // Before the index this call spent the cycle budget scanning 5,000 facts and
+  // failed with "Exceeded max cycles".
+  for (const std::size_t facts : {std::size_t{5000}, std::size_t{10000}}) {
+    Polyglot f;
+    const std::string program = edgeFacts(facts);
+    const auto big            = f.logic(program, "lib:big");
+    shareLogic(f, program, "lib:big", big.id);
+    const auto lib = f.sourceFun("import \"lib:big\" (edge);\n"
+                                 "next x = edge x _;\n",
+                                 "vlace:caller");
+    const auto at  = f.instantiate(lib);
+    for (const std::size_t key : {std::size_t{1}, facts / 2, facts})
+      EXPECT_EQ(f.call(lib, at, "vlace:caller", "next", {anInt(key)}),
+                std::vector<std::int64_t>{std::int64_t(key + 1)})
+          << "key " << key << " of " << facts;
+  }
+}
+
 } // namespace
