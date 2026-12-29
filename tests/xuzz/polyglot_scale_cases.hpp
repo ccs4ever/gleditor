@@ -457,6 +457,26 @@ void checkLookups(Meter &m, const Published &lib, abi::InstanceHandle at,
         << pred << " " << label << " of " << n;
   const std::array<abi::QueryArgument, 2> miss{anInt(n + 5), abi::Unbound{}};
   EXPECT_TRUE(m.f.query(lib, at, PredicateKey{pred, 2}, miss, path).empty());
+  // Every argument bound: one solution, with nothing to report, when the
+  // pair holds, and none when it does not.
+  for (const auto &[label, i] :
+       std::vector<std::pair<std::string, std::size_t>>{
+           {"first", 1}, {"mid", n / 2}, {"last", n}}) {
+    const std::array<abi::QueryArgument, 2> holds{anInt(i), anInt(i + step)};
+    EXPECT_EQ(m.invoke(label + "_bound",
+                       [&] {
+                         return m.f.query(lib, at, PredicateKey{pred, 2}, holds,
+                                          path);
+                       }),
+              (Texts{"true"}))
+        << pred << " bound " << label << " of " << n;
+    const std::array<abi::QueryArgument, 2> wrong{anInt(i),
+                                                  anInt(i + step + 1)};
+    EXPECT_TRUE(m.f.query(lib, at, PredicateKey{pred, 2}, wrong, path).empty())
+        << pred << " wrong second argument at " << label << " of " << n;
+  }
+  const std::array<abi::QueryArgument, 2> none{anInt(n + 5), anInt(n + 6)};
+  EXPECT_TRUE(m.f.query(lib, at, PredicateKey{pred, 2}, none, path).empty());
 }
 
 TEST(PolyglotScaleTest, VprologFactDatabase) {
@@ -495,8 +515,6 @@ TEST(PolyglotScaleTest, VprologMixedCodeAndData) {
                               asText(n), asText(n + 1)}));
     // The whole chain: path(1, X) walks n edges deep before final(X) holds.
     // A fault here is a finding, not a failure beyond the default sizes.
-    // (A query with every argument bound faults the ABI query path, so the
-    // end is found by enumeration.)
     // Its cost grows much faster than its depth (see the findings), so it runs
     // to depth 100, or deeper when $GLEDITOR_SCALE_DEEP is set.
     if (n > 100 && std::getenv("GLEDITOR_SCALE_DEEP") == nullptr) {
@@ -512,6 +530,14 @@ TEST(PolyglotScaleTest, VprologMixedCodeAndData) {
                    (deep.empty() ? std::string{"no answer"} : deep.front());
       if (n <= 100) ADD_FAILURE() << m.row.note;
     }
+    // The same goal with its one argument bound, true at the end of the chain
+    // and false past it.
+    const std::array<abi::QueryArgument, 1> last{anInt(n + 1)};
+    EXPECT_EQ(m.f.query(lib, at, PredicateKey{"ends", 1}, last, "lib:big"),
+              (Texts{"true"}));
+    const std::array<abi::QueryArgument, 1> past{anInt(n + 2)};
+    EXPECT_TRUE(
+        m.f.query(lib, at, PredicateKey{"ends", 1}, past, "lib:big").empty());
   }));
 }
 

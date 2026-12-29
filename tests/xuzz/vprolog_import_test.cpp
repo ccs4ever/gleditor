@@ -153,6 +153,10 @@ struct Imports : AbiFixture {
           out.push_back("FAULT:" + failed->fault.message);
         break;
       }
+      if (item->values.empty()) {
+        out.push_back("true");
+        continue;
+      }
       const auto *ref =
           std::get_if<abi::Reference>(&item->values.back().view());
       if (ref == nullptr) continue;
