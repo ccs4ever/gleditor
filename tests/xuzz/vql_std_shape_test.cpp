@@ -70,7 +70,7 @@ struct StdShapeTest : testing::Test {
     ASSERT_TRUE(arena.link(a, items, DimVector::POS, b));
     ASSERT_TRUE(arena.link(b, items, DimVector::POS, c));
     ASSERT_TRUE(arena.link(c, items, DimVector::POS, d));
-    for (const auto [owner, text] :
+    for (const auto &[owner, text] :
          {std::pair{a, "red"}, {b, "blue"}, {c, "red"}, {d, "red"}})
       ASSERT_TRUE(arena.link(owner, tag, DimVector::POS, arena.makeCell(text)));
     ASSERT_TRUE(arena.link(*arena.linked(b, tag, DimVector::POS), sub,

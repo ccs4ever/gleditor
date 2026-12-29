@@ -2728,4 +2728,13 @@ TEST(PolyglotModuleTest, AVlaceChainThroughAViconModuleAnswersItsLength) {
 } // namespace
 
 // PolyglotScaleTest: large-module stress and cell-growth measurements.
+// The cases' Meter holds the fixture of this file's anonymous namespace; GCC
+// would otherwise warn that a header class has a field of internal linkage.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsubobject-linkage"
+#endif
 #include "polyglot_scale_cases.hpp"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif

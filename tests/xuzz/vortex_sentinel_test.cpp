@@ -95,7 +95,7 @@ TEST(VortexSentinelTest, ListFrameBuildsAStructuralConsTail) {
   const auto out = arena.makeCell("out");
   core.bindOutput(invoke, out);
   const auto halt = vm.mintOpcode(OpcodeKind::Halt);
-  for (const auto [from, to] :
+  for (const auto &[from, to] :
        {std::pair{clear, append}, std::pair{append, invoke},
         std::pair{invoke, halt}}) {
     zigzag::expectWritten(
@@ -180,7 +180,7 @@ TEST(VortexSentinelTest, VmPositionalOpsAreZeroBased) {
   const auto three   = arena.makeScalarCell(std::int64_t{30});
   const auto list    = stdlib.makeList({one, two, three});
 
-  for (const auto [index, want] :
+  for (const auto &[index, want] :
        {std::pair{std::int64_t{0}, 10}, std::pair{std::int64_t{1}, 20},
         std::pair{std::int64_t{2}, 30}}) {
     const auto got =
