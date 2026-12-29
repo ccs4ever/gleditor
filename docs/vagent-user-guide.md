@@ -2902,6 +2902,14 @@ however large they are. Lists and maps are copied when stored, and queries/rank 
 linearly. A thousand intentions or repeated large list copies can therefore cost more than source
 size suggests. Keep event payloads small and bound conversation/state growth.
 
+Module size limits. One module's closure may hold 500,000 cells (`vortex.module.max_closure_cells`;
+it was 200,000), and a module is refused past it with "the module closure exceeds N cells". A member
+`def` costs about 330 cells in a program that does not `import std:meta` and about 650 in one that
+does, because only the reflection verbs read a def's replay template, so a module of 1,000 defs
+fits either way. A VLACE function costs about 330 cells, a VQL def about 480. A VQL expression may
+chain 256 terms (`vql.expression.max_depth`), and one compiled VQL module may emit 262,144 opcodes
+(`vql.contract.max_emissions`).
+
 Initial peers share one owner. The host holds the delegated key/capability issuer; an agent cannot
 sign its own unlimited child grants. Authenticate transport identities rather than trusting a name
 written inside a payload. Delegation acceptance, space membership and device permission are separate
