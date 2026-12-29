@@ -409,7 +409,7 @@ void forEachElement(LowerContext &ctx, CellRef term, CellRef otherwise,
   if (!brokenTail.empty())
     copyRegister(ctx, ctx.emitConstant(false), taken, "#IMPORT_LIST_FRESH");
   const auto refuse = emit::mintLabel(ctx, "#IMPORT_LIST_OPEN");
-  const auto at    = emit::aliasRegister(
+  const auto at     = emit::aliasRegister(
       ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_LIST", {term}));
   const auto top  = emit::mintLabel(ctx, "#IMPORT_LIST_NEXT");
   const auto pair = emit::mintLabel(ctx, "#IMPORT_LIST_PAIR");
@@ -1411,7 +1411,7 @@ constexpr std::int64_t kListWanted    = 2;
 void answerCall(LowerContext &ctx, const CellRef result, const CellRef wanted,
                 const CellRef answers) {
   const std::string name{"main"};
-  const auto cells = argumentStream(ctx, name, result);
+  const auto cells  = argumentStream(ctx, name, result);
   const bool isList = ctx.isEnclosed(result) || ctx.valenceOf(result) > 1;
   const auto single = emit::mintLabel(ctx, "#VIEW_ONE_BY_ONE");
   const auto done   = emit::mintLabel(ctx, "#VIEW_ANSWERED");
@@ -1444,10 +1444,10 @@ CellRef yieldedAs(LowerContext &ctx, const CellRef item) {
   // A term names its arguments, and structural nil names itself on d.nil.
   // Both have to travel as the cell they are: copying only the "[]" text
   // would turn the empty list into a user string.
-  const auto isTerm = computed(
-      ctx, OpcodeKind::Or, "#VIEW_ITEM_IS_TERM",
-      {emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
-       structuralNil(ctx, cell, "#VIEW_ITEM_IS_NIL")});
+  const auto isTerm =
+      computed(ctx, OpcodeKind::Or, "#VIEW_ITEM_IS_TERM",
+               {emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
+                structuralNil(ctx, cell, "#VIEW_ITEM_IS_NIL")});
   emit::branchIfFalse(ctx, isTerm, plain, "#VIEW_IF_TERM");
   copyRegister(ctx,
                computed(ctx, OpcodeKind::MakeReference, "#VIEW_TERM", {cell}),
@@ -1521,9 +1521,9 @@ void requireShape(LowerContext &ctx, const CellRef cell, const bool list,
   const auto fields = linked(ctx, at, ctx.core().dims().grab);
   const auto check  = [&](const std::string_view functor) {
     const auto same = functor == kEmptyList
-                          ? structuralNil(ctx, at, "#ARGUMENT_IS_LIST")
-                          : computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
-                                {at, textConstant(ctx, functor)});
+                           ? structuralNil(ctx, at, "#ARGUMENT_IS_LIST")
+                           : computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
+                                      {at, textConstant(ctx, functor)});
     emit::branchIfFalse(
         ctx,
         list ? same

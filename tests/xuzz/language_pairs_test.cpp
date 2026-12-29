@@ -402,10 +402,11 @@ TEST_F(SharedShapeTest, EveryLanguageUsesAShapeEveryOneMakes) {
         const auto source = program(caller.language, module, value);
         // VPL and VAgent show a foreign truth value as a number.
         const std::string_view shown =
-            caller.language != Frontend::Vpl && caller.language != Frontend::Vagent
+            caller.language != Frontend::Vpl &&
+                    caller.language != Frontend::Vagent
                 ? answer
             : value == 2 ? "1"
-                          : "0";
+                         : "0";
         EXPECT_EQ(plain(ask(caller.language, source)), shown)
             << caller.name << " with lib:" << module << "\n"
             << source;

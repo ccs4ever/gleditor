@@ -2076,7 +2076,7 @@ TEST(PolyglotLazyTest, VagentRefusesAVlaceBoolListAsInts) {
   std::ignore            = publishFun(f.source, text, "vlace:flags");
   const auto body        = [](const std::string &def) {
     return "module lib:flags\nimport vlace:flags (flags, big)\nevent Boot\n"
-           "agent A {\n  " +
+                  "agent A {\n  " +
            def + "\n  on Boot { }\n}\n";
   };
   for (const std::string def : {"def a(i: Int): Int { flags(i) + 1 }",

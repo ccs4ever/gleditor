@@ -105,12 +105,11 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
   // A signed target carries its ABI signature. A direct Bool is an Int here,
   // converted at the call; a Bool inside a container stays opaque.
   if (target.signature) {
-    for (std::size_t i = 0;
-         i < target.signature->parameters.size() && i < out.boolParameters.size();
+    for (std::size_t i = 0; i < target.signature->parameters.size() &&
+                            i < out.boolParameters.size();
          ++i)
-      out.boolParameters[i] =
-          target.signature->parameters[i].type.kind ==
-          zigzag::vortex::abi::SignatureType::Kind::Bool;
+      out.boolParameters[i] = target.signature->parameters[i].type.kind ==
+                              zigzag::vortex::abi::SignatureType::Kind::Bool;
     out.boolResult = target.signature->answer.kind ==
                      zigzag::vortex::abi::SignatureType::Kind::Bool;
   }
@@ -132,14 +131,14 @@ foreignSignature(const zigzag::vortex::VortexCore &core,
     if (at->name != "->" || at->arguments.size() != 2) return out;
     const Scheme &type = at->arguments[0];
     variables.push_back(isVariable(type) ? type.name : std::string_view{});
-    outParameter = typeOf(type, kPassedOn);
+    outParameter                    = typeOf(type, kPassedOn);
     out.boolParameters[parameter++] = isBool(type);
-    at        = &at->arguments[1];
+    at                              = &at->arguments[1];
   }
   // A Bool nested in a list, function or composite answer cannot be converted
   // here, so the answer stays opaque rather than a mistyped Int.
-  out.result = containsBool(*at) && !isBool(*at) ? kPassedOn
-                                                 : typeOf(*at, Type{"Int", {}});
+  out.result     = containsBool(*at) && !isBool(*at) ? kPassedOn
+                                                     : typeOf(*at, Type{"Int", {}});
   out.boolResult = isBool(*at);
   if (isVariable(*at))
     if (const auto same = std::ranges::find(variables, at->name);

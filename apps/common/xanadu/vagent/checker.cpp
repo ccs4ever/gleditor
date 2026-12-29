@@ -2828,8 +2828,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       const bool positional = value.name == "Str" || value.name == "List" ||
                               value.name == "CellList" || value.name == "Tuple";
       if (positional && isLiteralZero(indexExpr)) {
-      report(DiagnosticCode::InvalidPosition,
-             "Index 0 is invalid in 1-based indexing; indices start at 1",
+        report(DiagnosticCode::InvalidPosition,
+               "Index 0 is invalid in 1-based indexing; indices start at 1",
                indexExpr.loc);
       } else if (value.name == "List" && isNegativeIntegerLiteral(indexExpr)) {
         report(DiagnosticCode::InvalidPosition,

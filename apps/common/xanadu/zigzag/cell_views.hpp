@@ -68,7 +68,8 @@ present(const CellRef ref) noexcept {
 
 /// An optional CellRef in its wire encoding (VM registers, packed records):
 /// nullopt becomes noCell. The inverse of present().
-[[nodiscard]] constexpr CellRef toWire(const std::optional<CellRef> ref) noexcept {
+[[nodiscard]] constexpr CellRef
+toWire(const std::optional<CellRef> ref) noexcept {
   return gleditor::toSentinel<noCell>(ref);
 }
 

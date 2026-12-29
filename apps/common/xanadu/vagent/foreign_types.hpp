@@ -30,11 +30,10 @@ struct ForeignSignature {
 };
 
 /// Whether @p type is the ABI's Bool.
-[[nodiscard]] bool isBoolType(
-    const zigzag::vortex::abi::SignatureType &type);
+[[nodiscard]] bool isBoolType(const zigzag::vortex::abi::SignatureType &type);
 /// Whether @p type is or contains the ABI's Bool.
-[[nodiscard]] bool containsBoolType(
-    const zigzag::vortex::abi::SignatureType &type);
+[[nodiscard]] bool
+containsBoolType(const zigzag::vortex::abi::SignatureType &type);
 
 /// The signature of @p target, one parameter per formal. A VLACE export
 /// carries its type, and an `Int`, `Float`, `String` or list of them there is

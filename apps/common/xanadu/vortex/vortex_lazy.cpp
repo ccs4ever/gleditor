@@ -252,8 +252,8 @@ VortexVM::forceParts(LazyRun &run, const CellRef slot, const CellRef cursor) {
         // that knows nothing of lazy values reads it. Structural nil is a
         // term, not a scalar: rewriting it as its rendered text would turn
         // the terminator into a user string "[]".
-        const bool structuralNil = core_.vlog().isNil(value) ||
-                                   value == core_.emptyListCell();
+        const bool structuralNil =
+            core_.vlog().isNil(value) || value == core_.emptyListCell();
         if (lazy && !structuralNil && answer->cells.size() == 1)
           if (const auto held = core_.render(value);
               held && !std::holds_alternative<CellReference>(*held)) {

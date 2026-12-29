@@ -1162,7 +1162,7 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
         cursor = vlog.deref(args[1]);
       }
       if (vlog.isNil(cursor) || cursor == ctx_->core.emptyListCell())
-      return elements;
+        return elements;
       return {};
     }
     if (vlog.isNil(cursor) || cursor == ctx_->core.emptyListCell())

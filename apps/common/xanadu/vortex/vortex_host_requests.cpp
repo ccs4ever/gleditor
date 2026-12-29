@@ -32,9 +32,8 @@ HostService VortexVM::setHostService(std::string name, HostService service) {
   return replaced;
 }
 
-ExecutionResult
-VortexVM::executeHostRequest(const CellRef opcode,
-                             std::vector<CellValue> &outputs) {
+ExecutionResult VortexVM::executeHostRequest(const CellRef opcode,
+                                             std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message, const FaultKind kind) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -42,8 +41,7 @@ VortexVM::executeHostRequest(const CellRef opcode,
                            .fault         = kind};
   };
   const auto request = requestOf(opcode);
-  if (!request)
-    return fail(std::string{kIllFormed}, FaultKind::InvalidState);
+  if (!request) return fail(std::string{kIllFormed}, FaultKind::InvalidState);
   if (allowedHostServices_ &&
       !std::ranges::contains(*allowedHostServices_,
                              std::string{kHostServicePrefix} +
@@ -58,7 +56,7 @@ VortexVM::executeHostRequest(const CellRef opcode,
                 FaultKind::MissingService);
   // A copy: the service may replace or remove itself.
   const HostService service = offered->second;
-  const auto answer       = [&] {
+  const auto answer         = [&] {
     // While a provider runs, a step or run of the VM fails by name.
     struct Scope {
       bool &flag;
@@ -69,14 +67,14 @@ VortexVM::executeHostRequest(const CellRef opcode,
       ~Scope() { flag = before; }
     } const scope(relationProviderActive_);
     return service(HostRequest{.service   = request->service,
-                               .arguments = request->arguments,
-                               .core      = core_});
+                                       .arguments = request->arguments,
+                                       .core      = core_});
   }();
   if (!answer) return fail(answer.error(), FaultKind::Refused);
   if (std::holds_alternative<AnswerLater>(*answer)) {
-    auto waits    = fail("the program waits for its host to answer " +
-                          request->service,
-                         FaultKind::Unsupported);
+    auto waits =
+        fail("the program waits for its host to answer " + request->service,
+             FaultKind::Unsupported);
     waits.waiting = true;
     return waits;
   }

@@ -501,9 +501,9 @@ std::vector<CellValue> inOrder(Library &lib, const std::string_view name,
 
 TEST(LibraryRoutinesTest, LengthOfTermList) {
   Library lib;
-  const auto one = lib.arena.makeScalarCell(std::int64_t{1});
-  const auto two = lib.arena.makeScalarCell(std::int64_t{2});
-  const auto list = lib.stdlib.makeList({one, two});
+  const auto one   = lib.arena.makeScalarCell(std::int64_t{1});
+  const auto two   = lib.arena.makeScalarCell(std::int64_t{2});
+  const auto list  = lib.stdlib.makeList({one, two});
   const auto value = lib.value("std:list", "length", {refTo(list)});
   ASSERT_TRUE(value.has_value());
   EXPECT_EQ(*value, num(2));

@@ -118,8 +118,8 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
       if (args.size() > 2 && toInt64(args[2]) < 0) {
         dir = DimVector::NEG;
       }
-      return {cellOut(cursor && dim ? zzUnlink(*cursor, *dim, dir)
-                                    : std::nullopt)};
+      return {
+          cellOut(cursor && dim ? zzUnlink(*cursor, *dim, dir) : std::nullopt)};
     }
     if (opName == "#ZZ_LINK") {
       const auto cellA = cellArg(args, 0);
@@ -456,12 +456,11 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
     const auto head       = cellArg(args, 0);
     const std::int64_t lo = args.size() > 1 ? toInt64(args[1]) : 0;
     const std::int64_t hi = args.size() > 2 ? toInt64(args[2]) : 0;
-    if (head && isConsCell(*head) && !termElements(*head))
-      return {noneValue()};
+    if (head && isConsCell(*head) && !termElements(*head)) return {noneValue()};
     const bool noElements = !head || isEmptyList(*head);
-    const auto items      = noElements ? std::vector<CellValue>{}
-                                       : rankElements(*head);
-    const auto sz         = static_cast<std::int64_t>(items.size());
+    const auto items =
+        noElements ? std::vector<CellValue>{} : rankElements(*head);
+    const auto sz = static_cast<std::int64_t>(items.size());
     if (lo >= 0 && lo <= sz && hi == lo - 1) {
       return {CellValue{CellReference{createTermList({})}}};
     }

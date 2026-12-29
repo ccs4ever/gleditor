@@ -614,12 +614,12 @@ TEST(TransportAndOrParallelTest,
   // "ancestor_bound"
   zigzag::Vlog parentVlog{
       parentArena,
-                          parentCore.dims().clone,
-                          parentCore.dims().grab,
-                          parentCore.dims().step,
-                          parentCore.dims().vars,
-                          std::nullopt,
-                          std::nullopt,
+      parentCore.dims().clone,
+      parentCore.dims().grab,
+      parentCore.dims().step,
+      parentCore.dims().vars,
+      std::nullopt,
+      std::nullopt,
       std::nullopt,
       parentCore.findOrMintDimension(zigzag::kNilDimension)};
   const CellRef logicVarX      = parentVlog.makeVar();

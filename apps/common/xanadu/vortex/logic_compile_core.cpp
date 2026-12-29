@@ -418,8 +418,7 @@ CellRef emitTermTracked(CompileContext &ctx, FrameScope &scope, Chain &chain,
     // Structural nil is a term, not the text "[]": a fresh structural nil
     // keeps the clause's own cell clean, where a textual copy would read as
     // an ordinary atom and turn a list's terminator into a one-element list.
-    if (ctx.core.vlog().isNil(*actual) ||
-        *actual == ctx.core.emptyListCell())
+    if (ctx.core.vlog().isNil(*actual) || *actual == ctx.core.emptyListCell())
       return ctx.core.vlog().makeNil();
     switch (arena.valueKindOf(*actual)) {
     case xanadu::ValueKind::Int64:

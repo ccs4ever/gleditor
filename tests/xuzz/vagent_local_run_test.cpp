@@ -298,14 +298,15 @@ TEST_F(VagentJobTest, AnAgentLoopsOverAnotherLanguagesList) {
   // A list of strings crosses the same boundary: foreign lists are not all
   // Int, and VAgent sees their element type.
   for (const std::string_view type : {" \"Int -> [Str]\"", ""})
-    EXPECT_EQ(plain(ask(Frontend::Vagent,
-                        std::format("import lib:words (words{})\n"
-                                    "agent A {{\n  var text: Str := \"\"\n"
-                                    "  on Initialize {{\n"
-                                    "    for b in words(0) do text := text ++ b\n"
-                                    "  }}\n}}\n",
-                                    type))),
-              "text=ab")
+    EXPECT_EQ(
+        plain(ask(Frontend::Vagent,
+                  std::format("import lib:words (words{})\n"
+                              "agent A {{\n  var text: Str := \"\"\n"
+                              "  on Initialize {{\n"
+                              "    for b in words(0) do text := text ++ b\n"
+                              "  }}\n}}\n",
+                              type))),
+        "text=ab")
         << type;
   // And gives it one written there.
   EXPECT_EQ(plain(ask(Frontend::Vagent,

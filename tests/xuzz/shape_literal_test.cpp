@@ -643,9 +643,9 @@ TEST_F(ShapeLiteralTest, VagentReservesTheNameButForFields) {
     return with("var got: Int := 0", then);
   };
   const auto answered = with("var got: Int := 0\n"
-                               "  def s(v: Int): Cell { { +d.step: v } }",
-                               "let shape := s(2)\n"
-                               "    got := holds(iota(4), { shape, !d.tag })");
+                             "  def s(v: Int): Cell { { +d.step: v } }",
+                             "let shape := s(2)\n"
+                             "    got := holds(iota(4), { shape, !d.tag })");
   const auto lines =
       truth("", "holds(iota(4), {\n    +d.step: 2,\n    !d.tag\n  })");
   const auto code  = truth("", "splice code\"holds(iota(4), { +d.step: 3 })\"");

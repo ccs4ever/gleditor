@@ -174,8 +174,8 @@ void RoutineAssembler::chain(const CellRef instruction) {
 
 CellRef RoutineAssembler::namedOp(const std::string_view name,
                                   const OpcodeKind kind,
-                             const std::span<const CellRef> inputs,
-                             const std::span<const CellRef> outputs) {
+                                  const std::span<const CellRef> inputs,
+                                  const std::span<const CellRef> outputs) {
   const CellRef made = instructions_.emplace_back(vm_.mintOpcode(kind, name));
   for (const CellRef input : inputs) core_.bindInput(made, input);
   for (const CellRef output : outputs) core_.bindOutput(made, output);

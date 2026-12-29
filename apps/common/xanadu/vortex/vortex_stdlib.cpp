@@ -139,8 +139,7 @@ bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
       if (name == "d.dims" || name == "d.stdlib" || name == "d.symbols" ||
           name == "d.vars")
         continue;
-      if (zigzag::present(edge.pos))
-        out.emplace_back(edge.dim, true, edge.pos);
+      if (zigzag::present(edge.pos)) out.emplace_back(edge.dim, true, edge.pos);
       if (zigzag::present(edge.neg) &&
           !(edge.dim == core_.dims().values && kind &&
             arena.linked(edge.neg, *kind, DimVector::POS)))
@@ -1024,8 +1023,7 @@ CellRef VortexStdLib::mapRotateLeft(CellRef mapRoot, CellRef x,
   zigzag::expectWritten(arena.unlink(x, dRight, DimVector::POS));
   zigzag::expectWritten(arena.unlink(r, dLeft, DimVector::POS));
   zigzag::expectWritten(arena.link(r, dLeft, DimVector::POS, x));
-  zigzag::expectWritten(
-      arena.link(x, dRight, DimVector::POS, b));
+  zigzag::expectWritten(arena.link(x, dRight, DimVector::POS, b));
   if (parent) {
     zigzag::expectWritten(arena.link(*parent, parentDim, DimVector::POS, r));
   } else {
@@ -1047,16 +1045,15 @@ CellRef VortexStdLib::mapRotateRight(CellRef mapRoot, CellRef x,
   if (!lOpt) {
     return x;
   }
-  const CellRef l  = *lOpt;
-  const auto lr    = step(arena, l, dRight);
+  const CellRef l = *lOpt;
+  const auto lr   = step(arena, l, dRight);
   if (parent) {
     zigzag::expectWritten(arena.unlink(*parent, parentDim, DimVector::POS));
   }
   zigzag::expectWritten(arena.unlink(x, dLeft, DimVector::POS));
   zigzag::expectWritten(arena.unlink(l, dRight, DimVector::POS));
   zigzag::expectWritten(arena.link(l, dRight, DimVector::POS, x));
-  zigzag::expectWritten(
-      arena.link(x, dLeft, DimVector::POS, lr));
+  zigzag::expectWritten(arena.link(x, dLeft, DimVector::POS, lr));
   if (parent) {
     zigzag::expectWritten(arena.link(*parent, parentDim, DimVector::POS, l));
   } else {
@@ -1206,8 +1203,8 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       };
       const std::int64_t bf = nodeHeight(false) - nodeHeight(true);
       if (bf > 1 || bf < -1) {
-        const bool rightHeavy  = bf > 1;
-        const auto heavyChild  = mapChild(node, !rightHeavy);
+        const bool rightHeavy = bf > 1;
+        const auto heavyChild = mapChild(node, !rightHeavy);
         if (!heavyChild) continue;
         const CellRef heavy    = *heavyChild;
         const auto grandHeight = [&](const bool left) -> std::int64_t {
@@ -2515,7 +2512,7 @@ VortexStdLib::scanPos(std::optional<std::int64_t> target,
   if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
-  const CellRef cur = *found;
+  const CellRef cur   = *found;
   const auto maybePos = core_.arena().asInt64(cur);
   if (!maybePos.has_value()) {
     return std::nullopt;
@@ -2547,7 +2544,7 @@ VortexStdLib::scanTab(const std::int64_t targetPos,
   if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2582,7 +2579,7 @@ VortexStdLib::scanMove(const std::int64_t offset,
   if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
-  const CellRef cur = *found;
+  const CellRef cur   = *found;
   const auto maybePos = core_.arena().asInt64(cur);
   if (!maybePos.has_value()) {
     return std::nullopt;
@@ -2597,7 +2594,7 @@ VortexStdLib::scanMatch(const std::string_view prefix,
   if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2628,7 +2625,7 @@ VortexStdLib::scanFind(const std::string_view needle,
   if (!found || !core_.arena().contains(*found)) {
     return matches;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return matches;
@@ -2659,7 +2656,7 @@ VortexStdLib::scanUpto(const std::string_view cset,
   if (!found || !core_.arena().contains(*found)) {
     return matches;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return matches;
@@ -2686,7 +2683,7 @@ VortexStdLib::scanAny(const std::string_view cset,
   if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2714,7 +2711,7 @@ VortexStdLib::scanMany(const std::string_view cset,
   if (!found || !core_.arena().contains(*found)) {
     return std::nullopt;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return std::nullopt;
@@ -2749,7 +2746,7 @@ std::vector<std::int64_t> VortexStdLib::scanBal(const std::string_view cset,
   if (!found || !core_.arena().contains(*found)) {
     return matches;
   }
-  const CellRef cur = *found;
+  const CellRef cur    = *found;
   const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
   if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
     return matches;
@@ -3282,8 +3279,8 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   std::vector<CellRef> order;
   for (const auto &slot : srcManifold.cells()) {
     const CellRef srcRef = slot.birthOp;
-    if (zigzag::present(srcRef) && home != srcRef && !isDimension.contains(srcRef) &&
-        !bookkeeping.contains(srcRef))
+    if (zigzag::present(srcRef) && home != srcRef &&
+        !isDimension.contains(srcRef) && !bookkeeping.contains(srcRef))
       order.push_back(srcRef);
   }
   if (order.empty()) {

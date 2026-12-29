@@ -438,10 +438,8 @@ TEST_F(CallShapeTest, AnAgentDefaultsTestsAndTakesSeveralAnswers) {
       {agentThat("import lib:facts (even)", "Int", "0",
                  "if even(5) then got := 2 else got := 1"),
        "1"},
-      {agentThat("import lib:lists (big)", "Int", "0", "got := big(41)"),
-       "1"},
-      {agentThat("import lib:lists (big)", "Int", "0", "got := big(5)"),
-       "0"},
+      {agentThat("import lib:lists (big)", "Int", "0", "got := big(41)"), "1"},
+      {agentThat("import lib:lists (big)", "Int", "0", "got := big(5)"), "0"},
       {agentThat(
            "import lib:facts (split)\nimport std:term (arg \"Int _ -> Int\")",
            "Int", "0", "let both := split(7, _, _)\n    got := arg(1, both)"),

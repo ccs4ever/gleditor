@@ -5097,7 +5097,7 @@ private:
                             emit(*index.children[0], rawLo,
                                  emit(*index.children[1], rawHi, measure))));
     }
-    const auto idx  = temporary();
+    const auto idx       = temporary();
     const auto zeroBased = temporary();
     const auto answer    = temporary();
     // The host op operand is the resolved cell head for a [Cell] rank and the
@@ -5141,8 +5141,7 @@ private:
     const auto start = arithmetic(
         OpcodeKind::Lt, zeroBased, zero, below,
         gate(below, cells_->fail,
-             copy(left, zeroBased,
-                  force(held, list, lazyHeldOperand, head))));
+             copy(left, zeroBased, force(held, list, lazyHeldOperand, head))));
     const auto position =
         arithmetic(OpcodeKind::Sub, idx, one, zeroBased, start);
     return emit(base, held, emit(index, idx, position));
@@ -5450,7 +5449,7 @@ private:
       // A direct foreign Bool answer is an Int here. Force a lazy answer
       // first, then convert its truth to 1/0.
       if (answerAsInt) {
-        const auto raw = lazy && !cell ? temporary() : value;
+        const auto raw       = lazy && !cell ? temporary() : value;
         const auto converted = foreignBoolAsInt(raw, output, next);
         if (raw == value) return converted;
         return takesFunction ? forceWhole(value, raw, kHeld, converted)
@@ -5529,9 +5528,8 @@ private:
     for (std::size_t i = 0; i < argCount; ++i) {
       argTemps.push_back(temporary());
       const auto raw = argTemps.back();
-      const auto value = boolArgument[i] || (!cellPorts[i] && ownsCell(i))
-                             ? temporary()
-                             : raw;
+      const auto value =
+          boolArgument[i] || (!cellPorts[i] && ownsCell(i)) ? temporary() : raw;
       given.push_back(value);
       actuals.push_back(cellPorts[i] ? value : temporary());
     }
@@ -5584,18 +5582,16 @@ private:
         if (ownsCell(i)) {
           // Evaluate a lazy argument, then convert it before the append.
           const auto raw = temporary();
-          tail = intAsForeignBool(raw, given[i], tail);
-          tail = force(argTemps[i], raw,
-                       zigzag::vortex::lazyHeldOperand |
-                           zigzag::vortex::lazyKeep,
-                       tail);
+          tail           = intAsForeignBool(raw, given[i], tail);
+          tail           = force(
+              argTemps[i], raw,
+              zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep, tail);
         } else {
           tail = intAsForeignBool(argTemps[i], given[i], tail);
         }
       } else if (given[i] != argTemps[i]) {
         tail = force(argTemps[i], given[i],
-                     zigzag::vortex::lazyHeldOperand |
-                         zigzag::vortex::lazyKeep,
+                     zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep,
                      tail);
       }
       clear(actuals[i]);

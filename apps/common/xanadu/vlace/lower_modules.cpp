@@ -205,8 +205,7 @@ lower::Operand listItems(lower::LowerContext &ctx, const lower::Operand value) {
     emitOp(ctx, OpcodeKind::MakeReference, "#vlace_foreign_list_nil_ref",
            {cell}, {refer.cell});
     const auto marked = ctx.newRegister();
-    emitOp(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer.cell},
-           {marked.cell});
+    emitOp(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer.cell}, {marked.cell});
     return marked;
   };
   const auto append = [&](const CellRef item) {

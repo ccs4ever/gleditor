@@ -45,12 +45,12 @@ namespace abi = zigzag::vortex::abi;
 struct Row {
   std::string frontend;
   std::string shape;
-  std::size_t n          = 0; ///< requested size
-  std::size_t statements = 0; ///< facts, clauses, defs, or statements built
-  std::size_t sourceBytes = 0;
-  std::int64_t cells     = 0; ///< arena cells created by the install
-  double installMs       = 0;
-  double invokeMs        = 0; ///< mean over the probes
+  std::size_t n            = 0; ///< requested size
+  std::size_t statements   = 0; ///< facts, clauses, defs, or statements built
+  std::size_t sourceBytes  = 0;
+  std::int64_t cells       = 0; ///< arena cells created by the install
+  double installMs         = 0;
+  double invokeMs          = 0; ///< mean over the probes
   std::int64_t invokeCells = 0;
   std::string probes;
   std::string note; ///< "LIMIT: ..." when a size hit one
@@ -64,7 +64,8 @@ struct Row {
 
 /// A refusal that names a limit of the runtime: a finding, not a bad case.
 inline bool isFinding(const std::string_view what) {
-  for (const std::string_view word : {"exceeds", "budget", "exhausted", "depth"})
+  for (const std::string_view word :
+       {"exceeds", "budget", "exhausted", "depth"})
     if (what.find(word) != std::string_view::npos) return true;
   return false;
 }
@@ -106,10 +107,16 @@ inline Answers tryCall(Polyglot &f, const Published &lib,
                        const std::vector<abi::Value> &args,
                        const abi::BudgetLimit &budget, std::string &fault) {
   auto symbol = f.context->resolve(lib.set, path, abi::ExportKey{name});
-  if (!symbol) { fault = symbol.error().message; return {}; }
+  if (!symbol) {
+    fault = symbol.error().message;
+    return {};
+  }
   auto callee = f.context->bind(*symbol, instance);
   std::ignore = f.context->release(*symbol);
-  if (!callee) { fault = callee.error().message; return {}; }
+  if (!callee) {
+    fault = callee.error().message;
+    return {};
+  }
   auto scope      = f.context->beginScope({});
   const auto done = f.context->invoke(*scope, {.callee       = *callee,
                                                .positional   = args,
@@ -162,7 +169,8 @@ struct Meter {
     return std::forward<F>(body)();
   }
 
-  template <typename F> decltype(auto) invoke(const std::string &label, F &&body) {
+  template <typename F>
+  decltype(auto) invoke(const std::string &label, F &&body) {
     const auto before = cells();
     const auto start  = Clock::now();
     struct Done {
@@ -210,9 +218,10 @@ struct Meter {
 
 using CaseFn = std::function<void(Meter &, std::size_t n)>;
 
-inline std::string repeatJoin(std::size_t n, const std::string &sep,
-                              const std::function<std::string(std::size_t)> &item,
-                              std::size_t from = 1) {
+inline std::string
+repeatJoin(std::size_t n, const std::string &sep,
+           const std::function<std::string(std::size_t)> &item,
+           std::size_t from = 1) {
   std::string out;
   for (std::size_t i = from; i < from + n; ++i) {
     if (i != from) out += sep;
@@ -261,24 +270,25 @@ inline std::vector<Row> run(const std::string &frontend,
       // A limit the runtime states ("exceeds") is a finding; anything else at
       // a small size is a broken generator.
       if (n <= 100 && !isFinding(error.what()))
-        ADD_FAILURE() << frontend << "/" << shape << " n=" << n
-                                    << ": " << error.what();
+        ADD_FAILURE() << frontend << "/" << shape << " n=" << n << ": "
+                      << error.what();
       rows.push_back(row);
       break; // larger sizes would hit the same limit
     }
     rows.push_back(row);
     const double took = msSince(began);
     std::fprintf(stderr, "[scale]   done n=%zu in %.0f ms\n", n, took);
-    if (const double cap = stepLimitMs(); cap > 0 && took > cap && n != kBaseSize &&
-                                          n != which.back()) {
+    if (const double cap = stepLimitMs();
+        cap > 0 && took > cap && n != kBaseSize && n != which.back()) {
       Row skipped = row;
-      skipped.n   = which[std::find(which.begin(), which.end(), n) - which.begin() + 1];
+      skipped.n =
+          which[std::find(which.begin(), which.end(), n) - which.begin() + 1];
       skipped.statements = 0;
-      skipped.cells = 0;
-      skipped.limit = true;
-      skipped.note  = "SKIPPED: n=" + std::to_string(n) + " took " +
-                      std::to_string(std::lround(took)) +
-                      " ms, over GLEDITOR_SCALE_STEP_MS";
+      skipped.cells      = 0;
+      skipped.limit      = true;
+      skipped.note       = "SKIPPED: n=" + std::to_string(n) + " took " +
+                     std::to_string(std::lround(took)) +
+                     " ms, over GLEDITOR_SCALE_STEP_MS";
       skipped.probes.clear();
       skipped.installMs = skipped.invokeMs = 0;
       rows.push_back(skipped);
@@ -296,7 +306,9 @@ inline double fixedCells(const std::vector<Row> &rows) {
     return 0;
   const double per = double(rows[1].cells - rows[0].cells) /
                      double(rows[1].statements - rows[0].statements);
-  return per <= 0 ? 0 : std::max(0.0, double(rows[0].cells) - per * double(rows[0].statements));
+  return per <= 0 ? 0
+                  : std::max(0.0, double(rows[0].cells) -
+                                      per * double(rows[0].statements));
 }
 
 /// Log-log slope of @p field between two rows.
@@ -322,7 +334,7 @@ inline void csvAppend(const std::vector<Row> &rows,
              "install_ms,invoke_ms,invoke_cells,slope,install_time_slope,"
              "invoke_time_slope,note\n";
     for (std::size_t i = 0; i < rows.size(); ++i) {
-      const Row &r = rows[i];
+      const Row &r     = rows[i];
       std::string note = r.note;
       std::replace(note.begin(), note.end(), ',', ';');
       out << r.frontend << ',' << r.shape << ',' << r.n << ',' << r.statements
@@ -347,7 +359,7 @@ inline void report(const std::vector<Row> &rows) {
                            double(rows[i].cells) - fixed,
                            rows[i - 1].statements, rows[i].statements);
   for (std::size_t i = 0; i < rows.size(); ++i) {
-    const Row &r = rows[i];
+    const Row &r     = rows[i];
     const double its = i >= 2 && !r.limit && !rows[i - 1].limit
                            ? logSlope(rows[i - 1].installMs, r.installMs,
                                       rows[i - 1].statements, r.statements)
@@ -356,17 +368,17 @@ inline void report(const std::vector<Row> &rows) {
                            ? logSlope(rows[i - 1].invokeMs, r.invokeMs,
                                       rows[i - 1].statements, r.statements)
                            : std::nan("");
-    std::printf("[scale] %-8s %-14s n=%-6zu stmts=%-6zu bytes=%-8zu "
-                "cells=%-9lld c/stmt=%-7.2f net/stmt=%-6.2f install=%9.1fms invoke=%8.2fms "
-                "slope=%5.2f tslope=%5.2f qslope=%5.2f  %s %s\n",
-                r.frontend.c_str(), r.shape.c_str(), r.n, r.statements,
-                r.sourceBytes, static_cast<long long>(r.cells),
-                r.cellsPerStatement(),
-                r.statements == 0 ? 0.0
-                                  : (double(r.cells) - fixed) /
-                                        double(r.statements),
-                r.installMs, r.invokeMs, slopes[i], its, qts,
-                r.note.c_str(), r.probes.c_str());
+    std::printf(
+        "[scale] %-8s %-14s n=%-6zu stmts=%-6zu bytes=%-8zu "
+        "cells=%-9lld c/stmt=%-7.2f net/stmt=%-6.2f install=%9.1fms "
+        "invoke=%8.2fms "
+        "slope=%5.2f tslope=%5.2f qslope=%5.2f  %s %s\n",
+        r.frontend.c_str(), r.shape.c_str(), r.n, r.statements, r.sourceBytes,
+        static_cast<long long>(r.cells), r.cellsPerStatement(),
+        r.statements == 0 ? 0.0
+                          : (double(r.cells) - fixed) / double(r.statements),
+        r.installMs, r.invokeMs, slopes[i], its, qts, r.note.c_str(),
+        r.probes.c_str());
     if (i >= 2 && !std::isnan(slopes[i]) && slopes[i] > 1.15) {
       const bool stable = double(rows[i - 1].cells) - fixed >= 2'000;
       std::printf("[scale] WARNING %s/%s super-linear: slope %.2f between "
@@ -430,7 +442,9 @@ std::string mixedFacts(std::size_t n) {
          "path(X, Z) :- edge(X, Y), path(Y, Z).\n"
          "near(X, Z) :- edge(X, Y), edge(Y, Z).\n"
          "label(X, S) :- item(X, _, S).\n"
-         "final(" + asText(n + 1) + ").\n"
+         "final(" +
+         asText(n + 1) +
+         ").\n"
          "ends(X) :- path(1, X), final(X).\n";
   return out;
 }
@@ -460,14 +474,16 @@ void checkLookups(Meter &m, const Published &lib, abi::InstanceHandle at,
 }
 
 TEST(PolyglotScaleTest, VprologFactDatabase) {
-  scale::report(scale::run("VPROLOG", "edge-facts", [](Meter &m, std::size_t n) {
-    const std::string program = edgeFacts(n);
-    m.row.statements          = n;
-    m.row.sourceBytes         = program.size();
-    const auto lib = m.install([&] { return m.f.logic(program, "lib:big"); });
-    const auto at  = m.f.instantiate(lib);
-    checkLookups(m, lib, at, "edge", n, "lib:big", 1);
-  }));
+  scale::report(
+      scale::run("VPROLOG", "edge-facts", [](Meter &m, std::size_t n) {
+        const std::string program = edgeFacts(n);
+        m.row.statements          = n;
+        m.row.sourceBytes         = program.size();
+        const auto lib =
+            m.install([&] { return m.f.logic(program, "lib:big"); });
+        const auto at = m.f.instantiate(lib);
+        checkLookups(m, lib, at, "edge", n, "lib:big", 1);
+      }));
 }
 
 TEST(PolyglotScaleTest, VprologMixedCodeAndData) {
@@ -486,8 +502,7 @@ TEST(PolyglotScaleTest, VprologMixedCodeAndData) {
     EXPECT_EQ(lookup(m, lib, at, "label", n / 2, "label_mid", "lib:big"),
               "name_" + asText(n / 2));
     // A recursive rule four steps from the end of the chain.
-    const std::array<abi::QueryArgument, 2> tail{anInt(n - 3),
-                                                 abi::Unbound{}};
+    const std::array<abi::QueryArgument, 2> tail{anInt(n - 3), abi::Unbound{}};
     const auto reached = m.invoke("path4", [&] {
       return m.f.query(lib, at, PredicateKey{"path", 2}, tail, "lib:big");
     });
@@ -547,7 +562,7 @@ TEST(PolyglotScaleTest, VprologFactsReadAcrossModules) {
       }
       {
         Meter m{f, ra};
-        ra.statements = 1;
+        ra.statements  = 1;
         const auto lib = m.install([&] {
           return f.agent("module lib:xagent\n"
                          "import lib:big (edge)\n"
@@ -557,7 +572,7 @@ TEST(PolyglotScaleTest, VprologFactsReadAcrossModules) {
                          "  on Boot { }\n"
                          "}\n");
         });
-        const auto at = f.instantiate(lib);
+        const auto at  = f.instantiate(lib);
         for (const auto &[label, i] :
              std::vector<std::pair<std::string, std::size_t>>{
                  {"first", 1}, {"mid", n / 2}, {"last", n}})
@@ -566,14 +581,14 @@ TEST(PolyglotScaleTest, VprologFactsReadAcrossModules) {
       }
       {
         Meter m{f, rp};
-        rp.statements = 2;
+        rp.statements  = 2;
         const auto lib = m.install([&] {
           return f.logic(":- import(\"lib:big\", [edge]).\n"
                          "hop(X, Y) :- edge(X, Y).\n"
                          "hop2(X, Z) :- edge(X, Y), edge(Y, Z).\n",
                          "lib:hop");
         });
-        const auto at = f.instantiate(lib);
+        const auto at  = f.instantiate(lib);
         for (const auto &[label, i] :
              std::vector<std::pair<std::string, std::size_t>>{
                  {"first", 1}, {"mid", n / 2}, {"last", n}}) {
@@ -628,31 +643,35 @@ TEST(PolyglotScaleTest, VagentManyDefs) {
   scale::report(scale::run("VAGENT", "defs", [](Meter &m, std::size_t n) {
     std::string src = "module lib:big\nevent Boot\nagent A {\n";
     for (std::size_t i = 1; i <= n; ++i)
-      src += "  def f" + asText(i) + "(x: Int): Int { x + " + asText(i) + " }\n";
+      src +=
+          "  def f" + asText(i) + "(x: Int): Int { x + " + asText(i) + " }\n";
     src += "  on Boot { }\n}\n";
     m.row.statements  = n;
     m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.agent(src); });
-    const auto at  = m.f.instantiate(lib);
+    const auto lib    = m.install([&] { return m.f.agent(src); });
+    const auto at     = m.f.instantiate(lib);
     for (const std::size_t i : {std::size_t{1}, n / 2, n})
-      m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+      m.expectCall("f" + asText(i), lib, at, "lib:big", "f" + asText(i),
+                   {anInt(7)}, Answers{std::int64_t(7 + i)});
   }));
 }
 
 TEST(PolyglotScaleTest, VagentLongBody) {
   // N statements in one def: a chain of lets, each reading the one before.
-  scale::report(scale::run("VAGENT", "stmts-in-def", [](Meter &m, std::size_t n) {
-    std::string src = "module lib:big\nevent Boot\nagent A {\n"
-                      "  def run(x: Int): Int {\n    let a0 := x\n";
-    for (std::size_t i = 1; i <= n; ++i)
-      src += "    let a" + asText(i) + " := a" + asText(i - 1) + " + 1\n";
-    src += "    a" + asText(n) + "\n  }\n  on Boot { }\n}\n";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.agent(src); });
-    const auto at  = m.f.instantiate(lib);
-    m.expectCall("run", lib, at, "lib:big", "run", {anInt(0)}, Answers{std::int64_t(n)}, {.cycles = 100'000'000});
-  }));
+  scale::report(
+      scale::run("VAGENT", "stmts-in-def", [](Meter &m, std::size_t n) {
+        std::string src = "module lib:big\nevent Boot\nagent A {\n"
+                          "  def run(x: Int): Int {\n    let a0 := x\n";
+        for (std::size_t i = 1; i <= n; ++i)
+          src += "    let a" + asText(i) + " := a" + asText(i - 1) + " + 1\n";
+        src += "    a" + asText(n) + "\n  }\n  on Boot { }\n}\n";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib    = m.install([&] { return m.f.agent(src); });
+        const auto at     = m.f.instantiate(lib);
+        m.expectCall("run", lib, at, "lib:big", "run", {anInt(0)},
+                     Answers{std::int64_t(n)}, {.cycles = 100'000'000});
+      }));
 }
 
 TEST(PolyglotScaleTest, VagentWideMatch) {
@@ -664,47 +683,56 @@ TEST(PolyglotScaleTest, VagentWideMatch) {
     src += "      _ => 0\n    }\n  }\n  on Boot { }\n}\n";
     m.row.statements  = n + 1;
     m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.agent(src); });
-    const auto at  = m.f.instantiate(lib);
+    const auto lib    = m.install([&] { return m.f.agent(src); });
+    const auto at     = m.f.instantiate(lib);
     for (const std::size_t i : {std::size_t{1}, n / 2, n, n + 1})
-      m.expectCall("pick" + asText(i), lib, at, "lib:big", "pick", {anInt(i)}, Answers{i == n + 1 ? 0 : std::int64_t(i + 1000)});
+      m.expectCall("pick" + asText(i), lib, at, "lib:big", "pick", {anInt(i)},
+                   Answers{i == n + 1 ? 0 : std::int64_t(i + 1000)});
   }));
 }
 
 TEST(PolyglotScaleTest, VagentBigListLiteral) {
-  scale::report(scale::run("VAGENT", "list-literal", [](Meter &m, std::size_t n) {
-    const std::string src =
-        "module lib:big\nevent Boot\nagent A {\n"
-        "  def nth(i: Int): Int {\n    let xs := [" +
-        scale::repeatJoin(n, ", ", [](std::size_t i) { return asText(i * 3); }) +
-        "]\n    xs[i]\n  }\n  on Boot { }\n}\n";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.agent(src); });
-    const auto at  = m.f.instantiate(lib);
-    for (const std::size_t i : {std::size_t{1}, n / 2, n})
-      m.expectCall("nth" + asText(i), lib, at, "lib:big", "nth", {anInt(i)}, Answers{std::int64_t(i * 3)}, {.cycles = 100'000'000});
-  }));
+  scale::report(
+      scale::run("VAGENT", "list-literal", [](Meter &m, std::size_t n) {
+        const std::string src =
+            "module lib:big\nevent Boot\nagent A {\n"
+            "  def nth(i: Int): Int {\n    let xs := [" +
+            scale::repeatJoin(n, ", ",
+                              [](std::size_t i) { return asText(i * 3); }) +
+            "]\n    xs[i]\n  }\n  on Boot { }\n}\n";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib    = m.install([&] { return m.f.agent(src); });
+        const auto at     = m.f.instantiate(lib);
+        for (const std::size_t i : {std::size_t{1}, n / 2, n})
+          m.expectCall("nth" + asText(i), lib, at, "lib:big", "nth", {anInt(i)},
+                       Answers{std::int64_t(i * 3)}, {.cycles = 100'000'000});
+      }));
 }
 
 TEST(PolyglotScaleTest, VagentBigMapLiteral) {
-  scale::report(scale::run("VAGENT", "map-literal", [](Meter &m, std::size_t n) {
-    const std::string entries =
-        scale::repeatJoin(n, ", ", [](std::size_t i) {
-          return "\"k" + asText(i) + "\": " + asText(i * 2);
-        });
-    const auto key = [](std::size_t i) { return "tbl[\"k" + asText(i) + "\"]"; };
-    const std::string src =
-        "module lib:big\nevent Boot\nagent A {\n"
-        "  def ends(): Int {\n    let tbl := Map { " + entries + " }\n    " +
-        key(1) + " + " + key(n / 2) + " + " + key(n) +
-        "\n  }\n  on Boot { }\n}\n";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.agent(src); });
-    const auto at  = m.f.instantiate(lib);
-    m.expectCall("first+mid+last", lib, at, "lib:big", "ends", {}, Answers{std::int64_t(2 * (1 + n / 2 + n))}, {.cycles = 100'000'000});
-  }));
+  scale::report(
+      scale::run("VAGENT", "map-literal", [](Meter &m, std::size_t n) {
+        const std::string entries =
+            scale::repeatJoin(n, ", ", [](std::size_t i) {
+              return "\"k" + asText(i) + "\": " + asText(i * 2);
+            });
+        const auto key = [](std::size_t i) {
+          return "tbl[\"k" + asText(i) + "\"]";
+        };
+        const std::string src = "module lib:big\nevent Boot\nagent A {\n"
+                                "  def ends(): Int {\n    let tbl := Map { " +
+                                entries + " }\n    " + key(1) + " + " +
+                                key(n / 2) + " + " + key(n) +
+                                "\n  }\n  on Boot { }\n}\n";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto lib    = m.install([&] { return m.f.agent(src); });
+        const auto at     = m.f.instantiate(lib);
+        m.expectCall("first+mid+last", lib, at, "lib:big", "ends", {},
+                     Answers{std::int64_t(2 * (1 + n / 2 + n))},
+                     {.cycles = 100'000'000});
+      }));
 }
 
 TEST(PolyglotScaleTest, VagentManyAgents) {
@@ -714,13 +742,13 @@ TEST(PolyglotScaleTest, VagentManyAgents) {
     for (std::size_t i = 1; i <= agents; ++i) {
       src += "agent A" + asText(i) + " {\n";
       for (std::size_t j = 1; j <= 4; ++j)
-        src += "  def d" + asText(i) + "_" + asText(j) + "(x: Int): Int { x + " +
-               asText(i + j) + " }\n";
+        src += "  def d" + asText(i) + "_" + asText(j) +
+               "(x: Int): Int { x + " + asText(i + j) + " }\n";
       src += "  on Boot { }\n}\n";
     }
     m.row.statements  = agents * 5;
     m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.agent(src); });
+    const auto lib    = m.install([&] { return m.f.agent(src); });
     // How many of the agents' defs the module exports.
     std::size_t resolved = 0;
     for (std::size_t j = 1; j <= agents; ++j)
@@ -741,34 +769,38 @@ TEST(PolyglotScaleTest, VlaceManyFunctions) {
       src += "f" + asText(i) + " x = x + " + asText(i) + ";\n";
     m.row.statements  = n;
     m.row.sourceBytes = src.size();
-    const auto lib = m.install([&] { return m.f.fun(src, "vlace:big"); });
-    const auto at  = m.f.instantiate(lib);
+    const auto lib    = m.install([&] { return m.f.fun(src, "vlace:big"); });
+    const auto at     = m.f.instantiate(lib);
     for (const std::size_t i : {std::size_t{1}, n / 2, n})
-      m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+      m.expectCall("f" + asText(i), lib, at, "vlace:big", "f" + asText(i),
+                   {anInt(7)}, Answers{std::int64_t(7 + i)});
   }));
 }
 
 TEST(PolyglotScaleTest, VlaceLongListLiteral) {
-  scale::report(scale::run("VLACE", "list-literal", [](Meter &m, std::size_t n) {
-    const std::string src =
-        "[" + scale::repeatJoin(n, ", ", [](std::size_t i) { return asText(i); }) +
-        "]";
-    m.row.statements  = n;
-    m.row.sourceBytes = src.size();
-    const auto shown = m.install([&] { return m.f.vlace(src); });
-    if (shown.rfind("ERR:", 0) == 0 && n > 1'000) {
-      m.row.limit = true;
-      m.row.note  = "LIMIT: " + shown.substr(0, 120);
-      return;
-    }
-    EXPECT_EQ(shown.substr(0, 8), "[1, 2, 3") << shown.substr(0, 60);
-    if (shown.ends_with(", ...]")) {
-      m.row.note = "render elides the tail";
-    } else {
-      EXPECT_EQ(shown.substr(shown.size() - (asText(n).size() + 1)),
-                asText(n) + "]");
-    }
-  }));
+  scale::report(
+      scale::run("VLACE", "list-literal", [](Meter &m, std::size_t n) {
+        const std::string src =
+            "[" +
+            scale::repeatJoin(n, ", ",
+                              [](std::size_t i) { return asText(i); }) +
+            "]";
+        m.row.statements  = n;
+        m.row.sourceBytes = src.size();
+        const auto shown  = m.install([&] { return m.f.vlace(src); });
+        if (shown.rfind("ERR:", 0) == 0 && n > 1'000) {
+          m.row.limit = true;
+          m.row.note  = "LIMIT: " + shown.substr(0, 120);
+          return;
+        }
+        EXPECT_EQ(shown.substr(0, 8), "[1, 2, 3") << shown.substr(0, 60);
+        if (shown.ends_with(", ...]")) {
+          m.row.note = "render elides the tail";
+        } else {
+          EXPECT_EQ(shown.substr(shown.size() - (asText(n).size() + 1)),
+                    asText(n) + "]");
+        }
+      }));
 }
 
 TEST(PolyglotScaleTest, VplLongProgram) {
@@ -780,9 +812,10 @@ TEST(PolyglotScaleTest, VplLongProgram) {
     m.row.statements  = n + 1;
     m.row.sourceBytes = src.size();
     m.install([&] { return publishView(m.f, src, "vpl:big"); });
-    EXPECT_EQ(m.invoke("main",
-                       [&] { return m.f.vpl("import 'vpl:big' (main)\nmain"); }),
-              Answers{std::int64_t(n + 1)});
+    EXPECT_EQ(
+        m.invoke("main",
+                 [&] { return m.f.vpl("import 'vpl:big' (main)\nmain"); }),
+        Answers{std::int64_t(n + 1)});
   }));
 }
 
@@ -799,12 +832,13 @@ TEST(PolyglotScaleTest, VqlManyDefsAndLongExpression) {
     src += "##";
     m.row.statements  = n;
     m.row.sourceBytes = src.size();
-    const auto lib = m.install(
-        [&] { return publishVql(m.f, src, "vql:big", names); });
+    const auto lib =
+        m.install([&] { return publishVql(m.f, src, "vql:big", names); });
     const auto at = m.f.instantiate(lib);
     for (const auto &name : probes) {
       const std::size_t i = std::stoull(name.substr(1));
-      m.expectCall(name, lib, at, "vql:big", name, {anInt(7)}, Answers{std::int64_t(7 + i)});
+      m.expectCall(name, lib, at, "vql:big", name, {anInt(7)},
+                   Answers{std::int64_t(7 + i)});
     }
   }));
   scale::report(scale::run("VQL", "n-term-expr", [](Meter &m, std::size_t n) {
@@ -813,10 +847,11 @@ TEST(PolyglotScaleTest, VqlManyDefsAndLongExpression) {
     src += "; ##";
     m.row.statements  = n;
     m.row.sourceBytes = src.size();
-    const auto lib = m.install(
-        [&] { return publishVql(m.f, src, "vql:expr", {"total"}); });
+    const auto lib =
+        m.install([&] { return publishVql(m.f, src, "vql:expr", {"total"}); });
     const auto at = m.f.instantiate(lib);
-    m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)}, Answers{std::int64_t(n)});
+    m.expectCall("total", lib, at, "vql:expr", "total", {anInt(0)},
+                 Answers{std::int64_t(n)});
   }));
 }
 
@@ -832,7 +867,8 @@ TEST(PolyglotScaleTest, ViconManyProcedures) {
         m.install([&] { return publishIcon(m.f, src, "icon:big"); });
     const auto at = m.f.instantiate(lib);
     for (const std::size_t i : {std::size_t{1}, n / 2, n})
-      m.expectCall("p" + asText(i), lib, at, "icon:big", "p" + asText(i), {anInt(7)}, Answers{std::int64_t(7 + i)});
+      m.expectCall("p" + asText(i), lib, at, "icon:big", "p" + asText(i),
+                   {anInt(7)}, Answers{std::int64_t(7 + i)});
   }));
 }
 
@@ -854,20 +890,23 @@ TEST(PolyglotScaleTest, ModuleGraphOfLinkedModules) {
         for (std::size_t j = 1; j < per; ++j)
           src += "g" + asText(k) + "_" + asText(j) + " x = x + " + asText(j) +
                  ";\n";
-        src += "top" + asText(k) + " x = " +
-               (k > 1 ? "top" + asText(k - 1) + " x + 1" : std::string{"x + 1"}) +
-               ";\n";
+        src +=
+            "top" + asText(k) + " x = " +
+            (k > 1 ? "top" + asText(k - 1) + " x + 1" : std::string{"x + 1"}) +
+            ";\n";
         m.row.sourceBytes += src.size();
         m.install([&] { return m.f.fun(src, path); });
       }
     }
-    const auto set  = m.f.context->moduleSet();
+    const auto set = m.f.context->moduleSet();
     ASSERT_TRUE(set) << set.error().message;
     const auto id = m.f.context->lookup(*set, "scale:m" + asText(kModules));
     ASSERT_TRUE(id);
     Published top{*id, *set};
     const auto at = m.f.instantiate(top);
-    m.expectCall("top", top, at, "scale:m" + asText(kModules), "top" + asText(kModules), {anInt(0)}, Answers{std::int64_t(kModules)});
+    m.expectCall("top", top, at, "scale:m" + asText(kModules),
+                 "top" + asText(kModules), {anInt(0)},
+                 Answers{std::int64_t(kModules)});
   }));
 }
 

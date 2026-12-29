@@ -1176,8 +1176,8 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   ctx.placeLabel(notCons);
   const auto structuralNil = emitIsStructuralNil(ctx, value.cell);
   ctx.branchIfFalse(test(OpcodeKind::And, structuralNil.cell,
-           test(OpcodeKind::Eq, count.cell, zero).cell),
-      notNil);
+                         test(OpcodeKind::Eq, count.cell, zero).cell),
+                    notNil);
   emitScalarCopy(ctx, text(nilName), made);
   ctx.jumpTo(headed);
   ctx.placeLabel(notNil);

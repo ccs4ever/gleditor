@@ -2566,9 +2566,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// must end in structural nil, and an open or cyclic tail is refused.
   [[nodiscard]] std::optional<std::vector<CellValue>>
   streamItems(VortexCore &core, const CellRef cell) {
-    auto vlog   = core.vlog();
-    auto &arena = core.arena();
-    const auto at = [&](const CellRef ref) { return vlog.deref(ref); };
+    auto vlog           = core.vlog();
+    auto &arena         = core.arena();
+    const auto at       = [&](const CellRef ref) { return vlog.deref(ref); };
     const auto improper = [] {
       return std::runtime_error(
           "a Stream formal's list does not end in structural nil");
