@@ -104,6 +104,9 @@ struct Lowerer {
   std::vector<PendingDelay> pendingDelays;
   std::vector<PendingFunction> pendingFunctions;
   std::uint64_t ordinal{0};
+  // Whether the program imports `std:meta`: without it no verb reads a member
+  // `def`'s `+d.recipe` replay template, so the head is emitted without one.
+  bool metaImported_{false};
   // Import-qualifier → module-path table for `Alias.export(...)` callee
   // resolution — the checker's program_.imports logic mirrored for the
   // emitter, which sees only the callee Expr. Both the canonical `std:`
@@ -248,12 +251,15 @@ struct Lowerer {
         key, FragmentRecord{.body   = CodeBody{std::string{label}, effective,
                                              cloneExpr(body)},
                             .closed = true});
-    infos.emplace(key, FragmentInfo{.result      = std::move(result),
-                                    .pure        = false,
-                                    .closed      = true,
-                                    .arity       = effective.size(),
-                                    .condition   = condition,
-                                    .ownerFields = memberFields_});
+    infos.emplace(key,
+                  FragmentInfo{.result      = std::move(result),
+                               .pure        = false,
+                               .closed      = true,
+                               .arity       = effective.size(),
+                               .condition   = condition,
+                               .replayable  = metaImported_ ||
+                                              decl.kind != DeclKind::Method,
+                               .ownerFields = memberFields_});
     const auto object = compileFragment(literal, context, compiler, nullptr,
                                         nullptr, presetHead);
     if (!object) return std::unexpected(object.error());
@@ -4173,6 +4179,7 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   (void)declarationDim(core);
   for (const auto &imported : program.imports) {
     lowerer.image.imports.push_back(imported.path);
+    if (imported.path == "std:meta") lowerer.metaImported_ = true;
     if (isCatalogImport(imported.path)) continue;
     // A module import (OAF-23): each name a callee on this core, linked to
     // the module's dependency when the image is built.

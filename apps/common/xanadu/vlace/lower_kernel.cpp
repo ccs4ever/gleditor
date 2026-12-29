@@ -2362,6 +2362,10 @@ struct CallableSpec {
   bool performs{false};
   /// A list is one answer, not its elements.
   bool wholeList{false};
+  /// The checker typed the answer as a scalar (Int, Float or Bool), so it is
+  /// never a list and goes as the plain cell it is: the walk over a list's
+  /// elements, and the term conversion of a non-scalar, are left out.
+  bool scalarAnswer{false};
   /// The type of a function it answers, or of each of several, which goes to
   /// the caller as passFunction() makes one; null where it answers no function.
   const SignatureType *answersFunction{nullptr};
@@ -2463,7 +2467,8 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   // (callAnswerLazy), or a list's elements one at a time (callAnswerEach).
   const auto grab   = ctx.core().dims().grab;
   const auto step   = ctx.core().dims().step;
-  const auto toTerm = toTermFrameDescriptor(ctx);
+  const auto toTerm = spec.scalarAnswer ? Lowered<CellRef>(zigzag::noCell)
+                                        : toTermFrameDescriptor(ctx);
   if (!toTerm) return std::unexpected(toTerm.error());
   const auto equals = [&](const CellRef cell, const CellValue &value) {
     const auto test = ctx.newRegister();
@@ -2484,6 +2489,10 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   // says where the walk goes on; @p nil and @p other are the two ends.
   const auto walk = [&](const auto &item, const auto &nil,
                         const auto &other) -> std::expected<void, EvalError> {
+    if (spec.scalarAnswer) {
+      other();
+      return {};
+    }
     const CellRef top    = ctx.mintLabel("#vlace_callable_list");
     const CellRef notRow = ctx.mintLabel("#vlace_callable_nil");
     const CellRef one    = ctx.mintLabel("#vlace_callable_one");
@@ -2581,6 +2590,7 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   const auto give = [&](const CellRef cell) {
     if (spec.answersFunction != nullptr)
       return append(passedClosure(ctx, *passed, cell).cell);
+    if (spec.scalarAnswer) return append(emitOriginal(ctx, cell).cell);
     const CellRef plain = ctx.mintLabel("#vlace_callable_plain");
     const CellRef given = ctx.mintLabel("#vlace_callable_given");
     ctx.branchIfFalse(emitLinkRead(ctx, cell, grab), plain);
@@ -2630,7 +2640,8 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
 
 Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
                                 const std::span<const SignatureType> parameters,
-                                const bool performs, const SourceLocation loc) {
+                                const bool performs, const SourceLocation loc,
+                                const bool scalarAnswer) {
   const auto function = topLevelOperand(ctx, name);
   if (!function)
     return fail(CompileError::UnboundIdentifier,
@@ -2645,8 +2656,9 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
          // instance.
          return parameters.empty() ? *topLevelOperand(inner, name) : *function;
        },
-       .performs  = performs,
-       .wholeList = false},
+       .performs     = performs,
+       .wholeList    = false,
+       .scalarAnswer = scalarAnswer},
       loc);
 }
 

@@ -1243,12 +1243,23 @@ Compiler::lowerModule(const Program &prog, std::string path,
       if (const auto arity = arities.find(name);
           arity != arities.end() && arity->second > 0) {
         std::vector<abi::SignatureType> parameters(arity->second);
+        // An answer the checker typed as a scalar is never a list, which
+        // spares its callable the code that walks one.
+        bool scalarAnswer = false;
         if (const auto signature =
-                typed ? checker.signatureOf(name, arity->second) : std::nullopt)
+                typed ? checker.signatureOf(name, arity->second) : std::nullopt) {
           std::ranges::transform(signature->parameters, parameters.begin(),
                                  &abi::SignatureParameter::type);
-        auto callable = lower::exportCallable(
-            ctx, name, parameters, !typed || checker.answersAction(name), {});
+          using Kind   = abi::SignatureType::Kind;
+          scalarAnswer = signature->count == abi::AnswerCount::One &&
+                         (signature->answer.kind == Kind::Int ||
+                          signature->answer.kind == Kind::Float ||
+                          signature->answer.kind == Kind::Bool);
+        }
+        const bool performs = !typed || checker.answersAction(name);
+        auto callable       = lower::exportCallable(ctx, name, parameters,
+                                                    performs, {},
+                                                    scalarAnswer && !performs);
         if (!callable) return std::unexpected(callable.error());
         callables.emplace(name, *callable);
         auto function = lower::exportFunctionValue(ctx, name, {});

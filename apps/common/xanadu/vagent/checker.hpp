@@ -127,6 +127,13 @@ struct FragmentInfo {
   // every value position. Code"…" literals never set this — their
   // results are values until a consumer gates them.
   bool condition{false};
+  // Whether the head carries its full `+d.recipe` replay template, which only
+  // `std:meta`'s reify, graft and learn verbs read. A member `def` of a
+  // program that does not import `std:meta` sets this false: the template
+  // is the larger part of a def's cells (about 490 of 650), and no verb
+  // that could read it is available to the program. Dimension-bearing
+  // members stay either way: genesis rebinds those by name.
+  bool replayable{true};
   // §5.8's member-body field set — populated only for skill/behavior
   // member heads (never by check()). When non-empty the head's
   // declared params carry a trailing `$owner` Cell slot and bare
