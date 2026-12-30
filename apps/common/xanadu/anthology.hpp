@@ -74,7 +74,7 @@ toString(const AnthologyDisplayStatus status) noexcept {
  * @brief Decoded member occurrence on an anthology rank (§5.9).
  */
 struct AnthologyMember {
-  zigzag::CellRef cell{zigzag::noCell}; ///< The cell on the d.anthology rank
+  zigzag::CellRef cell; ///< The cell on the d.anthology rank
   AnthologyMemberKind kind{AnthologyMemberKind::Local};
   std::optional<zigzag::CellRef>
       placeholderCell; ///< If ForeignEntry, cell linked on d.member

@@ -36,9 +36,11 @@ findDimensionByName(const zigzag::ArenaManifold &arena,
     for (const auto &edge : arena.dimensionsOf(slot.birthOp)) {
       if (arena.textOf(edge.dim) == name) return edge.dim;
       if (arena.textOf(edge.dim) != "d.dims") continue;
-      for (const auto neighbor : std::array{edge.pos, edge.neg})
-        if (neighbor != zigzag::noCell && arena.textOf(neighbor) == name)
-          return neighbor;
+      for (const auto dir : std::array{zigzag::DimVector::POS,
+                                       zigzag::DimVector::NEG})
+        if (const auto neighbor = edge.neighbor(dir);
+            neighbor && arena.textOf(*neighbor) == name)
+          return *neighbor;
     }
   }
   return std::nullopt;
@@ -164,8 +166,7 @@ harvestRelocationTargetsFor(const zigzag::ArenaManifold &arena,
       noteTarget(*target);
   };
   const auto noteCell = [&](const zigzag::CellRef cell, const bool expand) {
-    if (cell == zigzag::noCell || !arena.contains(cell) ||
-        arena.isProvenanceCell(cell))
+    if (!arena.contains(cell) || arena.isProvenanceCell(cell))
       return;
     if (seen.insert(cell).second) checkMark(cell);
     if (expand && queued.insert(cell).second) frontier.push_back(cell);

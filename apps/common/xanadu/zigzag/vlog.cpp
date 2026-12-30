@@ -38,7 +38,7 @@ CellRef Vlog::makeVar() {
 std::vector<CellRef> Vlog::chainArguments(const CellRef term,
                                           const std::span<const CellRef> args,
                                           const bool aliasLabelled) {
-  CellRef previous = noCell;
+  std::optional<CellRef> previous;
   std::vector<CellRef> seen;
   for (const CellRef arg : args) {
     CellRef actualArg = arg;
@@ -58,10 +58,10 @@ std::vector<CellRef> Vlog::chainArguments(const CellRef term,
                                    DimVector::POS, actualArg));
     }
     seen.push_back(actualArg);
-    if (noCell == previous) {
+    if (!previous) {
       zigzag::expectWritten(m.link(term, grab, DimVector::POS, actualArg));
     } else {
-      zigzag::expectWritten(m.link(previous, step, DimVector::POS, actualArg));
+      zigzag::expectWritten(m.link(*previous, step, DimVector::POS, actualArg));
     }
     previous = actualArg;
   }
@@ -84,7 +84,7 @@ CellRef Vlog::makeNil() {
 
 bool Vlog::isNil(const CellRef ref) const noexcept {
   const CellRef cell = deref(ref);
-  if (cell == noCell || !m.contains(cell)) return false;
+  if (!m.contains(cell)) return false;
   const auto linked = m.linked(cell, nilDim, DimVector::POS);
   if (linked && *linked == cell) return true;
   // A nil can cross an arena/store boundary. The destination may name its

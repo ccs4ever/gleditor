@@ -414,7 +414,7 @@ void ZigzagVisualizer::reloadStoreVersion(
   }
   store_->setCurrentVersions({version});
   bindXanaduStore(*store_, version);
-  if (newFocus && *newFocus != zigzag::noCell) {
+  if (newFocus) {
     accursed_cell_focus_ = static_cast<CellID>(*newFocus);
     rebuildActiveViewTopology();
     invalidateAccessibility();
@@ -645,14 +645,14 @@ bool ZigzagVisualizer::deleteFocusCell() {
           dimName == "d.dims") {
         continue;
       }
-      if (link.pos != zigzag::noCell && link.pos != focus &&
-          !isProtected(link.pos) && !isEphemeral(link.pos)) {
-        nextFocus = link.pos;
+      const auto pos = link.neighbor(DimVector::POS);
+      if (pos && *pos != focus && !isProtected(*pos) && !isEphemeral(*pos)) {
+        nextFocus = *pos;
         break;
       }
-      if (link.neg != zigzag::noCell && link.neg != focus &&
-          !isProtected(link.neg) && !isEphemeral(link.neg)) {
-        nextFocus = link.neg;
+      const auto neg = link.neighbor(DimVector::NEG);
+      if (neg && *neg != focus && !isProtected(*neg) && !isEphemeral(*neg)) {
+        nextFocus = *neg;
         break;
       }
     }
@@ -675,15 +675,15 @@ bool ZigzagVisualizer::deleteFocusCell() {
   // append-only spool. Deleting a cell on two dimensions recorded four
   // operations where two carried the change.
   for (const auto &link : links) {
-    if (link.neg != zigzag::noCell && link.pos != zigzag::noCell) {
+    if (link.neighbor(DimVector::NEG) && link.neighbor(DimVector::POS)) {
       // A rank of exactly two loses one and becomes a cell linked to itself,
       // which is a degenerate rank rather than a broken one.
       engine_->linkCells(link.neg, link.pos, link.dim, DimVector::POS);
       continue;
     }
-    if (link.pos != zigzag::noCell) {
+    if (link.neighbor(DimVector::POS)) {
       engine_->linkCells(focus, std::nullopt, link.dim, DimVector::POS);
-    } else if (link.neg != zigzag::noCell) {
+    } else if (link.neighbor(DimVector::NEG)) {
       engine_->linkCells(focus, std::nullopt, link.dim, DimVector::NEG);
     }
   }
@@ -2522,7 +2522,7 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       const auto runOf = engine_->manifold().dimensionsOf(slot.birthOp);
       const bool reachable =
           std::ranges::any_of(runOf, [](const DimLink &link) {
-            return link.pos != zigzag::noCell || link.neg != zigzag::noCell;
+            return link.neighbor(DimVector::POS) || link.neighbor(DimVector::NEG);
           });
       const auto home = engine_->manifold().home();
       const auto dims = engine_->manifold().dimsDimension();
@@ -3375,8 +3375,7 @@ bool ZigzagVisualizer::translateVQLAndAttachToFocus(std::string_view vqlQuery,
   const auto focusRef = static_cast<CellRef>(*accursed_cell_focus_);
   auto result = vortex_host_->compileAndAttachVQL(vqlQuery, focusRef, attachDim,
                                                   DimVector::POS, spawnCursor);
-  if (!result.success || !result.entryOpcode ||
-      *result.entryOpcode == zigzag::noCell) {
+  if (!result.success || !result.entryOpcode) {
     return false;
   }
   const auto entryOpcode = *result.entryOpcode;
@@ -3426,7 +3425,7 @@ ZigzagVisualizer::compileVQL(std::string_view vqlQuery) const {
   if (!vortex_host_) {
     return xanadu::vql::CompilationResult{
         .success          = false,
-        .entryOpcode      = zigzag::noCell,
+        .entryOpcode      = std::nullopt,
         .errorMessage     = "VortexHost unavailable",
         .generatedOpcodes = {},
         .disassembly      = {},
@@ -3625,7 +3624,7 @@ bool ZigzagVisualizer::navigateVQL(const std::string_view pathExpr) {
   }
   const auto focusRef = static_cast<CellRef>(*accursed_cell_focus_);
   auto target         = vortex_host_->navigatePath(pathExpr, focusRef);
-  if (target.has_value() && *target != zigzag::noCell) {
+  if (target.has_value()) {
     navigateFocusTo(static_cast<CellID>(*target));
     commandBarFeedback_        = std::format("Navigated to cell {}", *target);
     commandBarFeedbackIsError_ = false;
@@ -3703,7 +3702,7 @@ ZigzagVisualizer::executeLogicQuery(const std::string_view query) {
     commandBarFeedbackIsError_ = false;
     for (const auto &sol : solutions) {
       for (const auto &[_, cell] : sol.bindings) {
-        if (const auto optCell = gleditor::fromSentinel<zigzag::noCell>(cell)) {
+        if (const auto optCell = zigzag::present(cell)) {
           navigateFocusTo(static_cast<CellID>(*optCell));
           break;
         }

@@ -61,7 +61,7 @@ enum class OverlayClaimState : std::uint8_t {
  * @brief An inspectable alternative structure claim (§5.12 §4).
  */
 struct OverlayCandidate {
-  zigzag::CellRef claimHandle{zigzag::noCell};
+  zigzag::CellRef claimHandle;
   std::optional<zigzag::CellRef> from;
   std::optional<zigzag::DimRef> dimension;
   zigzag::DimVector direction{zigzag::DimVector::POS};
@@ -97,7 +97,7 @@ struct OverlayAttachment {
  * @brief Target descriptor declared on d.overlay-targets (§5.12 §3).
  */
 struct DeclaredTarget {
-  zigzag::CellRef targetCell{zigzag::noCell};
+  zigzag::CellRef targetCell;
   GlobalDocumentState state;
 };
 
@@ -105,19 +105,19 @@ struct DeclaredTarget {
 
 struct OverlayTargetResult {
   MicroversionId version;
-  zigzag::CellRef targetCell{zigzag::noCell};
-  zigzag::CellRef releaseCell{zigzag::noCell};
+  zigzag::CellRef targetCell;
+  zigzag::CellRef releaseCell;
 };
 
 struct OverlayClaimResult {
   MicroversionId version;
-  zigzag::CellRef handleCell{zigzag::noCell};
-  zigzag::CellRef releaseCell{zigzag::noCell};
+  zigzag::CellRef handleCell;
+  zigzag::CellRef releaseCell;
 };
 
 struct OverlayReleaseResult {
   MicroversionId version;
-  zigzag::CellRef releaseCell{zigzag::noCell};
+  zigzag::CellRef releaseCell;
 };
 
 /**
@@ -178,7 +178,7 @@ sealOverlayRelease(Store &store, const MicroversionId &parent,
 
 struct RebaseResult {
   MicroversionId version;
-  zigzag::CellRef newReleaseCell{zigzag::noCell};
+  zigzag::CellRef newReleaseCell;
   std::vector<OverlayCandidate> conflictingClaims;
 };
 
@@ -278,8 +278,8 @@ public:
 
 private:
   struct SlotKey {
-    zigzag::CellRef cell{zigzag::noCell};
-    zigzag::DimRef dim{zigzag::noCell};
+    zigzag::CellRef cell;
+    zigzag::DimRef dim;
     zigzag::DimVector dir{zigzag::DimVector::POS};
     bool operator==(const SlotKey &) const  = default;
     auto operator<=>(const SlotKey &) const = default;

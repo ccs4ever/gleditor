@@ -187,12 +187,12 @@ private:
     std::string name, value;
     std::size_t index{};
     std::uint64_t epoch{}, semantic{};
-    zigzag::CellRef ref{zigzag::noCell};
+    std::optional<zigzag::CellRef> ref;
   };
   std::unordered_map<gleditor::ui::WidgetId, Action> actions_;
   std::unordered_map<std::string, gleditor::ui::WidgetId> contentIds_;
   gleditor::ui::WidgetId contentId(std::string_view,
-                                   zigzag::CellRef = zigzag::noCell);
+                                   std::optional<zigzag::CellRef> = std::nullopt);
   std::vector<Action> listActions_, pending_;
   void changed(bool semantic = false);
   void queue(const gleditor::ui::WidgetAction &);
@@ -207,7 +207,8 @@ private:
   std::size_t selectedStoreIndex_{0};
   Store *selectedTargetStore_{nullptr};
 
-  std::vector<std::pair<zigzag::CellRef, std::string>> candidateRootCells_;
+  std::vector<std::pair<std::optional<zigzag::CellRef>, std::string>>
+      candidateRootCells_;
   std::size_t selectedRootCellIndex_{0};
 
   std::vector<std::pair<zigzag::DimRef, std::string>> availableForeignDims_;

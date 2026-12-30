@@ -188,10 +188,10 @@ struct SelectorSpec {
  */
 struct AppendedQuotation {
   MicroversionId version;
-  zigzag::CellRef quotationCell{zigzag::noCell};   ///< Q on local rank
-  zigzag::CellRef placeholderCell{zigzag::noCell}; ///< Root placeholder
-  zigzag::CellRef stateCell{zigzag::noCell};       ///< Pinned state descriptor
-  zigzag::CellRef selectorCell{zigzag::noCell};    ///< Selector descriptor
+  zigzag::CellRef quotationCell;   ///< Q on local rank
+  zigzag::CellRef placeholderCell; ///< Root placeholder
+  zigzag::CellRef stateCell;       ///< Pinned state descriptor
+  zigzag::CellRef selectorCell;    ///< Selector descriptor
 };
 
 /**
@@ -209,8 +209,8 @@ readSelectorDescriptor(std::string_view text);
  * @brief Local override entry shadowing a foreign cell.
  */
 struct OverrideEntry {
-  zigzag::CellRef overrideCell{zigzag::noCell};    ///< Local replacement cell
-  zigzag::CellRef placeholderCell{zigzag::noCell}; ///< P_target
+  zigzag::CellRef overrideCell;    ///< Local replacement cell
+  zigzag::CellRef placeholderCell; ///< P_target
   GlobalOpRef targetGlobalRef;                     ///< Keyed by GlobalOpRef
 };
 
@@ -218,10 +218,10 @@ struct OverrideEntry {
  * @brief Authored quotation parsed from local store & manifold.
  */
 struct Quotation {
-  zigzag::CellRef head{zigzag::noCell};            ///< Q on local rank
-  zigzag::CellRef placeholderCell{zigzag::noCell}; ///< Root placeholder
-  zigzag::CellRef stateCell{zigzag::noCell};       ///< Pinned state descriptor
-  zigzag::CellRef selectorCell{zigzag::noCell};    ///< Selector descriptor
+  zigzag::CellRef head;            ///< Q on local rank
+  zigzag::CellRef placeholderCell; ///< Root placeholder
+  zigzag::CellRef stateCell;       ///< Pinned state descriptor
+  zigzag::CellRef selectorCell;    ///< Selector descriptor
   GlobalDocumentState pinnedState;
   SelectorSpec selectorSpec;
   std::vector<OverrideEntry> overrides;
@@ -232,7 +232,7 @@ struct Quotation {
  * @brief Resolution result for a single quotation.
  */
 struct ResolvedQuotation {
-  zigzag::CellRef head{zigzag::noCell};
+  zigzag::CellRef head;
   QuotationState state{QuotationState::NotFetched};
   std::uint32_t cellCount{0};
   std::vector<zigzag::CellRef> materializedOccurrences;
