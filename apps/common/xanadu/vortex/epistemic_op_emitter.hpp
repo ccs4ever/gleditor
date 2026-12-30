@@ -447,34 +447,39 @@ public:
   explicit EpistemicSeq(EpistemicOpEmitter &e) : e_(e) {}
 
   CellRef add(CellRef opNode) {
-    if (!entry_) entry_ = opNode;
-    if (tail_) e_.spin(*tail_, opNode);
-    tail_ = opNode;
+    append({opNode, opNode});
     return opNode;
   }
 
   void append(EpistemicSubgraph sub) {
-    if (!sub.entry) return;
-    if (!entry_) entry_ = sub.entry;
-    if (tail_) e_.spin(*tail_, *sub.entry);
-    tail_ = sub.exit;
+    if (!sub.entry || !sub.exit) return;
+    if (empty_)
+      entry_ = *sub.entry;
+    else
+      e_.spin(tail_, *sub.entry);
+    tail_  = *sub.exit;
+    empty_ = false;
   }
 
   CellRef jumpTo(CellRef targetOp) { return add(e_.jump(targetOp)); }
 
   [[nodiscard]] EpistemicSubgraph subgraph() const noexcept {
+    if (empty_) return {};
     return {entry_, tail_};
   }
 
   /// The first op added; the sequence must not be empty.
-  [[nodiscard]] CellRef entry() const { return entry_.value(); }
+  [[nodiscard]] CellRef entry() const { return subgraph().entry.value(); }
   /// The last op added; the sequence must not be empty.
-  [[nodiscard]] CellRef tail() const { return tail_.value(); }
+  [[nodiscard]] CellRef tail() const { return subgraph().exit.value(); }
 
 private:
   EpistemicOpEmitter &e_;
-  std::optional<CellRef> entry_;
-  std::optional<CellRef> tail_;
+  // Plain cells beside one flag: GCC takes an optional's unset value for one
+  // that is read (-Wmaybe-uninitialized).
+  bool empty_{true};
+  CellRef entry_{};
+  CellRef tail_{};
 };
 
 // -- I4-2 Pure-Opcode Epistemic Scoring Emitters ------------------------------

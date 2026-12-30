@@ -21,7 +21,7 @@ lowerRegistered(const Program &program, zigzag::vortex::VortexCore &core,
                 const FragmentInfoMap *fragmentInfo = nullptr) {
   auto image = lowerProgram(program, core, vm, std::move(limits), expansion,
                             fragmentInfo);
-  if (!image || image->agentCell == noCell) return image;
+  if (!image || image->agents.empty()) return image;
   if (auto registered = registerInPlace(core, *image); !registered)
     return std::unexpected(std::vector<Diagnostic>{
         Diagnostic{.code   = DiagnosticCode::InvalidDeclaration,

@@ -169,33 +169,31 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   const CellRef memFound = e.allocTemp("Bool");
   const CellRef fldFound = e.allocTemp("Bool");
 
+  // A temporary only the guard's ops read, so unset without the guard. Not an
+  // optional, whose unset value GCC takes for one that is read.
+  const auto guardTemp = [&] {
+    return computeGuard ? e.allocTemp("Float") : CellRef{};
+  };
   const CellRef sAcc       = e.allocTemp("Float");
   const CellRef sComp      = e.allocTemp("Float");
-  const std::optional<CellRef> aAcc =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
-  const std::optional<CellRef> nEffAcc =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
+  const CellRef aAcc       = guardTemp();
+  const CellRef nEffAcc    = guardTemp();
   const CellRef rho        = e.allocTemp("Float");
   const CellRef ellSum     = e.allocTemp("Float");
   const CellRef ellComp    = e.allocTemp("Float");
-  const std::optional<CellRef> absEllSum =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
+  const CellRef absEllSum  = guardTemp();
   const CellRef g          = e.allocTemp("Float");
   const CellRef w          = e.allocTemp("Float");
   const CellRef wc         = e.allocTemp("Float");
   const CellRef ell        = e.allocTemp("Float");
-  const std::optional<CellRef> absEll =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
+  const CellRef absEll     = guardTemp();
   const CellRef ellTotal   = e.allocTemp("Float");
   const CellRef mean       = e.allocTemp("Float");
   const CellRef ne         = e.allocTemp("Float");
   const CellRef term       = e.allocTemp("Float");
-  const std::optional<CellRef> meanAbs =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
-  const std::optional<CellRef> onePlusAbs =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
-  const std::optional<CellRef> aTerm =
-      computeGuard ? std::optional{e.allocTemp("Float")} : std::nullopt;
+  const CellRef meanAbs    = guardTemp();
+  const CellRef onePlusAbs = guardTemp();
+  const CellRef aTerm      = guardTemp();
 
   EpistemicSeq memSeq(e);
   memSeq.add(e.op(OpcodeKind::Link, {memCur, navW}, {fldCur, fldFound}));
@@ -207,9 +205,9 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   memSeq.append(emitClampLogit(e, w, wc, epsReg, ell, refuseInvalidOp));
   memSeq.append(emitNeumaierStep(e, ellSum, ellComp, ell, refuseNumericOp));
   if (computeGuard) {
-    memSeq.add(e.op(OpcodeKind::Abs, {ell}, {*absEll}));
+    memSeq.add(e.op(OpcodeKind::Abs, {ell}, {absEll}));
     memSeq.append(
-        emitGuardedAdd(e, *absEllSum, *absEll, *absEllSum, refuseNumericOp));
+        emitGuardedAdd(e, absEllSum, absEll, absEllSum, refuseNumericOp));
   }
   memSeq.add(e.op(OpcodeKind::Add, {g, cOne}, {g}));
   memSeq.add(e.op(OpcodeKind::Link, {memCur, navNext}, {memCur, memFound}));
@@ -229,7 +227,7 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   grpSeq.add(e.copy(cZero, ellSum));
   grpSeq.add(e.copy(cZero, ellComp));
   if (computeGuard) {
-    grpSeq.add(e.copy(cZero, *absEllSum));
+    grpSeq.add(e.copy(cZero, absEllSum));
   }
   grpSeq.add(e.copy(cZero, g));
   grpSeq.append(memSeq.subgraph());
@@ -239,11 +237,11 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   grpSeq.add(e.op(OpcodeKind::Mul, {ne, mean}, {term}));
   grpSeq.append(emitNeumaierStep(e, sAcc, sComp, term, refuseNumericOp));
   if (computeGuard) {
-    grpSeq.add(e.op(OpcodeKind::Div, {*absEllSum, g}, {*meanAbs}));
-    grpSeq.add(e.op(OpcodeKind::Add, {cOne, *meanAbs}, {*onePlusAbs}));
-    grpSeq.add(e.op(OpcodeKind::Mul, {ne, *onePlusAbs}, {*aTerm}));
-    grpSeq.append(emitGuardedAdd(e, *aAcc, *aTerm, *aAcc, refuseNumericOp));
-    grpSeq.append(emitGuardedAdd(e, *nEffAcc, ne, *nEffAcc, refuseNumericOp));
+    grpSeq.add(e.op(OpcodeKind::Div, {absEllSum, g}, {meanAbs}));
+    grpSeq.add(e.op(OpcodeKind::Add, {cOne, meanAbs}, {onePlusAbs}));
+    grpSeq.add(e.op(OpcodeKind::Mul, {ne, onePlusAbs}, {aTerm}));
+    grpSeq.append(emitGuardedAdd(e, aAcc, aTerm, aAcc, refuseNumericOp));
+    grpSeq.append(emitGuardedAdd(e, nEffAcc, ne, nEffAcc, refuseNumericOp));
   }
   grpSeq.add(e.op(OpcodeKind::Link, {grpCur, navNext}, {grpCur, grpFound}));
   grpSeq.add(e.branch(grpFound, grpSeq.entry()));
@@ -255,8 +253,8 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   seq.add(e.copy(cZero, sAcc));
   seq.add(e.copy(cZero, sComp));
   if (computeGuard) {
-    seq.add(e.copy(cZero, *aAcc));
-    seq.add(e.copy(cZero, *nEffAcc));
+    seq.add(e.copy(cZero, aAcc));
+    seq.add(e.copy(cZero, nEffAcc));
   }
   seq.add(e.op(OpcodeKind::Point, {groupsPinReg}, {grpCur}));
   seq.add(e.op(OpcodeKind::Link, {grpCur, navFirst}, {grpCur, grpFound}));
@@ -265,8 +263,8 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   seq.append(emitGuardedAdd(e, sAcc, sComp, outSReg, refuseNumericOp));
   seq.append(emitSigmoid(e, outSReg, outWReg, outWcReg, refuseInvalidOp));
   if (computeGuard) {
-    seq.add(e.copy(*aAcc, outAReg));
-    seq.add(e.copy(*nEffAcc, outNeffReg));
+    seq.add(e.copy(aAcc, outAReg));
+    seq.add(e.copy(nEffAcc, outNeffReg));
   }
   return seq.subgraph();
 }

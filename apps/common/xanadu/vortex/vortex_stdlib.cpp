@@ -3123,6 +3123,25 @@ std::optional<CellRef> VortexStdLib::zzCloneToChain(CellRef symbolOp,
   return clone;
 }
 
+std::optional<CellRef> VortexStdLib::zzDuplicate(CellRef cell) {
+  auto &arena = core_.arena();
+  if (!arena.contains(cell)) return std::nullopt;
+  const CellRef dup = arena.makeCell(arena.textOf(cell));
+  if (const auto kind = arena.valueKindOf(cell);
+      kind != xanadu::ValueKind::None) {
+    if (const auto d = arena.asDouble(cell))
+      zigzag::expectWritten(
+          arena.setValueBits(dup, kind, std::bit_cast<std::uint64_t>(*d)));
+    else if (const auto i = arena.asInt64(cell))
+      zigzag::expectWritten(
+          arena.setValueBits(dup, kind, static_cast<std::uint64_t>(*i)));
+    else if (const auto b = arena.asBool(cell))
+      zigzag::expectWritten(arena.setValueBits(dup, kind, *b ? 1ULL : 0ULL));
+  }
+  core_.setLink(cell, core_.dims().clone, DimVector::POS, dup);
+  return dup;
+}
+
 std::size_t VortexStdLib::gcSweep() { return core_.collectGarbage(); }
 
 void VortexStdLib::swapAxes(ViewAxisBinding &axes) {
