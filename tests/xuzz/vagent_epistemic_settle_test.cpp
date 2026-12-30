@@ -390,7 +390,7 @@ TEST_F(VagentEpistemicSettle, TheDiscardSucceedsWithTheSlotGateClosed) {
   on -at(?w, ?x) [x < 100.0] { drops := drops + 1 }
   on +boom(?n) { believe boom(n + 1) }
 )vagent";
-  constexpr int kKeys  = 24;
+  constexpr int kKeys  = 25;
   const auto run       = [&](std::size_t slots,
                        double x) -> std::pair<std::size_t, std::size_t> {
     AgentSettings settings;

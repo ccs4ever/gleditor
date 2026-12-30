@@ -90,7 +90,7 @@ TEST(VortexCellTablesTest, ForgetCellsErasesAKeyFromEveryTable) {
   const auto named = rig.arena.makeCell("named");
   const auto pc    = rig.vm.mintOpcode(OpcodeKind::Halt);
   FrameTestAccess::seedEveryTable(rig.vm, key, named, pc);
-  ASSERT_EQ(FrameTestAccess::tablesHolding(rig.vm, key).size(), 20U);
+  ASSERT_EQ(FrameTestAccess::tablesHolding(rig.vm, key).size(), 21U);
 
   const std::vector<CellRef> cells{key};
   rig.vm.forgetCells(cells);
