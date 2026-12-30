@@ -1066,8 +1066,8 @@ RecordId EvidenceCase::addSource(const Source &source) {
       throw std::invalid_argument("evidence source names must be unique");
     }
   }
-  const auto id =
-      impl_->makeRecord("connection", source.name, source.locator, *impl_->root);
+  const auto id = impl_->makeRecord("connection", source.name, source.locator,
+                                    *impl_->root);
   impl_->putAttribute(id, "source-kind",
                       source.kind == SourceKind::Rest ? "rest" : "sqlite");
   impl_->putAttribute(id, "query", source.query);

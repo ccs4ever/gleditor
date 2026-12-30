@@ -273,8 +273,7 @@ RebaseResult rebaseOverlay(Store &overlayStore, const MicroversionId &parent,
         });
       }
     }
-    if (const auto nodeTarget =
-            zigzag::present(node->to)) {
+    if (const auto nodeTarget = zigzag::present(node->to)) {
       if (const auto extTo = overlayStore.externTarget(*nodeTarget);
           extTo.has_value()) {
         if (extTo->produces != newTargetState.version &&
@@ -666,7 +665,7 @@ OverlayComposition &OverlayComposition::compose() & {
                                                 ? zigzag::DimVector::NEG
                                                 : zigzag::DimVector::POS;
       const auto overlayDim               = node->linkId;
-      const auto overlayTo = zigzag::present(node->to);
+      const auto overlayTo                = zigzag::present(node->to);
       const auto overlayFrom =
           traceMakeCell(*overlay.store, node->sourceOpIndex);
 

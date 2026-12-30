@@ -917,8 +917,8 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
                                     DimVector dir, xanadu::Store &store,
                                     const xanadu::MicroversionId &parent) {
   if (!primary_.arena.contains(entryOpcode)) {
-    return std::unexpected(MissingEntryOpcode{
-        .entry = zigzag::present(entryOpcode)});
+    return std::unexpected(
+        MissingEntryOpcode{.entry = zigzag::present(entryOpcode)});
   }
 
   // An operand slot is a reference cell naming its operand, which no link

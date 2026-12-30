@@ -324,8 +324,9 @@ ui::WidgetId QuotationBuilderOverlay::allocate() {
     throw std::length_error("Quotation action identities exhausted");
   return nextId_++;
 }
-ui::WidgetId QuotationBuilderOverlay::contentId(std::string_view name,
-                                                std::optional<zigzag::CellRef> ref) {
+ui::WidgetId
+QuotationBuilderOverlay::contentId(std::string_view name,
+                                   std::optional<zigzag::CellRef> ref) {
   const auto key = std::to_string(page_) + ":" + std::string(name) + ":" +
                    (ref ? std::to_string(*ref) : std::string{"0"});
   const auto found = contentIds_.find(key);
@@ -423,7 +424,7 @@ QuotationBuilderOverlay::prepare(const ui::UiMetrics &metrics,
   actions_.clear();
   listActions_.clear();
   const auto action = [&](ui::WidgetId id, std::string name,
-                          std::size_t index   = 0,
+                          std::size_t index                  = 0,
                           std::optional<zigzag::CellRef> ref = std::nullopt) {
     actions_.emplace(
         id, Action{std::move(name), {}, index, epoch_, semanticRevision_, ref});

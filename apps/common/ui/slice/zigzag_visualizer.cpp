@@ -2522,7 +2522,8 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       const auto runOf = engine_->manifold().dimensionsOf(slot.birthOp);
       const bool reachable =
           std::ranges::any_of(runOf, [](const DimLink &link) {
-            return link.neighbor(DimVector::POS) || link.neighbor(DimVector::NEG);
+            return link.neighbor(DimVector::POS) ||
+                   link.neighbor(DimVector::NEG);
           });
       const auto home = engine_->manifold().home();
       const auto dims = engine_->manifold().dimsDimension();

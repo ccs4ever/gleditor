@@ -191,8 +191,9 @@ private:
   };
   std::unordered_map<gleditor::ui::WidgetId, Action> actions_;
   std::unordered_map<std::string, gleditor::ui::WidgetId> contentIds_;
-  gleditor::ui::WidgetId contentId(std::string_view,
-                                   std::optional<zigzag::CellRef> = std::nullopt);
+  gleditor::ui::WidgetId
+      contentId(std::string_view,
+                std::optional<zigzag::CellRef> = std::nullopt);
   std::vector<Action> listActions_, pending_;
   void changed(bool semantic = false);
   void queue(const gleditor::ui::WidgetAction &);
