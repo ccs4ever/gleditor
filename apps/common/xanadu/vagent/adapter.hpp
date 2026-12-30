@@ -37,7 +37,7 @@ namespace xanadu::vagent {
 /// fails with the cause an `EffectFailed` percept reports.
 using NativeBody = std::function<std::expected<zigzag::CellRef, std::string>(
     zigzag::vortex::WorkerContext &, zigzag::CellRef agent,
-    zigzag::CellRef payload)>;
+    std::optional<zigzag::CellRef> payload)>;
 
 /// The wire-send half a `spawn` entry needs: the integration layer
 /// reads the member's records (+d.name, +d.space), builds the

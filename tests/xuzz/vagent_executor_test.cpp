@@ -7740,12 +7740,13 @@ TEST(VagentExecutorTest, SpawnedMemberRunsItsOwnTurnOnItsSequence) {
   const auto deliveries =
       VagentExecutor::route(arena, h.ctx.core, h.ctx.core.home(), outbox[1]);
   ASSERT_EQ(deliveries.size(), 2u);
-  CellRef spawned = noCell;
+  std::optional<CellRef> spawnedMember;
   for (const auto &d : deliveries) {
     exec.deliver(arena, h.ctx.core, d);
-    if (d.agent != image->agentCell) spawned = d.agent;
+    if (d.agent != image->agentCell) spawnedMember = d.agent;
   }
-  ASSERT_NE(spawned, noCell);
+  ASSERT_TRUE(spawnedMember.has_value());
+  const CellRef spawned = *spawnedMember;
 
   // Sequence 1 is the declared agent; sequence 2 is the spawned
   // member — each runs its own settle over its own ranks. Both
@@ -8971,12 +8972,13 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
   const auto deliveries =
       VagentExecutor::route(arena, h.ctx.core, h.ctx.core.home(), outbox[1]);
   ASSERT_EQ(deliveries.size(), 2u);
-  CellRef spawned = noCell;
+  std::optional<CellRef> spawnedMember;
   for (const auto &d : deliveries) {
     exec.deliver(arena, h.ctx.core, d);
-    if (d.agent != image->agentCell) spawned = d.agent;
+    if (d.agent != image->agentCell) spawnedMember = d.agent;
   }
-  ASSERT_NE(spawned, noCell);
+  ASSERT_TRUE(spawnedMember.has_value());
+  const CellRef spawned = *spawnedMember;
 
   // The spawn seeded the lineage record the accepts default reads.
   const auto parent = varsRecord(arena, h.ctx.core, spawned, "$parent", false);
@@ -9094,7 +9096,7 @@ TEST(VagentExecutorTest, DelegatedAchieveRefusedByNonKinRunsTheElse) {
   // `else` with cause `refused` — recovery, not a fault — and the
   // spine resumes on the next turn like every else path.
   ASSERT_TRUE(exec(h.execution(), h.ctx));
-  EXPECT_EQ(meta.intentionField(delegator, "faulted").value_or(0), 0);
+  EXPECT_EQ(meta.intentionField(*delegator, "faulted").value_or(0), 0);
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   const auto after =
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
@@ -9243,8 +9245,8 @@ TEST(VagentExecutorTest, AskComputedTermArgHoists) {
   ASSERT_EQ(outbox.size(), 1u);
   EXPECT_EQ(outbox[0].kind, "ask");
   EXPECT_EQ(outbox[0].payload, "stock");
-  ASSERT_NE(outbox[0].payloadCell, zigzag::noCell);
-  const auto args = termArgValues(h.ctx.core, outbox[0].payloadCell);
+  ASSERT_TRUE(outbox[0].payloadCell.has_value());
+  const auto args = termArgValues(h.ctx.core, *outbox[0].payloadCell);
   ASSERT_EQ(args.size(), 1u);
   EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
 }
@@ -13721,7 +13723,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   const auto outbox     = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
   std::size_t requests  = 0;
   std::size_t completed = 0;
-  CellRef completedPayload = zigzag::noCell;
+  std::optional<CellRef> completedPayload;
   for (const auto &e : outbox) {
     if (e.payload == "StageRequest") ++requests;
     if (e.payload == "CompileCompleted") {
@@ -13736,8 +13738,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // Event fields marshal as labelled term arguments.
   {
     std::string imageText;
-    if (const auto image =
-            xanadu::vagent::termField(h.ctx.core, completedPayload, "image"))
+    if (const auto image = xanadu::vagent::termField(
+            h.ctx.core, completedPayload.value(), "image"))
       imageText = arena.textOf(*image);
     EXPECT_EQ(imageText, "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
                          "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"

@@ -10,6 +10,7 @@
 #include <bit>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -95,7 +96,6 @@ CellRef cloneGraph(const zigzag::ArenaManifold &fromArena,
                    zigzag::ArenaManifold &toArena, CellRef from,
                    std::span<const DimRef> dimsFrom,
                    std::span<const DimRef> dimsInto) {
-  if (from == zigzag::noCell) return zigzag::noCell;
   std::vector<CellRef> order{from};
   std::unordered_map<CellRef, CellRef> copy;
   const auto admit = [&](CellRef c) {
@@ -396,7 +396,7 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
       break;
     }
   }
-  CellRef toAgent = zigzag::noCell;
+  CellRef toAgent;
   if (existingToAgent) {
     toAgent = *existingToAgent;
     if (outcome && outcome->compiledAgent) {
@@ -419,35 +419,36 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
   const ValueDims toVd   = valueDims(toContext.core);
 
   // 2. Find fromAgent in fromArena
-  CellRef fromAgent = (oldStateRoot && *oldStateRoot != zigzag::noCell &&
-                       fromArena.contains(*oldStateRoot))
-                          ? *oldStateRoot
-                          : zigzag::noCell;
-  if (fromAgent == zigzag::noCell) {
+  std::optional<CellRef> fromAgentOpt;
+  if (oldStateRoot && zigzag::present(*oldStateRoot) &&
+      fromArena.contains(*oldStateRoot))
+    fromAgentOpt = *oldStateRoot;
+  if (!fromAgentOpt) {
     for (std::uint32_t i = 0; i < fromArena.cellCount(); ++i) {
       const CellRef c = fromArena.refOf(i);
       if (fromArena.textOf(c) == agentType) {
-        fromAgent = c;
+        fromAgentOpt = c;
         break;
       }
     }
   }
-  if (fromAgent == zigzag::noCell) {
+  if (!fromAgentOpt) {
     const auto itAg = fromProgram.agents().find(std::string(agentType));
     if (itAg != fromProgram.agents().end() &&
         fromArena.contains(itAg->second.agentCell)) {
-      fromAgent = itAg->second.agentCell;
+      fromAgentOpt = itAg->second.agentCell;
     }
   }
-  if (fromAgent == zigzag::noCell) {
+  if (!fromAgentOpt) {
     return std::unexpected(ActorError::UnknownProcess);
   }
+  const CellRef fromAgent = *fromAgentOpt;
 
   const auto fromDim = [&](std::string_view name) -> DimRef {
     if (const auto d = fromArena.dimensionNamed(name)) return *d;
     const auto dimDims = fromArena.dimensionNamed("d.dims");
     const auto home    = fromArena.homeCell();
-    if (dimDims && home != zigzag::noCell) {
+    if (dimDims) {
       for (const auto dim : zigzag::rankAfter(fromArena, home, *dimDims)) {
         if (fromArena.textOf(dim) == name) return dim;
       }
@@ -655,7 +656,7 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
     auto match = std::ranges::find_if(freshPredicates, [&](CellRef candidate) {
       return toContext.arena.textOf(candidate) == name;
     });
-    CellRef targetPred = zigzag::noCell;
+    CellRef targetPred;
     if (match != freshPredicates.end()) {
       targetPred = *match;
     } else {
@@ -732,14 +733,13 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
       }
       CellRef fromSkillCell = s;
       if (fromClone != zigzag::noCell) {
-        CellRef cur = s;
-        while (cur != zigzag::noCell) {
-          fromSkillCell   = cur;
-          const auto prev = fromArena.linked(cur, fromClone, DimVector::NEG);
-          cur             = prev.value_or(zigzag::noCell);
+        std::optional<CellRef> cur = s;
+        while (cur) {
+          fromSkillCell = *cur;
+          cur           = fromArena.linked(*cur, fromClone, DimVector::NEG);
         }
       }
-      if (fromSkillCell != zigzag::noCell && sc.cell != zigzag::noCell) {
+      if (sc.cell != zigzag::noCell) {
         for (const auto &[nameCell, valueCell] :
              fieldsOf(fromArena, fromVd, fromSkillCell)) {
           if (!valueCell) continue;

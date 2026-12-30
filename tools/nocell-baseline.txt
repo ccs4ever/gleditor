@@ -13,14 +13,11 @@
 1 apps/common/xanadu/overlay.cpp
 1 apps/common/xanadu/tension_layout.hpp
 3 apps/common/xanadu/universal_link_endpoint.hpp
-26 apps/common/xanadu/vagent/adapter.cpp
 3 apps/common/xanadu/vagent/bootstrap.cpp
 2 apps/common/xanadu/vagent/bootstrap.hpp
 4 apps/common/xanadu/vagent/compiler.cpp
 50 apps/common/xanadu/vagent/decls.cpp
 7 apps/common/xanadu/vagent/decls.hpp
-215 apps/common/xanadu/vagent/executor.cpp
-9 apps/common/xanadu/vagent/executor.hpp
 9 apps/common/xanadu/vagent/fragment.cpp
 5 apps/common/xanadu/vagent/genesis.cpp
 5 apps/common/xanadu/vagent/genesis.hpp
@@ -40,7 +37,7 @@
 2 apps/common/xanadu/vagent/records.hpp
 1 apps/common/xanadu/vagent/runtime/compiler.cpp
 2 apps/common/xanadu/vagent/runtime/epistemic_translate_registry.cpp
-29 apps/common/xanadu/vagent/runtime/reconciler.cpp
+16 apps/common/xanadu/vagent/runtime/reconciler.cpp
 13 apps/common/xanadu/vagent/staged_driver.cpp
 3 apps/common/xanadu/vagent/staged_driver.hpp
 3 apps/common/xanadu/vagent/step_marks.hpp
