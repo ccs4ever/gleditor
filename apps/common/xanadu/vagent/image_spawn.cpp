@@ -175,8 +175,8 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
   if (!promoted) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);
   }
-  const auto version     = promoted->version;
-  const auto twinRoot    = twinOfRoot(*promoted, root);
+  const auto version  = promoted->version;
+  const auto twinRoot = twinOfRoot(*promoted, root);
   if (!twinRoot) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);
   }

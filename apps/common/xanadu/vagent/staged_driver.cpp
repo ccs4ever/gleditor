@@ -1132,8 +1132,8 @@ StagedDriver::sequenceElements(std::optional<CellRef> maybeHead) const {
   std::vector<CellRef> elements;
   if (!maybeHead || !ctx_->arena.contains(*maybeHead)) return elements;
   const CellRef head = *maybeHead;
-  auto &arena = ctx_->arena;
-  auto &dims  = ctx_->core.dims();
+  auto &arena        = ctx_->arena;
+  auto &dims         = ctx_->core.dims();
   // The same two rank shapes VortexStdLib::rankElements normalizes:
   //   * materialize() sequence literals hang a container head off the
   //     first element — head -grab→ e0 then e0 -step→ e1… — so the head
@@ -1189,8 +1189,8 @@ StagedDriver::mapEntries(std::optional<CellRef> maybeRoot) const {
   std::vector<MapEntry> entries;
   if (!maybeRoot || !ctx_->arena.contains(*maybeRoot)) return entries;
   const CellRef mapRoot = *maybeRoot;
-  auto &arena = ctx_->arena;
-  auto &dims  = ctx_->core.dims();
+  auto &arena           = ctx_->arena;
+  auto &dims            = ctx_->core.dims();
   // std:map's AVL keeps every key node on mapRoot's +d.step rank in
   // sorted order — the walk mapKeys/mapLen already take — with +d.grab
   // naming only the tree root and rotations never touching the chain.

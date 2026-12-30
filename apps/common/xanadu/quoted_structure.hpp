@@ -209,9 +209,9 @@ readSelectorDescriptor(std::string_view text);
  * @brief Local override entry shadowing a foreign cell.
  */
 struct OverrideEntry {
-  zigzag::CellRef overrideCell;                    ///< Local replacement cell
-  zigzag::CellRef placeholderCell;                 ///< P_target
-  GlobalOpRef targetGlobalRef;                     ///< Keyed by GlobalOpRef
+  zigzag::CellRef overrideCell;    ///< Local replacement cell
+  zigzag::CellRef placeholderCell; ///< P_target
+  GlobalOpRef targetGlobalRef;     ///< Keyed by GlobalOpRef
 };
 
 /**

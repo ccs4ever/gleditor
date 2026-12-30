@@ -61,7 +61,7 @@ struct Chain {
       zigzag::expectWritten(
           arena->link(tail, stepDim, zigzag::DimVector::POS, cell));
     if (!first) first = cell;
-    tail  = cell;
+    tail = cell;
   }
 };
 

@@ -1179,7 +1179,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       } else if (metaVerb == "make_cell") {
         if (metaArgs.empty()) return false;
         CellRef freshCell;
-        const auto &val   = metaArgs[0];
+        const auto &val = metaArgs[0];
         if (std::holds_alternative<std::int64_t>(val))
           freshCell = arena.makeScalarCell(std::get<std::int64_t>(val));
         else if (std::holds_alternative<double>(val))
@@ -1638,7 +1638,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       if (!targetOpt) return false;
       const CellRef target = *targetOpt;
-      const auto flagged = [&](std::string_view which) {
+      const auto flagged   = [&](std::string_view which) {
         if (const auto rec = varsRecord(arena, core, target, which, false))
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS))
@@ -2779,7 +2779,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const CellRef term   = *termOpt;
       const CellRef sender = ref("sender").value_or(agent);
       const auto pred      = arena.textOf(term);
-      const auto k    = arena.textOf(*kind);
+      const auto k         = arena.textOf(*kind);
       if (k == "achieve") {
         // Remote delegation: the named goal must exist in the
         // receiver's own program; a miss is an honest no-adopt and
@@ -2887,7 +2887,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (const auto parkedOpt = intentionByCorrelation(
                 "correlation", recordText(*head, "correlation"))) {
           const CellRef parked = *parkedOpt;
-          const auto status = fieldText(term, "status");
+          const auto status    = fieldText(term, "status");
           if (status == "achieved") {
             meta.setIntentionField(parked, "delegated", 0);
             meta.setIntentionField(parked, "ready", 1);

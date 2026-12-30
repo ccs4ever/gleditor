@@ -3926,7 +3926,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const std::optional<DimRef> filterDim =
           filter ? dimensionOperand(kind, inCells, 1) : std::nullopt;
       if (filter && !filterDim) return noDimension();
-      const bool filterNeg   = filter && requireInteger(inputs[5]) < 0;
+      const bool filterNeg = filter && requireInteger(inputs[5]) < 0;
       if (!outCells.empty()) {
         const CellRef head = outCells.front();
         // A previous materialization is replaced: unlink the old ref-boxes.

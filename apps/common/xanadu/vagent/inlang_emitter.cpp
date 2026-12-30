@@ -556,7 +556,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       } else if (metaVerb == "make_cell") {
         if (metaArgs.empty()) return false;
         CellRef freshCell{};
-        const auto &val   = metaArgs[0];
+        const auto &val = metaArgs[0];
         if (std::holds_alternative<std::int64_t>(val)) {
           freshCell = arena.makeScalarCell(std::get<std::int64_t>(val));
         } else if (std::holds_alternative<double>(val)) {

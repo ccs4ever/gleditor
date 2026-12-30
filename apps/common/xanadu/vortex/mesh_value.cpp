@@ -648,7 +648,7 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
   // is minted, since a forward referent may not have been in `local` while
   // its slot's bits were first written.
   for (const auto ref : markedInt64Slots) {
-    const auto pos    = source.asInt64(ref);
+    const auto pos = source.asInt64(ref);
     const auto minted =
         pos ? local.find(static_cast<CellRef>(*pos)) : local.end();
     if (minted == local.end())

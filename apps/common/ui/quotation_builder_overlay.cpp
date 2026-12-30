@@ -289,10 +289,10 @@ bool QuotationBuilderOverlay::commitQuotation() {
     }
   }
 
-  const auto fold          = st.rebuildManifold(curVersion);
-  auto dimLocal            = fold.dimensionNamed(localDimName_, st);
+  const auto fold = st.rebuildManifold(curVersion);
+  auto dimLocal   = fold.dimensionNamed(localDimName_, st);
   zigzag::DimRef targetDim;
-  MicroversionId baseVer   = curVersion;
+  MicroversionId baseVer = curVersion;
 
   if (!dimLocal) {
     const auto minted = st.makeDimension(baseVer, localDimName_);

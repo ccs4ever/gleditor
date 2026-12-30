@@ -900,7 +900,7 @@ void EvidenceCase::close() {
   impl_->folded.reset();
   impl_->foldedAt = {};
   impl_->root.reset();
-  impl_->head     = {};
+  impl_->head = {};
   impl_->directory.clear();
 }
 
@@ -1298,10 +1298,10 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
       const bool missing = column >= row.values.size();
       const CapturedValue missingValue{.storage = StorageClass::Null,
                                        .value   = std::monostate{}};
-      const auto &value         = missing ? missingValue : row.values[column];
-      const auto columnName     = column < capture.columns.size()
-                                      ? capture.columns[column].name
-                                      : "column-" + std::to_string(column);
+      const auto &value     = missing ? missingValue : row.values[column];
+      const auto columnName = column < capture.columns.size()
+                                  ? capture.columns[column].name
+                                  : "column-" + std::to_string(column);
       std::optional<CellRef> field;
       const auto existingFields = impl_->rank(observation, childrenDimension);
       for (const auto candidate : existingFields) {
