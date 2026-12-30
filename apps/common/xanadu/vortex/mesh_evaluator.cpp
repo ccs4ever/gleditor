@@ -759,7 +759,7 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
     };
     std::size_t counted = 0;
     auto enqueue        = [&](CellRef cell) {
-      if (cell != noCell && visited.insert(cell).second) {
+      if (visited.insert(cell).second) {
         if (!given(cell) && ++counted > budget.maxCells)
           throw std::runtime_error("Result graph cell budget exhausted");
         pending.push_back(cell);
@@ -779,8 +779,9 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
       if (auto target = arena.handleTarget(cell)) enqueue(*target);
       const bool library = given(cell);
       for (const auto &edge : arena.dimensionsOf(cell))
-        for (const CellRef next : {edge.dim, edge.pos, edge.neg})
-          if (!library || !given(next)) enqueue(next);
+        for (const auto next :
+             {present(edge.dim), present(edge.pos), present(edge.neg)})
+          if (next && (!library || !given(*next))) enqueue(*next);
     }
     return EvaluatedValue{.context = std::move(context), .root = root};
   } catch (const std::exception &error) {

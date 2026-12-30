@@ -366,7 +366,7 @@ private:
   Result<std::vector<Edge>> edgesOf(const CellRef cell) const {
     std::vector<Edge> edges;
     for (const auto &link : source_.dimensionsOf(cell)) {
-      if (link.pos == noCell && link.neg == noCell) continue;
+      if (!present(link.pos) && !present(link.neg)) continue;
       const auto named = dimensionNames_.find(link.dim);
       if (named == dimensionNames_.end())
         return std::unexpected(
@@ -378,10 +378,10 @@ private:
       if (named->second == "d.stdlib" || named->second == "d.dims" ||
           named->second == "d.vars")
         continue;
-      if (link.pos != noCell)
-        edges.push_back({named->second, DimVector::POS, link.pos});
-      if (link.neg != noCell)
-        edges.push_back({named->second, DimVector::NEG, link.neg});
+      if (const auto pos = present(link.pos))
+        edges.push_back({named->second, DimVector::POS, *pos});
+      if (const auto neg = present(link.neg))
+        edges.push_back({named->second, DimVector::NEG, *neg});
     }
     std::ranges::sort(edges, [](const Edge &a, const Edge &b) {
       if (a.dimension != b.dimension) return a.dimension < b.dimension;
@@ -496,16 +496,18 @@ private:
   // arena it was built in, has one id.
   [[nodiscard]] bool isClosureWitness(const CellRef cell) const {
     for (const auto &link : source_.dimensionsOf(cell)) {
-      if (link.neg == noCell) continue;
+      const auto witnessed = present(link.neg);
+      if (!witnessed) continue;
       const auto named = dimensionNames_.find(link.dim);
       if (named == dimensionNames_.end() || named->second != viewEpochDimension)
         continue;
-      for (const auto &owner : source_.dimensionsOf(link.neg)) {
-        if (owner.pos == noCell) continue;
+      for (const auto &owner : source_.dimensionsOf(*witnessed)) {
+        const auto claimed = present(owner.pos);
+        if (!claimed) continue;
         const auto claim = dimensionNames_.find(owner.dim);
         if (claim != dimensionNames_.end() &&
             claim->second == runtimeObjectClaimDimensionName &&
-            textOf(source_, reader_, owner.pos) == closureValueClaimText)
+            textOf(source_, reader_, *claimed) == closureValueClaimText)
           return true;
       }
     }
@@ -610,8 +612,8 @@ collectVouchList(const ArenaManifold &source, const CellRef root,
         source.holdsOwn(extra) && queued.insert(extra).second)
       frontier.push_back(extra);
   const auto discover = [&](const CellRef next) {
-    if (next != noCell && source.contains(next) &&
-        !source.isProvenanceCell(next) && queued.insert(next).second)
+    if (source.contains(next) && !source.isProvenanceCell(next) &&
+        queued.insert(next).second)
       frontier.push_back(next);
   };
   for (std::size_t i = 0; i < frontier.size(); ++i) {

@@ -268,7 +268,7 @@ std::optional<CellRef> VortexCore::readLink(const CellRef cell,
 std::optional<CellRef> VortexCore::setLink(const CellRef cell, const DimRef dim,
                                            const DimVector dir,
                                            const CellRef target) {
-  if (!arena_.contains(cell) || target == noCell || !arena_.contains(target)) {
+  if (!arena_.contains(cell) || !arena_.contains(target)) {
     return std::nullopt;
   }
   zigzag::expectWritten(arena_.link(cell, dim, dir, target));
@@ -699,7 +699,7 @@ std::optional<CellRef> VortexCore::referenceTarget(const CellRef holder) const {
 }
 
 bool VortexCore::hasPipeline(CellRef paramCell) const {
-  if (paramCell == home_ || paramCell == noCell) {
+  if (paramCell == home_) {
     return false;
   }
   // A cell inside an instruction stream has a predecessor along -d.spin;
@@ -711,7 +711,7 @@ bool VortexCore::hasPipeline(CellRef paramCell) const {
 }
 
 std::optional<CellRef> VortexCore::getPipelineHead(CellRef paramCell) const {
-  if (paramCell == home_ || paramCell == noCell) {
+  if (paramCell == home_) {
     return std::nullopt;
   }
   if (arena_.linked(paramCell, dims().spin, DimVector::NEG)) {

@@ -142,7 +142,7 @@ namespace {
 /// pass: the generation current at the dependency's path and not revoked.
 struct CurrentTarget {
   LinkSite site;
-  CellRef module{noCell};
+  CellRef module;
 };
 [[nodiscard]] Result<CurrentTarget>
 currentTarget(const VortexCore &core, const ModuleDimensions &dims,

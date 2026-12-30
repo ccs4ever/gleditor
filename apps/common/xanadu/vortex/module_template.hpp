@@ -45,7 +45,7 @@ inline constexpr std::string_view kInlineTemplatesExtension =
 
 /// One instruction of a template body, read once.
 struct TemplateOp {
-  CellRef cell{noCell};
+  CellRef cell;
   OpcodeKind kind{};
   std::vector<CellRef> inputs;  ///< the operand cells, wing order
   std::vector<CellRef> outputs; ///< the operand cells, wing order
@@ -55,7 +55,7 @@ struct TemplateOp {
 
 /// A validated template graph. Nothing is minted to read one.
 struct TemplateGraph {
-  CellRef head{noCell};
+  CellRef head;
   std::vector<TemplateOp> body; ///< layout order; the last is the Nop join
   std::vector<CellRef> formals; ///< the head's input operands
   std::vector<CellRef> results; ///< the head's output operands

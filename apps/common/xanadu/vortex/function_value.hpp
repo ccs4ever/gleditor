@@ -34,7 +34,7 @@ namespace zigzag::vortex::abi {
 /// stream of one value for each capture, makes the value.
 struct FunctionForm {
   /// The closure descriptor.
-  CellRef descriptor{noCell};
+  CellRef descriptor;
   std::size_t arity{0};
   /// Its instructions, for the module that holds it.
   std::vector<CellRef> instructions;

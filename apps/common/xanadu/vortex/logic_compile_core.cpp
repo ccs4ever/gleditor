@@ -234,7 +234,7 @@ clausesOf(const CompileContext &ctx, const std::span<const CellRef> predicates,
   auto &arena = arenaOf(ctx);
   std::vector<CellRef> clauses;
   for (const CellRef pred : predicates) {
-    if (pred == noCell || !arena.contains(pred)) continue;
+    if (!arena.contains(pred)) continue;
     if (arena.textOf(pred) != key.name) continue;
     auto clause = arena.linked(pred, ctx.core.dims().clause, DimVector::POS);
     std::size_t limit = arena.cellCount() + 1;
@@ -608,8 +608,7 @@ std::optional<PredicateOrigin> predicateOrigin(const CompileContext &ctx,
   // name: the goal simply has no solutions.
   auto &arena      = arenaOf(ctx);
   const auto named = [&](const CellRef pred) {
-    return pred != noCell && arena.contains(pred) &&
-           arena.textOf(pred) == key.name &&
+    return arena.contains(pred) && arena.textOf(pred) == key.name &&
            arena.linked(pred, ctx.core.dims().clause, DimVector::POS)
                .has_value();
   };

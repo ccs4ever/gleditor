@@ -29,8 +29,8 @@ namespace zigzag::vortex {
 /// Entry and normal fallthrough exit of a single-entry, single-fallthrough
 /// pure-opcode subgraph emitted inside `ScopedEvaluate`.
 struct EpistemicSubgraph {
-  CellRef entry{noCell};
-  CellRef exit{noCell};
+  std::optional<CellRef> entry;
+  std::optional<CellRef> exit;
 };
 
 /// Pure-opcode ScopedEvaluate descriptor & graph builder shared between
@@ -212,7 +212,7 @@ public:
   };
 
   struct BindingSpec {
-    CellRef reg{noCell};
+    CellRef reg;
     std::string target;
     std::string kind;
   };
@@ -311,22 +311,22 @@ public:
   }
 
   CellRef outcomeReg() {
-    if (outcomeReg_ == noCell) {
+    if (!outcomeReg_) {
       outcomeReg_ = allocReg("outcome", "Str");
     }
-    return outcomeReg_;
+    return *outcomeReg_;
   }
 
   CellRef errorReg() {
-    if (errorReg_ == noCell) {
+    if (!errorReg_) {
       errorReg_ = allocReg("error", "Str");
     }
-    return errorReg_;
+    return *errorReg_;
   }
 
   struct BuiltDescriptor {
-    CellRef descriptor{noCell};
-    CellRef argsRecord{noCell};
+    CellRef descriptor;
+    CellRef argsRecord;
     std::vector<CellRef> userArgCells;
     std::vector<std::string> userArgKinds;
     std::vector<std::string> resultFieldOrder;
@@ -345,7 +345,7 @@ public:
     for (const auto &spec : argSpecs_) {
       argFieldCells.push_back(
           scopeField(spec.name, spec.kind, spec.pinnedRoot, spec.maxBytes));
-      CellRef valCell{noCell};
+      CellRef valCell;
       if (spec.kind == "Float") {
         valCell =
             core_.arena().makeScalarCell(std::get<double>(spec.initialValue));
@@ -429,7 +429,7 @@ private:
 
   VortexCore &core_;
   VortexVM &vm_;
-  DimRef relocDim_{noCell};
+  DimRef relocDim_;
   std::unordered_map<std::string, xanadu::PrimediaSpan> spanCache_;
   std::vector<CellRef> graphOps_;
   std::vector<ArgFieldSpec> argSpecs_;
@@ -437,8 +437,8 @@ private:
   std::vector<BindingSpec> bindings_;
   std::unordered_map<std::string, CellRef> constRegs_;
   std::size_t nextTemp_{0};
-  CellRef outcomeReg_{noCell};
-  CellRef errorReg_{noCell};
+  std::optional<CellRef> outcomeReg_;
+  std::optional<CellRef> errorReg_;
 };
 
 /// Linear opcode sequence builder over `EpistemicOpEmitter`.
@@ -447,16 +447,16 @@ public:
   explicit EpistemicSeq(EpistemicOpEmitter &e) : e_(e) {}
 
   CellRef add(CellRef opNode) {
-    if (entry_ == noCell) entry_ = opNode;
-    if (tail_ != noCell) e_.spin(tail_, opNode);
+    if (!entry_) entry_ = opNode;
+    if (tail_) e_.spin(*tail_, opNode);
     tail_ = opNode;
     return opNode;
   }
 
   void append(EpistemicSubgraph sub) {
-    if (sub.entry == noCell) return;
-    if (entry_ == noCell) entry_ = sub.entry;
-    if (tail_ != noCell) e_.spin(tail_, sub.entry);
+    if (!sub.entry) return;
+    if (!entry_) entry_ = sub.entry;
+    if (tail_) e_.spin(*tail_, *sub.entry);
     tail_ = sub.exit;
   }
 
@@ -466,13 +466,15 @@ public:
     return {entry_, tail_};
   }
 
-  [[nodiscard]] CellRef entry() const noexcept { return entry_; }
-  [[nodiscard]] CellRef tail() const noexcept { return tail_; }
+  /// The first op added; the sequence must not be empty.
+  [[nodiscard]] CellRef entry() const { return entry_.value(); }
+  /// The last op added; the sequence must not be empty.
+  [[nodiscard]] CellRef tail() const { return tail_.value(); }
 
 private:
   EpistemicOpEmitter &e_;
-  CellRef entry_{noCell};
-  CellRef tail_{noCell};
+  std::optional<CellRef> entry_;
+  std::optional<CellRef> tail_;
 };
 
 // -- I4-2 Pure-Opcode Epistemic Scoring Emitters ------------------------------

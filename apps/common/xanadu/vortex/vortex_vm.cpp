@@ -604,7 +604,7 @@ std::optional<CellRef> VortexVM::resultCell(const CellRef slot) const {
 }
 
 void VortexVM::setCursorOpcode(CellRef cursor, std::optional<CellRef> op) {
-  if (op && *op == noCell) {
+  if (op && !present(*op)) {
     throw std::invalid_argument(
         "an opcode reference must be a cell or nullopt");
   }
@@ -666,7 +666,7 @@ std::vector<CellRef> VortexVM::activeCursors() const {
 }
 
 void VortexVM::disposeCursor(CellRef cursor) {
-  if (cursor == noCell || !core_.arena().contains(cursor)) return;
+  if (!core_.arena().contains(cursor)) return;
   const DimRef dim = core_.dims().cursors;
   const auto pred  = core_.arena().linked(cursor, dim, zigzag::Negward);
   const auto succ  = core_.arena().linked(cursor, dim, zigzag::Posward);
@@ -1291,9 +1291,9 @@ VortexVM::executeCellOfReference(const CellRef opcode,
     // A reference whose cell was released answers the absent reference, as an
     // unknown number does for CellOfInt: whether it is fresh is
     // FreshnessOfCell's question, and the holder asks it.
-    outputs.emplace_back(core_.arena().contains(*named)
-                             ? static_cast<std::int64_t>(*named)
-                             : static_cast<std::int64_t>(noCell));
+    outputs.emplace_back(registerOf(core_.arena().contains(*named)
+                                        ? std::optional<CellRef>{*named}
+                                        : std::nullopt));
     return {};
   } catch (const std::exception &error) {
     return fail(error.what()).causedBy(error);
@@ -1616,7 +1616,8 @@ ExecutionResult VortexVM::executeRelationNext(const CellRef opcode) {
     answers.reserve(arity);
     for (std::size_t i = 0; i < arity; ++i)
       answers.emplace_back(
-          static_cast<std::int64_t>(found ? (*result)->answers[i] : noCell));
+          registerOf(found ? std::optional<CellRef>{(*result)->answers[i]}
+                           : std::nullopt));
     try {
       writeCellReferences(std::span(slots).subspan(fixedOutputs), answers);
     } catch (...) {
@@ -2132,12 +2133,11 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
   if (!scopedFrames_.empty() && (cursor != scopedFrames_.back().cursor ||
                                  !scopedFrames_.back().graph.contains(altOp)))
     throw std::invalid_argument("Scoped choice escapes its owner or graph");
-  if (cursor && *cursor == noCell) {
+  if (cursor && !present(*cursor)) {
     throw std::invalid_argument(
         "choice-point cursor must be a cell or nullopt");
   }
-  if (altOp == noCell || !core_.arena().contains(altOp) ||
-      !getOpcodeKind(altOp)) {
+  if (!core_.arena().contains(altOp) || !getOpcodeKind(altOp)) {
     throw std::invalid_argument("choice point requires a valid alternative");
   }
   if ((scoped || hasScopedChoices()) &&
@@ -2212,7 +2212,7 @@ void VortexVM::forgetReleasedOps() {
 bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
   if (!scopedFrames_.empty() && cursor != scopedFrames_.back().cursor)
     return false;
-  if (cursor && *cursor == noCell) {
+  if (cursor && !present(*cursor)) {
     throw std::invalid_argument("backtrack cursor must be a cell or nullopt");
   }
   if (hasScopedChoices() && (!cursor || !scopedChoicesOwnedBy(cursor))) {
@@ -3923,10 +3923,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const DimRef dim  = *dimension;
       const bool neg    = inputs.size() >= 3 && requireInteger(inputs[2]) < 0;
       const bool filter = inputs.size() >= 6;
-      const auto filterOwn = filter ? dimensionOperand(kind, inCells, 1)
-                                    : std::optional<DimRef>{noCell};
-      if (!filterOwn) return noDimension();
-      const DimRef filterDim = *filterOwn;
+      const std::optional<DimRef> filterDim =
+          filter ? dimensionOperand(kind, inCells, 1) : std::nullopt;
+      if (filter && !filterDim) return noDimension();
       const bool filterNeg   = filter && requireInteger(inputs[5]) < 0;
       if (!outCells.empty()) {
         const CellRef head = outCells.front();
@@ -3954,7 +3953,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                member && seen.insert(*member).second;
                member = core_.arena().linked(*member, dim, neg)) {
             core_.arena().consumeWork();
-            if (filter && !core_.arena().linked(*member, filterDim, filterNeg))
+            if (filter && !core_.arena().linked(*member, *filterDim, filterNeg))
               continue;
             const CellRef box =
                 makeReferenceCell(core_.arena(), CellReference{*member});
@@ -4257,7 +4256,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::ScanPush: {
     if (!inputs.empty()) {
-      CellRef subjCell = noCell;
+      CellRef subjCell;
       if (std::holds_alternative<std::string>(inputs[0])) {
         subjCell = core_.arena().makeCell(std::get<std::string>(inputs[0]));
       } else if (const auto named = resolveCell(
@@ -4284,10 +4283,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::ScanPop: {
     if (!inputs.empty()) {
-      const CellRef cursorCell = resolveCell(inputsOf(opcode), inputs,
-                                             cellReferences_, 0, core_.arena())
-                                     .value_or(noCell);
-      if (cursorCell != noCell && core_.arena().contains(cursorCell)) {
+      const auto resolved = resolveCell(inputsOf(opcode), inputs,
+                                        cellReferences_, 0, core_.arena());
+      if (resolved && core_.arena().contains(*resolved)) {
+        const CellRef cursorCell = *resolved;
         const auto prev =
             zigzag::step(core_.arena(), cursorCell, scanDim(), DimVector::NEG);
         const auto next =
@@ -4709,10 +4708,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           outputs.emplace_back(fresh);
         } else {
           auto res = core_.newCell(*c, d, neg);
-          outputs.emplace_back(res ? *res : noCell);
+          outputs.emplace_back(registerOf(res));
         }
       } else {
-        outputs.emplace_back(noCell);
+        outputs.emplace_back(registerOf(std::nullopt));
       }
     }
     break;
@@ -4808,9 +4807,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         if (fault == WriteFault::OpcodeKind) {
           return kindImmutabilityFault();
         }
-        outputs.emplace_back(res ? *res : noCell);
+        outputs.emplace_back(registerOf(res));
       } else {
-        outputs.emplace_back(noCell);
+        outputs.emplace_back(registerOf(std::nullopt));
       }
     }
     break;
@@ -4841,7 +4840,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         }
         outputs.emplace_back(cloneCell);
       } else {
-        outputs.emplace_back(noCell);
+        outputs.emplace_back(registerOf(std::nullopt));
       }
     }
     break;
@@ -5474,7 +5473,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (outCells.size() != 1 || inputs.size() != 1) return invalidPoint();
     // The operand names its target as a cell reference, or as the cell
     // number a Value/Link/FieldSet op output.
-    CellRef target = noCell;
+    CellRef target;
     // A register that is itself a reference cell is read as the reference it
     // holds, not through it: Point copies where it points.
     // A register holding a cell number (the Value/Link/FieldSet output
