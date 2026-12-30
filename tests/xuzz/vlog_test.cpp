@@ -460,6 +460,25 @@ TEST(VlogVariablesTest, variablesOfReportsFirstAppearanceOrderOnce) {
   EXPECT_TRUE(e.v.variablesOf(atom(e, "ground")).empty());
 }
 
+TEST(VlogTruthTest, aBooleanIsTheAtomNamingItAndNoOtherText) {
+  Engine e;
+  // The kind a store gives a text it reads back when that looks like a truth.
+  const auto stored = [&](const std::string_view text, const bool truth) {
+    const auto cell = atom(e, std::string{text});
+    zigzag::expectWritten(
+        e.arena.setValueBits(cell, xanadu::ValueKind::Bool, truth ? 1 : 0));
+    return cell;
+  };
+  const auto yes = e.arena.makeScalarCell(true);
+  EXPECT_TRUE(e.v.unify(yes, atom(e, "true")));
+  EXPECT_FALSE(e.v.unify(yes, atom(e, "false")));
+  EXPECT_TRUE(e.v.unify(stored("true", true), yes));
+  EXPECT_TRUE(e.v.unify(stored("on", true), atom(e, "on")));
+  EXPECT_FALSE(e.v.unify(stored("on", true), stored("yes", true)));
+  EXPECT_FALSE(e.v.unify(stored("off", false), stored("no", false)));
+  EXPECT_FALSE(e.v.unify(stored("on", true), yes));
+}
+
 TEST(VlogVariablesTest, aBoundVariableIsFollowedNotReported) {
   Engine e;
   const auto x    = e.v.makeVar();

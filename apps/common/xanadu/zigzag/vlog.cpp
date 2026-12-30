@@ -292,13 +292,16 @@ std::vector<CellRef> Vlog::variablesOf(const CellRef term) const {
 }
 
 std::optional<bool> Vlog::truthOf(const CellRef cell) const {
-  if (xanadu::ValueKind::Bool == m.valueKindOf(cell)) return m.asBool(cell);
-  if (xanadu::ValueKind::None != m.valueKindOf(cell) ||
-      !argumentsOf(cell).empty())
+  const auto kind = m.valueKindOf(cell);
+  if (xanadu::ValueKind::Bool != kind &&
+      (xanadu::ValueKind::None != kind || !argumentsOf(cell).empty()))
     return std::nullopt;
   const auto name = m.textOf(cell);
   if ("true" == name) return true;
   if ("false" == name) return false;
+  // A store gives a cell it reads back the kind its text looks like, so "on"
+  // and "yes" are of the Boolean kind too, and are still two atoms.
+  if (xanadu::ValueKind::Bool == kind && name.empty()) return m.asBool(cell);
   return std::nullopt;
 }
 
