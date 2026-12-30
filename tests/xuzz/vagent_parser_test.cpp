@@ -490,7 +490,7 @@ TEST(VAgentParserTest, RefusesMalformedAndMisplacedSyntax) {
         "agent A { plan event for G { () } }", "record R",
         "predicate p(key value)", "agent A { var value: Int }",
         "question q():", "capacity C { on Tick {} }", "native agent A {}",
-        "skill S implements C { on Tick {} }", "def top(): Int { 1 }",
+        "skill S implements C { on Tick {} }", "effect def top(): Int",
         "event E { value Int }", "goal G() unknown",
         "agent A { on Tick as {} }", "agent A { on Tick priority 1.5 {} }"}) {
     SCOPED_TRACE(source);

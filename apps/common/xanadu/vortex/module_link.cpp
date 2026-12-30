@@ -273,9 +273,12 @@ Result<ResolvedLink> resolveCallee(const VortexVM &vm,
       exported->kind != SymbolKind::Generator &&
       exported->kind != SymbolKind::Fragment &&
       exported->kind != SymbolKind::PredicateSet)
-    return unsupported("a " + std::string(symbolKindName(exported->kind)) +
-                       "; a linked call enters a Routine, a Generator, a "
-                       "Fragment or a PredicateSet");
+    return unsupported(
+        exported->kind == SymbolKind::Data
+            ? "which is data or a declaration; nothing calls it"
+            : "a " + std::string(symbolKindName(exported->kind)) +
+                  "; a linked call enters a Routine, a Generator, a "
+                  "Fragment or a PredicateSet");
   const auto entry = exportEntry(core, *symbol);
   if (!entry) return unsupported("which names no entry");
   // A predicate's clauses are data, compiled for the instance that calls it;

@@ -42,6 +42,13 @@ protected:
                "import \"lib:it\" (" + names + ")\n" + body + "\n")
         .output;
   }
+  /// What `vagent run` says of a program of @p body that imports @p names.
+  [[nodiscard]] std::string agent(const std::string &names,
+                                  const std::string &body) const {
+    return run("vagent", fromLibrary() + " run",
+               "module app:ask\nimport lib:it (" + names + ")\n" + body)
+        .output;
+  }
 };
 
 // -- VPL ----------------------------------------------------------------------
@@ -244,6 +251,146 @@ TEST_F(ModuleDefinitionsTest, AVprologDirectiveThatWouldNotRunIsRefused) {
       AllOf(HasSubstr("line 2"), HasSubstr(":- initialization(main)."));
   EXPECT_THAT(ask("inc", "inc(1, _)"), why);
   EXPECT_THAT(run("vprolog", "-e 'inc(1, Y).'", source).output, why);
+}
+
+// -- VAgent -------------------------------------------------------------------
+
+TEST_F(ModuleDefinitionsTest, ADefStandsOutsideAnAgent) {
+  add("it.vagent", "module lib:it\n"
+                   "def double(n: Int): Int { n * 2 }\n"
+                   "def quad(n: Int): Int { double(double(n)) }\n");
+  EXPECT_EQ(ask("quad", "quad(3)"), "12\n");
+  EXPECT_EQ(icon("quad, double", "quad(3) + double(1)"), "14\n");
+  EXPECT_THAT(agent("quad", "agent A {\n  var got: Int := 0\n"
+                            "  on Initialize { got := quad(3) }\n}\n"),
+              HasSubstr("var got = 12"));
+}
+
+TEST_F(ModuleDefinitionsTest, EveryDeclarationOfAFileCallsItsOutsideDefs) {
+  const auto ran = run("vagent", "run",
+                       "module app:ask\n"
+                       "def triple(n: Int): Int { n * 3 }\n"
+                       "def big(n: Int): Int { n > 3 }\n"
+                       "event Ping { n: Int }\n"
+                       "goal Done() achieve { succeed when big(marks) }\n"
+                       "capacity Cap { def go(n: Int): Int }\n"
+                       "skill S implements Cap {\n"
+                       "  def go(n: Int): Int { triple(n) + 1 }\n}\n"
+                       "agent A {\n  uses Cap\n  install S\n"
+                       "  var skilled: Int := 0\n  var hits: Int := 0\n"
+                       "  var marks: Int := 0\n"
+                       "  plan p for Done { marks := triple(3) }\n"
+                       "  on Ping as p [big(p.n)] { hits := hits + 1 }\n"
+                       "  on Initialize {\n    skilled := go(2)\n"
+                       "    emit Ping{n: 3}\n    emit Ping{n: 4}\n"
+                       "    adopt Done()\n  }\n}\n")
+                       .output;
+  EXPECT_THAT(ran,
+              AllOf(HasSubstr("var skilled = 7"), HasSubstr("var hits = 1"),
+                    HasSubstr("var marks = 9"), HasSubstr("saw GoalAchieved")));
+}
+
+TEST_F(ModuleDefinitionsTest, AnOutsideDefNamesNothingOfAnAgent) {
+  const auto told = [&](const std::string &source) {
+    return run("vagent", "run", source).output;
+  };
+  EXPECT_THAT(told("def f(n: Int): Int { n + base }\n"
+                   "agent A { var base: Int := 1 }\n"),
+              HasSubstr("unknown name 'base'"));
+  EXPECT_THAT(told("def f(n: Int): Int { n + g() }\n"
+                   "agent A { def g(): Int { 1 } }\n"),
+              HasSubstr("'g'"));
+  EXPECT_THAT(told("def f(): Int { 1 }\nagent A { def f(): Int { 2 } }\n"),
+              HasSubstr("'f' is a 'def' outside this declaration too"));
+  EXPECT_THAT(told("def f(): Int { 1 }\n"), HasSubstr("declares no agent"));
+}
+
+TEST_F(ModuleDefinitionsTest, AFieldStartsWithAComputedValue) {
+  const std::string source = "agent A {\n"
+                             "  var base: Int := 40 + 2\n"
+                             "  var more: Int := base * 2 + twice(1)\n"
+                             "  def add(n: Int): Int { base + n }\n"
+                             "  def deep(n: Int): Int { add(n) + more }\n"
+                             "  def bump(n: Int): Int { base := base + n\n"
+                             "    base }\n}\n"
+                             "def twice(n: Int): Int { n * 2 }\n";
+  EXPECT_THAT(run("vagent", "run", source).output,
+              AllOf(HasSubstr("var base = 42"), HasSubstr("var more = 86"),
+                    Not(HasSubstr("$"))));
+  // No agent runs in an importer, and the values are there all the same.
+  add("it.vagent", "module lib:it\n" + source);
+  EXPECT_EQ(ask("add", "add(1)"), "43\n");
+  EXPECT_EQ(ask("deep", "deep(1)"), "129\n");
+  // They are worked out once, so what a def changes stays.
+  EXPECT_EQ(icon("bump, add", "bump(3)\nadd(0)"), "45\n");
+}
+
+constexpr std::string_view kProtocol =
+    "module lib:it\n"
+    "event Base { id: Int }\n"
+    "event Order extends Base { size: Size, note: Str }\n"
+    "event Sale extends Base { wide: Int }\n"
+    "record Size { w: Int, h: Int }\n"
+    "predicate near(key who: Str, dist: Int)\n"
+    "question price(n: Int): Int\n"
+    "capacity Named { def one(): Int }\n"
+    "capacity Pricing extends Named { def cost(n: Int): Int requires n > 0 }\n"
+    "goal Tidy() perform\n"
+    "def helper(n: Int): Int { n + 1 }\n";
+
+TEST_F(ModuleDefinitionsTest, AnAgentImportsDeclarations) {
+  add("it.vagent", kProtocol);
+  const std::string source = "skill S implements Pricing {\n"
+                             "  def one(): Int { 7 }\n"
+                             "  def cost(n: Int): Int { n * 2 }\n}\n"
+                             "agent A {\n  uses Pricing\n  install S\n"
+                             "  var id: Int := 0\n  var broad: Int := 0\n"
+                             "  var paid: Int := 0\n  var one_: Int := 0\n"
+                             "  believe near(\"bob\", 3)\n"
+                             "  answer price(n: Int): Int { n * 10 }\n"
+                             "  on Sale as s { id := s.id\n"
+                             "    broad := s.wide }\n"
+                             "  on Initialize {\n    paid := cost(GIVEN)\n"
+                             "    one_ := one() + helper(1)\n"
+                             "    emit Sale{id: 9, wide: 3}\n  }\n}\n";
+  const auto given         = [&](const std::string &value) {
+    auto out = source;
+    return out.replace(out.find("GIVEN"), 5, value);
+  };
+  const auto names = "Sale, near, price, Pricing, helper";
+  EXPECT_THAT(agent(names, given("4")),
+              AllOf(HasSubstr("var id = 9"), HasSubstr("var broad = 3"),
+                    HasSubstr("var paid = 8"), HasSubstr("var one_ = 9")));
+  // The condition came with the capacity.
+  EXPECT_THAT(agent(names, given("0")), Not(HasSubstr("var paid = 0\n"
+                                                      "var one_ = 9")));
+}
+
+TEST_F(ModuleDefinitionsTest, ADeclarationThatCannotBeImportedSaysWhy) {
+  add("it.vagent", kProtocol);
+  EXPECT_THAT(agent("Tidy", "agent A { }\n"),
+              HasSubstr("Tidy is no 'def'; of the other declarations"));
+  EXPECT_THAT(agent("Order as Sale", "agent A { }\n"),
+              HasSubstr("import it as Order alone"));
+  // `Order` brings `Size`, which this program may declare the same way only.
+  EXPECT_THAT(agent("Order", "record Size { w: Int }\nagent A { }\n"),
+              HasSubstr("brings its own 'Size'"));
+  EXPECT_THAT(
+      agent("Order, Size", "record Size { w: Int, h: Int }\nagent A { }\n"),
+      HasSubstr("ran 1 turns"));
+}
+
+TEST_F(ModuleDefinitionsTest, ADefThatNeedsAnInstalledSkillSaysSo) {
+  add("it.vagent", "module lib:it\n"
+                   "capacity Scale { def adjust(n: Int): Int }\n"
+                   "skill Double implements Scale {\n"
+                   "  def adjust(n: Int): Int { n * 2 }\n}\n"
+                   "agent A {\n  uses Scale\n  install Double\n"
+                   "  def begun(n: Int): Int { adjust(n) }\n"
+                   "  def plain(n: Int): Int { n + 1 }\n}\n");
+  EXPECT_EQ(ask("plain", "plain(1)"), "2\n");
+  EXPECT_THAT(ask("begun", "begun(1)"),
+              AllOf(HasSubstr("does not export begun"), HasSubstr("'adjust'")));
 }
 
 // -- Saved modules ------------------------------------------------------------

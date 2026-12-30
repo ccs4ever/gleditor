@@ -36,6 +36,9 @@ struct ImportedExport {
   // What the import wrote about its arguments and answer, or the export
   // publishes: the call is typed by it, and several answers are a List.
   std::optional<zigzag::vortex::abi::Signature> signature{};
+  // An event, record, predicate, question or capacity, which nothing calls:
+  // its declaration, and those of its module that it names (interface.hpp).
+  std::vector<Decl> declarations{};
 };
 
 /// `_` where a call of an imported predicate passes an argument: the call

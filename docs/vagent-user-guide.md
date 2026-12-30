@@ -1244,8 +1244,59 @@ whole module, use `as` for an alias, or list selected symbols in parentheses. Mo
 not filesystem paths, public content identities or agent-name literals. A family-wide spelling
 migration is deferred; vagent does not silently rewrite a sibling language's import syntax.
 
-Keep declaration signatures in one place and import their typed events, predicates, questions,
-capacities and goals. A capacity method can be qualified when used capacities have the same method
+Keep declaration signatures in one place and import their typed events, records, predicates,
+questions and capacities:
+
+```vagent
+module shop:protocol
+event Sale { id: Int }
+event Order extends Sale { area: Int }
+capacity Pricing { def price(area: Int): Int requires area > 0 }
+```
+
+Another file imports them:
+
+```text
+module shop:front
+import shop:protocol (Order, Pricing)
+
+skill Flat implements Pricing { def price(area: Int): Int { area * 3 } }
+
+agent Front {
+  uses Pricing
+  install Flat
+  var due: Int := 0
+  on Order as order { due := price(order.area) }
+}
+```
+
+An imported declaration is one of the importing program's own from then on, under the name and with
+the types it has in its module, so the import gives it no other name and no signature. It brings the
+declarations that it names: `Order` above brings `Sale`. A program may import or declare the same
+one twice, and is refused when two of one name differ. Agents that each import `Order` understand
+each other's messages, since an event goes by its name. A goal, a skill, a behavior and an agent
+hold code that belongs to their module, and are not imported.
+
+A `def` may stand outside every agent. It names no field and no `def` of an agent, and every agent,
+behavior and skill of the file can call it, so a module can be definitions alone:
+
+```vagent
+module shop:maths
+def area(width: Int, height: Int): Int { width * height }
+def framed(width: Int, height: Int): Int { area(width + 2, height + 2) }
+```
+
+Such a file declares no agent, so `vagent run` refuses it, and every other module, in any language,
+can import its `def`s. No `def` inside an agent, a behavior or a skill of the file may have the name
+of one outside.
+
+Importing a `def` starts no agent, so nothing of `on Initialize` has run when it is called. The
+fields of its agent hold their starting values, and a computed one, such as
+`var limit: Int := 40 + 2`, is worked out when the first `def` that reads it is called. A `def` that
+calls a method of a capacity is not exported, because only a running agent has the skill installed;
+the import of it is refused with that reason.
+
+A capacity method can be qualified when used capacities have the same method
 name. Native skill bindings use qualified names too, so host and source must agree on the artifact's
 module identity.
 
@@ -1322,8 +1373,9 @@ leaves `first` as it is and answers a view of it, a `Cell` too. A step along `d.
 goes along `d.due`, and one along `d.late` calls the def `lateness` with the cell. `reach` and
 `cells"$seen/+d.next"` follow it, and so does a function of another module that is given the view.
 
-A field may start with one, `var wanted: Cell := { +d.tag: "red" }`, which the agent's first turn
-makes before anything else in it runs. A skill's field may too, and is made when the skill is
+A field may start with one, `var wanted: Cell := { +d.tag: "red" }`, or with any other computed
+value. The agent's first turn makes them, in the order of the fields, before anything else in it
+runs. A skill's field may too, and is made when the skill is
 installed.
 
 The name `d` is kept for dimensions, so no variable, parameter or method can have it.
@@ -2047,7 +2099,7 @@ not infer that a feature executes because its syntax is accepted. In particular,
 neither sends messages nor starts agents, devices, timers or a network listener.
 
 The checker currently handles one source unit at a time. An import of another file needs `--with` or
-`--library` to say where it is, and gives callable exports, not declarations; standard module
+`--library` to say where it is, and gives callable exports and shared declarations; standard module
 aliases/selectors and global goal/plan templates checked in an adopting agent's scope still have
 known checking gaps. Acceptance of those forms is not yet a complete conformance check. See the
 [implementation progress record](../design/vagent-implementation.md) for the remaining work and

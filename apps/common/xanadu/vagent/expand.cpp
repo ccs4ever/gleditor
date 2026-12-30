@@ -135,6 +135,8 @@ private:
     for (auto &decl : decls) {
       owners_[&decl] = owner;
       allDecls_.push_back(&decl);
+      if (owner == nullptr && decl.kind == DeclKind::Method)
+        methods_[nullptr].emplace(decl.name, &decl);
       for (auto &member : decl.members)
         if (member.kind == DeclKind::Method)
           methods_[&decl].emplace(member.name, &member);
@@ -155,11 +157,14 @@ private:
     return std::nullopt;
   }
 
+  // The def that @p name calls in @p owner: its own, or one outside any.
   const Decl *methodOf(const Decl *owner, std::string_view name) const {
-    const auto found = methods_.find(owner);
-    if (found == methods_.end()) return nullptr;
-    const auto method = found->second.find(name);
-    return method == found->second.end() ? nullptr : method->second;
+    for (const Decl *of : {owner, static_cast<const Decl *>(nullptr)})
+      if (const auto found = methods_.find(of); found != methods_.end())
+        if (const auto method = found->second.find(name);
+            method != found->second.end())
+          return method->second;
+    return nullptr;
   }
 
   // The declaration an env scope belongs to — for scopes unrecoverable
@@ -1465,15 +1470,16 @@ private:
   // sibling Decls and every nested Expr address stable (a vector move
   // steals the members buffer, so member-of-member addresses survive).
   void removeTemplates() {
-    const auto sweep = [&](this auto &&sweep, Decl &decl) -> void {
+    const auto sweep = [&](this auto &&sweep,
+                           std::vector<Decl> &decls) -> void {
       std::vector<std::size_t> doomed;
-      for (std::size_t i = 0; i < decl.members.size(); ++i)
-        if (templates_.contains(&decl.members[i])) doomed.push_back(i);
+      for (std::size_t i = 0; i < decls.size(); ++i)
+        if (templates_.contains(&decls[i])) doomed.push_back(i);
       for (auto it = doomed.rbegin(); it != doomed.rend(); ++it)
-        decl.members.erase(decl.members.begin() + static_cast<long>(*it));
-      for (auto &member : decl.members) sweep(member);
+        decls.erase(decls.begin() + static_cast<long>(*it));
+      for (auto &decl : decls) sweep(decl.members);
     };
-    for (auto &decl : program_.declarations) sweep(decl);
+    sweep(program_.declarations);
   }
 
   void residualScan() {

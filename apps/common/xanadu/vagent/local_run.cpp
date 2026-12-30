@@ -203,6 +203,11 @@ compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
   auto artifacts =
       compileArtifacts(source, {}, importing ? &resolver : nullptr);
   if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
+  if (std::ranges::none_of(
+          artifacts->program.declarations,
+          [](const Decl &decl) { return decl.kind == DeclKind::Agent; }))
+    return refused("the program declares no agent to run; another program can "
+                   "import what it declares");
   auto image = lowerProgram(artifacts->program, context.core, context.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return std::unexpected(diagnostics(image.error()));

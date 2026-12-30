@@ -3193,6 +3193,20 @@ kind; declaration kinds and member ownership stay in a `vagent.declarations` pay
 The checker's three-path gate (`X/vagent/checker.cpp:2791-2793`) is deleted only after general
 resolution passes the same diagnostics.
 
+Every `def` of the agent is a Fragment export. A `def` outside every agent is one of the agent's
+too, and a copy of it goes to each skill and behavior that calls it (`X/vagent/desugar.cpp`); a unit
+with no agent gets one, `$defs`, to hold them, which `vagent run` refuses to run. The computed
+starting values of the agent's fields are a `def` of their own, `$start_fields`, which the agent's
+creation calls, and which each `def` that reads such a field calls first when nothing has: an
+importer runs no creation. A `def` that calls a capacity's method is left out with that reason.
+
+Every event, record, predicate, question and capacity is a Data export with an optional
+`vagent.declaration` payload: the declaration as cells (`X/vagent/interface.hpp`), a node for each
+part, with the names of its types and of what it extends. A unit that imports one reads it back,
+with each other declaration of the module that it names, and compiles as if it had declared them
+itself, so it depends on nothing of that module at run time. Goals, skills, behaviors and agents
+carry none, since their code belongs to their module.
+
 **Hand-written projection.** VAgent does not call `exportSymbol`. It mints symbols itself
 (`X/vagent/decls.cpp:116-125`), scans `+d.stdlib` and `+d.symbols` itself, treats the first
 `+d.stdlib` member as its own module (`X/vagent/executor.cpp:226-231`,

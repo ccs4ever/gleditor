@@ -203,17 +203,23 @@ Built compiledVagent(WorkerContext &at, const std::string &path,
       vagent::lowerProgram(artifacts->program, at.core, at.vm, {},
                            &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return told(image.error());
-  // A def that does nothing, or reads a field that has no value, would answer
-  // its caller with nothing. The rest of an agent does not run in the module it
-  // is imported as.
+  // A def that does nothing would answer its caller with nothing. The rest of
+  // an agent does not run in the module it is imported as.
   std::vector<vagent::Diagnostic> gaps;
   for (const auto &gap : image->unlowered)
     if (gap.inDef) gaps.push_back(gap.why);
-  std::ranges::copy(image->unmade, std::back_inserter(gaps));
   if (!gaps.empty()) return told(gaps);
+  for (const auto &def : image->needAgent) {
+    std::erase_if(image->methods,
+                  [&](const auto &method) { return method.first == def.name; });
+    std::erase_if(image->symbols, [&](const vagent::CellRef symbol) {
+      return at.core.arena().textOf(symbol) == def.name;
+    });
+  }
   auto module = vagent::agentModule(at.core, *image);
   if (!module) return std::unexpected(module.error().message);
-  return SourceModule{.module = std::move(*module)};
+  return SourceModule{.module  = std::move(*module),
+                      .leftOut = std::move(image->needAgent)};
 }
 
 Built compiled(WorkerContext &at, const std::string &path,

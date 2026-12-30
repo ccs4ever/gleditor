@@ -10,6 +10,7 @@
 #include <format>
 #include <set>
 
+#include "common/xanadu/vagent/interface.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
@@ -93,9 +94,17 @@ abi::Result<abi::ModuleBuilder> agentModule(VortexCore &core,
     if (methods.contains(name)) continue;
     auto def = builder.addDefinition(symbol);
     if (!def) return std::unexpected(std::move(def.error()));
-    if (auto added = builder.addExport(
-            {.key = name, .kind = abi::SymbolKind::Data, .definition = *def});
-        !added)
+    abi::Export declared{
+        .key = name, .kind = abi::SymbolKind::Data, .definition = *def};
+    if (const auto shared = image.shared.find(name);
+        shared != image.shared.end())
+      declared.payloads.push_back(
+          abi::PayloadBlock{.namespaceId = std::string{kDeclarationPayload},
+                            .version     = kDeclarationPayloadVersion,
+                            .required    = false,
+                            .root        = shared->second,
+                            .opaque      = std::nullopt});
+    if (auto added = builder.addExport(declared); !added)
       return std::unexpected(std::move(added.error()));
   }
 
