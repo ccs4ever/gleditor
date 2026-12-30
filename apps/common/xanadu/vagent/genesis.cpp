@@ -168,7 +168,7 @@ sweepDimensionVocabulary(zigzag::ArenaManifold &arena, VortexCore &core,
   const auto step      = core.dims().step;
   const auto name      = core.dims().name;
   const auto scanRanks = [&](DimRef dim) {
-    if (dim == noCell) return;
+    if (!zigzag::present(dim)) return;
     for (const auto head : zigzag::rankAfter(arena, agentCell, dim))
       for (const auto member : stepChain(arena, head, recipeDim, step))
         if (const auto nameCell = arena.linked(member, name, Posward))
@@ -541,7 +541,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   const auto requireRoot =
       [&](CellRef ref,
           std::string_view which) -> std::expected<void, std::string> {
-    if (ref == noCell || !arena.contains(ref))
+    if (!zigzag::present(ref) || !arena.contains(ref))
       return std::unexpected(
           std::format("genesis (c): {} names no cell of the received "
                       "manifold",
@@ -603,7 +603,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   // OpHandle ref-records on each head, re-verify, re-bind opcodes in vm,
   // ensure presence on d.code, and trip the circuit breaker on failures.
   std::map<CellRef, std::set<CellRef>> preReboundDims;
-  if (out.binds.dims.kindRegistered != noCell &&
+  if (zigzag::present(out.binds.dims.kindRegistered) &&
       arena.contains(roots.agentCell)) {
     std::vector<CellRef> kindRegHeads;
     for (const auto h : zigzag::rankAfter(arena, roots.agentCell,
@@ -762,7 +762,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   std::vector<CellRef> sweep;
   std::set<CellRef> sweepSeen;
   const auto addSweep = [&](CellRef head) {
-    if (head != noCell && arena.contains(head) &&
+    if (zigzag::present(head) && arena.contains(head) &&
         sweepSeen.insert(head).second) {
       sweep.push_back(head);
     }
@@ -771,7 +771,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
        zigzag::rankAfter(arena, roots.agentCell, binds->dims.code)) {
     addSweep(head);
   }
-  if (binds->dims.kindRegistered != noCell) {
+  if (zigzag::present(binds->dims.kindRegistered)) {
     for (const auto head : zigzag::rankAfter(arena, roots.agentCell,
                                              binds->dims.kindRegistered)) {
       addSweep(head);

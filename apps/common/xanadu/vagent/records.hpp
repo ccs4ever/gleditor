@@ -530,7 +530,7 @@ clauseOwnerCell(zigzag::ArenaManifold &arena, DimRef holder, CellRef clause,
 [[nodiscard]] inline std::optional<CellRef>
 memberDirectoryOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
                   DimRef agents, CellRef member) {
-  if (member == zigzag::noCell) return std::nullopt;
+  if (!zigzag::present(member)) return std::nullopt;
   for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs))
     for (const CellRef m : zigzag::rankAfter(arena, dir, agents))
       if (m == member) return dir;
@@ -561,7 +561,7 @@ agentModuleCellOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
 [[nodiscard]] inline std::optional<CellRef>
 agentTypeCellOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
                 DimRef agents, CellRef member) {
-  if (member == zigzag::noCell) return std::nullopt;
+  if (!zigzag::present(member)) return std::nullopt;
   const auto nameEdge = arena.linked(member, core.dims().name, Posward);
   if (!nameEdge) return std::nullopt;
   const auto wanted = arena.textOf(*nameEdge);

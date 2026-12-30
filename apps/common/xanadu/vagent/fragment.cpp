@@ -51,16 +51,16 @@ CellRef recordOn(zigzag::ArenaManifold &arena, CellRef owner, DimRef fieldDim,
 
 struct Chain {
   zigzag::ArenaManifold *arena;
-  CellRef first{zigzag::noCell};
-  CellRef tail{zigzag::noCell};
+  std::optional<CellRef> first;
+  CellRef tail{};
   void push(CellRef host, DimRef firstDim, DimRef stepDim, CellRef cell) {
-    if (first == zigzag::noCell)
+    if (!first)
       zigzag::expectWritten(
           arena->link(host, firstDim, zigzag::DimVector::POS, cell));
     else
       zigzag::expectWritten(
           arena->link(tail, stepDim, zigzag::DimVector::POS, cell));
-    first = first == zigzag::noCell ? cell : first;
+    if (!first) first = cell;
     tail  = cell;
   }
 };
@@ -79,7 +79,7 @@ struct RecordEmitter {
   std::unordered_set<CellRef> internal;
   Chain refs;
   Chain recipe;
-  CellRef head{zigzag::noCell};
+  CellRef head{};
 
   // A NAME-record in +d.refs: +d.name→name, +d.grab→role. A nameless ref is
   // a reference cell, which promote relocates by what it names, so it takes
@@ -340,16 +340,16 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // d.fragment-param records above (VAgent's full signature) carry it.
     const auto callerBindable = std::span{effectiveParams}.first(
         effectiveParams.size() - (ownerSlot ? 1 : 0));
-    CellRef paramTail = zigzag::noCell;
+    std::optional<CellRef> paramTail;
     for (const auto &parameter : callerBindable) {
       const auto cell = aCell(arena.makeCell());
       aLink(cell, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
       aLink(cell, dims.values, aCell(arena.makeCell(typeName(parameter.type))),
             "d.values");
-      if (paramTail == zigzag::noCell)
+      if (!paramTail)
         aLink(descriptor, dims.grab, cell, "d.grab");
       else
-        aLink(paramTail, dims.step, cell, "d.step");
+        aLink(*paramTail, dims.step, cell, "d.step");
       paramTail = cell;
     }
 
@@ -481,15 +481,15 @@ CellRef writeProgramImage(VortexCore &core, std::span<const CellRef> ops,
   recordOn(arena, image, fields.imageFloor, dims.values,
            arena.makeScalarCell(static_cast<std::int64_t>(floor)));
   const auto opsHead = arena.makeCell();
-  CellRef tail       = zigzag::noCell;
+  std::optional<CellRef> tail;
   for (const auto op : ops) {
     const auto cell = zigzag::vortex::makeReferenceCell(
         arena, zigzag::vortex::CellReference{op});
-    if (tail == zigzag::noCell)
+    if (!tail)
       zigzag::expectWritten(
           arena.link(opsHead, dims.step, DimVector::POS, cell));
     else
-      zigzag::expectWritten(arena.link(tail, dims.step, DimVector::POS, cell));
+      zigzag::expectWritten(arena.link(*tail, dims.step, DimVector::POS, cell));
     tail = cell;
   }
   recordOn(arena, image, fields.imageOps, dims.values, opsHead);

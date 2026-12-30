@@ -40,7 +40,6 @@ using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
 using zigzag::Negward;
-using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
@@ -67,35 +66,35 @@ enum class DeclDisposition : std::uint8_t { Lower, Stub, Refuse };
 inline constexpr std::string_view kUnnamedModulePath = "vagent:main";
 
 // The roots genesis (c) binds on, plus the emission inventory tests
-// inspect. `agentCell` stays noCell when the program declares no agent.
+// inspect. `agentCell` stays unset (zero) when the program declares no agent.
 // Lowering writes no cell on home: the declaration table and the agent
 // are module cells, and the runner registers an image of them
 // (module.hpp).
 struct LoweredImage {
-  CellRef programRoot{noCell};
+  CellRef programRoot{};
   /// The module path: the source unit's `module` header, or
   /// kUnnamedModulePath.
   std::string path;
   /// The declaration table: the payload root of the module's
   /// `vagent.declarations` block, whose `+d.decl` rank holds every
   /// declaration symbol and whose `+d.holder` names the agent.
-  CellRef declarations{noCell};
+  CellRef declarations{};
   /// The module cell a member's binds.ownModule reads: the declaration
   /// table, which the runner registers as the module's image.
-  CellRef ownModule{noCell};
+  CellRef ownModule{};
   // `agentCell` is the *primary* agent — the first `agent` decl, which
   // genesis binds as the actor's self and every external consumer
   // (executor, ImageSpawner, the test suite) reads. `agents` is the
   // full declared-agent set in declaration order, chained on
   // `+d.agents` from the primary. A single-agent program has
   // agents == {agentCell}.
-  CellRef agentCell{noCell};
+  CellRef agentCell{};
   std::vector<CellRef> agents;
   /// The Initializer's status op (module.hpp).
-  CellRef initializer{noCell};
+  CellRef initializer{};
   /// The finalizeProgramImage-shaped record of `ops`, filed on the
   /// declaration table as `imageRecord`.
-  CellRef imageRecord{noCell};
+  CellRef imageRecord{};
   /// The paths the source unit imports.
   std::vector<std::string> imports;
   /// The LinkedCalls its bodies make to module imports (OAF-23), which

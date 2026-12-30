@@ -83,9 +83,9 @@ inline constexpr std::string_view kParentPeerDimName = "d.parent-peer";
 /// dimension minted under a live mark rolls back with it.
 struct StepMarks {
   std::array<DimRef, kHostVerbCount> verbs{};
-  DimRef varSlot{noCell};
-  DimRef predicate{noCell};
-  DimRef parentPeer{noCell};
+  DimRef varSlot{};
+  DimRef predicate{};
+  DimRef parentPeer{};
 
   [[nodiscard]] static StepMarks resolve(VortexCore &core) {
     StepMarks marks;

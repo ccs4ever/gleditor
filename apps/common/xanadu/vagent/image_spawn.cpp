@@ -17,17 +17,16 @@ namespace {
 
 using zigzag::CellRef;
 using zigzag::DimRef;
-using zigzag::noCell;
 
 /// The promoted twin of @p root: base cells map to themselves (promote
 /// never mints them), ephemeral roots must appear in Promoted's parallel
 /// vectors or the image cannot name its own root on the fold.
-[[nodiscard]] CellRef twinOfRoot(const zigzag::Promoted &promoted,
-                                 const CellRef root) {
+[[nodiscard]] std::optional<CellRef>
+twinOfRoot(const zigzag::Promoted &promoted, const CellRef root) {
   if (!zigzag::isEphemeral(root)) return root;
   for (std::size_t i = 0; i < promoted.arena.size(); ++i)
     if (promoted.arena[i] == root) return promoted.cells[i];
-  return noCell;
+  return std::nullopt;
 }
 
 } // namespace
@@ -94,7 +93,7 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
     const CellRef agent, const mesh::ActorGrant &parentGrant,
     const mesh::ActorPid &parentPid, std::string_view requestId) {
   auto &arena = parentCtx.arena;
-  if (root == noCell || !arena.contains(root)) {
+  if (!zigzag::present(root) || !arena.contains(root)) {
     return std::unexpected(mesh::ActorError::InvalidMessage);
   }
   if (!parentGrant.mayPromote) {
@@ -121,7 +120,7 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
   // The record sits on the module's declaration table (lowerProgram files
   // it there); an image the runtime seeded may carry it on the root.
   auto rec = varsRecord(arena, core, root, "imageRecord", false);
-  if (!rec && agent != noCell)
+  if (!rec && zigzag::present(agent))
     if (const auto table = agentDeclarations(arena, core, agent))
       rec = varsRecord(arena, core, *table, "imageRecord", false);
   if (rec) {
@@ -177,13 +176,13 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
     return std::unexpected(mesh::ActorError::ExecutionFailed);
   }
   const auto version     = promoted->version;
-  const CellRef twinRoot = twinOfRoot(*promoted, root);
-  if (twinRoot == noCell) {
+  const auto twinRoot    = twinOfRoot(*promoted, root);
+  if (!twinRoot) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);
   }
   const auto fold = cachedFold(version);
   return admit(std::string{kImageProgramRefPrefix} + version.str() + ":" +
-                   std::to_string(twinRoot),
+                   std::to_string(*twinRoot),
                fold, parentGrant, parentPid, requestId);
 }
 

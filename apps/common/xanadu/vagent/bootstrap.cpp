@@ -18,7 +18,6 @@ namespace {
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
-using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::VortexCore;
@@ -125,7 +124,7 @@ struct FragmentApparatusBuilder {
           track(arena.makeScalarCell(static_cast<std::int64_t>(params.size()))),
           fragmentArityDimensionName);
 
-    CellRef paramTail = noCell;
+    std::optional<CellRef> paramTail;
     for (const auto &[pName, pType] : params) {
       const auto rec = field(fdims.param, track(arena.makeCell(pType)),
                              fragmentParamDimensionName);
@@ -136,10 +135,10 @@ struct FragmentApparatusBuilder {
       link(pChainCell, valuesDim, false, track(arena.makeCell(pType)),
            "d.values");
 
-      if (paramTail == noCell) {
+      if (!paramTail) {
         link(descriptor, grabDim, false, pChainCell, "d.grab");
       } else {
-        link(paramTail, stepDim, false, pChainCell, "d.step");
+        link(*paramTail, stepDim, false, pChainCell, "d.step");
       }
       paramTail = pChainCell;
     }

@@ -17048,14 +17048,14 @@ agent Transport {
 
   auto &arena = driver.context().arena;
 
-  // Scalar results stay literal: resultCell stays noCell and `result`
+  // Scalar results stay literal: resultCell stays empty and `result`
   // carries the value itself, not a position.
   const auto asInt = driver.invoke("std:test:transport", "as_int",
                                    {CellValue{std::int64_t{41}}});
   ASSERT_EQ(asInt.refusal, StageInvoke::Refusal::None) << asInt.detail;
   ASSERT_TRUE(asInt.result.has_value());
   EXPECT_EQ(*asInt.result, CellValue(std::int64_t{42}));
-  EXPECT_EQ(asInt.resultCell, zigzag::noCell);
+  EXPECT_FALSE(asInt.resultCell);
 
   // A comparison yields its right operand: `0 < x` answers x.
   const auto asPos = driver.invoke("std:test:transport", "as_pos",
@@ -17063,13 +17063,13 @@ agent Transport {
   ASSERT_EQ(asPos.refusal, StageInvoke::Refusal::None) << asPos.detail;
   ASSERT_TRUE(asPos.result.has_value());
   EXPECT_EQ(*asPos.result, CellValue(std::int64_t{1}));
-  EXPECT_EQ(asPos.resultCell, zigzag::noCell);
+  EXPECT_FALSE(asPos.resultCell);
 
   const auto asStr = driver.invoke("std:test:transport", "as_str", {});
   ASSERT_EQ(asStr.refusal, StageInvoke::Refusal::None) << asStr.detail;
   ASSERT_TRUE(asStr.result.has_value());
   EXPECT_EQ(*asStr.result, CellValue(std::string{"hi"}));
-  EXPECT_EQ(asStr.resultCell, zigzag::noCell);
+  EXPECT_FALSE(asStr.resultCell);
 
   // A ref-typed result: `result` carries a typed reference to the produced
   // cell and `resultCell` names the same cell — a real arena cell the
@@ -17080,9 +17080,9 @@ agent Transport {
   const auto *listRef =
       std::get_if<zigzag::vortex::CellReference>(&*asList.result);
   ASSERT_NE(listRef, nullptr);
-  EXPECT_NE(asList.resultCell, zigzag::noCell);
+  EXPECT_TRUE(asList.resultCell);
   EXPECT_EQ(asList.resultCell, listRef->cell);
-  EXPECT_TRUE(arena.contains(asList.resultCell))
+  EXPECT_TRUE(arena.contains(*asList.resultCell))
       << "structured result did not surface as a live arena cell";
 }
 
@@ -17103,7 +17103,7 @@ agent Sequences {
 }
 )vagent"));
   auto &arena       = driver.context().arena;
-  const auto intsOf = [&](zigzag::CellRef head) {
+  const auto intsOf = [&](std::optional<zigzag::CellRef> head) {
     std::vector<std::int64_t> out;
     for (const CellRef e : driver.sequenceElements(head))
       out.push_back(arena.asInt64(e).value_or(-1));
@@ -17160,8 +17160,8 @@ agent HostSeq {
 
   const auto rng = driver.invoke("std:test:hostseq", "rng", {});
   ASSERT_EQ(rng.refusal, StageInvoke::Refusal::None) << rng.detail;
-  ASSERT_NE(rng.resultCell, zigzag::noCell);
-  EXPECT_TRUE(arena.contains(rng.resultCell));
+  ASSERT_TRUE(rng.resultCell);
+  EXPECT_TRUE(arena.contains(*rng.resultCell));
   std::vector<std::int64_t> values;
   for (const CellRef e : driver.sequenceElements(rng.resultCell))
     values.push_back(arena.asInt64(e).value_or(-1));
@@ -17169,7 +17169,7 @@ agent HostSeq {
 
   const auto keys = driver.invoke("std:test:hostseq", "mapkeys", {});
   ASSERT_EQ(keys.refusal, StageInvoke::Refusal::None) << keys.detail;
-  ASSERT_NE(keys.resultCell, zigzag::noCell);
+  ASSERT_TRUE(keys.resultCell);
   std::vector<std::string> names;
   for (const CellRef e : driver.sequenceElements(keys.resultCell))
     names.push_back(arena.textOf(e));
@@ -17205,16 +17205,16 @@ agent Maps {
 
   const auto scores = driver.invoke("std:test:maps", "scores", {});
   ASSERT_EQ(scores.refusal, StageInvoke::Refusal::None) << scores.detail;
-  ASSERT_NE(scores.resultCell, zigzag::noCell);
+  ASSERT_TRUE(scores.resultCell);
   const auto entries = driver.mapEntries(scores.resultCell);
   ASSERT_EQ(entries.size(), 3u);
   // Sorted by key — the AVL's in-order step rank, matching mapKeys.
   EXPECT_EQ(strOf(entries[0].key), "alpha");
-  EXPECT_EQ(intOf(entries[0].value), 1);
+  EXPECT_EQ(intOf(*entries[0].value), 1);
   EXPECT_EQ(strOf(entries[1].key), "beta");
-  EXPECT_EQ(intOf(entries[1].value), 2);
+  EXPECT_EQ(intOf(*entries[1].value), 2);
   EXPECT_EQ(strOf(entries[2].key), "gamma");
-  EXPECT_EQ(intOf(entries[2].value), 3);
+  EXPECT_EQ(intOf(*entries[2].value), 3);
 
   // `Map {}` is a bare createMap cell — no step rank, so no entries.
   const auto empty = driver.invoke("std:test:maps", "empty", {});

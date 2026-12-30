@@ -110,13 +110,10 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // else discovered: R12's fiat reads home and dimsDim off the band's
   // first two positions, and the d.dims rank is the one rank promote's
   // discovery walk skips outright.
-  const auto dimNamed = [&](std::string_view name) {
-    return findDimensionByName(arena, name).value_or(zigzag::noCell);
-  };
-  const auto dimsDim = dimNamed("d.dims");
+  const auto dimsDim = findDimensionByName(arena, "d.dims");
 
   std::vector<zigzag::CellRef> extra;
-  if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
+  if (dimsDim) extra.push_back(*dimsDim);
 
   // An operand slot, a scope arm and an image-record op are reference cells
   // that no marker vouches for: promote is told, so it follows each to what it

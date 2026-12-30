@@ -62,12 +62,12 @@ struct StageInvoke {
   /// The produced value's arena cell when the def's declared result type
   /// is ref-typed (Cell/List/Tuple/Map/structured) — `result` then
   /// carries this cell's position as an int64, the same channel
-  /// `member:call`'s `refTypedResult` reads. `noCell` for scalar results
+  /// `member:call`'s `refTypedResult` reads. Empty for scalar results
   /// and a bare-`none` position-0 store. An `Opt` `none` still surfaces
   /// its canonical `core.noneCell()` sentinel — the same check
-  /// `#OPT_IS_SOME` makes — so `resultCell != noCell` means "a cell was
+  /// `#OPT_IS_SOME` makes — so a set `resultCell` means "a cell was
   /// produced", with noneCell marking the explicitly-empty case.
-  zigzag::CellRef resultCell{zigzag::noCell};
+  std::optional<zigzag::CellRef> resultCell;
   std::string detail;
 };
 
@@ -91,8 +91,8 @@ struct LexToken {
 /// is its `+d.values` target. Both stay cells so a ref-typed payload keeps
 /// the int64-position convention `resultCell` uses one rank down.
 struct MapEntry {
-  zigzag::CellRef key{zigzag::noCell};
-  zigzag::CellRef value{zigzag::noCell};
+  zigzag::CellRef key{};
+  std::optional<zigzag::CellRef> value;
 };
 
 class StagedDriver {
@@ -232,10 +232,10 @@ public:
   /// `.` functor and the other two by the presence of a `+d.grab` rank.
   /// Elements are returned as cells: a scalar element reads through
   /// `arena.asInt64`/`textOf`, a nested collection through its own head.
-  /// Empty for `noCell`, a non-sequence head, or the canonical empty list
+  /// Empty for no cell, a non-sequence head, or the canonical empty list
   /// (which carries neither shape).
   [[nodiscard]] std::vector<zigzag::CellRef>
-  sequenceElements(zigzag::CellRef head) const;
+  sequenceElements(std::optional<zigzag::CellRef> head) const;
 
   /// The entries of a `Map` product — the sorted AVL `std:map`/`Map{…}`
   /// literals build. `mapRoot +d.step` ranks every key node in order (the
@@ -243,8 +243,9 @@ public:
   /// the in-order chain) while `+d.grab` names only the tree root. Each
   /// node IS its key — `core.render` reads it — and `node +d.values`
   /// names the value cell. Sorted order, matching `mapKeys`. Empty for
-  /// `noCell`, a non-map head, or the canonical empty map (no step rank).
-  [[nodiscard]] std::vector<MapEntry> mapEntries(zigzag::CellRef mapRoot) const;
+  /// no cell, a non-map head, or the canonical empty map (no step rank).
+  [[nodiscard]] std::vector<MapEntry>
+  mapEntries(std::optional<zigzag::CellRef> mapRoot) const;
 
 private:
   /// invoke() inside an arena mark that is released afterwards — for the
