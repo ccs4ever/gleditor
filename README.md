@@ -129,7 +129,8 @@ metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`), whil
 compatibility). `vagent run` defaults to `--engine=runtime` — compiling an agent, `.vnprog`, or
 `.vnpkg` onto a local actor mesh (`--agent`, `--arg`, `--send`, `--advance`) — and accepts
 `--engine=lineage` to seed a fresh local lineage and drive the single-node `MeshActorRuntime` +
-`VagentAdapter` metaprogramming runner until quiescence. Additional subcommands cover concurrent
+`VagentAdapter` metaprogramming runner until quiescence, which is the default when `--with`,
+`--library` or `--grant` names modules for it. Additional subcommands cover concurrent
 cluster nodes (`vagent node`), multi-target packaging (`vagent package` and
 `vagent package inspect`), sandboxed native modules and authority ledgers
 (`vagent native seal|approve|withdraw`), and the interactive terminal dashboard (`vagent tui`).

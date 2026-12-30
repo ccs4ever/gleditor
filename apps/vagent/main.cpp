@@ -1115,8 +1115,18 @@ int runRun(const argparse::ArgumentParser &command,
            const xanadu::EngineLimits &limits,
            const std::vector<std::string> &scriptArgs,
            const xanadu::ModuleOptions &moduleOptions) {
-  const auto path   = command.get<std::string>("file");
-  const auto engine = command.get<std::string>("--engine");
+  const auto path = command.get<std::string>("file");
+  // Only the lineage runner loads the modules that these options name.
+  const bool usesModules = !moduleOptions.files.empty() ||
+                           !moduleOptions.libraries.empty() ||
+                           !moduleOptions.grants.empty();
+  const auto engine = command.present<std::string>("--engine")
+                          .value_or(usesModules ? "lineage" : "runtime");
+  if (usesModules && engine != "lineage") {
+    std::cerr << "vagent: --with, --library and --grant need "
+                 "--engine=lineage\n";
+    return exitUsage;
+  }
   if (engine == "lineage") {
     std::vector<SendSpec> sends;
     for (const auto &send : command.get<std::vector<std::string>>("--send")) {
@@ -1954,8 +1964,8 @@ int main(int argc, char **argv) {
       "runner (--engine=lineage)");
   runCommand.add_argument("file").help("vagent source file");
   runCommand.add_argument("--engine")
-      .help("execution engine: runtime (default) or lineage")
-      .default_value(std::string("runtime"));
+      .help("execution engine: runtime (default) or lineage, which is the "
+            "default with --with, --library or --grant");
   runCommand.add_argument("--agent")
       .help("agent type to start")
       .default_value(std::string{});
