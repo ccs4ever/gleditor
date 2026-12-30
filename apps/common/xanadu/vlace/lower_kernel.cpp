@@ -325,7 +325,7 @@ struct FrameBuild {
 enum class Phase : std::uint8_t { Declared, Lowering, Ready, Failed };
 
 struct TopLevel {
-  CellRef cell; ///< the global thunk cell
+  std::optional<CellRef> cell; ///< the global thunk cell; none when linked
   Phase phase{Phase::Declared};
   std::shared_ptr<DeclCopy> decl;
   std::optional<EvalError> failure;
@@ -1778,7 +1778,7 @@ Lowered<void> materialize(LowerContext &ctx, TopLevel &entry) {
       return internalError("a top-level value captured a local", decl.loc);
     const auto code = sub.vm().makeClosureValue(built->descriptor, noCaptures);
     if (!code) return internalError("closure: " + code.error().message);
-    return linkThunkTo(sub, entry.cell, *code);
+    return linkThunkTo(sub, *entry.cell, *code);
   }
   auto built = buildLambdaClosure(sub, decl.params, 0, *decl.body, decl.loc);
   if (!built) return std::unexpected(built.error());
@@ -1792,9 +1792,9 @@ Lowered<void> materialize(LowerContext &ctx, TopLevel &entry) {
   const std::vector<std::vector<CellRef>> boxed{{*function}};
   const auto memo = sub.vm().makeClosureValue(*box, boxed);
   if (!memo) return internalError("closure: " + memo.error().message);
-  sub.core().writeValue(entry.cell, 0, std::nullopt, CellValue{thunkDone});
+  sub.core().writeValue(*entry.cell, 0, std::nullopt, CellValue{thunkDone});
   entry.function = *function;
-  return linkThunkTo(sub, entry.cell, *memo);
+  return linkThunkTo(sub, *entry.cell, *memo);
 }
 
 } // namespace
@@ -1848,7 +1848,7 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     // A module's value is a thunk its first force writes, so a module build
     // reads the instance's own copy of it, never the published template.
     if (use && entry.constant && buildingModule(ctx)) {
-      const CellRef value = entry.cell;
+      const CellRef value = *entry.cell;
       const auto ref      = ctx.core().makeReference(value);
       if (!ref)
         return Lowered<Operand>(internalError("a value has no reference"));
@@ -1861,7 +1861,7 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
         return Lowered<Operand>(Operand(value, Evaluation::Unknown));
       });
     }
-    return Operand(entry.cell, Evaluation::Unknown);
+    return Operand(*entry.cell, Evaluation::Unknown);
   }
 }
 
@@ -1918,7 +1918,10 @@ Lowered<CellRef> exportValueTemplate(LowerContext &ctx,
   if (entry.function)
     return fail(CompileError::NotExportable,
                 "'" + std::string(name) + "' is a function", loc);
-  return entry.cell;
+  if (!entry.cell)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) + "' is a linked import", loc);
+  return *entry.cell;
 }
 
 Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
@@ -1940,7 +1943,7 @@ Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
                 loc);
   if (auto built = topLevelOperand(ctx, name, false); built && !*built)
     return std::unexpected(built->error());
-  return top.at(std::string(name)).cell;
+  return *top.at(std::string(name)).cell;
 }
 
 Lowered<CellRef> exportFunctionValue(LowerContext &ctx,
@@ -2791,7 +2794,7 @@ void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
 
 void bindLinkedTopLevel(LowerContext &ctx, std::string name, LinkedUse use) {
   kernel(ctx).top.insert_or_assign(std::move(name),
-                                   TopLevel{.cell     = zigzag::noCell,
+                                   TopLevel{.cell     = std::nullopt,
                                             .phase    = Phase::Ready,
                                             .decl     = nullptr,
                                             .failure  = std::nullopt,

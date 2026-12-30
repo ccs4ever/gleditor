@@ -61,12 +61,9 @@
 13 apps/common/xanadu/vagent/staged_driver.cpp
 3 apps/common/xanadu/vagent/staged_driver.hpp
 3 apps/common/xanadu/vagent/step_marks.hpp
-5 apps/common/xanadu/vicon/compiler.hpp
 8 apps/common/xanadu/view/transductive_view.cpp
 3 apps/common/xanadu/view/view_manifold.cpp
 1 apps/common/xanadu/view/view_manifold.hpp
-1 apps/common/xanadu/vlace/lower_kernel.cpp
-1 apps/common/xanadu/vlace/lower_modules.cpp
 18 apps/common/xanadu/vortex/epistemic_op_emitter.hpp
 1 apps/common/xanadu/vortex/function_value.hpp
 12 apps/common/xanadu/vortex/kept_term.cpp
@@ -100,13 +97,6 @@
 6 apps/common/xanadu/vortex/vortex_streams.cpp
 17 apps/common/xanadu/vortex/vortex_vm.cpp
 11 apps/common/xanadu/vortex/vortex_vm.hpp
-2 apps/common/xanadu/vpl/compile_module.cpp
-1 apps/common/xanadu/vpl/compiler.hpp
-9 apps/common/xanadu/vpl/lower_import.cpp
-2 apps/common/xanadu/vprolog/compiler.cpp
-1 apps/common/xanadu/vql/compile_import.cpp
-1 apps/common/xanadu/vql/contract_executor.cpp
-1 apps/common/xanadu/vql/vql_engine.cpp
 1 apps/common/xanadu/zigzag/dimension_registry.cpp
 1 apps/common/xanadu/zigzag/presentation_surface.hpp
 1 apps/common/xanadu/zigzag/query_scalar.cpp

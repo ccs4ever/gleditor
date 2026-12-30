@@ -440,7 +440,7 @@ emitForeignCall(lower::LowerContext &ctx, const std::string &name,
   const bool linked = (state.building && !foreign.target.local) || plainImage;
   const auto linkedKind =
       each ? OpcodeKind::LinkedCallEach : OpcodeKind::LinkedCall;
-  CellRef holder = zigzag::noCell;
+  CellRef holder;
   if (plainImage) {
     auto site = abi::plainImageLink(ctx.vm(), foreign.target);
     if (!site)
