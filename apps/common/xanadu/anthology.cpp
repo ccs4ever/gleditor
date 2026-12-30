@@ -14,7 +14,7 @@ namespace xanadu {
 std::optional<AnthologyMember>
 readAnthologyMember(const zigzag::Manifold &manifold, const Store &store,
                     const zigzag::CellRef cell) {
-  if (zigzag::noCell == cell || !manifold.contains(cell)) {
+  if (!manifold.contains(cell)) {
     return std::nullopt;
   }
 
@@ -62,7 +62,7 @@ void forEachAnthologyMember(
     const zigzag::Manifold &manifold, const Store &store,
     const zigzag::CellRef root,
     gleditor::cpp26::function_ref<bool(const AnthologyMember &)> visitor) {
-  if (zigzag::noCell == root || !manifold.contains(root)) {
+  if (!manifold.contains(root)) {
     return;
   }
 

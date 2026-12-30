@@ -100,7 +100,7 @@ bool isCellRelocationHandle(const zigzag::Manifold &manifold,
   if (manifold.valueKindOf(handle) != ValueKind::OpHandle) return false;
   return std::ranges::any_of(
       manifold.dimensionsOf(handle), [&](const auto &edge) {
-        return edge.pos != zigzag::noCell &&
+        return edge.neighbor(zigzag::DimVector::POS).has_value() &&
                manifold.textOf(edge.dim, reader) == cellRelocationDimension &&
                manifold.textOf(edge.pos, reader) == cellRelocationMarker;
       });
@@ -110,7 +110,7 @@ bool isCellRelocationHandle(const zigzag::ArenaManifold &arena,
                             zigzag::CellRef handle) {
   if (arena.valueKindOf(handle) != ValueKind::OpHandle) return false;
   return std::ranges::any_of(arena.dimensionsOf(handle), [&](const auto &edge) {
-    return edge.pos != zigzag::noCell &&
+    return edge.neighbor(zigzag::DimVector::POS).has_value() &&
            arena.textOf(edge.dim) == cellRelocationDimension &&
            arena.textOf(edge.pos) == cellRelocationMarker;
   });

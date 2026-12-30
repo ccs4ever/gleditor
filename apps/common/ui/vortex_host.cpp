@@ -277,14 +277,12 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   if (macroIt != macroRegistry_.end()) {
     auto target = navigatePath(macroIt->second, focusCell);
     if (target.has_value()) {
-      if (const auto cell = gleditor::fromSentinel<zigzag::noCell>(*target)) {
-        newFocusOut = *cell;
-        return true;
-      }
+      newFocusOut = target;
+      return true;
     }
     auto res = executeScript(macroIt->second, focusCell);
     if (res.success && !res.affectedCells.empty()) {
-      newFocusOut = gleditor::fromSentinel<noCell>(res.affectedCells.back());
+      newFocusOut = zigzag::present(res.affectedCells.back());
     }
     return res.success;
   }
@@ -294,8 +292,7 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     customIt = customActionRoutines_.find(std::string(canonical));
   }
   if (customIt != customActionRoutines_.end()) {
-    if (const auto routineCell =
-            gleditor::fromSentinel<zigzag::noCell>(customIt->second)) {
+    if (const auto routineCell = zigzag::present(customIt->second)) {
       CellRef cursor = primary_.vm.spawnCursor(*routineCell, actionName);
       if (const auto ran = primary_.vm.run(cursor, 1000); !ran.success) {
         GLEDITOR_LOG_WARN("vortex.host", "action {} failed: {}", actionName,
@@ -311,7 +308,7 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   }
 
   if (actionName == "jump-home" || canonical == "std:nav/jump_home") {
-    newFocusOut = gleditor::fromSentinel<noCell>(primary_.core.home());
+    newFocusOut = zigzag::present(primary_.core.home());
     return true;
   }
 
@@ -860,7 +857,7 @@ VortexHost::cloneSymbolToChain(std::string_view symbolPath,
   // spelled like one never was.
   if (const auto row = opcodeInfoLabelled(symbolPath)) {
     const CellRef op = primary_.vm.mintOpcode(row->kind, symbolPath);
-    if (targetCell != noCell && primary_.arena.contains(targetCell)) {
+    if (primary_.arena.contains(targetCell)) {
       primary_.core.setLink(targetCell, primary_.core.dims().step,
                             DimVector::POS, op);
     }
@@ -880,7 +877,7 @@ xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
     return result;
   }
 
-  if (targetCell != noCell && primary_.arena.contains(targetCell)) {
+  if (primary_.arena.contains(targetCell)) {
     const DimRef dim = resolveDimRef(attachDimension);
     primary_.core.setLink(targetCell, dim, dir, *result.entryOpcode);
   }
@@ -919,10 +916,9 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
                                     std::string_view attachDimension,
                                     DimVector dir, xanadu::Store &store,
                                     const xanadu::MicroversionId &parent) {
-  if (entryOpcode == noCell || !primary_.arena.contains(entryOpcode)) {
+  if (!primary_.arena.contains(entryOpcode)) {
     return std::unexpected(MissingEntryOpcode{
-        .entry = entryOpcode == noCell ? std::nullopt
-                                       : std::optional<CellRef>{entryOpcode}});
+        .entry = zigzag::present(entryOpcode)});
   }
 
   // An operand slot is a reference cell naming its operand, which no link
@@ -965,7 +961,7 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
     return std::unexpected(promoted.error());
   }
   if (promoted->cells.empty()) return std::unexpected(NothingPromoted{});
-  if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {
+  if (zigzag::present(persistentTarget)) {
     auto manifold     = store.rebuildManifold(promoted->version);
     const auto attach = zigzag::DimensionRegistry::instance().getOrCreate(
         store, promoted->version, manifold, attachDimension);
@@ -1100,8 +1096,10 @@ VortexHost::navigatePath(std::string_view pathExpr,
       return std::nullopt;
     }
     const auto &results = *execution;
-    if (!results.empty() && results.front() != noCell) {
-      return results.front();
+    if (!results.empty()) {
+      if (const auto first = zigzag::present(results.front())) {
+        return first;
+      }
     }
   } catch (const std::exception &err) {
     std::cerr << "VortexHost::navigatePath error: " << err.what() << "\n";

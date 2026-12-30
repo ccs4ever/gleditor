@@ -38,7 +38,7 @@ struct PublishedVocabulary {
 struct VocabularyReleaseResult {
   MicroversionId version;
   PublishedVocabulary vocabulary;
-  zigzag::CellRef releaseCell{zigzag::noCell};
+  zigzag::CellRef releaseCell;
 };
 
 /**
@@ -72,7 +72,7 @@ adoptVocabulary(Store &localStore, const MicroversionId &parent,
  */
 struct AdoptedDimension {
   MicroversionId version;
-  zigzag::DimRef local{zigzag::noCell};
+  zigzag::DimRef local;
 };
 
 /**

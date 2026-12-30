@@ -1100,15 +1100,14 @@ struct SettingEntry {
   std::string notes;
   SettingSchema schema;
   SettingValue value;
-  zigzag::CellRef nameCell{zigzag::noCell};
-  zigzag::CellRef cloneCell{zigzag::noCell};
+  zigzag::CellRef nameCell;
   bool isValid{true};
   std::string validationError;
 };
 
 struct SettingGroup {
   std::string name;
-  zigzag::CellRef groupCell{zigzag::noCell};
+  zigzag::CellRef groupCell;
   std::vector<std::string> memberSettingNames;
   std::vector<SettingGroup> childSubgroups;
 };

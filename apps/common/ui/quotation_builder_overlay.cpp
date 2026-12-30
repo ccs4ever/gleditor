@@ -163,7 +163,7 @@ QuotationBuilderOverlay::selectStore(const std::size_t index) {
   }
 
   if (candidateRootCells_.empty()) {
-    candidateRootCells_.emplace_back(zigzag::noCell, "(empty)");
+    candidateRootCells_.emplace_back(std::nullopt, "(empty)");
   }
 
   // Available foreign dimensions
@@ -190,8 +190,7 @@ QuotationBuilderOverlay::selectRootCell(const std::size_t index) {
   }
   selectedRootCellIndex_ = index;
   const auto rootCell    = candidateRootCells_[index].first;
-  builder_.setRootCell(rootCell == zigzag::noCell ? std::nullopt
-                                                  : std::optional{rootCell});
+  builder_.setRootCell(rootCell);
   recomputePreview();
   return this;
 }
@@ -292,7 +291,7 @@ bool QuotationBuilderOverlay::commitQuotation() {
 
   const auto fold          = st.rebuildManifold(curVersion);
   auto dimLocal            = fold.dimensionNamed(localDimName_, st);
-  zigzag::DimRef targetDim = zigzag::noCell;
+  zigzag::DimRef targetDim;
   MicroversionId baseVer   = curVersion;
 
   if (!dimLocal) {
@@ -326,9 +325,9 @@ ui::WidgetId QuotationBuilderOverlay::allocate() {
   return nextId_++;
 }
 ui::WidgetId QuotationBuilderOverlay::contentId(std::string_view name,
-                                                zigzag::CellRef ref) {
+                                                std::optional<zigzag::CellRef> ref) {
   const auto key = std::to_string(page_) + ":" + std::string(name) + ":" +
-                   std::to_string(ref);
+                   (ref ? std::to_string(*ref) : std::string{"0"});
   const auto found = contentIds_.find(key);
   if (found != contentIds_.end()) return found->second;
   const auto id = allocate();
@@ -425,13 +424,13 @@ QuotationBuilderOverlay::prepare(const ui::UiMetrics &metrics,
   listActions_.clear();
   const auto action = [&](ui::WidgetId id, std::string name,
                           std::size_t index   = 0,
-                          zigzag::CellRef ref = zigzag::noCell) {
+                          std::optional<zigzag::CellRef> ref = std::nullopt) {
     actions_.emplace(
         id, Action{std::move(name), {}, index, epoch_, semanticRevision_, ref});
   };
   const auto button = [&](std::string label, std::string name, float w,
                           bool enabled = true, std::size_t index = 0,
-                          zigzag::CellRef ref = zigzag::noCell) {
+                          std::optional<zigzag::CellRef> ref = std::nullopt) {
     const auto id = contentId(name, ref);
     action(id, name, index, ref);
     return ui::Widget{
@@ -688,7 +687,7 @@ void QuotationBuilderOverlay::drain() {
       if (std::ranges::any_of(availableForeignDims_, [&](const auto &dim) {
             return dim.first == action.ref;
           }))
-        toggleCarriedDimension(action.ref);
+        toggleCarriedDimension(*action.ref);
     } else if (name == "preview-cell") {
       const auto &cells = builder_.preview().cells;
       if (action.index < cells.size() &&

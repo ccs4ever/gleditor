@@ -3013,7 +3013,7 @@ MicroversionId refreshBounds(Store &store, MicroversionId cur,
         cur = store.setScalar(cur, *cell, *bound);
         return;
       }
-      zigzag::CellRef ref{zigzag::noCell};
+      zigzag::CellRef ref;
       cur    = makeValueCell(store, cur, CellValue{*bound}, ref);
       folded = fold();
       cur    = store.setLink(cur, types[i], dim, zigzag::DimVector::POS, ref);
@@ -3290,7 +3290,7 @@ MicroversionId ensureSetting(Store &store,
 
       // Default value
       if (i < shape.defaultValues.size()) {
-        zigzag::CellRef defValRef{zigzag::noCell};
+        zigzag::CellRef defValRef;
         cur    = makeValueCell(store, cur, shape.defaultValues[i], defValRef);
         folded = store.rebuildManifold(cur);
         m      = &folded.value();
@@ -3305,7 +3305,7 @@ MicroversionId ensureSetting(Store &store,
         const auto putBound = [&](const std::optional<std::int64_t> bound,
                                   const zigzag::DimRef dim) {
           if (!bound) return;
-          zigzag::CellRef boundRef{zigzag::noCell};
+          zigzag::CellRef boundRef;
           cur    = makeValueCell(store, cur, CellValue{*bound}, boundRef);
           folded = store.rebuildManifold(cur);
           m      = &folded.value();
@@ -3324,7 +3324,7 @@ MicroversionId ensureSetting(Store &store,
   const auto &initialDefaults = schemasToBuild[0].defaultValues;
   auto prevVal                = masterCell;
   for (const auto &val : initialDefaults) {
-    zigzag::CellRef valRef{zigzag::noCell};
+    zigzag::CellRef valRef;
     cur    = makeValueCell(store, cur, val, valRef);
     folded = store.rebuildManifold(cur);
     m      = &folded.value();
@@ -3941,7 +3941,7 @@ SystemStoreModel::updateEntry(Store &store, const MicroversionId curVer,
     }
     auto prev = entry->nameCell;
     for (const auto &v : values) {
-      zigzag::CellRef valRef{zigzag::noCell};
+      zigzag::CellRef valRef;
       cur    = makeValueCell(store, cur, v, valRef);
       folded = store.rebuildManifold(cur);
       m      = &folded.value();

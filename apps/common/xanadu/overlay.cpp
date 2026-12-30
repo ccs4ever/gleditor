@@ -11,6 +11,7 @@
 #include <tuple>
 
 #include "common/xanadu/torrent.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include <gleditor/sentinel.hpp>
 
 namespace xanadu {
@@ -266,14 +267,14 @@ RebaseResult rebaseOverlay(Store &overlayStore, const MicroversionId &parent,
             .direction    = (node->flags & structureNegward)
                                 ? zigzag::DimVector::NEG
                                 : zigzag::DimVector::POS,
-            .to           = gleditor::fromSentinel<zigzag::noCell>(node->to),
+            .to           = zigzag::present(node->to),
             .state        = OverlayClaimState::OutsideSnapshot,
             .claimOpIndex = *opIndex,
         });
       }
     }
     if (const auto nodeTarget =
-            gleditor::fromSentinel<zigzag::noCell>(node->to)) {
+            zigzag::present(node->to)) {
       if (const auto extTo = overlayStore.externTarget(*nodeTarget);
           extTo.has_value()) {
         if (extTo->produces != newTargetState.version &&
@@ -406,7 +407,7 @@ OverlayComposition &OverlayComposition::compose() & {
     target.spaceId = arena_.attach(std::move(sp));
     if (target.manifold != nullptr) {
       for (const auto &slot : target.manifold->cells()) {
-        if (slot.birthOp != zigzag::noCell) {
+        if (zigzag::present(slot.birthOp)) {
           arena_.proxyFor(target.spaceId, slot.birthOp);
         }
       }
@@ -555,7 +556,7 @@ OverlayComposition &OverlayComposition::compose() & {
     }
     for (const auto &slot : target.manifold->cells()) {
       const auto cellRef = slot.birthOp;
-      if (cellRef == zigzag::noCell) {
+      if (!zigzag::present(cellRef)) {
         continue;
       }
       const auto proxyFrom = arena_.proxyFor(target.spaceId, cellRef);
@@ -619,7 +620,7 @@ OverlayComposition &OverlayComposition::compose() & {
     } else {
       for (const auto &slot : overlayFold.cells()) {
         const auto c = slot.birthOp;
-        if (c == zigzag::noCell) {
+        if (!zigzag::present(c)) {
           continue;
         }
         if (!overlayFold.linked(c, dimClaims, zigzag::DimVector::NEG) &&
@@ -665,7 +666,7 @@ OverlayComposition &OverlayComposition::compose() & {
                                                 ? zigzag::DimVector::NEG
                                                 : zigzag::DimVector::POS;
       const auto overlayDim               = node->linkId;
-      const auto overlayTo = gleditor::fromSentinel<zigzag::noCell>(node->to);
+      const auto overlayTo = zigzag::present(node->to);
       const auto overlayFrom =
           traceMakeCell(*overlay.store, node->sourceOpIndex);
 

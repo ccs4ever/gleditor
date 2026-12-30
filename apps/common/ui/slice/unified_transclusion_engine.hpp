@@ -119,7 +119,7 @@ private:
     const auto &link = links_[index];
     // Manifold::linkFor creates one CSR entry per dimension; entries with no
     // active edge remain after unlinking and are the only entries to skip.
-    return link.pos != noCell || link.neg != noCell;
+    return link.neighbor(DimVector::POS) || link.neighbor(DimVector::NEG);
   }
   void advanceToValue(std::size_t &index) const noexcept {
     while (index < links_.size() && !isDimensionAt(index)) ++index;
@@ -446,7 +446,7 @@ private:
   gleditor::text::ShapingCache shapingCache_;
 
   struct EphemeralMetaDimSlot {
-    CellRef parentCell{noCell};
+    CellRef parentCell;
     DimensionQuery dimension;
     std::size_t index{0};
     std::size_t totalCount{0};

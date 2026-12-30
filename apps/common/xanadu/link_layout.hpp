@@ -91,14 +91,14 @@ struct UniversalViewContext {
  */
 struct TransclusionLoom {
   std::uint32_t docIndex{0};
-  zigzag::DimRef dimension{zigzag::noCell};
+  zigzag::DimRef dimension;
   bool posward{true};
   std::vector<std::size_t>
       strandIndices; ///< indices into transclusion pair/strand array
   std::uint32_t docStartOffset{0};
   std::uint32_t docEndOffset{0};
-  zigzag::CellRef headCell{zigzag::noCell};
-  zigzag::CellRef tailCell{zigzag::noCell};
+  zigzag::CellRef headCell;
+  zigzag::CellRef tailCell;
 };
 
 /**
