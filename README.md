@@ -130,15 +130,15 @@ compatibility). `vagent run` defaults to `--engine=runtime` — compiling an age
 `.vnpkg` onto a local actor mesh (`--agent`, `--arg`, `--send`, `--advance`) — and accepts
 `--engine=lineage` to seed a fresh local lineage and drive the single-node `MeshActorRuntime` +
 `VagentAdapter` metaprogramming runner until quiescence, which is the default when `--with`,
-`--library` or `--grant` names modules for it. Additional subcommands cover concurrent
-cluster nodes (`vagent node`), multi-target packaging (`vagent package` and
-`vagent package inspect`), sandboxed native modules and authority ledgers
-(`vagent native seal|approve|withdraw`), and the interactive terminal dashboard (`vagent tui`).
-Dedicated vagent test targets include `test/vagent-frontend`, `test/vagent-actor`,
-`test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and `test/vagent-genesis`.
-The runtime runner uses built-in `vagent.*` settings; the lineage runner also accepts the shared
-`--settings`, `--no-settings`, and repeatable `--limit KEY=VALUE` options. See the
-[implementation progress](design/vagent-implementation.md) for integration boundaries and open work.
+`--library` or `--grant` names modules for it. Additional subcommands cover concurrent cluster nodes
+(`vagent node`), multi-target packaging (`vagent package` and `vagent package inspect`), sandboxed
+native modules and authority ledgers (`vagent native seal|approve|withdraw`), and the interactive
+terminal dashboard (`vagent tui`). Dedicated vagent test targets include `test/vagent-frontend`,
+`test/vagent-actor`, `test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and
+`test/vagent-genesis`. The runtime runner uses built-in `vagent.*` settings; the lineage runner also
+accepts the shared `--settings`, `--no-settings`, and repeatable `--limit KEY=VALUE` options. See
+the [implementation progress](design/vagent-implementation.md) for integration boundaries and open
+work.
 
 ## Library and rendering
 

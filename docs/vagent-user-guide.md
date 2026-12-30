@@ -11,10 +11,10 @@ distinctions matter.
 
 The unified `vagent` command provides both `check` and `check-runtime`; `run` defaults to the actor
 runtime and accepts `--engine=lineage` for the single-node lineage runner, the default when
-`--with`, `--library` or `--grant` names modules. `vagent check` uses the
-bounded frontend, so successful checking there does not establish runtime compatibility. Examples in
-this guide retain their stated validation level. See the
-[implementation progress](../design/vagent-implementation.md) for this integration boundary.
+`--with`, `--library` or `--grant` names modules. `vagent check` uses the bounded frontend, so
+successful checking there does not establish runtime compatibility. Examples in this guide retain
+their stated validation level. See the [implementation progress](../design/vagent-implementation.md)
+for this integration boundary.
 
 ## Contents
 
