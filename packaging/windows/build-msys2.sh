@@ -34,7 +34,11 @@ stage=$outdir/gleditor
 
 echo "==> building gleditor $version for $MSYSTEM"
 make clean >/dev/null 2>&1 || true
+# -g1 keeps function names and line numbers for a backtrace. Full debug
+# information takes xuzz.exe to about 2 GB, and Windows loads no executable
+# image over that size: it refuses one with "Exec format error".
 make -j"$(nproc)" \
+  DEBUG_OPTS="-O3 -g1" \
   GLEDITOR_SDL=3 \
   GLEDITOR_ENABLE_VULKAN=1 \
   GLEDITOR_VERSION="$version" \
