@@ -58,6 +58,13 @@ class ContractExecutor;
 inline constexpr std::size_t closureStreamCapacity           = 64;
 inline constexpr std::size_t closureMetadataRelationCapacity = 64;
 
+/// A cell as the VM's Int64 registers hold it: nullopt is the absent
+/// reference, the one place the register wire keeps its sentinel.
+[[nodiscard]] constexpr std::int64_t
+registerOf(const std::optional<CellRef> cell) noexcept {
+  return static_cast<std::int64_t>(zigzag::toWire(cell));
+}
+
 /// What run() ends in when its cycles are spent. An opcode that charges beyond
 /// its own step ends in the same words, which callers classify as a budget.
 inline constexpr std::string_view maxCyclesMessage = "Exceeded max cycles";
@@ -612,9 +619,9 @@ struct ImageCall {
   std::size_t frameDepth{0};
   /// The image the callee runs from (its instance), which a call that would
   /// re-enter it while it runs is refused against.
-  CellRef image{noCell};
+  CellRef image;
   /// The LinkedCallEach op, and the callee's name for messages.
-  CellRef op{noCell};
+  CellRef op;
   std::string what;
   /// A predicate's: at each solution (its stop is a Yield without an item)
   /// the call answers from these, the arguments that held an unbound
@@ -673,7 +680,7 @@ struct Collection {
   /// (0: no limit).
   std::uint64_t count{0};
   std::uint64_t limit{0};
-  CellRef op{noCell};
+  CellRef op;
   std::string what;
 };
 /// One Force, ForceDeep or UnifyLazy that is waiting for the body of a lazy
@@ -691,7 +698,7 @@ struct LazyRun {
     while (next && next.use_count() == 1) next = std::move(next->outer);
   }
 
-  CellRef op{noCell};
+  CellRef op;
   /// The activation the op runs in, or none outside every frame.
   std::optional<std::uint64_t> activation;
   /// The choice depth when the op began: a finished body is cut back to it.
@@ -721,7 +728,7 @@ struct LazyRun {
   /// @p lazy marks a part that a lazy value gave, which is what the limit
   /// counts: only evaluation can go on for ever.
   struct Part {
-    CellRef cell{noCell};
+    CellRef cell;
     bool lazy{false};
   };
   std::vector<Part> parts;
@@ -746,8 +753,8 @@ struct ImageArgument {
 /// held several values: they wait on a choice point whose alternative is the
 /// call's op, which the callee's exhaustion lands on.
 struct ImageCallResume {
-  CellRef cursor{noCell};
-  CellRef op{noCell};
+  CellRef cursor;
+  CellRef op;
   /// The next combination, of @p total, over each argument's values.
   std::size_t index{0};
   std::size_t total{0};
@@ -856,7 +863,7 @@ struct CellTableRow {
 
 struct ChoicePoint {
   std::optional<CellRef> cursor;
-  CellRef altOp{noCell};
+  CellRef altOp;
   zigzag::Mark mark{};
   std::optional<CellRef> stackFrame;
   std::size_t cutBarrier{0};
@@ -1852,9 +1859,9 @@ private:
   [[nodiscard]] std::size_t calleeCutFloor() const noexcept;
   friend class ContractContext;
   struct ResumeValue {
-    CellRef tokenCell{noCell};
-    CellRef outputSlot{noCell};
-    CellRef cursor{noCell};
+    CellRef tokenCell;
+    CellRef outputSlot;
+    CellRef cursor;
     CellValue value{std::int64_t{0}};
   };
   // Resume values are VM control state, deliberately not part of a

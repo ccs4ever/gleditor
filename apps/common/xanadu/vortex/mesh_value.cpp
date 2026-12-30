@@ -106,8 +106,8 @@ checkCrossStoreBaseIdentity(const xanadu::Store &destination,
   // name. Only a base cell the walk reaches as a cell has an identity to lose.
   std::unordered_set<CellRef> namedDimensions;
   const auto enqueue = [&](const CellRef ref, const bool asDimension = false) {
-    if (ref == zigzag::noCell || !arena.contains(ref) ||
-        arena.isProvenanceCell(ref) || seen.contains(ref)) {
+    if (!arena.contains(ref) || arena.isProvenanceCell(ref) ||
+        seen.contains(ref)) {
       return true;
     }
     if (asDimension && !zigzag::isEphemeral(ref) && !arena.isProxy(ref)) {
@@ -527,14 +527,14 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
       if (dimName == "d.dims") continue;
       if (seen.insert(edge.dim).second) order.push_back(edge.dim);
       for (auto ref : {edge.neg, edge.pos}) {
-        if (ref == noCell || !source.contains(ref)) continue;
+        if (!source.contains(ref)) continue;
         if (seen.insert(ref).second) order.push_back(ref);
         if (expanded.insert(ref).second) frontier.push_back(ref);
       }
       // The manifest edge itself: d.mesh.relocation's POS wing holds the
       // "cell" marker, the shape isCellRelocationHandle reads for OpHandle
       // slots, here recognised for an Int64 payload.
-      if (dimName == xanadu::cellRelocationDimension && edge.pos != noCell &&
+      if (dimName == xanadu::cellRelocationDimension && present(edge.pos) &&
           source.textOf(edge.pos, *value.store) == xanadu::cellRelocationMarker)
         markedPayload = true;
     }
@@ -649,8 +649,8 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
   // its slot's bits were first written.
   for (const auto ref : markedInt64Slots) {
     const auto pos    = source.asInt64(ref);
-    const auto target = pos ? static_cast<CellRef>(*pos) : noCell;
-    const auto minted = local.find(target);
+    const auto minted =
+        pos ? local.find(static_cast<CellRef>(*pos)) : local.end();
     if (minted == local.end())
       return std::unexpected("mesh value: relocation target is not a cell");
     if (!arena->setValueBits(local.at(ref), xanadu::ValueKind::Int64,
@@ -659,7 +659,7 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
   }
   for (const auto ref : order)
     for (const auto &edge : source.dimensionsOf(ref))
-      if (local.contains(ref) && edge.pos != noCell &&
+      if (local.contains(ref) && present(edge.pos) &&
           local.contains(edge.dim) && local.contains(edge.pos) &&
           !arena->link(local.at(ref), local.at(edge.dim), DimVector::POS,
                        local.at(edge.pos)))

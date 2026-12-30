@@ -132,7 +132,7 @@ struct SystemDimensions {
         fragmentProduced(fragmentProducedDim),
         runtimeObjectClaim(runtimeObjectClaimDim) {
     const auto require = [](const DimRef dim, const char *name) {
-      if (dim == noCell)
+      if (!present(dim))
         throw std::invalid_argument(std::string("SystemDimensions requires ") +
                                     name);
     };
@@ -159,7 +159,7 @@ struct SystemDimensions {
     require(varName, "d.var-name");
     require(fragmentResult, "d.fragment-result");
     require(fragmentProduced, "d.fragment-produced");
-    if (runtimeObjectClaim && *runtimeObjectClaim == noCell)
+    if (runtimeObjectClaim && !present(*runtimeObjectClaim))
       throw std::invalid_argument(
           "SystemDimensions runtimeObjectClaim must be present or absent");
   }
@@ -788,13 +788,13 @@ private:
   mutable std::unordered_map<std::string, FoundDimension, NameHash,
                              std::equal_to<>>
       foundDimensions_;
-  CellRef home_{noCell};
+  CellRef home_;
   std::optional<SystemDimensions> dims_;
   /// A lazily minted sentinel and the release epoch it was minted in: a
   /// release that truncates it lets its number be minted again for an
   /// unrelated cell, and the epoch is how the next use notices.
   struct Sentinel {
-    CellRef cell{noCell};
+    CellRef cell;
     ArenaManifold::ReleaseEpoch epoch{0};
   };
   [[nodiscard]] CellRef sentinel(std::optional<Sentinel> &slot,

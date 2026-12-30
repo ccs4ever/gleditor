@@ -262,7 +262,7 @@ struct StreamRecord {
   bool started{false};
   std::vector<std::uint32_t> itemHandles;
   CellRef cursorTail;
-  std::vector<CellRef> actuals;
+  std::vector<std::optional<CellRef>> actuals;
   /// A Materialized stream's cells and the next to hand out.
   std::vector<CellRef> items;
   std::size_t next{};
@@ -1812,8 +1812,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::vector<std::pair<DimRef, DimVector>> drop;
     for (const auto &link : arena().dimensionsOf(cursor)) {
       if (link.dim == cursors) continue;
-      if (link.pos != noCell) drop.emplace_back(link.dim, DimVector::POS);
-      if (link.neg != noCell) drop.emplace_back(link.dim, DimVector::NEG);
+      if (present(link.pos)) drop.emplace_back(link.dim, DimVector::POS);
+      if (present(link.neg)) drop.emplace_back(link.dim, DimVector::NEG);
     }
     for (const auto &[dim, dir] : drop)
       zigzag::expectWritten(arena().unlink(cursor, dim, dir));
@@ -2144,7 +2144,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// which is the base ref for a shadow slot; a dense number is never
   /// compared.
   [[nodiscard]] std::optional<Fault>
-  scanWrites(const ScanPosition from, std::span<const CellRef> actuals) {
+  scanWrites(const ScanPosition from,
+             std::span<const std::optional<CellRef>> actuals) {
     std::optional<CellRef> hit;
     std::optional<std::pair<CellRef, ModuleId>> owner;
     std::optional<WriteVia> via;
@@ -2177,7 +2178,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (!hit) return std::nullopt;
     WriteDetail detail{.ordinal = {}, .via = via, .actual = {}};
     for (std::size_t at = 0; at < actuals.size(); ++at)
-      if (publishedOwner(actuals[at])) {
+      if (actuals[at] && publishedOwner(*actuals[at])) {
         detail.actual = static_cast<std::uint32_t>(at);
         break;
       }
@@ -2225,14 +2226,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   // -------------------------------------------------------------
 
   /// The cells a call's Reference actuals name, for WriteDetail::actual.
-  [[nodiscard]] static std::vector<CellRef>
+  [[nodiscard]] static std::vector<std::optional<CellRef>>
   actualCells(const std::vector<CellValue> &args) {
-    std::vector<CellRef> out;
+    std::vector<std::optional<CellRef>> out;
     for (const auto &arg : args)
       if (const auto *ref = std::get_if<CellReference>(&arg))
         out.push_back(ref->cell);
       else
-        out.push_back(noCell);
+        out.push_back(std::nullopt);
     return out;
   }
 
@@ -2734,7 +2735,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   [[nodiscard]] Invocation
   runTrampoline(Entry &scope, const CallableRecord &callee,
                 const BudgetLimit &budget, const std::stop_token &cancel,
-                const std::vector<CellRef> &actuals,
+                const std::vector<std::optional<CellRef>> &actuals,
                 const std::function<Trampoline()> &build, const Harvest harvest,
                 std::optional<CellRef> *closureOut = nullptr) {
     if (auto refusal = sandboxRefusal(callee.sandbox.get(), callee.blame))
@@ -3784,12 +3785,13 @@ Invocation Context::invoke(CallScope &scope,
           }
         }
       }
-      std::vector<CellRef> named;
-      const auto cellOfValue = [&](const Value &value) {
+      std::vector<std::optional<CellRef>> named;
+      const auto cellOfValue =
+          [&](const Value &value) -> std::optional<CellRef> {
         if (const auto *ref = std::get_if<Reference>(&value))
           if (auto cell = impl.cellRecord(bitsOf(ref->target)))
             return (*cell)->cell;
-        return CellRef{noCell};
+        return std::nullopt;
       };
       for (const auto &value : request.positional)
         named.push_back(cellOfValue(value));

@@ -51,7 +51,7 @@ namespace {
 // this (§7.10).
 struct NamedModuleDimensions {
   std::array<std::optional<DimRef>, kModuleDimensionNames.size()> dims{};
-  DimRef tail{noCell};
+  DimRef tail;
 };
 
 NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
@@ -1561,8 +1561,8 @@ Result<void> materializeInstallerTables(VortexStdLib &stdlib,
     for (const auto &link : arena.dimensionsOf(cell)) {
       if (link.dim == core.dims().stdlib || link.dim == core.dims().dims)
         continue;
-      if (link.pos != noCell) stack.push_back(link.pos);
-      if (link.neg != noCell) stack.push_back(link.neg);
+      if (const auto pos = present(link.pos)) stack.push_back(*pos);
+      if (const auto neg = present(link.neg)) stack.push_back(*neg);
     }
     if (const auto target = arena.handleTarget(cell)) stack.push_back(*target);
   }

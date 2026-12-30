@@ -67,7 +67,7 @@ checkExtensions(std::span<const ExtensionRequirement> listed,
 /// An instruction of a module's op enumeration as the check reads it: its
 /// cell and the Int64 it holds, absent when it holds none.
 struct OpRow {
-  CellRef op{noCell};
+  CellRef op;
   std::optional<std::int64_t> ordinal;
   /// What a HostRequest asks for (hostServiceOf), empty for any other op.
   std::string service;
