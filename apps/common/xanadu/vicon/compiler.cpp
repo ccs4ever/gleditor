@@ -1034,7 +1034,7 @@ Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &imported) {
   } else if (linked) {
     callee.target = core_.arena().makeCell();
     links_.push_back(
-        {.holder = callee.target, .id = target.id, .key = target.key});
+        {.holder = *callee.target, .id = target.id, .key = target.key});
   } else if (!target.local) {
     if (auto ready = abi::preparePlainCall(vm_, target); !ready)
       return fail(CompileError::UnsupportedConstruct,
@@ -1181,13 +1181,15 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
   const CellRef answer = callee.answersStream
                              ? streamOf(std::nullopt)
                              : CellRef{core_.arena().makeCell()};
-  CellRef target       = callee.target;
+  CellRef target;
   if (callee.closureDescriptor) {
     target = core_.arena().makeCell();
     emit(OpcodeKind::CreateClosure, "VICON_IMPORT_CLOSURE",
          {*callee.closureDescriptor}, {target});
   } else if (!callee.variable.empty()) {
     target = read(callee.variable);
+  } else {
+    target = *callee.target;
   }
   if (callee.cellPorts) {
     const CellRef call = emit(callee.op, callee.label, {target}, {answer});

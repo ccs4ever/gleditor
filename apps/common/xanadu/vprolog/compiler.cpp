@@ -251,14 +251,14 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
   zigzag::expectWritten(
       core_.arena().link(clauseCell, core_.dims().grab, false, headCell));
 
-  zigzag::CellRef prevGoal = zigzag::noCell;
+  std::optional<zigzag::CellRef> prevGoal;
   for (zigzag::CellRef goal : bodyGoals) {
-    if (prevGoal == zigzag::noCell) {
+    if (!prevGoal) {
       zigzag::expectWritten(
           core_.arena().link(clauseCell, core_.dims().spin, false, goal));
     } else {
       zigzag::expectWritten(
-          core_.arena().link(prevGoal, core_.dims().spin, false, goal));
+          core_.arena().link(*prevGoal, core_.dims().spin, false, goal));
     }
     prevGoal = goal;
   }

@@ -474,8 +474,9 @@ VQLEngine::watchTopology(const zigzag::CellRef cell) {
     // The manifold's link record spells an empty side noCell; it stops here.
     const auto side =
         [&](const zigzag::CellRef end) -> std::optional<WatchSourceKey> {
-      if (end == zigzag::noCell) return std::nullopt;
-      return watchSourceKey(end);
+      const auto cell = zigzag::present(end);
+      if (!cell) return std::nullopt;
+      return watchSourceKey(*cell);
     };
     topology.push_back({.dim = watchSourceKey(link.dim),
                         .pos = side(link.pos),

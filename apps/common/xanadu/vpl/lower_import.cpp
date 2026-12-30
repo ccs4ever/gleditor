@@ -757,7 +757,7 @@ AnswerShape shapeOf(LowerContext &ctx, const abi::ImportTarget &target) {
 /// program holds in a cell.
 struct Verb {
   const abi::ImportTarget *target{nullptr};
-  CellRef function{zigzag::noCell};
+  std::optional<CellRef> function;
   /// What a function in braces answers.
   const WrittenAnswers *written{nullptr};
 };
@@ -813,7 +813,7 @@ Verb callee(LowerContext &ctx, const std::string &name,
   if (link.resultPorts != 1)
     refuseImport(name, "returns " + std::to_string(link.resultPorts) +
                            " results; a verb returns one");
-  return {.target = &target, .function = zigzag::noCell, .written = nullptr};
+  return {.target = &target, .function = std::nullopt, .written = nullptr};
 }
 
 /// The answers of the function @p function for a stream for each argument, in
@@ -885,7 +885,7 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
   // scratch instance made for the run.
   const bool plainImage = link.image && !ctx.buildingModule();
   const bool isLinked   = (ctx.buildingModule() && !target.local) || plainImage;
-  CellRef holder        = zigzag::noCell;
+  CellRef holder;
   if (plainImage) {
     auto site = abi::plainImageLink(ctx.vm(), target);
     if (!site) refuseImport(name, site.error().message);
@@ -1000,7 +1000,7 @@ CellRef elementAnswer(LowerContext &ctx, const std::string &name,
   std::vector<CellRef> actuals;
   for (const CellRef item : items) actuals.push_back(streamOfOne(ctx, item));
   if (verb.target == nullptr) {
-    const auto answers = answersOf(ctx, name, verb.function, actuals);
+    const auto answers = answersOf(ctx, name, *verb.function, actuals);
     const auto held    = ctx.core().arena().makeCell();
     const auto several = emit::mintLabel(ctx, "#FUNCTION_SEVERAL");
     const auto done    = emit::mintLabel(ctx, "#FUNCTION_ANSWERED");
@@ -1038,7 +1038,7 @@ CellRef foldAnswer(LowerContext &ctx, const std::string &name, const Verb &verb,
   const auto answers =
       verb.target != nullptr
           ? answersOf(ctx, name, *verb.target, actuals, kOneAndASecond)
-          : answersOf(ctx, name, verb.function, actuals);
+          : answersOf(ctx, name, *verb.function, actuals);
   const auto count  = ctx.core().arena().makeCell();
   const auto result = ctx.core().arena().makeCell();
   zero(ctx, count, "#IMPORT_FOLD_COUNT");
@@ -1285,7 +1285,7 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         const std::int64_t limit, const bool handOver) {
   const auto verb = callee(ctx, name, operands.size());
   if (verb.target == nullptr)
-    return lowerFunctionCall(ctx, name, verb.function, operands, verb.written);
+    return lowerFunctionCall(ctx, name, *verb.function, operands, verb.written);
   const auto &target = *verb.target;
   const auto &link   = target.link;
   const auto isOne   = [&](const CellRef operand) {
@@ -1471,17 +1471,14 @@ ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
   const auto iterator = arena.makeCell();
   ctx.emitInput(begin, answers);
   ctx.emitOutput(begin, iterator);
-  ViewCells cells{.entry     = zigzag::noCell,
-                  .listEntry = zigzag::noCell,
-                  .halt      = zigzag::noCell,
-                  .out       = out,
-                  .ops       = {}};
+  std::optional<CellRef> halt;
+  std::vector<CellRef> ops;
   emit::iteratorLoop(ctx, iterator, [&](CellRef item) {
     const auto next   = emit::mintLabel(ctx, "#VIEW_CELLS_NEXT");
     const auto choice = ctx.emitOp(OpcodeKind::Choice, "#VIEW_CELLS_CHOICE");
     ctx.emitInput(choice, next);
     emit::copyValue(ctx, yieldedAs(ctx, item), out);
-    cells.halt = ctx.emitOp(OpcodeKind::Halt, "#VIEW_CELLS_YIELD");
+    halt = ctx.emitOp(OpcodeKind::Halt, "#VIEW_CELLS_YIELD");
     emit::placeLabel(ctx, next);
   });
   ctx.emitOp(OpcodeKind::Fail, "#VIEW_CELLS_DONE");
@@ -1496,19 +1493,23 @@ ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
     ctx.emitOutput(want, wanted);
     const auto start = ctx.mintOpcode(OpcodeKind::Jump, "#VIEW_CELLS_START");
     ctx.emitInput(start, ctx.entryOpcode());
-    CellRef before = zigzag::noCell;
+    std::optional<CellRef> before;
     for (const CellRef op : {entry, want, start}) {
-      if (before != zigzag::noCell)
+      if (before)
         zigzag::expectWritten(
-            arena.link(before, ctx.core().dims().spin, DimVector::POS, op));
-      cells.ops.push_back(op);
+            arena.link(*before, ctx.core().dims().spin, DimVector::POS, op));
+      ops.push_back(op);
       before = op;
     }
     return entry;
   };
-  cells.entry     = entryFor(kCellsWanted);
-  cells.listEntry = entryFor(kListWanted);
-  return cells;
+  const auto entry     = entryFor(kCellsWanted);
+  const auto listEntry = entryFor(kListWanted);
+  return {.entry     = entry,
+          .listEntry = listEntry,
+          .halt      = *halt,
+          .out       = out,
+          .ops       = std::move(ops)};
 }
 
 /// Goes to @p otherwise unless @p cell holds a list, or, with @p list unset,
@@ -1564,7 +1565,7 @@ FunctionBody::FunctionBody(LowerContext &ctx, const std::size_t arguments,
     : ctx_(ctx), wanted_(ctx.core().arena().makeScalarCell(
                      called ? kCellsWanted : kNothingWanted)),
       called_(called), answers_(freshStream(ctx, "#VIEW_CELLS")),
-      yield_(emit::mintLabel(ctx, "#FUNCTION_ANSWERS")), next_(zigzag::noCell) {
+      yield_(emit::mintLabel(ctx, "#FUNCTION_ANSWERS")) {
   for (std::size_t index = 0; index < arguments; ++index)
     arguments_.push_back(ctx.core().arena().makeCell());
 }
@@ -1575,7 +1576,7 @@ std::vector<CellRef> FunctionBody::begin(const std::vector<std::string> &names,
   // A call of a function given says when it is none.
   for (std::size_t index = 0; index < arguments_.size(); ++index)
     if (!isOperandName(names[index]))
-      requireShape(ctx_, arguments_[index], ranks[index], next_);
+      requireShape(ctx_, arguments_[index], ranks[index], *next_);
   std::vector<CellRef> values;
   for (std::size_t index = 0; index < arguments_.size(); ++index)
     values.push_back(
@@ -1593,7 +1594,7 @@ void FunctionBody::end(const CellRef result) {
                           : wanted_;
   answerCall(ctx_, result, wanted, answers_);
   emit::branchAlways(ctx_, yield_, "#FUNCTION_ANSWERED");
-  emit::placeLabel(ctx_, next_);
+  emit::placeLabel(ctx_, *next_);
 }
 
 ViewCells FunctionBody::finish() {
