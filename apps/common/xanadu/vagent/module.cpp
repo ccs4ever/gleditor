@@ -234,7 +234,6 @@ registerAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
 
   AgentRegistration out{.module          = module,
                         .agent           = *agent,
-                        .directory       = noCell,
                         .mintedDirectory = false,
                         .imageRecord     = *opsRecord,
                         .imageExtent     = 0};

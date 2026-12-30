@@ -107,7 +107,7 @@ hostCompileFragment(MetaRuntime &meta, zigzag::vortex::VortexCore &core,
                     zigzag::CellRef srcCell) {
   const auto recordFault =
       [&](std::string_view why) -> std::optional<zigzag::CellRef> {
-    if (meta.agentCell() != zigzag::noCell &&
+    if (zigzag::present(meta.agentCell()) &&
         core.arena().contains(meta.agentCell()) && !label.empty()) {
       if (const auto rec = varsRecord(core.arena(), core, meta.agentCell(),
                                       std::format("fault:{}", label), true)) {
@@ -131,7 +131,7 @@ hostCompileFragment(MetaRuntime &meta, zigzag::vortex::VortexCore &core,
       label.starts_with("boot:")) {
     return recordFault("reserved label prefix");
   }
-  if (srcCell == zigzag::noCell || !core.arena().contains(srcCell)) {
+  if (!zigzag::present(srcCell) || !core.arena().contains(srcCell)) {
     return recordFault("invalid source cell");
   }
   if (resultType.empty()) {
@@ -149,7 +149,7 @@ hostCompileFragment(MetaRuntime &meta, zigzag::vortex::VortexCore &core,
   };
   std::vector<ParamDef> params;
 
-  if (paramsCell != zigzag::noCell && core.arena().contains(paramsCell)) {
+  if (zigzag::present(paramsCell) && core.arena().contains(paramsCell)) {
     if (const auto first = core.arena().linked(paramsCell, core.dims().grab,
                                                zigzag::DimVector::POS)) {
       for (auto p = first; p && core.arena().contains(*p);

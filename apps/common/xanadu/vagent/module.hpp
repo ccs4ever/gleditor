@@ -82,13 +82,13 @@ agentDeclarations(zigzag::ArenaManifold &arena, VortexCore &core,
 
 /// What registerAgentImage wrote, so teardown unlinks exactly that.
 struct AgentRegistration {
-  CellRef module{noCell};
-  CellRef agent{noCell};
-  CellRef directory{noCell};
+  CellRef module{};
+  CellRef agent{};
+  CellRef directory{};
   /// The directory was minted by this registration, not found on home.
   bool mintedDirectory{false};
   /// The finalizeProgramImage-shaped record of the module's ops.
-  CellRef imageRecord{noCell};
+  CellRef imageRecord{};
   /// The arena's cell count after the registration, its own scalar counted.
   std::uint32_t imageExtent{0};
 };

@@ -29,7 +29,6 @@ namespace {
 using Emitted = std::optional<CellRef>;
 
 using zigzag::CellRef;
-using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::OpcodeKind;
 
@@ -1422,9 +1421,10 @@ Emitted emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
       return std::nullopt;
     }
     const auto marshaled = marshalTermExpr(
-        s.arena, s.core, *ast, [&](std::string_view name) -> CellRef {
+        s.arena, s.core, *ast,
+        [&](std::string_view name) -> std::optional<CellRef> {
           const auto it = s.env.find(std::string{name});
-          return it != s.env.end() ? it->second : noCell;
+          return it != s.env.end() ? zigzag::present(it->second) : std::nullopt;
         });
     if (!marshaled) {
       err = std::format("record literal does not marshal: {}",

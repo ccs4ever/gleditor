@@ -5633,39 +5633,39 @@ private:
     }
 
     if (name == "program") {
-      CellRef rootCell = zigzag::noCell;
+      std::optional<CellRef> rootCell;
       if (const auto found = bindings_.find("program");
           found != bindings_.end()) {
-        rootCell = found->second.cell;
+        rootCell = zigzag::present(found->second.cell);
       } else if (fragments_ && fragments_->bindings) {
         if (const auto it = fragments_->bindings->find("program");
             it != fragments_->bindings->end()) {
-          rootCell = it->second.cell;
+          rootCell = zigzag::present(it->second.cell);
         }
       }
-      if (rootCell == zigzag::noCell) rootCell = reference(core_.home());
-      return copy(output, rootCell, continuation);
+      if (!rootCell) rootCell = reference(core_.home());
+      return copy(output, *rootCell, continuation);
     }
 
     if (name == "agent_cell") {
-      CellRef agCell = zigzag::noCell;
+      std::optional<CellRef> agCell;
       if (const auto found = bindings_.find("agent_cell");
           found != bindings_.end()) {
-        agCell = found->second.cell;
+        agCell = zigzag::present(found->second.cell);
       } else if (const auto found = bindings_.find("$agent");
                  found != bindings_.end()) {
-        agCell = found->second.cell;
+        agCell = zigzag::present(found->second.cell);
       } else if (fragments_ && fragments_->bindings) {
         if (const auto it = fragments_->bindings->find("agent_cell");
             it != fragments_->bindings->end()) {
-          agCell = it->second.cell;
+          agCell = zigzag::present(it->second.cell);
         } else if (const auto it = fragments_->bindings->find("$agent");
                    it != fragments_->bindings->end()) {
-          agCell = it->second.cell;
+          agCell = zigzag::present(it->second.cell);
         }
       }
-      if (agCell == zigzag::noCell) agCell = reference(core_.home());
-      return copy(output, agCell, continuation);
+      if (!agCell) agCell = reference(core_.home());
+      return copy(output, *agCell, continuation);
     }
 
     if (name == "boot_writer" || name == "boot_linker") {

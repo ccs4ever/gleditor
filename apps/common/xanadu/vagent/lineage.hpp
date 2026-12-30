@@ -29,7 +29,6 @@ namespace xanadu::vagent {
 using zigzag::ArenaManifold;
 using zigzag::CellRef;
 using zigzag::Manifold;
-using zigzag::noCell;
 using zigzag::Promoted;
 using zigzag::vortex::WorkerContext;
 
@@ -297,7 +296,7 @@ struct RegenesisResult {
   /// `agentRoot`'s persistent ref: the minted twin when it was an arena
   /// cell (promoted.cells.front()), itself when it already named a base
   /// cell. This is what the next cycle's bind set and promote root take.
-  CellRef agentCell{noCell};
+  CellRef agentCell{};
   /// The pinned fold — the fresh context's base, heap-held so the arena's
   /// raw `base_` pointer never dangles behind a moved-from result.
   std::unique_ptr<Manifold> fold;

@@ -37,7 +37,6 @@ namespace {
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
-using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
@@ -76,13 +75,13 @@ std::expected<std::string, std::string> loadEmitterSource() {
 /// d.stdlib answers through its declarations payload.
 std::optional<CellRef> findEmitterModule(zigzag::ArenaManifold &arena,
                                          VortexCore &core) {
-  if (core.home() == noCell) return std::nullopt;
+  if (!zigzag::present(core.home())) return std::nullopt;
   if (const auto lineageDim = core.findDimension("d.lineage"))
     for (const CellRef table :
          zigzag::rankAfter(arena, core.home(), *lineageDim))
       if (arena.textOf(table) == kEmitterModule) return table;
   const auto &dims = core.dims();
-  if (dims.stdlib == noCell) return std::nullopt;
+  if (!zigzag::present(dims.stdlib)) return std::nullopt;
   for (const CellRef mod : zigzag::rankAfter(arena, core.home(), dims.stdlib))
     if (arena.textOf(mod) == kEmitterModule)
       if (const auto table = declarationTable(arena, core, mod)) return table;
@@ -145,8 +144,8 @@ struct ScopedHostOp {
 };
 
 struct EmitterImage {
-  CellRef moduleCell{noCell};
-  CellRef agentCell{noCell};
+  CellRef moduleCell{};
+  CellRef agentCell{};
 };
 
 struct SavedHomeImageRecords {
@@ -159,7 +158,7 @@ struct SavedHomeImageRecords {
                                        VortexCore &core) {
     SavedHomeImageRecords saved;
     const auto &dims = core.dims();
-    if (core.home() == noCell) return saved;
+    if (!zigzag::present(core.home())) return saved;
     saved.imageRecordRec =
         varsRecord(arena, core, core.home(), "imageRecord", false);
     if (saved.imageRecordRec) {
@@ -177,7 +176,7 @@ struct SavedHomeImageRecords {
 
   void restore(zigzag::ArenaManifold &arena, VortexCore &core) const {
     const auto &dims = core.dims();
-    if (core.home() == noCell) return;
+    if (!zigzag::present(core.home())) return;
     const auto restoreKey = [&](std::string_view key,
                                 const std::optional<CellRef> &prevRec,
                                 const std::optional<CellRef> &prevVal) {
@@ -209,7 +208,7 @@ struct ScopedEmitterCursorCleanup {
   ScopedEmitterCursorCleanup(zigzag::ArenaManifold &a, VortexCore &c,
                              VortexVM &v)
       : arena(a), core(c), vm(v) {
-    if (core.home() != noCell && core.dims().cursors != noCell) {
+    if (zigzag::present(core.home()) && zigzag::present(core.dims().cursors)) {
       for (const CellRef cur :
            zigzag::rankAfter(arena, core.home(), core.dims().cursors)) {
         preExistingCursors.insert(cur);
@@ -218,7 +217,7 @@ struct ScopedEmitterCursorCleanup {
   }
 
   ~ScopedEmitterCursorCleanup() {
-    if (core.home() != noCell && core.dims().cursors != noCell) {
+    if (zigzag::present(core.home()) && zigzag::present(core.dims().cursors)) {
       std::vector<CellRef> dispose;
       for (const CellRef cur :
            zigzag::rankAfter(arena, core.home(), core.dims().cursors)) {
@@ -275,10 +274,10 @@ ensureExprEmitter(zigzag::ArenaManifold &arena, VortexCore &core,
   }
 
   const auto mod   = image->declarations;
-  const auto agent = image->agentCell != noCell
-                         ? std::optional<CellRef>{image->agentCell}
-                         : findEmitterAgent(arena, core, mod);
-  if (mod == noCell || !agent) {
+  const auto agent = zigzag::present(image->agentCell).or_else([&] {
+    return findEmitterAgent(arena, core, mod);
+  });
+  if (!zigzag::present(mod) || !agent) {
     return std::unexpected(
         "std:compiler:expr_emitter lowered without ExprEmitter agent");
   }
@@ -361,7 +360,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
   };
 
   const auto storeVarRef = [&](CellRef rec, CellRef referent) {
-    if (referent == noCell) {
+    if (!zigzag::present(referent)) {
       storeVar(rec, CellValue{std::int64_t{0}});
       return;
     }
@@ -391,7 +390,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
   };
 
   const bool hasParams =
-      params.has_value() && *params != noCell && arena.contains(*params);
+      params.has_value() && zigzag::present(*params) && arena.contains(*params);
 
   setAgentCellVar("in_node", r1Root);
   setAgentCellVar("in_params", hasParams ? *params : agentCell);
@@ -427,22 +426,24 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       return false;
     }
     const auto verb  = *hostVerb;
-    const auto field = [&](std::string_view name) -> CellRef {
+    const auto field = [&](std::string_view name) -> std::optional<CellRef> {
       if (const auto rec = varsRecord(arena, core, step, name, false)) {
         if (const auto value = arena.linked(*rec, dims.values, Posward)) {
           return *value;
         }
       }
-      return noCell;
+      return std::nullopt;
     };
     const CellRef bindAgent =
         arena.linked(step, stateAg, Posward).value_or(agentCell);
 
     if (verb == HostVerb::Meta) {
-      const std::string metaVerb{arena.textOf(field("verb"))};
+      const auto verbCell = field("verb");
+      const std::string metaVerb{verbCell ? arena.textOf(*verbCell)
+                                          : std::string_view{}};
       const std::function<CellValue(CellRef)> evalMetaArg =
           [&](CellRef argCell) -> CellValue {
-        if (argCell == noCell) return CellValue{std::int64_t{0}};
+        if (!zigzag::present(argCell)) return CellValue{std::int64_t{0}};
         if (const auto rec = varsRecord(arena, core, argCell, "kind", false)) {
           if (const auto v = arena.linked(*rec, dims.values, Posward)) {
             const auto kindStr = arena.textOf(*v);
@@ -493,7 +494,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       const auto asCell = [&](const CellValue &cv) -> CellRef {
         if (const auto ref = std::get_if<zigzag::vortex::CellReference>(&cv))
           return ref->cell;
-        return noCell;
+        return CellRef{};
       };
       const auto asStr = [&](const CellValue &cv) -> std::string {
         if (std::holds_alternative<std::string>(cv)) {
@@ -514,9 +515,9 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       };
 
       std::vector<CellValue> metaArgs;
-      if (const auto payload = field("payload"); payload != noCell) {
+      if (const auto payload = field("payload")) {
         for (const CellRef argCell :
-             zigzag::rankAfter(arena, payload, dims.step)) {
+             zigzag::rankAfter(arena, *payload, dims.step)) {
           metaArgs.push_back(evalMetaArg(argCell));
         }
       }
@@ -554,7 +555,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
         resVal = meta.valueOf(asCell(metaArgs[0])).value_or(CellValue{noneRef});
       } else if (metaVerb == "make_cell") {
         if (metaArgs.empty()) return false;
-        CellRef freshCell = noCell;
+        CellRef freshCell{};
         const auto &val   = metaArgs[0];
         if (std::holds_alternative<std::int64_t>(val)) {
           freshCell = arena.makeScalarCell(std::get<std::int64_t>(val));
@@ -687,10 +688,10 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
         }
       }
 
-      CellRef boundVarCell = field("out");
-      if (boundVarCell == noCell) boundVarCell = field("result");
-      if (boundVarCell != noCell && resVal) {
-        const auto varName = arena.textOf(boundVarCell);
+      auto boundVarCell = field("out");
+      if (!boundVarCell) boundVarCell = field("result");
+      if (boundVarCell && resVal) {
+        const auto varName = arena.textOf(*boundVarCell);
         if (const auto rec =
                 varsRecord(arena, core, bindAgent, varName, true)) {
           storeVar(*rec, *resVal);
@@ -701,15 +702,15 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
 
     if (verb == HostVerb::MemberCall) {
       const auto targetCell = field("target");
-      const auto symNum     = targetCell != noCell ? arena.asInt64(targetCell)
-                                                   : std::optional<std::int64_t>{};
+      const auto symNum     = targetCell ? arena.asInt64(*targetCell)
+                                         : std::optional<std::int64_t>{};
       if (!symNum) return false;
       const auto symCell    = static_cast<CellRef>(*symNum);
       const auto methodCell = arena.linked(symCell, dims.values, Posward);
       if (!methodCell || !arena.contains(*methodCell)) return false;
 
       const auto evalMemberArg = [&](CellRef argCell) -> CellValue {
-        if (argCell == noCell) return CellValue{std::int64_t{0}};
+        if (!zigzag::present(argCell)) return CellValue{std::int64_t{0}};
         if (const auto rec = varsRecord(arena, core, argCell, "kind", false)) {
           if (const auto v = arena.linked(*rec, dims.values, Posward)) {
             const auto kind = arena.textOf(*v);
@@ -737,19 +738,19 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       };
 
       std::vector<CellValue> callArgs;
-      if (const auto payload = field("payload"); payload != noCell) {
+      if (const auto payload = field("payload")) {
         for (const CellRef argCell :
-             zigzag::rankAfter(arena, payload, dims.step)) {
+             zigzag::rankAfter(arena, *payload, dims.step)) {
           callArgs.push_back(evalMemberArg(argCell));
         }
       }
 
       std::optional<SpineTail> tail;
       if (!runSpine(*methodCell, callArgs, &tail)) return false;
-      CellRef boundVarCell = field("out");
-      if (boundVarCell == noCell) boundVarCell = field("result");
-      if (boundVarCell == noCell || !tail) return true;
-      const auto varName = arena.textOf(boundVarCell);
+      auto boundVarCell = field("out");
+      if (!boundVarCell) boundVarCell = field("result");
+      if (!boundVarCell || !tail) return true;
+      const auto varName = arena.textOf(*boundVarCell);
       // A reference result arrives as a CellReference value (an integer is
       // never a cell), so the tail stores as it is.
       if (const auto rec = varsRecord(arena, core, bindAgent, varName, true))
@@ -764,7 +765,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
   runSpine = [&](CellRef clause, const std::vector<CellValue> &args,
                  std::optional<SpineTail> *tailOut) -> bool {
     std::optional<CellValue> tail;
-    CellRef tailHead = noCell;
+    CellRef tailHead{};
     std::vector<CellRef> letCells;
     if (const auto lrec = varsRecord(arena, core, clause, "lets", false)) {
       if (const auto lchain = arena.linked(*lrec, dims.values, Posward)) {
@@ -859,20 +860,20 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     return result;
   }
 
-  CellRef head = noCell;
+  std::optional<CellRef> head;
   if (const auto xrec = varsRecord(arena, core, agentCell, "xhead", false)) {
     if (const auto val = arena.linked(*xrec, dims.values, Posward)) {
       if (const auto target = arena.handleTarget(*val)) head = *target;
     }
   }
-  if (head == noCell || head == core.noneCell() || !arena.contains(head)) {
+  if (!head || *head == core.noneCell() || !arena.contains(*head)) {
     result.error = spineError.empty() ? "expr_emitter.vagent produced no head"
                                       : spineError;
     return result;
   }
 
   result.ok   = true;
-  result.head = head;
+  result.head = *head;
   return result;
 }
 

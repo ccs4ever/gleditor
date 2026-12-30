@@ -80,9 +80,10 @@ literalNumber(const Expr &expr) {
 /// `let` in an earlier +d.step segment exports name → that cell, so a
 /// host-step arg like `emit Seen{v: x}` marshals `x` as the cell itself
 /// and factValue/evalMetaArg read the value the declaring segment wrote.
-/// Returning noCell leaves the name unresolved and the identifier keeps
+/// Returning nullopt leaves the name unresolved and the identifier keeps
 /// the literal-term refusal every non-frame name gets.
-using TermIdentResolver = std::function<CellRef(std::string_view)>;
+using TermIdentResolver =
+    std::function<std::optional<CellRef>(std::string_view)>;
 
 /// The term cell for @p expr over already-marshalled @p values. Records label
 /// each argument with its field; a record that names a field twice has no
@@ -119,8 +120,7 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   // cell holding its value — the same slot later scalar segments read.
   // Unresolved names fall through to the literal-term refusal below.
   if (expr.kind == ExprKind::Identifier && resolveIdent)
-    if (const auto cell = resolveIdent(expr.text); cell != zigzag::noCell)
-      return cell;
+    if (const auto cell = resolveIdent(expr.text)) return *cell;
   const auto namedLiteral =
       [&](const Expr &literal) -> std::expected<CellRef, Diagnostic> {
     const auto number = literalNumber(literal);

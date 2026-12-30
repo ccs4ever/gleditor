@@ -29,7 +29,6 @@ namespace xanadu::vagent {
 
 using zigzag::CellRef;
 using zigzag::DimVector;
-using zigzag::noCell;
 
 DeclDisposition declDisposition(DeclKind kind) noexcept {
   switch (kind) {
@@ -319,7 +318,8 @@ struct Lowerer {
     // the clause itself for dispatch to isolate each declarer.
     // A clause lowered outside any agent (a behavior body, say) has no
     // owner and carries no mark; readers then fall back to the host's.
-    if (const auto owner = optionalRefCell(arena, memberAgent()))
+    if (const auto owner = memberAgent().and_then(
+            [&](CellRef agent) { return optionalRefCell(arena, agent); }))
       zigzag::expectWritten(
           arena.link(clause, holderDim(), DimVector::POS, *owner));
     zigzag::expectWritten(
@@ -674,15 +674,15 @@ struct Lowerer {
   // and evalMetaArg read its runtime value like any marshaled literal.
   // Empty outside a spine body, so non-frame names keep refusing.
   TermIdentResolver spineIdentResolver() const {
-    return [this](std::string_view name) -> CellRef {
+    return [this](std::string_view name) -> std::optional<CellRef> {
       const auto it = spineBindings.find(name);
       // Only a real spine-let (spineLocal) marshals as its shared frame
       // cell. A `let x := <meta-call>` result rides the same map but is
       // durable agent state (stateSide, not spineLocal) — term args keep
       // the "ident" name-channel that resolves it through the vars record.
       return it == spineBindings.end() || !it->second.spineLocal
-                 ? noCell
-                 : it->second.cell;
+                 ? std::nullopt
+                 : zigzag::present(it->second.cell);
     };
   }
 
@@ -694,12 +694,12 @@ struct Lowerer {
   // the *name* for the callee's own vars-record resolution; an event
   // payload has no such reader — the receiver wants the value itself.
   TermIdentResolver emitIdentResolver() const {
-    return [this](std::string_view name) -> CellRef {
+    return [this](std::string_view name) -> std::optional<CellRef> {
       if (const auto it = spineBindings.find(name); it != spineBindings.end())
-        return it->second.cell;
+        return zigzag::present(it->second.cell);
       if (const auto it = bindings.find(name); it != bindings.end())
-        return it->second.cell;
-      return noCell;
+        return zigzag::present(it->second.cell);
+      return std::nullopt;
     };
   }
 
@@ -723,8 +723,7 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   marshalArg(const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
     if (expr.kind == ExprKind::Identifier && resolveIdent)
-      if (const auto cell = resolveIdent(expr.text); cell != noCell)
-        return cell;
+      if (const auto cell = resolveIdent(expr.text)) return *cell;
     switch (expr.kind) {
     case ExprKind::Integer:
     case ExprKind::Float:
@@ -838,13 +837,13 @@ struct Lowerer {
       };
       field("verb", arena.makeCell(*metaVerb));
       // Behavior-member steps bind results on the descriptor's vars
-      // record — memberAgent() is noCell at lowering, so stateOwner()
+      // record — memberAgent() is empty at lowering, so stateOwner()
       // minted the holder there. The descriptor rides a dedicated edge:
       // a vars record would sit among the step's positional arg records.
-      if (behaviorDesc_ != noCell)
+      if (behaviorDesc_)
         zigzag::expectWritten(
             arena.link(step, core.findOrMintDimension("d.stateagent"),
-                       DimVector::POS, behaviorDesc_));
+                       DimVector::POS, *behaviorDesc_));
 
       const auto payload = arena.makeCell(*metaVerb);
       // Payload args ride fresh "cellref" wrappers, never the arg cells
@@ -859,7 +858,7 @@ struct Lowerer {
       // negward slot and clear its posward edge. evalMetaArg
       // dereferences kind=="cellref" through the wrapper's reference.
       const auto linkArg = [&](CellRef argCell) {
-        if (argCell == noCell) return;
+        if (!zigzag::present(argCell)) return;
         // The wrapper is a reference to the arg, so promotion carries it to
         // the arg's persistent twin as it does any other reference.
         const auto wrap = zigzag::vortex::makeReferenceCell(
@@ -1130,7 +1129,7 @@ struct Lowerer {
     // lowers to a `{cause: Str}`-param'd head the executor evaluates
     // on expiry — the fallback is an evaluated expression.
     if (expr.kind == ExprKind::Ask) {
-      CellRef elseHead = noCell;
+      std::optional<CellRef> elseHead;
       if (expr.recovery) {
         auto head = marshalElse(decl, params, *expr.recovery, clauseName);
         if (!head) return std::unexpected(head.error());
@@ -1167,7 +1166,7 @@ struct Lowerer {
       field("payload", payload);
       field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                             std::stoll(expr.deadline->text))));
-      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
+      if (elseHead) field("else", refCell(arena, core, *elseHead));
       return step;
     }
 
@@ -1255,7 +1254,7 @@ struct Lowerer {
     // which stages an outbox record and parks the parent on the
     // bound; `else` rides the same expiry-evaluation path as ask's.
     if (expr.kind == ExprKind::Achieve) {
-      CellRef elseHead = noCell;
+      std::optional<CellRef> elseHead;
       if (expr.recovery) {
         auto head = marshalElse(decl, params, *expr.recovery, clauseName);
         if (!head) return std::unexpected(head.error());
@@ -1289,7 +1288,7 @@ struct Lowerer {
       if (expr.deadline)
         field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                               std::stoll(expr.deadline->text))));
-      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
+      if (elseHead) field("else", refCell(arena, core, *elseHead));
       return step;
     }
 
@@ -1303,7 +1302,7 @@ struct Lowerer {
       // the runtime fills with the delivered payload term — `r.job`
       // reaches it through #FIND like an `on` alias). A guard-false
       // percept leaves the intention parked for the next match.
-      CellRef guardHead = noCell;
+      std::optional<CellRef> guardHead;
       if (expr.guard) {
         auto ps = params;
         if (expr.binding)
@@ -1315,7 +1314,7 @@ struct Lowerer {
         if (!head) return std::unexpected(head.error());
         guardHead = *head;
       }
-      CellRef elseHead = noCell;
+      std::optional<CellRef> elseHead;
       if (expr.recovery) {
         auto head = marshalElse(decl, params, *expr.recovery, clauseName);
         if (!head) return std::unexpected(head.error());
@@ -1353,8 +1352,8 @@ struct Lowerer {
       }
       field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                             std::stoll(expr.deadline->text))));
-      if (guardHead != noCell) field("guard", refCell(arena, core, guardHead));
-      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
+      if (guardHead) field("guard", refCell(arena, core, *guardHead));
+      if (elseHead) field("else", refCell(arena, core, *elseHead));
       return step;
     }
 
@@ -1420,7 +1419,7 @@ struct Lowerer {
       // (the term-cell convention), each labeled +d.name with its
       // record field name — textOf(payload) still reads the event
       // name for drain and await matching.
-      CellRef payload = noCell;
+      CellRef payload{};
       if (record) {
         auto marshaled = marshalTerm(*record, emitIdentResolver());
         if (!marshaled) return std::unexpected(marshaled.error());
@@ -1481,8 +1480,8 @@ struct Lowerer {
   // install/mount host steps an agent's creation members marshal to,
   // in declaration order.
   std::string memberPrefix_;
-  CellRef behaviorDesc_{noCell};
-  CellRef usesTarget_{noCell};
+  std::optional<CellRef> behaviorDesc_;
+  std::optional<CellRef> usesTarget_;
   std::vector<CellRef> creationSteps_;
   // `x := e` for each field of the agent that starts with a shape or a
   // dimension literal, which only running code can make.
@@ -1490,9 +1489,9 @@ struct Lowerer {
   // The agent whose member walk is active — set per `agent` decl so a
   // multi-agent program files each member's vars/clauses/holders under
   // its own cell rather than the shared primary `image.agentCell`.
-  // noCell outside an agent walk; equals image.agentCell for the first
+  // Empty outside an agent walk; equals image.agentCell for the first
   // (primary) agent, so single-agent lowering is unchanged.
-  CellRef currentAgent_{noCell};
+  std::optional<CellRef> currentAgent_;
   // The declaring owner's field set while a skill/behavior lowers its
   // members — emitHead stamps it onto each member head's info so the
   // emitter resolves the names on the runtime owner. Empty everywhere
@@ -1520,17 +1519,15 @@ struct Lowerer {
   // ctor's population comment. isCapacityCall's receiver check.
   std::set<std::string> capacityNames_;
   DimRef capacityDim() {
-    if (capacityDim_ == zigzag::noCell)
-      capacityDim_ = core.findOrMintDimension("d.capacity");
-    return capacityDim_;
+    if (!capacityDim_) capacityDim_ = core.findOrMintDimension("d.capacity");
+    return *capacityDim_;
   }
-  DimRef capacityDim_{zigzag::noCell};
+  std::optional<DimRef> capacityDim_;
   DimRef usesDim() {
-    if (usesDim_ == zigzag::noCell)
-      usesDim_ = core.findOrMintDimension("d.uses");
-    return usesDim_;
+    if (!usesDim_) usesDim_ = core.findOrMintDimension("d.uses");
+    return *usesDim_;
   }
-  DimRef usesDim_{zigzag::noCell};
+  std::optional<DimRef> usesDim_;
 
   // §5.2 slice 1: a bare statement-position `Call` to a spine-bodied
   // member def — `helper(args)` discarding its result — lowers as a
@@ -1855,10 +1852,10 @@ struct Lowerer {
     const auto symRef = arena.makeScalarCell(
         static_cast<std::int64_t>(symbols.at(callee.text)));
     field("target", symRef);
-    if (behaviorDesc_ != noCell)
+    if (behaviorDesc_)
       zigzag::expectWritten(arena.link(step,
                                        core.findOrMintDimension("d.stateagent"),
-                                       DimVector::POS, behaviorDesc_));
+                                       DimVector::POS, *behaviorDesc_));
     const auto payload = arena.makeCell(callee.text);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       const auto &arg = *call.children[i];
@@ -1870,15 +1867,15 @@ struct Lowerer {
       // current value, and evalMemberArg's "slot" arm reads it through
       // factValue at run — the same live-value channel emit fields use.
       if (arg.kind == ExprKind::Identifier) {
-        CellRef slot = noCell;
+        std::optional<CellRef> slot;
         if (const auto it = spineBindings.find(arg.text);
             it != spineBindings.end())
-          slot = it->second.cell;
+          slot = zigzag::present(it->second.cell);
         else if (const auto it = bindings.find(arg.text); it != bindings.end())
-          slot = it->second.cell;
-        if (slot != noCell) {
+          slot = zigzag::present(it->second.cell);
+        if (slot) {
           const auto argCell =
-              arena.makeScalarCell(static_cast<std::int64_t>(slot));
+              arena.makeScalarCell(static_cast<std::int64_t>(*slot));
           if (const auto rec = varsRecord(arena, core, argCell, "kind", true))
             zigzag::expectWritten(arena.link(
                 *rec, dims().values, DimVector::POS, arena.makeCell("slot")));
@@ -1960,17 +1957,15 @@ struct Lowerer {
     const auto attachGuard = [&](CellRef cell, CellRef head) {
       const auto rec = varsRecord(arena, core, cell, "guard", true);
       if (!rec) return;
-      CellRef chain = noCell;
-      if (const auto linked = arena.linked(*rec, dims().values, DimVector::POS))
-        chain = *linked;
-      if (chain == noCell) {
+      auto chain = arena.linked(*rec, dims().values, DimVector::POS);
+      if (!chain) {
         chain = arena.makeCell();
         zigzag::expectWritten(
-            arena.link(*rec, dims().values, DimVector::POS, chain));
+            arena.link(*rec, dims().values, DimVector::POS, *chain));
       }
       const auto hv = arena.makeScalarCell(static_cast<std::int64_t>(head));
       zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, chain, dims().step), dims().step,
+          arena.link(zigzag::rankTail(arena, *chain, dims().step), dims().step,
                      DimVector::POS, hv));
     };
     const auto attachGuards = [&](CellRef cell,
@@ -2206,10 +2201,10 @@ struct Lowerer {
             // literal test ANDed with the arm's `where` guard — an
             // earlier arm only excludes a later one when its entire
             // condition held, so `5 where c` falling through still
-            // lets a plain `5` arm fire. A wildcard arm keeps noCell
-            // in neg and is guarded by the earlier negations alone.
-            std::vector<CellRef> pos(stmt.children.size(), noCell);
-            std::vector<CellRef> neg(stmt.children.size(), noCell);
+            // lets a plain `5` arm fire. A wildcard arm keeps no
+            // neg head and is guarded by the earlier negations alone.
+            std::vector<std::optional<CellRef>> pos(stmt.children.size());
+            std::vector<std::optional<CellRef>> neg(stmt.children.size());
             // matchExprOf builds arm i's match test: the
             // `subject == literal` test joined by `&` with `where` when the
             // arm carries one. Literal/wildcard patterns bind nothing,
@@ -2280,9 +2275,9 @@ struct Lowerer {
               // The arm runs only when its own match condition held
               // and no earlier arm's did — the accumulated negations
               // are the first-match-wins exclusion.
-              if (pos[i] != noCell) nested.push_back(pos[i]);
+              if (pos[i]) nested.push_back(*pos[i]);
               for (std::size_t j = 1; j < i; ++j)
-                if (neg[j] != noCell) nested.push_back(neg[j]);
+                if (neg[j]) nested.push_back(*neg[j]);
               const auto &body = *arm.children[1];
               if (body.kind == ExprKind::Block) {
                 for (const auto &c : body.children) emitOne(*c, nested);
@@ -2658,21 +2653,18 @@ struct Lowerer {
     // convention, under a field name +d.step never ranks.
     if (!spineBindings.empty()) {
       if (const auto rec = varsRecord(arena, core, clause, "lets", true)) {
-        CellRef chain = noCell;
-        if (const auto linked =
-                arena.linked(*rec, dims().values, DimVector::POS))
-          chain = *linked;
-        if (chain == noCell) {
+        auto chain = arena.linked(*rec, dims().values, DimVector::POS);
+        if (!chain) {
           chain = arena.makeCell();
           zigzag::expectWritten(
-              arena.link(*rec, dims().values, DimVector::POS, chain));
+              arena.link(*rec, dims().values, DimVector::POS, *chain));
         }
         for (const auto &[name, binding] : spineBindings) {
           if (!binding.spineLocal) continue;
           const auto cv =
               arena.makeScalarCell(static_cast<std::int64_t>(binding.cell));
           zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, chain, dims().step),
+              arena.link(zigzag::rankTail(arena, *chain, dims().step),
                          dims().step, DimVector::POS, cv));
         }
       }
@@ -2781,8 +2773,8 @@ struct Lowerer {
   // or the primary agent for decls lowered outside any agent walk. For
   // a single-agent program this is always image.agentCell, so existing
   // lowering is unchanged.
-  CellRef memberAgent() const {
-    return currentAgent_ != noCell ? currentAgent_ : image.agentCell;
+  std::optional<CellRef> memberAgent() const {
+    return currentAgent_ ? currentAgent_ : zigzag::present(image.agentCell);
   }
 
   // The record state-side `let` bindings and host-step results key on.
@@ -2793,7 +2785,7 @@ struct Lowerer {
   // lowered under behaviorDesc_ carry it on d.stateagent and bindVal
   // writes that record, keeping holder and writer on one vars record.
   CellRef stateOwner() const {
-    return behaviorDesc_ != noCell ? behaviorDesc_ : memberAgent();
+    return behaviorDesc_ ? *behaviorDesc_ : zigzag::toWire(memberAgent());
   }
 
   // +d.holder marks a symbol's owning agent — but as *content*, not a
@@ -2804,21 +2796,21 @@ struct Lowerer {
   // ownership symbol-side and single-edge-safe.
   void mintHolder(CellRef sym) {
     if (arena.linked(sym, holderDim(), Posward)) return;
-    if (const auto owner = optionalRefCell(arena, memberAgent()))
+    if (const auto owner = memberAgent().and_then(
+            [&](CellRef agent) { return optionalRefCell(arena, agent); }))
       zigzag::expectWritten(
           arena.link(sym, holderDim(), DimVector::POS, *owner));
   }
   DimRef holderDim() {
-    if (holderDim_ == zigzag::noCell)
-      holderDim_ = core.findOrMintDimension("d.holder");
-    return holderDim_;
+    if (!holderDim_) holderDim_ = core.findOrMintDimension("d.holder");
+    return *holderDim_;
   }
-  DimRef holderDim_{zigzag::noCell};
+  std::optional<DimRef> holderDim_;
 
   void lowerDecl(const Decl &decl, bool insideAgent);
-  CellRef lowerClauseBody(const Decl &decl, CellRef host,
-                          const std::vector<Parameter> &params,
-                          std::string_view clauseName);
+  std::optional<CellRef> lowerClauseBody(const Decl &decl, CellRef host,
+                                         const std::vector<Parameter> &params,
+                                         std::string_view clauseName);
   void lowerFieldSlot(CellRef descriptor, const Decl &member,
                       const std::vector<Parameter> &ownerParams,
                       std::string_view ownerName);
@@ -2829,9 +2821,10 @@ struct Lowerer {
 // One clause = a guard head (+d.grab) plus a body head (+d.spin). A
 // decl with no guard lowers `where ()` so the clause shape is
 // uniform for clauseFormals/graft checks.
-CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
-                                 const std::vector<Parameter> &params,
-                                 std::string_view clauseName) {
+std::optional<CellRef>
+Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
+                         const std::vector<Parameter> &params,
+                         std::string_view clauseName) {
   Expr always;
   always.kind           = ExprKind::Unit;
   always.loc            = decl.loc;
@@ -2845,14 +2838,14 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
                              Type{"()"}, decl.guard != nullptr);
   if (!test) {
     errors.push_back(test.error());
-    return noCell;
+    return std::nullopt;
   }
   const auto body =
       emitDeclHead(decl, decl.body ? *decl.body : always, params,
                    std::format("{}:body", label(clauseName)), Type{"()"});
   if (!body) {
     errors.push_back(body.error());
-    return noCell;
+    return std::nullopt;
   }
   const auto clause = mintClause(host, clauseName, *test, *body, decl.priority);
   // A body with statement-position verbs — or a call to a
@@ -2871,7 +2864,7 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
 void Lowerer::lowerFieldSlot(CellRef descriptor, const Decl &member,
                              const std::vector<Parameter> &ownerParams,
                              std::string_view ownerName) {
-  CellRef list = noCell;
+  CellRef list{};
   if (const auto r = varsRecord(arena, core, descriptor, "fields", true)) {
     if (const auto v = arena.linked(*r, dims().values, DimVector::POS))
       list = *v;
@@ -2904,7 +2897,7 @@ void Lowerer::lowerFieldSlot(CellRef descriptor, const Decl &member,
 // merges for that trigger.
 CellRef Lowerer::clauseTableChild(CellRef descriptor, std::string_view table,
                                   std::string_view key) {
-  CellRef term = noCell;
+  CellRef term{};
   if (const auto r = varsRecord(arena, core, descriptor, table, true)) {
     if (const auto v = arena.linked(*r, dims().values, DimVector::POS))
       term = *v;
@@ -2968,7 +2961,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // members declare no owned symbols.
     (void)holderDim();
     const auto agentCell = arena.makeCell();
-    if (image.agentCell == noCell) {
+    if (!zigzag::present(image.agentCell)) {
       image.agentCell = agentCell;
       mintHolder(image.declarations);
     } else {
@@ -3091,8 +3084,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         zigzag::expectWritten(
             arena.link(zigzag::rankTail(arena, clause, dims().step),
                        dims().step, DimVector::POS, step));
-      if (const auto rec =
-              varsRecord(arena, core, currentAgent_, "$create", true))
+      if (const auto rec = varsRecord(
+              arena, core, zigzag::toWire(currentAgent_), "$create", true))
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, clause));
       creationSteps_.clear();
@@ -3119,7 +3112,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // bank while the image assembles. meta.believe hangs the clause
     // and its {peer, turn} source exactly as the runtime verb does;
     // peer=self and turn 0 mark "asserted at creation".
-    if (memberAgent() == noCell) {
+    if (!memberAgent()) {
       refuse(decl, "initial beliefs lower inside an agent");
       return;
     }
@@ -3128,8 +3121,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, term.error().detail);
       return;
     }
-    MetaRuntime meta(core, vm, MetaBindSet{.agentCell = memberAgent()});
-    if (auto clause = meta.believe(name, *term, memberAgent(), 0); !clause)
+    MetaRuntime meta(core, vm, MetaBindSet{.agentCell = *memberAgent()});
+    if (auto clause = meta.believe(name, *term, *memberAgent(), 0); !clause)
       refuse(decl, clause.error());
     return;
   }
@@ -3430,14 +3423,14 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // on the agent for its own `uses`, on the descriptor while a
     // skill/behavior lowers. The checker did the resolution; the rank
     // is durable evidence of what the owner claimed to import.
-    const auto owner = usesTarget_ != noCell ? usesTarget_ : memberAgent();
-    if (owner == noCell) {
+    const auto owner = usesTarget_ ? usesTarget_ : memberAgent();
+    if (!owner) {
       refuse(decl, "'uses' lowers inside an agent only");
       return;
     }
     for (const auto &used : decl.names)
       zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, owner, usesDim()), usesDim(),
+          arena.link(zigzag::rankTail(arena, *owner, usesDim()), usesDim(),
                      DimVector::POS, arena.makeCell(used)));
     return;
   }
@@ -3449,7 +3442,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // on the first turn, before `on Initialize`. `believe` members
     // still land at image time, so a `believe` declared after one of
     // these runs marginally earlier than strict declaration order.
-    if (memberAgent() == noCell || !decl.initializer) {
+    if (!memberAgent() || !decl.initializer) {
       refuse(decl, "creation members lower inside an agent");
       return;
     }
@@ -3513,7 +3506,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
             arena.link(*r, dims().values, DimVector::POS,
                        arena.makeScalarCell(std::int64_t{1})));
     const std::string prevPrefix  = memberPrefix_;
-    const CellRef prevUses        = usesTarget_;
+    const auto prevUses           = usesTarget_;
     const OwnerFields prevFields  = memberFields_;
     const auto *const prevMethods = context.methods;
     memberPrefix_                 = name;
@@ -3598,8 +3591,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
             arena.link(*r, dims().values, DimVector::POS, list));
     }
     const std::string prevPrefix  = memberPrefix_;
-    const CellRef prevDesc        = behaviorDesc_;
-    const CellRef prevUses        = usesTarget_;
+    const auto prevDesc           = behaviorDesc_;
+    const auto prevUses           = usesTarget_;
     const OwnerFields prevFields  = memberFields_;
     const auto *const prevMethods = context.methods;
     memberPrefix_                 = name;
@@ -3654,8 +3647,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                                                : mintSymbol(*decl.target);
     // A behavior's plan files on its descriptor's per-goal table —
     // §5.7's mount-order merge — not the shared goal rank.
-    if (behaviorDesc_ != noCell)
-      host = clauseTableChild(behaviorDesc_, "plans", *decl.target);
+    if (behaviorDesc_)
+      host = clauseTableChild(*behaviorDesc_, "plans", *decl.target);
     else if (insideAgent)
       mintHolder(host);
     const auto params = paramsOf(decl, *decl.target);
@@ -3815,9 +3808,10 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       const auto &trigger = *decl.trigger;
       const auto key      = name + trigger.text;
       const auto host =
-          behaviorDesc_ != noCell
-              ? clauseTableChild(behaviorDesc_, "beliefHandlers", key)
-              : clauseTableChild(memberAgent(), "beliefHandlers", key);
+          behaviorDesc_
+              ? clauseTableChild(*behaviorDesc_, "beliefHandlers", key)
+              : clauseTableChild(zigzag::toWire(memberAgent()),
+                                 "beliefHandlers", key);
       // The variable names are the handler's parameters in first-appearance
       // order — the stage walk's bindings append in the same walk, and
       // `?_` stays a wildcard, never a binding. Each parameter takes
@@ -3867,13 +3861,13 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       const auto clauseName =
           n == 1 ? std::format("on:{}", key) : std::format("on:{}#{}", key, n);
       const auto clause = lowerClauseBody(decl, host, params, clauseName);
-      if (clause == noCell) return;
+      if (!clause) return;
       auto pattern = marshalPattern(trigger);
       if (!pattern) {
         errors.push_back(pattern.error());
         return;
       }
-      if (const auto rec = varsRecord(arena, core, clause, "pattern", true))
+      if (const auto rec = varsRecord(arena, core, *clause, "pattern", true))
         zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
                                          refCell(arena, core, *pattern)));
       return;
@@ -3886,8 +3880,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     auto host = symbols.contains(name) ? symbols[name] : mintSymbol(name);
     // The behavior's handler files on its descriptor's per-event
     // table — dispatch merges instance ranks at run time.
-    if (behaviorDesc_ != noCell)
-      host = clauseTableChild(behaviorDesc_, "handlers", name);
+    if (behaviorDesc_)
+      host = clauseTableChild(*behaviorDesc_, "handlers", name);
     else if (insideAgent)
       mintHolder(host);
     const auto n = ++clauseCounts[host];
@@ -3932,7 +3926,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // value; the holder stands empty (reads fault honestly) and the
     // name files under stubbed so the image's degraded surface stays
     // truthful.
-    const auto rec = varsRecord(arena, core, memberAgent(), name, true);
+    const auto rec =
+        varsRecord(arena, core, zigzag::toWire(memberAgent()), name, true);
     if (!rec) {
       refuse(decl, std::format("var '{}' record could not mint", name));
       return;
