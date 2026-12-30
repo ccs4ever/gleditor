@@ -40,6 +40,12 @@ checkSourceSyntax(const std::string_view source, const std::size_t maxTokens,
 }
 using zigzag::DimVector;
 
+// Any reader of a term asks for the dimension that marks the empty list, so it
+// is named with the session and not by the first query that reads one.
+static void nameNilDimension(zigzag::vortex::VortexCore &core) {
+  (void)core.findOrMintDimension(zigzag::kNilDimension);
+}
+
 // The shape dimensions (the marker and the ones a shape's rules are cells on)
 // are named here rather than by the first shape, so the first shape query does
 // not count as minting a dimension and keep its whole program (a one-time cost
@@ -50,6 +56,7 @@ VQLEngine::VQLEngine(MultiStoreCoordinator &coordinator)
   ensureContractDimensions(*core_);
   zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
+  nameNilDimension(*core_);
 }
 
 VQLEngine::VQLEngine(zigzag::vortex::VortexCore &core)
@@ -59,6 +66,7 @@ VQLEngine::VQLEngine(zigzag::vortex::VortexCore &core)
   ensureContractDimensions(*core_);
   zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
+  nameNilDimension(*core_);
 }
 
 VQLEngine::VQLEngine(zigzag::ArenaManifold &arena)
@@ -69,6 +77,7 @@ VQLEngine::VQLEngine(zigzag::ArenaManifold &arena)
   ensureContractDimensions(*core_);
   zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
+  nameNilDimension(*core_);
 }
 
 zigzag::DimRef VQLEngine::resolveDimension(std::string_view name) {

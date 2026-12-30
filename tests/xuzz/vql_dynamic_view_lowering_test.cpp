@@ -243,7 +243,8 @@ TEST_F(VQLDynamicViewLoweringTest, ProgramIsReleasedAfterReadsAndProjections) {
   const auto cells = arena.cellCount();
   const auto view  = executor.execute("$task{ d.1 <=> d.priority }");
   ASSERT_TRUE(view) << view.error().message;
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   // The view, its reference to itself, those to its source and its shape and
   // the two epoch witnesses; then the shape with its own reference to itself
   // and witness, and eight cells for its one rule.
@@ -251,7 +252,8 @@ TEST_F(VQLDynamicViewLoweringTest, ProgramIsReleasedAfterReadsAndProjections) {
   engine.setVariable("v", *view);
   const auto read = executor.execute("$v/+d.1/value()");
   ASSERT_TRUE(read) << read.error().message;
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   const auto created = executor.execute("$v/+d.1%\"x\"");
   ASSERT_TRUE(created) << created.error().message;
   ASSERT_TRUE(executor.programRetainedBecause());
