@@ -9,7 +9,12 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
@@ -231,6 +236,15 @@ recordsOf(const std::filesystem::path &path) {
   return records;
 }
 
+/// Flushes @p file's bytes to stable storage (fsync, or _commit on Windows).
+[[nodiscard]] bool syncFile(std::FILE *file) {
+#ifdef _WIN32
+  return ::_commit(::_fileno(file)) == 0;
+#else
+  return ::fsync(::fileno(file)) == 0;
+#endif
+}
+
 } // namespace
 
 Result<void> RevocationList::save(const std::filesystem::path &path) const {
@@ -246,13 +260,17 @@ Result<void> RevocationList::save(const std::filesystem::path &path) const {
     if (std::ranges::find(*existing, record) == existing->end()) tail += record;
   }
   if (tail.empty()) return {};
+#ifdef _WIN32
+  std::FILE *file = ::_wfopen(path.c_str(), L"ab");
+#else
   std::FILE *file = std::fopen(path.c_str(), "ab");
+#endif
   if (file == nullptr)
     return std::unexpected(
         fault(FaultKind::Internal, "cannot append to " + path.string()));
   const bool wrote =
       std::fwrite(tail.data(), 1, tail.size(), file) == tail.size() &&
-      std::fflush(file) == 0 && ::fsync(::fileno(file)) == 0;
+      std::fflush(file) == 0 && syncFile(file);
   std::fclose(file);
   if (!wrote)
     return std::unexpected(

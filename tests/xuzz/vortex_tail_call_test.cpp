@@ -370,8 +370,8 @@ EvenOdd evenOdd(Machine &m) {
 }
 
 TEST(TailCallVmTest, MutualTailCallsAlternateAtConstantDepth) {
-  for (const auto [n, even] : {std::pair{std::int64_t{100'000}, 1},
-                               std::pair{std::int64_t{100'001}, 0}}) {
+  for (const auto &[n, even] : {std::pair{std::int64_t{100'000}, 1},
+                                std::pair{std::int64_t{100'001}, 0}}) {
     Machine m;
     m.limit(1);
     const auto frames = evenOdd(m);
