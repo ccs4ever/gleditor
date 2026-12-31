@@ -111,22 +111,22 @@ event EmitExpr {}
 event EmitExprFrag {}
 
 agent ExprEmitter {
-  var in_node: Cell := none
-  var xo: Cell := none
-  var lres: Cell := none
-  var rres: Cell := none
-  var xstack: Cell := none
-  var xpop: Cell := none
-  var xnostack: Cell := none
-  var xifstack: Cell := none
-  var lnode_s: Cell := none
-  var rnode_s: Cell := none
-  var xres3: Cell := none
-  var xnode3: Cell := none
-  var xblkkeep: Cell := none
-  var xblknext: Cell := none
-  var blkend: Cell := none
-  var xhead: Cell := none
+  var in_node: Cell := agent_cell()
+  var xo: Cell := agent_cell()
+  var lres: Cell := agent_cell()
+  var rres: Cell := agent_cell()
+  var xstack: Cell := agent_cell()
+  var xpop: Cell := agent_cell()
+  var xnostack: Cell := agent_cell()
+  var xifstack: Cell := agent_cell()
+  var lnode_s: Cell := agent_cell()
+  var rnode_s: Cell := agent_cell()
+  var xres3: Cell := agent_cell()
+  var xnode3: Cell := agent_cell()
+  var xblkkeep: Cell := agent_cell()
+  var xblknext: Cell := agent_cell()
+  var blkend: Cell := agent_cell()
+  var xhead: Cell := agent_cell()
   var xcres: Cell := none
   var nk: Str := ""
   var opname: Str := ""
@@ -140,7 +140,7 @@ agent ExprEmitter {
   var cmpok: Int := 1
   var notok: Int := 0
   var altok: Int := 0
-  var altres: Cell := none
+  var altres: Cell := agent_cell()
   var depth: Int := 0
   var dbg: Str := ""
   var optrace: Str := ""
@@ -150,50 +150,52 @@ agent ExprEmitter {
   // type; frtrefs/frtrtail/fragrefs accumulate the d.refs inventory.
   var fragbuild: Int := 0
   var fragcount: Int := 0
-  var fraghead: Cell := none
-  var frtresult: Cell := none
+  var fraghead: Cell := agent_cell()
+  var frtresult: Cell := agent_cell()
   var frtrt: Str := "Int"
-  var frtrefs: Cell := none
-  var frtrtail: Cell := none
+  var frtrefs: Cell := agent_cell()
+  var frtrtail: Cell := agent_cell()
   var fragrefs: Int := 0
-  var frtin: Cell := none
+  var frtin: Cell := agent_cell()
   // ctail is the tail of the chain ops are appended to right now — the
   // fragment's main chain or a construct arm. Every chain starts at a Nop
   // (or the fragment's ChoiceDepth head), so appending is always one
   // +d.spin link and an arm never needs an "is this the first op" case.
-  var ctail: Cell := none
+  var ctail: Cell := agent_cell()
   // Frame stack for deferred constructs: shared agent vars and meta-call
   // lets don't survive emit_expr recursion, so a construct parks the
   // cells it needs after an arm (pre-tail, arm heads/tails/results) on
   // xctx — int64 wrapper cells chained by d.step — and pops them once
   // its last operand has emitted. ctxv carries the value in and out.
   // That is what lets a construct sit inside another construct's arm.
-  var xctx: Cell := none
-  var ctxv: Cell := none
+  var xctx: Cell := agent_cell()
+  var ctxv: Cell := agent_cell()
   // Join inputs, written only after a construct's last recursion and
   // read by its join def straight away, so nesting can't clobber them.
-  var jpre: Cell := none
-  var jcond: Cell := none
-  var jth: Cell := none
-  var jtt: Cell := none
-  var jtr: Cell := none
-  var jeh: Cell := none
-  var jet: Cell := none
-  var jer: Cell := none
+  var jpre: Cell := agent_cell()
+  var jcond: Cell := agent_cell()
+  var jth: Cell := agent_cell()
+  var jtt: Cell := agent_cell()
+  var jtr: Cell := agent_cell()
+  var jeh: Cell := agent_cell()
+  var jet: Cell := agent_cell()
+  var jer: Cell := agent_cell()
   // `if` opens a Choice before its cond: the else arm is its alternative,
   // jdepth the ChoiceDepth cell the success Cut reads, jflagc a cell
   // holding 1 when the cond is a comparison (it gates itself).
-  var jchoice: Cell := none
-  var jdepth: Cell := none
-  var jflagc: Cell := none
+  var jchoice: Cell := agent_cell()
+  var jdepth: Cell := agent_cell()
+  var jflagc: Cell := agent_cell()
   var ifflag: Int := 0
   // fragdepth is the head ChoiceDepth's output: seal_frag cuts back to it
   // before Return, so choicepoints `|` leaves open for later backtracking
   // inside the expression never outlive the run (C++ emitWrapped).
-  var fragdepth: Cell := none
+  var fragdepth: Cell := agent_cell()
+  // The cell that says whether the run gave a value.
+  var fragprod: Cell := agent_cell()
   // Shared unchained Fail op and its reference cell for scan ops / jumps.
-  var fragfail: Cell := none
-  var fragfailref: Cell := none
+  var fragfail: Cell := agent_cell()
+  var fragfailref: Cell := agent_cell()
   // fragpure drops to 0 once a construct mints Branch/Choice control.
   var fragpure: Int := 1
   // Scratch Int for the unary arm's arity split — a function var, not a
@@ -209,59 +211,61 @@ agent ExprEmitter {
   var cgself: Int := 0
   // Stage 6 metadata, parameter prologue, lexical env, and Stage 5 deferred
   // form state (EmitExprFrag / runInlangEmitter).
-  var in_params: Cell := none
+  var in_params: Cell := agent_cell()
   var in_has_params: Int := 0
   var in_label: Str := "frag"
   var emit_root_always: Int := 0
   var root_nonempty: Int := 0
   // Why EmitExprFrag refused the tree, "" when it did not.
   var refused: Str := ""
+  // What emit_expr met that it has no code for; "" when nothing.
+  var unmet: Str := ""
   var fragclosed: Int := 1
   var has_root_ty: Int := 0
   var root_ty: Str := ""
-  var xenv: Cell := none
-  var fparams_head: Cell := none
-  var fparams_tail: Cell := none
+  var xenv: Cell := agent_cell()
+  var fparams_head: Cell := agent_cell()
+  var fparams_tail: Cell := agent_cell()
   var fparams_cnt: Int := 0
-  var pcur: Cell := none
-  var ix_base: Cell := none
-  var ix_idx: Cell := none
+  var pcur: Cell := agent_cell()
+  var ix_base: Cell := agent_cell()
+  var ix_idx: Cell := agent_cell()
   var ix_bty: Str := ""
-  var ls_head: Cell := none
-  var ls_tail: Cell := none
-  var ls_cur: Cell := none
+  var ls_head: Cell := agent_cell()
+  var ls_tail: Cell := agent_cell()
+  var ls_cur: Cell := agent_cell()
   var ls_cnt: Int := 0
   // 1 while a list is emitted, a cons term; 0 for a tuple's rank.
   var ls_cons: Int := 0
-  var mp_root: Cell := none
-  var mp_cur: Cell := none
-  var rc_head: Cell := none
-  var rc_tail: Cell := none
-  var rc_cur: Cell := none
+  var mp_root: Cell := agent_cell()
+  var mp_cur: Cell := agent_cell()
+  var rc_head: Cell := agent_cell()
+  var rc_tail: Cell := agent_cell()
+  var rc_cur: Cell := agent_cell()
   var rc_idx: Int := 0
-  var mt_subj: Cell := none
-  var mt_res: Cell := none
-  var mt_join: Cell := none
-  var mt_next: Cell := none
-  var mt_arm_cur: Cell := none
-  var pt_node: Cell := none
-  var pt_subj: Cell := none
-  var pt_cur: Cell := none
+  var mt_subj: Cell := agent_cell()
+  var mt_res: Cell := agent_cell()
+  var mt_join: Cell := agent_cell()
+  var mt_next: Cell := agent_cell()
+  var mt_arm_cur: Cell := agent_cell()
+  var pt_node: Cell := agent_cell()
+  var pt_subj: Cell := agent_cell()
+  var pt_cur: Cell := agent_cell()
   var pt_idx: Int := 0
-  var rn_args_head: Cell := none
-  var rn_args_tail: Cell := none
-  var rn_arg_cur: Cell := none
+  var rn_args_head: Cell := agent_cell()
+  var rn_args_tail: Cell := agent_cell()
+  var rn_arg_cur: Cell := agent_cell()
   var rn_args_cnt: Int := 0
-  var cl_subj: Cell := none
+  var cl_subj: Cell := agent_cell()
   var cl_follow: Int := 0
   var cl_path: Str := ""
   var cl_pos: Int := 0
   var cl_len: Int := 0
   var cl_has_step: Int := 0
-  var cl_out: Cell := none
-  var cl_head: Cell := none
-  var cs_dst: Cell := none
-  var cs_src: Cell := none
+  var cl_out: Cell := agent_cell()
+  var cl_head: Cell := agent_cell()
+  var cs_dst: Cell := agent_cell()
+  var cs_src: Cell := agent_cell()
 
   def emitter_probe_host(): Int {
     let dim := zz.resolve_dim("d.name")
@@ -361,6 +365,8 @@ agent ExprEmitter {
     // Bound first: as an argument, `| ""` would stay open as a second answer.
     let name := zz.text_of(zz.follow(n, "d.name")) | ""
     unlowered_node(n, k, name) |
+      (if has_record(n, "recovery") == 1 then "an 'else' after a statement"
+       else fail) |
       (if k == ("cells" | "ident") then fail
        else unlowered_from(zz.follow(n, "d.grab")))
   }
@@ -382,7 +388,8 @@ agent ExprEmitter {
                     "field" | "let" | "if" | "block" | "list" | "cells" |
                     "record" | "map" | "tuple" | "range" | "index" | "match" |
                     "match.arm" | "while" | "static" | "pattern.tuple" |
-                    "pattern.list" | "pattern.record" | "pattern.wildcard")
+                    "pattern.list" | "pattern.record" | "pattern.wildcard" |
+                    "fail")
            then fail else "'" ++ k ++ "'"
     }
   }
@@ -486,6 +493,9 @@ agent ExprEmitter {
        nk2 == "lit.unit" | nk2 == "lit.float" then {
       emit_lit()
     }
+    if nk2 == "fail" then {
+      emit_fail_f()
+    }
     // `!= 1` at the end of the `&` chain, never `== 0`: a comparison
     // yields its right operand on success, so `kalt == 0` is falsy
     // exactly when it holds.
@@ -547,6 +557,9 @@ agent ExprEmitter {
         }
         if cgk == 1 then {
           emit_cmp_goal_f()
+        }
+        if opcname == ("Div" | "Mod") then {
+          emit_divisor_gate_f()
         }
       } else {
         emit_op()
@@ -911,7 +924,7 @@ agent ExprEmitter {
        nk2 != "lit.unit" & nk2 != "lit.float" & nk2 != "binary" &
        nk2 != "range" & nk2 != "unary" & nk2 != "field" & nk2 != "call" &
        nk2 != "ident" & nk2 != "if" & nk2 != "block" & nk2 != "let" &
-       nk2 != "static" & kext != 1 then {
+       nk2 != "static" & nk2 != "fail" & kext != 1 then {
       xo := make_cell(())
       cgself := 0
       push_result()
@@ -1295,6 +1308,7 @@ agent ExprEmitter {
       "#RANGE_LIST" => 3
       "#RANK_SLICE" => 3
       "#RANK_SIZE" => 1
+      "#RANK_COPY" => 1
       "#MAP_KEYS" => 1
       "#MAP_LEN" => 1
       "#MAP_CREATE" => 0
@@ -1382,6 +1396,7 @@ agent ExprEmitter {
       "#RANGE_LIST" => "List"
       "#RANK_SLICE" => "List"
       "#RANK_TAIL" => "List"
+      "#RANK_COPY" => frtrt
       "#MAP_KEYS" => "List"
       "#MAP_CREATE" => "Map"
       "#MAP_SET" => "Map"
@@ -1443,6 +1458,35 @@ agent ExprEmitter {
     cgself := 1
     xo := cmres
     push_result()
+  }
+
+  // `fail`: a comparison that never holds. The type is left as it was, since
+  // a branch that fails gives none.
+  def emit_fail_f(): () {
+    let fl_rt := frtrt
+    lres := make_cell(0)
+    rres := make_cell(1)
+    opcname := "Eq"
+    emit_op_f()
+    emit_cmp_goal_f()
+    frtrt := fl_rt
+    cgself := 1
+  }
+
+  // A division by zero fails. emit_op_f just minted the division, whose
+  // quotient sits on top of xstack while rres holds the divisor: the test of
+  // the divisor gates the quotient the way a comparison gates its right
+  // operand. frtrt stays the division's.
+  def emit_divisor_gate_f(): () {
+    pop_result()
+    let dg_quotient := xpop
+    let dg_zero := make_cell(0)
+    lres := rres
+    rres := dg_zero
+    opcname := "Neq"
+    emit_op_f()
+    rres := dg_quotient
+    emit_cmp_goal_f()
   }
 
   // A host answer that may be empty (#MAP_GET, #RANK_AT): #OPT_IS_SOME
@@ -1667,7 +1711,7 @@ agent ExprEmitter {
   // stateSide bindings off emit_op's `b*` and emit_op_f's `z*` names on
   // the shared agent vars record.
   def seal_frag(): () {
-    let vprod := make_cell(0)
+    let vprod := fragprod
     let vzero := make_cell(0)
     let vmone := make_cell(-1)
     let vtv := make_cell(1)
@@ -1688,8 +1732,6 @@ agent ExprEmitter {
     set_link(vcut, "d.spin", vvop)
     set_link(vvop, "d.spin", vrop)
     frtin := vcut
-    track_f()
-    frtin := vprod
     track_f()
     frtin := vzero
     track_f()
@@ -1755,7 +1797,9 @@ agent ExprEmitter {
   // so seal_frag's Cut can discard whatever `|` choicepoints are still
   // open when the expression completes. Also pre-mints one unchained
   // Fail op (`fragfail`) and its scalar ref cell (`fragfailref`) shared
-  // by scan ops and fail-side jumps.
+  // by scan ops and fail-side jumps. Under the head lies the Choice that a
+  // failure of the whole expression resumes: its arm says that the run gave no
+  // value and returns, so failing is an answer and no fault.
   def frag_start(): () {
     let fsopt := mint_op("ChoiceDepth")
     let fscd := fsopt | agent_cell()
@@ -1769,8 +1813,43 @@ agent ExprEmitter {
     } else {
       let fspl := set_link(ctail, "d.spin", fscd)
     }
-    ctail := fscd
+    fragprod := make_cell(0)
+    let fsz := make_cell(0)
+    let fsm := make_cell(-1)
+    let fsn := make_cell(0)
+    let fsno := mint_op("Value")
+    op_bind_in(fsno, fragprod)
+    op_bind_in(fsno, fsz)
+    op_bind_in(fsno, fsm)
+    op_bind_in(fsno, fsn)
+    let fsdone := make_cell(0)
+    op_bind_out(fsno, fsdone)
+    let fsend := mint_op("Return")
+    set_link(fsno, "d.spin", fsend)
+    let fsarm := make_cell(fsno)
+    let fstry := mint_op("Choice")
+    op_bind_in(fstry, fsarm)
+    set_link(fscd, "d.spin", fstry)
+    ctail := fstry
     frtin := fscd
+    track_f()
+    frtin := fstry
+    track_f()
+    frtin := fsarm
+    track_f()
+    frtin := fsno
+    track_f()
+    frtin := fsend
+    track_f()
+    frtin := fragprod
+    track_f()
+    frtin := fsz
+    track_f()
+    frtin := fsm
+    track_f()
+    frtin := fsn
+    track_f()
+    frtin := fsdone
     track_f()
     frtin := fragdepth
     track_f()
@@ -2589,6 +2668,8 @@ agent ExprEmitter {
     if id_he != 1 then {
       if has_record(in_node, "capture") == 1 then {
         fragclosed := 0
+      } else {
+        unmet := "'" ++ id_name ++ "', which nothing here binds"
       }
       xo := make_cell(id_name)
       cgself := 0
@@ -2921,9 +3002,11 @@ agent ExprEmitter {
         track_f()
         let ls_ln := set_link(ls_tail, "d.step", ls_nil)
       }
+      // The cells above are the body's own, which its next run writes again,
+      // so the value is a copy of them.
       let ls_rh := make_cell(ls_head)
-      frtin := ls_rh
-      track_f()
+      let ls_zero := make_cell(0)
+      opcname := if ls_cons == 1 then "#RANK_TAIL" else "#RANK_COPY"
       ctx_pop()
       ls_cons := zz.int_of(ctxv) | 0
       ctx_pop()
@@ -2932,9 +3015,10 @@ agent ExprEmitter {
       ls_tail := ctxv
       ctx_pop()
       ls_head := ctxv
-      xo := ls_rh
-      cgself := 0
-      push_result()
+      lres := ls_rh
+      rres := ls_zero
+      xres3 := ls_zero
+      emit_op_f()
     }
   }
 
@@ -3280,6 +3364,8 @@ agent ExprEmitter {
     if asv_has != 1 then {
       if has_record(asv_lhs2, "capture") == 1 then {
         fragclosed := 0
+      } else {
+        unmet := "an assignment to '" ++ asv_nm ++ "', which nothing here binds"
       }
       fragpure := 0
     }
@@ -3300,6 +3386,10 @@ agent ExprEmitter {
     let asm_rhs := asm_ropt
     let asm_mopt := link_of(asm_lhs, "d.grab")
     let asm_mn := asm_mopt
+    let asm_ty := zz.text_of(zz.follow(asm_mn, "d.values")) | ""
+    if starts_with(asm_ty, "Map") != 1 then {
+      unmet := "an assignment to an element of a '" ++ asm_ty ++ "'"
+    }
     let asm_kopt := link_of(asm_mn, "d.step")
     let asm_kn := asm_kopt
     let asm_kt := zz.text_of(zz.follow(asm_kn, "d.values")) | ""
@@ -4563,9 +4653,11 @@ agent ExprEmitter {
     }
     let why := unlowered(in_node) | ""
     refused := why
+    unmet := ""
     if refused == "" then {
       frag_start()
       emit_expr()
+      refused := unmet
     }
     // Seal when emit_expr minted at least one op — or when emit_root_always
     // is set on a real AST node (literal-only fragments via runInlangEmitter).

@@ -1223,12 +1223,40 @@ agent AstChecker {
     }
   }
 
+  // The parts of a tuple pattern from cur on, each against its type in types,
+  // the comma-separated types of the tuple's elements from there on.
+  def r1_bind_tuple(cur: Cell, types: Str, env: Cell, st: Cell, im: Int): Cell {
+    let n := str_len(types)
+    let comma := r1_find_comma(types, 0, n, 0)
+    let own := if comma == -1 then types else str_slice(types, 0, comma)
+    let bound := r1_bind_pattern(cur, r1_trim(own), env, st, im)
+    if zz.follow(cur, "d.step") then {
+      if comma == -1 then {
+        let e := r1_err(st, "the pattern has more parts than the tuple")
+        env
+      } else {
+        r1_bind_tuple(zz.follow(cur, "d.step"),
+                      str_slice(types, comma + 1, n), bound, st, im)
+      }
+    } else if comma == -1 then bound
+    else {
+      let e := r1_err(st, "the pattern has fewer parts than the tuple")
+      env
+    }
+  }
+
   def r1_bind_pattern(pat: Cell, tt: Str, env: Cell, st: Cell, im: Int): Cell {
     let pk := zz.text_of(pat)
     let ptag := r1_tag(pat)
     if pk == "pattern.wildcard" then {
       r1_set_type(pat, tt)
       env
+    } else if pk == "pattern.tuple" & r1_starts_with(tt, "Tuple<") then {
+      r1_set_type(pat, tt)
+      if zz.follow(pat, "d.grab") then
+        r1_bind_tuple(zz.follow(pat, "d.grab"), r1_strip_wrap(tt, "Tuple<"),
+                      env, st, im)
+      else env
     } else if pk == "ident" then {
       if ptag == ("_" | "") then {
         r1_set_type(pat, tt)

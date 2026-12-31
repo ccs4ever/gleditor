@@ -4591,8 +4591,7 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
   // record, naming the image's ops (module.hpp). By reference: the
   // registration's home record links the image record directly, and a
   // cell has one -d.values end.
-  image.imageRecord =
-      writeProgramImage(core, image.ops);
+  image.imageRecord = writeProgramImage(core, image.ops);
   if (const auto rec = varsRecord(core.arena(), core, image.declarations,
                                   "imageRecord", true))
     zigzag::expectWritten(

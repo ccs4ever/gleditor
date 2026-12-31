@@ -528,8 +528,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   EXPECT_EQ(snapSelfW.closed, snapBootW.closed);
   const std::vector<OpcodeKind> expectedWriterSpine = {
       OpcodeKind::Resolve, OpcodeKind::Resolve, OpcodeKind::ChoiceDepth,
-      OpcodeKind::Value,   OpcodeKind::Value,   OpcodeKind::Value,
-      OpcodeKind::Cut,     OpcodeKind::Value,   OpcodeKind::Return,
+      OpcodeKind::Choice,  OpcodeKind::Value,   OpcodeKind::Value,
+      OpcodeKind::Value,   OpcodeKind::Cut,     OpcodeKind::Value,
+      OpcodeKind::Return,
   };
   EXPECT_EQ(snapSelfW.spineOpKinds, expectedWriterSpine);
 
@@ -544,9 +545,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   EXPECT_EQ(snapSelfL.closed, snapBootL.closed);
   const std::vector<OpcodeKind> expectedLinkerSpine = {
       OpcodeKind::Resolve, OpcodeKind::Resolve,     OpcodeKind::Resolve,
-      OpcodeKind::Resolve, OpcodeKind::ChoiceDepth, OpcodeKind::Value,
-      OpcodeKind::Value,   OpcodeKind::Link,        OpcodeKind::Cut,
-      OpcodeKind::Value,   OpcodeKind::Return,
+      OpcodeKind::Resolve, OpcodeKind::ChoiceDepth, OpcodeKind::Choice,
+      OpcodeKind::Value,   OpcodeKind::Value,       OpcodeKind::Link,
+      OpcodeKind::Cut,     OpcodeKind::Value,       OpcodeKind::Return,
   };
   EXPECT_EQ(snapSelfL.spineOpKinds, expectedLinkerSpine);
 
@@ -1376,7 +1377,6 @@ TEST(VAgentEmitterTest, RefusesByNameWhatItHasNoCodeFor) {
   expectRefusal("foo(3, 4)", "call to 'foo'");
   expectRefusal("1 + foo(3)", "call to 'foo'");
   expectRefusal("zz.text_of(1)", "call to '.text_of'");
-  expectRefusal("if 1 > 5 then 1 else fail", "'fail'");
   expectRefusal("!1", "prefix operator '!'");
   expectRefusal("0x1f", "Int literal '0x1f'");
   expectRefusal("match 1 with { 1_000 => 1\n _ => 2 }", "Int literal '1_000'");

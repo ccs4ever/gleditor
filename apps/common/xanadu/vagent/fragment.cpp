@@ -480,10 +480,10 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 }
 
 CellRef writeProgramImage(VortexCore &core, std::span<const CellRef> ops) {
-  auto &arena       = core.arena();
-  const auto &dims  = core.dims();
-  const auto fields = fragmentRecordDims(core);
-  const auto image  = arena.makeCell();
+  auto &arena        = core.arena();
+  const auto &dims   = core.dims();
+  const auto fields  = fragmentRecordDims(core);
+  const auto image   = arena.makeCell();
   const auto opsHead = arena.makeCell();
   std::optional<CellRef> tail;
   for (const auto op : ops) {

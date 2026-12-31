@@ -342,37 +342,38 @@ agent ExprParser {
     (op_pos, un)
   }
 
-  def decode_u_hex(hex: Str): Str {
-    match hex with {
-      "09" => "\t"
-      "9" => "\t"
-      "0a" => "\n"
-      "0A" => "\n"
-      "a" => "\n"
-      "A" => "\n"
-      "0b" => "\u{0b}"
-      "0B" => "\u{0b}"
-      "0c" => "\u{0c}"
-      "0C" => "\u{0c}"
-      "0d" => "\u{0d}"
-      "0D" => "\u{0d}"
-      "d" => "\u{0d}"
-      "D" => "\u{0d}"
-      "20" => " "
-      "22" => "\""
-      "5c" => "\\"
-      "5C" => "\\"
-      _ => "\\u{" ++ hex ++ "}"
-    }
+  // The value of one hex digit; fails for anything else.
+  def hex_digit(c: Str): Int {
+    "0123456789abcdef" ? upto(to_lower(c)) - 1
   }
 
+  def hex_value(hex: Str, acc: Int): Int {
+    if str_len(hex) == 0 then acc
+    else hex_value(str_slice(hex, 1, str_len(hex)),
+                   acc * 16 + hex_digit(str_slice(hex, 0, 1)))
+  }
+
+  // The character a `\u{...}` names. Fails for one outside ASCII, which no
+  // Str operation here can make, and for hex that is none.
+  def decode_u_hex(hex: Str): Str {
+    let code := if str_len(hex) <= 6 then hex_value(hex, 0) else fail
+    if code == 9 then "\t"
+    else if code == 10 then "\n"
+    else if code == 11 then "\u{0b}"
+    else if code == 12 then "\u{0c}"
+    else if code == 13 then "\u{0d}"
+    else str_slice(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
+                   code - 32, code - 31)
+  }
+
+  // Fails for a letter that is no escape.
   def decode_escape(c: Str): Str {
     match c with {
       "n" => "\n"
       "t" => "\t"
       "\"" => "\""
       "\\" => "\\"
-      _ => "\\" ++ c
+      _ => fail
     }
   }
 
@@ -400,16 +401,9 @@ agent ExprParser {
               if hlen > 0 & hlen < str_len(utail) then {
                 let rest := str_slice(utail, hlen + 1, str_len(utail))
                 decode_inner(rest, acc ++ chunk ++ decode_u_hex(hex))
-              } else {
-                acc ++ s
-              }
-            } else {
-              let rest := str_slice(s, clen + 2, slen)
-              decode_inner(rest, acc ++ chunk ++ "\\u")
-            }
-          } else {
-            acc ++ s
-          }
+              } else fail
+            } else fail
+          } else fail
         } else {
           let rest := str_slice(s, clen + 2, slen)
           decode_inner(rest, acc ++ chunk ++ decode_escape(esc))
@@ -418,6 +412,7 @@ agent ExprParser {
     }
   }
 
+  // The text a string literal spells; fails for an escape it cannot read.
   def decode_string(text: Str): Str {
     let n := str_len(text)
     if n >= 2 then {
@@ -425,6 +420,12 @@ agent ExprParser {
     } else {
       ""
     }
+  }
+
+  def string_lit(text: Str): Cell {
+    let node := mk("lit.str", decode_string(text)) |
+                mk("error", "an escape in a string that is not read yet")
+    node
   }
 
   def parse_ident_or_record(src: Str, np: Int, len: Int, name: Str,
@@ -477,7 +478,7 @@ agent ExprParser {
     } else if kind == "LogicVariable" then {
       (np, mk("ident", str_slice(text, 1, str_len(text))))
     } else if kind == "String" then {
-      (np, mk("lit.str", decode_string(text)))
+      (np, string_lit(text))
     } else if kind == "OpenParen" then {
       parse_paren(src, np, len, nl)
     } else if kind == "OpenBracket" then {
@@ -1123,7 +1124,7 @@ agent ExprParser {
     } else if kind == "MicroVersion" then {
       (np, mk("lit.microversion", text))
     } else if kind == "String" then {
-      (np, mk("lit.str", decode_string(text)))
+      (np, string_lit(text))
     } else if kind == "OpenParen" then {
       parse_tuple_pattern(src, np, len)
     } else if kind == "OpenBracket" then {

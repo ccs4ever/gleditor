@@ -4974,7 +4974,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricComparisons) {
   };
   auto expectFail = [&](const char *src, const char *ops) {
     const auto out = runExpr(src, ops);
-    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::VmFault) << src;
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
     EXPECT_FALSE(out.produced) << src;
     EXPECT_FALSE(out.result.has_value()) << src;
   };
@@ -5147,7 +5148,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNotCmp) {
   };
   auto expectFail = [&](const char *src, const char *ops) {
     const auto out = runExpr(src, ops);
-    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::VmFault) << src;
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
     EXPECT_FALSE(out.produced) << src;
     EXPECT_FALSE(out.result.has_value()) << src;
   };
@@ -5455,7 +5457,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
   };
   auto expectFail = [&](const char *src, const char *ops) {
     const auto out = runExpr(src, ops);
-    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::VmFault) << src;
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
     EXPECT_FALSE(out.produced) << src;
     EXPECT_FALSE(out.result.has_value()) << src;
   };

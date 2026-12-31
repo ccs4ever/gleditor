@@ -11,10 +11,12 @@
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/inlang_parser.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/staged_driver.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace {
@@ -603,11 +605,12 @@ TEST(VAgentInlangFrontendTest,
     }
   }
 
-  auto &ctx        = driver.context();
-  const auto &dims = ctx.core.dims();
+  auto &ctx          = driver.context();
+  const auto &dims   = ctx.core.dims();
+  const auto records = recordKeyDim(ctx.core);
 
   // Walk any expression/decl subtree in preorder recording kind, +d.name,
-  // +d.values, and AST-bearing +d.vars slots (excluding source coordinates
+  // +d.values, and AST-bearing record slots (excluding source coordinates
   // line/col, which the in-language token stream does not carry).
   const std::function<void(zigzag::CellRef, int, std::vector<std::string> &)>
       walkTree = [&](zigzag::CellRef node, int depth,
@@ -622,11 +625,10 @@ TEST(VAgentInlangFrontendTest,
         // For decl.handler we compare the skeleton only (handlers use `emit`
         // and trigger/guard clauses not yet lowered by exprparse).
         if (kind == "decl.handler") return;
-        for (auto rec = ctx.arena.linked(node, dims.vars, zigzag::Posward); rec;
-             rec      = ctx.arena.linked(*rec, dims.vars, zigzag::Posward)) {
-          const auto rk = ctx.arena.textOf(*rec);
+        for (const auto rec : zigzag::rankAfter(ctx.arena, node, records)) {
+          const auto rk = ctx.arena.textOf(rec);
           if (rk == "line" || rk == "col") continue;
-          const auto rv = ctx.arena.linked(*rec, dims.values, zigzag::Posward);
+          const auto rv = ctx.arena.linked(rec, dims.values, zigzag::Posward);
           if (rk == "initializer" || rk == "guard" || rk == "deadline") {
             out.push_back(std::to_string(depth + 1) + " @" + rk);
             if (rv) walkTree(*rv, depth + 2, out);

@@ -1326,7 +1326,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
                   {{std::string{"n"}}, true, CellValue{std::string{"\n"}}},
                   {{std::string{"t"}}, true, CellValue{std::string{"\t"}}},
                   {{std::string{"\""}}, true, CellValue{std::string{"\""}}},
-                  {{std::string{"x"}}, true, CellValue{std::string{"\\x"}}},
+                  {{std::string{"x"}}, false, std::nullopt},
               },
       },
       {
@@ -1841,7 +1841,7 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
           .vectors =
               {
                   {{std::string{"t"}}, true, CellValue{std::string{"\t"}}},
-                  {{std::string{"z"}}, true, CellValue{std::string{"\\z"}}},
+                  {{std::string{"z"}}, false, std::nullopt},
               },
       },
       {
@@ -2071,7 +2071,8 @@ bool isStandaloneLeafExprR1(const ArenaManifold &arena, const VortexCore &core,
     if (calleeName.empty() || agentDefs.contains(calleeName)) return false;
   }
 
-  for (const CellRef rec : zigzag::rankAfter(arena, node, dims.vars)) {
+  for (const CellRef rec : zigzag::rankAfter(
+           arena, node, core.findDimension(kRecordKeyDimName).value())) {
     const std::string rk = arena.textOf(rec);
     if (rk == "guard" || rk == "initializer" || rk == "deadline") {
       if (const auto sub = arena.linked(rec, dims.values, Posward)) {
