@@ -186,6 +186,8 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::FieldSet, 3, 1},
       Triple{OpcodeKind::RunCall, 4, 0},
       Triple{OpcodeKind::RunResume, 2, 1},
+      // Appended with the self-hosted emitter's record fields.
+      Triple{OpcodeKind::SameCell, 2, 1},
       Triple{OpcodeKind::ProjectTopology, 3, 1},
       Triple{OpcodeKind::MaskProbe, 2, 1},
       Triple{OpcodeKind::CellOfInt, 1, 1},

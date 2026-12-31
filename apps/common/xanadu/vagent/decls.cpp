@@ -4313,7 +4313,8 @@ zigzag::vortex::abi::Signature signatureOf(const Decl &method) {
 
 /// The checker's catalogs, not modules: an import of one adds no callee.
 bool isCatalogImport(const std::string_view path) {
-  return path == "std:agent" || path == "std:goal" || path == "std:meta";
+  return path == "std:agent" || path == "std:goal" || path == "std:meta" ||
+         path == "std:opcode";
 }
 
 /// What an agent takes an export that publishes no signature for: any values

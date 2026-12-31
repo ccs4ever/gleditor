@@ -1397,6 +1397,19 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Cell"), named("Int")}, named("MicroVersion"),
                      false);
   }
+  // std:opcode, what a compiler written in VAgent makes code with. Its names
+  // answer a qualified call alone, as std:zigzag's do.
+  if (qualifier && std::ranges::any_of(program_.imports, [&](const auto &made) {
+        return made.path == "std:opcode" &&
+               *qualifier == made.alias.value_or("std:opcode");
+      })) {
+    if (name == "mint") return builtin({named("Str")}, named("Cell"), false);
+    if (name == "cell") return builtin({any}, named("Cell"), false);
+    if (name == "input" || name == "output" || name == "next")
+      return builtin({named("Cell"), named("Cell")}, unit, false);
+    if (name == "float_of") return builtin({named("Str")}, named("Float"));
+    if (name == "home") return builtin({}, named("Cell"));
+  }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.
   // `run`/`reify` are special forms in call(), not rows — run's second
@@ -4055,7 +4068,7 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
     const bool catalog =
         imported.path == "std:agent" || imported.path == "std:goal" ||
         imported.path == "std:meta" || imported.path == "std:zigzag" ||
-        imported.path == "std:hypertime" ||
+        imported.path == "std:hypertime" || imported.path == "std:opcode" ||
         imported.path.starts_with("std:compiler:");
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";

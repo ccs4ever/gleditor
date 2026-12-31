@@ -830,6 +830,36 @@ public:
   /// Stage 4 R2 fragment apparatus builder (`build_fragment`).
   [[nodiscard]] std::optional<CellRef> buildFragmentFromSpec(CellRef spec);
 
+  /// What a fragment is built from.
+  struct FragmentParts {
+    struct Param {
+      std::string name;
+      std::string type;
+    };
+    /// A cell of the body that its recipe covers, by name where another run
+    /// must find it again.
+    struct Ref {
+      CellRef cell;
+      std::optional<std::string> name;
+      std::optional<std::string> role;
+    };
+    std::string label;
+    /// The head to build, for a caller other code refers to already.
+    std::optional<CellRef> head;
+    CellRef entry;
+    CellRef result;
+    CellRef produced;
+    std::string resultType = "()";
+    bool pure{false};
+    bool closed{true};
+    std::vector<Param> params;
+    std::vector<Ref> refs;
+    /// What a run of the body inside a run of it must leave as it was.
+    std::vector<CellRef> locals;
+  };
+  /// The head of the fragment @p parts, whose cells are all in the arena.
+  [[nodiscard]] CellRef buildFragment(const FragmentParts &parts);
+
   /// 2-degree AST & metadata navigation and annotation.
   [[nodiscard]] std::optional<CellRef> grabOf(CellRef cell) const;
   [[nodiscard]] std::optional<CellRef> stepOf(CellRef cell) const;

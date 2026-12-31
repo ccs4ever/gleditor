@@ -11,6 +11,8 @@
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -250,6 +252,68 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
       return {value ? CellValue{*value} : noneValue()};
     }
   }
+  // std:opcode: what a compiler written in a language of the VM makes code
+  // with. The cells it names are bound as they are.
+  if (opName.starts_with("#OP_")) {
+    if (opName == "#OP_HOME") return {cellOut(zigzag::present(core_.home()))};
+    if (opName == "#OP_MINT") {
+      // `mint("Add")` an opcode by its name, `mint("#MAP_GET")` a call of the
+      // host op of that name.
+      const auto *name =
+          args.empty() ? nullptr : std::get_if<std::string>(&args[0]);
+      if (name == nullptr) return {noneValue()};
+      if (name->starts_with("#"))
+        return {cellOut(vm_.mintOpcode(OpcodeKind::Nop, *name))};
+      const auto row =
+          std::ranges::find(opcodeTable, *name, &OpcodeInfo::identifier);
+      if (row == std::ranges::end(opcodeTable)) return {noneValue()};
+      return {cellOut(vm_.mintOpcode(row->kind))};
+    }
+    if (opName == "#OP_CELL") {
+      return {cellOut(args.empty() ? core_.arena().makeCell()
+                                   : makeValueCell(core_.arena(), args[0]))};
+    }
+    if (opName == "#OP_FLOAT") {
+      const auto *text =
+          args.empty() ? nullptr : std::get_if<std::string>(&args[0]);
+      if (text == nullptr) return {noneValue()};
+      std::string spelling = *text;
+      std::erase(spelling, '_');
+      double value{};
+      const auto *const end = spelling.data() + spelling.size();
+      const auto parsed     = std::from_chars(spelling.data(), end, value);
+      if (parsed.ec != std::errc{} || parsed.ptr != end ||
+          !std::isfinite(value))
+        return {noneValue()};
+      return {value};
+    }
+    const auto op = cellArg(args, 0);
+    const auto to = cellArg(args, 1);
+    if (!op || !to || !core_.arena().contains(*op) ||
+        !core_.arena().contains(*to))
+      return {false};
+    if (opName == "#OP_INPUT") {
+      core_.bindInput(*op, *to);
+      return {true};
+    }
+    if (opName == "#OP_OUTPUT") {
+      core_.bindOutput(*op, *to);
+      return {true};
+    }
+    if (opName == "#OP_NEXT") {
+      // One op alone goes on to another along +d.spin; each other one that
+      // goes there takes a Jump.
+      const auto spin = core_.dims().spin;
+      auto next       = *to;
+      if (core_.arena().linked(next, spin, DimVector::NEG)) {
+        // A Fail goes nowhere, so another one does as well.
+        const bool ends = vm_.getOpcodeKind(next) == OpcodeKind::Fail;
+        next = vm_.mintOpcode(ends ? OpcodeKind::Fail : OpcodeKind::Jump);
+        if (!ends) core_.bindInput(next, *to);
+      }
+      return {core_.arena().link(*op, spin, DimVector::POS, next).has_value()};
+    }
+  }
   if (opName.starts_with("#ENV_")) {
     if (opName == "#ENV_ARGS") {
       return {cellOut(envArgs())};
@@ -430,15 +494,20 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
     // none.
     const auto head = cellArg(args, 0);
     if (!head) return {noneValue()};
-    auto &arena     = core_.arena();
-    const auto made = arena.makeCell();
-    auto last       = made;
-    auto along      = core_.dims().grab;
+    auto &arena      = core_.arena();
+    const auto &dims = core_.dims();
+    const auto made  = arena.makeCell(arena.textOf(*head));
+    auto last        = made;
+    auto along       = core_.dims().grab;
     for (auto item = arena.linked(*head, along, DimVector::POS); item;
          item      = arena.linked(*item, along, DimVector::POS)) {
       arena.consumeWork();
       const auto copy = zigzag::vortex::makeValueCell(
           arena, core_.render(*item).value_or(CellValue{}));
+      // A record's fields keep their names.
+      if (const auto name = arena.linked(*item, dims.name, DimVector::POS))
+        zigzag::expectWritten(arena.link(copy, dims.name, DimVector::POS,
+                                         arena.makeCell(arena.textOf(*name))));
       zigzag::expectWritten(arena.link(last, along, DimVector::POS, copy));
       last  = copy;
       along = core_.dims().step;

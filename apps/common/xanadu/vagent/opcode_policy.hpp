@@ -73,6 +73,7 @@ inline constexpr std::array kValidatableKinds{
     OpcodeKind::Cut,
     OpcodeKind::ChoiceDepth,
     OpcodeKind::Linked,
+    OpcodeKind::SameCell, // whether a record has a field
     OpcodeKind::Find,
     OpcodeKind::FieldSet,
     OpcodeKind::RunCall,
