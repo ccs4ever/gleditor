@@ -11,6 +11,7 @@
 #ifndef COMMON_XANADU_VORTEX_CELL_MAP_HPP
 #define COMMON_XANADU_VORTEX_CELL_MAP_HPP
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <concepts>
@@ -19,6 +20,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -55,7 +57,7 @@ private:
     std::array<std::shared_ptr<void>, kFan> children;
   };
 
-  static constexpr std::size_t at(const CellRef key, const unsigned level) {
+  static constexpr std::size_t digit(const CellRef key, const unsigned level) {
     return (static_cast<std::uint64_t>(key) >> (kBits * level)) & (kFan - 1);
   }
   [[nodiscard]] bool covers(const CellRef key) const {
@@ -76,10 +78,11 @@ private:
     if (!root_ || !covers(key)) return nullptr;
     const void *node = root_.get();
     for (unsigned level = height_; level > 0; --level) {
-      node = static_cast<const Branch *>(node)->children[at(key, level)].get();
+      node =
+          static_cast<const Branch *>(node)->children[digit(key, level)].get();
       if (!node) return nullptr;
     }
-    const auto &entry = static_cast<const Leaf *>(node)->entries[at(key, 0)];
+    const auto &entry = static_cast<const Leaf *>(node)->entries[digit(key, 0)];
     return entry ? &*entry : nullptr;
   }
   std::optional<value_type> &slot(const CellRef key) {
@@ -93,8 +96,8 @@ private:
     }
     std::shared_ptr<void> *node = &root_;
     for (unsigned level = height_; level > 0; --level)
-      node = &own<Branch>(*node).children[at(key, level)];
-    return own<Leaf>(*node).entries[at(key, 0)];
+      node = &own<Branch>(*node).children[digit(key, level)];
+    return own<Leaf>(*node).entries[digit(key, 0)];
   }
   /// The first entry under @p node whose key is at least @p from.
   static const value_type *first(const void *node, const unsigned level,
@@ -169,6 +172,10 @@ public:
   [[nodiscard]] bool contains(const CellRef key) const {
     return seek(key) != nullptr;
   }
+  [[nodiscard]] const Value &at(const CellRef key) const {
+    if (const auto *const entry = seek(key)) return entry->second;
+    throw std::out_of_range("CellMap::at");
+  }
   [[nodiscard]] size_type size() const { return size_; }
   [[nodiscard]] bool empty() const { return size_ == 0; }
   /// The nodes hold sixteen entries each and are made as they are written.
@@ -217,6 +224,10 @@ public:
     std::swap(size_, other.size_);
   }
   friend void swap(CellMap &a, CellMap &b) noexcept { a.swap(b); }
+  bool operator==(const CellMap &other) const {
+    return root_ == other.root_ ||
+           (size_ == other.size_ && std::equal(begin(), end(), other.begin()));
+  }
 
 private:
   [[nodiscard]] const value_type *from(const std::uint64_t key) const {
