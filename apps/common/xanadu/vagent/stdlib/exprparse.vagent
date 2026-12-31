@@ -3,15 +3,18 @@ module std:compiler:exprparse
 import std:goal (tab, upto, any)
 import std:zigzag as zz
 
-// Expression parser stage: a Pratt climber over the lexer's token lines
+// The parser stage: a Pratt climber over the lexer's token lines
 // ("Kind\ttext\n", Newline records included) that returns the R1 AST as
 // cells — every parse def yields (next position, subtree root), the tree
 // hung on +d.grab/+d.step with the kind as the node's content and its
-// text on +d.name, the layout marshalAstToR1 writes. The host
-// (StagedDriver::exprCells) runs the stage with invoke, not invokeScoped:
-// the arena release would dangle the result cell. Precedence and node
-// shapes mirror parser.cpp's Parser::expression/prefix/postfix/primary/
-// block.
+// text on +d.name, the layout marshalAstToR1 writes. The host runs it with
+// invoke, not invokeScoped: the arena release would dangle the result cell.
+// Precedence and node shapes mirror parser.cpp's Parser::expression/prefix/
+// postfix/primary/block.
+//
+// It has two entries. `parse_stage` reads one expression
+// (StagedDriver::exprCells), and `parse_piece` the next declaration of a
+// program (StagedDriver::programCells).
 //
 // Newlines are significant only inside a block: `nl` is the parser's
 // significantNewlines_ flag. 0 (top level, and forced inside parens and
@@ -1622,7 +1625,7 @@ agent ExprParser {
     }
   }
 
-  def parse_def_stage(src: Str): (Int, Cell) {
+  def parse_def(src: Str): (Int, Cell) {
     let len := str_len(src)
     let p0 := skip_nl(src, 0, len)
     let l0 := line_at(src, p0, len)
@@ -1655,7 +1658,7 @@ agent ExprParser {
     }
   }
 
-  def parse_var_stage(src: Str): (Int, Cell) {
+  def parse_var(src: Str): (Int, Cell) {
     let len := str_len(src)
     let p0 := skip_nl(src, 0, len)
     let l0 := line_at(src, p0, len)
@@ -1709,7 +1712,7 @@ agent ExprParser {
     }
   }
 
-  def parse_fields_decl_stage(src: Str): (Int, Cell) {
+  def parse_fields_decl(src: Str): (Int, Cell) {
     let len := str_len(src)
     let p0 := skip_nl(src, 0, len)
     let l0 := line_at(src, p0, len)
@@ -1742,6 +1745,293 @@ agent ExprParser {
         }
       }
     }
+  }
+
+  // --- Declarations of the other kinds ---------------------------------------
+  //
+  // Of a handler, goal, plan, predicate, question, belief, install or behavior
+  // use the node holds only the kind and the name, and the rest is passed over.
+
+  // The position past the bracket group that opens at `pos`; 0 when it does not
+  // close. `depth` is how many groups are open there, none at first.
+  def past_group(src: Str, pos: Int, len: Int, depth: Int): Int {
+    let line := line_at(src, pos, len)
+    let now := match kind_of(line) with {
+      "OpenParen" => depth + 1
+      "OpenBracket" => depth + 1
+      "OpenBrace" => depth + 1
+      "CloseParen" => depth - 1
+      "CloseBracket" => depth - 1
+      "CloseBrace" => depth - 1
+      _ => depth
+    }
+    if line == "" then 0
+    else if now == 0 then next_pos(pos, str_len(line), len)
+    else past_group(src, next_pos(pos, str_len(line), len), len, now)
+  }
+
+  // The position past the first `{...}` from `pos` on, which nothing but whole
+  // groups and plain tokens may come before; 0 when there is none.
+  def past_body(src: Str, pos: Int, len: Int): Int {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    if kind == "OpenBrace" then {
+      past_group(src, pos, len, 0)
+    } else if kind == ("OpenParen" | "OpenBracket") then {
+      let after := past_group(src, pos, len, 0)
+      if after == 0 then 0 else past_body(src, after, len)
+    } else if kind == ("CloseBrace" | "EOF") then {
+      0
+    } else {
+      past_body(src, next_pos(pos, str_len(line), len), len)
+    }
+  }
+
+  // The end of the line at `pos`, where a group on it may go on over more.
+  def past_line(src: Str, pos: Int, len: Int): Int {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    if kind == ("Newline" | "Semicolon" | "CloseBrace" | "EOF") then {
+      pos
+    } else if kind == ("OpenParen" | "OpenBracket" | "OpenBrace") then {
+      let after := past_group(src, pos, len, 0)
+      if after == 0 then 0 else past_line(src, after, len)
+    } else {
+      past_line(src, next_pos(pos, str_len(line), len), len)
+    }
+  }
+
+  // `node`, whose declaration ends at `pos`, or an error when that is 0.
+  def passed(pos: Int, len: Int, node: Cell): (Int, Cell) {
+    if pos == 0 then bad(len, "a declaration without its end") else (pos, node)
+  }
+
+  // `a:b:c` into a node of the kind `tag`.
+  def parse_path(src: Str, pos: Int, len: Int, tag: Str,
+                 acc: Str): (Int, Cell) {
+    let line := line_at(src, pos, len)
+    if kind_of(line) == ("Identifier" | "Keyword") then {
+      let path := acc ++ text_of_line(line)
+      let np := next_pos(pos, str_len(line), len)
+      let cline := line_at(src, np, len)
+      if kind_of(cline) == "Colon" then {
+        parse_path(src, next_pos(np, str_len(cline), len), len, tag,
+                   path ++ ":")
+      } else {
+        (np, mk(tag, path))
+      }
+    } else {
+      bad(pos, "expected a module path")
+    }
+  }
+
+  // An import's `as name` and `(name, ...)`. The node holds only its path.
+  def past_import(src: Str, pos: Int, len: Int, node: Cell): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if text_of_line(line) == "as" then {
+      let ap := skip_nl(src, next_pos(p, str_len(line), len), len)
+      let aline := line_at(src, ap, len)
+      if kind_of(aline) == "Identifier" then {
+        past_import(src, next_pos(ap, str_len(aline), len), len, node)
+      } else {
+        bad(ap, "expected a name after 'as'")
+      }
+    } else if kind_of(line) == "OpenParen" then {
+      passed(past_group(src, p, len, 0), len, node)
+    } else {
+      (pos, node)
+    }
+  }
+
+  // `A, B` as the records name.0, name.1 after `tail`, the last of which it
+  // returns.
+  def parse_names(src: Str, pos: Int, len: Int, tail: Cell,
+                  count: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "Identifier" then {
+      let rec := link_var(tail, "name." ++ int_to_str(count),
+                          zz.make_cell(text_of_line(line)))
+      let np := next_pos(p, str_len(line), len)
+      let cp := skip_nl(src, np, len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) == "Comma" then {
+        parse_names(src, next_pos(cp, str_len(cline), len), len, rec,
+                    count + 1)
+      } else {
+        (np, rec)
+      }
+    } else {
+      bad(p, "expected a name")
+    }
+  }
+
+  def parse_uses(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let node := mk("decl.uses", "")
+    let (np, tail) := parse_names(src, pos, len, node, 0)
+    (np, first_err(tail, node))
+  }
+
+  // What holds members: an agent, behavior, skill or capacity. It ends at the
+  // `{` before them, and a native skill, which has none, after its names.
+  def parse_holder(src: Str, pos: Int, len: Int, word: Str,
+                   is_native: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "Identifier" then {
+      let node := mk("decl." ++ word, text_of_line(line))
+      let np := next_pos(p, str_len(line), len)
+      let op := skip_nl(src, np, len)
+      let oline := line_at(src, op, len)
+      if kind_of(oline) == "OpenParen" then {
+        let (pp, last) := parse_param_list(
+            src, next_pos(op, str_len(oline), len), len, node, node,
+            "CloseParen", 0)
+        if err_flag(last) == 1 then (pp, last)
+        else holder_names(src, pp, len, node, is_native)
+      } else {
+        holder_names(src, np, len, node, is_native)
+      }
+    } else {
+      bad(p, "expected a name after '" ++ word ++ "'")
+    }
+  }
+
+  def holder_names(src: Str, pos: Int, len: Int, node: Cell,
+                   is_native: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if text_of_line(line) == ("extends" | "implements") then {
+      let (np, tail) := parse_names(src, next_pos(p, str_len(line), len), len,
+                                    node, 0)
+      if err_flag(tail) == 1 then (np, tail)
+      else holder_open(src, np, len, node, tail, is_native)
+    } else {
+      holder_open(src, p, len, node, node, is_native)
+    }
+  }
+
+  def holder_open(src: Str, pos: Int, len: Int, node: Cell, tail: Cell,
+                  is_native: Int): (Int, Cell) {
+    if is_native == 1 then {
+      let rec := link_var(tail, "native", zz.make_cell("1"))
+      (pos, node)
+    } else {
+      let (np, brace) := expect(src, skip_nl(src, pos, len), len, "OpenBrace",
+                                "expected '{' before declaration members")
+      (np, first_err(brace, node))
+    }
+  }
+
+  // `on Event{x: ?v} where ... { ... }`: the braces after the event's name are
+  // a pattern when a field or a variable opens them, and else the body.
+  def parse_handler(src: Str, pos: Int, len: Int, tag: Str): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    let node := mk(tag, text_of_line(line))
+    let np := next_pos(p, str_len(line), len)
+    let after := if opens_pattern(src, np, len) then past_group(src, np, len, 0)
+                 else np
+    passed(if after == 0 then 0 else past_body(src, after, len), len, node)
+  }
+
+  def opens_pattern(src: Str, pos: Int, len: Int) {
+    let line := line_at(src, pos, len)
+    kind_of(line) == "OpenBrace"
+    let fp := next_pos(pos, str_len(line), len)
+    let fline := line_at(src, fp, len)
+    kind_of(fline) == "LogicVariable" |
+      kind_of(line_at(src, next_pos(fp, str_len(fline), len), len)) == "Colon"
+  }
+
+  // A declaration that is a word, a name and more, to be passed over.
+  def parse_outline(src: Str, pos: Int, len: Int, tag: Str): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "Identifier" then {
+      let node := mk(tag, text_of_line(line))
+      let np := next_pos(p, str_len(line), len)
+      if tag == "decl.plan" then passed(past_body(src, np, len), len, node)
+      else if tag == "decl.goal" then past_goal(src, np, len, node)
+      else if tag == "decl.question" then past_question(src, np, len, node)
+      else passed(past_line(src, np, len), len, node)
+    } else {
+      bad(p, "expected a name")
+    }
+  }
+
+  // `(parameters) achieve`, and maybe `{ clauses }`.
+  def past_goal(src: Str, pos: Int, len: Int, node: Cell): (Int, Cell) {
+    let kp := skip_nl(src, past_group(src, skip_nl(src, pos, len), len, 0), len)
+    let line := line_at(src, kp, len)
+    if text_of_line(line) == ("achieve" | "perform" | "maintain") then {
+      let np := next_pos(kp, str_len(line), len)
+      let bp := skip_nl(src, np, len)
+      if kind_of(line_at(src, bp, len)) == "OpenBrace" then
+        passed(past_group(src, bp, len, 0), len, node)
+      else (np, node)
+    } else {
+      bad(kp, "expected goal kind 'achieve', 'perform' or 'maintain'")
+    }
+  }
+
+  // `(parameters): Type`
+  def past_question(src: Str, pos: Int, len: Int, node: Cell): (Int, Cell) {
+    let cp := skip_nl(src, past_group(src, skip_nl(src, pos, len), len, 0), len)
+    let (tp, colon) := expect(src, cp, len, "Colon",
+                              "expected ':' and a question result type")
+    let (np, tcell) := parse_type(src, tp, len, 0)
+    if err_flag(colon) == 1 then (tp, colon)
+    else if kind_text(tcell) == "" then bad(np, "expected a result type")
+    else (np, node)
+  }
+
+  // --- Programs --------------------------------------------------------------
+
+  // Stage entry: the first piece of a program that `src` goes on with. That is
+  // its `module` or an `import` line, a declaration, or the `}` that ends the
+  // one around it ("end"). `inside` is the kind of that one, "" when there is
+  // none. A piece that ends in `{` has its members in the pieces after it.
+  def parse_piece(src: Str, inside: Str): (Int, Cell) {
+    let len := str_len(src)
+    let p := skip_nl(src, 0, len)
+    let line := line_at(src, p, len)
+    let np := next_pos(p, str_len(line), len)
+    let word := text_of_line(line)
+    if word == "}" & inside != "" then (np, mk("end", ""))
+    else if word == ("def" | "effect" | "answer") then parse_def(src)
+    else if word == "var" then parse_var(src)
+    else if word == "on" & inside == "decl.skill" then
+      parse_handler(src, np, len, "decl.lifecycle")
+    else if word == "on" then parse_handler(src, np, len, "decl.handler")
+    else if word == "uses" then parse_uses(src, np, len)
+    else if word == "behavior" & inside == "decl.agent" then
+      parse_outline(src, np, len, "decl.behavioruse")
+    else if word == ("goal" | "plan" | "install" | "predicate" | "question")
+      then parse_outline(src, np, len, "decl." ++ word)
+    else if word == "believe" then parse_outline(src, np, len, "decl.belief")
+    else if inside != "" then bad(p, "unexpected member declaration")
+    else if word == ("event" | "record") then parse_fields_decl(src)
+    else if word == ("agent" | "behavior" | "skill" | "capacity") then
+      parse_holder(src, np, len, word, 0)
+    else if word == "native" then parse_native(src, np, len)
+    else if word == "import" then parse_import(src, np, len)
+    else if word == "module" then parse_path(src, np, len, "module", "")
+    else bad(p, "expected a top-level declaration")
+  }
+
+  def parse_import(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let (np, node) := parse_path(src, pos, len, "import", "")
+    if err_flag(node) == 1 then (np, node) else past_import(src, np, len, node)
+  }
+
+  def parse_native(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if text_of_line(line) == "skill" then
+      parse_holder(src, next_pos(p, str_len(line), len), len, "skill", 1)
+    else bad(p, "expected 'skill' after 'native'")
   }
 
   // Stage entry: the whole token stream is one expression; top-level

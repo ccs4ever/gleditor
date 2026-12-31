@@ -2386,17 +2386,22 @@ its own `let` first.
     name. The heads leave the ranks of the agent that compiled them (`MetaRuntime::giveToModule`),
     since those links would join modules that have nothing to do with each other and put the
     registration order in their ids.
-  - **Bootstrap subset:** the six modules this route runs use only what `subset.hpp` lists, and the
+  - **Bootstrap subset:** the five modules this route runs use only what `subset.hpp` lists, and the
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
-    `vagent check --subset`). The checker's pass over text records moved to
-    `stdlib/stream_checker.vagent`.
-  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the six
+    `vagent check --subset`).
+  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the five
     modules with C++ (stage 1), with stage 1 (stage 2) and with stage 2 (stage 3). Stages 2 and 3
     have equal module ids. `StagedDriver::storeModule` and `addStored` take a stage from one context
     to the next through a store, and `compileModule` compiles with whatever stages are loaded. A
     published stage is never compiled again by C++: `ensureStage` returns an error when it cannot
-    run. The outline of a module's declarations still comes from `stdlib/parser.vagent` and the host
-    (`StagedDriver::programCells`).
+    run.
+  - **One parser, one route:** `parse_piece` of `stdlib/exprparse.vagent` reads declarations as well
+    as expressions, and `StagedDriver::programCells` hangs what it gives under the declaration
+    around it. Handlers, goals, plans, predicates, questions, beliefs, installs and behavior uses
+    keep only their kind and name. The older route through text records is deleted: the stages
+    `parser`, `resolve`, `expand`, `emitter`, `decls`, `fragment`, `stream_checker`, `compiler` and
+    `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
+    `ast_bridge` with the unbuilt `apps/vagent-runtime`. What this document says of them is history.
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted

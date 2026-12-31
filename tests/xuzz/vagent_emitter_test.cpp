@@ -1411,10 +1411,10 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     std::string returnType;
   };
 
-  const auto extractFnFromStdlib =
+  const auto extractFn =
       [&](ArenaManifold &arena, VortexCore &core, std::string_view stem,
+          const std::string &src,
           std::string_view fnName) -> std::optional<ExtractedR1Def> {
-    const std::string src = readStdlibSource(stem);
     EXPECT_FALSE(src.empty()) << stem;
     if (src.empty()) return std::nullopt;
     auto parsed = Parser(src).parseProgram();
@@ -1483,7 +1483,8 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
   // 1. ast:kind_tag_id (86-arm match ending in `_ => -1`, well past 60 AST
   //    nodes — verifies the wildcard arm emits `-1`, never `"__stack_nil__"`).
   {
-    const auto def = extractFnFromStdlib(arena, core, "ast", "kind_tag_id");
+    const auto def =
+        extractFn(arena, core, "ast", readStdlibSource("ast"), "kind_tag_id");
     ASSERT_TRUE(def.has_value()) << "ast:kind_tag_id not found";
     ASSERT_NE(def->bodyRoot, noCell);
     ASSERT_NE(def->paramChain, noCell);
@@ -1518,12 +1519,24 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     }
   }
 
-  // 2. expand:is_cells_ident (sequential `?` scan lets + an `&` chain of
+  // 2. is_cells_ident (sequential `?` scan lets + an `&` chain of
   //    comparisons — verifies op-chain validation, that a matching row
   //    yields the last comparison's right operand, and that the others fail).
   {
+    const std::string kExpand = R"(module t:expand
+import std:goal (tab, upto)
+agent A {
+  def is_cells_ident(line: Str) {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    let f3 := str_slice(r1, str_len(f2) + 1, str_len(r1))
+    f1 == "tok" & f2 == "Identifier" & f3 == "cells"
+  }
+}
+)";
     const auto def =
-        extractFnFromStdlib(arena, core, "expand", "is_cells_ident");
+        extractFn(arena, core, "expand", kExpand, "is_cells_ident");
     ASSERT_TRUE(def.has_value()) << "expand:is_cells_ident not found";
     ASSERT_NE(def->bodyRoot, noCell);
     ASSERT_NE(def->paramChain, noCell);

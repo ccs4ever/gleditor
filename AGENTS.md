@@ -93,20 +93,19 @@ and [docs/testing.md](docs/testing.md).
 - `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does; the
   `VagentDeclsBothCompilersTest` cases compare the two. `compileInlangModule` runs all the stages
   and gives the same `LoweredImage`.
-- `lexer`, `parser`, `exprparse`, `checker`, `expr_emitter` and `program` are written in the
-  bootstrap subset (`subset.hpp`), so that a small C++ compiler can build them.
-  `vagent check --subset FILE` and `VagentSubsetSourceTest` refuse anything else in them. What the
-  text-record pipeline needs beyond it is in `stream_checker.vagent` and in the tests' `stagedPass`.
-- `VAgentSelfCompileTest` (minutes long) has those six compile themselves twice over and compares
+- `lexer`, `exprparse`, `checker`, `expr_emitter` and `program` are written in the bootstrap subset
+  (`subset.hpp`), so that a small C++ compiler can build them. `vagent check --subset FILE` and
+  `VagentSubsetSourceTest` refuse anything else in them.
+- `VAgentSelfCompileTest` (minutes long) has those five compile themselves twice over and compares
   the module ids. After an edit to one of them, run it last.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
-  site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
-  (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks
-  and carries state between them; `parseAll` halves its chunk on a budget fault. The loops invoke
-  inside an arena mark, so their defs must be pure (no agent `var` writes).
-- The lexer and parser stages are line-oriented text transforms that mirror the C++ lexer and
-  parser; `StagedDriverAstProductMatchesCppDeclSkeleton` is the fidelity oracle against
-  `parseProgramToR1`. Extend it when a stage diverges rather than special-casing the `.vagent`.
+  site. A stage over a whole module therefore runs through a `StagedDriver` host loop: `lexAll` calls
+  the lexer token by token, and `programCells` calls `parse_piece` of `exprparse` for one declaration
+  after another. The loops invoke inside an arena mark, so their defs must be pure (no agent `var`
+  writes).
+- `ProgramCellsReadsEveryKindOfDeclaration` and `StagedDriverProgramCellsMatchesCppAcrossCompilerModules`
+  hold `parse_piece` to `parseProgramToR1`. Extend them when a stage diverges rather than
+  special-casing the `.vagent`.
 - A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs
   and the host runs it with `invoke` (not `invokeScoped`, whose release would dangle the result). A
   def with a top-level `let x := zz.*(...)` is spine-bodied and `invoke` refuses it: put cell writes

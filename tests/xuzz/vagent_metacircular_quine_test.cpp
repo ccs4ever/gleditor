@@ -1196,43 +1196,13 @@ TEST(VAgentMetacircularQuineTest, GoalLogicQuineFixpointIsomorphic) {
 TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
   // -------------------------------------------------------------------------
   // Extract real multi-function S_comp slice directly from the stdlib .vagent
-  // compiler modules on disk (parser, exprparse, expand, checker,
-  // expr_emitter).
+  // compiler modules on disk (exprparse, checker, expr_emitter).
   // -------------------------------------------------------------------------
   const std::vector<CompilerSliceItem> sliceSpec = {
       {
-          .moduleFile            = "parser",
-          .modulePath            = "std:compiler:parser",
-          .defName               = "scan_identifier",
-          .verifyAgainstDriverI1 = true,
-          .vectors =
-              {
-                  {{std::string{"operator_precedence(x)"}},
-                   true,
-                   CellValue{std::string{"operator_precedence"}}},
-                  {{std::string{"!not_ident"}},
-                   true,
-                   CellValue{std::string{""}}},
-              },
-      },
-      {
-          .moduleFile            = "parser",
-          .modulePath            = "std:compiler:parser",
-          .defName               = "is_unary_operator",
-          .verifyAgainstDriverI1 = true,
-          .vectors =
-              {
-                  {{std::string{"-"}}, true, CellValue{std::string{"-"}}},
-                  {{std::string{"!"}}, true, CellValue{std::string{"!"}}},
-                  {{std::string{"not"}}, true, CellValue{std::string{"not"}}},
-                  {{std::string{"+"}}, false, std::nullopt},
-              },
-          .inferredType = "Str",
-      },
-      {
-          .moduleFile            = "parser",
-          .modulePath            = "std:compiler:parser",
-          .defName               = "line_next",
+          .moduleFile            = "exprparse",
+          .modulePath            = "std:compiler:exprparse",
+          .defName               = "next_pos",
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
@@ -1330,24 +1300,6 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
               },
       },
       {
-          .moduleFile            = "expand",
-          .modulePath            = "std:compiler:expand",
-          .defName               = "parse_path_head",
-          .verifyAgainstDriverI1 = false,
-          .vectors =
-              {
-                  {{std::string{"d.values"}},
-                   true,
-                   CellValue{std::string{"d.values"}}},
-                  {{std::string{"d.spin"}},
-                   true,
-                   CellValue{std::string{"d.spin"}}},
-                  {{std::string{"d.custom"}},
-                   true,
-                   CellValue{std::string{"d.custom"}}},
-              },
-      },
-      {
           .moduleFile            = "checker",
           .modulePath            = "std:compiler:checker",
           .defName               = "is_reserved_param",
@@ -1366,22 +1318,6 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
                   {{std::string{"tok"}}, false, std::nullopt},
               },
           .inferredType = "Str",
-      },
-      {
-          .moduleFile            = "stream_checker",
-          .modulePath            = "std:compiler:stream_checker",
-          .defName               = "bracket_slot",
-          .verifyAgainstDriverI1 = false,
-          .vectors =
-              {
-                  {{std::string{"OpenBrace"}},
-                   true,
-                   CellValue{std::int64_t{1}}},
-                  {{std::string{"CloseParen"}},
-                   true,
-                   CellValue{std::int64_t{-2}}},
-                  {{std::string{"Ident"}}, true, CellValue{std::int64_t{0}}},
-              },
       },
       {
           .moduleFile            = "checker",
@@ -1453,7 +1389,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
   // Step 1: Bootstrap Compile I_1 (C++ Stage 3 compiles Stage 7 + 6 + 5)
   // -------------------------------------------------------------------------
   StagedDriver driver;
-  for (const char *stageMod : {"lexer", "parser", "exprparse"}) {
+  for (const char *stageMod : {"lexer", "exprparse"}) {
     const std::string src = readStdlibFile(stageMod);
     ASSERT_FALSE(src.empty()) << stageMod;
     auto modRes = driver.addModule(src);
@@ -1473,8 +1409,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
   ASSERT_TRUE(binds.has_value()) << binds.error();
   MetaRuntime meta(core, vm, *binds);
 
-  // Verify Stage 7 full lexAll + parseAll + astProduct decl-skeleton pass over
-  // both the real compiler.vagent stdlib module and the assembled S_comp slice.
+  // Verify that Stage 7 reads the assembled S_comp slice as C++ does.
   {
     const auto &dims = core.dims();
     const std::function<void(CellRef, int, std::vector<std::string> &)>
@@ -1493,27 +1428,15 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
               }
             };
 
-    for (const auto &[label, modSrc] :
-         std::vector<std::pair<std::string, std::string>>{
-             {"stdlib/compiler.vagent", readStdlibFile("compiler")},
-             {"assembled S_comp", assembledModule},
-         }) {
-      SCOPED_TRACE(label);
-      ASSERT_FALSE(modSrc.empty());
-      const auto toks = driver.lexAll(modSrc);
-      ASSERT_TRUE(toks.has_value()) << toks.error().detail;
-      const auto parsed = driver.parseAll(*toks);
-      ASSERT_TRUE(parsed.has_value()) << parsed.error().detail;
-      const auto inlangAst = driver.astProduct(*parsed);
-      ASSERT_TRUE(inlangAst.has_value()) << inlangAst.error();
-      const auto cppAst = parseProgramToR1(arena, core, modSrc);
-      ASSERT_TRUE(cppAst.has_value()) << cppAst.error();
+    const auto inlangAst = driver.programCells(assembledModule);
+    ASSERT_TRUE(inlangAst.has_value()) << inlangAst.error();
+    const auto cppAst = parseProgramToR1(arena, core, assembledModule);
+    ASSERT_TRUE(cppAst.has_value()) << cppAst.error();
 
-      std::vector<std::string> got, want;
-      walkDecls(*inlangAst, 0, got);
-      walkDecls(*cppAst, 0, want);
-      EXPECT_EQ(got, want);
-    }
+    std::vector<std::string> got, want;
+    walkDecls(*inlangAst, 0, got);
+    walkDecls(*cppAst, 0, want);
+    EXPECT_EQ(got, want);
   }
 
   // Bootstrap-lower Stage 6 (checker.vagent) and Stage 5 (expr_emitter.vagent)
@@ -1674,19 +1597,19 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
     ASSERT_TRUE(liveTokens.has_value()) << liveTokens.error().detail;
     ASSERT_FALSE(liveTokens->empty());
 
-    // Drive I_2's own line_at + kind_of + line_next helpers to walk the live
+    // Drive I_2's own line_at + kind_of + next_pos helpers to walk the live
     // serialized token stream produced by lexing S_comp itself.
-    std::size_t lineAtIdx   = sliceSpec.size();
-    std::size_t kindOfIdx   = sliceSpec.size();
-    std::size_t lineNextIdx = sliceSpec.size();
+    std::size_t lineAtIdx  = sliceSpec.size();
+    std::size_t kindOfIdx  = sliceSpec.size();
+    std::size_t nextPosIdx = sliceSpec.size();
     for (std::size_t i = 0; i < sliceSpec.size(); ++i) {
       if (sliceSpec[i].defName == "line_at") lineAtIdx = i;
       if (sliceSpec[i].defName == "kind_of") kindOfIdx = i;
-      if (sliceSpec[i].defName == "line_next") lineNextIdx = i;
+      if (sliceSpec[i].defName == "next_pos") nextPosIdx = i;
     }
     ASSERT_LT(lineAtIdx, sliceSpec.size());
     ASSERT_LT(kindOfIdx, sliceSpec.size());
-    ASSERT_LT(lineNextIdx, sliceSpec.size());
+    ASSERT_LT(nextPosIdx, sliceSpec.size());
 
     std::string serializedStream;
     const std::size_t tokenCount =
@@ -1710,7 +1633,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
       EXPECT_EQ(*kOut.result, CellValue{(*liveTokens)[t].kind});
 
       const auto nOut = meta.runFragment(
-          gen2.heads[lineNextIdx],
+          gen2.heads[nextPosIdx],
           {cursorPos, static_cast<std::int64_t>(line.size()), streamLen});
       ASSERT_TRUE(nOut.produced && nOut.result.has_value());
       cursorPos = std::get<std::int64_t>(*nOut.result);
@@ -1795,18 +1718,6 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
   // let, str_slice/str_len, and conjunction/disjunction.
   const std::vector<CompilerSliceItem> subset = {
       {
-          .moduleFile = "parser",
-          .modulePath = "std:compiler:parser",
-          .defName    = "scan_identifier",
-          .vectors =
-              {
-                  {{std::string{"scan_identifier(s)"}},
-                   true,
-                   CellValue{std::string{"scan_identifier"}}},
-                  {{std::string{"!bad"}}, true, CellValue{std::string{""}}},
-              },
-      },
-      {
           .moduleFile = "exprparse",
           .modulePath = "std:compiler:exprparse",
           .defName    = "kind_of",
@@ -1842,21 +1753,6 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
               {
                   {{std::string{"t"}}, true, CellValue{std::string{"\t"}}},
                   {{std::string{"z"}}, false, std::nullopt},
-              },
-      },
-      {
-          .moduleFile = "stream_checker",
-          .modulePath = "std:compiler:stream_checker",
-          .defName    = "bracket_slot",
-          .vectors =
-              {
-                  {{std::string{"OpenBrace"}},
-                   true,
-                   CellValue{std::int64_t{1}}},
-                  {{std::string{"CloseParen"}},
-                   true,
-                   CellValue{std::int64_t{-2}}},
-                  {{std::string{"Ident"}}, true, CellValue{std::int64_t{0}}},
               },
       },
       {
@@ -2184,8 +2080,7 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   // Step 1: Bootstrap I_1 (C++ Stage 3 compiles Stage 7 frontend modules)
   // -------------------------------------------------------------------------
   StagedDriver driver;
-  for (const char *stageMod :
-       {"ast", "lexer", "parser", "expand", "exprparse"}) {
+  for (const char *stageMod : {"ast", "lexer", "exprparse"}) {
     const std::string src = readStdlibFile(stageMod);
     ASSERT_FALSE(src.empty()) << stageMod;
     auto modRes = driver.addModule(src);
@@ -2231,8 +2126,7 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   // Feed entire live compiler .vagent module files directly into Stage 7's
   // StagedDriver::programCells(source) — zero host-side def-body extraction or
   // brace scanning.
-  const std::vector<std::string> targetModules = {"ast", "lexer", "parser",
-                                                  "expand"};
+  const std::vector<std::string> targetModules = {"ast", "lexer"};
   std::vector<std::pair<std::string, std::string>> moduleSources;
   moduleSources.reserve(targetModules.size());
   for (const auto &modName : targetModules) {
@@ -2241,8 +2135,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
     moduleSources.emplace_back(modName, src);
   }
 
-  // Real execution vectors for every standalone leaf def across ast.vagent,
-  // lexer.vagent, parser.vagent, and expand.vagent — verified with strict
+  // Real execution vectors for every standalone leaf def across ast.vagent and
+  // lexer.vagent — verified with strict
   // ValueKind equality across I_1, I_2, and I_3. A classifier that matches
   // yields the alternative it matched; one that does not match fails.
   const std::unordered_map<std::string, std::vector<TestVector>> vectorsByDef =
@@ -2342,149 +2236,6 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
                // true and false are names now, not literals or keywords.
                {{std::string{"false"}}, false, std::nullopt},
                {{std::string{"foo_bar"}}, false, std::nullopt},
-           }},
-          {"std:compiler:parser:scan_identifier",
-           {
-               {{std::string{"operator_precedence(x)"}},
-                true,
-                CellValue{std::string{"operator_precedence"}}},
-               {{std::string{"!bad"}}, true, CellValue{std::string{""}}},
-           }},
-          {"std:compiler:parser:is_decl_keyword",
-           {
-               {{std::string{"agent"}}, true, CellValue{std::string{"agent"}}},
-               {{std::string{"var"}}, true, CellValue{std::string{"var"}}},
-               {{std::string{"let"}}, false, std::nullopt},
-           }},
-          {"std:compiler:parser:is_stmt_keyword",
-           {
-               {{std::string{"emit"}}, true, CellValue{std::string{"emit"}}},
-               {{std::string{"return"}},
-                true,
-                CellValue{std::string{"return"}}},
-               {{std::string{"agent"}}, false, std::nullopt},
-           }},
-          {"std:compiler:parser:operator_precedence",
-           {
-               {{std::string{":="}}, true, CellValue{std::int64_t{1}}},
-               {{std::string{"?"}}, true, CellValue{std::int64_t{2}}},
-               {{std::string{"+"}}, true, CellValue{std::int64_t{10}}},
-               {{std::string{"*"}}, true, CellValue{std::int64_t{11}}},
-               {{std::string{"@@"}}, true, CellValue{std::int64_t{0}}},
-           }},
-          {"std:compiler:parser:is_unary_operator",
-           {
-               {{std::string{"-"}}, true, CellValue{std::string{"-"}}},
-               {{std::string{"!"}}, true, CellValue{std::string{"!"}}},
-               {{std::string{"not"}}, true, CellValue{std::string{"not"}}},
-               {{std::string{"+"}}, false, std::nullopt},
-           }},
-          {"std:compiler:parser:classify_statement_kind",
-           {
-               {{std::string{"await"}},
-                true,
-                CellValue{std::string{"await.term"}}},
-               {{std::string{"let"}}, true, CellValue{std::string{"let"}}},
-               {{std::string{"other"}}, true, CellValue{std::string{""}}},
-           }},
-          {"std:compiler:parser:classify_decl_kind",
-           {
-               {{std::string{"def"}}, true, CellValue{std::string{"decl.fn"}}},
-               {{std::string{"effect"}},
-                true,
-                CellValue{std::string{"decl.fn"}}},
-               {{std::string{"var"}},
-                true,
-                CellValue{std::string{"decl.field"}}},
-               {{std::string{"nope"}}, true, CellValue{std::string{""}}},
-           }},
-          {"std:compiler:parser:names_no_decl",
-           {
-               {{std::string{"Colon"}}, true, CellValue{std::string{"Colon"}}},
-               {{std::string{"Newline"}},
-                true,
-                CellValue{std::string{"Newline"}}},
-               {{std::string{"Identifier"}}, false, std::nullopt},
-           }},
-          {"std:compiler:parser:line_next",
-           {
-               {{std::int64_t{10}, std::int64_t{5}, std::int64_t{100}},
-                true,
-                CellValue{std::int64_t{16}}},
-               {{std::int64_t{95}, std::int64_t{8}, std::int64_t{100}},
-                true,
-                CellValue{std::int64_t{100}}},
-           }},
-          {"std:compiler:expand:is_static_node",
-           {
-               {{std::string{"static"}},
-                true,
-                CellValue{std::string{"static"}}},
-               {{std::string{"splice"}}, false, std::nullopt},
-           }},
-          {"std:compiler:expand:is_splice_node",
-           {
-               {{std::string{"splice"}},
-                true,
-                CellValue{std::string{"splice"}}},
-               {{std::string{"static"}}, false, std::nullopt},
-           }},
-          {"std:compiler:expand:is_cells_node",
-           {
-               {{std::string{"cells"}}, true, CellValue{std::string{"cells"}}},
-               {{std::string{"record"}}, false, std::nullopt},
-           }},
-          {"std:compiler:expand:parse_path_head",
-           {
-               {{std::string{""}}, true, CellValue{std::string{""}}},
-               {{std::string{"d.values"}},
-                true,
-                CellValue{std::string{"d.values"}}},
-               {{std::string{"d.spin"}},
-                true,
-                CellValue{std::string{"d.spin"}}},
-               {{std::string{"d.custom"}},
-                true,
-                CellValue{std::string{"d.custom"}}},
-           }},
-          {"std:compiler:expand:can_peel_splice",
-           {
-               {{std::string{"call"}}, true, CellValue{std::string{"call"}}},
-               {{std::string{"ident"}}, false, std::nullopt},
-           }},
-          {"std:compiler:expand:line_next",
-           {
-               {{std::int64_t{10}, std::int64_t{5}, std::int64_t{100}},
-                true,
-                CellValue{std::int64_t{16}}},
-               {{std::int64_t{95}, std::int64_t{8}, std::int64_t{100}},
-                true,
-                CellValue{std::int64_t{100}}},
-           }},
-          {"std:compiler:expand:is_cells_ident",
-           {
-               {{std::string{"tok\tIdentifier\tcells"}},
-                true,
-                CellValue{std::string{"cells"}}},
-               {{std::string{"tok\tIdentifier\tother"}}, false, std::nullopt},
-               {{std::string{"tok\tKeyword\tcells"}}, false, std::nullopt},
-               {{std::string{"decl\tdef\tcells"}}, false, std::nullopt},
-           }},
-          {"std:compiler:expand:is_string_tok",
-           {
-               {{std::string{"tok\tString\t\"d.values\""}},
-                true,
-                CellValue{std::string{"String"}}},
-               {{std::string{"tok\tIdentifier\tcells"}}, false, std::nullopt},
-               {{std::string{"decl\tString\tfoo"}}, false, std::nullopt},
-           }},
-          {"std:compiler:expand:strip_quotes",
-           {
-               {{std::string{"\"d.values\""}},
-                true,
-                CellValue{std::string{"d.values"}}},
-               {{std::string{"\"\""}}, true, CellValue{std::string{""}}},
-               {{std::string{"\""}}, true, CellValue{std::string{"\""}}},
            }},
       };
 
@@ -2649,16 +2400,12 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            "std:compiler:lexer:punct_kind",
            "std:compiler:lexer:scan_number",
            "std:compiler:lexer:is_keyword",
-           "std:compiler:parser:names_no_decl",
-           "std:compiler:parser:parse_stream",
-           "std:compiler:expand:is_cells_ident",
-           "std:compiler:expand:expand_stream",
        }) {
     EXPECT_TRUE(gen2.allParsedFnKeys.contains(mustParse))
         << "Expected Stage 7 programCells to parse " << mustParse;
   }
 
-  // Confirm every standalone leaf def across all 4 modules was discovered and
+  // Confirm every standalone leaf def across both modules was discovered and
   // self-compiled directly from the Stage 7 programCells R1 cell trees, with
   // zero silent skips or duplicates.
   const std::set<std::string> expectedDiscoveredDefs = {
@@ -2670,27 +2417,9 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       "std:compiler:ast:is_meta_expr",
       "std:compiler:ast:is_stmt",
       "std:compiler:ast:kind_tag_id",
-      "std:compiler:expand:can_peel_splice",
-      "std:compiler:expand:is_cells_ident",
-      "std:compiler:expand:is_cells_node",
-      "std:compiler:expand:is_splice_node",
-      "std:compiler:expand:is_static_node",
-      "std:compiler:expand:is_string_tok",
-      "std:compiler:expand:line_next",
-      "std:compiler:expand:parse_path_head",
-      "std:compiler:expand:strip_quotes",
       "std:compiler:lexer:is_duration_suffix",
       "std:compiler:lexer:is_keyword",
       "std:compiler:lexer:number_kind",
-      "std:compiler:parser:classify_decl_kind",
-      "std:compiler:parser:classify_statement_kind",
-      "std:compiler:parser:is_decl_keyword",
-      "std:compiler:parser:is_stmt_keyword",
-      "std:compiler:parser:is_unary_operator",
-      "std:compiler:parser:line_next",
-      "std:compiler:parser:names_no_decl",
-      "std:compiler:parser:operator_precedence",
-      "std:compiler:parser:scan_identifier",
   };
   std::set<std::string> discoveredKeys;
   for (const auto &def : gen2.defs) discoveredKeys.insert(def.qualifiedKey());
@@ -2758,10 +2487,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       }
     }
   }
-  EXPECT_EQ(totalVectorsChecked, 93u);
+  EXPECT_EQ(totalVectorsChecked, 40u);
   // The vectors above that expect no result: classifiers given a kind they
   // do not match.
-  EXPECT_EQ(failingChecks, 23u);
+  EXPECT_EQ(failingChecks, 10u);
 }
 
 } // namespace

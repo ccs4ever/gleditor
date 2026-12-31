@@ -1,6 +1,5 @@
 module std:compiler:lexer
 
-import std:zigzag as zz
 import std:goal (tab, many, upto, any)
 
 agent Lexer {
@@ -398,51 +397,5 @@ agent Lexer {
         p
       }
     }
-  }
-
-  // The real lex stage: lex_from walks the position like the host
-  // driver's lexAll loop — skip whitespace/comments, read kind and
-  // text, advance — accumulating "kind\ttext\n" lines. The product
-  // cell's text is that serialization; parse consumes the same
-  // format. Recursion is per token, so deep sources recurse deep —
-  // the same shape skip_whitespace_and_comments already takes per
-  // character.
-  def lex_from(src: Str, pos: Int, len: Int, acc: Str): Str {
-    let p := skip_whitespace_and_comments(src, pos, len)
-    if p >= len then {
-      acc
-    } else {
-      let kind := next_token_kind(src, p, len)
-      let text := next_token_text(src, p, len)
-      // Newline serializes as "Newline\t\n" — kind and tab but no text
-      // field. Emitting the raw "\n" text would double the record's
-      // terminator and leave a phantom blank line for every EOL.
-      let rec := if kind == "Newline" then {
-        "Newline\t\n"
-      } else {
-        kind ++ "\t" ++ text ++ "\n"
-      }
-      lex_from(src, p + str_len(text), len, acc ++ rec)
-    }
-  }
-
-  // lex_all takes the product Cell, not its text: member-call args
-  // reach spine defs through the type-blind slot channel (a Str lands
-  // as its int64 referent), while Cell args carry the referent a Cell
-  // param wants. text_of inside keeps `t` a meta-verb let — the only
-  // let kind a spine body binds — and str_len(t) rides the member
-  // call's compound-arg subfrag channel.
-  def lex_all(c: Cell): Cell {
-    let t := zz.text_of(c)
-    let acc := lex_from(t, 0, str_len(t), "")
-    let cell := zz.make_cell(acc ++ "")
-    cell
-  }
-
-  // Stage-entry: the lex stage's real body — hand the input cell to
-  // lex_all and return the token-stream cell as the product.
-  def run_stage(c: Cell): Cell {
-    let r := lex_all(c)
-    r
   }
 }

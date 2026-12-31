@@ -42,8 +42,7 @@ std::string sourceOf(const std::string_view name) {
 class VAgentInlangProgramTest : public testing::Test {
 protected:
   void SetUp() override {
-    for (const std::string_view name :
-         {"ast", "lexer", "parser", "expand", "exprparse"}) {
+    for (const std::string_view name : {"ast", "lexer", "exprparse"}) {
       const auto source = sourceOf(name);
       ASSERT_FALSE(source.empty()) << name;
       ASSERT_TRUE(driver.addModule(source)) << name;
@@ -256,22 +255,8 @@ TEST_P(VAgentInlangCompilerSourceTest, TheModuleCompiles) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Stdlib, VAgentInlangCompilerSourceTest,
-                         testing::Values("lexer", "parser", "exprparse",
-                                         "checker", "program"));
-
-/// Of a module with more than defs, every def.
-class VAgentInlangDefsTest : public VAgentInlangModuleTest {};
-
-TEST_P(VAgentInlangDefsTest, EveryDefCompiles) {
-  const auto tree = treeOf(sourceOf(GetParam()));
-  ASSERT_TRUE(tree);
-  const auto program = compile(*tree);
-  EXPECT_FALSE(program.defs.empty());
-  EXPECT_TRUE(program.errors.empty()) << joined(program.errors);
-}
-
-INSTANTIATE_TEST_SUITE_P(Stdlib, VAgentInlangDefsTest,
-                         testing::Values("ast", "expand", "stream_checker"));
+                         testing::Values("ast", "lexer", "exprparse", "checker",
+                                         "program"));
 
 // The emitter that C++ compiled compiles its own source. What comes of that
 // takes its place, compiles the source again, and must give the same code.

@@ -5,11 +5,11 @@ import std:opcode as vx
 
 // The declarations of a program: what its module holds besides code.
 //
-// `lower_program` takes the program tree (std:compiler:parser's outline with
-// the defs std:compiler:exprparse read) and the table of its defs, each with
-// the head the host has registered for it. It makes the module's declaration
-// table, which holds a symbol for every def, and the agent that owns them. The
-// host reads the table and builds the module from it.
+// `lower_program` takes the program tree, which std:compiler:exprparse read,
+// and the table of its defs, each with the head the host has registered for
+// it. It makes the module's declaration table, which holds a symbol for every
+// def, and the agent that owns them. The host reads the table and builds the
+// module from it.
 //
 // A cell is named from another by a reference, not a link, wherever several
 // name it. What a program may not hold here is refused by name before anything

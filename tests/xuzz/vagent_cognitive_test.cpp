@@ -74,21 +74,12 @@ TEST(VAgentCognitiveTest, ParseAllStdlibModulesToR1Ast) {
   const std::vector<std::string> stdlibFiles = {
       "apps/common/xanadu/vagent/stdlib/ast.vagent",
       "apps/common/xanadu/vagent/stdlib/lexer.vagent",
-      "apps/common/xanadu/vagent/stdlib/parser.vagent",
-      "apps/common/xanadu/vagent/stdlib/expand.vagent",
-      "apps/common/xanadu/vagent/stdlib/resolve.vagent",
       "apps/common/xanadu/vagent/stdlib/checker.vagent",
-      "apps/common/xanadu/vagent/stdlib/emitter.vagent",
-      "apps/common/xanadu/vagent/stdlib/fragment.vagent",
-      "apps/common/xanadu/vagent/stdlib/decls.vagent",
       "apps/common/xanadu/vagent/stdlib/mind.vagent",
       "apps/common/xanadu/vagent/stdlib/arbitration.vagent",
-      "apps/common/xanadu/vagent/stdlib/compiler.vagent",
-      "apps/common/xanadu/vagent/stdlib/coordinator.vagent",
       "apps/common/xanadu/vagent/stdlib/exprparse.vagent",
       "apps/common/xanadu/vagent/stdlib/expr_emitter.vagent",
       "apps/common/xanadu/vagent/stdlib/program.vagent",
-      "apps/common/xanadu/vagent/stdlib/stream_checker.vagent",
   };
 
   for (const auto &path : stdlibFiles) {

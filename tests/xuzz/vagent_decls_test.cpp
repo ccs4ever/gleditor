@@ -520,7 +520,7 @@ std::optional<CellRef> symbolNamed(const DeclHarness &h,
 class VagentDeclsBothCompilersTest : public testing::Test {
 protected:
   void SetUp() override {
-    for (const std::string_view name : {"lexer", "parser", "exprparse"}) {
+    for (const std::string_view name : {"lexer", "exprparse"}) {
       std::ifstream file{
           std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
       const std::string source{std::istreambuf_iterator<char>{file}, {}};

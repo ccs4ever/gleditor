@@ -1,11 +1,15 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vagent/frontend.hpp"
@@ -73,14 +77,13 @@ TEST(VAgentInlangFrontendTest, ParseProgramToR1Module) {
 }
 
 TEST(VAgentInlangFrontendTest, StdlibPassModulesStayDiagnosticsClean) {
-  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the twelve
+  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the
   // std:compiler pass modules must stay diagnostics-clean through the
   // C++ frontend and parse to R1 through the in-language bridge — the
   // baseline every WS1–WS4 phase is measured against. std:agent modules
   // (mind, arbitration) are covered by VAgentCognitiveTest.
   static const char *kModules[] = {
-      "ast",    "checker",  "compiler", "coordinator", "decls",   "emitter",
-      "expand", "fragment", "lexer",    "parser",      "resolve", "exprparse",
+      "ast", "checker", "expr_emitter", "exprparse", "lexer", "program",
   };
   for (const char *name : kModules) {
     const std::string path =
@@ -103,74 +106,6 @@ TEST(VAgentInlangFrontendTest, StdlibPassModulesStayDiagnosticsClean) {
     auto r1 = parseProgramToR1(arena, core, source);
     ASSERT_TRUE(r1.has_value()) << path << ": " << r1.error();
     EXPECT_TRUE(arena.contains(*r1));
-  }
-}
-
-TEST(VAgentInlangFrontendTest,
-     StagedDriverDeclSkeletonMatchesCppAcrossAllCompilerModules) {
-  StagedDriver driver;
-  const auto read = [](const char *name) {
-    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
-                        name + ".vagent");
-    std::stringstream buffer;
-    buffer << input.rdbuf();
-    return buffer.str();
-  };
-  for (const char *name : {"lexer", "parser"}) {
-    auto modRes = driver.addModule(read(name));
-    if (!modRes) {
-      std::string detail;
-      for (const auto &d : modRes.error()) detail += formatDiagnostic(d) + '\n';
-      FAIL() << name << ":\n" << detail;
-    }
-  }
-
-  auto &ctx        = driver.context();
-  const auto &dims = ctx.core.dims();
-  const std::function<void(zigzag::CellRef, int, std::vector<std::string> &)>
-      walk = [&](zigzag::CellRef node, int depth,
-                 std::vector<std::string> &out) {
-        const auto kind = ctx.arena.textOf(node);
-        const bool keep =
-            kind == "program" || kind == "import" || kind.starts_with("decl.");
-        if (keep) {
-          const auto name = ctx.arena.linked(node, dims.name, zigzag::Posward);
-          out.push_back(std::to_string(depth) + " " + kind + " " +
-                        (name ? ctx.arena.textOf(*name) : std::string{}));
-        }
-        if (!keep) return;
-        for (auto child = ctx.arena.linked(node, dims.grab, zigzag::Posward);
-             child;
-             child = ctx.arena.linked(*child, dims.step, zigzag::Posward))
-          walk(*child, depth + 1, out);
-      };
-
-  for (const char *module :
-       {"ast", "expand", "resolve", "checker", "lexer", "parser", "fragment",
-        "decls", "emitter", "expr_emitter", "exprparse", "compiler",
-        "coordinator"}) {
-    SCOPED_TRACE(module);
-    const std::string source = read(module);
-    const auto cpp           = parseProgramToR1(ctx.arena, ctx.core, source);
-    ASSERT_TRUE(cpp) << cpp.error();
-
-    const auto tokens = driver.lexAll(source);
-    ASSERT_TRUE(tokens) << tokens.error().detail;
-    const auto parsed = driver.parseAll(*tokens);
-    ASSERT_TRUE(parsed) << parsed.error().detail;
-    const auto cells = driver.astProduct(*parsed);
-    ASSERT_TRUE(cells) << cells.error();
-
-    std::vector<std::string> want, got;
-    walk(*cpp, 0, want);
-    walk(*cells, 0, got);
-    ASSERT_FALSE(got.empty());
-    std::size_t at = 0;
-    while (at < got.size() && at < want.size() && got[at] == want[at]) ++at;
-    EXPECT_TRUE(got == want)
-        << "first difference at " << at << ": got "
-        << (at < got.size() ? got[at] : "<end>") << " / want "
-        << (at < want.size() ? want[at] : "<end>");
   }
 }
 
@@ -357,7 +292,7 @@ TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
     buffer << input.rdbuf();
     return buffer.str();
   };
-  for (const char *name : {"lexer", "parser", "exprparse"}) {
+  for (const char *name : {"lexer", "exprparse"}) {
     auto modRes = driver.addModule(read(name));
     ASSERT_TRUE(modRes) << name;
   }
@@ -408,8 +343,7 @@ TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
     EXPECT_EQ(tokens->at(1).text, "ms");
   }
 
-  // `effect preempts def` skips `effect` + `preempts` cleanly in
-  // parser.vagent and round-trips through programCells matching C++
+  // `effect preempts def` round-trips through programCells matching C++
   // parseProgramToR1 (C++ parser.cpp admits `effect` on `def` only).
   // Include `requires x < 10` and `ensures x >= 0` contracts to verify `<` in
   // a contract condition never confuses the body-brace slicer.
@@ -473,15 +407,15 @@ agent Worker {
   ASSERT_TRUE(m2.result && w2.result);
   EXPECT_EQ(typeName(*m2.result), typeName(*w2.result));
 
-  // Verify parser.vagent also skips `effect preempts` cleanly before `answer`.
-  const std::string ansSrc =
-      "agent A {\n  effect preempts answer q(k: Str): Str { k }\n}\n";
-  const auto ansTokens = driver.lexAll(ansSrc);
-  ASSERT_TRUE(ansTokens) << ansTokens.error().detail;
-  const auto ansParsed = driver.parseAll(*ansTokens);
-  ASSERT_TRUE(ansParsed) << ansParsed.error().detail;
-  EXPECT_NE(ansParsed->find("decl\tanswer\tq\t1"), std::string::npos)
-      << *ansParsed;
+  // The stage takes `effect preempts` before `answer` too.
+  const auto answer = driver.programCells(
+      "agent A {\n  effect preempts answer q(k: Str): Str { k }\n}\n");
+  ASSERT_TRUE(answer) << answer.error();
+  const auto owner = ctx.arena.linked(*answer, dims.grab, zigzag::Posward);
+  ASSERT_TRUE(owner);
+  const auto member = ctx.arena.linked(*owner, dims.grab, zigzag::Posward);
+  ASSERT_TRUE(member);
+  EXPECT_EQ(ctx.arena.textOf(*member), "decl.answer");
 }
 
 TEST(VAgentInlangFrontendTest,
@@ -596,7 +530,7 @@ TEST(VAgentInlangFrontendTest,
     buffer << input.rdbuf();
     return buffer.str();
   };
-  for (const char *name : {"lexer", "parser", "exprparse"}) {
+  for (const char *name : {"lexer", "exprparse"}) {
     auto modRes = driver.addModule(read(name));
     if (!modRes) {
       std::string detail;
@@ -643,7 +577,7 @@ TEST(VAgentInlangFrontendTest,
           walkTree(*child, depth + 1, out);
       };
 
-  for (const char *module : {"ast", "lexer", "expand", "parser", "checker"}) {
+  for (const char *module : {"ast", "lexer", "program", "checker"}) {
     SCOPED_TRACE(module);
     const std::string source = read(module);
     const auto cpp           = parseProgramToR1(ctx.arena, ctx.core, source);
@@ -702,6 +636,150 @@ TEST(VAgentInlangFrontendTest,
       }
     }
     EXPECT_GT(fnCount, 0u);
+  }
+}
+
+// parse_piece reads one declaration after another, of every kind. What it only
+// outlines keeps its kind and name.
+TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
+  StagedDriver driver;
+  const auto read = [](const std::string_view name) {
+    std::ifstream file{
+        std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+    return std::string{std::istreambuf_iterator<char>{file}, {}};
+  };
+  for (const auto *const name : {"lexer", "exprparse"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+  auto &ctx           = driver.context();
+  const auto &dims    = ctx.core.dims();
+  const auto outlined = [](const std::string &kind) {
+    return std::ranges::contains(
+        std::to_array<std::string_view>(
+            {"decl.handler", "decl.lifecycle", "decl.goal", "decl.plan",
+             "decl.predicate", "decl.question", "decl.belief", "decl.install",
+             "decl.behavioruse"}),
+        kind);
+  };
+  const auto lines = [&](const zigzag::CellRef root) {
+    std::vector<std::string> out;
+    const auto walk = [&](this const auto &self, const zigzag::CellRef node,
+                          const int depth) -> void {
+      const std::string kind{ctx.arena.textOf(node)};
+      const auto name = ctx.arena.linked(node, dims.name, zigzag::Posward);
+      out.push_back(std::format("{} {} {}", depth, kind,
+                                name ? ctx.arena.textOf(*name) : ""));
+      if (outlined(kind)) return;
+      for (const auto rec :
+           zigzag::rankAfter(ctx.arena, node, recordKeyDim(ctx.core))) {
+        const auto held = ctx.arena.linked(rec, dims.values, zigzag::Posward);
+        const std::string label{ctx.arena.textOf(rec)};
+        if (label == "line" || label == "col") continue;
+        const bool named = label.starts_with("name.");
+        out.push_back(
+            std::format("{} @{} {}", depth, label,
+                        named && held ? ctx.arena.textOf(*held) : ""));
+      }
+      if (const auto first = ctx.arena.linked(node, dims.grab, zigzag::Posward))
+        for (const auto child : zigzag::rank(ctx.arena, *first, dims.step))
+          self(child, depth + 1);
+    };
+    walk(root, 0);
+    return out;
+  };
+  const std::string sample = R"vagent(module demo:all
+import std:goal (tab, upto as till)
+import std:zigzag as zz
+
+event Tick
+event Order extends Base { id: Int, by: Str }
+record Point { x: Int, y: Int }
+predicate fact(key v: Int, w: Str)
+question size(v: Str): Map<Str, [Int]>
+goal clean(room: Str) achieve {
+  succeed when room == "x"
+  drop when room == "y"
+}
+goal idle() maintain
+capacity Store extends Kept, Named {
+  def put(k: Str): ()
+  effect def get(k: Str): Str within 5s requires k != ""
+
+  def last(): Int
+}
+native skill Disk implements Store, Named
+skill Memory(size: Int) implements Store {
+  var held: Map<Str, Str> := Map{}
+  on install { emit Tick {} }
+  on uninstall { () }
+  def put(k: Str): () { () }
+}
+behavior Calm(level: Int) {
+  var a: Int := 1
+  on Tick where a > 2 priority 3 { a := a + 1 }
+  answer size(v: Str): Int { 1 }
+}
+agent Bot(name: Str) {
+  uses Store, Named
+  install Memory(3)
+  behavior Calm(1)
+  believe fact(1, "a")
+  var n: Int := 0
+  var m: [Int] := [
+    1,
+    2
+  ]
+  on Order{id: ?i, by: ?b} where i > 0 {
+    let x := { 1 }
+    tell parent fact(x)
+  }
+  on Order [ n > 0 ] { n := n + 1 }
+  on +fact(?v, ?w) priority 1 { () }
+  on Tick as t { () }
+  goal deep(k: Int) perform
+  plan p for clean(?r) where r != "" { () }
+  plan q for idle {
+    case 1 => { () }
+    default => ()
+  }
+  plan r for idle { () }
+  def one(): Int { 1 } def two(p: Point): Int { p.x }
+  effect preempts def three(): Int { 3 }
+  def four(
+    a: Int,
+    b: Int
+  ): Int
+    requires a > 1
+  {
+    a
+  }
+}
+)vagent";
+  for (const auto &source : {sample, read("mind"), read("arbitration")}) {
+    const auto made = driver.programCells(source);
+    ASSERT_TRUE(made) << made.error();
+    const auto cpp = parseProgramToR1(ctx.arena, ctx.core, source);
+    ASSERT_TRUE(cpp) << cpp.error();
+    EXPECT_EQ(lines(*made), lines(*cpp));
+  }
+
+  const std::pair<std::string_view, std::string_view> refused[] = {
+      {"module m\nagent A {", "no '}' ends decl.agent"},
+      {"module m\nagent { }", "expected a name after 'agent'"},
+      {"module m\nagent A ( ) x", "expected '{' before declaration members"},
+      {"module m\nagent A { event T }", "unexpected member declaration"},
+      {"module m\nagent A { on T where x }", "a declaration without its end"},
+      {"module m\nagent A { goal g() }", "expected goal kind"},
+      {"module m\nvary x", "expected a top-level declaration"},
+      {"module m\nagent A { } }", "expected a top-level declaration"},
+      {"agent A { }\nmodule m", "'module' comes first"},
+      {"module m\nnative agent A { }", "expected 'skill' after 'native'"},
+      {"import std:\nagent A { }", "expected a module path"},
+  };
+  for (const auto &[source, why] : refused) {
+    const auto made = driver.programCells(source);
+    ASSERT_FALSE(made) << source;
+    EXPECT_NE(made.error().find(why), std::string::npos)
+        << source << ": " << made.error();
   }
 }
 

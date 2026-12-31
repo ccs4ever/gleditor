@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -35,12 +36,13 @@ using zigzag::vortex::CellValue;
 using zigzag::vortex::abi::ModuleId;
 
 /// The compiler's sources, in the order that every stage takes them.
-constexpr std::array<std::string_view, 6> kSources{
-    "lexer", "parser", "exprparse", "checker", "expr_emitter", "program"};
+constexpr std::array<std::string_view, 5> kSources{
+    "lexer", "exprparse", "checker", "expr_emitter", "program"};
 
 std::string sourceOf(const std::string_view name) {
   std::ifstream file{
       std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+  EXPECT_TRUE(file.is_open()) << name;
   return {std::istreambuf_iterator<char>{file}, {}};
 }
 
@@ -75,8 +77,11 @@ Outcome withCpp(const std::string &source) {
   return stored(driver, image);
 }
 
-/// Loads @p compiler into @p driver, a new one.
+/// Loads @p compiler into @p driver, a new one. A Store keeps a list of its
+/// readers, so two threads may not read one at the same time.
 void load(StagedDriver &driver, const Stage &compiler) {
+  static std::mutex reading;
+  const std::scoped_lock lock{reading};
   for (const auto &[name, module] : compiler) {
     const auto added = driver.addStored(*module.store);
     ASSERT_TRUE(added) << name << ": " << added.error();
