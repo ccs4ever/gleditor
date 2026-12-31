@@ -7,7 +7,13 @@
 #include <limits>
 #include <unordered_set>
 
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/genesis.hpp"
+#include "common/xanadu/vagent/inlang_program.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -16,6 +22,7 @@ namespace xanadu::vagent {
 using zigzag::CellRef;
 using zigzag::DimVector;
 using zigzag::vortex::CellValue;
+namespace abi = zigzag::vortex::abi;
 
 StagedDriver::StagedDriver()
     : ctx_(std::make_unique<zigzag::vortex::WorkerContext>()) {}
@@ -35,6 +42,72 @@ StagedDriver::addModule(std::string_view source) {
   modules_.push_back(StagedModule{.path = path, .image = std::move(*image)});
   metas_.emplace_back();
   return path;
+}
+
+std::expected<std::vector<std::string>, std::string>
+StagedDriver::addStored(const xanadu::Store &store) {
+  auto &arena   = ctx_->arena;
+  auto &core    = ctx_->core;
+  auto imported = ctx_->stdlib.importModuleFromStore(store);
+  if (!imported) return std::unexpected(imported.error().message);
+  std::vector<std::string> paths;
+  for (const CellRef module : *imported) {
+    const auto path  = arena.textOf(module);
+    const auto table = declarationTable(arena, core, module);
+    const auto agent = table ? tableAgent(arena, core, *table) : std::nullopt;
+    const auto record =
+        table ? varsRecord(arena, core, *table, "imageRecord", false)
+              : std::nullopt;
+    const auto ops =
+        record ? referenceOf(arena, *record, core.dims().values) : std::nullopt;
+    if (!agent || !ops)
+      return std::unexpected(
+          std::format("'{}' in the store is no VAgent module", path));
+    if (const auto known = registerProgramImage(core, ctx_->vm, *ops); !known)
+      return std::unexpected(std::format("'{}': {}", path, known.error()));
+    if (const auto published = abi::publishModule(core, module); !published)
+      return std::unexpected(
+          std::format("'{}': {}", path, published.error().message));
+    LoweredImage image;
+    image.programRoot  = core.home();
+    image.path         = path;
+    image.declarations = image.ownModule = *table;
+    image.agentCell                      = *agent;
+    image.agents                         = {*agent};
+    image.imageRecord                    = *ops;
+    modules_.push_back(StagedModule{.path = path, .image = std::move(image)});
+    metas_.emplace_back();
+    paths.push_back(path);
+  }
+  return paths;
+}
+
+std::expected<LoweredImage, std::vector<std::string>>
+StagedDriver::compileModule(const std::string_view source) {
+  if (!compiler_) {
+    auto binds = mintMetaBindSet(ctx_->arena, ctx_->core, ctx_->core.home(),
+                                 ctx_->arena.makeCell("compiler"));
+    if (!binds) return std::unexpected(std::vector{binds.error()});
+    // The largest def of the compiler takes some 4,000 instructions.
+    binds->limits.maxRegisterOps     = 8192;
+    binds->limits.maxRegisteredHeads = 1024;
+    compiler_.emplace(ctx_->core, ctx_->vm, *std::move(binds));
+  }
+  const auto tree = programCells(source);
+  if (!tree) return std::unexpected(std::vector{tree.error()});
+  return compileInlangModule(ctx_->arena, ctx_->core, ctx_->vm, *compiler_,
+                             *tree);
+}
+
+std::expected<abi::ModuleId, std::string>
+StagedDriver::storeModule(const LoweredImage &image, xanadu::Store &store) {
+  auto builder = agentModule(ctx_->core, image);
+  if (!builder) return std::unexpected(builder.error().message);
+  const auto built = builder->build();
+  if (!built) return std::unexpected(built.error().message);
+  const auto exported = abi::exportModule(ctx_->core, built->module, store, {});
+  if (!exported) return std::unexpected(exported.error().message);
+  return exported->id;
 }
 
 std::size_t StagedDriver::moduleIndex(std::string_view path) const {

@@ -2390,6 +2390,13 @@ its own `let` first.
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
     `vagent check --subset`). The checker's pass over text records moved to
     `stdlib/stream_checker.vagent`.
+  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the six
+    modules with C++ (stage 1), with stage 1 (stage 2) and with stage 2 (stage 3). Stages 2 and 3
+    have equal module ids. `StagedDriver::storeModule` and `addStored` take a stage from one context
+    to the next through a store, and `compileModule` compiles with whatever stages are loaded. A
+    published stage is never compiled again by C++: `ensureStage` returns an error when it cannot
+    run. The outline of a module's declarations still comes from `stdlib/parser.vagent` and the host
+    (`StagedDriver::programCells`).
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted

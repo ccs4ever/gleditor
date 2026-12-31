@@ -177,6 +177,10 @@ public:
   ScopedBodies &operator=(const ScopedBodies &) = delete;
 
   void take(const CellRef of) {
+    // A published module keeps its bodies where it has them.
+    if (!arena.linked(of, core.findOrMintDimension("d.lineage"),
+                      zigzag::Negward))
+      return;
     table = of;
     move(core.findOrMintDimension("d.lineage"), core.dims().values);
   }
@@ -218,11 +222,18 @@ std::expected<CellRef, std::string> ensureStage(ArenaManifold &arena,
                                                 const InlangStage &stage) {
   const DimRef lineage = core.findOrMintDimension("d.lineage");
   if (const auto table = findTable(arena, core, stage.module)) {
+    // A published module is what this context compiles with. C++ compiles
+    // none in its place.
+    const bool published = !arena.linked(*table, lineage, zigzag::Negward);
     if (findHead(arena, core, vm, *table, stage.entry) &&
         std::ranges::all_of(stage.kept, [&](const std::string_view name) {
           return findHead(arena, core, vm, *table, name).has_value();
         }))
       return *table;
+    if (published)
+      return std::unexpected(
+          std::format("the published module {} cannot run its {}", stage.module,
+                      stage.entry));
     // A table left from before a turn boundary, whose instructions this VM does
     // not know, gives way to the one compiled now.
     unlinkRank(arena, *table, lineage);

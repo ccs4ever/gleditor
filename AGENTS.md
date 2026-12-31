@@ -97,6 +97,8 @@ and [docs/testing.md](docs/testing.md).
   bootstrap subset (`subset.hpp`), so that a small C++ compiler can build them.
   `vagent check --subset FILE` and `VagentSubsetSourceTest` refuse anything else in them. What the
   text-record pipeline needs beyond it is in `stream_checker.vagent` and in the tests' `stagedPass`.
+- `VAgentSelfCompileTest` (minutes long) has those six compile themselves twice over and compares
+  the module ids. After an edit to one of them, run it last.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
   site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
   (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks

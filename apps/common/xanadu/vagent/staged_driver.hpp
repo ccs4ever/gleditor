@@ -39,7 +39,12 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
+
+namespace xanadu {
+class Store;
+}
 
 namespace xanadu::vagent {
 
@@ -110,6 +115,25 @@ public:
   /// Returns the module's declared path (`module …`) on success.
   [[nodiscard]] std::expected<std::string, std::vector<Diagnostic>>
   addModule(std::string_view source);
+
+  /// Loads the modules of @p store, which storeModule() wrote, in place of
+  /// compiling their sources, and publishes them: a compiler stage among them
+  /// (inlang_stage.hpp) is the one that runs here from then on. Returns their
+  /// paths. A driver whose modules all came this way, with every stage among
+  /// them, compiles without the C++ compiler.
+  [[nodiscard]] std::expected<std::vector<std::string>, std::string>
+  addStored(const xanadu::Store &store);
+
+  /// Compiles @p source, one module, with the stages written in VAgent alone:
+  /// programCells(), then compileInlangModule(). An error names what was
+  /// refused. The front end's modules must be loaded.
+  [[nodiscard]] std::expected<LoweredImage, std::vector<std::string>>
+  compileModule(std::string_view source);
+
+  /// Builds the module of @p image, which this driver lowered or compiled, and
+  /// writes it to @p store. Returns its id.
+  [[nodiscard]] std::expected<zigzag::vortex::abi::ModuleId, std::string>
+  storeModule(const LoweredImage &image, xanadu::Store &store);
 
   /// The lowered modules in load order.
   [[nodiscard]] const std::vector<StagedModule> &modules() const noexcept {
@@ -286,6 +310,8 @@ private:
   /// Parallel to modules_: metas_[i] is module i's MetaRuntime, created
   /// on first invoke of that module's defs.
   std::vector<std::optional<MetaRuntime>> metas_;
+  /// What compileModule() registers code with.
+  std::optional<MetaRuntime> compiler_;
   std::optional<MetaBindSet> baseBinds_;
   bool bindsFailed_{false};
 };
