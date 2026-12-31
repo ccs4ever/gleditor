@@ -203,51 +203,74 @@ std::optional<std::string> asString(const CellValue &value) {
 std::expected<std::vector<LexToken>, StageInvoke>
 StagedDriver::lexAll(std::string_view source) {
   constexpr std::string_view kModule = "std:compiler:lexer";
-  const std::string src{source};
-  const std::int64_t len = static_cast<std::int64_t>(src.size());
+  // The defs take the text by value and slice what is left of it, so each
+  // call gets a window at the cursor instead of the whole source. Handing
+  // over the source made lexing quadratic in its length.
+  constexpr std::size_t kWindow = 256;
+  // The furthest a def looks past what it returns (`...`, `1.5e+3`).
+  constexpr std::size_t kLookahead = 8;
+  // Runs @p def on the text at @p at, with a larger window until its answer,
+  // which ends @p end bytes in, no longer depends on where the window stops.
+  const auto windowed = [&](std::string_view def, std::size_t at, auto end) {
+    for (std::size_t size = kWindow;; size *= 4) {
+      const auto text = source.substr(at, size);
+      auto out        = invokeScoped(
+          kModule, def,
+          {CellValue{std::string{text}}, CellValue{std::int64_t{0}},
+                  CellValue{static_cast<std::int64_t>(text.size())}});
+      const bool whole = at + text.size() == source.size();
+      if (whole || (out.refusal == StageInvoke::Refusal::None &&
+                    end(out) + kLookahead <= text.size()))
+        return out;
+      // A def may fail for want of the text past the window, but not for want
+      // of more than the budget reaches.
+      if (out.refusal == StageInvoke::Refusal::VmFault) return out;
+    }
+  };
+  const auto textEnd = [](const StageInvoke &out) {
+    const auto text = out.result ? asString(*out.result) : std::nullopt;
+    return text ? text->size() : std::size_t{0};
+  };
+  const auto refused = [](std::string detail) {
+    return std::unexpected(
+        StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                    .detail  = std::move(detail)});
+  };
   std::vector<LexToken> tokens;
-  std::int64_t pos = 0;
-  // One token per input byte is already absurd; the cap only guards
-  // against a helper that ever returns a non-advancing token.
-  const std::size_t maxSteps = static_cast<std::size_t>(len) * 4 + 16;
-  for (std::size_t step = 0; step < maxSteps; ++step) {
-    auto skip = invokeScoped(kModule, "skip_whitespace_and_comments",
-                             {CellValue{src}, CellValue{pos}, CellValue{len}});
+  std::size_t pos = 0;
+  while (pos < source.size()) {
+    auto skip = windowed(
+        "skip_whitespace_and_comments", pos, [](const StageInvoke &out) {
+          const auto at = out.result ? asInt64(*out.result) : std::nullopt;
+          return static_cast<std::size_t>(at.value_or(0));
+        });
     if (skip.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(skip));
-    const auto p = skip.result ? asInt64(*skip.result) : std::nullopt;
-    if (!p)
-      return std::unexpected(StageInvoke{
-          .refusal = StageInvoke::Refusal::SoftFail,
-          .detail  = "skip_whitespace_and_comments: non-int result"});
-    if (*p >= len) break;
+    const auto skipped = skip.result ? asInt64(*skip.result) : std::nullopt;
+    if (!skipped || *skipped < 0)
+      return refused("skip_whitespace_and_comments: non-int result");
+    pos += static_cast<std::size_t>(*skipped);
+    if (pos >= source.size()) break;
 
-    auto kind = invokeScoped(kModule, "next_token_kind",
-                             {CellValue{src}, CellValue{*p}, CellValue{len}});
-    if (kind.refusal != StageInvoke::Refusal::None)
-      return std::unexpected(std::move(kind));
-    const auto kindText = kind.result ? asString(*kind.result) : std::nullopt;
-    if (!kindText)
-      return std::unexpected(
-          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
-                      .detail  = "next_token_kind: non-str result"});
-
-    auto text = invokeScoped(kModule, "next_token_text",
-                             {CellValue{src}, CellValue{*p}, CellValue{len}});
+    auto text = windowed("next_token_text", pos, textEnd);
     if (text.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(text));
     const auto tokenText = text.result ? asString(*text.result) : std::nullopt;
-    if (!tokenText)
-      return std::unexpected(
-          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
-                      .detail  = "next_token_text: non-str result"});
+    if (!tokenText) return refused("next_token_text: non-str result");
     if (tokenText->empty())
-      return std::unexpected(
-          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
-                      .detail = "next_token_text: empty token cannot advance"});
+      return refused("next_token_text: empty token cannot advance");
+
+    // The kind reads no further than the text did.
+    const auto length = tokenText->size();
+    auto kind         = windowed("next_token_kind", pos,
+                                 [&](const StageInvoke &) { return length; });
+    if (kind.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(kind));
+    const auto kindText = kind.result ? asString(*kind.result) : std::nullopt;
+    if (!kindText) return refused("next_token_kind: non-str result");
 
     tokens.push_back(LexToken{.kind = *kindText, .text = *tokenText});
-    pos = *p + static_cast<std::int64_t>(tokenText->size());
+    pos += length;
   }
   return tokens;
 }
