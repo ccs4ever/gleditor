@@ -98,7 +98,7 @@ std::span<const FoundFault> viconFound() {
           "`/` and `%` by zero, of whole numbers and fractions, answer 0 "
           "instead of saying that something is wrong.",
           "5 / 0\n", fails("division by zero")},
-      FoundFault{"% of fractions gives 0", "The remainder of 5.5 by 2 is 1.5.",
+      FoundFault{"% drops fractions", "The remainder of 5.5 by 2 is 1.5.",
                  "5.5 % 2\n", gives("1.5")},
       FoundFault{"a sum that is too large gives nothing",
                  "The VM says that the sum overflowed, and the program takes "
@@ -111,8 +111,9 @@ std::span<const FoundFault> viconFound() {
                  "18 hexadecimal digits do not fit, and give -1; the same as a "
                  "plain number is refused.",
                  "16rFFFFFFFFFFFFFFFFFF\n", rejected("out of range")},
-      FoundFault{"to by 0 never ends",
-                 "A step of zero is an error in Icon; this never stops.",
+      FoundFault{"to by 0 is taken",
+                 "A step of zero is an error in Icon; without the `\\ 2` "
+                 "this never stops.",
                  "(1 to 3 by 0) \\ 2\n", fails("by zero")},
       FoundFault{"a second procedure of one name replaces the first",
                  "Nothing says that a name is defined twice.",
