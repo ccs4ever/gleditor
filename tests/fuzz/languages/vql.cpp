@@ -28,11 +28,13 @@ namespace {
 // ----------------------------------------------------
 //
 // program      def*, statements
-// def          params, a value; `name`
+// def          a param, a value, and maybe a param with its default; `name`
 // recurs       a param, a number: the sum from the argument down to it
 // param        `name`, its type in `number`: 0 none, 1 Int, 2 String, 3 Cell
 // query        clauses, then return or choose
 // for, let     a path or a value; `name`
+// let-lambda   a value of the name `x`; `name`
+// sort         a value of the name `x`: puts a rank in its order; `name`
 // filter       a condition
 // return       values
 // choose       a condition, return, return
@@ -49,6 +51,7 @@ namespace {
 // clamp        one or two `int`
 // int, text, plus, count, first-of
 // call         values; `name`
+// apply        a value; `name`: a call of a name that holds a function
 // lazy         a value
 // any-of, all-of, none-of   a path, a condition on the context
 // compare-op   left, right
@@ -56,7 +59,7 @@ namespace {
 // and, or, not
 // shape        has, lacks, holds, linked
 // has, lacks   `name`
-// holds        a literal; `name`
+// holds        a literal or a shape; `name`
 // linked       `{*}`
 
 using Kids = std::vector<Node>;
@@ -101,6 +104,14 @@ public:
           c_.chance(50) ? with("link", {number()}, "+d.n") : words("+d.t");
       kids.push_back(with("weave", {with("path", {leaf("home"), std::move(walk),
                                                   std::move(to)})}));
+    }
+    if (c_.uses("sort")) {
+      Node key = leaf("var", "x");
+      if (c_.chance(50))
+        key =
+            with("count",
+                 {with("path", {leaf("var", "x"), with("walk", {}, "+d.t")})});
+      kids.push_back(with("sort", {std::move(key)}, "+d.i"));
     }
     for (auto left = 1 + c_.below(2); left > 0; --left) kids.push_back(query());
     return with("program", std::move(kids));
@@ -157,7 +168,26 @@ private:
       break;
     }
     functions_.push_back(name);
-    return with("def", {std::move(param), std::move(body)}, name);
+    Kids kids{std::move(param), std::move(body)};
+    if (kids[1].kind == "plus" && c_.uses("default argument") &&
+        c_.chance(60)) {
+      kids.push_back(with("param", {std::move(kids[1].kids[1])}, "y"));
+      kids[1].kids[1] = leaf("var", "y");
+    }
+    return with("def", std::move(kids), name);
+  }
+
+  /// What a function makes of its argument, the name `x`.
+  Node made() {
+    switch (c_.below(3)) {
+    case 0:
+      return with("plus", {leaf("var", "x"), number()});
+    case 1:
+      return with("path", {leaf("var", "x"), with("walk", {}, dimension())});
+    default:
+      return with("count", {with("path", {leaf("var", "x"),
+                                          with("walk", {}, dimension())})});
+    }
   }
 
   std::string dimension() {
@@ -205,6 +235,14 @@ private:
         kids.push_back(leaf("lacks", dim));
         break;
       default:
+        if (c_.uses("nested shape") && c_.chance(50)) {
+          kids.push_back(
+              with("holds",
+                   {with("shape", {leaf(c_.chance(60) ? "has" : "lacks",
+                                        c_.chance(50) ? "+d.t" : "+d.n")})},
+                   dim));
+          break;
+        }
         kids.push_back(
             with("holds", {dim.ends_with("n") ? number() : word()}, dim));
         break;
@@ -277,6 +315,9 @@ private:
 
   /// A single number or word.
   Node scalar(const int depth) {
+    if (!lambdas_.empty() && c_.chance(40))
+      return with("apply", {c_.chance(50) ? number() : path(0)},
+                  c_.of(lambdas_));
     switch (c_.below(6)) {
     case 0:
       if (c_.uses("first") && c_.chance(40)) return with("first-of", {path(1)});
@@ -317,12 +358,18 @@ private:
 
   Node query() {
     const auto before = names_;
+    lambdas_.clear();
     if (c_.chance(35)) {
       Node made = path(1);
       if (made.kids.size() > 1 || made.kids[0].kind == "home") return made;
     }
     Kids kids;
     std::string last;
+    if (c_.uses("lambda")) {
+      const auto name = std::format("g{}", next_++);
+      kids.push_back(with("let-lambda", {made()}, name));
+      lambdas_.push_back(name);
+    }
     for (auto left = c_.below(3); left > 0; --left) {
       const auto name = std::format("v{}", next_++);
       if (c_.chance(65)) {
@@ -349,6 +396,7 @@ private:
   Choices &c_;
   std::vector<std::string> names_;
   std::vector<std::string> functions_;
+  std::vector<std::string> lambdas_;
   int next_{0};
 };
 
@@ -378,7 +426,13 @@ std::string written(const Node &node) {
     return i < node.kids.size() ? written(node.kids[i]) : std::string{"##"};
   };
   if (k == "program") return joined(node.kids, ";\n") + "\n";
-  if (k == "def") return "def " + node.name + "(" + kid(0) + ") := " + kid(1);
+  if (k == "def")
+    return "def " + node.name + "(" + kid(0) +
+           (node.kids.size() > 2 ? ", " + kid(2) : "") + ") := " + kid(1);
+  if (k == "let-lambda") return "let $" + node.name + " := \\($x) " + kid(0);
+  if (k == "apply") return "$" + node.name + "(" + kid(0) + ")";
+  if (k == "sort")
+    return "sort_into(##/" + node.name + ", by: \\($x) " + kid(0) + ")";
   if (k == "recurs")
     return "def " + node.name + "(" + kid(0) + ") := { if $x <= " + kid(1) +
            " return ($x) else return ($x + " + node.name + "($x + -1)) }";
@@ -386,7 +440,8 @@ std::string written(const Node &node) {
     static constexpr std::array<std::string_view, 4> kTypes{
         "", ": Int", ": String", ": Cell"};
     return "$" + node.name +
-           std::string{kTypes[static_cast<std::size_t>(node.number) % 4]};
+           std::string{kTypes[static_cast<std::size_t>(node.number) % 4]} +
+           (node.kids.empty() ? "" : " := " + kid(0));
   }
   if (k == "query") return joined(node.kids, " ");
   if (k == "for") return "for $" + node.name + " in " + kid(0);
@@ -535,7 +590,9 @@ public:
           continue;
         }
         if (part.kind == "def") {
-          if (part.kids.size() != 2 || part.kids[0].kind != "param")
+          if (part.kids.size() < 2 || part.kids[0].kind != "param" ||
+              !part.kids[0].kids.empty() ||
+              (part.kids.size() > 2 && part.kids[2].kind != "param"))
             throw NoAnswer{"a part is missing"};
           functions_[part.name] = &part;
           continue;
@@ -547,6 +604,8 @@ public:
           last = path(kid(part, 0), {});
         else if (part.kind == "path")
           last = path(part, {});
+        else if (part.kind == "sort")
+          last = sorted(part);
         else if (part.kind == "query")
           query(part, 0, last);
         else
@@ -755,6 +814,45 @@ private:
     return at;
   }
 
+  /// The cells of a rank from home in the order of their keys; those of one
+  /// key keep theirs.
+  Cells sorted(const Node &node) {
+    const auto [dim, after] = wayOf(node.name);
+    Cells cells;
+    for (auto *at = next(home_, dim, true); at != nullptr;
+         at       = next(at, dim, true))
+      cells.push_back(at);
+    std::vector<std::pair<Scalar, Cell *>> keyed;
+    for (auto *cell : cells) {
+      const auto key = applied(kid(node, 0), {cell});
+      if (key.size() != 1) throw Failure{"a key that is no single value"};
+      if (!keyed.empty() && keyed[0].first.index() != key[0]->value.index())
+        throw NoAnswer{"keys of two types"};
+      keyed.emplace_back(key[0]->value, cell);
+    }
+    std::ranges::stable_sort(keyed, {},
+                             [](const auto &each) { return each.first; });
+    auto *tail = home_;
+    cells.clear();
+    for (const auto &each : keyed) {
+      tail->links[dim][1]        = each.second;
+      each.second->links[dim][0] = tail;
+      each.second->links[dim][1] = nullptr;
+      tail                       = each.second;
+      cells.push_back(tail);
+    }
+    return cells;
+  }
+
+  /// @p body with the name `x` for @p actual, and no other.
+  Cells applied(const Node &body, const Cells &actual) {
+    const auto before = names_;
+    names_["x"]       = actual;
+    auto out          = value(body, std::nullopt);
+    names_            = before;
+    return out;
+  }
+
   // -- Values
 
   static Scalar literal(const Node &node) {
@@ -815,8 +913,13 @@ private:
     if (k == "any-of" || k == "all-of" || k == "none-of") {
       bool any = false;
       bool all = true;
-      for (auto *cell : path(kid(node, 0), context))
-        (holds(kid(node, 1), cell) ? any : all) = holds(kid(node, 1), cell);
+      for (auto *cell : path(kid(node, 0), context)) {
+        const bool one = holds(kid(node, 1), cell);
+        any            = any || one;
+        all            = all && one;
+        // The first that decides is the last to be tried.
+        if (k == "all-of" ? !all : any) break;
+      }
       const bool found = k == "any-of" ? any : k == "all-of" ? all : !any;
       // As built, every turn of a loop writes the same cell.
       if (asBuilt("quantifier cell")) {
@@ -826,6 +929,11 @@ private:
         return {cell};
       }
       return {make(found)};
+    }
+    if (k == "apply") {
+      const auto found = lambdas_.find(node.name);
+      if (found == lambdas_.end()) throw NoAnswer{"an unknown name"};
+      return applied(kid(*found->second, 0), value(kid(node, 0), context));
     }
     if (k == "call") {
       std::vector<Cells> given;
@@ -840,7 +948,9 @@ private:
     const auto found = functions_.find(name);
     if (found == functions_.end()) throw NoAnswer{"an unknown function"};
     const auto &param = found->second->kids[0];
-    if (given.size() != 1 || ++depth_ > 20) throw NoAnswer{"a call of that"};
+    if (given.empty() || ++depth_ > 20 ||
+        given.size() > (found->second->kids.size() > 2 ? 2 : 1))
+      throw NoAnswer{"a call of that"};
     const auto &actual = given[0];
     // A cell that is not of the parameter's type makes the call match nothing.
     if (param.number != 0) {
@@ -867,9 +977,14 @@ private:
     const auto before  = names_;
     names_             = {};
     names_[param.name] = actual;
-    const auto &body   = found->second->kids[1];
-    auto out           = value(body, std::nullopt);
-    names_             = before;
+    if (found->second->kids.size() > 2) {
+      const auto &other = found->second->kids[2];
+      names_[other.name] =
+          given.size() > 1 ? given[1] : value(kid(other, 0), std::nullopt);
+    }
+    const auto &body = found->second->kids[1];
+    auto out         = value(body, std::nullopt);
+    names_           = before;
     --depth_;
     return out;
   }
@@ -943,7 +1058,9 @@ private:
           return false;
         if (rule.kind == "holds" &&
             (other == nullptr ||
-             !compared("=", other->value, literal(kid(rule, 0)))))
+             !(kid(rule, 0).kind == "shape"
+                   ? holds(kid(rule, 0), const_cast<Cell *>(other))
+                   : compared("=", other->value, literal(kid(rule, 0))))))
           return false;
       }
       return true;
@@ -969,6 +1086,12 @@ private:
       names_[clause.name] = value(kid(clause, 0), {});
       query(node, at + 1, out);
       names_ = before;
+      return;
+    }
+    if (clause.kind == "let-lambda") {
+      lambdas_[clause.name] = &clause;
+      query(node, at + 1, out);
+      lambdas_.erase(clause.name);
       return;
     }
     if (clause.kind == "filter") {
@@ -997,6 +1120,7 @@ private:
   Cell *home_{nullptr};
   std::map<std::string, Cells> names_;
   std::map<std::string, const Node *> functions_;
+  std::map<std::string, const Node *> lambdas_;
   std::map<const Node *, Cell *> shared_;
   std::size_t steps_{0};
   int depth_{0};
@@ -1034,8 +1158,8 @@ std::optional<Node> plainer(const Node &node) {
   static const std::set<std::string_view> kConditions{
       "and", "or", "not", "compare-op", "exists", "shape"};
   static const std::set<std::string_view> kValues{
-      "plus",   "count",   "call", "lazy",    "any-of",
-      "all-of", "none-of", "path", "first-of"};
+      "plus",   "count",   "call", "lazy",     "any-of",
+      "all-of", "none-of", "path", "first-of", "apply"};
   if (kConditions.contains(node.kind))
     return with("compare-op", {leaf("int", {}, 1), leaf("int", {}, 1)}, "=");
   if (node.kind == "path" && node.kids.size() > 2) {

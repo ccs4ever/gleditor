@@ -81,6 +81,10 @@ std::span<const FoundFault> viconFound() {
                  "procedure's generator `then` runs once for each.",
                  "procedure p() 1 to 3 end\nif p() then write(\"x\")\n",
                  gives("x")},
+      FoundFault{"\\ does not limit a procedure",
+                 "`(1 to 5) \\ 2` stops after two, but the same through a "
+                 "procedure goes on to the end (section 5.3).",
+                 "procedure p() 1 to 5 end\np() \\ 2\n", gives("1\n2")},
       FoundFault{"return gives every result of its value",
                  "`return` ends the call with one result; here it generates.",
                  "procedure p() return 1 to 3 end\np()\n", gives("1")},
@@ -348,10 +352,8 @@ std::span<const Missing> vlaceMissing() {
               "max 1 2\n", "2"},
       Missing{"a call into std:math", "section 5.8",
               "import \"std:math\" (abs) ;\nabs 3\n", "3"},
-      Missing{"std:functional", "section 7.3; gives a function, not a list",
-              "import \"std:functional\" (map) ;\nmap (fn x => x + 1) [1]\n",
-              "[2]"},
-      Missing{"maps: std:collections", "section 7.4",
+      Missing{"maps: emptyMap, insert, lookup",
+              "section 7.4; std:collections was taken out since",
               "import \"std:collections\" (emptyMap) ;\nemptyMap\n", ""},
       Missing{"lines, split, join, toUpper, format", "section 7.4",
               "toUpper \"a\"\n", "A"},
@@ -364,14 +366,19 @@ std::span<const Missing> vlaceMissing() {
 
 std::span<const FoundFault> vplFound() {
   static const std::array kFound{
+      FoundFault{"an index that is not finished crashes the program",
+                 "`v[` with nothing after it reads through a null pointer, so "
+                 "typing it at the prompt ends the session.",
+                 "v ← 1 2\nv[\n", rejected()},
       FoundFault{"an element beside a value loses the value",
                  "In a list of values, one picked out of a row stands for the "
                  "rest of its row: this gives 6 7.",
                  "v ← 5 6 7\n(v[1]) 9\n", gives("[2] 6 9")},
-      FoundFault{"an element beside a value shows as an address",
-                 "The other way round, the address of its cell stands where the "
-                 "6 belongs.",
-                 "v ← 5 6 7\n9 (v[1])\n", gives("[2] 9 6")},
+      FoundFault{
+          "an element beside a value shows as an address",
+          "The other way round, the address of its cell stands where the "
+          "6 belongs.",
+          "v ← 5 6 7\n9 (v[1])\n", gives("[2] 9 6")},
       FoundFault{"what a function answers beside a value",
                  "The same with a function in braces: the 5 is gone.",
                  "({⍵ + 1} 7) 5\n", gives("[2] 8 5")},
@@ -385,12 +392,12 @@ std::span<const FoundFault> vplFound() {
       FoundFault{"| of a negative number",
                  "The rest of ¯3 by 7 is 4, and the sign is the divisor's.",
                  "7 | ¯3\n", gives("[] 4")},
-      FoundFault{"disclosing an enclosed empty row",
-                 "`⊃ ⊂` gives back what was enclosed.", "⊃ ⊂ ⍳ 0\n",
-                 gives("[0]")},
+      FoundFault{"enclosing an empty row", "It is to give an empty box.",
+                 "⊃ ⊂ ⍳ 0\n", gives("[0]")},
       FoundFault{"braces in braces need too many slots",
-                 "A function in a function passes the limit of a frame.",
-                 "0 {⍵ {(0 0) + ⍵ × ⍺} ⍺} 0\n", gives("[2] 0 0")},
+                 "The third function inside another passes the limit of a "
+                 "frame.",
+                 "2 {⍵ {⍵ {⍺ + ⍵} ⍺} ⍺} 3\n", gives("[] 5")},
       FoundFault{"≢ of a text is 1",
                  "Section 4.4: `≢` of a cell is the length of its content.",
                  "≢ 'abc'\n", gives("[] 3")},

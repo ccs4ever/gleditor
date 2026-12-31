@@ -1002,7 +1002,7 @@ const Language &vpl() {
       .found   = vplFound(),
       .missing = vplMissing(),
       .copied  = {"residue", "residue sign"},
-      .aside   = {"parts in brackets", "index", "empty array", "box", "fraction"},
+      .aside = {"parts in brackets", "index", "empty array", "box", "fraction"},
       .comment = "⍝",
   };
   return kVpl;
