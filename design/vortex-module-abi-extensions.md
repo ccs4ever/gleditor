@@ -2631,8 +2631,8 @@ An image callee has no such input. The planner is told whether the call takes a 
 (`ImageLinkPlanner`), and a predicate's plan evaluates its open arguments fully when it does not.
 
 `Keep` ends laziness: what it holds is evaluated fully, and a term is copied so that it outlives the
-backtracking. What a host reads from a call is evaluated fully too, unless it asks for the answer
-as it is (§18.8).
+backtracking. What a host reads from a call is evaluated fully too, unless it asks for the answer as
+it is (§18.8).
 
 ### 18.6 Arguments
 
