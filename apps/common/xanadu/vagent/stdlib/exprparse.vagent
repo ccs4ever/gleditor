@@ -410,24 +410,33 @@ agent ExprParser {
     let six := str_slice("000000" ++ hex, str_len(hex), str_len(hex) + 6)
     let h0 := digit(six, 5)
     let h1 := digit(six, 4)
-    let h2 := digit(six, 3)
+    if str_slice(six, 0, 4) == "0000" & h1 < 8 then
+      byte_of("\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0b}\u{0c}\u{0d}\u{0e}\u{0f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f}",
+              times_sixteen(h1) + h0)
+    else wide(six, digit(six, 3), tail_byte(low_two(h1), h0), high_two(h1))
+  }
+
+  // The bytes of a character outside ASCII: `h2` is the third digit of `six`
+  // from the end, `last` the last byte and `top` the upper half of the second.
+  def wide(six: Str, h2: Int, last: Str, top: Int): Str {
     let h3 := digit(six, 2)
     let h4 := digit(six, 1)
-    let last := tail_byte(low_two(h1), h0)
-    let third := tail_byte(high_two(h2), four_of(low_two(h2), high_two(h1)))
+    let third := tail_byte(high_two(h2), four_of(low_two(h2), top))
     if digit(six, 0) + h4 > 0 then
-      byte_of("\u{10000}\u{40000}\u{80000}\u{c0000}\u{100000}", 4,
-              four_of(digit(six, 0), high_two(h4))) ++
+      byte_of("\u{10000}\u{40000}\u{80000}\u{c0000}\u{100000}",
+              four_of(four_of(digit(six, 0), high_two(h4)), 0)) ++
         tail_byte(low_two(h4), h3) ++ third ++ last
     else if h3 > 0 | h2 > 7 then
       byte_of("\u{800}\u{1000}\u{2000}\u{3000}\u{4000}\u{5000}\u{6000}\u{7000}\u{8000}\u{9000}\u{a000}\u{b000}\u{c000}\u{d000}\u{e000}\u{f000}",
-              3, h3) ++ third ++ last
-    else if h2 > 0 | h1 > 7 then
+              h3 + h3 + h3) ++ third ++ last
+    else {
+      let two := four_of(h2, top) - 2
       byte_of("\u{80}\u{c0}\u{100}\u{140}\u{180}\u{1c0}\u{200}\u{240}\u{280}\u{2c0}\u{300}\u{340}\u{380}\u{3c0}\u{400}\u{440}\u{480}\u{4c0}\u{500}\u{540}\u{580}\u{5c0}\u{600}\u{640}\u{680}\u{6c0}\u{700}\u{740}\u{780}\u{7c0}",
-              2, four_of(h2, high_two(h1)) - 2) ++ last
-    else byte_of("\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0b}\u{0c}\u{0d}\u{0e}\u{0f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f}",
-                 1, times_sixteen(h1) + h0)
+              two + two) ++ last
+    }
   }
+
+  def byte_of(chars: Str, i: Int): Str { str_slice(chars, i, i + 1) }
 
   // The value of the hex digit at `i`.
   def digit(hex: Str, i: Int): Int {
@@ -443,12 +452,6 @@ agent ExprParser {
   def four_of(high: Int, low: Int): Int { high + high + high + high + low }
 
   def times_sixteen(v: Int): Int { four_of(four_of(v, 0), 0) }
-
-  // The first byte of character `i` of `chars`, each of which has `size`.
-  def byte_of(chars: Str, size: Int, i: Int): Str {
-    if i > 0 then byte_of(str_slice(chars, size, str_len(chars)), size, i - 1)
-    else str_slice(chars, 0, 1)
-  }
 
   // A byte after the first: two bits and four.
   def tail_byte(high: Int, low: Int): Str {
