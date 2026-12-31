@@ -299,6 +299,157 @@ agent A {
 })",
        .sends  = kTwice,
        .right  = {{"n", n(10)}}},
+      {.name   = "FieldNamedLikeTheEvents",
+       .what   = "an event's field hides the agent's field of the same name",
+       .source = R"(event Go { n: Int }
+agent A {
+  var n: Int := 1
+  var kept: Int := 0
+  on Go as it {
+    kept := n
+    n := it.n
+  }
+})",
+       .sends  = {{.event = "Go", .fields = {{"n", 7}}}},
+       .right  = {{"kept", n(1)}, {"n", n(7)}}},
+      {.name   = "LoopCallsADef",
+       .what   = "a loop over a list fails when its body calls a def",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def same(value: Int): Int { value }
+  on Go { for x in [1, 2, 3] do n := n * 10 + same(x) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(123)}}},
+      {.name = "LoopCallsALoop",
+       .what = "a loop over a list loses its place to one in the def it calls",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def each(value: Int): Int {
+    for x in [1, 2] do n := n * 10 + x
+    value
+  }
+  on Go { for x in [1, 2] do each(x) }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1212)}}},
+      {.name   = "PairsApart",
+       .what   = "a def's next pair is written over its last one",
+       .source = R"(event Go
+agent A {
+  var n: Int := 0
+  def pair(value: Int): (Int, Int) { (value, value + 1) }
+  on Go {
+    let a := pair(1)
+    let b := pair(3)
+    let (p, q) := a
+    let (r, s) := b
+    n := p * 1000 + q * 100 + r * 10 + s
+  }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(1234)}}},
+      {.name   = "DefThatEmits",
+       .what   = "a program with a def that acts on the host does not start",
+       .source = R"(event Go
+event Out { at: Int }
+agent A {
+  var n: Int := 0
+  var heard: Int := 0
+  def tell_it(value: Int): Int {
+    emit Out{at: value}
+    value * 2
+  }
+  on Go {
+    let a := tell_it(3)
+    n := tell_it(a)
+  }
+  on Out as it { heard := heard * 10 + it.at }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(12)}, {"heard", n(36)}}},
+      {.name = "BranchChangesItsCondition",
+       .what =
+           "a branch stops halfway when it changes what its condition reads",
+       .source = R"(event Go
+event Out { at: Int }
+agent A {
+  var n: Int := 1
+  var heard: Int := 0
+  on Go {
+    if n < 3 then {
+      emit Out{at: n}
+      n := 5
+      emit Out{at: n}
+    }
+  }
+  on Out as it { heard := heard * 10 + it.at }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(5)}, {"heard", n(15)}}},
+      {.name   = "MethodThatEmits",
+       .what   = "a capacity's method that acts on the host does nothing",
+       .source = R"(event Go
+event Out { at: Int }
+capacity Scale { def adjust(value: Int): Int }
+skill Double implements Scale {
+  var calls: Int := 0
+  def adjust(value: Int): Int {
+    calls := calls + 1
+    emit Out{at: value + calls}
+    value * 2
+  }
+}
+agent A {
+  uses Scale
+  install Double()
+  var n: Int := 0
+  var heard: Int := 0
+  on Go {
+    let first := adjust(3)
+    let next := Scale.adjust(4)
+    n := first + next
+  }
+  on Out as it { heard := heard * 10 + it.at }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(14)}, {"heard", n(46)}}},
+      {.name   = "SentAsItWas",
+       .what   = "an event says what a field became after it was sent",
+       .source = R"(event Go
+event Out { at: Int }
+agent A {
+  var n: Int := 1
+  var heard: Int := 0
+  on Go {
+    emit Out{at: n}
+    n := 2
+  }
+  on Out as it { heard := it.at }
+})",
+       .sends  = kGo,
+       .right  = {{"n", n(2)}, {"heard", n(1)}}},
+      {.name   = "PlansKeepTheirOwn",
+       .what   = "two plans of one goal share the names they declare",
+       .source = R"(event Go
+event Out { at: Int }
+goal Count(from: Int) perform
+agent A {
+  var sum: Int := 0
+  on Go {
+    adopt Count(1)
+    adopt Count(10)
+  }
+  plan count for Count(from) {
+    let next := from + 1
+    emit Out{at: next}
+    sum := sum + next
+  }
+})",
+       .sends  = kGo,
+       .right  = {{"sum", n(13)}}},
   };
   return kFaults;
 }

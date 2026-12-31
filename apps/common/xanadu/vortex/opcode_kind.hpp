@@ -419,6 +419,43 @@ enum class OpcodeKind : std::uint8_t {
   // Operands as ApplyClosure's, no outputs, no successor; see TailInvokeFrame.
   TailApplyClosure,
 
+  // String primitives for the self-hosted compiler: length, the byte at a
+  // 1-based index, a slice, and the Int/Str conversions. All pure. Appended to
+  // preserve persisted opcode-kind integers.
+  StrLen,
+  ByteAt,
+  StrSlice,
+  IntToStr,
+  StrToInt,
+
+  // Goal-directed string scanning (§6.1 / §6.2). ScanPush opens a scan on its
+  // subject and publishes the scan cursor; ScanPop closes it. The rest read
+  // the innermost open scan and, where they can fail, take the instruction a
+  // failure goes to as their last operand. Appended to preserve persisted
+  // opcode-kind integers.
+  ScanPush,
+  ScanPop,
+  ScanTab,
+  ScanMove,
+  ScanMatch,
+  ScanMany,
+  ScanUpto,
+  ScanAny,
+  ScanFind,
+  ScanPos,
+  ScanSubject,
+
+  // P19 (epistemic arbitration). `#Point out, ref`: out becomes a handle to
+  // the cell `ref` names. Exp, Ln and Sqrt are the Float math the epistemic
+  // policy needs. ScopedEvaluate runs a bounded, cursor-owned sub-evaluation
+  // (vortex_scoped_evaluation.cpp). Appended to preserve persisted
+  // opcode-kind integers.
+  Point,
+  Exp,
+  Ln,
+  Sqrt,
+  ScopedEvaluate,
+
   // ext.linked-calls (OAF-23): a call of a dependency's export from a
   // module's own code. In: a reference cell to the dependency's binding
   // record (the dependency record's `+d.module.binding` row, whose text is the
@@ -431,7 +468,7 @@ enum class OpcodeKind : std::uint8_t {
   // holding it requires ext.linked-calls. Appended to preserve persisted
   // opcode-kind integers.
   LinkedCall,
-  // ext.linked-calls, the hand-back form (114): LinkedCall's operands and
+  // ext.linked-calls, the hand-back form (135): LinkedCall's operands and
   // result slot, but the call succeeds once per answer. A generator in an
   // instance's image runs on the calling cursor, and each value it yields
   // reaches the caller as a one-item stream while the generator's choice
@@ -440,7 +477,7 @@ enum class OpcodeKind : std::uint8_t {
   // backtracks past the call. Any other callee answers once, as LinkedCall
   // does. Appended to preserve persisted opcode-kind integers.
   LinkedCallEach,
-  // ext.linked-calls, the caller's side of the hand-back (115): opens a
+  // ext.linked-calls, the caller's side of the hand-back (136): opens a
   // collection that outlives backtracking. In: the alternative op (the
   // collection's end, as Choice's), the mode (0: the kept cells as a stream,
   // 1: how many were kept, 2: each kept cell copied as the term it was then,
@@ -451,13 +488,13 @@ enum class OpcodeKind : std::uint8_t {
   // read, or the limit met) the result is written and the run goes on at the
   // end. Appended to preserve persisted opcode-kind integers.
   Collect,
-  // ext.linked-calls (116): adds the cells its inputs name (as StreamAppend
+  // ext.linked-calls (137): adds the cells its inputs name (as StreamAppend
   // reads them) to the cursor's innermost open collection, which keeps them
   // through backtracking, and goes on. When the collection's limit is met it
   // backtracks to the collection's sentinel instead. Appended to preserve
   // persisted opcode-kind integers.
   Keep,
-  // ext.linked-calls (117): a value of another module, or a module's own
+  // ext.linked-calls (138): a value of another module, or a module's own
   // value with state, by link instead of by cell, so code never holds a
   // dependency's cell (core §6.5) and never writes its own module's. In: the
   // flags (linkedValueLinked: operand 1 is a reference to a binding row;

@@ -407,7 +407,7 @@ revoke(const StandardCryptoEngine &signer, const ModuleId &id,
 
 TEST(ModuleLinkedCallTest, TheRowIsAppendedUnderItsExtension) {
   const auto &row = opcodeInfo(OpcodeKind::LinkedCall);
-  EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::LinkedCall), 113U);
+  EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::LinkedCall), 134U);
   EXPECT_EQ(row.extension, kLinkedCallsExtension);
   EXPECT_EQ(row.family, Family::Frame);
   EXPECT_FALSE(row.meshRunnable);
@@ -418,7 +418,7 @@ TEST(ModuleLinkedCallTest, TheRowIsAppendedUnderItsExtension) {
 
 TEST(ModuleLinkedCallTest, TheHandBackRowIsAppendedUnderItsExtension) {
   const auto &row = opcodeInfo(OpcodeKind::LinkedCallEach);
-  EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::LinkedCallEach), 114U);
+  EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::LinkedCallEach), 135U);
   EXPECT_EQ(row.extension, kLinkedCallsExtension);
   EXPECT_EQ(row.family, Family::Frame);
   EXPECT_FALSE(row.meshRunnable);

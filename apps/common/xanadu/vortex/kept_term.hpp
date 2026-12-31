@@ -45,7 +45,7 @@ struct KeptHandle {
     CellValue value;
     /// The cell of this handle a reference names, or the one outside it.
     std::optional<std::size_t> names;
-    CellRef outside{noCell};
+    std::optional<CellRef> outside;
     /// The name of the dimension a reference names.
     std::optional<std::string> dimension;
     /// Links as a dimension's place in the shared list of them, and the cell.
@@ -69,7 +69,7 @@ struct KeptHandle {
 struct KeptTerm {
   struct Node {
     std::optional<CellValue> value;
-    CellRef variable{noCell};
+    std::optional<CellRef> variable;
     /// A term's arguments, a function's captured cells one stream after
     /// another, or the one cell a reference names or a lazy value runs.
     std::vector<std::size_t> args;
@@ -77,7 +77,7 @@ struct KeptTerm {
     /// may be a part that stands in several places.
     std::vector<std::optional<std::string>> fields;
     /// A cell that backtracking leaves, which stays the one it is.
-    CellRef standing{noCell};
+    std::optional<CellRef> standing;
     /// The place in KeptCells of a cell that has links.
     std::optional<std::size_t> linked;
     /// A function's descriptor, and how many cells each captured stream has.
@@ -93,17 +93,17 @@ struct KeptTerm {
 /// The linked cells that the answers of one collection hold.
 struct KeptCells {
   struct Link {
-    CellRef dim{noCell};
+    CellRef dim;
     /// The name of a dimension the call made.
     std::string name;
     zigzag::DimVector dir{zigzag::DimVector::POS};
-    CellRef to{noCell};
+    CellRef to;
     /// The place of the copy of @p to, or none for one that stands.
     std::optional<std::size_t> place;
   };
   struct Cell {
     /// The cell it was, and the epoch that was born in.
-    CellRef was{noCell};
+    CellRef was;
     std::optional<std::uint64_t> epoch;
     std::optional<CellValue> value;
     /// The place of the cell a reference names, when the call made it.
@@ -134,12 +134,10 @@ struct KeptCells {
 /// its content alone says.
 struct KeptAnswer {
   std::optional<std::size_t> linked;
-  CellRef standing{noCell};
+  std::optional<CellRef> standing;
   std::shared_ptr<const KeptTerm> term;
 
-  [[nodiscard]] bool empty() const {
-    return !linked && standing == noCell && !term;
-  }
+  [[nodiscard]] bool empty() const { return !linked && !standing && !term; }
 };
 
 /// "shape", "path" or "view" when @p cell is one.

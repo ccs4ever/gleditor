@@ -43,14 +43,14 @@ std::unexpected<PathRefusal> freeVariable(const std::string_view name) {
                             name));
 }
 
-/// Index of an element within a clamp over @p count items, as the compiled
-/// clamp (compile_clamp.cpp) normalises it: negatives count from the end and
-/// an index off either end is clamped into the stream, so `[5]` over three
-/// cells is the last one.
+/// Index of an element within a clamp over @p count items. A clamp counts from
+/// 0, like every Vortex position; negatives count from the end (-1 is the
+/// last) and an index off either end is clamped into the stream, so `[4]` over
+/// three cells is the last one. A frontend with another base converts its own
+/// bounds when it writes or reads the cells (VQL counts from 1).
 std::size_t clampIndex(const std::int64_t index, const std::size_t count) {
   const auto last = static_cast<std::int64_t>(count) - 1;
-  const auto raw =
-      index < 0 ? static_cast<std::int64_t>(count) + index : index - 1;
+  const auto raw = index < 0 ? static_cast<std::int64_t>(count) + index : index;
   return static_cast<std::size_t>(std::clamp<std::int64_t>(raw, 0, last));
 }
 

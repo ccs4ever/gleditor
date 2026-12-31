@@ -77,9 +77,10 @@ TEST(VortexHostTest, TheCellActionsAreTheHostsModule) {
   EXPECT_EQ(actions.size(), 13U);
   EXPECT_THAT(actions, testing::Contains("save_store"));
   EXPECT_THAT(host.symbolsInModule("std:zigzag"),
-              testing::UnorderedElementsAre("step", "insert", "unlink", "link",
-                                            "delete", "clone_to_chain",
-                                            "duplicate"));
+              testing::UnorderedElementsAre(
+                  "step", "insert", "unlink", "link", "delete",
+                  "clone_to_chain", "duplicate", "make_cell", "text_of",
+                  "set_text", "set_value", "resolve_dim", "promote"));
 }
 
 TEST(VortexHostTest, CallRunsALibraryRoutineAndAnswersItsCells) {

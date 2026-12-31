@@ -351,7 +351,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     as.copyRef(write.named(along(as, given), shape.dim), out);
   });
   // step: dimension -> the path of that step
-  // step_at: dimension, place -> only the cell at that place, from 1, or from
+  // step_at: dimension, place -> only the cell at that place, from 0, or from
   // -1 at the end
   // step_between: dimension, first, last -> the cells from the first place to
   // the last
@@ -479,7 +479,10 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     as.op(OpcodeKind::ShapeHolds, {cell, given}, {held});
     as.placeLabel(done);
   };
-  // holds: cell, shape -> whether the cell has the shape
+  // holds: cell, shape -> whether the cell has the shape. The published ABI
+  // answer is Bool for the languages that have one (Vprolog true/false,
+  // VLACE Bool, VPL 1/0). VAgent has no Bool, so its import boundary converts
+  // this direct Bool to Int 1/0; the routine itself stays generic.
   routine("holds", "_ _ -> Bool",
           [&](RoutineAssembler &as, ShapeWriter &write) {
             const CellRef cell  = write.value(as.argument());

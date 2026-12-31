@@ -41,10 +41,15 @@ enum class HostVerb : std::uint8_t {
   Spawn,
   Consume,
   EffectCall,
+  /// A §5.2 spine step calling a `std:meta` verb; the step's `verb`
+  /// record names which one.
+  Meta,
+  /// A §5.2 spine step calling a spine-bodied member method.
+  MemberCall,
 };
 
 inline constexpr std::size_t kHostVerbCount =
-    static_cast<std::size_t>(HostVerb::EffectCall) + 1;
+    static_cast<std::size_t>(HostVerb::MemberCall) + 1;
 
 /// The dimension names, in `HostVerb` order: the one place a verb is spelled
 /// as a role.
@@ -56,7 +61,7 @@ inline constexpr std::array<std::string_view, kHostVerbCount>
         "d.host-await",      "d.host-achieve", "d.host-tell",
         "d.host-untell",     "d.host-stop",    "d.host-ask",
         "d.host-drop",       "d.host-spawn",   "d.host-consume",
-        "d.host-effectcall",
+        "d.host-effectcall", "d.host-meta",    "d.host-membercall",
 };
 
 /// The other role dimensions this file owns, appended to the agent filing set
@@ -76,9 +81,9 @@ inline constexpr std::string_view kParentPeerDimName = "d.parent-peer";
 /// dimension minted under a live mark rolls back with it.
 struct StepMarks {
   std::array<DimRef, kHostVerbCount> verbs{};
-  DimRef varSlot{noCell};
-  DimRef predicate{noCell};
-  DimRef parentPeer{noCell};
+  DimRef varSlot{};
+  DimRef predicate{};
+  DimRef parentPeer{};
 
   [[nodiscard]] static StepMarks resolve(VortexCore &core) {
     StepMarks marks;

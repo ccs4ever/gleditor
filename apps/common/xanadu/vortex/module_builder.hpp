@@ -84,8 +84,8 @@ struct TemplateActuals {
 /// The first and last instruction cell of one expansion, for the compiler to
 /// splice into its chain; the last is the template's Nop join.
 struct TemplateExpansion {
-  CellRef first{noCell};
-  CellRef last{noCell};
+  CellRef first;
+  CellRef last;
 };
 
 /// Reads the InlineTemplate @p tmpl names from @p owner, checks it as verify
@@ -110,7 +110,7 @@ struct PayloadBlock {
   std::string namespaceId; ///< "vql.data-bindings", "vpl.view", ...
   std::uint32_t version{};
   bool required{}; ///< an unknown required block refuses; optional is dropped
-  CellRef root{noCell}; ///< becomes a reference cell
+  CellRef root;    ///< becomes a reference cell
   std::optional<std::variant<std::string, double, std::int64_t, bool>> opaque;
 };
 
@@ -137,7 +137,7 @@ struct Export {
 
 /// What build() wrote: the unpublished module cell and its id.
 struct BuiltModule {
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
 };
 
@@ -291,7 +291,7 @@ public:
 private:
   struct Entry {
     std::string name;
-    CellRef entry{noCell};
+    CellRef entry;
     bool frame{false};
     std::optional<Signature> signature{};
   };

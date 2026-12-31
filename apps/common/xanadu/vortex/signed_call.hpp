@@ -75,7 +75,7 @@ struct SignedLink {
 /// A frame that takes a stream of values and answers the one list of them, for
 /// a language that takes the answers of a function as a list.
 struct ListFrame {
-  CellRef descriptor{noCell};
+  CellRef descriptor;
   /// Its instructions, for the module that holds it.
   std::vector<CellRef> instructions;
 };

@@ -532,13 +532,12 @@ TEST_P(HandleExportRunTest,
           static_cast<void>(
               exportProgram(core, vm, std::vector<CellRef>{add}, store));
         },
-        testing::ThrowsMessage<std::runtime_error>(testing::AllOf(
-            HasSubstr("cannot export " +
-                      std::string{opcodeInfo(kind).identifier}),
-            HasSubstr("its handle is computed"))));
+        testing::ThrowsMessage<std::runtime_error>(
+            testing::AllOf(HasSubstr("cannot export " +
+                                     std::string{opcodeInfo(kind).identifier}),
+                           HasSubstr("its handle is computed"))));
   }
 }
-
 
 // A dimension is a cell on the d.dims rank, named once. Two programs promoted
 // into one store (each built over the store as it was before the other, as two

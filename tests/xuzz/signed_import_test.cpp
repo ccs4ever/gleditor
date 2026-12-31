@@ -143,6 +143,46 @@ TEST_F(SignedImportTest, EveryTypeGoesThereAndBackInEveryPair) {
       }
 }
 
+TEST_F(SignedImportTest, AViewsListIsOneAnswerOfAnyType) {
+  ASSERT_NO_FATAL_FAILURE(fileAll());
+  // One answer of any type is the view's one list, so an empty list is one
+  // answer, []; every answer is its cells, and an empty list has none.
+  const auto call = [&](const Frontend language, const std::string_view value,
+                        const std::string_view answer) {
+    const auto signature = std::format("[Int] -> {}", answer);
+    switch (language) {
+    case Frontend::Vlace:
+      return plain(ModuleJobs::ask(
+          language, std::format("import \"lib:values\" ({0});\n"
+                                "import \"lib:view\" (main as same \"{1}\");"
+                                "\nsame {0}\n",
+                                value, signature)));
+    case Frontend::Vprolog:
+      return plain(ModuleJobs::ask(
+          language,
+          std::format(":- import(\"lib:values\", [as({0}, {0}, \"[Int]\")]).\n"
+                      ":- import(\"lib:view\", [as(main, same, \"{1}\")]).\n"
+                      "?- {0}(X), same(X, Y).\n",
+                      value, signature)));
+    default:
+      return plain(ModuleJobs::ask(
+          language, std::format("import \"lib:values\" ({0} \"[Int]\"); "
+                                "import \"lib:view\" (main as same \"{1}\"); "
+                                "same({0}())",
+                                value, signature)));
+    }
+  };
+  for (const auto language :
+       {Frontend::Vquery, Frontend::Vlace, Frontend::Vprolog}) {
+    EXPECT_EQ(call(language, "empty", "_"), "[]") << static_cast<int>(language);
+    EXPECT_EQ(call(language, "ints", "_"), ".(1, .(2, .(3, [])))")
+        << static_cast<int>(language);
+  }
+  EXPECT_EQ(call(Frontend::Vquery, "empty", "[Int]"), "[]");
+  EXPECT_EQ(call(Frontend::Vquery, "empty", "_*"), "");
+  EXPECT_EQ(call(Frontend::Vquery, "ints", "_*"), "1 2 3");
+}
+
 class CallShapeTest : public SignedImportTest {
 protected:
   void SetUp() override {
@@ -393,16 +433,16 @@ TEST_F(CallShapeTest, AnAgentDefaultsTestsAndTakesSeveralAnswers) {
                  "if odd_of(4) == 4 then got := 1 else got := 2"),
        "2"},
       {agentThat("import lib:facts (even)", "Int", "0",
-                 "if even(4) == true then got := 1 else got := 2"),
+                 "if even(4) then got := 1 else got := 2"),
        "1"},
       {agentThat("import lib:facts (even)", "Int", "0",
-                 "if even(5) == false then got := 1 else got := 2"),
+                 "if even(5) then got := 2 else got := 1"),
        "1"},
-      {agentThat("import lib:lists (big)", "Bool", "false", "got := big(41)"),
-       "true"},
+      {agentThat("import lib:lists (big)", "Int", "0", "got := big(41)"), "1"},
+      {agentThat("import lib:lists (big)", "Int", "0", "got := big(5)"), "0"},
       {agentThat(
            "import lib:facts (split)\nimport std:term (arg \"Int _ -> Int\")",
-           "Int", "0", "let both := split(7, _, _)\n    got := arg(2, both)"),
+           "Int", "0", "let both := split(7, _, _)\n    got := arg(1, both)"),
        "8"},
       {agentThat(
            "import lib:gen (upto \"Int -> Int*\")\nimport lib:lists (total)",
@@ -427,14 +467,14 @@ TEST_F(CallShapeTest, AnAgentReadsTheListACallAnswers) {
     std::string program;
     std::string_view answers;
   } const cases[]{
-      {agentThat(upto, "Int", "0", "let all := upto(4)\n    got := all[2]"),
+      {agentThat(upto, "Int", "0", "let all := upto(4)\n    got := all[3]"),
        "3"},
       {agentThat(upto, "Int", "0", "for x in upto(4) do got := got + x"), "10"},
       {agentThat("import lib:lists (rows)", "Int", "0",
-                 "let all := rows(4)\n    got := all[1][1]"),
+                 "let all := rows(4)\n    got := all[2][2]"),
        "4"},
       {agentThat("import lib:lists (nats)", "Int", "0",
-                 "let all := nats(1)\n    got := all[5]"),
+                 "let all := nats(1)\n    got := all[6]"),
        "6"},
       {agentThat("import lib:lists (pick)", "Str", "\"\"",
                  "got := pick(0, \"a\", \"b\")"),
@@ -461,8 +501,8 @@ TEST_F(CallShapeTest, AnAgentKeepsAnAnswerThatIsAListWhole) {
                  "0", "got := length(pairs(4, _))"),
        "2"},
       {agentThat("import lib:pairs (pairs \"Int _ -> [Int]*\")", "Int", "0",
-                 "let all := pairs(4, _)\n    let second := all[1]\n"
-                 "    got := second[0]"),
+                 "let all := pairs(4, _)\n    let second := all[2]\n"
+                 "    got := second[1]"),
        "4"},
       // The one list of a function, and the rows of one, are answers too.
       {agentThat(length + "import lib:lists (upto \"Int -> [Int]*\")", "Int",
@@ -557,9 +597,9 @@ TEST_F(CallShapeTest, ADefWithATypedParameterCallsEveryLanguage) {
 TEST_F(CallShapeTest, EveryLanguageTakesATermApart) {
   constexpr Case kCases[]{
       {Frontend::Vquery,
-       "import \"std:term\" (make, arg); arg(1, make(\"p\", 7))", "7"},
+       "import \"std:term\" (make, arg); arg(0, make(\"p\", 7))", "7"},
       {Frontend::Vicon,
-       "import \"std:term\" (make, arg)\nt := make(\"p\", 7)\narg(1, t)\n",
+       "import \"std:term\" (make, arg)\nt := make(\"p\", 7)\narg(0, t)\n",
        "7"},
       {Frontend::Vlace,
        "import \"std:term\" (args \"_ -> _*\");\ndata P = P Int Int;\n"

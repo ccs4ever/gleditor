@@ -150,7 +150,7 @@ using WrittenAnswers = std::vector<std::optional<std::size_t>>;
 
 /// What one import answers straight to another.
 struct HandedOver {
-  zigzag::CellRef stream{zigzag::noCell};
+  zigzag::CellRef stream;
   bool several{false};
 };
 

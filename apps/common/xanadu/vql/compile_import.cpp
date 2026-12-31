@@ -248,7 +248,7 @@ std::vector<CellRef> VQLCompiler::compileImportedCall(
   const bool linked     = (buildingModule_ && !target.local) || plainImage;
   const auto linkedKind =
       each ? OpcodeKind::LinkedCallEach : OpcodeKind::LinkedCall;
-  CellRef holder = zigzag::noCell;
+  CellRef holder;
   if (plainImage) {
     auto site = abi::plainImageLink(vm_, target);
     if (!site)

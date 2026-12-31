@@ -17,7 +17,9 @@ bool isReservedWord(std::string_view word) noexcept {
                                                "believes",
                                                "by",
                                                "capacity",
+                                               "case",
                                                "consume",
+                                               "default",
                                                "def",
                                                "do",
                                                "drop",
@@ -38,6 +40,8 @@ bool isReservedWord(std::string_view word) noexcept {
                                                "install",
                                                "key",
                                                "let",
+                                               "Map",
+                                               "match",
                                                "mount",
                                                "native",
                                                "none",
@@ -64,10 +68,9 @@ bool isReservedWord(std::string_view word) noexcept {
                                                "var",
                                                "where",
                                                "while",
+                                               "with",
                                                "within",
-                                               "yield",
-                                               "true",
-                                               "false"};
+                                               "yield"};
   return std::ranges::find(words, word) != std::end(words);
 }
 

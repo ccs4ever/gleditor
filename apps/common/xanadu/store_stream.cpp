@@ -1,5 +1,13 @@
 #include "store_stream.hpp"
 
+#ifdef _WIN32
+#include <format>
+#include <random>
+#include <system_error>
+#else
+#include <unistd.h> // mkdtemp, on macOS
+#endif
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -166,6 +174,24 @@ void readStoreStream(std::istream &in, const std::filesystem::path &directory) {
 }
 
 TemporaryStreamStore::TemporaryStreamStore() {
+#ifdef _WIN32
+  // Windows has no mkdtemp. create_directory reports whether it made the
+  // directory or found one already there, which is the same guarantee: try
+  // random names until one is new.
+  std::random_device random;
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    const auto candidate =
+        std::filesystem::temp_directory_path() /
+        std::format("xanadu-store-stream-{:08x}{:08x}", random(), random());
+    std::error_code error;
+    if (std::filesystem::create_directory(candidate, error)) {
+      path_ = candidate;
+      return;
+    }
+    if (error) break;
+  }
+  throw std::runtime_error("cannot create temporary store directory");
+#else
   auto pattern =
       (std::filesystem::temp_directory_path() / "xanadu-store-stream-XXXXXX")
           .string();
@@ -173,6 +199,7 @@ TemporaryStreamStore::TemporaryStreamStore() {
     throw std::runtime_error("cannot create temporary store directory");
   }
   path_ = pattern;
+#endif
 }
 
 TemporaryStreamStore::TemporaryStreamStore(std::istream &in)

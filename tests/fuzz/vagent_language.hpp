@@ -37,8 +37,9 @@ private:
   std::uint64_t state_;
 };
 
-enum class Type : std::uint8_t { Unit, Int, Str, Bool };
-using Value = std::variant<std::monostate, std::int64_t, std::string, bool>;
+enum class Type : std::uint8_t { Unit, Int, Str };
+/// Nothing is (), or what a place holds that may be empty and is.
+using Value = std::variant<std::monostate, std::int64_t, std::string>;
 
 /// What a Node is. The comment is what its kids are, in order.
 enum class Kind : std::uint8_t {
@@ -81,14 +82,14 @@ enum class Kind : std::uint8_t {
   Consume,
   Emit,    // a value for each field
   EmitVar, // the same, through a local that holds the event
-  Believe, // a literal for each argument
-  Forget,  // a literal or a Hole for each argument
-  Revise,  // a literal for each argument
+  Believe, // a value for each argument
+  Forget,  // a value or a Hole for each argument
+  Revise,  // a value for each argument
   Install,
   Uninstall,
   Mount,
   Unmount,
-  Adopt, // a literal for each parameter
+  Adopt, // a value for each parameter
   // Values.
   Literal,
   Name,

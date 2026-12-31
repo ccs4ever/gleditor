@@ -37,7 +37,7 @@ class ArenaManifold;
 namespace zigzag::vortex::abi {
 
 struct ClosureWalkRequest {
-  CellRef module{noCell};
+  CellRef module;
   /// The source's home, which a reference may name and a link may not.
   std::optional<CellRef> home;
   /// Every dimension of the source, d.dims included: links are recorded by

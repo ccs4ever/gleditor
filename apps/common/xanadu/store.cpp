@@ -20,6 +20,7 @@
 
 #include "binary_ops.hpp"
 #include "common/xanadu/osmic_walker.hpp"
+#include "common/xanadu/spool_write.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 #include "publication.hpp"
@@ -156,6 +157,9 @@ Store::Store(std::shared_ptr<UserPermascroll> userPermascroll,
 }
 
 void Store::sealMetadata() const {
+  if (isReadOnly()) {
+    throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "seal store metadata");
+  }
   sealPendingMetadataAsCells();
   userPermascroll_->flush();
 }
@@ -283,7 +287,8 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
   const auto node = CompactOpNode::fromOp(
       op, parentIdx, sourceIdx, CompactOpNode::branchOrdinalFor(produces),
       contextIdx);
-  const auto index = opsSpool.append(node, produces);
+  const auto index =
+      requireSpoolWrite(opsSpool.append(node, produces), "append operation");
 
   if (index >= editedBirths_.size()) {
     editedBirths_.resize(index + 1, std::nullopt);
@@ -328,6 +333,13 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
   if (chronofilade_ && index > 0) {
     chronofilade_->recordOp(index, node, produces, *this);
   }
+}
+
+PrimediaSpan Store::appendLocalPrimedia(const std::string_view text) const {
+  if (isReadOnly()) {
+    throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "append primedia");
+  }
+  return requireSpoolWrite(userPermascroll_->append(text), "append primedia");
 }
 
 void Store::indexGenesisCells() {
@@ -538,13 +550,20 @@ Store::rebuildResolved(const MicroversionId &version,
 
 zigzag::Manifold
 Store::rebuildManifoldFromIndex(const std::uint32_t index) const {
-  zigzag::Manifold folded;
+  zigzag::Manifold folded(lookupResource_);
   folded.setStore(const_cast<Store *>(this));
-  OsmicWalker::walkAncestral(
-      opsSpool, index, [&folded](std::uint32_t idx, const CompactOpNode &node) {
-        // A cold fold keeps going past a refusal: the manifold counts it in
-        // refusedOps(), which is where a caller checking honesty looks.
-        std::ignore = folded.applyStructure(idx, node);
+  OsmicWalker::walkAncestralWithCount(
+      opsSpool, index,
+      [&folded](const std::size_t pathCount) {
+        folded.setOpCountHint(pathCount);
+      },
+      [&folded](std::uint32_t idx, const CompactOpNode &node) {
+        // Semantic refusals remain counted and non-fatal. Lookup exhaustion
+        // aborts the walk so a partial manifold cannot escape.
+        const auto result = folded.applyStructure(idx, node);
+        if (!result &&
+            result.error() == zigzag::FoldRefusal::LookupCapacityUnavailable)
+          throw zigzag::ManifoldCapacityUnavailable(idx);
       });
   // A cold fold ends tight, which is what makes the per-cell cost R12 quotes
   // the cost of a manifold that was just loaded rather than a best case.
@@ -559,13 +578,22 @@ zigzag::Manifold Store::rebuildManifold(const MicroversionId &version) const {
   }
   // Nothing filed under this name: fold the longest recorded prefix of it, for
   // the same reason rebuild() replays one.
-  zigzag::Manifold folded;
+  zigzag::Manifold folded(lookupResource_);
   folded.setStore(const_cast<Store *>(this));
-  for (const auto &step : version.path()) {
+  const auto path       = version.path();
+  std::size_t pathCount = 0;
+  for (const auto &step : path) {
+    if (opsSpool.get(step) != nullptr) ++pathCount;
+  }
+  folded.setOpCountHint(pathCount);
+  for (const auto &step : path) {
     if (const auto *const node = opsSpool.get(step); nullptr != node) {
       // As above: refusals are counted, not fatal to the fold.
-      std::ignore =
-          folded.applyStructure(opsSpool.indexOf(step).value(), *node);
+      const auto opIndex = opsSpool.indexOf(step).value();
+      const auto result  = folded.applyStructure(opIndex, *node);
+      if (!result &&
+          result.error() == zigzag::FoldRefusal::LookupCapacityUnavailable)
+        throw zigzag::ManifoldCapacityUnavailable(opIndex);
     }
   }
   folded.compact();
@@ -729,8 +757,7 @@ MicroversionId Store::makeSlice(const MicroversionId &parent,
 MicroversionId Store::makeSlice(const MicroversionId &parent,
                                 const std::string_view name,
                                 const MicroversionId &context) {
-  const auto span =
-      name.empty() ? PrimediaSpan{} : userPermascroll_->append(name);
+  const auto span = name.empty() ? PrimediaSpan{} : appendLocalPrimedia(name);
   return makeSlice(parent, span, context);
 }
 
@@ -749,8 +776,7 @@ MicroversionId Store::makeXanadoc(const MicroversionId &parent,
 MicroversionId Store::makeXanadoc(const MicroversionId &parent,
                                   const std::string_view name,
                                   const MicroversionId &context) {
-  const auto span =
-      name.empty() ? PrimediaSpan{} : userPermascroll_->append(name);
+  const auto span = name.empty() ? PrimediaSpan{} : appendLocalPrimedia(name);
   return makeXanadoc(parent, span, context);
 }
 
@@ -789,7 +815,7 @@ MicroversionId Store::makeCell(const MicroversionId &parent,
   Op op;
   op.kind    = OpKind::Structure;
   op.flags   = structureFlags(StructureVerb::MakeCell, false, inferred.kind);
-  op.span    = userPermascroll_->append(text);
+  op.span    = appendLocalPrimedia(text);
   op.value   = inferred.bits;
   op.context = context.value_or(MicroversionId{});
   if (!context && sliceBirth_.has_value()) {
@@ -811,7 +837,7 @@ MicroversionId Store::applyScalar(const MicroversionId &parent,
   if (cell && *cell == zigzag::noCell) {
     throw std::invalid_argument("a scalar target must be a cell or nullopt");
   }
-  const auto span = userPermascroll_->append(value.text);
+  const auto span = appendLocalPrimedia(value.text);
   if (!cell) {
     Op op;
     op.kind    = OpKind::Structure;
@@ -859,8 +885,7 @@ MicroversionId Store::makeOpHandle(const MicroversionId &parent,
     throw std::invalid_argument("target operation " + std::to_string(target) +
                                 " does not exist in store");
   }
-  const auto span =
-      text.empty() ? PrimediaSpan{} : userPermascroll_->append(text);
+  const auto span = text.empty() ? PrimediaSpan{} : appendLocalPrimedia(text);
   Op op;
   op.kind = OpKind::Structure;
   op.flags =
@@ -1000,10 +1025,21 @@ MicroversionId Store::spliceCell(const MicroversionId &parent,
   // Into the permascroll only after the operation's resulting run is known to
   // fit. The callback runs under the append lock so its candidate address is
   // the address the bytes will receive.
-  const auto span =
-      userPermascroll_->appendChecked(text, [&](const PrimediaSpan candidate) {
-        requireSpliceContentFits(spans, at, removing, candidate);
-      });
+  PrimediaSpan span{};
+  if (text.empty()) {
+    requireSpliceContentFits(spans, at, removing, span);
+  } else {
+    if (isReadOnly()) {
+      throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "append primedia");
+    }
+    span = requireSpoolWrite(
+        userPermascroll_->appendChecked(text,
+                                        [&](const PrimediaSpan candidate) {
+                                          requireSpliceContentFits(
+                                              spans, at, removing, candidate);
+                                        }),
+        "append primedia");
+  }
   return spliceCellSpanPrepared(parent, cell, at, removing, span, context,
                                 *current, *previous);
 }
@@ -1012,7 +1048,7 @@ MicroversionId Store::setCellText(const MicroversionId &parent,
                                   const zigzag::CellRef cell,
                                   const std::string_view text,
                                   std::optional<MicroversionId> context) {
-  const auto span     = userPermascroll_->append(text);
+  const auto span     = appendLocalPrimedia(text);
   const auto inferred = inferTextValue(text);
   return setValue(parent, cell, span, inferred.kind, inferred.bits, context);
 }
@@ -1913,7 +1949,7 @@ MicroversionId Store::insert(const MicroversionId &parent,
   op.context = resolvedContext;
   // Into the spool first: the op records where the content went, never the
   // content, so the content has to have gone somewhere before there is an op.
-  op.span = userPermascroll_->append(text);
+  op.span = appendLocalPrimedia(text);
   return apply(parent, op);
 }
 
@@ -1927,7 +1963,7 @@ Store::InsertedMedia Store::insertMedia(const MicroversionId &parent,
   op.kind    = OpKind::Insert;
   op.at      = at;
   op.context = resolvedContext;
-  op.span    = userPermascroll_->append(bytes);
+  op.span    = appendLocalPrimedia(bytes);
   localSegments.addSegment(ScrollSegment{
       .at       = op.span.start,
       .length   = op.span.length,
@@ -2638,7 +2674,7 @@ MicroversionId Store::makeExternRef(const MicroversionId &parent,
   }
 
   const auto descriptorText = target.produces.str();
-  const auto span           = userPermascroll_->append(descriptorText);
+  const auto span           = appendLocalPrimedia(descriptorText);
 
   Op op;
   op.kind = OpKind::Structure;
@@ -3449,7 +3485,7 @@ MicroversionId Store::renameStructure(const MicroversionId &parent,
                                       const std::uint32_t structureBirth,
                                       const std::string_view newName) {
   const auto span =
-      newName.empty() ? PrimediaSpan{} : userPermascroll_->append(newName);
+      newName.empty() ? PrimediaSpan{} : appendLocalPrimedia(newName);
   return renameStructure(parent, structureBirth, span);
 }
 
@@ -3506,7 +3542,7 @@ MicroversionId Store::annotateTimestamp(const MicroversionId &parent,
 
   // Canonical UTC RFC 3339 representation
   const auto scalar = scalarTimestamp(instant);
-  const auto span   = userPermascroll_->append(scalar.text);
+  const auto span   = appendLocalPrimedia(scalar.text);
 
   // Mint Cell with ValueKind::Timestamp
   const auto ctx = sliceBirth_.has_value() ? opsSpool.idOf(*sliceBirth_).value()
@@ -3730,7 +3766,7 @@ MicroversionId Store::annotateVersion(const MicroversionId &parent,
                                   annotation.timestamp);
     }
     const auto scalar = scalarTimestamp(parsed);
-    const auto span   = userPermascroll_->append(scalar.text);
+    const auto span   = appendLocalPrimedia(scalar.text);
     const auto ctx    = sliceBirth_.has_value()
                             ? opsSpool.idOf(*sliceBirth_).value()
                             : MicroversionId{};
@@ -4076,6 +4112,9 @@ void Store::adoptOpRecords(const std::vector<OpRecord> &records) {
 }
 
 void Store::sealPendingMetadataAsCells() const {
+  if (isReadOnly()) {
+    return;
+  }
   if (latest().isZero()) {
     return;
   }
@@ -4149,6 +4188,9 @@ void Store::sealPendingMetadataAsCells() const {
 }
 
 void Store::save(const std::string &directory) const {
+  if (isReadOnly()) {
+    throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "save store");
+  }
   sealPendingMetadataAsCells();
   const std::filesystem::path dir(directory);
   std::filesystem::create_directories(dir);
@@ -4376,6 +4418,9 @@ Store::resolveVersionTargets(std::span<const std::string> versionOrAliasStrings,
 }
 
 void Store::saveOsmicText(const std::string &directory) const {
+  if (isReadOnly()) {
+    throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "save OSMIC text");
+  }
   sealPendingMetadataAsCells();
   const std::filesystem::path dir(directory);
   std::filesystem::create_directories(dir);
@@ -4413,7 +4458,7 @@ void Store::writeOsmicText(std::ostream &out) const {
   writeOsmicTextOpsSpool(out, opRecords());
 }
 
-void Store::load(const std::string &directory) {
+void Store::load(const std::string &directory, const bool readOnly) {
   const std::filesystem::path dir(directory);
 
   // A store from when a document carried a copy of the author's whole
@@ -4442,6 +4487,14 @@ void Store::load(const std::string &directory) {
         "and this build does not read one. See design R11.");
   }
 
+  if (readOnly && !std::filesystem::exists(dir / opsNodesFile)) {
+    const auto reason = std::filesystem::exists(dir / opsExportFile)
+                            ? " contains only ops.export; read-only loads "
+                              "require ops.nodes"
+                            : " has no ops.nodes for a read-only load";
+    throw OpsSegmentUnreadable((dir / opsNodesFile).string() + reason);
+  }
+
   opsSpool.clear();
   linkTable.clear();
   externals.clear();
@@ -4464,7 +4517,7 @@ void Store::load(const std::string &directory) {
   if (std::filesystem::exists(dir / opsNodesFile)) {
     // Taken in whole: the nodes are already the shape they are held in, and
     // every name is worked out from the tree rather than read from the file.
-    if (!opsSpool.openActiveSegment(dir / opsNodesFile)) {
+    if (!opsSpool.openActiveSegment(dir / opsNodesFile, readOnly)) {
       throw std::runtime_error("cannot read the operations in " +
                                (dir / opsNodesFile).string());
     }

@@ -29,6 +29,7 @@
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
 #include "common/xanadu/vagent/decls.hpp"
+#include "common/xanadu/vagent/foreign_types.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
@@ -90,7 +91,7 @@ agent A {
 
 /// vlace:app and vpl:app, over lib:geo.
 constexpr std::string_view kFun  = "import \"lib:geo\" (add, inc);\n"
-                                   "sum3 a b c = add a (inc b + c);\n"
+                                   "sum3 a b c = add a (head (inc b) + c);\n"
                                    "next x = inc x;\n";
 constexpr std::string_view kView = "import 'lib:geo' (add, inc)\ninc 20 add 21";
 
@@ -338,6 +339,12 @@ struct Polyglot : AbiFixture {
         if (const auto *failed = std::get_if<abi::Failed>(&pulled.outcome))
           out.push_back("FAULT:" + failed->fault.message);
         break;
+      }
+      // A goal with no open argument has nothing to report: each solution is
+      // a plain "true".
+      if (item->values.empty()) {
+        out.push_back("true");
+        continue;
       }
       const auto *ref =
           std::get_if<abi::Reference>(&item->values.back().view());
@@ -777,7 +784,7 @@ TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
                                     "def size($n) := length(range($n)); "
                                     "def back($n) := reverse(range($n)); "
                                     "def mid($n) := drop(1, take(3, range($n))); "
-                                    "def third($n) := nth(3, reverse(range($n))); "
+                                    "def third($n) := nth(2, reverse(range($n))); "
                                     "##",
                                   "lib:vql", {"size", "back", "mid", "third"});
   const auto queryAt = f.instantiate(query);
@@ -872,6 +879,27 @@ TEST(PolyglotModuleTest, FrontendsMakeAndUseShapesAndPaths) {
             std::vector<std::int64_t>{2});
 }
 
+TEST(PolyglotModuleTest, ALogicListThatEndsInNoNilIsNoStreamOfValues) {
+  // `[1, 2|a]` is a cons whose tail is no list. Only a first value may stand
+  // for itself: after a cons, a tail that is not structural nil fails the goal
+  // instead of becoming one more value of the stream.
+  Polyglot f;
+  const std::array<abi::QueryArgument, 2> open{abi::Value{std::int64_t{5}},
+                                               abi::Unbound{}};
+  const auto logic = f.logic(":- import(\"std:list\", [drop]).\n"
+                             "closed(_, X) :- drop(1, [1, 2], X).\n"
+                             "tailed(_, X) :- drop(1, [1, 2|a], X).\n"
+                             "loose(_, X) :- drop(1, [1, 2|_], X).\n",
+                             "lib:ends");
+  const auto at    = f.instantiate(logic);
+  const auto ask   = [&](const std::string &name) {
+    return f.query(logic, at, PredicateKey{name, 2}, open, "lib:ends");
+  };
+  EXPECT_EQ(ask("closed"), std::vector<std::string>{"2"});
+  EXPECT_EQ(ask("tailed"), std::vector<std::string>{});
+  EXPECT_EQ(ask("loose"), std::vector<std::string>{});
+}
+
 TEST(PolyglotModuleTest, TheLibraryReadsAListHoweverALanguageWritesOne) {
   // VLACE and Vprolog build a list out of cells; the library's routines take
   // its values. A list in a list stays one value.
@@ -883,7 +911,7 @@ TEST(PolyglotModuleTest, TheLibraryReadsAListHoweverALanguageWritesOne) {
                     "[length [], length [7], length [[1, 2], [3]], length 4]"),
             "[0, 1, 2, 1]");
   const auto logic = f.logic(":- import(\"std:list\", [nth, take, drop]).\n"
-                             "third(L, X) :- nth(3, L, X).\n"
+                             "third(L, X) :- nth(2, L, X).\n"
                              "held(N, X) :- L = [a, [b, c], N], third(L, X).\n"
                              "none(_, X) :- take(1, [], X).\n"
                              "back(N, X) :- drop(1, [1, 2, N], X).\n",
@@ -929,7 +957,7 @@ TEST(PolyglotModuleTest, ALanguagesOwnFunctionTakesAConditionAStageOrAMemory) {
       "def kept($n) := (memoize(\\($x, $y) $x + $y))($n, 3) + 0; "
       "def small($n) := (requires(\\($x) $x > 0, \"positive\", "
       "\\($x) $x + 1))($n) + 0; "
-      "def late($n) := (before(1, \\($x) $x + 10, \\($x) $x + 1))($n) + 0; "
+      "def late($n) := (before(0, \\($x) $x + 10, \\($x) $x + 1))($n) + 0; "
       "##",
       "lib:vql", {"next", "down", "kept", "small", "late"});
   const auto at      = f.instantiate(query);
@@ -1428,6 +1456,30 @@ TEST(PolyglotModuleTest, AViewOfAnyShapeIsRead) {
   EXPECT_EQ(f.vpl("import 'vpl:shape0' (main)\n+/ main"), f.vpl("+/ ⍳5"));
 }
 
+TEST(PolyglotModuleTest, AnAnswerThatEndsInNoNilIsNotSpreadIntoValues) {
+  Facts f;
+  f.logic("closed([1, 2]). tailed([1, 2|a]). bare(a).", "lib:ends");
+  // A proper list spreads into its values, and an answer that is no list is
+  // the one value it is.
+  EXPECT_EQ(f.vpl("import 'lib:ends' (closed bare)\nclosed _"),
+            (Answers{1, 2}));
+  // After a cons, the tail must be structural nil: `.(1, .(2, a))` is not the
+  // values 1, 2, a, and none of its elements are emitted before it is refused.
+  xanadu::vpl::Executor executor(f.core, f.vm);
+  const auto spread = executor.execute("import 'lib:ends' (tailed)\ntailed _");
+  ASSERT_FALSE(spread) << "the improper list was spread into values";
+  EXPECT_THAT(spread.error().message, testing::HasSubstr("does not end in []"));
+  // VLACE builds the term with std:term, then hands it to a routine that takes
+  // a list: a tail that is not structural nil is refused.
+  const std::string imports = "import \"std:list\" (length);\n"
+                              "import \"std:term\" (make);\n";
+  EXPECT_THAT(f.vlace(imports + "length (make \".\" [1, 2])"),
+              testing::HasSubstr("does not end in []"));
+  EXPECT_THAT(f.vlace(imports + "length (make \".\" [1, make \".\" [2, 3]])"),
+              testing::HasSubstr("does not end in []"));
+  EXPECT_EQ(f.vlace(imports + "length (make \".\" [1, make \"[]\" []])"), "1");
+}
+
 TEST(PolyglotModuleTest, CompoundValuesCrossBothWays) {
   Facts f;
   // A list spreads into a VPL rank, and any other term is one element.
@@ -1602,7 +1654,7 @@ TEST(PolyglotModuleTest, AnAgentAsksWhetherAPredicateHolds) {
 import lib:facts (likes)
 event Boot
 agent A {
-  def known(x: Int): Bool { likes(x, 10) }
+  def known(x: Int): Int { if likes(x, 10) then 1 else 0 }
   on Boot { }
 }
 )");
@@ -1905,11 +1957,11 @@ TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
               "    (if i > 1 then nats(10) else nats(20))[i] }\n"
               "  def held(i: Int): Int {\n"
               "    let xs := if i > 1 then nats(10) else nats(20)\n"
-              "    xs[0] + xs[i] }\n"
+              "    xs[1] + xs[i] }\n"
               "  on Boot { }\n}\n");
   const auto at = f.instantiate(agent);
   std::vector<std::int64_t> read;
-  for (std::int64_t i = 0; i < 20; ++i)
+  for (std::int64_t i = 1; i <= 20; ++i)
     for (const auto value :
          f.call(agent, at, "lib:agent", "nth", {abi::Value{i}}))
       read.push_back(value);
@@ -1918,14 +1970,14 @@ TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
   EXPECT_EQ(read, twenty);
   EXPECT_EQ(
       f.call(agent, at, "lib:agent", "sum", {abi::Value{std::int64_t{2}}}),
-      std::vector<std::int64_t>{7});
+      std::vector<std::int64_t>{5});
   // A list may come out of a conditional.
   const auto pick = [&](const std::string &name, const std::int64_t i) {
     return f.call(agent, at, "lib:agent", name, {abi::Value{i}});
   };
-  EXPECT_EQ(pick("either", 2), std::vector<std::int64_t>{12});
-  EXPECT_EQ(pick("either", 1), std::vector<std::int64_t>{21});
-  EXPECT_EQ(pick("held", 3), std::vector<std::int64_t>{23});
+  EXPECT_EQ(pick("either", 2), std::vector<std::int64_t>{11});
+  EXPECT_EQ(pick("either", 1), std::vector<std::int64_t>{20});
+  EXPECT_EQ(pick("held", 3), std::vector<std::int64_t>{22});
 }
 
 TEST(PolyglotLazyTest, VplReadsTheStartOfAnEndlessVlaceList) {
@@ -1995,7 +2047,7 @@ TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
             std::vector<std::int64_t>{1});
 }
 
-TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
+TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBoolAsInt) {
   LazyPolyglot f;
   std::ignore =
       publishFun(f, "big n = n > 3;\nflip b = if b then False else True;\n",
@@ -2006,8 +2058,8 @@ TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
   const auto agent =
       f.agent("module lib:truth\nimport vlace:truth (big, flip)\nevent Boot\n"
               "agent A {\n"
-              "  def is_big(i: Int): Bool { big(i) }\n"
-              "  def small(i: Int): Bool { flip(big(i)) }\n"
+              "  def is_big(i: Int): Int { big(i) }\n"
+              "  def small(i: Int): Int { flip(big(i)) }\n"
               "  on Boot { }\n}\n");
   const auto at  = f.instantiate(agent);
   const auto run = [&](const std::string &name, const std::int64_t i) {
@@ -2017,6 +2069,78 @@ TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBool) {
   EXPECT_EQ(run("is_big", 2), Answers{0});
   EXPECT_EQ(run("small", 5), Answers{0});
   EXPECT_EQ(run("small", 2), Answers{1});
+}
+
+// A Bool inside a list answer is not converted, so VAgent must not take the
+// answer for an Int or for the Ints a [Int] holds: it is an opaque Cell,
+// passed on unread, and arithmetic or indexing on it is refused. A direct
+// Bool stays an Int.
+TEST(PolyglotLazyTest, VagentRefusesAVlaceBoolListAsInts) {
+  LazyPolyglot f;
+  const std::string text = "flags n = [n > 1, n > 3];\nbig n = n > 3;\n";
+  std::ignore            = publishFun(f, text, "vlace:flags");
+  std::ignore            = publishFun(f.source, text, "vlace:flags");
+  const auto body        = [](const std::string &def) {
+    return "module lib:flags\nimport vlace:flags (flags, big)\nevent Boot\n"
+                  "agent A {\n  " +
+           def + "\n  on Boot { }\n}\n";
+  };
+  for (const std::string def : {"def a(i: Int): Int { flags(i) + 1 }",
+                                "def a(i: Int): Int { flags(i)[1] }",
+                                "def a(i: Int): Int { flags(i) * 2 }"}) {
+    SCOPED_TRACE(def);
+    try {
+      std::ignore = f.agent(body(def));
+      ADD_FAILURE() << "a Bool list was taken for Ints";
+    } catch (const std::runtime_error &error) {
+      EXPECT_THAT(error.what(), testing::Not(testing::HasSubstr("no module")));
+    }
+  }
+  // Both foreign-signature paths agree: the ABI signature and the VLACE
+  // scheme an unsigned export carries. The name Bool never becomes a VAgent
+  // type.
+  const auto bools = [](const auto &self,
+                        const xanadu::vagent::Type &type) -> bool {
+    return type.name == "Bool" ||
+           std::ranges::any_of(type.arguments, [&](const auto &argument) {
+             return self(self, argument);
+           });
+  };
+  const xanadu::vagent::Type opaque{"<any>", {}};
+  for (const bool signed_ : {true, false}) {
+    SCOPED_TRACE(signed_ ? "signed" : "scheme");
+    auto list =
+        abi::findImportTarget(f.source.vm, "vlace:flags",
+                              abi::ExportKey{std::string{"flags"}}, "test");
+    auto one = abi::findImportTarget(
+        f.source.vm, "vlace:flags", abi::ExportKey{std::string{"big"}}, "test");
+    ASSERT_TRUE(list.has_value() && one.has_value());
+    ASSERT_TRUE(list->signature.has_value() && one->signature.has_value());
+    if (signed_) {
+      EXPECT_EQ(xanadu::vagent::signatureType(list->signature->answer), opaque);
+      EXPECT_EQ(xanadu::vagent::signatureType(one->signature->answer),
+                (xanadu::vagent::Type{"Int", {}}));
+      continue;
+    }
+    list->signature.reset();
+    one->signature.reset();
+    const auto listed = xanadu::vagent::foreignSignature(f.source.core, *list);
+    EXPECT_EQ(listed.result, opaque);
+    EXPECT_FALSE(listed.boolResult);
+    const std::vector<xanadu::vagent::Type> intParameter{{"Int", {}}};
+    EXPECT_EQ(listed.parameters, intParameter);
+    const auto direct = xanadu::vagent::foreignSignature(f.source.core, *one);
+    EXPECT_EQ(direct.result, (xanadu::vagent::Type{"Int", {}}));
+    EXPECT_TRUE(direct.boolResult);
+    for (const auto &type : {listed.result, direct.result})
+      EXPECT_FALSE(bools(bools, type));
+  }
+  // Held and left unread it is harmless; the scalar Bool is still an Int.
+  const auto agent =
+      f.agent(body("def a(i: Int): Int { let xs := flags(i)\n big(i) }"));
+  const auto at = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, at, "lib:flags", "a", {abi::Value{std::int64_t{5}}}),
+            Answers{1});
 }
 
 TEST(PolyglotLazyTest, VlaceLeavesAnArgumentALazyFormalMayNotUse) {
@@ -2423,4 +2547,194 @@ TEST(PolyglotLazyTest, TheSharedCompareRuleReadsALazyValue) {
             Texts{"box(1, 2)"});
 }
 
+TEST(PolyglotModuleTest, EveryAgentsDefOfAMultiAgentModuleIsCallable) {
+  // Each of three agents exports one def, and each def reads a def of its own
+  // agent, so a call must enter the agent that declares it. A VLACE module
+  // calls all three through links.
+  Polyglot f;
+  const auto lib =
+      f.agent("module lib:three\nevent Boot\n"
+              "agent A1 {\n  def h1(x: Int): Int { x + 1 }\n"
+              "  def d1(x: Int): Int { h1(x) * 2 }\n  on Boot { }\n}\n"
+              "agent A2 {\n  def h2(x: Int): Int { x + 20 }\n"
+              "  def d2(x: Int): Int { h2(x) * 3 }\n  on Boot { }\n}\n"
+              "agent A3 {\n  def h3(x: Int): Int { x + 300 }\n"
+              "  def d3(x: Int): Int { h3(x) * 4 }\n  on Boot { }\n}\n");
+  const auto at   = f.instantiate(lib);
+  const auto five = std::vector<abi::Value>{abi::Value{std::int64_t{5}}};
+  EXPECT_EQ(f.call(lib, at, "lib:three", "d1", five),
+            std::vector<std::int64_t>{12});
+  EXPECT_EQ(f.call(lib, at, "lib:three", "d2", five),
+            std::vector<std::int64_t>{75});
+  EXPECT_EQ(f.call(lib, at, "lib:three", "d3", five),
+            std::vector<std::int64_t>{1220});
+  EXPECT_EQ(f.call(lib, at, "lib:three", "h3", five),
+            std::vector<std::int64_t>{305});
+  // A VAgent def answers through a closure, which VLACE reads as a list of
+  // its answers unless the import says it answers one Int.
+  const auto fun =
+      f.fun("import \"lib:three\" (d1 \"Int -> Int\", d2 \"Int -> Int\", "
+            "d3 \"Int -> Int\");\n"
+            "all x = d1 x + d2 x + d3 x;\n",
+            "vlace:three");
+  EXPECT_EQ(f.call(fun, f.instantiate(fun), "vlace:three", "all", five),
+            std::vector<std::int64_t>{12 + 75 + 1220});
+}
+
+/// Which frontend writes a module of a mixed chain.
+enum class Lang { Vlace, Vql, Vicon };
+
+/// Publishes the @p k-th module of a chain at "chain:m<k>": @p filler plain
+/// statements of its own, and `top<k>`, which answers what `top<k-1>` of the
+/// module before it answers, plus one. Module 1 answers its argument plus one.
+/// A VLACE import of another language's export says it answers one Int, since
+/// a closure or a generator would answer a list of answers to VLACE.
+Published publishChainModule(Polyglot &f, const Lang lang, const std::size_t k,
+                             const std::size_t filler) {
+  const std::string path = "chain:m" + std::to_string(k);
+  const std::string prev = "chain:m" + std::to_string(k - 1);
+  const std::string top  = "top" + std::to_string(k);
+  const std::string last = "top" + std::to_string(k - 1);
+  const auto name        = [&](const std::size_t j) {
+    return "g" + std::to_string(k) + "_" + std::to_string(j);
+  };
+  std::string src;
+  switch (lang) {
+  case Lang::Vlace:
+    if (k > 1)
+      src += "import \"" + prev + "\" (" + last + " \"Int -> Int\");\n";
+    for (std::size_t j = 1; j <= filler; ++j)
+      src += name(j) + " x = x + " + std::to_string(j) + ";\n";
+    src += top + " x = " + (k > 1 ? last + " x + 1" : "x + 1") + ";\n";
+    return f.fun(src, path);
+  case Lang::Vql:
+    if (k > 1) src += "import \"" + prev + "\" (" + last + "); ";
+    for (std::size_t j = 1; j <= filler; ++j)
+      src += "def pure " + name(j) + "($a: Int): Int := $a + " +
+             std::to_string(j) + "; ";
+    src += "def pure " + top +
+           "($a: Int): Int := " + (k > 1 ? last + "($a)" : "$a") + " + 1; ##";
+    return publishVql(f, src, path, {top});
+  case Lang::Vicon:
+    if (k > 1) src += "import \"" + prev + "\" (" + last + ")\n";
+    for (std::size_t j = 1; j <= filler; ++j)
+      src += "procedure " + name(j) + "(n) n + " + std::to_string(j) + " end\n";
+    src += "procedure " + top + "(n) " + (k > 1 ? last + "(n)" : "n") +
+           " + 1 end\n" + top + "(0)";
+    return publishIcon(f, src, path);
+  }
+  throw std::logic_error("unknown language");
+}
+
+/// Builds a chain of @p langs, one module each, and calls the last one with 0:
+/// the answer is the chain's length.
+std::vector<std::int64_t> runChain(const std::vector<Lang> &langs,
+                                   const std::size_t filler) {
+  Polyglot f;
+  for (std::size_t k = 1; k <= langs.size(); ++k)
+    std::ignore = publishChainModule(f, langs[k - 1], k, filler);
+  const auto set = f.context->moduleSet();
+  if (!set) throw std::runtime_error(set.error().message);
+  const auto id =
+      f.context->lookup(*set, "chain:m" + std::to_string(langs.size()));
+  if (!id) throw std::runtime_error("no top module");
+  const Published top{*id, *set};
+  return f.call(
+      top, f.instantiate(top), "chain:m" + std::to_string(langs.size()),
+      "top" + std::to_string(langs.size()), {abi::Value{std::int64_t{0}}});
+}
+
+TEST(PolyglotModuleTest,
+     AVlaceModuleTakingAListOfAnswersForOneIsRefusedByName) {
+  // A bare import of a Vicon procedure or a VQL def answers the list of its
+  // answers. Adding one to that list is refused when the module is built,
+  // naming the import, rather than when it runs, where the list's cell read
+  // as a string to Add.
+  Polyglot f;
+  publishIcon(f, "procedure p(n) n + 1 end\np(0)", "icon:p");
+  publishVql(f, "def pure q($a: Int): Int := $a + 1; ##", "vql:q", {"q"});
+  const auto five = std::vector<abi::Value>{abi::Value{std::int64_t{5}}};
+  for (const std::string name : {"p", "q"}) {
+    const std::string from = name == "p" ? "icon:p" : "vql:q";
+    const auto refused     = thrown([&] {
+      f.fun("import \"" + from + "\" (" + name + ");\nt x = " + name +
+                    " x + 1;\n",
+                "vlace:bare_" + name);
+    });
+    EXPECT_NE(refused.find("'" + name + "' answers the list of its answers"),
+              std::string::npos)
+        << refused;
+    const auto first = f.fun("import \"" + from + "\" (" + name +
+                                 ");\nt x = head (" + name + " x) + 1;\n",
+                             "vlace:head_" + name);
+    EXPECT_EQ(
+        f.call(first, f.instantiate(first), "vlace:head_" + name, "t", five),
+        std::vector<std::int64_t>{7});
+    const auto signed_ =
+        f.fun("import \"" + from + "\" (" + name +
+                  " \"Int -> Int\");\nt x = " + name + " x + 1;\n",
+              "vlace:signed_" + name);
+    EXPECT_EQ(f.call(signed_, f.instantiate(signed_), "vlace:signed_" + name,
+                     "t", five),
+              std::vector<std::int64_t>{7});
+  }
+}
+
+TEST(PolyglotModuleTest,
+     ChainsOfVlaceAndVqlModulesInAnyOrderAnswerTheirLength) {
+  // A VQL def's typed parameter holds a guard; a VLACE callee below it writes
+  // its own cells, so the guard joins the group of the VQL caller above and is
+  // validated at the def's ReturnFrame.
+  using L = Lang;
+  for (const auto &langs : std::vector<std::vector<Lang>>{
+           {L::Vql, L::Vql, L::Vql, L::Vql},
+           {L::Vql, L::Vlace, L::Vql},
+           {L::Vlace, L::Vql, L::Vql},
+           {L::Vql, L::Vql, L::Vlace, L::Vql},
+           {L::Vlace, L::Vql, L::Vql, L::Vlace, L::Vql, L::Vql}}) {
+    std::string order;
+    for (const auto lang : langs) order += lang == L::Vql ? "Q" : "V";
+    EXPECT_EQ(runChain(langs, 1),
+              std::vector<std::int64_t>{std::int64_t(langs.size())})
+        << order;
+  }
+}
+
+TEST(PolyglotModuleTest,
+     AChainOfAlternatingVlaceAndVqlModulesAnswersItsLength) {
+  for (const std::size_t n : {2, 3, 4, 8}) {
+    std::vector<Lang> langs;
+    for (std::size_t k = 1; k <= n; ++k)
+      langs.push_back(k % 2 == 1 ? Lang::Vlace : Lang::Vql);
+    for (const std::size_t filler : {0, 5})
+      EXPECT_EQ(runChain(langs, filler),
+                std::vector<std::int64_t>{std::int64_t(n)})
+          << n << " modules, " << filler << " fillers";
+  }
+}
+
+TEST(PolyglotModuleTest, AVlaceChainThroughAViconModuleAnswersItsLength) {
+  for (const std::size_t n : {3, 5, 8}) {
+    std::vector<Lang> langs(n, Lang::Vlace);
+    for (const std::size_t at : {std::size_t{0}, n / 2, n - 1}) {
+      auto mixed = langs;
+      mixed[at]  = Lang::Vicon;
+      EXPECT_EQ(runChain(mixed, 3), std::vector<std::int64_t>{std::int64_t(n)})
+          << n << " modules, Vicon at " << at;
+    }
+  }
+}
+
 } // namespace
+
+// PolyglotScaleTest: large-module stress and cell-growth measurements.
+// The cases' Meter holds the fixture of this file's anonymous namespace; GCC
+// would otherwise warn that a header class has a field of internal linkage.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsubobject-linkage"
+#endif
+#include "polyglot_scale_cases.hpp"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif

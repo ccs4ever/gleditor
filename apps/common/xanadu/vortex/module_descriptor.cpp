@@ -51,7 +51,7 @@ namespace {
 // this (§7.10).
 struct NamedModuleDimensions {
   std::array<std::optional<DimRef>, kModuleDimensionNames.size()> dims{};
-  DimRef tail{noCell};
+  DimRef tail;
 };
 
 NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
@@ -72,7 +72,14 @@ NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
 } // namespace
 
 Result<ModuleDimensions> ensureModuleDimensions(VortexCore &core) {
-  auto named          = namedModuleDimensions(core);
+  auto named = namedModuleDimensions(core);
+  // A base may already name them off this arena's own rank; finding one there
+  // mints nothing, so it needs no free mark.
+  if (const auto *base = core.arena().base()) {
+    for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i)
+      if (!named.dims[i])
+        named.dims[i] = base->dimensionNamed(kModuleDimensionNames[i]);
+  }
   const bool complete = std::ranges::all_of(
       named.dims, [](const auto &dim) { return dim.has_value(); });
   if (!complete && core.arena().outstandingMarks() != 0)
@@ -1264,9 +1271,12 @@ Result<BuiltModule> ModuleBuilder::build() {
   }
 
   const auto dimensions = dimensionRank(*source_);
-  auto closure          = walkModuleClosure(
-      arena, nullptr,
-      {.module = module, .home = source_->home(), .dimensions = dimensions});
+  auto closure =
+      walkModuleClosure(arena, nullptr,
+                        {.module     = module,
+                         .home       = source_->home(),
+                         .dimensions = dimensions,
+                         .maxCells   = RuntimeLimits{}.closureCellsFor(path_)});
   if (!closure) return std::unexpected(closure.error());
   // A closure value among the cells is the module's from here on, and the
   // digest reads its witness.
@@ -1551,8 +1561,8 @@ Result<void> materializeInstallerTables(VortexStdLib &stdlib,
     for (const auto &link : arena.dimensionsOf(cell)) {
       if (link.dim == core.dims().stdlib || link.dim == core.dims().dims)
         continue;
-      if (link.pos != noCell) stack.push_back(link.pos);
-      if (link.neg != noCell) stack.push_back(link.neg);
+      if (const auto pos = present(link.pos)) stack.push_back(*pos);
+      if (const auto neg = present(link.neg)) stack.push_back(*neg);
     }
     if (const auto target = arena.handleTarget(cell)) stack.push_back(*target);
   }

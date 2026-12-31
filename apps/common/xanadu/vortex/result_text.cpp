@@ -178,7 +178,7 @@ std::optional<std::string> termText(VortexCore &core, const CellRef term) {
           break;
         }
         const std::string cfn = arena.textOf(*cur);
-        if (cfn == "[]") break;
+        if (logic.isNil(*cur) || *cur == core.emptyListCell()) break;
         if (cfn == ".") {
           const auto cArgs = logic.argumentsOf(*cur);
           if (!first) pieces.emplace_back(std::string{", "});

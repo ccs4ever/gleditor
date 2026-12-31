@@ -26,6 +26,7 @@
 
 #include <utility>
 
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 
 namespace xanadu::vagent {

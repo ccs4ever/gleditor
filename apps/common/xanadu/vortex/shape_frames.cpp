@@ -910,7 +910,7 @@ CellRef ShapeFrames::walk() {
             as.placeLabel(next);
           });
           as.op(OpcodeKind::StreamClear, {}, {out});
-          // The place or places of a clamp, from 1, or from -1 at the end; one
+          // The place or places of a clamp, from 0, or from -1 at the end; one
           // past either end is the end's (path_cells.cpp, clampIndex).
           const auto whole    = as.label();
           const auto done     = as.label();
@@ -925,6 +925,8 @@ CellRef ShapeFrames::walk() {
           as.forEachIn(reached, [&](CellRef) {
             as.op(OpcodeKind::Add, {count, as.one()}, {count});
           });
+          const CellRef last = as.local();
+          as.op(OpcodeKind::Sub, {count, as.one()}, {last});
           const auto within = [&](const CellRef written) {
             const CellRef at   = as.local();
             const CellRef back = as.local();
@@ -933,12 +935,11 @@ CellRef ShapeFrames::walk() {
             as.op(OpcodeKind::Lt, {written, as.zero()}, {back});
             as.branchUnless(back, forward);
             as.op(OpcodeKind::Add, {count, written}, {at});
-            as.op(OpcodeKind::Add, {at, as.one()}, {at});
             as.jump(bounded).placeLabel(forward);
             as.op(OpcodeKind::Add, {written, as.zero()}, {at});
             as.placeLabel(bounded);
-            as.op(OpcodeKind::Max, {at, as.one()}, {at});
-            as.op(OpcodeKind::Min, {at, count}, {at});
+            as.op(OpcodeKind::Max, {at, as.zero()}, {at});
+            as.op(OpcodeKind::Min, {at, last}, {at});
             return at;
           };
           const CellRef from = within(first);
@@ -950,7 +951,8 @@ CellRef ShapeFrames::walk() {
           as.copyRef(write.neighbour(first, path_.clamp), end);
           as.placeLabel(alone);
           const CellRef to = within(end);
-          start(place);
+          // The place of the item the loop is at: -1 before the first.
+          as.op(OpcodeKind::Sub, {as.zero(), as.one()}, {place});
           as.forEachIn(reached, [&](const CellRef item) {
             const CellRef after  = as.local();
             const CellRef before = as.local();

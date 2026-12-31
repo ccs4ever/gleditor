@@ -140,6 +140,36 @@ valueCell(zigzag::ArenaManifold &arena,
       value);
 }
 
+/// @p term with the values it has now, for a reader that keeps it: a cell in it
+/// may be a variable's. Nullopt where one holds nothing.
+[[nodiscard]] inline std::optional<zigzag::CellRef>
+settledTerm(zigzag::vortex::VortexCore &core, const zigzag::CellRef term) {
+  auto &arena = core.arena();
+  if (!isCompound(core, term)) {
+    if (arena.holdsAbsent(term)) return std::nullopt;
+    if (const auto target = arena.handleTarget(term))
+      return zigzag::vortex::makeReferenceCell(
+          arena, zigzag::vortex::CellReference{*target});
+    if (const auto n = arena.asInt64(term))
+      return valueCell(arena, zigzag::vortex::CellValue{*n});
+    if (const auto d = arena.asDouble(term))
+      return valueCell(arena, zigzag::vortex::CellValue{*d});
+    if (const auto b = arena.asBool(term))
+      return valueCell(arena, zigzag::vortex::CellValue{*b});
+    return arena.makeCell(arena.textOf(term));
+  }
+  TermBuilder copy{core, arena.textOf(term)};
+  for (const auto &[position, value, name] : termArgs(core, term)) {
+    const auto held = settledTerm(core, value);
+    if (!held) return std::nullopt;
+    if (name)
+      copy.field(*name, *held);
+    else
+      copy.arg(*held);
+  }
+  return copy.build();
+}
+
 /// A payload term named @p functor with one labelled argument per field.
 [[nodiscard]] inline zigzag::CellRef marshalFields(
     zigzag::vortex::VortexCore &core, std::string_view functor,

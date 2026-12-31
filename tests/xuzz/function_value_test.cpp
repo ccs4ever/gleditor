@@ -231,7 +231,7 @@ TEST_F(FunctionValueTest, VplCallsAFunctionAsItCallsAVerb) {
        "agent Ask {\n  var got: Int := 0\n"
        "  def double(x: Int): Int { x + x }\n"
        "  on Initialize { got := onward(double, upto(3))[2] }\n}\n",
-       "6"},
+       "4"},
       // The export says what it takes, so a name alone is a function there.
       {Frontend::Vicon,
        "import \"lib:each\" (main as each)\n"
@@ -385,13 +385,13 @@ TEST_F(FunctionValueTest, AnAgentTakesEveryAnswerOfAFunctionAsAList) {
                 "  on Initialize {{ {} }}\n}}\n",
                 body)));
   };
-  EXPECT_EQ(got("let f := pick(1)\n    got := f(4)[2]"), "6");
+  EXPECT_EQ(got("let f := pick(1)\n    got := f(4)[2]"), "5");
   EXPECT_EQ(got("let f := pick(0)\n    got := length(f(4)) + 10"), "10");
   EXPECT_EQ(got("got := count(pick(1), 4)"), "3");
   // The name of an import is a function either way.
   EXPECT_EQ(got("got := count(from, 4)"), "3");
-  EXPECT_EQ(got("got := second(from)"), "5");
-  EXPECT_EQ(got("got := second(all)"), "5");
+  EXPECT_EQ(got("got := second(from)"), "4");
+  EXPECT_EQ(got("got := second(all)"), "4");
   // One list and several answers are not the same function.
   EXPECT_THAT(got("got := second(pick(1))"),
               testing::HasSubstr("expected (Int) -> [Int], got (Int) -> Int*"));
@@ -415,8 +415,8 @@ TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
       "  def apply(f: (Int) -> Int, x: Int): Int { f(x) }\n"
       "  def both(f: (Int, Int) -> Int): Int { f(1, 2) }\n"
       "  def minus(x: Int, y: Int): Int { x - y }\n"
-      "  def pick(first: Bool): (Int) -> Int {\n"
-      "    if first == true then double else inc\n  }\n"
+      "  def pick(first: Int): (Int) -> Int {\n"
+      "    if first == 1 then double else inc\n  }\n"
       "  def beyond(x: Int): Int { twice(inc, x) + x }\n"
       "  def base(x: Int): Int { got + x }\n"
       "  def odd(x: Int): Int { if x % 2 == 1 then x else fail }\n"
@@ -434,7 +434,7 @@ TEST_F(FunctionValueTest, AnAgentHoldsPassesAndCallsAFunction) {
   EXPECT_EQ(got("got := apply(double, 4)"), "8");
   EXPECT_EQ(got("got := apply(inc, 4)"), "5");
   EXPECT_EQ(got("got := both(minus)"), "-1");
-  EXPECT_EQ(got("let f := pick(true)\n    let g := pick(false)\n"
+  EXPECT_EQ(got("let f := pick(1)\n    let g := pick(0)\n"
                 "    got := f(10) + g(10)"),
             "31");
   EXPECT_EQ(got("got := twice(double, 3)"), "12");
@@ -504,7 +504,7 @@ TEST_F(FunctionValueTest, AnAgentKeepsWhatAFunctionItPassedChanged) {
   EXPECT_EQ(got("each(add)\n    got := sum"), "16");
   // All of a list is worked out, though the callee gives a lazy one.
   EXPECT_EQ(got("let xs := map(add, upto(3))\n    got := sum * 100 + xs[1]"),
-            "1613");
+            "1611");
   EXPECT_EQ(got("ap(both, 5)\n    if said == \"!\" then got := sum"), "15");
   EXPECT_EQ(got("twice(again, 1)\n    got := sum"), "46");
   // One held in a name.
@@ -613,7 +613,7 @@ TEST_F(FunctionValueTest, AnAgentsConditionCallsAFunctionAndUndoesIt) {
   // One that answers nothing fails the condition.
   EXPECT_EQ(got("let f := odd\n    got := if f(4) > 0 then 1 else 2"), "2");
   // Every answer of a function that has several.
-  EXPECT_EQ(got("let f := from\n    if f(3)[2] == 5 then got := 6"), "6");
+  EXPECT_EQ(got("let f := from\n    if f(3)[2] == 4 then got := 6"), "6");
   // The agent's own defs, which may call out themselves.
   EXPECT_EQ(got("if double(3) == 6 then got := 5"), "5");
   EXPECT_EQ(got("if next(3) == 4 then got := 5"), "5");

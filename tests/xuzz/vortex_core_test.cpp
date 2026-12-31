@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -482,6 +483,146 @@ TEST(VortexCoreTest, DualWingCallingConventionAndSnapshotBeforeWrite) {
 
   // Snapshot-before-write ensures 10 + 10 = 20
   EXPECT_EQ(h.core.render(outCell), CellValue(static_cast<std::int64_t>(20)));
+}
+
+TEST(VortexCoreTest, WingSlotsAreUniqueReferenceCellsAndPromoteByTwin) {
+  TestHarness h;
+  const auto firstInput   = h.arena.makeCell("first input");
+  const auto secondInput  = h.arena.makeCell("second input");
+  const auto firstOutput  = h.arena.makeCell("first output");
+  const auto secondOutput = h.arena.makeCell("second output");
+  const auto opcode       = h.vm.mintOpcode(OpcodeKind::Nop, "#WINGS");
+
+  h.core.bindInput(opcode, firstInput);
+  h.core.bindInput(opcode, secondInput);
+  h.core.bindOutput(opcode, firstOutput);
+  h.core.bindOutput(opcode, secondOutput);
+
+  EXPECT_EQ(h.core.inputsOf(opcode),
+            (std::vector<CellRef>{firstInput, secondInput}));
+  EXPECT_EQ(h.core.outputsOf(opcode),
+            (std::vector<CellRef>{firstOutput, secondOutput}));
+
+  // Each operand slot is a reference cell of its own: a handle naming its
+  // operand, which promotion carries by what it names.
+  const auto inputSlots  = h.core.rawWingSlotsOf(opcode);
+  const auto outputSlots = h.core.rawWingSlotsOf(opcode, true);
+  ASSERT_EQ(inputSlots.size(), 2u);
+  ASSERT_EQ(outputSlots.size(), 2u);
+  std::vector<CellRef> slots;
+  const auto checkWing = [&](const std::vector<CellRef> &wing,
+                             const std::vector<CellRef> &targets) {
+    for (std::size_t i = 0; i < wing.size(); ++i) {
+      EXPECT_EQ(h.arena.valueKindOf(wing[i]), xanadu::ValueKind::OpHandle);
+      EXPECT_EQ(h.arena.handleTarget(wing[i]), targets[i]);
+      slots.push_back(wing[i]);
+    }
+  };
+  checkWing(inputSlots, {firstInput, secondInput});
+  checkWing(outputSlots, {firstOutput, secondOutput});
+  EXPECT_EQ(std::ranges::count_if(slots,
+                                  [&](const CellRef slot) {
+                                    return std::ranges::count(slots, slot) == 1;
+                                  }),
+            4);
+
+  // The slots are vouched for, as a program's relocation map vouches for its
+  // reference holders, and each comes back naming its target's twin.
+  xanadu::Store store;
+  const auto promoted =
+      zigzag::promote(store, store.latest(), h.arena, opcode,
+                      zigzag::PromotionBudget{.relocatedHandles = slots});
+  ASSERT_TRUE(promoted);
+  const auto twinOf = [&](const CellRef ref) -> std::optional<CellRef> {
+    const auto found = std::ranges::find(promoted->arena, ref);
+    if (found == promoted->arena.end()) return std::nullopt;
+    return promoted->cells[static_cast<std::size_t>(
+        std::distance(promoted->arena.begin(), found))];
+  };
+  const auto fold = store.rebuildManifold(promoted->version);
+  for (const auto &[slot, target] : {std::pair{inputSlots[0], firstInput},
+                                     std::pair{inputSlots[1], secondInput},
+                                     std::pair{outputSlots[0], firstOutput},
+                                     std::pair{outputSlots[1], secondOutput}}) {
+    const auto slotTwin   = twinOf(slot);
+    const auto targetTwin = twinOf(target);
+    ASSERT_TRUE(slotTwin);
+    ASSERT_TRUE(targetTwin);
+    EXPECT_EQ(fold.valueKindOf(*slotTwin), xanadu::ValueKind::OpHandle);
+    const auto persistedSlot = fold.slot(*slotTwin);
+    ASSERT_TRUE(persistedSlot);
+    EXPECT_EQ(persistedSlot->valueBits, *targetTwin);
+  }
+}
+
+TEST(VortexCoreTest,
+     Int64WingsAreNotReferencesAndUnmarkedIntegersStayUnharvested) {
+  TestHarness h;
+  const auto target = h.arena.makeCell("a target");
+  const auto opcode = h.vm.mintOpcode(OpcodeKind::Nop, "#NUMBER_WING");
+  // A number in a wing names nothing: an operand slot is a reference cell, and
+  // no path reads a cell number out of an integer.
+  const auto number = h.arena.makeScalarCell(static_cast<std::int64_t>(target));
+  ASSERT_TRUE(h.arena.link(opcode, h.core.dims().grab, DimVector::POS, number));
+  EXPECT_THROW(std::ignore = h.core.inputsOf(opcode), std::runtime_error);
+
+  const auto unmarked =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(target));
+  EXPECT_THAT(xanadu::harvestRelocationTargets(h.arena),
+              ::testing::Not(::testing::Contains(target)));
+  EXPECT_THAT(xanadu::markedRelocationSlots(h.arena),
+              ::testing::Not(::testing::Contains(unmarked)));
+}
+
+TEST(VortexCoreTest, RelocationTargetsRejectTruncatedInt64References) {
+  TestHarness h;
+  const auto target = h.arena.makeCell("valid target");
+  const auto overflowing =
+      static_cast<std::uint64_t>(std::numeric_limits<CellRef>::max()) + 1U +
+      target;
+  const auto tooLarge =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(overflowing));
+  const auto negative = h.arena.makeScalarCell(std::int64_t{-1});
+  EXPECT_FALSE(xanadu::relocationTarget(h.arena, tooLarge));
+  EXPECT_FALSE(xanadu::relocationTarget(h.arena, negative));
+}
+
+TEST(VortexCoreTest, RankOnlyRelocationDimensionHarvestsMarkedInt64Targets) {
+  TestHarness h;
+  const auto target  = h.arena.makeCell("relocation target");
+  const auto refCell = xanadu::refCell(h.arena, h.core, target);
+
+  EXPECT_FALSE(h.arena.dimensionNamed(xanadu::cellRelocationDimension));
+  ASSERT_TRUE(h.core.findDimension(xanadu::cellRelocationDimension));
+  EXPECT_THAT(xanadu::markedRelocationSlots(h.arena),
+              ::testing::Contains(refCell));
+  EXPECT_THAT(xanadu::harvestRelocationTargets(h.arena),
+              ::testing::Contains(target));
+
+  xanadu::Store store;
+  const auto promoted =
+      zigzag::promote(store, store.latest(), h.arena, refCell, {},
+                      xanadu::harvestRelocationTargets(h.arena));
+  ASSERT_TRUE(promoted);
+  const auto twinOf = [&](const CellRef ref) -> std::optional<CellRef> {
+    const auto found = std::ranges::find(promoted->arena, ref);
+    if (found == promoted->arena.end()) return std::nullopt;
+    return promoted->cells[static_cast<std::size_t>(
+        std::distance(promoted->arena.begin(), found))];
+  };
+  const auto slotTwin   = twinOf(refCell);
+  const auto targetTwin = twinOf(target);
+  ASSERT_TRUE(slotTwin);
+  ASSERT_TRUE(targetTwin);
+  const auto version = store.setValue(
+      promoted->version, *slotTwin, xanadu::PrimediaSpan{},
+      xanadu::ValueKind::Int64,
+      std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(*targetTwin)));
+  const auto fold          = store.rebuildManifold(version);
+  const auto persistedSlot = fold.slot(*slotTwin);
+  ASSERT_TRUE(persistedSlot);
+  EXPECT_EQ(std::bit_cast<std::int64_t>(persistedSlot->valueBits),
+            static_cast<std::int64_t>(*targetTwin));
 }
 
 TEST(VortexCoreTest, ParameterPipelinesAlongDSpin) {

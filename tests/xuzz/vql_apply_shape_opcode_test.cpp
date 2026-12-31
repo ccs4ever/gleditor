@@ -718,7 +718,7 @@ TEST_F(VQLApplyShapeRunTimeTest, ThePathWalkersStepsAreChargedToo) {
   const auto one = handleOf("{ +d.mark: /+d.ref }");
   const auto two = handleOf("{ +d.mark2: /+d.ref/+d.ref }");
   std::vector<std::uint64_t> cycles;
-  for (const auto [subject, handle] :
+  for (const auto &[subject, handle] :
        {std::pair{set.cells[0], one}, std::pair{set.cells[3], two}}) {
     const auto [op, out] = mint(subject, handle);
     cycles.push_back(stepOp(op, out, 1000).cycles);

@@ -38,6 +38,11 @@
 
 namespace zigzag {
 
+/// The one structural dimension of the empty list: a nil term is a `[]` cell
+/// linked to itself along `d.nil`. Dedicated so ordinary `d.role` marks and
+/// user text cannot collide with it.
+inline constexpr std::string_view kNilDimension = "d.nil";
+
 /// Why two terms did not unify. The comments in unify() used to be the only
 /// record of which of these it was; a caller tracing a failed goal needs it.
 enum class UnifyFailure : std::uint8_t {
@@ -79,12 +84,14 @@ struct Vlog {
   /// without those term features, but when present they are real dimensions.
   Vlog(ArenaManifold &arena, DimRef cloneDim, DimRef grabDim, DimRef stepDim,
        DimRef varsDim, std::optional<DimRef> nameDim,
-       std::optional<DimRef> openDim, std::optional<DimRef> varNameDim)
+       std::optional<DimRef> openDim, std::optional<DimRef> varNameDim,
+       DimRef nilDimValue)
       : m(arena), clone(cloneDim), grab(grabDim), step(stepDim), vars(varsDim),
-        name(nameDim), open(openDim), varName(varNameDim) {
-    if (clone == noCell || grab == noCell || step == noCell || vars == noCell)
+        name(nameDim), open(openDim), varName(varNameDim), nilDim(nilDimValue) {
+    if (clone == noCell || grab == noCell || step == noCell || vars == noCell ||
+        nilDim == noCell)
       throw std::invalid_argument(
-          "Vlog requires clone, grab, step and vars dimensions");
+          "Vlog requires clone, grab, step, vars and nil dimensions");
     if ((name && *name == noCell) || (open && *open == noCell) ||
         (varName && *varName == noCell))
       throw std::invalid_argument(
@@ -106,6 +113,14 @@ struct Vlog {
   /// argument cell that is a variable would otherwise carry two meanings on
   /// one dimension: its field label and its own name.
   std::optional<DimRef> varName;
+  /// The structural rank of the empty list. A nil term is the cell `[]` linked
+  /// to itself on this rank: a user string "[]" has the same text but no such
+  /// link, and a cons tail may therefore be checked without rendering. This
+  /// is the dedicated `d.nil` dimension, never the general `d.role`
+  /// classification rank: an arbitrary cell with only a role self-link is not
+  /// nil. The core passes its stable d.nil; Vlog::over() ensures the same
+  /// named dimension for standalone use.
+  DimRef nilDim;
   /// How an evaluated lazy value names its value (vortex/lazy_value.hpp):
   /// the dimension its memo is on, and the scalar that says it has one. With
   /// it set, deref() reads through such a value, so nothing that walks a term
@@ -127,10 +142,20 @@ struct Vlog {
   CellRef makeVar();
 
   /// A term whose functor reads as @p functor and whose arguments are @p args,
-  /// chained on the Inputs Wing.
+  /// chained on the Inputs Wing. The structural nil `[]` is the one zero-
+  /// argument term that carries the nil role marker; a string cell "[]" does
+  /// not.
   CellRef makeTerm(std::string_view functor,
                    std::initializer_list<CellRef> args);
   CellRef makeTerm(std::string_view functor, std::span<const CellRef> args);
+
+  /// A fresh structural nil: a cell reading `[]` linked to itself on nilRole.
+  /// Cons-list constructors use this as their tail instead of the canonical
+  /// VM empty cell, which belongs to one arena's epoch.
+  [[nodiscard]] CellRef makeNil();
+  /// Whether @p ref dereferences to the structural nil. A bare cell reading
+  /// `[]` is not nil.
+  [[nodiscard]] bool isNil(CellRef ref) const noexcept;
 
   /// A term whose arguments may be named. A named argument is an argument
   /// cell carrying a +d.name link to a cell reading the field; the shape of

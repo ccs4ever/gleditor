@@ -341,9 +341,14 @@ void DeviceVK::createLogicalDevice() {
   // MoltenVK device does and no conformant driver ever does, so this is a
   // per-device check rather than a platform one, the same as the instance
   // extension above.
-  if (deviceExtensionAvailable(physicalDevice,
-                               VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
-    deviceExtensions.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+  //
+  // The name is spelled out rather than taken from
+  // VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME: Arch's Vulkan 1.4.370 headers
+  // do not declare that macro here, while the extension's registered name is
+  // fixed.
+  constexpr const char *kPortabilitySubset = "VK_KHR_portability_subset";
+  if (deviceExtensionAvailable(physicalDevice, kPortabilitySubset)) {
+    deviceExtensions.push_back(kPortabilitySubset);
   }
 
   // Without independentBlend every colour attachment of a pipeline must carry

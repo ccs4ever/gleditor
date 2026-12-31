@@ -21,7 +21,9 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX // libstdc++ on MinGW defines it already
 #define NOMINMAX
+#endif
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
@@ -30,6 +32,8 @@
 #include <unistd.h>
 #endif
 
+#include "common/xanadu/owner_only.hpp"
+#include "common/xanadu/spool_write.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::evidence {
@@ -308,7 +312,7 @@ void installStoreSnapshot(Store &store, const std::filesystem::path &directory,
     throw std::runtime_error("cannot create evidence save staging directory");
   }
   StagingDirectory cleanup{stage};
-  if (::chmod(stage.c_str(), S_IRWXU) != 0) {
+  if (!makeOwnerOnly(stage)) {
     throw std::runtime_error("cannot make evidence staging directory private");
   }
 
@@ -392,11 +396,11 @@ struct EvidenceCase::Impl {
   std::unique_ptr<Store> store;
   std::filesystem::path directory;
   MicroversionId head;
-  CellRef root{zigzag::noCell};
+  std::optional<CellRef> root;
   mutable std::optional<zigzag::Manifold> folded;
   mutable MicroversionId foldedAt;
   std::unordered_map<CellRef, Metadata> metadata;
-  std::map<std::pair<CellRef, std::string>, CellRef> rankTails;
+  std::map<std::pair<CellRef, std::string>, std::optional<CellRef>> rankTails;
   std::map<std::string, DimRef> dimensions;
 
   [[nodiscard]] DimRef dim(const std::string_view name) const {
@@ -487,16 +491,17 @@ struct EvidenceCase::Impl {
                   const std::string_view sequenceDimension,
                   const CellRef item) {
     auto &tail = rankTails[{anchor, std::string(dimension)}];
-    if (tail == zigzag::noCell) {
+    if (!tail) {
       link(anchor, dimension, item);
     } else {
-      link(tail, sequenceDimension, item);
+      link(*tail, sequenceDimension, item);
     }
     tail = item;
   }
 
   [[nodiscard]] CellRef makeRecordCell(const std::string_view value) {
-    const auto span = permascroll->append(value);
+    const auto span =
+        requireSpoolWrite(permascroll->append(value), "append evidence");
     return appendSpanCell(span);
   }
 
@@ -642,7 +647,7 @@ struct EvidenceCase::Impl {
                                 propertyText(attr, attributeValueDimension));
     }
     if (result.attributes.contains("parent-id")) {
-      CellRef owner     = zigzag::noCell;
+      CellRef owner{};
       const auto &value = result.attributes.at("parent-id");
       const auto [end, error] =
           std::from_chars(value.data(), value.data() + value.size(), owner);
@@ -821,14 +826,14 @@ void EvidenceCase::create(const std::filesystem::path &path,
   impl_->ownerLock = acquireOwnerLock(path);
   try {
     std::filesystem::create_directories(path);
-    if (::chmod(path.c_str(), S_IRWXU) != 0) {
+    if (!makeOwnerOnly(path)) {
       throw std::runtime_error("cannot make evidence case directory private");
     }
     impl_->store = std::make_unique<Store>(impl_->permascroll);
     impl_->head  = impl_->store->sliceGenesis(MicroversionId{}, "evidence");
     impl_->ensureDimensions();
     impl_->root = impl_->makeRecord("case", "evidence-case", schemaVersion);
-    impl_->putAttribute(impl_->root, "title", title);
+    impl_->putAttribute(*impl_->root, "title", title);
     impl_->advanceTo(impl_->store->latest());
     impl_->folded    = impl_->store->rebuildManifold(impl_->head);
     impl_->foldedAt  = impl_->head;
@@ -842,7 +847,7 @@ void EvidenceCase::create(const std::filesystem::path &path,
     impl_->metadata.clear();
     impl_->rankTails.clear();
     impl_->dimensions.clear();
-    impl_->root = zigzag::noCell;
+    impl_->root.reset();
     std::error_code ignored;
     if (pathExisted) {
       std::filesystem::remove(path / "ops.nodes", ignored);
@@ -861,7 +866,7 @@ void EvidenceCase::open(const std::filesystem::path &path) {
   }
   impl_->ownerLock = acquireOwnerLock(path);
   try {
-    if (::chmod(path.c_str(), S_IRWXU) != 0) {
+    if (!makeOwnerOnly(path)) {
       throw std::runtime_error(
           "cannot enforce private evidence case permissions");
     }
@@ -879,7 +884,7 @@ void EvidenceCase::open(const std::filesystem::path &path) {
     impl_->metadata.clear();
     impl_->rankTails.clear();
     impl_->dimensions.clear();
-    impl_->root = zigzag::noCell;
+    impl_->root.reset();
     throw;
   }
 }
@@ -894,15 +899,15 @@ void EvidenceCase::close() {
   impl_->rankTails.clear();
   impl_->folded.reset();
   impl_->foldedAt = {};
-  impl_->root     = zigzag::noCell;
-  impl_->head     = {};
+  impl_->root.reset();
+  impl_->head = {};
   impl_->directory.clear();
 }
 
 void EvidenceCase::save() {
   if (!impl_->store) throw std::logic_error("evidence case is not open");
   impl_->advanceTo(impl_->store->latest());
-  if (::chmod(impl_->directory.c_str(), S_IRWXU) != 0) {
+  if (!makeOwnerOnly(impl_->directory)) {
     throw std::runtime_error(
         "cannot enforce private evidence case permissions");
   }
@@ -919,7 +924,7 @@ bool EvidenceCase::isOpen() const { return static_cast<bool>(impl_->store); }
 
 std::string EvidenceCase::title() const {
   if (!impl_->store) return {};
-  const auto root = impl_->readRecord(impl_->root);
+  const auto root = impl_->readRecord(*impl_->root);
   return root.attributes.at("title");
 }
 
@@ -1061,8 +1066,8 @@ RecordId EvidenceCase::addSource(const Source &source) {
       throw std::invalid_argument("evidence source names must be unique");
     }
   }
-  const auto id =
-      impl_->makeRecord("connection", source.name, source.locator, impl_->root);
+  const auto id = impl_->makeRecord("connection", source.name, source.locator,
+                                    *impl_->root);
   impl_->putAttribute(id, "source-kind",
                       source.kind == SourceKind::Rest ? "rest" : "sqlite");
   impl_->putAttribute(id, "query", source.query);
@@ -1205,7 +1210,7 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
                           capture.columns[i].declaredType, observation);
     impl_->putAttribute(field, "schema-edition", schemaEdition);
     impl_->putAttribute(field, "column-index", std::to_string(i));
-    CellRef fieldIdentity = zigzag::noCell;
+    std::optional<CellRef> fieldIdentity;
     for (const auto candidate : impl_->rank(sourceId, childrenDimension)) {
       const auto candidateRecord = impl_->readRecord(candidate);
       if (candidateRecord.kind == "field-identity" &&
@@ -1216,14 +1221,14 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
         break;
       }
     }
-    if (fieldIdentity == zigzag::noCell) {
+    if (!fieldIdentity) {
       fieldIdentity =
           impl_->makeRecord("field-identity", capture.columns[i].name,
                             capture.columns[i].declaredType, sourceId);
-      impl_->putAttribute(fieldIdentity, "schema-edition", schemaEdition);
-      impl_->putAttribute(fieldIdentity, "column-index", std::to_string(i));
+      impl_->putAttribute(*fieldIdentity, "schema-edition", schemaEdition);
+      impl_->putAttribute(*fieldIdentity, "column-index", std::to_string(i));
     }
-    impl_->linkReference(field, fieldIdentityDimension, fieldIdentity,
+    impl_->linkReference(field, fieldIdentityDimension, *fieldIdentity,
                          "field identity");
   }
 
@@ -1293,11 +1298,11 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
       const bool missing = column >= row.values.size();
       const CapturedValue missingValue{.storage = StorageClass::Null,
                                        .value   = std::monostate{}};
-      const auto &value         = missing ? missingValue : row.values[column];
-      const auto columnName     = column < capture.columns.size()
-                                      ? capture.columns[column].name
-                                      : "column-" + std::to_string(column);
-      CellRef field             = zigzag::noCell;
+      const auto &value     = missing ? missingValue : row.values[column];
+      const auto columnName = column < capture.columns.size()
+                                  ? capture.columns[column].name
+                                  : "column-" + std::to_string(column);
+      std::optional<CellRef> field;
       const auto existingFields = impl_->rank(observation, childrenDimension);
       for (const auto candidate : existingFields) {
         const auto candidateRecord = impl_->readRecord(candidate);
@@ -1309,11 +1314,11 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
           break;
         }
       }
-      if (field == zigzag::noCell) {
+      if (!field) {
         throw std::runtime_error("capture row exceeds its schema columns");
       }
       std::string rendered = missing ? "<missing>" : displayValue(value);
-      CellRef cell         = zigzag::noCell;
+      CellRef cell;
       if (value.storage == StorageClass::Integer &&
           std::holds_alternative<std::int64_t>(value.value)) {
         const auto scalar = std::get<std::int64_t>(value.value);
@@ -1327,7 +1332,8 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
       } else if (value.storage == StorageClass::Blob &&
                  std::holds_alternative<Binary>(value.value)) {
         const auto bytes = std::get<Binary>(value.value).bytes;
-        const auto span  = impl_->permascroll->append(bytes);
+        const auto span  = requireSpoolWrite(impl_->permascroll->append(bytes),
+                                             "append evidence blob");
         cell             = impl_->appendSpanCell(span);
       } else {
         const auto raw =
@@ -1340,10 +1346,10 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
       }
       const auto valueRecord =
           impl_->makeRecord("value", columnName, {}, rowRecord);
-      impl_->linkReference(valueRecord, targetDimension, field,
+      impl_->linkReference(valueRecord, targetDimension, *field,
                            "field occurrence");
       const auto identityField =
-          impl_->referenceTarget(field, fieldIdentityDimension);
+          impl_->referenceTarget(*field, fieldIdentityDimension);
       if (identityField) {
         impl_->linkReference(valueRecord, fieldIdentityDimension,
                              *identityField, "field identity");
@@ -1380,7 +1386,8 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
                                       : "http-entity-body");
     impl_->putAttribute(pageRecord, "redacted",
                         page.redacted ? "true" : "false");
-    const auto span = impl_->permascroll->append(page.body);
+    const auto span = requireSpoolWrite(impl_->permascroll->append(page.body),
+                                        "append evidence page");
     const auto body = impl_->appendSpanCell(span);
     impl_->link(pageRecord, bodyDimension, body);
   }
@@ -1395,7 +1402,7 @@ RecordId EvidenceCase::annotate(const RecordId target,
   const auto targetRecord = impl_->readRecord(target);
   const auto selected =
       span ? impl_->selectionSpans(target, *span) : std::vector<PrimediaSpan>{};
-  const auto noteId = impl_->makeRecord("note", "note", note, impl_->root);
+  const auto noteId = impl_->makeRecord("note", "note", note, *impl_->root);
   impl_->linkReference(noteId, targetDimension, target, "annotation target");
   if (span) {
     const auto quote =
@@ -1685,8 +1692,7 @@ void EvidenceCase::exportSelection(
   std::unordered_set<CellRef> closure;
   std::unordered_set<CellRef> shallowRecords;
   const auto appendClosure = [&](auto &&self, const CellRef id) -> void {
-    if (id == zigzag::noCell || !sourceFold.contains(id) ||
-        !closure.insert(id).second) {
+    if (!sourceFold.contains(id) || !closure.insert(id).second) {
       return;
     }
     for (const auto child : impl_->rank(id, childrenDimension)) {
@@ -1715,7 +1721,7 @@ void EvidenceCase::exportSelection(
   const auto appendShallowRecord = [&](const CellRef id,
                                        const auto &allowedAttributes,
                                        const auto &allowedReferences) {
-    if (id == zigzag::noCell || !sourceFold.contains(id)) return;
+    if (!sourceFold.contains(id)) return;
     shallowRecords.insert(id);
     closure.insert(id);
     for (const auto relation : {kindDimension, labelDimension}) {
@@ -1877,7 +1883,7 @@ void EvidenceCase::exportSelection(
   }
   std::string manifest =
       "selected evidence; source-document=" + impl_->store->documentId().str() +
-      "; case-root=" + std::to_string(impl_->root) + "; selected=";
+      "; case-root=" + std::to_string(*impl_->root) + "; selected=";
   for (const auto id : selected) manifest += std::to_string(id) + ",";
   if (!shallowQueryRuns.empty()) {
     manifest +=
@@ -1964,11 +1970,11 @@ void EvidenceCase::exportSelection(
           name == quoteItemsDimension || name == quoteSequenceDimension) {
         continue;
       }
-      if (edge.pos != zigzag::noCell && mapped.contains(edge.pos)) {
+      if (mapped.contains(edge.pos)) {
         outHead = output.setLink(outHead, from, dim->second, DimVector::POS,
                                  mapped.at(edge.pos));
       }
-      if (edge.neg != zigzag::noCell && mapped.contains(edge.neg)) {
+      if (mapped.contains(edge.neg)) {
         outHead = output.setLink(outHead, from, dim->second, DimVector::NEG,
                                  mapped.at(edge.neg));
       }
@@ -2022,7 +2028,7 @@ void EvidenceCase::exportSelection(
     if (!recordSet.contains(id)) continue;
     const auto record = impl_->readRecord(id);
     if (record.kind == "reference") {
-      CellRef oldTarget = zigzag::noCell;
+      CellRef oldTarget{};
       const auto [end, error] =
           std::from_chars(record.text.data(),
                           record.text.data() + record.text.size(), oldTarget);
@@ -2059,7 +2065,7 @@ void EvidenceCase::exportSelection(
     throw std::runtime_error("evidence export destination is not empty");
   }
   std::filesystem::create_directories(destination);
-  if (::chmod(destination.c_str(), S_IRWXU) != 0) {
+  if (!makeOwnerOnly(destination)) {
     throw std::runtime_error("cannot make evidence export private");
   }
   output.save(destination.string());

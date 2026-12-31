@@ -37,7 +37,7 @@ bool carriesViewMarker(const zigzag::ArenaManifold &arena, const CellRef cell) {
   if (!arena.contains(cell)) return false;
   return std::ranges::any_of(
       arena.dimensionsOf(cell), [&](const zigzag::DimLink &link) {
-        return (link.pos != zigzag::noCell || link.neg != zigzag::noCell) &&
+        return (zigzag::present(link.pos) || zigzag::present(link.neg)) &&
                arena.textOf(link.dim) == viewMarkerDimension;
       });
 }
@@ -47,7 +47,7 @@ bool carriesShapeMarker(const zigzag::ArenaManifold &arena,
   if (!arena.contains(cell)) return false;
   return std::ranges::any_of(
       arena.dimensionsOf(cell), [&](const zigzag::DimLink &link) {
-        return (link.pos != zigzag::noCell || link.neg != zigzag::noCell) &&
+        return (zigzag::present(link.pos) || zigzag::present(link.neg)) &&
                arena.textOf(link.dim) == shapeMarkerDimension;
       });
 }

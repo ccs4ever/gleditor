@@ -105,8 +105,8 @@ validateFrameSpec(const VortexVM &vm, const FrameDescriptorSpec &spec) {
   std::unordered_set<CellRef> locals;
   locals.reserve(spec.locals.size());
   for (const auto local : spec.locals) {
-    if (local == noCell || !arena.contains(local) ||
-        !locals.insert(local).second || isInstruction(vm, local))
+    if (!arena.contains(local) || !locals.insert(local).second ||
+        isInstruction(vm, local))
       return fail("frame descriptor locals must be unique non-opcode cells");
   }
   const auto validPorts = [&locals](const std::vector<FramePort> &ports) {

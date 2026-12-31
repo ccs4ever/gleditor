@@ -6,6 +6,7 @@
 #define COMMON_XANADU_VQL_AST_HPP
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,7 +22,44 @@
 
 namespace xanadu::vql {
 
-using RangeClamp = zigzag::vortex::RangeClamp;
+/// The `[start, end]` window a VQL step writes. VQL counts from 1 and from -1
+/// at the end; the Vortex path cells count from 0 (vortex/range_clamp.hpp), so
+/// the two conversions below are the one place the base changes.
+struct RangeClamp {
+  std::int64_t start{1};
+  std::optional<std::int64_t> end{std::nullopt};
+};
+
+namespace detail {
+/// One written bound as a path cell holds it: a place from 1 becomes one from
+/// 0; a place counted from the end, and the 0 the clamp already read as the
+/// first, stay.
+[[nodiscard]] constexpr std::int64_t toCellBound(const std::int64_t bound) {
+  return bound > 0 ? bound - 1 : bound < 0 ? bound : 0;
+}
+/// One path cell bound as VQL writes it.
+[[nodiscard]] constexpr std::int64_t fromCellBound(const std::int64_t bound) {
+  return bound >= 0 && bound < std::numeric_limits<std::int64_t>::max()
+             ? bound + 1
+             : bound;
+}
+} // namespace detail
+
+/// @p clamp as the 0-based clamp a path cell holds.
+[[nodiscard]] constexpr zigzag::vortex::RangeClamp
+toCellClamp(const RangeClamp &clamp) {
+  return {.start = detail::toCellBound(clamp.start),
+          .end   = clamp.end ? std::optional{detail::toCellBound(*clamp.end)}
+                             : std::nullopt};
+}
+
+/// A path cell's 0-based @p clamp as VQL writes it.
+[[nodiscard]] constexpr RangeClamp
+fromCellClamp(const zigzag::vortex::RangeClamp &clamp) {
+  return {.start = detail::fromCellBound(clamp.start),
+          .end   = clamp.end ? std::optional{detail::fromCellBound(*clamp.end)}
+                             : std::nullopt};
+}
 
 // -- Enums -------------------------------------------------------------------
 

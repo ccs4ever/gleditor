@@ -54,6 +54,8 @@ struct ResolvedLink;
 
 namespace zigzag::vortex::logic {
 
+class ClauseIndexCache;
+
 /// The text VortexStdLib::solve has always thrown; stubs extend it with the
 /// card that owes the form, never replace it.
 inline constexpr std::string_view kLogicUnavailable =
@@ -279,6 +281,11 @@ struct CompileContext {
   /// when this core has a dimension for lazy values, so a program on a core
   /// where nothing is lazy compiles exactly as it always did.
   bool lazy{false};
+  /// The program's clauses of each predicate and their first-argument indexes
+  /// (logic_clause_index.hpp). A context makes its own on first use; a module
+  /// instance hands every context of it the same one, so a query does not walk
+  /// the clauses again.
+  mutable std::shared_ptr<ClauseIndexCache> clauseCache;
 };
 
 /// Forward-emission cursor. Empty until the first op is appended.
@@ -652,6 +659,23 @@ predicateOrigin(const CompileContext &ctx, const PredicateKey &key,
 [[nodiscard]] std::vector<CellRef> goalsOfClauses(const CompileContext &ctx,
                                                   const PredicateKey &key,
                                                   PredicateOrigin origin);
+
+/// The program's clauses of @p key in clause order, remembered in
+/// ctx.clauseCache.
+[[nodiscard]] const std::vector<CellRef> &
+programClauses(const CompileContext &ctx, const PredicateKey &key);
+
+/// Emits the body of @p key's frame as a first-argument index over
+/// @p clauses (programClauses), when there are enough of them and not too many
+/// need compiling (logic_clause_index.cpp). False, with nothing emitted, when
+/// the predicate keeps its retry chain.
+[[nodiscard]] bool emitIndexedClauses(CompileContext &ctx, FrameScope &scope,
+                                      Chain &chain, const PredicateKey &key,
+                                      const std::vector<CellRef> &clauses);
+
+/// Connects the first-argument indexes of ctx.clauseCache to the VM's relation
+/// hook. Called by installRelationProvider.
+void installClauseIndexes(CompileContext &ctx);
 
 /// Emits `InvokeFrame descriptor, args...` for @p goal, compiling the
 /// predicate's frame first if it is not in ctx.frames.

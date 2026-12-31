@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -100,15 +101,16 @@ protected:
          axis      = below(arena, *axis, "d.mesh.axes"))
       if (const auto dim = below(arena, *axis, "d.mesh.axis"))
         axes.emplace_back(arena.textOf(*dim));
-    const auto walk = [&](this const auto &self, const CellRef first,
-                          const std::size_t axis) -> void {
+    std::function<void(CellRef, std::size_t)> walk;
+    walk = [&](const CellRef first, const std::size_t axis) -> void {
       if (axis == axes.size()) {
-        out += (out.empty() ? "" : " ") + shown(arena, first);
+        if (!out.empty()) out += ' ';
+        out += shown(arena, first);
         return;
       }
       for (std::optional<CellRef> item = first; item;
            item                        = below(arena, *item, axes[axis]))
-        self(*item, axis + 1);
+        walk(*item, axis + 1);
     };
     for (const CellRef cell : *cells) walk(cell, 0);
     return out;

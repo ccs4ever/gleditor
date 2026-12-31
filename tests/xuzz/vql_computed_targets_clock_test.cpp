@@ -170,8 +170,9 @@ std::optional<std::int64_t> checkTimestamp(zigzag::ArenaManifold &arena,
     return std::nullopt;
   }
   EXPECT_TRUE(std::holds_alternative<std::string>(*scalar));
-  if (const auto *value = std::get_if<std::string>(&*scalar))
+  if (const auto *value = std::get_if<std::string>(&*scalar)) {
     EXPECT_EQ(*value, text);
+  }
   EXPECT_FALSE(arena.asInt64(*master));
   return nanos;
 }

@@ -30,7 +30,6 @@ using zigzag::vortex::CellValue;
 std::string shown(const Value &value) {
   if (const auto *n = std::get_if<std::int64_t>(&value))
     return std::to_string(*n);
-  if (const auto *b = std::get_if<bool>(&value)) return *b ? "true" : "false";
   if (const auto *text = std::get_if<std::string>(&value))
     return '"' + *text + '"';
   return "(unset)";
@@ -39,7 +38,7 @@ std::string shown(const Value &value) {
 std::optional<Value> valueOf(const std::optional<CellValue> &cell) {
   if (!cell) return Value{};
   if (const auto *n = std::get_if<std::int64_t>(&*cell)) return Value{*n};
-  if (const auto *b = std::get_if<bool>(&*cell)) return Value{*b};
+  if (std::holds_alternative<zigzag::vortex::Absent>(*cell)) return Value{};
   if (const auto *text = std::get_if<std::string>(&*cell)) return Value{*text};
   return std::nullopt;
 }
@@ -323,8 +322,7 @@ bool smaller(const Node &program, const Way &way,
     node             = {.kind  = Kind::Literal,
                         .type  = part.type,
                         .value = part.type == Type::Str ? Value{std::string{"a"}}
-                                 : part.type == Type::Bool ? Value{true}
-                                                           : Value{std::int64_t{1}},
+                                                        : Value{std::int64_t{1}},
                         .label = label};
     if (offer(std::move(plain))) return true;
   }

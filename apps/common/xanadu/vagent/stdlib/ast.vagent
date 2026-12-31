@@ -1,0 +1,164 @@
+module std:compiler:ast
+
+// Classifiers over the canonical R1 AST vocabulary — the 86 kind tags of
+// kR1AstKinds (r1_ast.hpp:13–109). The previous revision used invented
+// tags (lit.cell, lit.record, dot, scan, decl.method, decl.param,
+// decl.behavior_use); every arm below is an oracle tag.
+agent AstClassifier {
+  def is_literal(kind: Str) {
+    kind == ("lit.int" | "lit.float" | "lit.str" | "lit.unit" |
+             "lit.microversion" | "lit.duration")
+  }
+
+  // Expression-position kinds: everything except declarations, patterns,
+  // match arms and the structural program/import/param/plan.arm/contract/
+  // goalclause nodes.
+  def is_expr(kind: Str) {
+    kind == ("lit.int" | "lit.float" | "lit.str" | "lit.unit" |
+             "lit.microversion" | "lit.duration" | "ident" | "unary" |
+             "binary" | "assign" | "call" | "field" | "let" | "if" | "block" |
+             "list" | "cells" | "record" | "term" | "map" | "tuple" | "range" |
+             "index" | "match" | "while" | "for" | "for.believes" | "return" |
+             "fail" | "yield" | "consume" | "emit" | "tell" | "untell" |
+             "believe" | "forget" | "revise" | "spawn" | "adopt" | "achieve" |
+             "ask" | "await.term" | "await.event" | "drop" | "install" |
+             "uninstall" | "mount" | "unmount" | "stop" | "terminate" |
+             "splice" | "static" | "believes" | "findall" | "code")
+  }
+
+  // Statement-position kinds: `let` plus the statement/verb section of
+  // kR1AstKinds. `var` is not a kind — fields are decl.field.
+  def is_stmt(kind: Str) {
+    kind == ("let" | "return" | "fail" | "yield" | "consume" | "emit" |
+             "tell" | "untell" | "believe" | "forget" | "revise" | "spawn" |
+             "adopt" | "achieve" | "ask" | "await.term" | "await.event" |
+             "drop" | "install" | "uninstall" | "mount" | "unmount" | "stop" |
+             "terminate")
+  }
+
+  // Exactly the 19 decl.* kinds — program/import are structural nodes,
+  // not declarations.
+  def is_decl(kind: Str) {
+    kind == ("decl.agent" | "decl.event" | "decl.record" | "decl.predicate" |
+             "decl.question" | "decl.capacity" | "decl.skill" |
+             "decl.behavior" | "decl.goal" | "decl.plan" | "decl.fn" |
+             "decl.answer" | "decl.handler" | "decl.field" | "decl.uses" |
+             "decl.install" | "decl.behavioruse" | "decl.belief" |
+             "decl.lifecycle")
+  }
+
+  def is_control_flow(kind: Str) {
+    kind == ("if" | "while" | "for" | "for.believes" | "match" | "return" |
+             "fail")
+  }
+
+  // Metaprogramming forms: static/splice evaluation and code literals.
+  // "scan" was never a kind — scan expressions lower through std:goal.
+  def is_meta_expr(kind: Str) {
+    kind == ("static" | "splice" | "code")
+  }
+
+  // Nodes whose semantics is holding a ranked set of children: the
+  // program/block spine, member-bearing declarations, and the named-field
+  // container expressions.
+  def is_container_node(kind: Str) {
+    kind == ("program" | "block" | "decl.agent" | "decl.behavior" |
+             "decl.skill" | "decl.capacity" | "decl.record" | "record" |
+             "term" | "map")
+  }
+
+  // Ordinals are the kR1AstKinds array indices (r1_ast.hpp:13–109);
+  // unknown tags yield -1, the scaffold's existing unknown marker.
+  def kind_tag_id(kind: Str): Int {
+    match kind with {
+      "lit.int" => 0
+      "lit.float" => 1
+      "lit.str" => 2
+      "lit.unit" => 3
+      "lit.microversion" => 4
+      "lit.duration" => 5
+      "ident" => 6
+      "unary" => 7
+      "binary" => 8
+      "assign" => 9
+      "call" => 10
+      "field" => 11
+      "let" => 12
+      "if" => 13
+      "block" => 14
+      "list" => 15
+      "cells" => 16
+      "record" => 17
+      "term" => 18
+      "map" => 19
+      "tuple" => 20
+      "range" => 21
+      "index" => 22
+      "match" => 23
+      "match.arm" => 24
+      "while" => 25
+      "for" => 26
+      "for.believes" => 27
+      "return" => 28
+      "fail" => 29
+      "yield" => 30
+      "consume" => 31
+      "emit" => 32
+      "tell" => 33
+      "untell" => 34
+      "believe" => 35
+      "forget" => 36
+      "revise" => 37
+      "spawn" => 38
+      "adopt" => 39
+      "achieve" => 40
+      "ask" => 41
+      "await.term" => 42
+      "await.event" => 43
+      "drop" => 44
+      "install" => 45
+      "uninstall" => 46
+      "mount" => 47
+      "unmount" => 48
+      "stop" => 49
+      "terminate" => 50
+      "splice" => 51
+      "static" => 52
+      "believes" => 53
+      "findall" => 54
+      "code" => 55
+      "pattern.tuple" => 56
+      "pattern.list" => 57
+      "pattern.record" => 58
+      "pattern.wildcard" => 59
+      "pattern.ctor" => 60
+      "decl.agent" => 61
+      "decl.event" => 62
+      "decl.record" => 63
+      "decl.predicate" => 64
+      "decl.question" => 65
+      "decl.capacity" => 66
+      "decl.skill" => 67
+      "decl.behavior" => 68
+      "decl.goal" => 69
+      "decl.plan" => 70
+      "decl.fn" => 71
+      "decl.answer" => 72
+      "decl.handler" => 73
+      "decl.field" => 74
+      "decl.uses" => 75
+      "decl.install" => 76
+      "decl.behavioruse" => 77
+      "decl.belief" => 78
+      "decl.lifecycle" => 79
+      "program" => 80
+      "import" => 81
+      "param" => 82
+      "plan.arm" => 83
+      "contract" => 84
+      "goalclause" => 85
+      _ => -1
+    }
+  }
+
+}

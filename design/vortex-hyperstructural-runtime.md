@@ -1136,7 +1136,7 @@ section specifies:
    | `open(shape)`, `exact(shape)`                           | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
    | `dimension(dim)`                                        | the dimension's own cell                                              |                           |
    | `step(dim)`                                             | a path of one step                                                    | `/+d.x`                   |
-   | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 1                      | `/+d.x[2]`, `/+d.x[2, 3]` |
+   | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 0 (VQL writes from 1)  | `/+d.x[2]`, `/+d.x[2, 3]` |
    | `join(path, path)`                                      | the path of the steps of both; a dimension is one step                | `/+d.x/+d.y`              |
    | `holds(cell, shape)`                                    | whether the cell has the shape                                        | `[$s]`                    |
    | `select(cells, shape)`                                  | those of the cells that have it                                       | `$cells[$s]`              |
@@ -1213,11 +1213,11 @@ section specifies:
    The rules are `+d.x`, `-d.x` and `~d.x` (a link that way, or either way), `!d.x` (no link), `*`
    and `!*`, `+d.x: v` (a link to a value, a shape or a path's end) and `+d.x ?: v` (what `apply`
    links where there is nothing). An expression that is no rule is a shape whose rules are added, so
-   `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. `d.x <=> d.y` is a pivot and `+d.x := f` a
-   computed dimension. They are for a view: elsewhere a pivot is refused, and a computed rule stands
-   for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links it. In
-   the shape of a neighbour, `f` is asked of the neighbour.
-   What follows `:=` is a function of the cell, or a literal value:
+   `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. `d.x <=> d.y` is a pivot and `+d.x := f`
+   a computed dimension. They are for a view: elsewhere a pivot is refused, and a computed rule
+   stands for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links
+   it. In the shape of a neighbour, `f` is asked of the neighbour. What follows `:=` is a function
+   of the cell, or a literal value:
 
    | Language | A view, with `total` a function of the program                   |
    | -------- | ---------------------------------------------------------------- |

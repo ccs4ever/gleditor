@@ -8,11 +8,14 @@
 #include <array>
 #include <bit>
 #include <format>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "common/xanadu/publication.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
@@ -107,15 +110,10 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // else discovered: R12's fiat reads home and dimsDim off the band's
   // first two positions, and the d.dims rank is the one rank promote's
   // discovery walk skips outright.
-  const auto dimNamed = [&](std::string_view name) {
-    for (const auto dim : arena.dimensions())
-      if (arena.textOf(dim) == name) return dim;
-    return zigzag::DimRef{zigzag::noCell};
-  };
-  const auto dimsDim = dimNamed("d.dims");
+  const auto dimsDim = findDimensionByName(arena, "d.dims");
 
   std::vector<zigzag::CellRef> extra;
-  if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
+  if (dimsDim) extra.push_back(*dimsDim);
 
   // An operand slot, a scope arm and an image-record op are reference cells
   // that no marker vouches for: promote is told, so it follows each to what it
@@ -125,10 +123,12 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // not every handle the arena holds.
   const auto slots =
       zigzag::vortex::abi::collectVouchList(arena, programRoot, extra);
-  auto promoted = zigzag::promote(
-      lineage, lineage.latest(), arena, programRoot,
-      zigzag::PromotionBudget{.keepsTexts = true, .relocatedHandles = slots},
-      extra);
+  auto promoted =
+      zigzag::promote(lineage, lineage.latest(), arena, programRoot,
+                      zigzag::PromotionBudget{.maxOps     = kProgramImageCells,
+                                              .keepsTexts = true,
+                                              .relocatedHandles = slots},
+                      extra);
   if (!promoted) {
     return std::unexpected("seedProgramImage: " +
                            zigzag::toString(promoted.error()));
@@ -241,7 +241,7 @@ fileDimensionNames(Store &lineage, MicroversionId head,
 
 std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
-               const std::uint32_t imageExtent) {
+               const std::uint32_t imageExtent, const std::uint32_t maxOps) {
   // The store's shape before anything is promoted: an agent written in an
   // older shape must not have its old-shape records carried into the next
   // fold and only then refused. runGenesis checks the same version on the
@@ -269,9 +269,22 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   //    at or below the image band — are verb-replayed writes genesis
   //    re-derives; seeding them would promote the installed copy the
   //    replay then re-mints.
+  const auto homeCell = lineage.homeCell();
+  std::unordered_set<CellRef> baseDims;
+  if (arena.base() != nullptr) {
+    for (const auto dim : arena.base()->dimensions()) {
+      baseDims.insert(dim);
+    }
+  }
   std::vector<CellRef> durable;
   for (const CellRef ref : arena.shadowOrder()) {
-    if (!zigzag::isEphemeral(ref) && ref > imageExtent) {
+    // `home` and filed dimension cells on `d.dims` host VM-global ranks
+    // (d.stdlib, d.cursors, d.dirs, and stdlib's per-dim anchor ranks)
+    // re-derived on every fresh WorkerContext. Exclude them from state-side
+    // shadow seeds so neither `imageExtent == 0` nor session-filed dims
+    // above `imageExtent` pull VortexStdLib into promote().
+    if (!zigzag::isEphemeral(ref) && ref > imageExtent &&
+        (!homeCell || ref != *homeCell) && !baseDims.contains(ref)) {
       durable.push_back(ref);
     }
   }
@@ -283,6 +296,7 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
   budget.keepsTexts     = true;
+  budget.maxOps         = maxOps;
   budget.commitShadowed = commitPolicy;
   // The same vouching for every operand slot the agent's walk meets: the
   // collector from the agent and its durable shadows. This promote is the

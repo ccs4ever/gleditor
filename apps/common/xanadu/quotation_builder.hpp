@@ -56,7 +56,7 @@ struct QuotationBuilderConfig {
  * @brief A single previewed cell within the quotation answer set.
  */
 struct PreviewCell {
-  zigzag::CellRef foreignCell{zigzag::noCell};
+  zigzag::CellRef foreignCell;
   std::string text;
   std::string role;
   ExternOpRef birthRef;

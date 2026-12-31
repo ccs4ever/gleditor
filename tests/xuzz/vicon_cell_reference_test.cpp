@@ -71,7 +71,7 @@ struct Harness {
       core.bindInput(prod, zero);
       core.bindInput(prod, negOne);
       core.bindInput(prod, value);
-      core.bindInput(suspend, stdlib.goalHaltOp());
+      core.bindInput(suspend, stdlib.goalHaltOp().value());
       EXPECT_TRUE(arena.link(prod, core.dims().spin, DimVector::POS, suspend));
       return prod;
     };

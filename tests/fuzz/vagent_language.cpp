@@ -54,19 +54,22 @@ enum class Feature : std::uint8_t {
   BareSkillCalls,
   OwnDefsInSkills,
   Recursion,
+  Empties,
+  ComputedFields,
+  NestedVerbs,
+  VerbDefs,
   // The compiler refuses these today. They are rare, so that what refuses
   // them does not refuse most programs, and there, so that they are checked on
   // the day that it takes them.
   Returns,
-  ComputedFields,
-  NestedVerbs,
+  LoopVerbs,
 };
 constexpr auto kFirstRare = Feature::Returns;
-constexpr auto kFeatures  = static_cast<std::size_t>(Feature::NestedVerbs) + 1;
+constexpr auto kFeatures  = static_cast<std::size_t>(Feature::LoopVerbs) + 1;
 Node literal(Value value, std::string label = {}) {
   const auto type = std::holds_alternative<std::int64_t>(value)  ? Type::Int
                     : std::holds_alternative<std::string>(value) ? Type::Str
-                                                                 : Type::Bool;
+                                                                 : Type::Unit;
   return {.kind  = Kind::Literal,
           .type  = type,
           .value = std::move(value),
@@ -91,6 +94,9 @@ struct Callable {
   Type result{Type::Int};
   /// Whether it calls itself as often as its first argument says.
   bool counts{false};
+  /// Whether it has verbs, so that a call of it stands as a statement or as the
+  /// whole of a value.
+  bool acts{false};
 };
 
 /// What the code being made up can name.
@@ -101,7 +107,8 @@ struct Scope {
   std::vector<std::string> eventFields;
   /// Where a verb has a compiled form: a statement of a handler or a plan.
   bool verbs{false};
-  bool def{false}; ///< a def that has a result
+  bool def{false};
+  bool answers{false}; ///< a def that has a result
 };
 
 class Generator {
@@ -138,8 +145,6 @@ private:
     switch (type) {
     case Type::Str:
       return literal(Value{std::string{kTexts[choices_.below(kTexts.size())]}});
-    case Type::Bool:
-      return literal(Value{choices_.chance(50)});
     default:
       return integer(static_cast<std::int64_t>(choices_.below(10)));
     }
@@ -168,7 +173,7 @@ private:
   /// A value, which may have several results or none only where the program
   /// uses such things. The calls in it are those that @p scope has.
   Node value(const Scope &scope, const Type type, const int depth) {
-    if (depth <= 0 || type == Type::Bool) return leaf(scope, type);
+    if (depth <= 0) return leaf(scope, type);
     if (type == Type::Str) {
       if (choices_.chance(50)) return leaf(scope, type);
       return binary(Kind::Arithmetic, "++", value(scope, type, depth - 1),
@@ -196,10 +201,11 @@ private:
       if (!uses(Feature::Lists)) return leaf(scope, type);
       auto items      = list();
       const auto size = items.kids.size();
-      return binary(Kind::Index, "", std::move(items),
-                    integer(static_cast<std::int64_t>(choices_.below(
-                        size + (uses(Feature::Failure) ? 1 : 0)))),
-                    type);
+      return binary(
+          Kind::Index, "", std::move(items),
+          integer(static_cast<std::int64_t>(
+              1 + choices_.below(size + (uses(Feature::Failure) ? 1 : 0)))),
+          type);
     }
     case 6: {
       Node out{.kind = Kind::Static, .type = type};
@@ -231,6 +237,8 @@ private:
   /// A condition calls nothing, since what its calls do is undone.
   Node condition(Scope scope, const int depth) {
     scope.calls.clear();
+    if (uses(Feature::Empties) && has(scope, "e0") && choices_.chance(30))
+      return {.kind = Kind::Name, .name = "e0", .type = Type::Int};
     if (depth > 0 && choices_.chance(25)) {
       const auto kind =
           std::array{Kind::And, Kind::Or, Kind::Not}[choices_.below(3)];
@@ -246,17 +254,14 @@ private:
     }
     std::vector<Type> types{Type::Int};
     if (uses(Feature::Texts)) types.push_back(Type::Str);
-    if (!variablesOf(scope, Type::Bool, false).empty())
-      types.push_back(Type::Bool);
     return comparison(scope, pick(types));
   }
 
   Node comparison(const Scope &scope, const Type type) {
     static constexpr std::array kSigns{"==", "!=", "<", "<=", ">", ">="};
-    const auto sign = kSigns[choices_.below(type == Type::Bool ? 2 : 6)];
+    const auto sign = kSigns[choices_.below(kSigns.size())];
     auto right      = value(scope, type, 1);
-    if (type != Type::Bool && uses(Feature::Alternatives) &&
-        choices_.chance(40))
+    if (uses(Feature::Alternatives) && choices_.chance(40))
       right = binary(Kind::Either, "", std::move(right), constant(type), type);
     return binary(Kind::Compare, sign, leaf(scope, type), std::move(right));
   }
@@ -264,10 +269,18 @@ private:
   // -- Statements
   // ---------------------------------------------------------------
 
-  std::optional<Node> call(const Scope &scope, const Type result) {
+  static bool has(const Scope &scope, const std::string_view name) {
+    return std::ranges::contains(scope.variables, name, &Variable::name);
+  }
+
+  /// A call; @p whole if it is a statement or the whole of what one gives.
+  std::optional<Node> call(const Scope &scope, const Type result,
+                           const bool whole = false) {
     std::vector<const Callable *> known;
     for (const auto &callable : scope.calls)
-      if (callable.result == result) known.push_back(&callable);
+      if (callable.result == result &&
+          (!callable.acts || (whole && scope.verbs)))
+        known.push_back(&callable);
     if (known.empty()) return std::nullopt;
     const auto &callee = *pick(known);
     const bool skill   = !callee.capacity.empty();
@@ -291,14 +304,7 @@ private:
     Node out{.kind = Kind::Block};
     const auto count = 1 + choices_.below(most);
     for (std::size_t i = 0; i < count; ++i) {
-      auto made = statement(scope, depth);
-      // A verb ends the code before it, whose locals the code after it does
-      // not have.
-      if (isVerb(made) && !uses(Feature::NestedVerbs))
-        std::erase_if(scope.variables, [&](const Variable &variable) {
-          return variable.name.starts_with('v');
-        });
-      out.kids.push_back(std::move(made));
+      out.kids.push_back(statement(scope, depth));
     }
     if (scope.verbs && uses(Feature::Failure) && choices_.chance(15))
       out.kids.push_back({.kind = Kind::Fail});
@@ -316,12 +322,9 @@ private:
     return block;
   }
 
-  static bool isVerb(const Node &node) {
-    return node.kind >= Kind::Consume && node.kind <= Kind::Adopt;
-  }
-
-  Scope inner(Scope scope) const {
-    scope.verbs = scope.verbs && uses(Feature::NestedVerbs);
+  Scope inner(Scope scope, const bool loop) const {
+    scope.verbs =
+        scope.verbs && uses(loop ? Feature::LoopVerbs : Feature::NestedVerbs);
     return scope;
   }
 
@@ -334,18 +337,19 @@ private:
         return loop(scope, depth);
       Node out{.kind = Kind::If};
       out.kids.push_back(condition(scope, 1));
-      out.kids.push_back(unit(block(inner(scope), depth - 1, 2)));
+      out.kids.push_back(unit(block(inner(scope, false), depth - 1, 2)));
       if (choices_.chance(50))
-        out.kids.push_back(unit(block(inner(scope), depth - 1, 2)));
+        out.kids.push_back(unit(block(inner(scope, false), depth - 1, 2)));
       return out;
     }
-    if (roll == 5 && scope.def && uses(Feature::Returns)) {
+    if (roll == 5 && scope.answers && uses(Feature::Returns)) {
       Node out{.kind = Kind::Return};
       out.kids.push_back(value(scope, Type::Int, 1));
       return out;
     }
     if (roll == 4)
-      if (auto made = call(scope, Type::Unit); made && made->other.empty()) {
+      if (auto made = call(scope, Type::Unit, true);
+          made && made->other.empty()) {
         Node out{.kind = Kind::Statement};
         out.kids.push_back(*std::move(made));
         return out;
@@ -357,16 +361,19 @@ private:
                .name = std::format("v{}", locals_++),
                .type = type};
       auto made = value(scope, type, 2);
-      if (uses(Feature::Alternatives) && type == Type::Int &&
-          choices_.chance(20))
+      if (auto called =
+              choices_.chance(30) ? call(scope, type, true) : std::nullopt)
+        made = *std::move(called);
+      else if (uses(Feature::Alternatives) && type == Type::Int &&
+               choices_.chance(20))
         made = binary(Kind::Either, "", std::move(made), constant(type), type);
       out.kids.push_back(std::move(made));
       scope.variables.push_back({.name = out.name, .type = type});
       return out;
     }
     std::vector<Type> types{Type::Int, Type::Int};
-    for (const auto type : {Type::Str, Type::Bool})
-      if (!variablesOf(scope, type, true).empty()) types.push_back(type);
+    if (!variablesOf(scope, Type::Str, true).empty())
+      types.push_back(Type::Str);
     const auto type   = pick(types);
     const auto places = variablesOf(scope, type, true);
     if (places.empty()) {
@@ -375,8 +382,12 @@ private:
       return out;
     }
     Node out{.kind = Kind::Assign, .name = pick(places)->name, .type = type};
+    if (out.name == "e0" && choices_.chance(35)) {
+      out.kids.push_back(nothing());
+      return out;
+    }
     if (type == Type::Int && choices_.chance(35))
-      if (auto made = call(scope, type)) {
+      if (auto made = call(scope, type, true)) {
         out.kids.push_back(*std::move(made));
         return out;
       }
@@ -385,7 +396,7 @@ private:
   }
 
   Node loop(Scope &scope, const int depth) {
-    auto within     = inner(scope);
+    auto within     = inner(scope, true);
     const auto name = std::format("v{}", locals_++);
     within.variables.push_back({.name = name, .writable = false});
     if (choices_.chance(35)) {
@@ -412,6 +423,12 @@ private:
     for (const auto kind : {Feature::Staged, Feature::Beliefs, Feature::Goals,
                             Feature::MidBodyInstalls})
       if (uses(kind)) kinds.push_back(kind);
+    if (scope.def)
+      std::erase_if(
+          kinds, [](const Feature kind) { return kind != Feature::Beliefs; });
+    // An event that nothing handles can be sent from anywhere.
+    if (uses(Feature::VerbDefs) && (kinds.empty() || choices_.chance(50)))
+      return emission(scope, note());
     if (kinds.empty()) return std::nullopt;
     switch (pick(kinds)) {
     case Feature::Staged: {
@@ -433,7 +450,9 @@ private:
           out.kids.push_back({.kind = Kind::Hole});
         else
           out.kids.push_back(
-              integer(static_cast<std::int64_t>(choices_.below(3))));
+              uses(Feature::ComputedFields) && choices_.chance(50)
+                  ? value(scope, Type::Int, 1)
+                  : integer(static_cast<std::int64_t>(choices_.below(3))));
       return out;
     }
     case Feature::Goals: {
@@ -442,7 +461,9 @@ private:
       const auto &goal = goals_[first + choices_.below(goals_.size() - first)];
       Node out{.kind = Kind::Adopt, .name = goal.name};
       for (std::size_t i = 0; i < goal.kids.size(); ++i)
-        out.kids.push_back(constant(Type::Int));
+        out.kids.push_back(uses(Feature::ComputedFields)
+                               ? value(scope, Type::Int, 1)
+                               : constant(Type::Int));
       return out;
     }
     default:
@@ -464,6 +485,17 @@ private:
     return out;
   }
 
+  static Node note() {
+    Node event{.kind = Kind::Event, .name = "Note"};
+    event.kids.push_back({.kind = Kind::Param, .name = "n", .type = Type::Int});
+    return event;
+  }
+
+  /// `none`, which empties the place it is given to.
+  static Node nothing() {
+    return {.kind = Kind::Literal, .type = Type::Int, .value = Value{}};
+  }
+
   Node emission(const Scope &scope, const Node &event) {
     Node out{.kind  = uses(Feature::EventLocals) && choices_.chance(50)
                           ? Kind::EmitVar
@@ -483,6 +515,7 @@ private:
   // -------------------------------------------------------------
 
   void events() {
+    if (uses(Feature::VerbDefs)) program_.kids.push_back(note());
     if (uses(Feature::Extends)) {
       Node base{.kind = Kind::Event, .name = "Base"};
       base.kids.push_back(
@@ -542,10 +575,12 @@ private:
   }
 
   Node def(const std::string &name, Scope scope, const std::size_t parameters,
-           const Type result, const bool contracts, const bool counts = false) {
+           const Type result, const bool contracts, const bool counts = false,
+           const bool acts = false) {
     Node out{.kind = Kind::Def, .name = name, .type = result};
-    scope.verbs = false;
-    scope.def   = result == Type::Int; // `return` takes a value
+    scope.verbs   = acts;
+    scope.def     = true;
+    scope.answers = result == Type::Int; // `return` takes a value
     Scope outside{.variables = scope.variables, .calls = {}, .eventFields = {}};
     for (std::size_t i = 0; i < parameters; ++i) {
       const auto parameter = std::format("p{}", i);
@@ -564,7 +599,24 @@ private:
     auto body = block(scope, 1, 3);
     if (counts) {
       auto calls = again(name, outside, parameters, result);
-      if (result == Type::Int) {
+      if (result == Type::Int && acts) {
+        // let v := 0; if p0 > 0 then v := name(...)
+        Node held{.kind = Kind::Let,
+                  .name = std::format("v{}", locals_++),
+                  .type = result};
+        held.kids.push_back(integer(0));
+        Node given{.kind = Kind::Assign, .name = held.name, .type = result};
+        given.kids.push_back(calls.kids.at(1));
+        Node then{.kind = Kind::Block};
+        then.kids.push_back(std::move(given));
+        Node test{.kind = Kind::If};
+        test.kids.push_back(calls.kids.at(0));
+        test.kids.push_back(std::move(then));
+        scope.variables.push_back({.name = held.name, .writable = false});
+        outside.variables.push_back({.name = held.name, .writable = false});
+        body.kids.push_back(std::move(held));
+        calls = std::move(test);
+      } else if (result == Type::Int) {
         Node held{.kind = Kind::Let,
                   .name = std::format("v{}", locals_++),
                   .type = result};
@@ -592,6 +644,12 @@ private:
     }
     out.kids.push_back(std::move(body));
     return out;
+  }
+
+  /// Whether the next def has verbs.
+  bool acting() {
+    sending_ = events_.size();
+    return uses(Feature::VerbDefs);
   }
 
   void skills() {
@@ -626,13 +684,16 @@ private:
       }
       if (uses(Feature::OwnDefsInSkills)) {
         const bool counts = uses(Feature::Recursion);
-        skill.kids.push_back(
-            def("h0", scope, 1, Type::Int, uses(Feature::Contracts), counts));
-        scope.calls.push_back(
-            {.name = "h0", .capacity = {}, .arguments = 1, .counts = counts});
+        skill.kids.push_back(def("h0", scope, 1, Type::Int,
+                                 uses(Feature::Contracts), counts, acting()));
+        scope.calls.push_back({.name      = "h0",
+                               .capacity  = {},
+                               .arguments = 1,
+                               .counts    = counts,
+                               .acts      = uses(Feature::VerbDefs)});
       }
-      skill.kids.push_back(
-          def("m0", scope, 1, Type::Int, uses(Feature::Contracts)));
+      skill.kids.push_back(def("m0", scope, 1, Type::Int,
+                               uses(Feature::Contracts), false, acting()));
       program_.kids.push_back(skill);
       skills_.push_back(std::move(skill));
     }
@@ -725,10 +786,19 @@ private:
     Scope scope;
     if (!skills_.empty() && uses(Feature::BehaviorCalls)) {
       out.kids.push_back({.kind = Kind::Uses, .name = "C0"});
-      scope.calls.push_back({.name = "m0", .capacity = "C0", .arguments = 1});
+      scope.calls.push_back({.name      = "m0",
+                             .capacity  = "C0",
+                             .arguments = 1,
+                             .acts      = uses(Feature::VerbDefs)});
     }
     out.kids.push_back(field("u", value({}, Type::Int, 1)));
     scope.variables.push_back({.name = "u"});
+    if (uses(Feature::VerbDefs)) {
+      out.kids.push_back(def("d0", scope, 1, Type::Int,
+                             uses(Feature::Contracts), false, acting()));
+      scope.calls.push_back(
+          {.name = "d0", .capacity = {}, .arguments = 1, .acts = true});
+    }
     sending_ = 0;
     out.kids.push_back(handler("E0", scope, choices_.chance(30)));
     if (uses(Feature::BeliefHandlers) && choices_.chance(50))
@@ -743,15 +813,20 @@ private:
       out.kids.push_back({.kind = Kind::Uses, .name = "C0"});
       out.kids.push_back(
           {.kind = Kind::Creation, .name = skills_.front().name});
-      scope.calls.push_back({.name = "m0", .capacity = "C0", .arguments = 1});
+      scope.calls.push_back({.name      = "m0",
+                             .capacity  = "C0",
+                             .arguments = 1,
+                             .acts      = uses(Feature::VerbDefs)});
     }
     if (uses(Feature::Behaviors))
       out.kids.push_back({.kind = Kind::Creation, .name = "B0"});
     out.kids.push_back(field("i0", constant(Type::Int)));
     out.kids.push_back(field("i1", constant(Type::Int)));
-    out.kids.push_back(field("b0", constant(Type::Bool)));
-    scope.variables = {
-        {.name = "i0"}, {.name = "i1"}, {.name = "b0", .type = Type::Bool}};
+    scope.variables = {{.name = "i0"}, {.name = "i1"}};
+    if (uses(Feature::Empties)) {
+      out.kids.push_back(field("e0", nothing()));
+      scope.variables.push_back({.name = "e0"});
+    }
     if (uses(Feature::Texts)) {
       out.kids.push_back(field("s0", constant(Type::Str)));
       scope.variables.push_back({.name = "s0", .type = Type::Str});
@@ -763,12 +838,13 @@ private:
       const auto result     = choices_.chance(70) ? Type::Int : Type::Unit;
       const bool counts     = parameters > 0 && uses(Feature::Recursion);
       out.kids.push_back(def(name, scope, parameters, result,
-                             uses(Feature::Contracts), counts));
+                             uses(Feature::Contracts), counts, acting()));
       scope.calls.push_back({.name      = name,
                              .capacity  = {},
                              .arguments = parameters,
                              .result    = result,
-                             .counts    = counts});
+                             .counts    = counts,
+                             .acts      = uses(Feature::VerbDefs)});
     }
     if (uses(Feature::Extends)) {
       out.kids.push_back(field("base", integer(0)));
@@ -785,11 +861,11 @@ private:
             handler(events_[i].name, scope, choices_.chance(35)));
     }
     if (uses(Feature::BeliefHandlers)) beliefHandlers(out, "t");
-    if (uses(Feature::Goals)) plans(out);
+    if (uses(Feature::Goals)) plans(out, scope.calls);
     program_.kids.push_back(std::move(out));
   }
 
-  void plans(Node &agent) {
+  void plans(Node &agent, const std::vector<Callable> &calls) {
     agent.kids.push_back(field("g", integer(0)));
     for (const auto &[event, name] :
          {std::pair{"GoalAchieved", "done"}, std::pair{"GoalFailed", "lost"}}) {
@@ -805,6 +881,8 @@ private:
         Node plan{.kind = Kind::Plan, .name = goals_[i].name};
         Node body{.kind = Kind::Block};
         Scope scope;
+        scope.verbs = true;
+        if (uses(Feature::MixedPlans)) scope.calls = calls;
         for (const auto &parameter : goals_[i].kids)
           scope.variables.push_back(
               {.name = parameter.name, .writable = false});
@@ -815,6 +893,11 @@ private:
               body.kids.push_back(*std::move(made));
               continue;
             }
+          if (auto made = choices_.chance(30) ? call(scope, Type::Unit, true)
+                                              : std::nullopt) {
+            body.kids.push_back({.kind = Kind::Statement, .kids = {*made}});
+            continue;
+          }
           auto more = tally("g", value(scope, Type::Int, 1));
           if (choices_.chance(30)) {
             Node test{.kind = Kind::If};
@@ -905,8 +988,6 @@ std::string_view typeText(const Type type) {
     return "Int";
   case Type::Str:
     return "Str";
-  case Type::Bool:
-    return "Bool";
   case Type::Unit:
     return "()";
   }
@@ -950,9 +1031,7 @@ private:
 
   std::string signature(const Node &node) {
     auto out = std::format("def {}({}){}", node.name, joined(node.kids, typed),
-                           node.type == Type::Unit
-                               ? std::string{}
-                               : std::format(": {}", typeText(node.type)));
+                           std::format(": {}", typeText(node.type)));
     for (const auto &kid : node.kids) {
       if (kid.kind == Kind::Requires)
         out += " requires " + value(kid.kids.at(0));
@@ -1163,7 +1242,6 @@ private:
   static std::string written(const Value &value) {
     if (const auto *n = std::get_if<std::int64_t>(&value))
       return std::to_string(*n);
-    if (const auto *b = std::get_if<bool>(&value)) return *b ? "true" : "false";
     if (const auto *text = std::get_if<std::string>(&value))
       return '"' + *text + '"';
     return "()";
@@ -1175,7 +1253,9 @@ private:
     };
     switch (node.kind) {
     case Kind::Literal:
-      return written(node.value);
+      return node.type == Type::Int && node.value == Value{}
+                 ? "none"
+                 : written(node.value);
     case Kind::Name:
       return node.name;
     case Kind::EventField:

@@ -11,11 +11,19 @@ requested inheritance-safety correction is described at the end.
 `Program` owns one unit only (`ast.hpp`, `Program` and `Import`). `Parser::type` currently accepts
 an identifier, list or generic type, but no dotted or colon-qualified type reference.
 
-`Checker::run` recognizes only the two paths `std:agent` and `std:goal`. It does not validate
-selected exports or alias collisions. `Checker::function` has independent hardcoded resolution
-branches: `std:agent` aliases are ignored, while `std:goal` aliases also expose selected names
-unqualified. Standard signatures are not obtained from a single manifest. These are frontend binding
-gaps, not evidence that cross-file linking exists.
+`Checker::run` admits six import paths — `std:agent`, `std:goal`, `std:meta`, `std:zigzag`,
+`std:hypertime`, and the `std:compiler:*` prefix — and refuses everything else
+(`checker.cpp:3686-3696`). It does not validate selected exports or alias collisions.
+`Checker::function` resolves callees through five qualifier-keyed branches with three distinct
+binding contracts: `std:agent` answers only the literal qualifier `"std:agent"` (aliases are
+ignored, `checker.cpp:1064`); `std:goal` (`:1103-1124`), `std:hypertime` (`:1125-1165`) and
+`std:meta` (`:1204-1239`) honor alias-qualified calls *and* expose selected names unqualified; and
+`std:zigzag` is deliberately **qualifier-only** — `qualified = qualifier && *qualifier == alias`
+(`:1171-1203`), so an unqualified `make_cell(…)` never resolves even when imported and selected.
+`std:compiler:*` imports are capability gates only: no cross-module member-def dispatch exists (the
+metacircular plan's §5.2 residual, recorded in `design/vagent-stdlib-refactoring-plan.md`). Standard
+signatures are not obtained from a single manifest. These are frontend binding gaps, not evidence
+that cross-file linking exists.
 
 The following were reproduced with `build/vagent check -`, using the built check-only CLI and
 headless/XDG isolation. Exit 0 printed `-: checked`; the rejected cases returned located
@@ -31,6 +39,11 @@ diagnostics.
 | Unused global achievement goal tests `count > 0`; an agent declares `count` | Exit 1, unknown `count`                | The fallback checks an unbound goal template as though it had an empty owner scope.                            |
 | Agent A adopts that global goal and has `count`; agent B is empty           | Exit 0                                 | Only the explicitly bound context is validated; this alone says nothing about a later delegated adoption at B. |
 
+The repro rows exercise only the `std:agent`/`std:goal` branches and template contexts, which are
+unchanged; they do not cover the `std:meta`/`std:zigzag`/`std:hypertime`/`std:compiler:*` surface
+added since. Re-run `build/vagent check` against the current binary before implementing; the table
+is evidence of shape, not an exhaustive repro suite.
+
 Relevant design contracts are vagent §5.7 (plans have stable qualified identities and imported plans
 contribute to a library), §6.2 (goal clauses resolve in the adopting agent's scope), §7.1 (Agent
 values carry no question interface, and delegation is admitted through `accepts`), §8.9
@@ -44,18 +57,33 @@ purity/effect classification, and implementation status. Signature information b
 used by import validation, callee resolution and purity analysis. This is a source catalog; it must
 not pretend every low-level Vortex module entry has a vagent-callable signature.
 
+The catalog's "implementation status" field must distinguish three independently landed gates per
+export — checker-admitted, compiler-lowered, and bare-vs-qualified spelling — because they disagree
+today: `import std:map` is refused by the checker allowlist (`checker.cpp:3686-3696`) yet the
+compiler's `bareStdlibCall` admits bare `get`/`set`/`has`/`keys`/`len`/`create`
+(`compiler.cpp:423-460`) which the checker cannot resolve (map access is `m.get`-method-only,
+`checker.cpp:1567-1597`); bare zigzag names likewise compile via `bareStdlibCall` while the checker
+requires the qualifier form; `m.contains` is checker-admitted but unlowered (a phantom sibling of
+`has`), while `m.set` is compiler-admitted but checker-invisible. Recording one status bit per
+export would hide exactly the gaps this plan exists to close.
+
 For example, vagent §10 defines source-callable std:agent functions `text`, `intentions`,
 `is_maintain`, `restorers`, `members` and `children`; its capacities Clock, Schedules, Accepts and
 Logging have their own methods. Map is a generic type, and the built-in events are event types. A
 selector naming one of these categories is not automatically a call to a function of that name.
 
-The scanner calls used in the guide have evidence-backed signatures: `tab(Int)` and `move(Int)`
-produce Str; `match(Str)`, `find(Str)`, `many(Str)` and `upto(Str)` produce positions. The current
-checker also assumes signatures for `any`, `bal`, `subject` and `pos`. Verify those separately
-against the language-level contract before calling the source catalog complete. In particular, the
-cited vicon §6 explains tab/move/find/many/upto/match, while its export list names bal without
-defining a complete vagent argument contract. Do not infer a zero-argument signature solely from its
-presence in a runtime export list.
+The scanner calls used in the guide have evidence-backed signatures, now verified against
+`Checker::function`'s `std:goal` rows (`checker.cpp:1114-1124`): `tab(Int)` and `move(Int)` produce
+Str; `match(Str)`, `find(Str)`, `many(Str)`, `any(Str)` and `upto(Str)` produce Int positions;
+`subject()` produces Str and `pos()` produces Int. The same rows also admit `tab_end() -> Str` and
+`bal() -> Int`, but those two are checker-admitted yet compiler-refused phantoms — `kBuiltins`
+lowers only the nine names `tab move match many upto any find pos subject` (`compiler.cpp:307-318`)
+— so the catalog must mark them checker-visible/compiler-unlowered rather than usable. The cited
+vicon §6 explains tab/move/find/many/upto/match, while its export list names bal without defining a
+complete vagent argument contract. Do not infer a zero-argument signature solely from its presence
+in a runtime export list. The converged stdlib plan's appendix
+(`design/vagent-stdlib-refactoring-plan.md`) independently verified the same admitted-vs-lowered
+split and the scan-fragment idiom contract this catalog will document.
 
 `VortexStdLib::buildGoalModule` has lower-level exports such as scan and control routines whose
 Inputs Wing operands are opcode/cell references. Those cannot simply be surfaced as ordinary source
@@ -67,7 +95,13 @@ catalog entry does not implement its body.
 ### Binding decisions to record before coding
 
 The import grammar specifies aliases and selectors but does not fully state their binding effects.
-The following is the proposed conventional interpretation, not an inference from passing tests:
+The landed checker already binds the five families three different ways (see "Evidence from the
+current frontend"): literal-path only for `std:agent`, alias-plus-unqualified for
+`std:goal`/`std:hypertime`/`std:meta`, and qualifier-only for `std:zigzag`. The following is the
+proposed conventional interpretation, not an inference from passing tests. Adopting it uniformly
+would *change* zigzag's landed qualifier-only surface — an unqualified `make_cell(…)` would become
+legal where the checker refuses it today — so that specific consequence needs an explicit owner
+ruling recorded here before coding, not a silent side effect of building the catalog:
 
 - An import without `as` exposes its selected source exports unqualified. Without a selector it
   exposes that module's supported public source exports.
@@ -116,14 +150,26 @@ agent A { on Tick { let value := base.text(1) } }
 ```
 
 ```vagent
-import std:goal as scan (tab, match, upto)
+import std:goal as sg (tab, match, upto)
 event Parse { value: Str }
 agent A {
   on Parse as p {
-    let value := p.value ? (scan.tab(scan.match("ID:")) & scan.tab(scan.upto(";")))
+    let value := p.value ? (sg.tab(sg.match("ID:")) & sg.tab(sg.upto(";")))
   }
 }
 ```
+
+The alias cannot be spelled `scan`: `scan` reaches `Parser::primary()`'s unconditional
+`word("scan")` branch (`parser.cpp:1550-1561`), which parses `scan <expr> with <body>` with no
+call-shaped lookahead escape, so `scan.tab(…)` fails to parse in operand position. (The `as scan`
+spelling itself parses — the repro table's first row uses it — but the alias is then unusable for
+any qualified call.) `sg` stands in for any non-keyword alias. This example is also checker-level
+only: a qualified `sg.tab(…)` call resolves through the import scope today but has no compiler
+lowering — `moduleCall` carries no `std:goal` rows (`compiler.cpp:329-394`) and only the *bare*
+`tab`/`move`/`match`/`many`/`upto`/ `any`/`find`/`pos`/`subject` names lower via
+`kBuiltins`/`isBuiltinCall` (`compiler.cpp:307-318`). The executable spelling of the same scan is
+therefore the bare-name form under an unaliased `import std:goal (tab, match, upto)`, matching the
+landed scan-fragment idiom (`design/vagent-stdlib-refactoring-plan.md`).
 
 Required negatives: an unknown selector; selecting a function and calling it with the wrong type;
 calling an unselected export through an alias; two different origins under one alias; an alias
