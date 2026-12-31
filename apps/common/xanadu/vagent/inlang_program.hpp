@@ -21,6 +21,8 @@ struct InlangProgram {
   std::vector<InlangDef> defs;
   std::vector<std::string> errors; ///< "LINE:COLUMN: NAME: why", one per
                                    ///< def refused
+  /// The heads of the code literals in them.
+  std::vector<zigzag::CellRef> nested;
   /// The table the defs were compiled with (inlangDefTable).
   zigzag::CellRef table{};
 };
@@ -28,8 +30,10 @@ struct InlangProgram {
 /// Compiles every def of the agents in @p program, an R1 program tree such as
 /// StagedDriver::programCells makes, with stdlib/checker.vagent and
 /// stdlib/expr_emitter.vagent. The defs call each other through their heads.
-/// A tree may be compiled again: what the checker wrote on it stands. Each is
-/// registered as @p label, a colon and its name.
+/// A program with code literals goes through stdlib/expand.vagent first, once
+/// their text is read to trees (StagedDriver::readCode). A tree may be compiled
+/// again: what the stages wrote on it stands. Each def is registered as
+/// @p label, a colon and its name.
 [[nodiscard]] InlangProgram
 compileInlangProgram(zigzag::ArenaManifold &arena,
                      zigzag::vortex::VortexCore &core,

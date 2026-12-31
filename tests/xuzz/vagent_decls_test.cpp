@@ -537,6 +537,8 @@ protected:
   inVAgent(const std::string_view source) {
     const auto tree = driver.programCells(source);
     if (!tree) return std::unexpected(std::vector{tree.error()});
+    if (const auto read = driver.readCode(*tree); !read)
+      return std::unexpected(std::vector{read.error()});
     return compileInlangModule(ctx.arena, ctx.core, ctx.vm, *meta, *tree);
   }
 
@@ -748,6 +750,34 @@ TEST_F(VagentDeclsBothCompilersTest, TheStageItCompiledDoesTheSame) {
   // The two modules are the same one, to the last cell. C++ makes other code.
   ASSERT_EQ(ids.size(), 3U);
   EXPECT_EQ(ids[2], ids[1]);
+}
+
+// A template is gone once its calls are, and a code literal's head is no
+// declaration.
+TEST_F(VagentDeclsBothCompilersTest, TemplatesAreNoSymbols) {
+  constexpr std::string_view source = R"(module shapes
+import std:meta (run)
+agent A {
+  def twice(f: Code<Int>, n: Int): Int { splice f(splice f(n)) }
+  def ran(c: Code<Int>): Int { run(c, [1]) }
+  def both(n: Int): Int {
+    let more := code"m: Int | m + n"
+    twice(more, 1) * 100 + ran(more)
+  }
+}
+)";
+  const auto cpp                    = inCpp(source);
+  ASSERT_TRUE(cpp) << testing::PrintToString(cpp.error());
+  const auto vagent = inVAgent(source);
+  ASSERT_TRUE(vagent) << testing::PrintToString(vagent.error());
+  EXPECT_EQ(shapeOf(*vagent), shapeOf(*cpp));
+  EXPECT_THAT(shapeOf(*vagent),
+              testing::Not(testing::HasSubstr("export twice")));
+  // An image is built once, and shapeOf has built the first.
+  const auto other = inVAgent(source);
+  ASSERT_TRUE(other) << testing::PrintToString(other.error());
+  EXPECT_EQ(callLoaded(*other, "both", {std::int64_t{3}}),
+            CellValue{std::int64_t{704}});
 }
 
 // A record is a symbol of its module that holds nothing, where it is written.

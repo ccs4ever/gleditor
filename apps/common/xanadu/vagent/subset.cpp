@@ -28,8 +28,9 @@ constexpr std::array<std::string_view, 5> kGoal{"tab", "upto", "many", "any",
 constexpr std::array<std::string_view, 9> kZigzag{
     "text_of",  "follow",    "find",   "make_cell",  "set_link",
     "set_text", "set_value", "int_of", "resolve_dim"};
-constexpr std::array<std::string_view, 8> kOpcode{
-    "mint", "input", "output", "next", "cell", "empty", "dim", "float_of"};
+constexpr std::array<std::string_view, 9> kOpcode{
+    "mint",  "input", "output", "next",    "cell",
+    "empty", "held",  "dim",    "float_of"};
 
 constexpr std::array<std::string_view, 12> kBinary{
     "+", "-", "==", "!=", "<", "<=", ">", ">=", "++", "|", "&", "?"};

@@ -16,6 +16,7 @@
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/inlang_parser.hpp"
 #include "common/xanadu/vagent/lexer.hpp"
+#include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/staged_driver.hpp"
@@ -605,6 +606,122 @@ TEST(VAgentInlangFrontendTest, LexerReadsWhatTheCppLexerReads) {
   same(std::string(254, ' ') + "\"ab\"");
   same(std::string(600, '\n') + "$");
   same(read("program"));
+}
+
+/// The tree under @p node, a line for each node: its kind, name, type and
+/// place, without the @p outer that all places start with, and its records.
+void showTree(const zigzag::ArenaManifold &arena,
+              const zigzag::vortex::VortexCore &core,
+              const zigzag::CellRef node, const std::string &outer,
+              const std::size_t depth, std::vector<std::string> &out) {
+  const auto &dims = core.dims();
+  const auto along = [&](const zigzag::CellRef from, const zigzag::DimRef dim) {
+    const auto cell = arena.linked(from, dim, zigzag::Posward);
+    return cell ? std::string{arena.textOf(*cell)} : "-";
+  };
+  auto place = placeOf(arena, core, node);
+  if (place.starts_with(outer)) place.erase(0, outer.size());
+  out.push_back(std::format("{}{} {} {} {}", std::string(depth, ' '),
+                            arena.textOf(node), along(node, dims.name),
+                            along(node, dims.values), place));
+  if (const auto keys = core.findDimension(kRecordKeyDimName))
+    for (const auto record : zigzag::rankAfter(arena, node, *keys)) {
+      out.push_back(std::format("{}.{}", std::string(depth, ' '),
+                                arena.textOf(record)));
+      if (const auto value = arena.linked(record, dims.values, zigzag::Posward))
+        showTree(arena, core, *value, outer, depth + 1, out);
+    }
+  if (const auto first = arena.linked(node, dims.grab, zigzag::Posward))
+    for (const auto child : zigzag::rank(arena, *first, dims.step))
+      showTree(arena, core, child, outer, depth + 1, out);
+}
+
+TEST(VAgentInlangFrontendTest, ReadsTheTextOfACodeLiteralAsCppDoes) {
+  StagedDriver driver;
+  for (const char *name : {"lexer", "exprparse"}) {
+    std::ifstream file{
+        std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+    const std::string source{std::istreambuf_iterator<char>{file}, {}};
+    ASSERT_TRUE(driver.addModule(source)) << name;
+  }
+  auto &ctx        = driver.context();
+  auto &arena      = ctx.arena;
+  const auto &dims = ctx.core.dims();
+  // The literal, as the text between its quotes is written.
+  const auto literalOf = [&](const std::string_view text) {
+    std::string quoted;
+    for (const char c : text)
+      if (c == '\n')
+        quoted += "\\n";
+      else if (c == '"' || c == '\\')
+        (quoted += '\\') += c;
+      else
+        quoted += c;
+    const auto tree = driver.programCells(
+        std::format("agent A {{\n  def f(): Cell {{ code\"{}\" }}\n}}", quoted));
+    EXPECT_TRUE(tree) << tree.error();
+    auto cell = *tree;
+    while (arena.textOf(cell) != "code")
+      cell = *arena.linked(cell, dims.grab, zigzag::Posward);
+    return cell;
+  };
+  const std::string outer = "2:19+";
+
+  for (const std::string_view text :
+       {"1 + 2", "n: Int | n + 1", "a: Int, b: Map<Str, List<Int>> | b",
+        "a: Int,\n b: Int |\n a\n+ b", "\n\n  1\n\n", "f(1, x); ;",
+        "#label 1", "  #l2 n: Int | n", "c: Code<Int> | splice c + 1",
+        "{ let x := 7\nx + 1 }",
+        "match n with { 1 => 2\nm where m > 2 => m\n_ => fail }",
+        "p: (Int, Str) | { let (a, b) := p else fail\na }",
+        "{ for (k, v) in m do { t := t + v }\nt }", "cells\"$x/+d.a\"",
+        "x: Cell | code\"y + 1\"", "s ? { tab(upto(\"=\")) }"}) {
+    SCOPED_TRACE(text);
+    const auto cpp = Parser::parseCodeBody(text);
+    ASSERT_TRUE(cpp) << formatDiagnostic(cpp.error());
+    const auto node = literalOf(text);
+    ASSERT_EQ(driver.readCode(node).value_or(0),
+              text.contains("code\"") ? 2 : 1);
+
+    std::vector<zigzag::CellRef> under;
+    for (const auto cell :
+         zigzag::rank(arena, *arena.linked(node, dims.grab, zigzag::Posward),
+                      dims.step))
+      under.push_back(cell);
+    ASSERT_EQ(under.size(), cpp->parameters.size() + 1);
+    for (std::size_t at = 0; at < cpp->parameters.size(); ++at) {
+      const auto &want = cpp->parameters[at];
+      EXPECT_EQ(arena.textOf(under[at]), "param");
+      EXPECT_EQ(arena.textOf(*arena.linked(under[at], dims.name,
+                                           zigzag::Posward)),
+                want.name);
+      const auto type = parseTypeString(arena.textOf(
+          *arena.linked(under[at], dims.values, zigzag::Posward)));
+      ASSERT_TRUE(type);
+      EXPECT_EQ(typeName(*type), typeName(want.type));
+      EXPECT_EQ(placeOf(arena, ctx.core, under[at]),
+                std::format("{}{}:{}", outer, want.loc.line, want.loc.column));
+    }
+    std::vector<std::string> got, wanted;
+    showTree(arena, ctx.core, under.back(), outer, 0, got);
+    const auto body = marshalAstToR1(arena, ctx.core, *cpp->body);
+    ASSERT_TRUE(body) << body.error();
+    showTree(arena, ctx.core, *body, "", 0, wanted);
+    // C++ leaves the text in a literal inside this one for later.
+    if (text.contains("code\"")) got.resize(1);
+    EXPECT_EQ(got, wanted);
+  }
+
+  for (const std::string_view text :
+       {"", "1 +", "1 2", "n: Int n", "n: Int", "n: | n", "a: Int, | a",
+        "a: Int, 5 | a", "# 1", "#1 2", "@", "\"abc", "if x then"}) {
+    SCOPED_TRACE(text);
+    const auto cpp = Parser::parseCodeBody(text);
+    ASSERT_FALSE(cpp);
+    const auto read = driver.readCode(literalOf(text));
+    ASSERT_FALSE(read);
+    EXPECT_EQ(read.error(), outer + formatDiagnostic(cpp.error()));
+  }
 }
 
 TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {

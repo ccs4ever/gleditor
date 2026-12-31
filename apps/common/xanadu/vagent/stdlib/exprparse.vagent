@@ -2137,4 +2137,51 @@ agent ExprParser {
   def parse_stage(tokens: Cell): (Cell, Cell) {
     parse_expr(tokens, 1, 0)
   }
+
+  // Stage entry: `tokens` are the text of a code literal, `a: T, b: T | e` or
+  // `e` alone. Its tree is a "code" node, the parameters and then the
+  // expression its children.
+  def parse_code(tokens: Cell): (Cell, Cell) {
+    let p := skip_nl(tokens)
+    let node := mk("code", "")
+    if zz.text_of(p) == "Identifier" &
+       zz.text_of(zz.follow(p, "d.step")) == "Colon" then
+      code_params(p, node, node)
+    else code_body(p, node, node)
+  }
+
+  def code_params(pos: Cell, node: Cell, last: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let cp := skip_nl(zz.follow(p, "d.step"))
+    if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else if zz.text_of(cp) != "Colon" then
+      bad(cp, "expected ':' after a parameter or field name")
+    else {
+      let (tp, type_) := parse_type(zz.follow(cp, "d.step"), 0)
+      let ap := skip_nl(tp)
+      let param := link_kid(node, last, placed(mk("param", text_of(p)), p))
+      if zz.text_of(type_) == "" then bad_type(tp, type_)
+      else {
+        set_values_cell(param, type_)
+        if zz.text_of(ap) == "Comma" then
+          code_params(zz.follow(ap, "d.step"), node, param)
+        else if zz.text_of(ap) == "Alternation" then
+          code_body(zz.follow(ap, "d.step"), node, param)
+        else bad(ap, "expected '|' after the code parameter header")
+      }
+    }
+  }
+
+  def code_body(pos: Cell, node: Cell, last: Cell): (Cell, Cell) {
+    let (np, body) := parse_expr(pos, 1, 0)
+    let first := link_kid(node, last, body)
+    (after_separators(np), node)
+  }
+
+  def after_separators(pos: Cell): Cell {
+    if zz.text_of(pos) == ("Newline" | "Semicolon") then
+      after_separators(zz.follow(pos, "d.step"))
+    else pos
+  }
 }

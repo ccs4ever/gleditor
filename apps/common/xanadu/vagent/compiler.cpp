@@ -451,6 +451,7 @@ private:
         "#ZZ_TEXT_OF",
         "#ZZ_FOLLOW",
         "#ZZ_FIND",
+        "#OP_HELD",
         "#ZZ_INT_OF",
         "#ZZ_STEP",
         "#HYPER_LCA",
@@ -511,6 +512,8 @@ private:
         {"std:opcode/next", {"#OP_NEXT", Type{"Bool", {}}, 2}},
         {"std:opcode/dim", {"#OP_DIM", Type{"Cell", {}}, 1}},
         {"std:opcode/empty", {"#OP_EMPTY", Type{"Cell", {}}, 0}},
+        {"std:opcode/held",
+         {"#OP_HELD", Type{"Opt", {Type{"Cell", {}}}}, 1}},
         {"std:opcode/float_of",
          {"#OP_FLOAT", Type{"Opt", {Type{"Float", {}}}}, 1}},
         // std:hypertime — the MicroVersion algebra (Track 4E).

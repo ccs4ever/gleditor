@@ -19,6 +19,8 @@ struct InlangEmitResult {
   std::string label{};
   std::string error{};
   std::string place{}; ///< where the error is, "line:column", if known
+  /// The heads of the code literals in it, each after those inside it.
+  std::vector<zigzag::CellRef> nested{};
 };
 
 /// A def that the bodies of a program may call.

@@ -1,7 +1,9 @@
 #include "common/xanadu/vagent/inlang_program.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
+#include <iterator>
 #include <optional>
 
 #include "common/xanadu/vagent/body_graph.hpp"
@@ -29,6 +31,12 @@ constexpr InlangStage kProgram{.module    = "std:compiler:program",
                                .entry     = "lower_program",
                                .kept      = {},
                                .maxCycles = 10'000'000};
+
+constexpr InlangStage kExpander{.module    = "std:compiler:expand",
+                                .file      = "expand",
+                                .entry     = "expand_program",
+                                .kept      = {},
+                                .maxCycles = 100'000'000};
 
 struct DefTree {
   std::string place; ///< where the def is
@@ -63,6 +71,63 @@ std::optional<CellRef> outsideName(ArenaManifold &arena, VortexCore &core,
   return std::nullopt;
 }
 
+/// Whether there is a code literal or a splice under @p root.
+bool hasCode(ArenaManifold &arena, VortexCore &core, const CellRef root) {
+  const auto keys = recordKeyDim(core);
+  std::vector<CellRef> pending{root};
+  while (!pending.empty()) {
+    const auto node = pending.back();
+    pending.pop_back();
+    if (const auto kind = arena.textOf(node); kind == "code" || kind == "splice")
+      return true;
+    for (const auto record : zigzag::rankAfter(arena, node, keys))
+      if (holdsTree(arena.textOf(record)))
+        if (const auto sub =
+                arena.linked(record, core.dims().values, Posward))
+          pending.push_back(*sub);
+    std::ranges::copy(childrenOf(arena, core, node),
+                      std::back_inserter(pending));
+  }
+  return false;
+}
+
+/// Expands the code literals, splices and templates of @p program, once. An
+/// error is why it was refused.
+std::expected<void, std::string>
+expandProgram(ArenaManifold &arena, VortexCore &core,
+              zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
+              const CellRef program) {
+  if (varsRecord(arena, core, program, "expanded", false) ||
+      !hasCode(arena, core, program))
+    return {};
+  const auto said = runInlangStage(arena, core, vm, meta, kExpander,
+                                   {CellReference{program}});
+  if (!said) return std::unexpected(said.error());
+  if (const auto why = arena.textOf(*said); !why.empty())
+    return std::unexpected(
+        std::format("{}: {}", placeOf(arena, core, *said), why));
+  std::ignore = varsRecord(arena, core, program, "expanded", true);
+  return {};
+}
+
+/// @p text with each name that the expansion made as the program has it: a `$`
+/// and a number after a name are the expansion's.
+std::string asWritten(const std::string_view text) {
+  const auto isDigit = [](const char c) { return c >= '0' && c <= '9'; };
+  std::string out;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '$' && i > 0 && i + 1 < text.size() &&
+        isDigit(text[i + 1]) &&
+        (std::isalnum(static_cast<unsigned char>(text[i - 1])) != 0 ||
+         text[i - 1] == '_')) {
+      while (i + 1 < text.size() && isDigit(text[i + 1])) ++i;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 } // namespace
 
 InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
@@ -72,6 +137,12 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
                                    const CellRef program) {
   const auto &dims = core.dims();
   InlangProgram made;
+  if (const auto expanded = expandProgram(arena, core, vm, meta, program);
+      !expanded) {
+    made.errors.push_back(asWritten(expanded.error()));
+    made.table = arena.makeCell();
+    return made;
+  }
   std::vector<DefTree> trees;
   bool importsMeta = false;
   for (const auto top : childrenOf(arena, core, program)) {
@@ -133,7 +204,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
     trees[i].refused = true;
     made.errors.push_back(std::format("{}: {}: {}",
                                       place.empty() ? trees[i].place : place,
-                                      made.defs[i].name, why));
+                                      made.defs[i].name, asWritten(why)));
   };
   const auto check = [&](const std::size_t i) {
     auto &def       = made.defs[i];
@@ -178,6 +249,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
         arena, core, vm, meta, std::format("{}:{}", label, def.name),
         *trees[i].body, trees[i].params, def.head);
     if (!emitted.ok) refuse(i, emitted.place, emitted.error);
+    std::ranges::copy(emitted.nested, std::back_inserter(made.nested));
   }
   return made;
 }
@@ -221,6 +293,7 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
     if (arena.linked(entry, dims.vars, Posward))
       zigzag::expectWritten(arena.unlink(entry, dims.vars, Posward));
   for (const auto &def : compiled.defs) meta.giveToModule(def.head);
+  for (const auto head : compiled.nested) meta.giveToModule(head);
 
   image.declarations = image.ownModule = *made;
   image.agentCell                      = *agent;
@@ -249,6 +322,9 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
     image.signatures.emplace(
         def.name, publishedSignature(parameters, parseTypeString(def.result)));
   }
+  for (const auto head : compiled.nested)
+    if (const auto entry = arena.linked(head, entryDim, Posward))
+      entries.push_back(*entry);
   image.ops = reachableOps(core, vm, entries);
   finishImage(core, vm, image);
   return image;

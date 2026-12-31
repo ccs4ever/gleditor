@@ -114,7 +114,8 @@ agent ExprEmitter {
       _ => if k == ("lit.float" | "lit.str" | "lit.unit" | "lit.microversion" |
                     "ident" | "field" | "if" | "block" | "list" | "record" |
                     "map" | "tuple" | "range" | "match" | "match.arm" | "let" |
-                    "while" | "for" | "static" | "fail")
+                    "while" | "for" | "static" | "fail" | "code" | "param" |
+                    "once")
            then fail else "'" ++ k ++ "'"
     }
   }
@@ -333,6 +334,7 @@ agent ExprEmitter {
         "float_of" => "?#OP_FLOAT"
         "dim" => "=#OP_DIM"
         "empty" => "=#OP_EMPTY"
+        "held" => "?#OP_HELD"
         _ => ""
       }
       "std:hypertime" => match name with {
@@ -616,6 +618,11 @@ agent ExprEmitter {
       "map" => lower_map(n, cx, env, f, out, k)
       "range" => lower_range(n, cx, env, f, out, k)
       "cells" => lower_cells(n, cx, env, out, k)
+      "code" => lower_code(n, cx, env, out, k)
+      "once" => {
+        let depth := vx.cell(0)
+        note_depth(depth, lower(kid(n), cx, env, f, out, cut(depth, k)))
+      }
       _ => copy(cx, out, literal(n), k)
     }
   }
@@ -1004,7 +1011,8 @@ agent ExprEmitter {
   def leaves_open(n: Cell): Int {
     let k := zz.text_of(n)
     let name := name_of(n)
-    if k == ("ident" | "block" | "while" | "for" | "fail" | "cells") then 0
+    if k == ("ident" | "block" | "while" | "for" | "fail" | "cells" | "code" |
+            "once") then 0
     else if k == "binary" & name == "|" then 1
     else if k == "binary" & name == "?" then leaves_open(kid(n))
     else if k == "unary" & name == "not" then 0
@@ -1560,6 +1568,44 @@ agent ExprEmitter {
     }
   }
 
+  // --- Code ------------------------------------------------------------------
+
+  // A code literal's value names a head. The host makes one of what is noted
+  // here, of the cells that are made between the note's `from` and the note.
+  // The code reads the names around it from their own cells.
+  def lower_code(n: Cell, cx: Cell, env: Cell, out: Cell, k: Cell): Cell {
+    let from := fresh()
+    let value := fresh()
+    let gave := vx.cell(0)
+    let own := bind_code_params(kid(n), env)
+    let body := whole_body(last_along(kid(n), "d.step"), cx, own, value, gave)
+    let entry := resolve_code_params(kid(n), own, body)
+    let head := fresh()
+    let note := fresh()
+    wing(note, vx.cell(n), vx.cell(from), vx.cell(head), vx.cell(entry))
+    zz.set_link(last_along(kid(note), "d.step"), "d.step", vx.cell(value))
+    zz.set_link(last_along(kid(note), "d.step"), "d.step", vx.cell(gave))
+    zz.set_link(last_along(cx, "d.record-key"), "d.record-key", note)
+    copy(cx, out, vx.cell(head), k)
+  }
+
+  def last_along(c: Cell, dim: Str): Cell {
+    last_along(zz.follow(c, dim), dim) | c
+  }
+
+  def bind_code_params(p: Cell, env: Cell): Cell {
+    if zz.text_of(p) == "param" then
+      bind_code_params(sib(p), bind(env, name_of(p), fresh()))
+    else env
+  }
+
+  def resolve_code_params(p: Cell, env: Cell, k: Cell): Cell {
+    if zz.text_of(p) == "param" then
+      op1("Resolve", zz.make_cell(name_of(p)), slot(env, name_of(p)),
+          resolve_code_params(sib(p), env, k))
+    else k
+  }
+
   // --- The bootstrap pair ----------------------------------------------------
 
   // `run(boot_writer(), (target, source))` writes one cell from another. The
@@ -1659,9 +1705,11 @@ agent ExprEmitter {
                   i + 2
                 } else {
                   sign == "$"
+                  // A name that expand made has a number after a `$`.
                   let e := name_end(s, i + 1)
                   e > i + 1
-                  e
+                  if (str_slice(s, e, e + 1) | "") == "$" then name_end(s, e + 1)
+                  else e
                 }
     let anchor := zz.make_cell(str_slice(s, i, till))
     let rest := path_steps(s, till, if sign == "#" then 1 else 0)

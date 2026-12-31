@@ -23,6 +23,12 @@ void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       arena.makeCell(std::format("{}:{}", place.line, place.column))));
 }
 
+bool holdsTree(const std::string_view key) {
+  return key == "initializer" || key == "guard" || key == "deadline" ||
+         key == "recovery" || key == "scope" || key == "recipients" ||
+         key == "trigger" || key == "goalPattern";
+}
+
 std::string placeOf(const zigzag::ArenaManifold &arena,
                     const zigzag::vortex::VortexCore &core,
                     const zigzag::CellRef node) {

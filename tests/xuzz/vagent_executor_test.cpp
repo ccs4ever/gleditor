@@ -11914,7 +11914,7 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // Every module lowers to a spawnable image.
   ExecutorHarness h;
   const std::vector<std::string> modules = {
-      "ast",          "lexer",   "exprparse", "checker",
+      "ast",          "lexer",   "exprparse", "expand",      "checker",
       "expr_emitter", "program", "mind",      "arbitration",
   };
   std::vector<std::string> failed;

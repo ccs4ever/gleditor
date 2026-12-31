@@ -705,6 +705,12 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
     for (const auto output : outCells) computed.insert(output);
     if (opKind == OpcodeKind::Value && inCells.size() == 4)
       filled.emplace_back(inCells[0], inCells[3]);
+    // A reference to a head, as a code literal's value is, is no number.
+    if (opKind == OpcodeKind::Value && inCells.size() == 4)
+      if (const auto head = arena.handleTarget(inCells[3]);
+          head && arena.contains(*head) &&
+          arena.linked(*head, binds_.dims.entry, Posward))
+        computed.insert(inCells[3]);
     if (const auto at =
             zigzag::vortex::opcodeInfo(static_cast<OpcodeKind>(*ordinal))
                 .computedOperand;

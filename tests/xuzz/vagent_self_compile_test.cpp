@@ -36,8 +36,8 @@ using zigzag::vortex::CellValue;
 using zigzag::vortex::abi::ModuleId;
 
 /// The compiler's sources, in the order that every stage takes them.
-constexpr std::array<std::string_view, 5> kSources{
-    "lexer", "exprparse", "checker", "expr_emitter", "program"};
+constexpr std::array<std::string_view, 6> kSources{
+    "lexer", "exprparse", "expand", "checker", "expr_emitter", "program"};
 
 std::string sourceOf(const std::string_view name) {
   std::ifstream file{
@@ -170,6 +170,7 @@ TEST_F(VAgentSelfCompileTest, StageTwoAndThreeHaveEqualModuleIds) {
 constexpr std::string_view kSample = R"(module t:sample
 import std:goal (tab, upto)
 import std:zigzag as zz
+import std:meta (run)
 
 agent Sample {
   def sums(a: Int, b: Int): Int { (a + b) * 2 - a % 4 }
@@ -201,6 +202,12 @@ agent Sample {
     a * 1000 + b
   }
   def kept(s: Str): Str { zz.text_of(zz.make_cell(s)) }
+  def summed(add: Code<Int>, n: Int): Int { splice add(splice add(n)) }
+  def coded(n: Int): Int {
+    let more := code"m: Int | m + n"
+    let other := if n > 5 then code"m: Int | m" else more
+    summed(more, 1) * 100 + run(other, [2])
+  }
 }
 )";
 
@@ -236,6 +243,8 @@ TEST_F(VAgentSelfCompileTest, StagesOneAndTwoMakeTheSameOfASample) {
       {"listed", {num(1)}, num(100 + 7)},
       {"parted", {num(3)}, num(3004)},
       {"kept", {str("hi")}, str("hi")},
+      {"coded", {num(3)}, num(705)},
+      {"coded", {num(7)}, num(1502)},
   };
   for (const auto *const compiled : {&*byFirst, &*bySecond}) {
     StagedDriver driver;
@@ -265,6 +274,8 @@ agent A {
       {"module m\nagent A { on T { } }", "handler 'T'"},
       {"module m\nagent A { }\nagent B { }", "a second agent, 'B'"},
       {"module m\nagent A { def f(): Int { 1.5 } }", "f: "},
+      {"module m\nagent A { def f(n: Int): Int { splice n } }",
+       "'splice' operand 'n' is not a statically-known fragment"},
       {"module m\nagent A { def f(): Int { (1 + } }", ""},
       {"module m\nagent A { def f(): Int { 1 ", ""},
       {"module m\nagent A { def f(): Str { \"open } }", ""},

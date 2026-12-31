@@ -304,6 +304,15 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
       return {cellOut(args.empty() ? core_.arena().makeCell()
                                    : makeValueCell(core_.arena(), args[0]))};
     }
+    if (opName == "#OP_HELD") {
+      // `vx.held(c)` — the cell that `vx.cell(it)` made `c` name, or none.
+      const auto cell = cellArg(args, 0);
+      const auto held = cell && core_.arena().contains(*cell)
+                            ? core_.arena().handleTarget(*cell)
+                            : std::nullopt;
+      if (!held || !core_.arena().contains(*held)) return {noneValue()};
+      return {CellValue{CellReference{*held}}};
+    }
     if (opName == "#OP_FLOAT") {
       const auto *text =
           args.empty() ? nullptr : std::get_if<std::string>(&args[0]);

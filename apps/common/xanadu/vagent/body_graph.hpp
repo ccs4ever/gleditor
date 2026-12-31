@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <set>
+#include <span>
 #include <vector>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -23,12 +24,15 @@ reachableOps(const zigzag::vortex::VortexCore &core,
 /// The cells that @p own holds and that the graph from @p entry writes, and
 /// reads after an instruction that may run it again, in the order they are
 /// first read, but for @p published, which the caller reads. A run of the body
-/// inside a run of it must leave these as they were.
+/// inside a run of it must leave these as they were. @p borrowed are cells of
+/// the body that code it makes reads: one that may run after such an
+/// instruction is among them.
 [[nodiscard]] std::vector<zigzag::CellRef>
 readAfterCalls(const zigzag::vortex::VortexCore &core,
                const zigzag::vortex::VortexVM &vm, zigzag::CellRef entry,
                const std::set<zigzag::CellRef> &published,
-               const std::function<bool(zigzag::CellRef)> &own);
+               const std::function<bool(zigzag::CellRef)> &own,
+               std::span<const zigzag::CellRef> borrowed = {});
 
 } // namespace xanadu::vagent
 

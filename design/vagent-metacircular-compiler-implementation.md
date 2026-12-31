@@ -2374,9 +2374,9 @@ its own `let` first.
     through agent variables, which the emitter itself had no code for. It is now one def per node
     kind, written backwards from what follows: `lower(n, cx, env, f, out, k)` gives the entry of the
     code that puts `n`'s value in `out` and goes on to `k`, with `f` as the place a failure goes. It
-    makes instructions with `std:opcode` (`mint`, `input`, `output`, `next`, `cell`, `empty`,
-    `dim`, `float_of`), qualified functions of the host. A condition that only reads branches directly and
-    opens no alternative. `compileInlangProgram` compiles every def of a `programCells` tree, its
+    makes instructions with `std:opcode` (`mint`, `input`, `output`, `next`, `cell`, `held`,
+    `empty`, `dim`, `float_of`), qualified functions of the host. A condition that only reads
+    branches directly and opens no alternative. `compileInlangProgram` compiles every def of a `programCells` tree, its
     calls between defs included, and `installInlangStage` puts what came of it in the place of the
     stage C++ compiled. The emitter compiled by itself compiles itself to the same code
     (`tests/xuzz/vagent_inlang_program_test.cpp`).
@@ -2386,15 +2386,25 @@ its own `let` first.
     else is refused by name. The heads leave the ranks of the agent that compiled them (`MetaRuntime::giveToModule`),
     since those links would join modules that have nothing to do with each other and put the
     registration order in their ids.
-  - **Expressions:** the stages take what the C++ compiler takes in a def but for `code"…"`, `run` of
-    a literal, splices, function values and `lazy`. `static` is lowered as its operand, so one that
+  - **Expressions:** the stages take what the C++ compiler takes in a def but for function values
+    and `lazy`. `static` is lowered as its operand, so one that
     fails does so when the def runs, where C++ refuses it. `for` copies a list into a term and goes
     along it with `Link`'s read form, which validation admits beside the write. A `cells"…"` value is
     a list like any other, and `##` is looked up when the code runs, so such a module can be stored.
-  - **Bootstrap subset:** the five modules this route runs use only what `subset.hpp` lists, and the
+  - **Code literals, `run`, `splice` and templates:** `StagedDriver::readCode` reads the text of each
+    literal with `parse_code` of `exprparse.vagent` and hangs its tree under the literal, with places
+    such as `8:10+1:5`. `stdlib/expand.vagent` then copies each def that has code in it, with every
+    splice, every `run` of code known before the program runs and every call of a template put in
+    place. A name in a literal is that of the place the literal is written in: a binder that could
+    get in its way is renamed `x$1`, which `compileInlangProgram` takes out of messages. C++ resolves
+    such a name where the code is spliced, so the two differ there. What is left of a template is a
+    `decl.template` and makes no code. A literal that is still a value becomes a head of its own
+    beside its def's; it reads the names around it from their cells when it runs, as C++'s does, so
+    it sees what they hold then. `readAfterCalls` keeps those cells over a recursive call.
+  - **Bootstrap subset:** the six modules this route runs use only what `subset.hpp` lists, and the
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
     `vagent check --subset`).
-  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the five
+  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the six
     modules with C++ (stage 1), with stage 1 (stage 2) and with stage 2 (stage 3). Stages 2 and 3
     have equal module ids. `StagedDriver::storeModule` and `addStored` take a stage from one context
     to the next through a store, and `compileModule` compiles with whatever stages are loaded. A
@@ -2404,15 +2414,15 @@ its own `let` first.
     as expressions, and `StagedDriver::programCells` hangs what it gives under the declaration
     around it. Handlers, goals, plans, predicates, questions, beliefs, installs and behavior uses
     keep only their kind and name. The older route through text records is deleted: the stages
-    `parser`, `resolve`, `expand`, `emitter`, `decls`, `fragment`, `stream_checker`, `compiler` and
-    `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
+    `parser`, `resolve`, the first `expand`, `emitter`, `decls`, `fragment`, `stream_checker`,
+    `compiler` and `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
     `ast_bridge` with the unbuilt `apps/vagent-runtime`. What this document says of them is history.
   - **Full lexing, and places:** `next_token` of `stdlib/lexer.vagent` gives every token of
     `lexer.cpp`, block comments, dimensions, prefixed strings and numeric separators among them, and
     refuses what it refuses in the same words. `exprparse.vagent` decodes every string escape. Each
     node of the tree has its place, and the errors of the lexer, the parser, the checker, the
-    emitter and `program.vagent` say `line:column`. The parser reads neither a dimension nor a
-    `code"..."` literal yet, and says so.
+    emitter and `program.vagent` say `line:column`. The parser does not read a dimension yet, and
+    says so.
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted

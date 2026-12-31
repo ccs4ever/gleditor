@@ -59,7 +59,8 @@ std::vector<CellRef> readAfterCalls(const zigzag::vortex::VortexCore &core,
                                     const zigzag::vortex::VortexVM &vm,
                                     const CellRef entry,
                                     const std::set<CellRef> &published,
-                                    const std::function<bool(CellRef)> &own) {
+                                    const std::function<bool(CellRef)> &own,
+                                    const std::span<const CellRef> borrowed) {
   const auto &arena   = core.arena();
   const auto &dims    = core.dims();
   const auto masterOf = [&](const CellRef cell) {
@@ -67,6 +68,7 @@ std::vector<CellRef> readAfterCalls(const zigzag::vortex::VortexCore &core,
   };
   std::unordered_set<CellRef> written;
   std::vector<CellRef> after;
+  bool calls = false;
   for (const auto op : reachableOps(core, vm, {entry})) {
     const auto kind   = *vm.getOpcodeKind(op);
     const auto inputs = core.inputsOf(op);
@@ -76,6 +78,7 @@ std::vector<CellRef> readAfterCalls(const zigzag::vortex::VortexCore &core,
     if (kind == OpcodeKind::Value && inputs.size() >= 4)
       written.insert(masterOf(inputs.front()));
     if (!runsOtherCode(kind)) continue;
+    calls = true;
     if (const auto next = arena.linked(op, dims.spin, Posward))
       after.push_back(*next);
     std::ranges::copy(inputs, std::back_inserter(after));
@@ -114,6 +117,7 @@ std::vector<CellRef> readAfterCalls(const zigzag::vortex::VortexCore &core,
       take(input);
       takeAll(input);
     }
+  if (calls) std::ranges::for_each(borrowed, take);
   return out;
 }
 

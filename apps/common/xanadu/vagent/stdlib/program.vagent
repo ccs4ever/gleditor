@@ -73,6 +73,7 @@ agent ProgramLowerer {
   def refused_here(n: Cell): Cell {
     match zz.text_of(n) with {
       "import" => fail
+      "decl.template" => fail
       "decl.agent" => refused_from(kid(n))
       "decl.fn" => refusal(n, refused_def(n))
       "decl.record" => refusal(n, refused_record(n, sib(n)))

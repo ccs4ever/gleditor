@@ -1438,7 +1438,7 @@ agent AstChecker {
     if r1_starts_with(path, "$") then {
       let rest := str_slice(path, 1, str_len(path))
       let word := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ++
-                  "_0123456789"
+                  "_0123456789$"
       let anchor := str_slice(rest, 0, (rest ? many(word)) - 1 | 0)
       let found := r1_env_find(env, anchor)
       if found == "" then
@@ -1668,6 +1668,8 @@ agent AstChecker {
                else r1_err(st, "vx.dim expects (Str)")
       "empty" => if argc == 0 then "Cell"
                  else r1_err(st, "vx.empty takes 0 args")
+      "held" => if argc == 1 then "Cell"
+                else r1_err(st, "vx.held expects 1 arg")
       _ => if name == ("input" | "output" | "next") then {
              if argc == 2 then "()"
              else r1_err(st, "vx." ++ name ++ " expects 2 args")
@@ -1958,6 +1960,39 @@ agent AstChecker {
     }
   }
 
+  // A code literal is a pure value whatever its code does; that it is pure or
+  // not is noted on it. A body that never gives a value is Code<()>.
+  def r1_infer_code(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let first := zz.follow(node, "d.grab")
+    let own := r1_code_params(first, env, st, im)
+    let pure_c := zz.follow(st, "d.grab")
+    let before := zz.text_of(pure_c)
+    zz.set_text(pure_c, "1")
+    let t := if r1_has_err(st) then ""
+             else r1_infer(r1_chain_end(first), own, st, im)
+    r1_add_var(node, "pure", r1_mk_int(if zz.text_of(pure_c) == "1" then 1
+                                       else 0))
+    zz.set_text(pure_c, before)
+    if t == "" then "" else {
+      let gives := if t == "<bottom>" then "()" else t
+      r1_add_var(node, "result_type", r1_mk(gives))
+      r1_set_type(node, "Code<" ++ gives ++ ">")
+    }
+  }
+
+  def r1_code_params(p: Cell, env: Cell, st: Cell, im: Int): Cell {
+    let name := r1_tag(p)
+    if zz.text_of(p) != "param" then env
+    else if is_reserved_param(name) | is_meta_reserved(name) then {
+      let e := r1_err(st, "parameter name '" ++ name ++ "' is reserved")
+      env
+    } else {
+      let t := r1_norm_type(zz.text_of(zz.follow(p, "d.values"))) | "Cell"
+      r1_code_params(zz.follow(p, "d.step"), r1_env_push(env, name, t, "param"),
+                     st, im)
+    }
+  }
+
   def r1_infer_compound(node: Cell, kind: Str, env: Cell, st: Cell,
                         im: Int): Str {
     match kind with {
@@ -1977,6 +2012,11 @@ agent AstChecker {
       "for" => r1_infer_for(node, env, st, im)
       "cells" => r1_infer_cells(node, env, st)
       "fail" => r1_set_type(node, "<bottom>")
+      "code" => r1_infer_code(node, env, st, im)
+      "once" => {
+        r1_set_impure(st)
+        r1_set_type(node, r1_infer(zz.follow(node, "d.grab"), env, st, im))
+      }
       "return" => r1_infer_return(node, env, st, im)
       _ => r1_err(st, "unsupported R1 AST node kind '" ++ kind ++ "'")
     }

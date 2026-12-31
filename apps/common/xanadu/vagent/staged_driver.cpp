@@ -4,6 +4,7 @@
 #include <charconv>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <ranges>
 #include <unordered_set>
@@ -102,6 +103,8 @@ StagedDriver::compileModule(const std::string_view source) {
   }
   const auto tree = programCells(source);
   if (!tree) return std::unexpected(std::vector{tree.error()});
+  if (const auto read = readCode(*tree); !read)
+    return std::unexpected(std::vector{read.error()});
   return compileInlangModule(ctx_->arena, ctx_->core, ctx_->vm, *compiler_,
                              *tree);
 }
@@ -414,12 +417,6 @@ private:
   bool headOnly_{true};
 };
 
-bool isAstVarsSlot(std::string_view key) {
-  return key == "initializer" || key == "guard" || key == "deadline" ||
-         key == "recovery" || key == "scope" || key == "recipients" ||
-         key == "trigger" || key == "goalPattern";
-}
-
 struct R1NodeSnapshot {
   std::string text;
   std::optional<std::string> name;
@@ -468,7 +465,7 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
     R1NodeSnapshot::VarEntry entry;
     entry.key = arena.textOf(*rec);
     if (const auto rv = arena.linked(*rec, dims.values, DimVector::POS)) {
-      if (isAstVarsSlot(entry.key))
+      if (holdsTree(entry.key))
         entry.subtree = std::make_unique<R1NodeSnapshot>(
             snapshotR1(arena, core, along, tokens, end, *rv));
       else
@@ -595,7 +592,7 @@ StagedDriver::runExprParseStage(std::string_view def,
                         ? arena.linked(node, *recordDim, zigzag::DimVector::POS)
                         : std::nullopt;
          rec; rec = arena.linked(*rec, *recordDim, zigzag::DimVector::POS)) {
-      if (!isAstVarsSlot(arena.textOf(*rec))) continue;
+      if (!holdsTree(arena.textOf(*rec))) continue;
       if (const auto sub =
               arena.linked(*rec, dims.values, zigzag::DimVector::POS))
         pending.push_back(*sub);
@@ -705,6 +702,125 @@ StagedDriver::programCells(std::string_view source,
          .loc    = end,
          .inner  = {}}));
   return open.front().node;
+}
+
+/// How deep code literals may stand in each other, and what reading one may
+/// take.
+constexpr std::size_t kCodeDepth    = 64;
+constexpr std::uint64_t kCodeCycles = 2'000'000;
+
+std::expected<std::size_t, std::string>
+StagedDriver::readCode(const CellRef root) {
+  auto &arena       = ctx_->arena;
+  const auto &dims  = ctx_->core.dims();
+  const auto keyDim = ctx_->core.findOrMintDimension(kRecordKeyDimName);
+  // A literal in the text of another is read after it, from the tree of that.
+  std::vector<std::pair<CellRef, std::size_t>> pending{{root, 0}};
+  std::size_t read = 0;
+  while (!pending.empty()) {
+    const auto [node, depth] = pending.back();
+    pending.pop_back();
+    auto within = depth;
+    if (arena.textOf(node) == "code" &&
+        !arena.linked(node, dims.grab, DimVector::POS)) {
+      const auto place = placeOf(arena, ctx_->core, node);
+      if (++within > kCodeDepth)
+        return std::unexpected(std::format(
+            "{}: InvalidDeclaration: code\"…\" nesting is deeper than {}",
+            place, kCodeDepth));
+      if (const auto tree = codeCells(node); !tree)
+        return std::unexpected(std::format("{}+{}", place, tree.error()));
+      ++read;
+    }
+    for (const auto rec : zigzag::rankAfter(arena, node, keyDim))
+      if (holdsTree(arena.textOf(rec)))
+        if (const auto sub = arena.linked(rec, dims.values, DimVector::POS))
+          pending.emplace_back(*sub, within);
+    std::vector<CellRef> kids;
+    if (const auto first = arena.linked(node, dims.grab, DimVector::POS))
+      for (const auto kid : zigzag::rank(arena, *first, dims.step))
+        kids.push_back(kid);
+    for (const auto kid : kids | std::views::reverse)
+      pending.emplace_back(kid, within);
+  }
+  return read;
+}
+
+std::expected<void, std::string> StagedDriver::codeCells(const CellRef node) {
+  auto &arena      = ctx_->arena;
+  const auto &dims = ctx_->core.dims();
+  const auto held  = arena.linked(node, dims.name, DimVector::POS);
+  std::string text = held ? arena.textOf(*held) : std::string{};
+  const auto end   = movedTo({}, text, text.size());
+  const auto wrong = [](const SourceLocation loc, std::string what) {
+    return std::unexpected(formatDiagnostic({.code   = DiagnosticCode::Syntax,
+                                             .detail = std::move(what),
+                                             .loc    = loc,
+                                             .inner  = {}}));
+  };
+  // `#name` before the expression is its label, which is no token. The places
+  // stay those of the text.
+  constexpr std::string_view kLetters =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+  if (const auto hash = text.find_first_not_of(" \t\n\v\f\r");
+      hash != std::string::npos && text[hash] == '#') {
+    if (hash + 1 >= text.size() || !kLetters.contains(text[hash + 1]))
+      return wrong(movedTo({}, text, hash),
+                   "a '#' label in a code literal is '#' followed by an "
+                   "identifier");
+    const auto past = std::min(
+        text.size(),
+        text.find_first_not_of(std::string{kLetters} + "0123456789", hash + 1));
+    if (const auto label = varsRecord(arena, ctx_->core, node, "label", true))
+      zigzag::expectWritten(
+          arena.link(*label, dims.values, DimVector::POS,
+                     arena.makeCell(text.substr(hash + 1, past - hash - 1))));
+    std::fill(text.begin() + static_cast<std::ptrdiff_t>(hash),
+              text.begin() + static_cast<std::ptrdiff_t>(past), ' ');
+  }
+  const auto tokens = lexAll(text);
+  if (!tokens) return std::unexpected(formatDiagnostic(tokens.error()));
+  const auto tree =
+      runExprParseStage("parse_code", *tokens, end, kCodeCycles, {});
+  if (!tree) return std::unexpected(formatDiagnostic(tree.error()));
+  if (tree->first < tokens->size())
+    return wrong((*tokens)[tree->first].loc,
+                 "unexpected input after a code body expression");
+  // Its places are in the text, and the text is where the literal is.
+  const auto outer  = placeOf(arena, ctx_->core, node);
+  const auto at     = ctx_->core.findOrMintDimension("d.at");
+  const auto keyDim = ctx_->core.findOrMintDimension(kRecordKeyDimName);
+  std::vector<CellRef> pending{tree->second};
+  while (!pending.empty()) {
+    const auto cell = pending.back();
+    pending.pop_back();
+    // It produces a value where it stands, and `static` is for what the whole
+    // program can tell.
+    const auto kind = arena.textOf(cell);
+    if (kind == "return" || kind == "yield")
+      return std::unexpected(std::format(
+          "{}: InvalidPosition: '{}' is not allowed inside a code literal",
+          placeOf(arena, ctx_->core, cell), kind));
+    if (kind == "static")
+      return std::unexpected(std::format(
+          "{}: Unsupported: 'static' is refused inside a code literal",
+          placeOf(arena, ctx_->core, cell)));
+    if (const auto place = arena.linked(cell, at, DimVector::POS))
+      zigzag::expectWritten(arena.setText(
+          *place, std::format("{}+{}", outer, arena.textOf(*place))));
+    std::vector<CellRef> under;
+    if (const auto first = arena.linked(cell, dims.grab, DimVector::POS))
+      for (const auto kid : zigzag::rank(arena, *first, dims.step))
+        under.push_back(kid);
+    for (const auto rec : zigzag::rankAfter(arena, cell, keyDim))
+      if (holdsTree(arena.textOf(rec)))
+        if (const auto sub = arena.linked(rec, dims.values, DimVector::POS))
+          under.push_back(*sub);
+    std::ranges::copy(under | std::views::reverse, std::back_inserter(pending));
+  }
+  if (const auto first = arena.linked(tree->second, dims.grab, DimVector::POS))
+    zigzag::expectWritten(arena.link(node, dims.grab, DimVector::POS, *first));
+  return {};
 }
 
 std::vector<CellRef>

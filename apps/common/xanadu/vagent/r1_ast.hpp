@@ -114,6 +114,10 @@ void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
                            zigzag::vortex::VortexCore &core,
                            zigzag::CellRef programRoot);
 
+/// Whether the record under @p key on a node's d.record-key rank holds a tree of
+/// its own, as a guard does, and not a text.
+[[nodiscard]] bool holdsTree(std::string_view key);
+
 /// Writes where @p node starts as the text "line:column" along its +d.at.
 void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
               zigzag::CellRef node, SourceLocation place);
