@@ -2802,7 +2802,10 @@ private:
     dimNames_[dim] = std::string(name);
     return dim;
   }
+  // +d.spin holds one predecessor per op, so a second op that continues at the
+  // same place goes through a Jump of its own.
   void spin(CellRef from, CellRef to) {
+    if (preceded(to)) to = jump(to);
     opSucc_[from] = to;
     recLink(from, core_.dims().spin, false, to);
     zigzag::expectWritten(core_.arena().link(from, core_.dims().spin,
@@ -2812,6 +2815,17 @@ private:
     recLink(from, dim, neg, to);
     zigzag::expectWritten(core_.arena().link(
         from, dim, neg ? zigzag::DimVector::NEG : zigzag::DimVector::POS, to));
+  }
+  bool preceded(CellRef op) const {
+    return core_.arena()
+        .linked(op, core_.dims().spin, zigzag::DimVector::NEG)
+        .has_value();
+  }
+  // Continue @p from at @p continuation: by +d.spin when nothing else does
+  // yet, else through a Jump. Most ops have one predecessor, and a Jump
+  // before each of them was four ops in ten of a compiler module.
+  void flow(CellRef from, CellRef continuation) {
+    spin(from, ops_.contains(continuation) ? continuation : jump(continuation));
   }
   CellRef jump(CellRef target) {
     const auto op = mint(OpcodeKind::Jump);
@@ -2834,7 +2848,7 @@ private:
     // §7.2's canonical wing table makes Value four-in/one-out; the
     // write result itself is discardable.
     bindOut(op, temporary());
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   CellRef arithmetic(OpcodeKind kind, CellRef left, CellRef right,
@@ -2843,7 +2857,7 @@ private:
     bindIn(op, left);
     bindIn(op, right);
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   /// A foreign Bool is an Int here, 1 for true and 0 for false. Add reads a
@@ -2865,7 +2879,7 @@ private:
     const auto op = mint(kind);
     bindIn(op, input);
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   CellRef ternaryOp(OpcodeKind kind, CellRef in0, CellRef in1, CellRef in2,
@@ -2875,20 +2889,20 @@ private:
     bindIn(op, in1);
     bindIn(op, in2);
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   CellRef gate(CellRef condition, CellRef onTrue, CellRef onFalse) {
     const auto branch = mint(OpcodeKind::Branch);
     bindIn(branch, condition);
     bindIn(branch, onTrue);
-    spin(branch, jump(onFalse));
+    flow(branch, onFalse);
     return branch;
   }
   CellRef cut(CellRef depth, CellRef continuation) {
     const auto op = mint(OpcodeKind::Cut);
     bindIn(op, depth);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   // #BIND name value — the d.vars/d.values name-keyed channel the run
@@ -2899,7 +2913,7 @@ private:
     bindIn(op, textCell(name));
     bindIn(op, value);
     bindOut(op, sink());
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   // #RESOLVE name → bound output — the name-keyed read half.
@@ -2908,7 +2922,7 @@ private:
     const auto op = mint(OpcodeKind::Resolve);
     bindIn(op, textCell(name));
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   // §5.2 caller-save spill names — `#f<site>.<index>` carries characters
@@ -2997,7 +3011,7 @@ private:
     bindIn(op, subject);
     bindIn(op, textCell(field));
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   // #LINKED subject dim + follow — the runtime hop that materializes a
@@ -3011,7 +3025,7 @@ private:
     bindIn(op, cells_->zero);
     bindIn(op, scalar(true));
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   // Track 4C/4E's module host-call form. `std:map`/`std:zigzag`/
@@ -3035,7 +3049,7 @@ private:
     const auto op = mintNamed(OpcodeKind::Nop, label);
     for (const CellRef arg : args) bindIn(op, arg);
     bindOut(op, output);
-    spin(op, jump(continuation));
+    flow(op, continuation);
     return op;
   }
   // Whether `expr`'s lowered payload stores a cell index in its int64
@@ -3406,7 +3420,7 @@ private:
         bindIn(op, held);
         bindIn(op, scalar(kHeld));
         bindOut(op, output);
-        spin(op, jump(continuation));
+        flow(op, continuation);
         return emit(*expression.children.front(), held, op);
       }
       const auto input = temporary();
@@ -3414,7 +3428,7 @@ private:
         const auto op = mint(OpcodeKind::Neg);
         bindIn(op, input);
         bindOut(op, output);
-        spin(op, jump(continuation));
+        flow(op, continuation);
         return emit(*expression.children.front(), input, op);
       }
       const auto depth     = scalar(std::int64_t{0});
@@ -3455,7 +3469,7 @@ private:
 
         const auto popFail = mint(OpcodeKind::ScanPop);
         bindIn(popFail, cursorTemp);
-        spin(popFail, jump(cells_->fail));
+        flow(popFail, cells_->fail);
 
         const auto choice = mint(OpcodeKind::Choice);
         bindIn(choice, popFail);
@@ -4174,7 +4188,7 @@ private:
 
     CellRef entry = continuation;
     for (std::size_t i = ops.size(); i-- > 0;) {
-      spin(ops[i], jump(entry));
+      flow(ops[i], entry);
       entry = ops[i];
     }
     return ops.empty() ? jump(entry) : entry;
@@ -4677,7 +4691,7 @@ private:
     bindIn(op, source);
     bindIn(op, scalar(mode));
     bindOut(op, target);
-    spin(op, jump(next));
+    flow(op, next);
     return op;
   }
 
@@ -4699,7 +4713,7 @@ private:
   CellRef keepAnswer(const CellRef answer) {
     const auto keep = mint(OpcodeKind::Keep);
     bindIn(keep, answer);
-    spin(keep, jump(cells_->fail));
+    flow(keep, cells_->fail);
     return keep;
   }
 
@@ -4858,7 +4872,7 @@ private:
     bindIn(op, source);
     bindIn(op, scalar(mode));
     bindOut(op, target);
-    spin(op, jump(next));
+    flow(op, next);
     return op;
   }
   // @p from's neighbor on +@p dim into @p target, then @p onSome, or
@@ -4876,7 +4890,7 @@ private:
     bindIn(op, dimOperand(dim, name));
     bindIn(op, scalar(std::int64_t{1}));
     bindOut(op, target);
-    spin(op, jump(test));
+    flow(op, test);
     return op;
   }
   CellRef firstOf(CellRef list, CellRef target, CellRef onSome,
@@ -4936,7 +4950,7 @@ private:
     bindIn(op, source);
     bindIn(op, scalar(mode));
     bindOut(op, target);
-    spin(op, jump(next));
+    flow(op, next);
     return op;
   }
 
@@ -5799,7 +5813,7 @@ private:
       bindIn(op, arg0);
       bindIn(op, cells_->fail);
       bindOut(op, output);
-      spin(op, jump(continuation));
+      flow(op, continuation);
       return emit(*expression.children[1], arg0, op);
     }
 
@@ -5822,7 +5836,7 @@ private:
       bindIn(op, arg0);
       bindIn(op, cells_->fail);
       bindOut(op, output);
-      spin(op, jump(continuation));
+      flow(op, continuation);
       return emit(*expression.children[1], arg0, op);
     }
 
@@ -5833,12 +5847,12 @@ private:
         bindIn(op, arg0);
         bindIn(op, cells_->fail);
         bindOut(op, output);
-        spin(op, jump(continuation));
+        flow(op, continuation);
         return emit(*expression.children[1], arg0, op);
       }
       bindIn(op, cells_->fail);
       bindOut(op, output);
-      spin(op, jump(continuation));
+      flow(op, continuation);
       return op;
     }
 
@@ -5846,7 +5860,7 @@ private:
       const auto op = mint(OpcodeKind::ScanSubject);
       bindIn(op, cells_->fail);
       bindOut(op, output);
-      spin(op, jump(continuation));
+      flow(op, continuation);
       return op;
     }
 
