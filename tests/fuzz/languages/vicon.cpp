@@ -910,6 +910,9 @@ const Language &vicon() {
       .plainer = plainer,
       .found   = viconFound(),
       .missing = viconMissing(),
+      .copied  = {"statements", "loops", "set is undone", "joined numbers"},
+      .aside   = {"delay", "default", "return", "elements", "number as text",
+                  "goal in condition", "set back"},
       .comment = "#",
   };
   return kVicon;

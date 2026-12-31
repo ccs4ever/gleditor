@@ -1080,6 +1080,8 @@ const Language &vql() {
       .plainer = plainer,
       .found   = vqlFound(),
       .missing = vqlMissing(),
+      .copied  = {"arrow moves on", "quantifier cell"},
+      .aside   = {},
       .comment = "//",
   };
   return kVql;

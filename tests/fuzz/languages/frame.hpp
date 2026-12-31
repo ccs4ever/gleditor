@@ -117,6 +117,11 @@ struct Missing {
   std::string_view right;
 };
 
+/// What @p route makes of @p source in a process of its own, with a limit on
+/// its time and its memory, so that a program that crashes the language is
+/// `Broken` and no more.
+[[nodiscard]] Ran runAlone(const Route &route, std::string_view source);
+
 /// The faults that the models are to have too: with a known one copied, the
 /// programs that show it say again whether anything else is wrong in them.
 [[nodiscard]] std::set<std::string, std::less<>> &knownFaults();
@@ -139,6 +144,11 @@ struct Language {
   std::function<std::optional<Node>(const Node &)> plainer;
   std::span<const FoundFault> found;
   std::span<const Missing> missing;
+  /// The open faults that the model can copy (see asBuilt), and the features
+  /// that the others are in: with both, nothing is known to go wrong. Mending
+  /// one takes it off its list.
+  std::vector<std::string_view> copied;
+  std::vector<std::string_view> aside;
   /// How a line comment starts.
   std::string_view comment;
 };

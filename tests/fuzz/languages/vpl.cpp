@@ -588,11 +588,6 @@ private:
   /// `a f b f c` is `a f (b f c)`, as everything else is read.
   static Number folded(const std::vector<Number> &cells, const std::size_t many,
                        const Two &f) {
-    if (asBuilt("folds from the left")) {
-      auto out = cells[0];
-      for (std::size_t i = 1; i < many; ++i) out = f(out, cells[i]);
-      return out;
-    }
     auto out = cells[many - 1];
     for (auto i = many - 1; i-- > 0;) out = f(cells[i], out);
     return out;
@@ -1006,6 +1001,8 @@ const Language &vpl() {
       .plainer = plainer,
       .found   = vplFound(),
       .missing = vplMissing(),
+      .copied  = {"residue", "residue sign"},
+      .aside   = {"parts in brackets", "index", "empty array", "box", "fraction"},
       .comment = "⍝",
   };
   return kVpl;

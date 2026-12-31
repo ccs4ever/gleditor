@@ -9,10 +9,17 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <csignal>
+#include <cstdlib>
 #include <exception>
 #include <format>
 #include <ranges>
+#include <tuple>
 #include <unordered_set>
+
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
@@ -460,6 +467,46 @@ Ran runOnMesh(const int frontend, const std::string_view source) {
   } catch (const std::exception &error) {
     return {.how = How::Broken, .text = error.what()};
   }
+}
+
+Ran runAlone(const Route &route, const std::string_view source) {
+  using How = Ran::How;
+  std::array<int, 2> ends{};
+  if (pipe(ends.data()) != 0)
+    return {.how = How::Broken, .text = "no pipe could be made"};
+  const auto pid = fork();
+  if (pid == 0) {
+    close(ends[0]);
+    const rlimit room{.rlim_cur = 4UL << 30U, .rlim_max = 4UL << 30U};
+    std::ignore = setrlimit(RLIMIT_AS, &room);
+    alarm(20);
+    const auto ran  = route.run(source);
+    const auto line = static_cast<char>(ran.how) + ran.text;
+    for (std::size_t sent = 0; sent < line.size();) {
+      const auto n = write(ends[1], line.data() + sent, line.size() - sent);
+      if (n < 0) std::_Exit(3);
+      sent += static_cast<std::size_t>(n);
+    }
+    std::_Exit(0);
+  }
+  close(ends[1]);
+  std::string got;
+  std::array<char, 4096> part{};
+  while (true) {
+    const auto n = pid < 0 ? 0 : read(ends[0], part.data(), part.size());
+    if (n <= 0) break;
+    got.append(part.data(), static_cast<std::size_t>(n));
+  }
+  close(ends[0]);
+  int status = 0;
+  if (pid < 0 || waitpid(pid, &status, 0) != pid)
+    return {.how = How::Broken, .text = "no process could be made"};
+  if (WIFSIGNALED(status))
+    return {.how = How::Broken,
+            .text =
+                WTERMSIG(status) == SIGALRM ? "it never ended" : "it crashed"};
+  if (got.empty()) return {.how = How::Broken, .text = "it said nothing"};
+  return {.how = static_cast<How>(got.front()), .text = got.substr(1)};
 }
 
 std::span<const Language *const> languages() {

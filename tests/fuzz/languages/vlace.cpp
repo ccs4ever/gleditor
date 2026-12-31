@@ -14,6 +14,7 @@
 #include <memory>
 #include <variant>
 
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "found.hpp"
@@ -322,12 +323,14 @@ private:
                               number(static_cast<std::int64_t>(c_.below(6)))});
       if (library_ && c_.chance(35)) {
         switch (c_.below(4)) {
+        case 1:
+          if (c_.uses("operator as function"))
+            return with("apply", {var(c_.chance(50) ? "foldl" : "foldr"),
+                                  leaf("operator", "+"), number(0),
+                                  value(Type::List, depth - 1)});
+          [[fallthrough]];
         case 0:
           return with("apply", {var("length"), value(Type::List, depth - 1)});
-        case 1:
-          return with("apply", {var(c_.chance(50) ? "foldl" : "foldr"),
-                                leaf("operator", "+"), number(0),
-                                value(Type::List, depth - 1)});
         case 2:
           return with("apply", {var(c_.chance(50) ? "foldl" : "foldr"),
                                 with("fn", {leaf("name-pattern", "p"),
@@ -1188,7 +1191,8 @@ private:
     case Is::Int:
       return std::to_string(value->number);
     case Is::Float:
-      return std::format("{}", value->real);
+      // The VM keeps no sign on a zero.
+      return std::format("{}", value->real == 0 ? 0.0 : value->real);
     case Is::Text:
       return value->text;
     case Is::Function:
@@ -1661,7 +1665,19 @@ private:
 Ran runDriver(const std::string_view source) {
   using How = Ran::How;
   try {
+    // As the command line runs it: on a worker that holds the library. It
+    // serves many programs, but not all: a VM makes only so many closures.
+    static std::optional<ProgramModules> modules;
+    static int served = 0;
+    if (!modules || ++served > 5'000) {
+      modules.reset();
+      auto opened = ProgramModules::open(ModuleOptions{}, EngineLimits{});
+      if (!opened) return {.how = How::Broken, .text = opened.error()};
+      modules.emplace(std::move(*opened));
+      served = 0;
+    }
     vlace::Driver driver;
+    driver.onWorker(modules->worker());
     const auto result = driver.run(source);
     if (result) return {.how = How::Answered, .text = result->value};
     const auto &error = result.error();
@@ -1759,6 +1775,10 @@ const Language &vlace() {
       .plainer = plainer,
       .found   = vlaceFound(),
       .missing = vlaceMissing(),
+      .copied  = {},
+      .aside = {"record", "record pattern", "operator as function", "backtick",
+                "composition", "compare structures", "order of texts",
+                "appended", "shadowing"},
       .comment = "--",
   };
   return kVlace;

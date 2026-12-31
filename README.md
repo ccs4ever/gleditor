@@ -32,6 +32,7 @@ decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
 | `build/vpl`, `build/vplc`       | VPL array-language runner/REPL and compiler.                                   |
 | `build/vprolog`                 | Prolog REPL over the Vortex/Vlog logic runtime.                                |
 | `build/vagent`                  | vagent agent-language checker, runner, cluster node, packager, and TUI.        |
+| `build/language-fuzz`           | Looks for VQL, Vicon, Vprolog, VLACE and VPL programs that go against design.  |
 | `build/store-dump`              | Inspect a store or `ops.nodes` directly, including one the loader refuses.     |
 | `build/xudu-swarm-peer`         | Peer used by the network-namespace swarm tests.                                |
 

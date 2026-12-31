@@ -1488,6 +1488,8 @@ const Language &vprolog() {
       .plainer = plainer,
       .found   = vprologFound(),
       .missing = vprologMissing(),
+      .copied  = {},
+      .aside   = {},
       .comment = "%",
   };
   return kVprolog;

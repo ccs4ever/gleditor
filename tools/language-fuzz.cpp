@@ -35,7 +35,8 @@ using namespace xanadu::fuzz;
 constexpr std::string_view kUsage =
     "usage: language-fuzz LANGUAGE [--seed N] [--count N] [--seconds N]\n"
     "                     [--jobs N] [--route NAME] [--without FEATURE]...\n"
-    "                     [--as-built FAULT]... [--spoil]\n"
+    "                     [--as-built FAULT]... [--past-known]\n"
+    "                     [--spoil]\n"
     "       language-fuzz LANGUAGE --show N\n"
     "       language-fuzz LANGUAGE --found\n"
     "\n"
@@ -45,9 +46,9 @@ constexpr std::string_view kUsage =
     "small as it gets. --route takes another way to run them than the\n"
     "language's first (`mesh`), and --without leaves out a feature whose\n"
     "faults are known. --as-built puts a known fault into the model too, so\n"
-    "that what else is wrong shows. --spoil breaks the sources first: a front "
-    "end is then\n"
-    "to refuse them or run them, and never to crash or take an open bracket.\n"
+    "that what else is wrong shows, and --past-known does both for all that\n"
+    "are open. --spoil breaks the sources first: a front end is then to\n"
+    "refuse them or run them, and never to crash or take an open bracket.\n"
     "--show prints the program of one seed and what comes of it on each\n"
     "route. --found runs the faults that were found before.\n"
     "The exit code is 1 if a fault was found.\n";
@@ -64,6 +65,7 @@ struct Options {
   unsigned jobs{4};
   bool spoil{false};
   bool found{false};
+  bool pastKnown{false};
   std::set<std::string, std::less<>> without;
   std::optional<std::uint64_t> show;
 };
@@ -78,6 +80,8 @@ std::optional<Options> parse(const std::vector<std::string_view> &args) {
     };
     if (which == "--spoil") {
       out.spoil = true;
+    } else if (which == "--past-known") {
+      out.pastKnown = true;
     } else if (which == "--found") {
       out.found = true;
     } else if (which == "--route") {
@@ -109,6 +113,10 @@ std::optional<Options> parse(const std::vector<std::string_view> &args) {
     }
   }
   if (out.language == nullptr) return std::nullopt;
+  if (out.pastKnown) {
+    for (const auto each : out.language->aside) out.without.emplace(each);
+    for (const auto each : out.language->copied) knownFaults().emplace(each);
+  }
   out.route = &out.language->routes.front();
   for (const auto &each : out.language->routes)
     if (each.name == route) out.route = &each;
@@ -152,7 +160,7 @@ int runFound(const Options &options) {
     const Route *route = &language.routes.front();
     for (const auto &each : language.routes)
       if (each.name == fault.route) route = &each;
-    const auto ran = route->run(fault.source);
+    const auto ran = runAlone(*route, fault.source);
     const bool right =
         ran.how == fault.right.how &&
         (ran.how != Ran::How::Answered || ran.text == fault.right.text);
@@ -164,7 +172,7 @@ int runFound(const Options &options) {
         "should", fault.right.text);
   }
   for (const auto &missing : language.missing) {
-    const auto ran = language.routes.front().run(missing.source);
+    const auto ran = runAlone(language.routes.front(), missing.source);
     std::cout << std::format("-- {} ({}): {} \"{}\"\n{}\n\n", missing.name,
                              missing.where, howName(ran.how), ran.text,
                              missing.source);
