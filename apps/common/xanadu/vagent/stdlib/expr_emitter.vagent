@@ -59,13 +59,13 @@ agent ExprEmitter {
 
   // The value under `rk` on cur's record-key rank; fails when it has none.
   def record_of(cur: Cell, rk: Str): Cell {
-    let r := zz.follow(cur, "d.record-key")
-    if zz.text_of(r) == rk then zz.follow(r, "d.values") else record_of(r, rk)
+    zz.follow(zz.find(zz.follow(cur, "d.record-key"), "d.record-key", rk),
+              "d.values")
   }
 
   // The cell named `name` in the chain from `c` on; fails when none is.
   def named(c: Cell, name: Str): Cell {
-    if zz.text_of(c) == name then c else named(zz.follow(c, "d.step"), name)
+    zz.find(c, "d.step", name)
   }
 
   // --- What there is no code for ---------------------------------------------
@@ -314,6 +314,7 @@ agent ExprEmitter {
       "std:zigzag" => match name with {
         "text_of" => "=#ZZ_TEXT_OF"
         "follow" => "?#ZZ_FOLLOW"
+        "find" => "?#ZZ_FIND"
         "make_cell" => "=#ZZ_MAKE_CELL"
         "set_link" => "!#ZZ_SET_LINK"
         "set_text" => ".#ZZ_SET_TEXT"
@@ -766,7 +767,7 @@ agent ExprEmitter {
     let name := name_of(callee)
     let reads := if zz.text_of(callee) == "ident" then {
       if name == ("str_len" | "int_to_str") then 1 else 0
-    } else if name == ("text_of" | "follow" | "int_of") &
+    } else if name == ("text_of" | "follow" | "find" | "int_of") &
               qualifier(callee) == "std:zigzag" then 1 else 0
     if reads == 1 then all_quiet(sib(callee)) else 0
   }

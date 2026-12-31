@@ -1200,56 +1200,52 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
   // -------------------------------------------------------------------------
   const std::vector<CompilerSliceItem> sliceSpec = {
       {
-          .moduleFile            = "exprparse",
-          .modulePath            = "std:compiler:exprparse",
-          .defName               = "next_pos",
+          .moduleFile            = "lexer",
+          .modulePath            = "std:compiler:lexer",
+          .defName               = "run_to",
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
-                  {{std::int64_t{10}, std::int64_t{5}, std::int64_t{100}},
+                  {{std::string{"ab cd"}, std::string{" "}},
                    true,
-                   CellValue{std::int64_t{16}}},
-                  {{std::int64_t{95}, std::int64_t{8}, std::int64_t{100}},
+                   CellValue{std::int64_t{2}}},
+                  {{std::string{"abcd"}, std::string{" "}},
                    true,
-                   CellValue{std::int64_t{100}}},
+                   CellValue{std::int64_t{4}}},
               },
       },
       {
-          .moduleFile            = "exprparse",
-          .modulePath            = "std:compiler:exprparse",
-          .defName               = "line_at",
+          .moduleFile            = "lexer",
+          .modulePath            = "std:compiler:lexer",
+          .defName               = "from",
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
-                  {{std::string{"Ident\tfoo\nPlus\t+\n"}, std::int64_t{0},
-                    std::int64_t{17}},
+                  {{std::string{"ab cd"}, std::int64_t{0}},
                    true,
-                   CellValue{std::string{"Ident\tfoo"}}},
-                  {{std::string{"Ident\tfoo\nPlus\t+\n"}, std::int64_t{10},
-                    std::int64_t{17}},
+                   CellValue{std::string{"ab cd"}}},
+                  {{std::string{"ab cd"}, std::int64_t{3}},
                    true,
-                   CellValue{std::string{"Plus\t+"}}},
-                  {{std::string{"Ident\tfoo\n"}, std::int64_t{10},
-                    std::int64_t{10}},
+                   CellValue{std::string{"cd"}}},
+                  {{std::string{"ab"}, std::int64_t{2}},
                    true,
                    CellValue{std::string{""}}},
               },
       },
       {
-          .moduleFile            = "exprparse",
-          .modulePath            = "std:compiler:exprparse",
-          .defName               = "kind_of",
+          .moduleFile            = "lexer",
+          .modulePath            = "std:compiler:lexer",
+          .defName               = "is_keyword",
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
-                  {{std::string{"Ident\tfoo"}},
+                  {{std::string{"achieve"}},
                    true,
-                   CellValue{std::string{"Ident"}}},
-                  {{std::string{"Newline\t"}},
-                   true,
-                   CellValue{std::string{"Newline"}}},
-                  {{std::string{""}}, true, CellValue{std::string{"EOF"}}},
+                   CellValue{std::int64_t{1}}},
+                  {{std::string{"mat"}}, false, std::nullopt},
+                  {{std::string{"foo"}}, false, std::nullopt},
               },
+          .inferredType = "Int",
       },
       {
           .moduleFile            = "exprparse",
@@ -1373,7 +1369,8 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
   std::vector<ExtractedDef> extractedDefs;
   extractedDefs.reserve(sliceSpec.size());
   std::string assembledModule =
-      "module quine:scomp\n\nimport std:goal (tab, many, upto, any)\n\n"
+      "module quine:scomp\n\n"
+      "import std:goal (tab, many, upto, any, find)\n\n"
       "agent QuineSlice {\n";
   for (const auto &item : sliceSpec) {
     auto def =
@@ -1589,56 +1586,52 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
   EXPECT_GT(gen2.cellsSpent, 0u);
   EXPECT_LT(gen2.cellsSpent, kD6TurnCellGrant);
 
-  // Execute every head in I_2 on real S_comp inputs (including live token
-  // lines produced by driver.lexAll on S_comp itself!) and verify exact parity
+  // Execute every head in I_2 on real S_comp inputs (including live tokens
+  // produced by driver.lexAll on S_comp itself!) and verify exact parity
   // against I_1's bootstrap-compiled defs via driver.invoke.
   {
-    const auto liveTokens = driver.lexAll(extractedDefs.front().bodyExpr);
+    const auto indexOf = [&](const std::string_view name) {
+      std::size_t at = 0;
+      while (at < sliceSpec.size() && sliceSpec[at].defName != name) ++at;
+      return at;
+    };
+    const std::size_t runToIdx     = indexOf("run_to");
+    const std::size_t fromIdx      = indexOf("from");
+    const std::size_t isKeywordIdx = indexOf("is_keyword");
+    const std::size_t walkedIdx    = indexOf("bin_tag");
+    ASSERT_LT(runToIdx, sliceSpec.size());
+    ASSERT_LT(fromIdx, sliceSpec.size());
+    ASSERT_LT(isKeywordIdx, sliceSpec.size());
+    ASSERT_LT(walkedIdx, sliceSpec.size());
+    const auto liveTokens = driver.lexAll(extractedDefs[walkedIdx].bodyExpr);
     ASSERT_TRUE(liveTokens.has_value()) << liveTokens.error().detail;
-    ASSERT_FALSE(liveTokens->empty());
 
-    // Drive I_2's own line_at + kind_of + next_pos helpers to walk the live
-    // serialized token stream produced by lexing S_comp itself.
-    std::size_t lineAtIdx  = sliceSpec.size();
-    std::size_t kindOfIdx  = sliceSpec.size();
-    std::size_t nextPosIdx = sliceSpec.size();
-    for (std::size_t i = 0; i < sliceSpec.size(); ++i) {
-      if (sliceSpec[i].defName == "line_at") lineAtIdx = i;
-      if (sliceSpec[i].defName == "kind_of") kindOfIdx = i;
-      if (sliceSpec[i].defName == "next_pos") nextPosIdx = i;
+    // Drive I_2's own run_to + from + is_keyword to walk the spellings of the
+    // tokens that lexing S_comp itself gave, and to tell its keywords.
+    std::string rest;
+    std::vector<std::string> kinds;
+    for (const auto &tok : *liveTokens) {
+      if (kinds.size() == 12) break;
+      if (tok.kind == "Newline") continue;
+      kinds.push_back(tok.kind);
+      rest += tok.text + " ";
     }
-    ASSERT_LT(lineAtIdx, sliceSpec.size());
-    ASSERT_LT(kindOfIdx, sliceSpec.size());
-    ASSERT_LT(nextPosIdx, sliceSpec.size());
-
-    std::string serializedStream;
-    const std::size_t tokenCount =
-        std::min<std::size_t>(liveTokens->size(), 12u);
-    for (std::size_t t = 0; t < tokenCount; ++t) {
-      const auto &tok = (*liveTokens)[t];
-      serializedStream += tok.kind + "\t" +
-                          (tok.kind == "Newline" ? std::string{} : tok.text) +
-                          "\n";
+    EXPECT_GT(std::ranges::count(kinds, "Keyword"), 0);
+    for (const auto &kind : kinds) {
+      const auto end =
+          meta.runFragment(gen2.heads[runToIdx], {rest, std::string{" "}});
+      ASSERT_TRUE(end.produced && end.result.has_value());
+      const auto length = std::get<std::int64_t>(*end.result);
+      const auto word   = rest.substr(0, static_cast<std::size_t>(length));
+      EXPECT_EQ(meta.runFragment(gen2.heads[isKeywordIdx], {word}).produced,
+                kind == "Keyword")
+          << word;
+      const auto after =
+          meta.runFragment(gen2.heads[fromIdx], {rest, length + 1});
+      ASSERT_TRUE(after.produced && after.result.has_value());
+      rest = std::get<std::string>(*after.result);
     }
-    std::int64_t cursorPos = 0;
-    const auto streamLen   = static_cast<std::int64_t>(serializedStream.size());
-    for (std::size_t t = 0; t < tokenCount; ++t) {
-      const auto lOut = meta.runFragment(
-          gen2.heads[lineAtIdx], {serializedStream, cursorPos, streamLen});
-      ASSERT_TRUE(lOut.produced && lOut.result.has_value());
-      const auto line = std::get<std::string>(*lOut.result);
-
-      const auto kOut = meta.runFragment(gen2.heads[kindOfIdx], {line});
-      ASSERT_TRUE(kOut.produced && kOut.result.has_value());
-      EXPECT_EQ(*kOut.result, CellValue{(*liveTokens)[t].kind});
-
-      const auto nOut = meta.runFragment(
-          gen2.heads[nextPosIdx],
-          {cursorPos, static_cast<std::int64_t>(line.size()), streamLen});
-      ASSERT_TRUE(nOut.produced && nOut.result.has_value());
-      cursorPos = std::get<std::int64_t>(*nOut.result);
-    }
-    EXPECT_EQ(cursorPos, streamLen);
+    EXPECT_EQ(rest, "");
 
     // Strict variant + value equality across I_1, I_2, and the expected
     // vectors; a classifier that does not match fails in all of them.
@@ -1718,29 +1711,29 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
   // let, str_slice/str_len, and conjunction/disjunction.
   const std::vector<CompilerSliceItem> subset = {
       {
-          .moduleFile = "exprparse",
-          .modulePath = "std:compiler:exprparse",
-          .defName    = "kind_of",
+          .moduleFile = "lexer",
+          .modulePath = "std:compiler:lexer",
+          .defName    = "run_to",
           .vectors =
               {
-                  {{std::string{"Ident\tfoo"}},
+                  {{std::string{"ab cd"}, std::string{" "}},
                    true,
-                   CellValue{std::string{"Ident"}}},
-                  {{std::string{""}}, true, CellValue{std::string{"EOF"}}},
+                   CellValue{std::int64_t{2}}},
+                  {{std::string{"abcd"}, std::string{" "}},
+                   true,
+                   CellValue{std::int64_t{4}}},
               },
       },
       {
-          .moduleFile = "exprparse",
-          .modulePath = "std:compiler:exprparse",
-          .defName    = "line_at",
+          .moduleFile = "lexer",
+          .modulePath = "std:compiler:lexer",
+          .defName    = "from",
           .vectors =
               {
-                  {{std::string{"Ident\tfoo\nPlus\t+\n"}, std::int64_t{0},
-                    std::int64_t{17}},
+                  {{std::string{"ab cd"}, std::int64_t{3}},
                    true,
-                   CellValue{std::string{"Ident\tfoo"}}},
-                  {{std::string{"Ident\tfoo\n"}, std::int64_t{10},
-                    std::int64_t{10}},
+                   CellValue{std::string{"cd"}}},
+                  {{std::string{"ab"}, std::int64_t{2}},
                    true,
                    CellValue{std::string{""}}},
               },
@@ -2227,6 +2220,20 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
                 true,
                 CellValue{std::string{""}}},
            }},
+          {"std:compiler:lexer:is_keyword",
+           {
+               {{std::string{"achieve"}}, true, CellValue{std::int64_t{1}}},
+               {{std::string{"foo"}}, false, std::nullopt},
+           }},
+          {"std:compiler:lexer:kind_in",
+           {
+               {{std::string{" +Plus -Minus "}, std::string{"-"}},
+                true,
+                CellValue{std::string{"Minus"}}},
+               {{std::string{" +Plus -Minus "}, std::string{"*"}},
+                true,
+                CellValue{std::string{""}}},
+           }},
           {"std:compiler:lexer:run_of",
            {
                {{std::string{"aab"}, std::string{"a"}},
@@ -2444,6 +2451,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       "std:compiler:ast:kind_tag_id",
       "std:compiler:lexer:at",
       "std:compiler:lexer:from",
+      "std:compiler:lexer:is_keyword",
+      "std:compiler:lexer:kind_in",
       "std:compiler:lexer:no_mark",
       "std:compiler:lexer:one_of",
       "std:compiler:lexer:run_of",
@@ -2515,10 +2524,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       }
     }
   }
-  EXPECT_EQ(totalVectorsChecked, 39u);
+  EXPECT_EQ(totalVectorsChecked, 43u);
   // The vectors above that expect no result: classifiers given a kind they
   // do not match.
-  EXPECT_EQ(failingChecks, 9u);
+  EXPECT_EQ(failingChecks, 10u);
 }
 
 } // namespace

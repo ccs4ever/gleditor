@@ -5880,6 +5880,10 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
 
   const auto inputCells = inputsOf(*op);
   const auto outCells   = outputsOf(*op);
+  // Few instructions have a condition, and nothing here changes one before the
+  // body runs.
+  const auto preconditions  = core_.preconditionsOf(*op);
+  const auto postconditions = core_.postconditionsOf(*op);
   // One central accepted-form check for the opcodes whose old bodies used
   // `>= N` or otherwise had forms the single canonical row could not state.
   // Their executor may still perform semantic checks; rows with a specific
@@ -5915,8 +5919,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .failingClause = *op,
               .errorMessage  = "MaskLinks expects owner, default, and "
                                "dimension/mask pairs with no outputs"};
-    if (isMemoized(*op) || !core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty())
+    if (isMemoized(*op) || !preconditions.empty() || !postconditions.empty())
       return {.success       = false,
               .failingClause = *op,
               .errorMessage =
@@ -5951,8 +5954,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
              sourceMutatingPrimitive(*conditionKind, inputsOf(actual).size());
     });
   };
-  if (hasActiveGuards() && (hasMutatingCondition(core_.preconditionsOf(*op)) ||
-                            hasMutatingCondition(core_.postconditionsOf(*op))))
+  if (hasActiveGuards() && (hasMutatingCondition(preconditions) ||
+                            hasMutatingCondition(postconditions)))
     return {.success       = false,
             .failingClause = *op,
             .errorMessage  = "source-mutating conditions are refused while "
@@ -6017,8 +6020,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return failScoped(
           "ScopedChoice requires one direct opcode target and no outputs");
     }
-    if (!core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty() || isMemoized(*op)) {
+    if (!preconditions.empty() || !postconditions.empty() || isMemoized(*op)) {
       return failScoped(
           "ScopedChoice does not support conditions or memoization");
     }
@@ -6100,34 +6102,32 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return conditionKind && isGuardOrScope(*conditionKind);
     });
   };
-  if (hasGuardCondition(core_.preconditionsOf(*op)) ||
-      hasGuardCondition(core_.postconditionsOf(*op))) {
+  if (hasGuardCondition(preconditions) || hasGuardCondition(postconditions)) {
     return {.success       = false,
             .failingClause = *op,
             .errorMessage  = "guard opcodes cannot run as conditions"};
   }
-  if (hasProbeLinkCondition(core_.preconditionsOf(*op)) ||
-      hasProbeLinkCondition(core_.postconditionsOf(*op))) {
+  if (hasProbeLinkCondition(preconditions) ||
+      hasProbeLinkCondition(postconditions)) {
     return {.success = false,
             .errorMessage =
                 "ProbeLink/ProbeNamedLink/MaskLinks/MaskProbe cannot run as "
                 "conditions"};
   }
-  if (hasScalarLeafCondition(core_.preconditionsOf(*op)) ||
-      hasScalarLeafCondition(core_.postconditionsOf(*op))) {
+  if (hasScalarLeafCondition(preconditions) ||
+      hasScalarLeafCondition(postconditions)) {
     return {.success      = false,
             .errorMessage = "scalar-leaf opcodes cannot run as conditions"};
   }
-  if (hasHostStateCondition(core_.preconditionsOf(*op)) ||
-      hasHostStateCondition(core_.postconditionsOf(*op))) {
+  if (hasHostStateCondition(preconditions) ||
+      hasHostStateCondition(postconditions)) {
     return {.success      = false,
             .errorMessage = "RelationNext/DimByName/Hypertime/CellOfInt/"
                             "IntOfCell/ShapeHolds/EpochOfCell cannot run as "
                             "conditions"};
   }
   if (kind == OpcodeKind::RelationNext) {
-    if (!core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty())
+    if (!preconditions.empty() || !postconditions.empty())
       return {.success       = false,
               .failingClause = *op,
               .errorMessage  = "RelationNext does not support "
@@ -6145,32 +6145,29 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
   // A scope as a condition has no cursor to own: it refuses by name, ahead
   // of the generic frame-condition refusal, and never passes by truthiness.
-  for (const auto &clauses :
-       {core_.preconditionsOf(*op), core_.postconditionsOf(*op)})
+  for (const auto &clauses : {preconditions, postconditions})
     for (const CellRef clause : clauses)
       if (getOpcodeKind(core_.arena()
                             .cloneMaster(clause, core_.dims().clone)
                             .value_or(clause)) == OpcodeKind::ScopedEvaluate)
         return cursorlessScopeRefusal(clause);
-  if (hasFrameCondition(core_.preconditionsOf(*op)) ||
-      hasFrameCondition(core_.postconditionsOf(*op))) {
+  if (hasFrameCondition(preconditions) || hasFrameCondition(postconditions)) {
     return {.success = false,
             .errorMessage =
                 "activation-frame opcodes cannot run as conditions"};
   }
-  if (hasClosureCondition(core_.preconditionsOf(*op)) ||
-      hasClosureCondition(core_.postconditionsOf(*op))) {
+  if (hasClosureCondition(preconditions) ||
+      hasClosureCondition(postconditions)) {
     return {.success      = false,
             .errorMessage = "closure opcodes cannot run as conditions"};
   }
-  if (hasScopedChoiceCondition(core_.preconditionsOf(*op)) ||
-      hasScopedChoiceCondition(core_.postconditionsOf(*op))) {
+  if (hasScopedChoiceCondition(preconditions) ||
+      hasScopedChoiceCondition(postconditions)) {
     return {.success      = false,
             .errorMessage = "ScopedChoice cannot run as a condition"};
   }
   if (transactionalProbe) {
-    if (!core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty()) {
+    if (!preconditions.empty() || !postconditions.empty()) {
       return {.success = false,
               .errorMessage =
                   "ProbeLink/ProbeNamedLink do not support pre/postconditions"};
@@ -6206,8 +6203,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .failingClause = *op,
             .errorMessage  = "MaskLinks requires scalar reference slots"};
   if (opcodeInfo(kind).family == Family::ScalarLeaf) {
-    if (!core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty()) {
+    if (!preconditions.empty() || !postconditions.empty()) {
       return {.success = false,
               .errorMessage =
                   "scalar-leaf opcodes do not support pre/postconditions"};
@@ -6226,8 +6222,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .errorMessage = "scalar-leaf opcodes cannot be memoized"};
   }
   if (contractOp) {
-    if (!core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty()) {
+    if (!preconditions.empty() || !postconditions.empty()) {
       return {.success = false,
               .errorMessage =
                   "contract opcodes do not support pre/postconditions"};
@@ -6243,8 +6238,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     }
   }
   if (resumeStateOp) {
-    if (!core_.preconditionsOf(*op).empty() ||
-        !core_.postconditionsOf(*op).empty()) {
+    if (!preconditions.empty() || !postconditions.empty()) {
       return {.success = false,
               .errorMessage =
                   "resume-state opcodes do not support pre/postconditions"};
@@ -6279,8 +6273,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   const bool typedStreamUse = opcodeInfo(kind).typedRegisterCarrier &&
                               (std::ranges::any_of(inputCells, hasStateSlot) ||
                                std::ranges::any_of(outCells, hasStateSlot));
-  if (stateful && (!core_.preconditionsOf(*op).empty() ||
-                   !core_.postconditionsOf(*op).empty())) {
+  if (stateful && (!preconditions.empty() || !postconditions.empty())) {
     return {.success = false,
             .errorMessage =
                 "stream and iterator opcodes do not support contracts"};
@@ -6308,8 +6301,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
 
   // 1. Precondition Evaluation (-d.contract)
-  std::vector<CellRef> preconds = core_.preconditionsOf(*op);
-  for (CellRef clause : preconds) {
+  for (const CellRef clause : preconditions) {
     const auto condition = evaluateCondition(clause, {}, {});
     if (!condition) return condition.error();
     if (!*condition) {
@@ -6321,8 +6313,13 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     }
   }
 
-  // 2. Input Parameter Preprocessing (+d.grab -> +d.spin)
-  std::unordered_set<CellRef> processedIn;
+  // 2. Input Parameter Preprocessing (+d.grab -> +d.spin). The pipeline of a
+  // cell that is an operand twice runs once.
+  const auto isFirst = [](const std::vector<CellRef> &operands,
+                          const std::size_t index) {
+    const auto here = operands.begin() + static_cast<std::ptrdiff_t>(index);
+    return std::find(operands.begin(), here, *here) == here;
+  };
   for (std::size_t index = 0; index < inputCells.size(); ++index) {
     const CellRef paramCell = inputCells[index];
     // A control target is an instruction, and an instruction has a successor,
@@ -6330,7 +6327,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     if (const auto target = controlTargetOf(kind);
         target && !target->viaReference && target->operand == index)
       continue;
-    if (processedIn.insert(paramCell).second && core_.hasPipeline(paramCell)) {
+    if (core_.hasPipeline(paramCell) && isFirst(inputCells, index)) {
       try {
         const auto pipelineResult = runPipeline(paramCell);
         if (!pipelineResult.success) {
@@ -6510,9 +6507,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
 
     // 6. Output Parameter Postprocessing (-d.grab -> +d.spin)
     if (!stateful) {
-      std::unordered_set<CellRef> processedOut;
-      for (CellRef outCell : outCells) {
-        if (processedOut.insert(outCell).second && core_.hasPipeline(outCell)) {
+      for (std::size_t index = 0; index < outCells.size(); ++index) {
+        const CellRef outCell = outCells[index];
+        if (core_.hasPipeline(outCell) && isFirst(outCells, index)) {
           try {
             const auto pipelineResult = runPipeline(outCell);
             if (!pipelineResult.success) {
@@ -6529,15 +6526,21 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
 
   // 7. Postcondition Evaluation (+d.contract)
+  const std::vector<CellRef> postconds = core_.postconditionsOf(*op);
+  const bool records = !memoHit && memoizable && isMemoized(*op);
   std::vector<CellValue> finalOutputs;
   if (!stateful) {
-    finalOutputs.reserve(outCells.size());
+    // Only a condition and a record read them, but an output that is gone
+    // fails the step either way.
+    if (records || !postconds.empty()) finalOutputs.reserve(outCells.size());
     for (CellRef outCell : outCells) {
-      finalOutputs.push_back(core_.render(outCell).value());
+      if (records || !postconds.empty())
+        finalOutputs.push_back(core_.render(outCell).value());
+      else if (!core_.arena().contains(outCell))
+        throw std::bad_optional_access{};
     }
   }
 
-  std::vector<CellRef> postconds = core_.postconditionsOf(*op);
   for (CellRef clause : postconds) {
     const auto condition = evaluateCondition(clause, oldInputs, finalOutputs);
     if (!condition) return condition.error();
@@ -6553,7 +6556,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   if (stagedParticipants) mutationGroups_.swap(*stagedParticipants);
 
   // 8. Memoization Record (on Miss)
-  if (!memoHit && memoizable) {
+  if (records) {
     if (const auto key = getMemoKey(*op)) {
       CellRef pin = core_.getOrCreateMemoPin(*key);
       core_.recordMemo(pin, oldInputs, finalOutputs);

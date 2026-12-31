@@ -91,6 +91,9 @@ and [docs/testing.md](docs/testing.md).
 - `lexer`, `exprparse`, `checker`, `expr_emitter` and `program` are written in the bootstrap subset
   (`subset.hpp`), so that a small C++ compiler can build them. `vagent check --subset FILE` and
   `VagentSubsetSourceTest` refuse anything else in them.
+- A def call is about 20 VM steps, and `lexer`, `exprparse` and `checker` run for every token or
+  node. Say short things in place there, and search a chain of cells with `zz.find`, not with a def
+  that calls itself.
 - `VAgentSelfCompileTest` (minutes long) has those five compile themselves twice over and compares
   the module ids. After an edit to one of them, run it last.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
@@ -103,8 +106,9 @@ and [docs/testing.md](docs/testing.md).
   `lexer.cpp`: the same trees and tokens, places and messages. Extend them when a stage diverges
   rather than special-casing the `.vagent`.
 - A tree node's place is the text `line:column` along `+d.at` (`setPlace` and `placeOf` in
-  `r1_ast.hpp`). `exprparse.vagent` writes a position in its token stream there, which the host
-  turns into the place. A stage that refuses something gives the node's place with the reason.
+  `r1_ast.hpp`). `exprparse.vagent` writes the number of a token there, which the host turns into the
+  place. It reads the tokens as cells along `+d.step`: the kind, the text along `+d.name`, the number
+  along `+d.at`. A stage that refuses something gives the node's place with the reason.
 - `StagedDriver::addModule` refuses a module with a def that has no lowering. Such a def used to
   answer nothing, without an error.
 - A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs

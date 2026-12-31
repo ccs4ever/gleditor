@@ -335,58 +335,40 @@ StagedDriver::lexAll(std::string_view source) {
 
 namespace {
 
-std::string serializeTokens(std::span<const LexToken> tokens) {
-  std::string stream;
-  for (const auto &token : tokens) {
-    const bool newline = token.kind == "Newline";
-    stream += token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
-  }
-  return stream;
+/// @p tokens as the cells that std:compiler:exprparse reads: a cell that says
+/// the kind, the text along +d.name, the number along @p along and the next
+/// token along +d.step. Two of the kind "EOF" come last.
+CellRef tokenCells(zigzag::ArenaManifold &arena,
+                   const zigzag::vortex::VortexCore &core,
+                   const zigzag::DimRef along,
+                   const std::span<const LexToken> tokens) {
+  const auto &dims = core.dims();
+  const auto make  = [&](const std::string_view kind,
+                        const std::string_view text, const std::size_t number) {
+    const CellRef cell = arena.makeCell(kind);
+    zigzag::expectWritten(
+        arena.link(cell, dims.name, DimVector::POS, arena.makeCell(text)));
+    zigzag::expectWritten(arena.link(cell, along, DimVector::POS,
+                                     arena.makeCell(std::to_string(number))));
+    return cell;
+  };
+  CellRef next       = make("EOF", "", tokens.size());
+  const auto precede = [&](const CellRef cell) {
+    zigzag::expectWritten(arena.link(cell, dims.step, DimVector::POS, next));
+    next = cell;
+  };
+  precede(make("EOF", "", tokens.size()));
+  for (std::size_t at = tokens.size(); at-- > 0;)
+    precede(make(tokens[at].kind,
+                 tokens[at].kind == "Newline" ? "" : tokens[at].text, at));
+  return next;
 }
 
-/// What serializeTokens() makes of one token.
-std::size_t serializedSize(const LexToken &token) {
-  return token.kind.size() + 2 +
-         (token.kind == "Newline" ? 0 : token.text.size());
+/// Where the token of the number @p at is, or @p end after the last.
+SourceLocation placeAt(const std::span<const LexToken> tokens,
+                       const SourceLocation end, const std::size_t at) {
+  return at < tokens.size() ? tokens[at].loc : end;
 }
-
-std::size_t tokensForBytes(const std::span<const LexToken> tokens,
-                           const std::int64_t bytes) {
-  std::size_t index = 0;
-  for (std::size_t sum = 0;
-       index < tokens.size() && sum < static_cast<std::size_t>(bytes);)
-    sum += serializedSize(tokens[index++]);
-  return index;
-}
-
-/// The places of the positions in the stream that serializeTokens() makes.
-class StreamPlaces {
-public:
-  /// @p end is where what follows the last token is.
-  StreamPlaces(const std::span<const LexToken> tokens, const SourceLocation end)
-      : tokens_(tokens), end_(end) {
-    starts_.reserve(tokens.size());
-    for (std::size_t at = 0; const auto &token : tokens) {
-      starts_.push_back(at);
-      at += serializedSize(token);
-    }
-  }
-  [[nodiscard]] SourceLocation of(const std::int64_t position) const {
-    const auto after =
-        std::ranges::upper_bound(starts_, static_cast<std::size_t>(position));
-    const auto index = static_cast<std::size_t>(after - starts_.begin());
-    if (index == 0) return end_;
-    const bool past = index == starts_.size() &&
-                      static_cast<std::size_t>(position) >=
-                          starts_.back() + serializedSize(tokens_.back());
-    return past ? end_ : tokens_[index - 1].loc;
-  }
-
-private:
-  std::span<const LexToken> tokens_;
-  std::vector<std::size_t> starts_;
-  SourceLocation end_;
-};
 
 /// How many of a program's tokens its next piece is read from. The stage says
 /// where a piece ends, and what it is given costs time, so it gets the first of
@@ -452,27 +434,28 @@ struct R1NodeSnapshot {
   std::vector<R1NodeSnapshot> children;
 };
 
-/// The position in the stream that the parser wrote on @p node.
-std::optional<std::int64_t> streamPosition(const zigzag::ArenaManifold &arena,
-                                           const zigzag::DimRef along,
-                                           const CellRef node) {
+/// The number of the token that @p node is, or starts with.
+std::optional<std::size_t> tokenNumber(const zigzag::ArenaManifold &arena,
+                                       const zigzag::DimRef along,
+                                       const CellRef node) {
   const auto held = arena.linked(node, along, DimVector::POS);
   if (!held) return std::nullopt;
   const auto text = arena.textOf(*held);
-  std::int64_t position{};
-  std::from_chars(text.data(), text.data() + text.size(), position);
-  return position;
+  std::size_t number{};
+  std::from_chars(text.data(), text.data() + text.size(), number);
+  return number;
 }
 
 R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
                           const zigzag::vortex::VortexCore &core,
                           const zigzag::DimRef along,
-                          const StreamPlaces &places, CellRef root) {
+                          const std::span<const LexToken> tokens,
+                          const SourceLocation end, CellRef root) {
   const auto &dims = core.dims();
   R1NodeSnapshot out;
   out.text = arena.textOf(root);
-  if (const auto position = streamPosition(arena, along, root))
-    out.place = places.of(*position);
+  if (const auto number = tokenNumber(arena, along, root))
+    out.place = placeAt(tokens, end, *number);
   if (const auto n = arena.linked(root, dims.name, DimVector::POS))
     out.name = arena.textOf(*n);
   if (const auto v = arena.linked(root, dims.values, DimVector::POS))
@@ -487,7 +470,7 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
     if (const auto rv = arena.linked(*rec, dims.values, DimVector::POS)) {
       if (isAstVarsSlot(entry.key))
         entry.subtree = std::make_unique<R1NodeSnapshot>(
-            snapshotR1(arena, core, along, places, *rv));
+            snapshotR1(arena, core, along, tokens, end, *rv));
       else
         entry.scalarText = arena.textOf(*rv);
     }
@@ -495,7 +478,7 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
   }
   for (auto kid = arena.linked(root, dims.grab, DimVector::POS); kid;
        kid      = arena.linked(*kid, dims.step, DimVector::POS))
-    out.children.push_back(snapshotR1(arena, core, along, places, *kid));
+    out.children.push_back(snapshotR1(arena, core, along, tokens, end, *kid));
   // `a + b` starts where `a` does.
   if (!out.place && !out.children.empty())
     out.place = out.children.front().place;
@@ -543,7 +526,7 @@ CellRef materializeR1(zigzag::ArenaManifold &arena,
 
 } // namespace
 
-std::expected<std::pair<std::int64_t, CellRef>, Diagnostic>
+std::expected<std::pair<std::size_t, CellRef>, Diagnostic>
 StagedDriver::runExprParseStage(std::string_view def,
                                 std::span<const LexToken> tokens,
                                 const SourceLocation end,
@@ -559,22 +542,16 @@ StagedDriver::runExprParseStage(std::string_view def,
       index != modules_.size())
     (void)metaFor(index);
 
-  // Every token serializes, Newline included: the stage's nl flag needs
-  // the records to mirror Parser::significantNewlines_, and blocks make
-  // newlines significant. Newline lines carry an empty text field (the
-  // LexToken's "\n" text would double the record's terminator).
-  const std::string stream = serializeTokens(tokens);
-
   // Run exprparse inside an arena mark, snapshot the compact R1 tree out,
   // release the mark to reclaim the parser's thousands of string/frame
   // temporaries, and re-materialize just the live R1 cells.
   zigzag::ArenaSavepoint scope{arena};
 
-  more.insert(more.begin(), CellValue{stream});
+  const CellRef first = tokenCells(arena, ctx_->core, along, tokens);
+  more.insert(more.begin(), CellValue{zigzag::vortex::CellReference{first}});
   const auto run =
       invoke("std:compiler:exprparse", def, std::move(more), maxCycles);
-  const auto places = StreamPlaces{tokens, end};
-  const auto failed = [&](const std::int64_t position, std::string detail) {
+  const auto failed = [&](const std::size_t number, std::string detail) {
     // The one other code that the stage names.
     const auto named = std::format(
         "{}: ", diagnosticCodeName(DiagnosticCode::InvalidIdentifier));
@@ -584,22 +561,22 @@ StagedDriver::runExprParseStage(std::string_view def,
         Diagnostic{.code   = other ? DiagnosticCode::InvalidIdentifier
                                    : DiagnosticCode::Syntax,
                    .detail = std::move(detail),
-                   .loc    = places.of(position),
+                   .loc    = placeAt(tokens, end, number),
                    .inner  = {}});
   };
   if (run.refusal != StageInvoke::Refusal::None)
     return failed(0, std::format("{} refused ({}): {}", def,
                                  static_cast<int>(run.refusal), run.detail));
 
-  // (next position, subtree root): a Tuple's elements hold the position
-  // as an int64 and the root as a cell reference.
+  // (next token, subtree root)
   const auto elements = sequenceElements(run.resultCell);
-  const auto pos      = elements.size() == 2 ? arena.asInt64(elements[0])
-                                             : std::optional<std::int64_t>{};
+  const auto next     = elements.size() == 2 ? arena.handleTarget(elements[0])
+                                             : std::optional<CellRef>{};
   const auto root     = elements.size() == 2 ? arena.handleTarget(elements[1])
                                              : std::optional<CellRef>{};
-  if (!pos || !root || !arena.contains(*root))
-    return failed(0, std::format("{} gave no position and tree", def));
+  const auto taken = next ? tokenNumber(arena, along, *next) : std::nullopt;
+  if (!taken || !root || !arena.contains(*root))
+    return failed(0, std::format("{} gave no token and tree", def));
 
   // The stage reports a malformed construct as an "error" node instead of
   // backtracking; surface the first one in preorder (including AST subtrees
@@ -611,7 +588,7 @@ StagedDriver::runExprParseStage(std::string_view def,
     if (arena.textOf(node) == "error") {
       const auto what = arena.linked(node, dims.name, zigzag::DimVector::POS);
       const auto msg  = what ? arena.textOf(*what) : std::string{};
-      return failed(streamPosition(arena, along, node).value_or(0), msg);
+      return failed(tokenNumber(arena, along, node).value_or(0), msg);
     }
     const auto recordDim = ctx_->core.findDimension(kRecordKeyDimName);
     for (auto rec = recordDim
@@ -631,11 +608,10 @@ StagedDriver::runExprParseStage(std::string_view def,
     pending.insert(pending.end(), kids.rbegin(), kids.rend());
   }
 
-  const auto consumed = *pos;
-  auto snapshot       = snapshotR1(arena, ctx_->core, along, places, *root);
+  auto snapshot = snapshotR1(arena, ctx_->core, along, tokens, end, *root);
   scope.rollback();
   const CellRef liveRoot = materializeR1(arena, ctx_->core, snapshot);
-  return std::pair<std::int64_t, CellRef>{consumed, liveRoot};
+  return std::pair<std::size_t, CellRef>{*taken, liveRoot};
 }
 
 std::expected<CellRef, std::string>
@@ -644,7 +620,7 @@ StagedDriver::exprCells(std::span<const LexToken> tokens,
   const auto end = tokens.empty() ? SourceLocation{} : tokens.back().loc;
   const auto res = runExprParseStage("parse_stage", tokens, end, maxCycles);
   if (!res) return std::unexpected(formatDiagnostic(res.error()));
-  const auto taken = tokensForBytes(tokens, res->first);
+  const auto taken = res->first;
   if (taken < tokens.size())
     return std::unexpected(
         formatDiagnostic({.code   = DiagnosticCode::Syntax,
@@ -684,7 +660,7 @@ StagedDriver::programCells(std::string_view source,
       auto piece = runExprParseStage("parse_piece", text, next, exprMaxCycles,
                                      {open.back().kind});
       // A piece that failed, or took all it was given, may go on past that.
-      const auto taken = piece ? tokensForBytes(text, piece->first) : 0;
+      const auto taken = piece ? piece->first : 0;
       if ((!piece || taken == text.size()) && window.widen()) continue;
       if (!piece) return std::unexpected(formatDiagnostic(piece.error()));
       done            = true;

@@ -216,6 +216,24 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
       const auto target = core_.readLink(*cell, *dim, DimVector::POS);
       return {CellValue{CellReference{target.value_or(core_.noneCell())}}};
     }
+    if (opName == "#ZZ_FIND") {
+      // `zz.find(cell, "d.step", "x")` — the first cell of that text from
+      // `cell` on, itself included, or none.
+      const auto cell        = cellArg(args, 0);
+      const auto *const name = args.size() > 1
+                                   ? std::get_if<std::string>(&args[1])
+                                   : nullptr;
+      const auto *const text = args.size() > 2
+                                   ? std::get_if<std::string>(&args[2])
+                                   : nullptr;
+      if (!cell || !name || !text || !core_.arena().contains(*cell))
+        return {noneValue()};
+      const auto dim = zzResolveDim(*name);
+      if (!dim) return {noneValue()};
+      for (const CellRef each : zigzag::rank(core_.arena(), *cell, *dim))
+        if (zzTextOf(each) == *text) return {CellValue{CellReference{each}}};
+      return {noneValue()};
+    }
     if (opName == "#ZZ_SET_LINK") {
       // `zz.set_link(cell, "d.step", target)` — the .vagent-facing
       // name-keyed Posward link write, the write-side counterpart of

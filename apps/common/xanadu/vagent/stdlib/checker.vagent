@@ -183,13 +183,9 @@ agent AstChecker {
   }
 
   // The value recorded under vkey; fails when the chain has none.
-  def r1_find_var_in(c: Cell, vkey: Str): Cell {
-    if zz.text_of(c) == vkey then zz.follow(c, "d.values")
-    else r1_find_var_in(zz.follow(c, "d.record-key"), vkey)
-  }
-
   def r1_find_var(owner: Cell, vkey: Str): Cell {
-    r1_find_var_in(zz.follow(owner, "d.record-key"), vkey)
+    zz.follow(zz.find(zz.follow(owner, "d.record-key"), "d.record-key", vkey),
+              "d.values")
   }
 
   // --- String & Type Algebra Helpers ---
@@ -405,20 +401,16 @@ agent AstChecker {
   }
 
   def r1_env_find(env: Cell, name: Str): Str {
-    let ek := zz.text_of(env)
-    if ek == "__env_nil__" then ""
-    else if ek == name then (zz.text_of(zz.follow(env, "d.values")) | "Cell")
-    else (r1_env_find(zz.follow(env, "d.step"), name) | "")
+    let found := zz.find(env, "d.step", name) | env
+    if zz.text_of(found) != name then ""
+    else zz.text_of(zz.follow(found, "d.values")) | "Cell"
   }
 
   // How `name` is bound: "param", "let", "closed" for a `let` whose value is
   // known before the code runs, or "maybe" for one that may hold none; "" when
   // the body does not bind it.
   def r1_env_kind(env: Cell, name: Str): Str {
-    let ek := zz.text_of(env)
-    if ek == "__env_nil__" then ""
-    else if ek == name then zz.text_of(zz.follow(env, "d.name"))
-    else r1_env_kind(zz.follow(env, "d.step"), name)
+    zz.text_of(zz.follow(zz.find(env, "d.step", name), "d.name")) | ""
   }
 
   // Succeeds when name's nearest binding is a `let`.
@@ -1628,6 +1620,7 @@ agent AstChecker {
     match name with {
       "text_of" => if argc == 1 then "Str" else r1_err(st, "zz.text_of expects 1 arg")
       "follow" => if argc == 2 then "Cell" else r1_err(st, "zz.follow expects 2 args")
+      "find" => if argc == 3 then "Cell" else r1_err(st, "zz.find expects 3 args")
       "step" => if argc == 2 then "Cell" else r1_err(st, "zz.step expects 2 args")
       "make_cell" => {
         r1_set_impure(st)
@@ -1819,8 +1812,7 @@ agent AstChecker {
   // holds the result type on +d.values and the parameters' types along
   // +d.grab.
   def r1_def_named(entry: Cell, name: Str): Cell {
-    if zz.text_of(entry) == name then entry
-    else r1_def_named(zz.follow(entry, "d.step"), name)
+    zz.find(entry, "d.step", name)
   }
 
   // Why the arguments from arg on do not fit the parameters from param on;

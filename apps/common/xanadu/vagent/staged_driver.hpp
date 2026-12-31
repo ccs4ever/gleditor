@@ -160,17 +160,17 @@ public:
   [[nodiscard]] std::expected<std::vector<LexToken>, Diagnostic>
   lexAll(std::string_view source);
 
-  /// The expression-cell product of the exprparse stage: serializes
-  /// @p tokens as `kind\ttext\n` lines — Newline records kept with an
-  /// empty text field, since blocks make newlines significant and the
-  /// stage's nl flag mirrors Parser::significantNewlines_ — runs
+  /// The expression-cell product of the exprparse stage: makes
+  /// @p tokens a chain of cells — Newline ones too, since blocks make
+  /// newlines significant and the stage's nl flag mirrors
+  /// Parser::significantNewlines_ — and runs
   /// `parse_stage` in std:compiler:exprparse, which returns a
-  /// (next position, root cell) pair whose tree is already laid out as
+  /// (next token, root cell) pair whose tree is already laid out as
   /// marshalAstToR1 lays out an expression: kind tag on the node, text
   /// on +d.name even when empty, first child on +d.grab, siblings
   /// chained on +d.step. Refuses when the call refuses, an "error" node
-  /// appears anywhere in the tree, or the reported position stops short
-  /// of the stream's end. Runs exprparse inside an arena mark, snapshots the
+  /// appears anywhere in the tree, or the next token is not
+  /// the end. Runs exprparse inside an arena mark, snapshots the
   /// compact R1 tree out, releases the mark to reclaim the parser's string and
   /// frame temporaries, and re-materializes just the live R1 cells. The
   /// exprparse module must already be loaded via `addModule`. @p maxCycles sets
@@ -222,9 +222,8 @@ public:
 
 private:
   /// Runs the entry @p def of std:compiler:exprparse on @p tokens, after which
-  /// comes @p end, and answers where in the serialized stream it stopped and
-  /// its tree.
-  [[nodiscard]] std::expected<std::pair<std::int64_t, zigzag::CellRef>,
+  /// comes @p end, and answers how many of them it took and its tree.
+  [[nodiscard]] std::expected<std::pair<std::size_t, zigzag::CellRef>,
                               Diagnostic>
   runExprParseStage(std::string_view def, std::span<const LexToken> tokens,
                     SourceLocation end, std::uint64_t maxCycles,

@@ -49,11 +49,15 @@ agent Lexer {
   // For "EOF" and "Newline" the text is what ends no line but follows it. For
   // "Error" it says what is wrong, and the end is where.
   def next_token(src: Str, after: Str): (Str, Int, Str) {
-    let p := layout_end(src, 0)
-    let gap := if p == 0 then "" else str_slice(src, 0, p)
-    if gap ? upto("\n\u{0d}") then
-      ("Newline", p, from(gap, run_to(gap, "\n\u{0d}")))
-    else token_at(from(src, p), p, after)
+    let w := (src ? many(" \t\n\u{0b}\u{0c}\u{0d}")) - 1 | 0
+    let p := if str_slice(src, w, w + 1) == "/" then layout_end(src, w) else w
+    if p == 0 then token_at(src, 0, after)
+    else {
+      let gap := str_slice(src, 0, p)
+      if gap ? upto("\n\u{0d}") then
+        ("Newline", p, from(gap, run_to(gap, "\n\u{0d}")))
+      else token_at(str_slice(src, p, str_len(src)) | "", p, after)
+    }
   }
 
   // The end of the spaces, line ends and comments from `i` on. A comment that
@@ -70,11 +74,14 @@ agent Lexer {
     } else p
   }
 
+  // This, `word` and `kind_in` run for nearly every token, so they say what
+  // `run_of`, `at` and the sets say without a call.
   def token_at(s: Str, p: Int, after: Str): (Str, Int, Str) {
-    let w := run_of(s, word_chars())
-    let c := at(s, 0)
+    let w :=
+      (s ? many("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) - 1 | 0
+    let c := str_slice(s, 0, 1) | ""
     if w > 0 then {
-      if one_of(c, digits()) then number(s, p, w) else word(s, p, w, after)
+      if c ? any("0123456789") then number(s, p, w) else word(s, p, w, after)
     } else if c == "\"" then string_from(s, p, 0, 1)
     else if c == "" then ("EOF", p, "")
     else punct(s, p, c, at(s, 1), after)
@@ -91,7 +98,7 @@ agent Lexer {
 
   def word(s: Str, p: Int, w: Int, after: Str): (Str, Int, Str) {
     let text := str_slice(s, 0, w)
-    let c := at(s, w)
+    let c := str_slice(s, w, w + 1) | ""
     let kind := if is_keyword(text) then "Keyword" else "Identifier"
     if c == "\"" & kind == "Identifier" then string_from(s, p, w, w + 1)
     else if c == "." & text == "d" & after != "Dot" & names_end(s, 1) > 1 then
@@ -100,10 +107,9 @@ agent Lexer {
   }
 
   // token.cpp's isReservedWord.
-  def is_keyword(text: Str) { keywords() ? find(" " ++ text ++ " ") }
-
-  def keywords(): Str {
+  def is_keyword(text: Str) {
     " achieve adopt agent answer ask await behavior believe believes by capacity case consume default def do drop effect else emit event extends fail findall for forget goal if implements import in install key let Map match mount native none not on plan predicate question record return revise self skill spawn stop tell terminate then to uninstall unmount untell uses var where while with within yield "
+      ? find(" " ++ text ++ " ")
   }
 
   // The end of the `.name`s from `i` on: `d.a.b` is one dimension.
@@ -268,8 +274,10 @@ agent Lexer {
   // The name that `table` has behind `mark`, or "".
   def kind_in(table: Str, mark: Str): Str {
     let i := table ? find(" " ++ mark) | 0
-    let name := if i == 0 then "" else from(table, i + str_len(mark))
-    str_slice(name, 0, run_of(name, word_chars()))
+    if i == 0 then "" else {
+      let name := str_slice(table, i + str_len(mark), str_len(table))
+      str_slice(name, 0, (name ? upto(" ")) - 1)
+    }
   }
 
   // Why `c` is no mark, or not here.

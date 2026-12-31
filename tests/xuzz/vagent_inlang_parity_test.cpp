@@ -383,6 +383,47 @@ TEST_F(VAgentInlangParityTest, CellsPaths) {
   }
 }
 
+// The first cell of a text from one on, that one included, along a rank or
+// around a ring.
+TEST_F(VAgentInlangParityTest, Find) {
+  const auto found = [](const std::string_view call,
+                        const std::string_view more = {}) {
+    return std::format("{{ let a := zz.make_cell(\"a\")\n"
+                       " let b := zz.make_cell(\"b\")\n"
+                       " let c := zz.make_cell(\"b\")\n"
+                       " zz.set_link(a, \"d.step\", b)\n"
+                       " zz.set_link(b, \"d.step\", c)\n"
+                       " zz.set_link(c, \"d.name\", a)\n{} {} }}",
+                       more, call);
+  };
+  const std::string ring = " zz.set_link(c, \"d.step\", a)\n";
+  const auto text        = [](const std::string_view at) {
+    return CellValue{std::string{at}};
+  };
+  expectBoth(
+      {},
+      {
+          {found("zz.text_of(zz.find(a, \"d.step\", \"a\"))"), "Str",
+           text("a")},
+          {found("zz.text_of(zz.find(a, \"d.step\", \"b\"))"), "Str",
+           text("b")},
+          {found("if zz.find(a, \"d.step\", \"b\") == b then 1 else 0"), "Int",
+           std::int64_t{1}},
+          {found("if zz.find(c, \"step\", \"b\") == c then 1 else 0"), "Int",
+           std::int64_t{1}},
+          {found("zz.text_of(zz.find(b, \"d.step\", \"a\")) | \"none\""),
+           "Str", text("none")},
+          {found("zz.text_of(zz.find(a, \"d.none\", \"b\")) | \"none\""),
+           "Str", text("none")},
+          {found("zz.text_of(zz.find(b, \"d.step\", \"a\")) | \"none\"",
+                 ring),
+           "Str", text("a")},
+          {found("zz.text_of(zz.find(b, \"d.step\", \"x\")) | \"none\"",
+                 ring),
+           "Str", text("none")},
+      });
+}
+
 const std::vector<Argument> kNumbers8{{"x", "Int", std::int64_t{5}},
                                       {"y", "Int", std::int64_t{8}},
                                       {"z", "Int", zero}};

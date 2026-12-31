@@ -1390,6 +1390,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, named("Cell"), false);
     if (name == "follow")
       return builtin({named("Cell"), named("Str")}, named("Cell"));
+    if (name == "find")
+      return builtin({named("Cell"), named("Str"), named("Str")},
+                     named("Cell"));
     if (name == "set_link")
       return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
     if (name == "int_of") return builtin({named("Cell")}, named("Int"), false);
