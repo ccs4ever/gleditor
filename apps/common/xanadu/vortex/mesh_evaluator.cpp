@@ -492,8 +492,7 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
 }
 
 void executeProgram(ResultBuilder &builder, WorkerContext &context,
-                    const VortexProgram &program, CellRef &resultTail,
-                    EvaluationBudget budget) {
+                    const VortexProgram &program, CellRef &resultTail) {
   auto &arena = context.arena;
   std::map<std::string, DimRef> dimensions;
   const auto dimension = [&](const std::string &name) -> DimRef {
@@ -567,7 +566,6 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
     }
   }
   auto cursor = context.vm.spawnCursor(cells[program.entry], "mesh:artifact");
-  std::size_t cycles = 0;
   for (;;) {
     auto pc = context.vm.getCursorOpcode(cursor);
     if (!pc) break;
@@ -579,7 +577,7 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
       throw std::runtime_error(
           "Vortex artifact reached an invalid instruction");
     if (*opcode == OpcodeKind::Halt) break;
-    if (cycles++ >= budget.maxCycles)
+    if (context.vm.outOfCycles())
       throw std::runtime_error("Vortex artifact cycle budget exhausted");
     arena.consumeWork();
     checkArithmetic(context, *pc, *opcode);
@@ -618,6 +616,16 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
 }
 
 } // namespace
+
+std::size_t arenaWork(const EvaluationBudget &budget) noexcept {
+  // A cycle does some units of work in a sealed artifact and some hundred in
+  // VLACE; a compiler works before the first of them.
+  constexpr std::size_t compiling = 10'000'000;
+  constexpr std::size_t perCycle  = 10'000;
+  constexpr auto most             = std::numeric_limits<std::size_t>::max();
+  if (budget.maxCycles > (most - compiling) / perCycle) return most;
+  return compiling + budget.maxCycles * perCycle;
+}
 
 SyntaxLimits syntaxLimitsFor(const RuntimeLimits &limits) {
   return {.artifactNodes = limits.meshMaxArtifactNodes};
@@ -732,12 +740,11 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
     if (budget.maxCells >= ephemeralBit - genesis)
       return std::unexpected(
           "Evaluation budgets must be positive and representable");
-    const auto *route =
-        frontend == Frontend::Vortex ? nullptr : routes.find(frontend);
     arena.setExecutionLimits(
         static_cast<std::uint32_t>(genesis + budget.maxCells),
-        route != nullptr ? route->arenaWork(budget) : budget.maxCycles,
-        arena.scratchBytes() + budget.maxOutputBytes);
+        arenaWork(budget), arena.scratchBytes() + budget.maxOutputBytes);
+    context->vm.setCycleAllowance(
+        std::make_shared<CycleAllowance>(budget.maxCycles));
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
     CellRef tail = root;
@@ -746,9 +753,9 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
       artifactLimits.artifactNodes =
           std::min(artifactLimits.artifactNodes, budget.maxCells);
       auto program = decodeProgram(source, artifactLimits);
-      executeProgram(builder, *context, program, tail, budget);
+      executeProgram(builder, *context, program, tail);
     } else {
-      route->evaluate(*context, builder, tail, source, budget);
+      routes.find(frontend)->evaluate(*context, builder, tail, source, budget);
     }
     builder.finish();
     // Count the complete graph, including base spans and dimension labels,

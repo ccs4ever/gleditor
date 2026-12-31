@@ -1355,8 +1355,9 @@ VortexVM::executeFreshnessOfCell(const CellRef opcode,
 
 bool VortexVM::chargeCycle() noexcept {
   if (cycleRoom_ && cycleSurcharge_ >= *cycleRoom_) return false;
+  if (outOfCycles()) return false;
   ++cycleSurcharge_;
-  ++totalCycles_;
+  countCycle();
   return true;
 }
 
@@ -5747,6 +5748,10 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .fault              = FaultCause{FaultKind::Refused},
             .unregisteredOpcode = *op};
 
+  if (outOfCycles())
+    return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                          BudgetDimension::Cycles);
+
   // A frame's body goes on until it returns. Fail and Return go elsewhere
   // without an operand that says where, as the code of a language that
   // answers by backtracking does when a frame calls it.
@@ -5781,7 +5786,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
 
   if (opcodeInfo(kind).family == Family::Frame) {
-    ++totalCycles_;
+    countCycle();
     try {
       core_.arena().consumeWork();
       return executeFrameOpcode(kind, *op, cursor);
@@ -5794,7 +5799,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
 
   if (opcodeInfo(kind).family == Family::Closure &&
       kind != OpcodeKind::RestoreBindings) {
-    ++totalCycles_;
+    countCycle();
     try {
       const auto closureInputs  = inputsOf(*op);
       const auto closureOutputs = outputsOf(*op);
@@ -5818,7 +5823,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     }
   }
   if (kind == OpcodeKind::RestoreBindings) {
-    ++totalCycles_;
+    countCycle();
     try {
       core_.arena().consumeWork();
       return executeRestoreBindings(*op, cursor);
@@ -5831,7 +5836,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
 
   if (isGuardOrScope(kind)) {
-    ++totalCycles_;
+    countCycle();
     try {
       const auto guardInputs  = inputsOf(*op);
       const auto guardOutputs = outputsOf(*op);
@@ -6264,7 +6269,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .errorMessage = "resume-state opcodes cannot be memoized"};
     }
   }
-  totalCycles_++;
+  countCycle();
   const auto hasStateSlot = [this](const CellRef slot) {
     return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
   };

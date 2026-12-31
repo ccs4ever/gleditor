@@ -1107,6 +1107,8 @@ bool compileAndRunQuery(
     case DriveOutcome::Exhausted:
       return true;
     case DriveOutcome::BudgetSpent:
+      if (ctx.vm.outOfCycles())
+        throw std::runtime_error(std::string{maxCyclesMessage});
       throw std::runtime_error(
           "Prolog resolution exceeded its cycle budget of " +
           std::to_string(ctx.maxCycles) + " after " + std::to_string(reported) +
