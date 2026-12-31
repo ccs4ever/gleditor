@@ -420,9 +420,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       .maxReplayFailures = static_cast<std::size_t>(
           setting("vagent.max_register_replay_failures", 1)),
   });
-  const auto maxCycles = static_cast<std::size_t>(std::min<std::uint64_t>(
-      exec.grant.maxInstructions == 0 ? 100'000 : exec.grant.maxInstructions,
-      std::uint64_t{1'000'000}));
+  // Where the VM has an allowance, that is what stops a turn.
+  const auto maxCycles =
+      vm.cycleAllowance()
+          ? std::numeric_limits<std::size_t>::max()
+          : static_cast<std::size_t>(std::min<std::uint64_t>(
+                exec.grant.maxInstructions == 0 ? 100'000
+                                                : exec.grant.maxInstructions,
+                std::uint64_t{1'000'000}));
 
   // One dispatch for both turn kinds: every clause on the named event
   // symbol's +d.clause bank runs — M0 clauses through their +d.spin

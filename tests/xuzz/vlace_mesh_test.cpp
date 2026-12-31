@@ -1,8 +1,8 @@
 /**
  * @file vlace_mesh_test.cpp
  * @brief A VLACE program sent as a mesh job: a list result is bounded by the
- *        job's cells and cycles and by nothing else, its cycle budget counts
- *        VM cycles, and no lazy value leaves the arena
+ *        job's cells and cycles and by nothing else, and no lazy value leaves
+ *        the arena
  *        (design/vortex-module-abi-extensions.md §18.8, §18.9).
  */
 #include <gmock/gmock.h>
@@ -146,36 +146,6 @@ TEST(VlaceMeshTest, ALongListSurvivesPublication) {
   ASSERT_TRUE(rows) << rows.error();
   EXPECT_EQ(rows->size(), 1U);
 }
-
-/// What @p program costs the VM, from a run with room to spare.
-std::size_t cyclesOf(const std::string_view program) {
-  const auto result = vlace(program);
-  EXPECT_TRUE(result) << result.error();
-  return result ? result->context->vm.totalCycles() : 0;
-}
-
-/// The budget is the VM's own count: a program passes on what it costs and is
-/// stopped one cycle short of that, however much arena work a cycle does.
-class VlaceMeshCyclesTest : public ::testing::TestWithParam<std::string_view> {
-};
-
-TEST_P(VlaceMeshCyclesTest, TheBudgetIsWhatTheVmCounts) {
-  const auto cycles = cyclesOf(GetParam());
-  ASSERT_GT(cycles, 1'000U);
-  auto budget      = roomy;
-  budget.maxCycles = cycles;
-  const auto fits  = vlace(GetParam(), budget);
-  EXPECT_TRUE(fits) << fits.error();
-  budget.maxCycles   = cycles - 1;
-  const auto stopped = vlace(GetParam(), budget);
-  ASSERT_FALSE(stopped);
-  EXPECT_THAT(stopped.error(), HasSubstr("cycles"));
-}
-
-/// One run, and an answer whose parts take a run each to copy out: the runs
-/// share the budget, so an endless answer is stopped as an endless loop is.
-INSTANTIATE_TEST_SUITE_P(Programs, VlaceMeshCyclesTest,
-                         ::testing::Values("count 300 0", "upTo 200 (from 1)"));
 
 TEST(VlaceMeshTest, AnEndlessAnswerStopsOnTheJobsBudget) {
   auto budget      = roomy;

@@ -16,7 +16,6 @@
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 #include "common/xanadu/vlace/parser.hpp"
-#include "common/xanadu/vlace/run_vm.hpp"
 #include "common/xanadu/vlace/types.hpp"
 #include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
@@ -297,6 +296,9 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
   return *first;
 }
 
+/// The limit of one run where the job's allowance is what stops it.
+constexpr auto uncapped = std::numeric_limits<std::size_t>::max();
+
 class VplRoute final : public mesh::SourceFrontend {
 public:
   std::expected<void, std::string>
@@ -307,7 +309,7 @@ public:
                 std::string_view source,
                 EvaluationBudget budget) const override {
     vpl::Executor executor(context.core, context.vm);
-    auto execution = executor.execute(source, budget.maxCycles);
+    auto execution = executor.execute(source, uncapped);
     if (!execution) throw std::runtime_error(execution.error().message);
     if (auto value = vplCell(context, result, execution->view, result.root(),
                              budget.maxCells))
@@ -328,9 +330,9 @@ public:
                 std::string_view source,
                 EvaluationBudget budget) const override {
     vql::VQLEngine engine(context.core);
-    vql::QueryExecutor executor(engine, context.vm,
-                                {.mode      = vql::QueryExecutionMode::Vortex,
-                                 .maxCycles = budget.maxCycles});
+    vql::QueryExecutor executor(
+        engine, context.vm,
+        {.mode = vql::QueryExecutionMode::Vortex, .maxCycles = uncapped});
     const CellRef before = ephemeralBit | context.arena.cellCount();
     const auto execution = executor.execute(source);
     if (!execution) throw std::runtime_error(execution.error().message);
@@ -396,7 +398,7 @@ public:
       if (!clause.isQuery) continue;
       queried    = true;
       auto query = compiler.compileQuery(clause);
-      compiler.stdlib().setLogicCycleBudget(budget.maxCycles);
+      compiler.stdlib().setLogicCycleBudget(uncapped);
       compiler.eachSolution(
           query,
           [&](const LogicSolution &solution) {
@@ -439,24 +441,13 @@ public:
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<vlace::Lexer>(source, limits);
   }
-  /// VLACE's cycles are counted by the VM, whose steps do some hundred units
-  /// of work each; its compiler works before the first of them.
-  std::size_t arenaWork(const EvaluationBudget &budget) const override {
-    constexpr std::size_t compiling = 10'000'000;
-    constexpr std::size_t perCycle  = 10'000;
-    constexpr auto most             = std::numeric_limits<std::size_t>::max();
-    if (budget.maxCycles > (most - compiling) / perCycle) return most;
-    return compiling + budget.maxCycles * perCycle;
-  }
   void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
                 std::string_view source,
-                EvaluationBudget budget) const override {
+                EvaluationBudget /*budget*/) const override {
     vlace::Parser parser(source);
     auto program = parser.parseProgram();
     if (!program) throw std::runtime_error(program.error().detail);
     vlace::Compiler compiler(context.core, context.vm);
-    // The runs that copying a lazy value out makes spend the same budget.
-    vlace::lower::setCycleBudget(compiler, budget.maxCycles);
     vlace::TypeChecker checker;
     if (auto declared = compiler.declareImportTypes(checker, *program);
         !declared)
@@ -506,7 +497,6 @@ public:
         !owner || !vm.getCursorOpcode(*owner))
       vm.setStreamOwner(entry);
     vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp().value());
-    std::size_t cycles = budget.maxCycles;
     std::vector<LogicValue> results;
     std::size_t captured = 0;
     // A term, or any cell the generator made, is gone once it is backtracked
@@ -537,17 +527,15 @@ public:
           return std::nullopt;
         });
     for (;;) {
-      const auto run = vm.run(entry, cycles);
+      const auto run = vm.run(entry, uncapped);
       if (!run.success)
         throw std::runtime_error(run.errorMessage.empty()
                                      ? "Vicon program faulted"
                                      : run.errorMessage);
-      cycles -= std::min<std::size_t>(cycles, run.steps);
       if (vm.getCursorOpcode(entry) != program->haltOp) break;
       if (results.size() >= budget.maxSolutions)
         throw std::runtime_error("Vicon result budget exhausted");
       results.push_back(capture(program->resultCell));
-      if (cycles == 0) throw std::runtime_error(std::string{maxCyclesMessage});
       vm.setCursorOpcode(entry, program->failOp);
     }
     vm.clearChoicePoints();
@@ -654,12 +642,19 @@ public:
         enable(runtime);
         runtime.setRevocations(revocations_);
       };
+    // Every agent takes its cycles from the job's.
+    const auto shareCycles =
+        [allowance = context.vm.cycleAllowance()](WorkerContext &agent) {
+          agent.vm.setCycleAllowance(allowance);
+        };
     auto run = vagent::runLocally(
         source,
         {.vmSetup =
              [](VortexVM &vm) { return vql::installContractExecutor(vm); },
+         .compileSetup    = shareCycles,
+         .contextSetup    = shareCycles,
          .imports         = std::move(imports),
-         .maxInstructions = budget.maxCycles,
+         .maxInstructions = zigzag::vortex::mesh::arenaWork(budget),
          .maxCells        = budget.maxCells,
          .maxOutputBytes  = budget.maxOutputBytes,
          .maxSolutions    = budget.maxSolutions,
