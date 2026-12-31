@@ -28,6 +28,7 @@
 
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/logic_clause_index.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_capability.hpp"
@@ -219,12 +220,31 @@ struct ViewRecord {
   ArenaManifold::ReleaseEpoch epoch{};
 };
 
+/// The instance an answer came from, kept with every handle into the answer, so
+/// a part of it that is not evaluated yet runs later as the call itself did:
+/// among that instance's images and under its sandbox (ext.lazy).
+struct AnswerOrigin {
+  std::uint64_t instance{}; ///< the instance handle's bits
+  CellRef module;
+  /// The root a linked call in the body runs in, or none.
+  std::shared_ptr<InstanceBody> root;
+  std::shared_ptr<SandboxState> sandbox;
+  SymbolRef blame;
+  /// The caller asked for a lazy answer, so the answer may have lazy parts.
+  /// Without it the origin is kept for the sandbox alone.
+  bool lazy{false};
+};
+using OriginRef = std::shared_ptr<const AnswerOrigin>;
+
+/// A CellHandle, or under HandleKind::Lazy a LazyHandle, whose cell is the lazy
+/// value itself.
 struct CellRecord {
   CellRef cell;
   ArenaManifold::ReleaseEpoch epoch{};
   /// The entry the handle ends with; absent for a context-level handle
   /// (adopt, makeScalar), which is a root of every collection.
   std::optional<std::uint64_t> scope;
+  OriginRef origin;
 };
 
 /// A built module: its cells in this arena, roots of every collection until
@@ -273,6 +293,7 @@ struct StreamRecord {
   std::shared_ptr<logic::CompileContext> logic;
   /// Where the first pull starts a backtracking stream.
   std::optional<CellRef> start;
+  OriginRef origin;
 };
 
 using Payload = std::variant<std::monostate, SetRef, SymbolRecord,
@@ -1475,8 +1496,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return &std::get<Record>((*slot)->payload);
   }
 
-  [[nodiscard]] Result<CellRecord *> cellRecord(const std::uint64_t bits) {
-    auto found = record<CellRecord>(bits, HandleKind::Cell);
+  [[nodiscard]] Result<CellRecord *>
+  cellRecord(const std::uint64_t bits,
+             const HandleKind kind = HandleKind::Cell) {
+    auto found = record<CellRecord>(bits, kind);
     if (!found) return found;
     if (!arena().witnessHolds((*found)->cell, (*found)->epoch))
       return std::unexpected(
@@ -1484,18 +1507,288 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return found;
   }
 
-  [[nodiscard]] Result<CellHandle>
-  issueCell(const CellRef cell, const std::optional<std::uint64_t> scope) {
+  template <class H = CellHandle>
+  [[nodiscard]] Result<H> issueCell(const CellRef cell,
+                                    const std::optional<std::uint64_t> scope,
+                                    OriginRef origin = {}) {
     const auto epoch = arena().epochOfCell(cell);
     if (!epoch)
       return std::unexpected(
           fault(FaultKind::InvalidHandle,
                 "the arena holds no cell " + std::to_string(cell)));
-    auto bits =
-        issue(HandleKind::Cell,
-              CellRecord{.cell = cell, .epoch = *epoch, .scope = scope}, scope);
+    auto bits = issue(std::is_same_v<H, LazyHandle> ? HandleKind::Lazy
+                                                    : HandleKind::Cell,
+                      CellRecord{.cell   = cell,
+                                 .epoch  = *epoch,
+                                 .scope  = scope,
+                                 .origin = std::move(origin)},
+                      scope);
     if (!bits) return std::unexpected(std::move(bits.error()));
-    return Context::handleOf<CellHandle>(*bits);
+    return Context::handleOf<H>(*bits);
+  }
+
+  // -- lazy values (ext.lazy, extensions §18.8) -------------------------------
+
+  /// The lazy value @p cell is, or is a variable bound to, while its body has
+  /// not run.
+  [[nodiscard]] std::optional<CellRef> unevaluated(const CellRef cell) {
+    if (!core().thunkDimension()) return std::nullopt;
+    const auto lazy = vm().lazyCell(core().vlog().deref(cell));
+    if (!lazy || lazy->done()) return std::nullopt;
+    return lazy->cell;
+  }
+
+  /// Whether a part of the term @p cell is not evaluated yet.
+  [[nodiscard]] bool holdsUnevaluated(const CellRef cell) {
+    const auto vlog = core().vlog();
+    std::vector<CellRef> pending{cell};
+    std::unordered_set<CellRef> seen;
+    while (!pending.empty()) {
+      const CellRef part = vlog.deref(pending.back());
+      pending.pop_back();
+      if (!seen.insert(part).second) continue;
+      arena().consumeWork();
+      if (unevaluated(part)) return true;
+      if (isClosureValueRoot(core(), part)) continue;
+      for (const CellRef argument : vlog.argumentsOf(part))
+        pending.push_back(argument);
+    }
+    return false;
+  }
+
+  /// @p cell as a value that ends with @p scope: a LazyHandle while it is not
+  /// evaluated, else a Reference to it, or to what it came to.
+  [[nodiscard]] Result<OwnedValue>
+  issuePart(const CellRef cell, const std::optional<std::uint64_t> scope,
+            const OriginRef &origin) {
+    if (const auto lazy = unevaluated(cell)) {
+      auto handle = issueCell<LazyHandle>(*lazy, scope, origin);
+      if (!handle) return std::unexpected(std::move(handle.error()));
+      return own(*handle);
+    }
+    auto handle =
+        issueCell(vm().settledValue(cell).value_or(cell), scope, origin);
+    if (!handle) return std::unexpected(std::move(handle.error()));
+    return own(Reference{*handle});
+  }
+
+  /// A cell of an answer from @p origin: with its lazy parts apart where the
+  /// caller asked for them, and otherwise as a Reference to the cell itself.
+  [[nodiscard]] Result<OwnedValue>
+  issueAnswer(const CellRef cell, const std::optional<std::uint64_t> scope,
+              const OriginRef &origin) {
+    if (origin && origin->lazy) return issuePart(cell, scope, origin);
+    auto handle = issueCell(cell, scope, origin);
+    if (!handle) return std::unexpected(std::move(handle.error()));
+    return own(Reference{*handle});
+  }
+
+  /// What the handles into an answer of @p callee keep, for a caller that asked
+  /// for it in @p form; nothing where no part of the answer could need it.
+  [[nodiscard]] static OriginRef
+  originOf(const CallableRecord &callee,
+           const std::shared_ptr<InstanceBody> &root,
+           const AnswerEvaluation form) {
+    if (form == AnswerEvaluation::Full && !callee.sandbox) return {};
+    return std::make_shared<const AnswerOrigin>(
+        AnswerOrigin{.instance = callee.instance,
+                     .module   = callee.module,
+                     .root     = root,
+                     .sandbox  = callee.sandbox,
+                     .blame    = callee.blame,
+                     .lazy     = form == AnswerEvaluation::Lazy});
+  }
+
+  /// The cell and the origin of @p value when it is an actual that may have a
+  /// part not evaluated yet: a LazyHandle, or a Reference into a lazy answer.
+  struct MaybeLazy {
+    CellRef cell;
+    OriginRef origin;
+  };
+  [[nodiscard]] Result<std::optional<MaybeLazy>> maybeLazy(const Value &value) {
+    if (const auto *lazy = std::get_if<LazyHandle>(&value)) {
+      auto found = cellRecord(Context::bitsOf(*lazy), HandleKind::Lazy);
+      if (!found) return std::unexpected(std::move(found.error()));
+      return MaybeLazy{.cell = (*found)->cell, .origin = (*found)->origin};
+    }
+    if (const auto *reference = std::get_if<Reference>(&value)) {
+      auto found = cellRecord(Context::bitsOf(reference->target));
+      if (!found) return std::unexpected(std::move(found.error()));
+      if ((*found)->origin && (*found)->origin->lazy)
+        return MaybeLazy{.cell = (*found)->cell, .origin = (*found)->origin};
+    }
+    return std::nullopt;
+  }
+
+  /// Why @p value cannot go where nothing evaluates it, if it cannot.
+  [[nodiscard]] std::optional<Fault>
+  unevaluatedRefusal(const Value &value, const std::string_view what) {
+    auto found = maybeLazy(value);
+    if (!found) return std::move(found.error());
+    if (!*found || !holdsUnevaluated((*found)->cell)) return std::nullopt;
+    return refused(RefusalReason::WrongValueClass,
+                   std::string{what} +
+                       " takes an evaluated value, and this one has a part "
+                       "that is not; forceDeep evaluates it");
+  }
+
+  /// Runs Force, or with @p deep ForceDeep, on @p cell as one call on the
+  /// innermost entry (§7.5). What it came to ends with that entry, or, on a
+  /// stream that backtracks, with the item it was forced under.
+  [[nodiscard]] Invocation forceCell(const CellRef cell,
+                                     const OriginRef &origin, const bool deep,
+                                     const BudgetLimit &budget,
+                                     const std::stop_token &cancel) {
+    const auto root = origin ? origin->root : nullptr;
+    const RootScope active{*this, root};
+    CallableRecord body{.instance   = origin ? origin->instance : 0,
+                        .module     = origin ? origin->module : cell,
+                        .entry      = cell,
+                        .convention = Convention::Frame,
+                        .inputs     = {},
+                        .outputs    = {},
+                        .blame      = origin ? origin->blame : SymbolRef{},
+                        .yield      = {},
+                        .body       = {},
+                        .sandbox    = origin ? origin->sandbox : nullptr};
+    // Everything a lazy value came to may have lazy parts of its own.
+    auto parts = originOf(body, root, AnswerEvaluation::Lazy);
+    auto done  = runTrampoline(
+        stack.back(), body, budget, cancel, {},
+        [&] {
+          Trampoline t;
+          const CellRef subject =
+              itemOperand(t, CellValue{CellReference{.cell = cell}});
+          const CellRef mode =
+              keep(t, arena().makeScalarCell(
+                          static_cast<std::int64_t>(LazyMode::Propagate)));
+          t.results.push_back(keep(t, arena().makeCell()));
+          append(t, deep ? OpcodeKind::ForceDeep : OpcodeKind::Force,
+                  {subject, mode}, t.results);
+          t.halt = append(t, OpcodeKind::Halt, {}, {});
+          return t;
+        },
+        Harvest::Parts, parts);
+    if (auto *failed = std::get_if<Failed>(&done.outcome);
+        failed != nullptr && failed->fault.kind == FaultKind::NoSolution)
+      failed->fault.message = "the lazy value's body failed";
+    claimParts(stack.back());
+    return done;
+  }
+
+  /// The handles issued into @p entry since its last item end with that item
+  /// where the entry is a stream that backtracks: its next pull releases what
+  /// they name.
+  void claimParts(Entry &entry) {
+    if (!entry.stream) return;
+    auto &stream = std::get<StreamRecord>(slots[*entry.stream].payload);
+    if (stream.kind != StreamKind::Materialized)
+      claimItemHandles(stream, entry);
+  }
+
+  /// Whether @p callee reads its formal @p at lazily (ResolvedLink::takesLazy).
+  [[nodiscard]] bool takesLazy(const CallableRecord &callee,
+                               const std::size_t at) {
+    if (callee.convention == Convention::Closure)
+      if (const auto closure = vm().closureDescriptor(callee.entry);
+          closure &&
+          std::ranges::any_of(closure->frameInputs, [](const auto &input) {
+            return input.source == ClosureInputSource::AnswerMode;
+          }))
+        return true;
+    const auto target = resolveCallTarget(vm(), *dims, callee.module,
+                                          callee.blame.key, "a host's call");
+    return target && target->takesLazy(at);
+  }
+
+  /// What is left of @p asked, a call's budget, once @p used of it is spent.
+  [[nodiscard]] BudgetLimit remaining(const BudgetLimit &asked,
+                                      const Usage &used) const {
+    const auto left = [](const auto want, const auto root, const auto spent) {
+      const auto whole = std::min<std::uint64_t>(want.value_or(root), root);
+      return static_cast<typename decltype(want)::value_type>(
+          whole - std::min<std::uint64_t>(whole, spent));
+    };
+    return {.fuel   = left(asked.fuel, limits.callMaxFuel, used.fuel),
+            .cycles = left(asked.cycles, limits.callMaxCycles, used.cycles),
+            .cells  = left(asked.cells, limits.callMaxCells, used.cells),
+            .scratchBytes = left(asked.scratchBytes, limits.callMaxScratchBytes,
+                                 used.scratchBytes),
+            .activationDepth = asked.activationDepth};
+  }
+
+  static void add(Usage &total, const Usage &more) {
+    total.fuel += more.fuel;
+    total.cycles += more.cycles;
+    total.cells += more.cells;
+    total.scratchBytes += more.scratchBytes;
+  }
+
+  /// A call's actuals with each one the callee cannot take unevaluated
+  /// evaluated in full, under the call's own budget (extensions §18.6).
+  struct Evaluated {
+    std::vector<Value> positional;
+    std::vector<NamedArg> named;
+    std::vector<OwnedValue> held; ///< what the new References are released by
+    Usage usage;
+    /// Why the call cannot go on: Cancelled or Failed.
+    std::optional<CallOutcome> stopped;
+  };
+  [[nodiscard]] Evaluated evaluateActuals(const CallableRecord &callee,
+                                          const CallRequest &request) {
+    Evaluated out{
+        .positional = {request.positional.begin(), request.positional.end()},
+        .named      = {request.named.begin(), request.named.end()},
+        .held       = {},
+        .usage      = {},
+        .stopped    = {}};
+    const auto evaluate = [&](Value &value, const std::size_t at) {
+      auto lazy = maybeLazy(value);
+      if (!lazy) {
+        out.stopped = Failed{std::move(lazy.error())};
+        return;
+      }
+      if (!*lazy || !holdsUnevaluated((*lazy)->cell) || takesLazy(callee, at))
+        return;
+      // Nothing runs for a call that its actuals do not fit.
+      if (callee.routine && out.held.empty())
+        if (auto fits = matchActuals(*callee.routine, request); !fits) {
+          out.stopped = Failed{std::move(fits.error())};
+          return;
+        }
+      auto done =
+          forceCell((*lazy)->cell, (*lazy)->origin, true,
+                    remaining(request.budget, out.usage), request.cancellation);
+      add(out.usage, done.usage);
+      auto *returned = std::get_if<Returned>(&done.outcome);
+      if (returned == nullptr) {
+        out.stopped = std::move(done.outcome);
+        return;
+      }
+      if (returned->values.size() > 1) {
+        out.stopped = Failed{refused(RefusalReason::WrongValueClass,
+                                     "a lazy actual came to several values")};
+        return;
+      }
+      value = Absent{};
+      if (returned->values.empty()) return;
+      value = returned->values.front().view();
+      out.held.push_back(std::move(returned->values.front()));
+    };
+    std::span<const FormalParameter> formals;
+    if (callee.routine) formals = callee.routine->parameters;
+    for (std::size_t at = 0; at < out.positional.size() && !out.stopped; ++at)
+      evaluate(out.positional[at],
+               formals.empty() ? at : std::min(at, formals.size() - 1));
+    for (auto &arg : out.named) {
+      if (out.stopped) break;
+      const auto found =
+          std::ranges::find(formals, std::optional<std::string>{arg.formal},
+                            &FormalParameter::name);
+      evaluate(arg.value, static_cast<std::size_t>(
+                              std::ranges::distance(formals.begin(), found)));
+    }
+    return out;
   }
 
   // -- values ---------------------------------------------------------------
@@ -1514,7 +1807,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// @p scope (§7.3: a Reference outlives nothing).
   [[nodiscard]] Result<OwnedValue>
   fromCellValue(const CellValue &value,
-                const std::optional<std::uint64_t> scope) {
+                const std::optional<std::uint64_t> scope,
+                const OriginRef &origin = {}) {
     return std::visit(
         [&](const auto &alternative) -> Result<OwnedValue> {
           using T = std::decay_t<decltype(alternative)>;
@@ -1522,9 +1816,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
             return own(TextRef{}, alternative);
           else if constexpr (std::is_same_v<T, CellReference>) {
             if (!arena().contains(alternative.cell)) return own(Absent{});
-            auto handle = issueCell(alternative.cell, scope);
-            if (!handle) return std::unexpected(std::move(handle.error()));
-            return own(Reference{*handle});
+            return issueAnswer(alternative.cell, scope, origin);
           } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>)
             return own(Absent{});
           else
@@ -1533,8 +1825,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         value);
   }
 
-  /// The one place a Value becomes a CellValue (§7.3). A handle other than a
-  /// cell reference refuses: a nested stream would be a second LIFO entry.
+  /// The one place a Value becomes a CellValue (§7.3). A lazy value is a
+  /// reference to its cell; a caller that hands it to code which may not
+  /// evaluate it asks unevaluatedRefusal first. Any other handle than a cell
+  /// reference refuses: a nested stream would be a second LIFO entry.
   [[nodiscard]] Result<CellValue> toCellValue(const Value &value) {
     return std::visit(
         [&](const auto &alternative) -> Result<CellValue> {
@@ -1552,6 +1846,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
             auto cell = cellRecord(Context::bitsOf(alternative.target));
             if (!cell) return std::unexpected(std::move(cell.error()));
             return CellValue{CellReference{.cell = (*cell)->cell}};
+          } else if constexpr (std::is_same_v<T, LazyHandle>) {
+            auto lazy =
+                cellRecord(Context::bitsOf(alternative), HandleKind::Lazy);
+            if (!lazy) return std::unexpected(std::move(lazy.error()));
+            return CellValue{CellReference{.cell = (*lazy)->cell}};
           } else if constexpr (std::is_same_v<T, std::int64_t> ||
                                std::is_same_v<T, bool>)
             return CellValue{alternative};
@@ -1562,6 +1861,19 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                         "value"));
         },
         value);
+  }
+
+  /// The origin of the cell @p value names, if it names one: a cell that holds
+  /// the value goes on knowing it.
+  [[nodiscard]] OriginRef originOfValue(const Value &value) {
+    const auto *reference = std::get_if<Reference>(&value);
+    const auto *lazy      = std::get_if<LazyHandle>(&value);
+    if (reference == nullptr && lazy == nullptr) return {};
+    const auto found =
+        reference != nullptr
+            ? cellRecord(Context::bitsOf(reference->target))
+            : cellRecord(Context::bitsOf(*lazy), HandleKind::Lazy);
+    return found ? (*found)->origin : OriginRef{};
   }
 
   /// Mints one cell holding @p value.
@@ -1787,8 +2099,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void unwindTo(const std::size_t base) {
     const auto floor = vm().cutFloor();
     vm().setCutFloor(0);
-    while (vm().choiceDepth() > base)
-      if (!vm().backtrack(vm().choiceStack().back().cursor)) break;
+    while (vm().choiceDepth() > base) {
+      const auto owner = vm().choiceStack().back().cursor;
+      // The owner's run is over, and a point may bring back a part of it. What
+      // it left half done goes first: unwinding past the body of a lazy value
+      // is not that body's failure, which some callers could not go back over.
+      if (owner) vm().setCursorOpcode(*owner, std::nullopt);
+      if (!vm().backtrack(owner)) break;
+    }
     vm().setCutFloor(floor);
     if (vm().choiceDepth() != base) poison();
   }
@@ -2239,7 +2557,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
 
   [[nodiscard]] Invocation invoke(Entry &scope, const CallableRecord &callee,
                                   const std::vector<CellValue> &args,
-                                  const CallRequest &request) {
+                                  const CallRequest &request,
+                                  const OriginRef &origin) {
     if (auto refusal = sandboxRefusal(callee.sandbox.get(), callee.blame))
       return Invocation{.outcome = Failed{std::move(*refusal)}, .usage = {}};
     const CellRef cursor = pool[stack.size()];
@@ -2294,7 +2613,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                                                 .cursorTail = tail,
                                                 .actuals    = actualCells(args),
                                                 .resume = stdlib().goalFailOp(),
-                                                .start  = callee.entry});
+                                                .start  = callee.entry,
+                                                .origin = origin});
         }
         vm().setCursorOpcode(cursor, callee.entry);
         const auto run =
@@ -2328,7 +2648,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (kept) {
       Returned returned;
       for (const auto &value : results) {
-        auto owned = fromCellValue(value, scope.serial);
+        auto owned = fromCellValue(value, scope.serial, origin);
         if (!owned) {
           outcome = Failed{std::move(owned.error())};
           kept    = false;
@@ -2586,6 +2906,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::unordered_set<CellRef> seen;
     CellRef cursor = at(cell);
     while (arena.contains(cursor)) {
+      // Only a formal read lazily is given a list whose end is not evaluated,
+      // and it takes the list as the one value it is.
+      if (unevaluated(cursor)) return std::nullopt;
       if (vlog.isNil(cursor) || cursor == core.emptyListCell()) return items;
       const auto head = arena.linked(cursor, core.dims().grab, DimVector::POS);
       if (!head || arena.textOf(cursor) != ".") {
@@ -2639,8 +2962,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// CreateClosure without captures makes first for a closure-described
   /// export: the closure's own mapping binds its context, capture and
   /// presence ports (§9.1). An actual after a formal with none goes by name.
+  /// The mode operand asks for a lazy answer where @p answer does.
   [[nodiscard]] Trampoline closureTrampoline(const CallableRecord &callee,
-                                             const Actuals &actuals) {
+                                             const Actuals &actuals,
+                                             const AnswerEvaluation answer) {
     Trampoline t;
     const auto parsed = vm().closureDescriptor(callee.entry);
     if (!parsed || !parsed->frameDescriptor)
@@ -2658,7 +2983,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     const CellRef mode =
         keep(t, arena().makeScalarCell(
-                    static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+                    static_cast<std::int64_t>(ClosureCallMode::Explicit) |
+                    (answer == AnswerEvaluation::Lazy ? callAnswerLazy
+                                                      : std::int64_t{0})));
     const CellRef context = keep(t, arena().makeCell());
     append(t, OpcodeKind::StreamClear, {}, {context});
     std::vector<CellRef> pairs;
@@ -2725,8 +3052,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   }
 
   /// What a successful trampoline run hands back: values for Returned, the
-  /// cells of a materialized stream, or a closure value.
-  enum class Harvest : std::uint8_t { Returned, Materialized, Closure };
+  /// cells of a materialized stream, a closure value, or every cell of the
+  /// results with its lazy parts apart (forceCell).
+  enum class Harvest : std::uint8_t { Returned, Materialized, Closure, Parts };
 
   /// Runs @p build's trampoline as one call above @p scope (§7.5, §7.6):
   /// its own sentinel, the arming and restoring of §7.8, the write scan, and
@@ -2737,6 +3065,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                 const BudgetLimit &budget, const std::stop_token &cancel,
                 const std::vector<std::optional<CellRef>> &actuals,
                 const std::function<Trampoline()> &build, const Harvest harvest,
+                const OriginRef &origin            = {},
                 std::optional<CellRef> *closureOut = nullptr) {
     if (auto refusal = sandboxRefusal(callee.sandbox.get(), callee.blame))
       return Invocation{.outcome = Failed{std::move(*refusal)}, .usage = {}};
@@ -2805,7 +3134,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           outcome     = Returned{};
         }
       } else {
-        auto returned = returnedValues(callee, t, scope.serial);
+        auto returned = harvest == Harvest::Parts
+                            ? partValues(cells, scope.serial, origin)
+                            : returnedValues(callee, t, scope.serial, origin);
         if (!returned) {
           outcome = Failed{std::move(returned.error())};
           kept    = false;
@@ -2851,7 +3182,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                                        .scan       = from,
                                        .cursorTail = tail,
                                        .actuals    = actuals,
-                                       .items      = std::move(cells)});
+                                       .items      = std::move(cells),
+                                       .origin     = origin});
     opened.usage = usage;
     return opened;
   }
@@ -2863,7 +3195,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   /// value (§7.6).
   [[nodiscard]] Result<Returned> returnedValues(const CallableRecord &callee,
                                                 const Trampoline &t,
-                                                const std::uint64_t scope) {
+                                                const std::uint64_t scope,
+                                                const OriginRef &origin) {
     Returned out;
     for (std::size_t i = 0; i < t.results.size(); ++i) {
       const auto arity = callee.routine && i < callee.routine->results.size()
@@ -2874,7 +3207,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
             fromCellValue(core()
                               .render(t.results[i])
                               .value_or(CellValue{zigzag::vortex::Absent{}}),
-                          scope);
+                          scope, origin);
         if (!value) return std::unexpected(std::move(value.error()));
         out.values.push_back(std::move(*value));
         continue;
@@ -2885,9 +3218,22 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           out.values.push_back(own(Absent{}));
         continue;
       }
-      auto handle = issueCell(*cell, scope);
-      if (!handle) return std::unexpected(std::move(handle.error()));
-      out.values.push_back(own(Reference{*handle}));
+      auto value = issueAnswer(*cell, scope, origin);
+      if (!value) return std::unexpected(std::move(value.error()));
+      out.values.push_back(std::move(*value));
+    }
+    return out;
+  }
+
+  /// @p cells, one value each: what a lazy value came to.
+  [[nodiscard]] Result<Returned> partValues(const std::vector<CellRef> &cells,
+                                            const std::uint64_t scope,
+                                            const OriginRef &origin) {
+    Returned out;
+    for (const CellRef cell : cells) {
+      auto value = issuePart(cell, scope, origin);
+      if (!value) return std::unexpected(std::move(value.error()));
+      out.values.push_back(std::move(*value));
     }
     return out;
   }
@@ -3089,7 +3435,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                   .render(*stream.callee.yield->out)
                   .value_or(CellValue{zigzag::vortex::Absent{}})
             : CellValue{true};
-    auto owned = fromCellValue(value, entry.serial);
+    auto owned = fromCellValue(value, entry.serial, stream.origin);
     if (!owned) return std::unexpected(std::move(owned.error()));
     claimItemHandles(stream, entry);
     Item item;
@@ -3103,9 +3449,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     Item item;
     for (const CellRef variable : stream.variables) {
       const CellRef bound = stdlib().deref(variable).value_or(variable);
-      auto handle         = issueCell(bound, entry.serial);
-      if (!handle) return std::unexpected(std::move(handle.error()));
-      item.values.push_back(own(Reference{*handle}));
+      auto value          = issueAnswer(bound, entry.serial, stream.origin);
+      if (!value) return std::unexpected(std::move(value.error()));
+      item.values.push_back(std::move(*value));
     }
     claimItemHandles(stream, entry);
     return item;
@@ -3125,13 +3471,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       stream.terminalFault = fault(FaultKind::Stale, "the item cell is gone");
       return StreamPull{.outcome = Failed{stream.terminalFault}, .usage = {}};
     }
-    auto handle = issueCell(cell, entry.serial);
-    if (!handle)
-      return StreamPull{.outcome = Failed{std::move(handle.error())},
+    auto value = issueAnswer(cell, entry.serial, stream.origin);
+    if (!value)
+      return StreamPull{.outcome = Failed{std::move(value.error())},
                         .usage   = {}};
     claimItemHandles(stream, entry);
     Item item;
-    item.values.push_back(own(Reference{*handle}));
+    item.values.push_back(std::move(*value));
     return StreamPull{.outcome = std::move(item), .usage = {}};
   }
 
@@ -3727,7 +4073,7 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
 }
 
 Invocation Context::invoke(CallScope &scope,
-                           const CallRequest &request) noexcept {
+                           const CallRequest &asked) noexcept {
   const auto failed = [](Fault error) {
     return Invocation{.outcome = Failed{std::move(error)}, .usage = {}};
   };
@@ -3745,8 +4091,8 @@ Invocation Context::invoke(CallScope &scope,
       return failed(Fault{.kind    = FaultKind::Budget,
                           .detail  = BudgetDetail{BudgetDimension::Depth},
                           .message = "no pooled cursor is left for the call"});
-    auto callee = impl.record<CallableRecord>(bitsOf(request.callee),
-                                              HandleKind::Callable);
+    auto callee =
+        impl.record<CallableRecord>(bitsOf(asked.callee), HandleKind::Callable);
     if (!callee) return failed(std::move(callee.error()));
     auto instance =
         impl.record<InstanceRecord>((*callee)->instance, HandleKind::Instance);
@@ -3761,8 +4107,23 @@ Invocation Context::invoke(CallScope &scope,
       return failed(refused(RefusalReason::ActivationOpen,
                             "a stream over an export of this instance's "
                             "image is open"));
-    if ((*callee)->routine) {
-      const CallableRecord callable = **callee;
+    const CallableRecord callable = **callee;
+    auto actual                   = impl.evaluateActuals(callable, asked);
+    if (actual.stopped)
+      return Invocation{.outcome = std::move(*actual.stopped),
+                        .usage   = actual.usage};
+    CallRequest request = asked;
+    request.positional  = actual.positional;
+    request.named       = actual.named;
+    if (!actual.held.empty())
+      request.budget = impl.remaining(asked.budget, actual.usage);
+    const auto origin =
+        impl.originOf(callable, impl.activeRoots.back(), request.answer);
+    const auto counted = [&](Invocation done) {
+      Context::Impl::add(done.usage, actual.usage);
+      return done;
+    };
+    if (callable.routine) {
       if (callable.closure &&
           !impl.arena().witnessHolds(*callable.closure, callable.closureEpoch))
         return failed(fault(FaultKind::Stale, "the closure value is gone"));
@@ -3804,27 +4165,28 @@ Invocation Context::invoke(CallScope &scope,
       const auto build = [&]() -> Context::Impl::Trampoline {
         switch (callable.convention) {
         case Convention::Closure:
-          return impl.closureTrampoline(callable, *actuals);
+          return impl.closureTrampoline(callable, *actuals, request.answer);
         case Convention::Fragment:
           return impl.fragmentTrampoline(callable, *actuals);
         default:
           return impl.frameTrampoline(callable, *actuals);
         }
       };
-      return impl.runTrampoline(impl.stack.back(), callable, request.budget,
-                                request.cancellation, named, build,
-                                materialized
-                                    ? Context::Impl::Harvest::Materialized
-                                    : Context::Impl::Harvest::Returned);
+      return counted(
+          impl.runTrampoline(impl.stack.back(), callable, request.budget,
+                             request.cancellation, named, build,
+                             materialized ? Context::Impl::Harvest::Materialized
+                                          : Context::Impl::Harvest::Returned,
+                             origin));
     }
     if (!request.named.empty())
       return failed(refused(RefusalReason::NamedActualRefused,
                             "the routine accepts positional actuals only"));
-    if ((*callee)->convention == Convention::Wing &&
-        request.positional.size() > (*callee)->inputs.size())
+    if (callable.convention == Convention::Wing &&
+        request.positional.size() > callable.inputs.size())
       return failed(refused(
           RefusalReason::ArityMismatch,
-          "the routine takes " + std::to_string((*callee)->inputs.size()) +
+          "the routine takes " + std::to_string(callable.inputs.size()) +
               " actuals, not " + std::to_string(request.positional.size())));
     // Every actual is checked before any cell is written.
     std::vector<CellValue> args;
@@ -3834,8 +4196,8 @@ Invocation Context::invoke(CallScope &scope,
       if (!converted) return failed(std::move(converted.error()));
       args.push_back(std::move(*converted));
     }
-    const CallableRecord callable = **callee;
-    return impl.invoke(impl.stack.back(), callable, args, request);
+    return counted(
+        impl.invoke(impl.stack.back(), callable, args, request, origin));
   } catch (const std::exception &error) {
     return failed(internalFault(error));
   }
@@ -3859,7 +4221,7 @@ Result<CellHandle> Context::makeScalar(CallScope &scope,
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, &impl.stack.back());
     if (!cell) return std::unexpected(std::move(cell.error()));
-    return impl.issueCell(*cell, scope.serial_);
+    return impl.issueCell(*cell, scope.serial_, impl.originOfValue(value));
   });
 }
 
@@ -3876,7 +4238,7 @@ Result<CellHandle> Context::makeScalar(const Value &value) noexcept {
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
     if (!cell) return std::unexpected(std::move(cell.error()));
-    return impl.issueCell(*cell, std::nullopt);
+    return impl.issueCell(*cell, std::nullopt, impl.originOfValue(value));
   });
 }
 
@@ -3889,6 +4251,7 @@ Result<OwnedValue> Context::read(const CellHandle cell) noexcept {
     if (!record) return std::unexpected(std::move(record.error()));
     const CellRef target = (*record)->cell;
     const auto scope     = (*record)->scope;
+    const auto origin    = (*record)->origin;
     if (impl.stdlib().isVar(target))
       return std::unexpected(refused(RefusalReason::UnboundVariable,
                                      "the cell is an unbound variable; "
@@ -3901,7 +4264,7 @@ Result<OwnedValue> Context::read(const CellHandle cell) noexcept {
                                      "renderTerm renders it"));
     const auto value = impl.core().render(target);
     if (!value) return impl.own(Absent{});
-    return impl.fromCellValue(*value, scope);
+    return impl.fromCellValue(*value, scope, origin);
   });
 }
 
@@ -3938,9 +4301,18 @@ Result<OwnedValue> Context::copyValue(const Value &value) noexcept {
           else if constexpr (std::is_same_v<T, Reference>) {
             auto record = impl.cellRecord(bitsOf(alternative.target));
             if (!record) return std::unexpected(std::move(record.error()));
-            auto handle = impl.issueCell((*record)->cell, (*record)->scope);
+            auto handle = impl.issueCell((*record)->cell, (*record)->scope,
+                                         (*record)->origin);
             if (!handle) return std::unexpected(std::move(handle.error()));
             return impl.own(Reference{*handle});
+          } else if constexpr (std::is_same_v<T, LazyHandle>) {
+            auto record =
+                impl.cellRecord(bitsOf(alternative), HandleKind::Lazy);
+            if (!record) return std::unexpected(std::move(record.error()));
+            auto handle = impl.issueCell<LazyHandle>(
+                (*record)->cell, (*record)->scope, (*record)->origin);
+            if (!handle) return std::unexpected(std::move(handle.error()));
+            return impl.own(*handle);
           } else if constexpr (std::is_same_v<T, StreamHandle> ||
                                std::is_same_v<T, CallableHandle> ||
                                std::is_same_v<T, ViewHandle>)
@@ -3952,6 +4324,89 @@ Result<OwnedValue> Context::copyValue(const Value &value) noexcept {
         },
         value);
   });
+}
+
+Result<Term> Context::readTerm(const CellHandle cell) noexcept {
+  return guarded([&]() -> Result<Term> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    auto record = impl.cellRecord(bitsOf(cell));
+    if (!record) return std::unexpected(std::move(record.error()));
+    const auto scope  = (*record)->scope;
+    const auto origin = (*record)->origin;
+    const auto vlog   = impl.core().vlog();
+    const CellRef top = vlog.deref((*record)->cell);
+    if (impl.unevaluated(top))
+      return std::unexpected(refused(RefusalReason::WrongValueClass,
+                                     "the value is not evaluated yet; force "
+                                     "evaluates it"));
+    if (vlog.isUnbound(top))
+      return std::unexpected(refused(RefusalReason::UnboundVariable,
+                                     "the cell is an unbound variable; "
+                                     "renderTerm names it"));
+    if (vlog.isNil(top) || top == impl.core().emptyListCell())
+      return Term{.functor = "[]", .arguments = {}};
+    const auto arguments = vlog.argumentsOf(top);
+    if (arguments.empty() || impl.vm().getOpcodeKind(top) ||
+        isClosureValueRoot(impl.core(), top))
+      return std::unexpected(refused(RefusalReason::WrongValueClass,
+                                     "the cell is no compound term; read "
+                                     "answers a leaf"));
+    Term out{.functor = std::string{impl.arena().textOf(top)}, .arguments = {}};
+    out.arguments.reserve(arguments.size());
+    for (const CellRef argument : arguments) {
+      auto part = impl.issuePart(argument, scope, origin);
+      if (!part) return std::unexpected(std::move(part.error()));
+      out.arguments.push_back(std::move(*part));
+    }
+    if (scope)
+      if (auto *entry = impl.entryOf(*scope)) impl.claimParts(*entry);
+    return out;
+  });
+}
+
+Invocation Context::forceValue(const Value &value, const ForceOptions &options,
+                               const bool deep) noexcept {
+  const auto failed = [](Fault error) {
+    return Invocation{.outcome = Failed{std::move(error)}, .usage = {}};
+  };
+  try {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal()) return failed(std::move(*refusal));
+    const bool lazy = std::holds_alternative<LazyHandle>(value);
+    if (!lazy && !std::holds_alternative<Reference>(value))
+      return failed(refused(RefusalReason::WrongValueClass,
+                            "only a lazy value or a reference is forced"));
+    auto record =
+        lazy ? impl.cellRecord(bitsOf(std::get<LazyHandle>(value)),
+                               HandleKind::Lazy)
+             : impl.cellRecord(bitsOf(std::get<Reference>(value).target));
+    if (!record) return failed(std::move(record.error()));
+    if (impl.stack.empty())
+      return failed(fault(FaultKind::InvalidState,
+                          "a force runs in a scope, and none is open"));
+    if (impl.stack.size() >= impl.pool.size())
+      return failed(Fault{.kind    = FaultKind::Budget,
+                          .detail  = BudgetDetail{BudgetDimension::Depth},
+                          .message = "no pooled cursor is left for the force"});
+    const CellRef cell = (*record)->cell;
+    const auto origin  = (*record)->origin;
+    return impl.forceCell(cell, origin, deep, options.budget,
+                          options.cancellation);
+  } catch (const std::exception &error) {
+    return failed(internalFault(error));
+  }
+}
+
+Invocation Context::force(const Value &value,
+                          const ForceOptions &options) noexcept {
+  return forceValue(value, options, false);
+}
+
+Invocation Context::forceDeep(const Value &value,
+                              const ForceOptions &options) noexcept {
+  return forceValue(value, options, true);
 }
 
 Result<void> Context::releaseBits(const std::uint64_t bits,
@@ -4343,7 +4798,8 @@ Context::Impl::runInitializers(const std::shared_ptr<InstanceBody> &root,
                              .positional = {},
                              .named      = {},
                              .budget     = budget,
-                             .cancellation = {}});
+                             .cancellation = {}},
+                 {});
       const auto *failed = std::get_if<Failed>(&done.outcome);
       endTop(failed != nullptr ? ScopeEnd::Rollback : ScopeEnd::Commit);
       if (failed != nullptr) return failed->fault;
@@ -4662,9 +5118,10 @@ Invocation Context::run(CallScope &scope, const RunRequest &request) noexcept {
       t.results = outputs;
       return t;
     };
-    return impl.runTrampoline(impl.stack.back(), callee, request.budget,
-                              request.cancellation, {}, build,
-                              Context::Impl::Harvest::Materialized);
+    return impl.runTrampoline(
+        impl.stack.back(), callee, request.budget, request.cancellation, {},
+        build, Context::Impl::Harvest::Materialized,
+        impl.originOf(callee, body, AnswerEvaluation::Full));
   } catch (const std::exception &error) {
     return failed(internalFault(error));
   }
@@ -4706,6 +5163,9 @@ Result<StreamHandle> Context::query(CallScope &scope,
         arguments.emplace_back();
         continue;
       }
+      if (auto refusal =
+              impl.unevaluatedRefusal(std::get<Value>(argument), "query"))
+        return std::unexpected(std::move(*refusal));
       auto converted = impl.toCellValue(std::get<Value>(argument));
       if (!converted) return std::unexpected(std::move(converted.error()));
       arguments.emplace_back(std::move(*converted));
@@ -4784,6 +5244,7 @@ Result<StreamHandle> Context::query(CallScope &scope,
         .yield      = YieldCells{.halt = lowered.haltOp, .out = std::nullopt},
         .body       = {}};
     callee.sandbox = body->sandbox;
+    auto origin    = impl.originOf(callee, callee.body, AnswerEvaluation::Full);
     auto opened =
         impl.openStream(owner, StreamRecord{.kind       = StreamKind::Query,
                                             .callee     = std::move(callee),
@@ -4792,8 +5253,9 @@ Result<StreamHandle> Context::query(CallScope &scope,
                                             .cursorTail = tail,
                                             .variables  = std::move(variables),
                                             .resume     = lowered.failOp,
-                                            .logic = std::move(logicContext),
-                                            .start = lowered.entry});
+                                            .logic  = std::move(logicContext),
+                                            .start  = lowered.entry,
+                                            .origin = std::move(origin)});
     if (auto *failure = std::get_if<Failed>(&opened.outcome))
       return std::unexpected(std::move(failure->fault));
     return std::get<Yielded>(opened.outcome).stream;
@@ -4843,6 +5305,8 @@ Context::createCallable(CallScope &scope, const SymbolHandle closureTemplate,
     for (const auto &capture : captures) {
       auto &stream = streams.emplace_back();
       if (classOf(capture) == ValueClass::Absent) continue;
+      if (auto refusal = impl.unevaluatedRefusal(capture, "createCallable"))
+        return std::unexpected(std::move(*refusal));
       auto converted = impl.toCellValue(capture);
       if (!converted) return std::unexpected(std::move(converted.error()));
       stream.push_back(std::move(*converted));
@@ -4872,7 +5336,7 @@ Context::createCallable(CallScope &scope, const SymbolHandle closureTemplate,
     std::optional<CellRef> value;
     const auto done =
         impl.runTrampoline(impl.stack.back(), callee, {}, {}, {}, build,
-                           Context::Impl::Harvest::Closure, &value);
+                           Context::Impl::Harvest::Closure, {}, &value);
     if (const auto *failure = std::get_if<Failed>(&done.outcome))
       return std::unexpected(failure->fault);
     if (!value)
@@ -5356,9 +5820,13 @@ OwnedValue::~OwnedValue() {
   if (!storage_) return;
   const auto owner = storage_->owner.lock();
   if (!owner) return; // a value of a destroyed context is inert
-  if (const auto *reference = std::get_if<Reference>(&storage_->value)) {
-    const auto bits   = Context::bitsOf(reference->target);
-    const auto handle = unpackHandle(bits);
+  std::optional<std::uint64_t> bits;
+  if (const auto *reference = std::get_if<Reference>(&storage_->value))
+    bits = Context::bitsOf(reference->target);
+  else if (const auto *lazy = std::get_if<LazyHandle>(&storage_->value))
+    bits = Context::bitsOf(*lazy);
+  if (bits) {
+    const auto handle = unpackHandle(*bits);
     if (handle.slot < owner->slots.size() && owner->slots[handle.slot].live &&
         owner->slots[handle.slot].generation == handle.generation)
       owner->retire(handle.slot, SlotEnd::Released);
@@ -5397,7 +5865,8 @@ Result<OwnedValue> OwnedValue::copyFor(Context &target) const noexcept {
             if (!handle) return std::unexpected(std::move(handle.error()));
             return to.own(Reference{*handle});
           } else if constexpr (std::is_same_v<T, StreamHandle> ||
-                               std::is_same_v<T, CallableHandle>)
+                               std::is_same_v<T, CallableHandle> ||
+                               std::is_same_v<T, LazyHandle>)
             return std::unexpected(fault(FaultKind::InvalidHandle,
                                          "a handle never crosses contexts"));
           else if constexpr (std::is_same_v<T, ViewHandle>)
