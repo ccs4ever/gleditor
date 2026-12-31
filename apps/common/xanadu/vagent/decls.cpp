@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 #include "common/xanadu/scalar.hpp"
@@ -61,6 +62,56 @@ DeclDisposition declDisposition(DeclKind kind) noexcept {
 
 namespace {
 
+// Whether @p expr calls a `std:meta` verb that finds a declared head or
+// replays one from its `+d.recipe` template. `register` and `validate` are not
+// among them: without a lookup they only see heads the program built itself,
+// and those carry the template build_fragment wrote.
+bool exprReadsTemplates(const Expr *expr) {
+  static const std::unordered_set<std::string_view> kVerbs{
+      "reify",         "as_body",       "code_named",   "plan_named",
+      "symbol_named",  "head_of",       "test_of",      "body_of",
+      "clauses_of",    "graft_where",   "graft_body",   "graft_plan",
+      "graft_handler", "graft_method",  "learn_where",  "learn_body",
+      "learn_plan",    "learn_handler", "learn_method", "unlearn"};
+  if (!expr) return false;
+  if (expr->kind == ExprKind::Call && !expr->children.empty() &&
+      expr->children.front() && kVerbs.contains(expr->children.front()->text))
+    return true;
+  return std::ranges::any_of(expr->children,
+                             [](const ExprPtr &child) {
+                               return exprReadsTemplates(child.get());
+                             }) ||
+         exprReadsTemplates(expr->scope.get()) ||
+         exprReadsTemplates(expr->recipients.get()) ||
+         exprReadsTemplates(expr->deadline.get()) ||
+         exprReadsTemplates(expr->guard.get()) ||
+         exprReadsTemplates(expr->recovery.get());
+}
+
+bool declReadsTemplates(const Decl &decl) {
+  return exprReadsTemplates(decl.body.get()) ||
+         exprReadsTemplates(decl.guard.get()) ||
+         exprReadsTemplates(decl.initializer.get()) ||
+         exprReadsTemplates(decl.trigger.get()) ||
+         exprReadsTemplates(decl.deadline.get()) ||
+         std::ranges::any_of(decl.contracts,
+                             [](const Contract &contract) {
+                               return exprReadsTemplates(
+                                   contract.condition.get());
+                             }) ||
+         std::ranges::any_of(decl.goalClauses,
+                             [](const GoalClause &clause) {
+                               return exprReadsTemplates(
+                                   clause.condition.get());
+                             }) ||
+         std::ranges::any_of(decl.planArms,
+                             [](const PlanArm &arm) {
+                               return exprReadsTemplates(arm.guard.get()) ||
+                                      exprReadsTemplates(arm.body.get());
+                             }) ||
+         std::ranges::any_of(decl.members, declReadsTemplates);
+}
+
 // A decl body is not a code"…" literal, so its head goes through
 // compileFragment on a synthesized context: a FragmentKey forged from
 // the decl's loc plus a per-head ordinal, a FragmentRecord owning a
@@ -103,9 +154,10 @@ struct Lowerer {
   std::vector<PendingDelay> pendingDelays;
   std::vector<PendingFunction> pendingFunctions;
   std::uint64_t ordinal{0};
-  // Whether the program imports `std:meta`: without it no verb reads a member
-  // `def`'s `+d.recipe` replay template, so the head is emitted without one.
-  bool metaImported_{false};
+  // Whether the program calls a verb that looks a declared head up or replays
+  // one (readsTemplates): without it nothing reads a member `def`'s
+  // `+d.recipe` replay template, so the head is emitted without one.
+  bool readsTemplates_{false};
   // Import-qualifier → module-path table for `Alias.export(...)` callee
   // resolution — the checker's program_.imports logic mirrored for the
   // emitter, which sees only the callee Expr. Both the canonical `std:`
@@ -257,7 +309,7 @@ struct Lowerer {
                                     .closed     = true,
                                     .arity      = effective.size(),
                                     .condition  = condition,
-                                    .replayable = metaImported_ ||
+                                    .replayable = readsTemplates_ ||
                                                   decl.kind != DeclKind::Method,
                                     .ownerFields = memberFields_});
     const auto object = compileFragment(literal, context, compiler, nullptr,
@@ -4176,6 +4228,16 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   }
   if (fragmentInfo)
     lowerer.infos.insert(fragmentInfo->begin(), fragmentInfo->end());
+  lowerer.readsTemplates_ =
+      std::ranges::any_of(
+          program.imports,
+          [](const Import &imported) { return imported.path == "std:meta"; }) &&
+      (std::ranges::any_of(
+           program.declarations,
+           [](const Decl &decl) { return declReadsTemplates(decl); }) ||
+       std::ranges::any_of(lowerer.fragments, [](const auto &entry) {
+         return exprReadsTemplates(entry.second.body.body.get());
+       }));
   lowerer.image.programRoot = core.home();
   lowerer.image.path = program.module.value_or(std::string{kUnnamedModulePath});
   lowerer.image.declarations = core.arena().makeCell(lowerer.image.path);
@@ -4183,7 +4245,6 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   (void)declarationDim(core);
   for (const auto &imported : program.imports) {
     lowerer.image.imports.push_back(imported.path);
-    if (imported.path == "std:meta") lowerer.metaImported_ = true;
     if (isCatalogImport(imported.path)) continue;
     // A module import (OAF-23): each name a callee on this core, linked to
     // the module's dependency when the image is built.
