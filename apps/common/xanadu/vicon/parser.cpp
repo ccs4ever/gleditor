@@ -5,6 +5,8 @@
  */
 #include "common/xanadu/vicon/parser.hpp"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -149,6 +151,7 @@ bool startsExpr(TokenKind k) noexcept {
   case TokenKind::RealLiteral:
   case TokenKind::StringLiteral:
   case TokenKind::CsetLiteral:
+  case TokenKind::Dimension:
   case TokenKind::OpenParen:
   case TokenKind::OpenBrace:
   case TokenKind::OpenBracket:
@@ -172,6 +175,22 @@ bool startsExpr(TokenKind k) noexcept {
     return true;
   default:
     return false;
+  }
+}
+
+/// An expression start that is no infix operator or call bracket, so one that
+/// cannot continue the name before it.
+bool startsOperand(TokenKind k) noexcept {
+  switch (k) {
+  case TokenKind::OpenParen:
+  case TokenKind::OpenBracket:
+  case TokenKind::Minus:
+  case TokenKind::Plus:
+  case TokenKind::Scan:
+  case TokenKind::At:
+    return false;
+  default:
+    return startsExpr(k);
   }
 }
 
@@ -272,6 +291,66 @@ void Parser::skipSeparators() {
   }
 }
 
+struct Parser::ShapeSyntax {
+  using Expr  = ExprPtr;
+  using Error = ParseFailure;
+
+  Parser &parser;
+  SourceLocation loc{parser.peek().loc};
+
+  bool take(ShapeMark mark) {
+    const auto marks = [&]() -> std::vector<TokenKind> {
+      switch (mark) {
+      case ShapeMark::All:
+        return {TokenKind::Star};
+      case ShapeMark::Nothing:
+        return {TokenKind::Bang, TokenKind::Star};
+      case ShapeMark::Not:
+        // `!e` generates the elements of e, so it is a rule's only here.
+        return {TokenKind::Bang, TokenKind::Dimension};
+      case ShapeMark::Value:
+        return {TokenKind::Colon};
+      case ShapeMark::Default:
+        return {TokenKind::Scan, TokenKind::Colon};
+      case ShapeMark::Computed:
+        return {TokenKind::Assign};
+      case ShapeMark::Pivot:
+        return {TokenKind::LessEqual, TokenKind::Greater};
+      }
+      return {};
+    }();
+    for (std::size_t i = 0; i < marks.size(); ++i)
+      if (!parser.peek(i).is(marks[i])) return false;
+    const auto taken = mark == ShapeMark::Not ? 1 : marks.size();
+    for (std::size_t i = 0; i < taken; ++i) parser.advance();
+    return true;
+  }
+  std::optional<std::string> dimension() {
+    if (!parser.at(TokenKind::Dimension)) return std::nullopt;
+    return std::string{parser.advance().text};
+  }
+  std::expected<Expr, Error> value() { return parser.parseExpr(); }
+  static bool plain(const Expr &value) {
+    return std::holds_alternative<ELiteral>(value->node);
+  }
+  [[nodiscard]] Expr text(std::string text) const {
+    ELiteral literal;
+    literal.kind = ELiteral::Kind::Str;
+    literal.text = std::move(text);
+    return mkExpr(std::move(literal), loc);
+  }
+  Expr call(std::string_view routine, std::vector<Expr> arguments) const {
+    return mkExpr(ECall{.name = parser.literals_.use(routine),
+                        .args = std::move(arguments)},
+                  loc);
+  }
+  [[nodiscard]] Error error(std::string message) const {
+    return {.code   = ParseError::UnexpectedToken,
+            .detail = std::move(message),
+            .loc    = loc};
+  }
+};
+
 // -- Program ------------------------------------------------------------------
 
 std::expected<Program, ParseFailure> Parser::parseProgram() {
@@ -280,6 +359,7 @@ std::expected<Program, ParseFailure> Parser::parseProgram() {
     skipSeparators();
     switch (peek().kind) {
     case TokenKind::EndOfFile:
+      std::ranges::move(literalImports(), std::back_inserter(prog.imports));
       return prog;
     case TokenKind::Error:
       return perr(ParseError::LexicalError, tokenMessage(peek()), peek().loc);
@@ -290,6 +370,12 @@ std::expected<Program, ParseFailure> Parser::parseProgram() {
       auto p = parseProcedure();
       if (!p) return std::unexpected(p.error());
       prog.procedures.push_back(std::move(*p));
+      break;
+    }
+    case TokenKind::Import: {
+      auto i = parseImport();
+      if (!i) return std::unexpected(i.error());
+      prog.imports.push_back(std::move(*i));
       break;
     }
     default: {
@@ -311,6 +397,15 @@ std::expected<Program, ParseFailure> Parser::parseProgram() {
                   "expected ';' or newline between statements", peek().loc);
     }
   }
+}
+
+std::vector<ImportDecl> Parser::literalImports() const {
+  std::vector<ImportDecl> out;
+  if (!literals_.empty())
+    out.push_back({.modulePath = std::string{shapeModulePath},
+                   .names      = literals_.imports(),
+                   .loc        = {}});
+  return out;
 }
 
 std::expected<ExprPtr, ParseFailure> Parser::parseExpression() {
@@ -564,6 +659,14 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
   case TokenKind::Identifier: {
     std::string name(t.text);
     advance();
+    // `delay` is a word only where an operand follows it that could follow no
+    // name, so a variable or a procedure may still be called that. The
+    // compiler reads `delay (e)`, which parses as a call.
+    if (name == "delay" && startsOperand(peek().kind)) {
+      auto e = parseExpr();
+      if (!e) return std::unexpected(e.error());
+      return mkExpr(EDelay{.expr = std::move(*e)}, loc);
+    }
     return mkExpr(EIdent{.name = std::move(name)}, loc);
   }
   case TokenKind::Keyword: {
@@ -601,8 +704,12 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
     if (!cp) return std::unexpected(cp.error());
     return mkExpr(std::move(seq), loc);
   }
+  case TokenKind::Dimension: {
+    ShapeSyntax syntax{*this};
+    return dimensionValue(syntax, *syntax.dimension());
+  }
   case TokenKind::OpenBrace:
-    return parseBraceSeq();
+    return parseBraces();
   case TokenKind::OpenBracket:
     return perr(ParseError::Unimplemented,
                 "list construction '[...]' is not in the vicon subset", loc);
@@ -652,6 +759,9 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
   case TokenKind::Procedure:
     return perr(ParseError::UnexpectedToken,
                 "'procedure' is only valid at top level", loc);
+  case TokenKind::Import:
+    return perr(ParseError::UnexpectedToken,
+                "'import' is only valid at top level", loc);
   case TokenKind::End:
     return perr(ParseError::UnexpectedToken, "'end' without 'procedure'", loc);
   case TokenKind::Local:
@@ -669,9 +779,39 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
   }
 }
 
-std::expected<ExprPtr, ParseFailure> Parser::parseBraceSeq() {
+// -- Shape literals
+// -------------------------------------------------------------
+
+bool Parser::atShapeRule() const {
+  return at(TokenKind::Dimension) || at(TokenKind::Star) ||
+         (at(TokenKind::Bang) &&
+          (peek(1).is(TokenKind::Dimension) || peek(1).is(TokenKind::Star)));
+}
+
+std::expected<ExprPtr, ParseFailure>
+Parser::parseShape(std::vector<ExprPtr> read, SourceLocation loc) {
+  ShapeSyntax syntax{*this, loc};
+  while (read.empty() || accept(TokenKind::Comma)) {
+    skipSeparators();
+    syntax.loc = peek().loc;
+    auto rule  = readShapeRule(syntax);
+    if (!rule) return rule;
+    read.push_back(std::move(*rule));
+    skipSeparators();
+  }
+  if (auto close = expect(TokenKind::CloseBrace, ParseError::UnbalancedBrace,
+                          "',' or '}' after a shape rule");
+      !close)
+    return std::unexpected(close.error());
+  syntax.loc = loc;
+  return combinedShape(syntax, std::move(read));
+}
+
+std::expected<ExprPtr, ParseFailure> Parser::parseBraces() {
   const SourceLocation loc = peek().loc;
   advance(); // {
+  skipSeparators();
+  if (atShapeRule()) return parseShape({}, loc);
   ESequence seq;
   for (;;) {
     skipSeparators();
@@ -686,6 +826,11 @@ std::expected<ExprPtr, ParseFailure> Parser::parseBraceSeq() {
     }
     auto e = parseExpr();
     if (!e) return std::unexpected(e.error());
+    if (seq.exprs.empty() && at(TokenKind::Comma)) {
+      std::vector<ExprPtr> shapes;
+      shapes.push_back(std::move(*e));
+      return parseShape(std::move(shapes), loc);
+    }
     seq.exprs.push_back(std::move(*e));
     // EOF/Error continue to the loop head, which reports the real failure.
     if (accept(TokenKind::Semicolon) || at(TokenKind::CloseBrace) ||
@@ -840,6 +985,39 @@ std::expected<ExprPtr, ParseFailure> Parser::parseRepeat() {
 // -- Declarations
 // ----------------------------------------------------------------
 
+std::expected<ImportDecl, ParseFailure> Parser::parseImport() {
+  ImportDecl decl;
+  decl.loc = peek().loc;
+  advance(); // import
+  auto path = expect(TokenKind::StringLiteral, ParseError::UnexpectedToken,
+                     "a module path after 'import'");
+  if (!path) return std::unexpected(path.error());
+  decl.modulePath = path->stringValue;
+  auto op         = expect(TokenKind::OpenParen, ParseError::UnexpectedToken,
+                           "'(' before the imported names");
+  if (!op) return std::unexpected(op.error());
+  for (;;) {
+    auto name = expect(TokenKind::Identifier, ParseError::UnexpectedToken,
+                       "an imported name");
+    if (!name) return std::unexpected(name.error());
+    auto &imported = decl.names.emplace_back(std::string{name->text});
+    if (peek().kind == TokenKind::Identifier && peek().text == "as") {
+      advance();
+      auto local = expect(TokenKind::Identifier, ParseError::UnexpectedToken,
+                          "a name after 'as'");
+      if (!local) return std::unexpected(local.error());
+      imported.local = std::string{local->text};
+    }
+    if (peek().kind == TokenKind::StringLiteral)
+      imported.signature = advance().stringValue;
+    if (!accept(TokenKind::Comma)) break;
+  }
+  auto cp = expect(TokenKind::CloseParen, ParseError::UnbalancedParen,
+                   "')' after the imported names");
+  if (!cp) return std::unexpected(cp.error());
+  return decl;
+}
+
 std::expected<ProcDecl, ParseFailure> Parser::parseProcedure() {
   const SourceLocation loc = peek().loc;
   advance(); // procedure
@@ -858,6 +1036,13 @@ std::expected<ProcDecl, ParseFailure> Parser::parseProcedure() {
                       "parameter name");
       if (!p) return std::unexpected(p.error());
       pd.params.emplace_back(p->text);
+      ExprPtr standard;
+      if (accept(TokenKind::Assign)) {
+        auto e = parseExpr();
+        if (!e) return std::unexpected(e.error());
+        standard = std::move(*e);
+      }
+      pd.defaults.push_back(std::move(standard));
       if (!accept(TokenKind::Comma)) break;
     }
   }

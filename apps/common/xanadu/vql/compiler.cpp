@@ -24,6 +24,7 @@
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
+#include "common/xanadu/vql/lazy_syntax.hpp"
 #include "common/xanadu/vql/lexer.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -237,20 +238,19 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
           QueryRefusal(QueryErrorCategory::Unsupported, dims.error().message));
   try {
     return compileOnce(query, options, false);
-  } catch (const ViewDimensionsNeededEarlier &) {
+  } catch (const ViewsMetLater &) {
     // A step was compiled without its guard before the first view was made, so
-    // it would have walked that view's handles as plain cells. Compile again
-    // with the view dimensions named first; the failed attempt's cells are the
-    // program's and go with it.
-    GLEDITOR_LOG_DEBUG("vql.compile",
-                       "recompiling with the view dimensions named first");
+    // it would have walked that view as a plain cell. Compile again with every
+    // step guarded; the failed attempt's cells are the program's and go with
+    // it.
+    GLEDITOR_LOG_DEBUG("vql.compile", "recompiling with steps that ask first");
     return compileOnce(query, options, true);
   }
 }
 
 CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
                                            const CompilationOptions &options,
-                                           const bool nameViewDimensions) {
+                                           const bool viewsMet) {
   zigzag::vortex::AssemblyTransaction transaction(vm_);
   remainingContractEmissions_ = options.maxContractEmissions;
   maxNamedFrameVariants_      = options.limits.maxNamedFrameVariants;
@@ -281,10 +281,12 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   runtimeLensSlots_.clear();
   guardSteps_        = false;
   viewGuardsSkipped_ = false;
-  viewDimensions_.reset();
+  viewsMet_          = viewsMet || viewsMayBeMet(query);
+  viewMarker_.reset();
+  shapeFrames_.reset();
+  shapeFrameOps_ = 0;
+  answeredRules_.clear();
   pathDimensions_.reset();
-  viewRoutines_.reset();
-  if (nameViewDimensions) viewDimensions_ = ensureViewDimensions(core_);
   for (const auto &[name, cells] : options.initialBindings) {
     constantCells_.insert(cells.begin(), cells.end());
     sessionCells_.insert(cells.begin(), cells.end());
@@ -300,8 +302,6 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   reusableFrameDefinitions_.clear();
   frameFreeCaptureNames_.clear();
   frameRefusalReasons_.clear();
-  frameViewSteps_.clear();
-  frameCallees_.clear();
   frameStaticHandles_.clear();
   frameSelfLambdas_.clear();
   readOnlyDefinitions_.clear();
@@ -324,9 +324,13 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   shapeCallsActive_.clear();
   lastResultCells_.clear();
   dynamicStreams_.clear();
+  lazyStreams_.clear();
+  buildingModule_ = options.module.has_value();
+  pendingLinkSites_.clear();
 
   try {
-    const auto resultCell     = compileQuery(query);
+    const auto resultCell = compileQuery(query);
+    settleLazyBindings(options);
     const auto exportedFrames = options.module
                                     ? queueModuleExports(*options.module)
                                     : std::vector<CellRef>{};
@@ -399,6 +403,22 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   }
 }
 
+void VQLCompiler::settleLazyBindings(const CompilationOptions &options) {
+  const auto results = lastResultCells_;
+  std::erase_if(streamBindings_, [&](auto &binding) {
+    auto &[name, slots] = binding;
+    if (std::ranges::none_of(slots, [this](const CellRef slot) {
+          return lazyStreams_.contains(slot);
+        }))
+      return false;
+    if (!options.initialBindings.contains(name)) return true;
+    slots = {emitForce(streamOf(slots), true)};
+    return false;
+  });
+  lastResultCells_ = results;
+  lazyStreams_.clear();
+}
+
 std::vector<CompilationResult::SessionBinding>
 VQLCompiler::declareMounts(const QueryExpression &query,
                            const CompilationOptions &options) {
@@ -449,22 +469,35 @@ CompilationResult VQLCompiler::compile(std::string_view queryString,
 }
 
 std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
-  const auto frameEligibility = analyzeFrameEligibility(query);
-  if (!frameEligibility)
-    throw QueryRefusal(QueryErrorCategory::Budget,
-                       frameEligibility.error().message);
-  reusableFrameDefinitions_      = frameEligibility->reusableDefinitions;
-  readOnlyDefinitions_           = frameEligibility->readOnlyDefinitions;
-  frameFreeCaptureNames_         = frameEligibility->freeCaptureNames;
-  frameRefusalReasons_           = frameEligibility->refusalReasons;
-  frameFunctorFormalIndices_     = frameEligibility->functorFormalIndices;
-  frameFunctorApplicationScopes_ = frameEligibility->functorApplicationScopes;
+  // Before the marking, which walks the same tree with no eye for a cycle.
+  const auto eligible = [this](const QueryExpression &tree) {
+    auto analyzed = analyzeFrameEligibility(
+        tree, {.maxDepth = frameDepthForTerms(shapeLimits_.maxExprDepth)});
+    if (!analyzed)
+      throw QueryRefusal(QueryErrorCategory::Budget, analyzed.error().message);
+    return std::move(*analyzed);
+  };
+  const auto written = eligible(query);
+  if (const auto marked = markLazyValues(query, shapeLimits_.maxExprDepth))
+    return compileMarkedQuery(*marked, eligible(*marked));
+  return compileMarkedQuery(query, written);
+}
+
+std::optional<CellRef>
+VQLCompiler::compileMarkedQuery(const QueryExpression &query,
+                                const FrameEligibility &frameEligibility) {
+  reusableFrameDefinitions_      = frameEligibility.reusableDefinitions;
+  readOnlyDefinitions_           = frameEligibility.readOnlyDefinitions;
+  frameFreeCaptureNames_         = frameEligibility.freeCaptureNames;
+  frameRefusalReasons_           = frameEligibility.refusalReasons;
+  frameFunctorFormalIndices_     = frameEligibility.functorFormalIndices;
+  frameFunctorApplicationScopes_ = frameEligibility.functorApplicationScopes;
   frameRequiredDefaultCaptureBindings_ =
-      frameEligibility->requiredDefaultCaptureBindings;
+      frameEligibility.requiredDefaultCaptureBindings;
   frameConditionalRequiredDefaultCaptureBindings_ =
-      frameEligibility->conditionalRequiredDefaultCaptureBindings;
+      frameEligibility.conditionalRequiredDefaultCaptureBindings;
   frameOmittedRestRequiredDefaultCaptureBindings_ =
-      frameEligibility->omittedRestRequiredDefaultCaptureBindings;
+      frameEligibility.omittedRestRequiredDefaultCaptureBindings;
   try {
     for (const auto &definition : query.defs)
       validateFunctionSignature(definition);
@@ -479,6 +512,7 @@ std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
       throw QueryRefusal(QueryErrorCategory::Malformed,
                          "duplicate function definition: " + definition.name);
   }
+  resolveImports(query);
   if (!query.mounts.empty() || !query.namespaceDeclarations.empty())
     compileMountDeclarations(query);
   if (!query.body.statements.empty()) {
@@ -539,6 +573,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
       throw QueryRefusal(QueryErrorCategory::Malformed,
                          "invalid initial invocation marker on path");
   }
+  const bool takeFirst = std::exchange(firstOnly_, false);
   if (path.anchor.versionPin) return compileVersionPinnedPath(path, ctxCell);
   // Steps of this path may meet a view handle when they start from something
   // the compiler did not make from a plain anchor: a variable (a handle bound
@@ -594,6 +629,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
     refuseShapeCells(stream, shapeUse.consumes
                                  ? shapeUse.use
                                  : "a path anchor, a source or a step");
+  if (path.anchor.kind == AnchorKind::Variable) refuseForeignViews(stream);
   // A predicate filters into fresh program cells, so a handle in front of it
   // would reach the steps as a plain cell with the view dropped.
   if (!path.anchorPredicates.empty()) {
@@ -631,6 +667,10 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
   }
   if (path.anchorProjection)
     stream = applyShapeProjection(stream, *path.anchorProjection, true);
+  // first() over this path reads one item: the walk's last nest stops
+  // there, when nothing after the steps reshapes what they answer.
+  if (takeFirst && !path.shapeProjection && !path.cloneTail)
+    finalStepsLimit_ = 1;
   stream =
       compileSteps(path.steps, std::move(stream),
                    path.anchor.kind != AnchorKind::Context ||
@@ -926,15 +966,8 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                       shape && *shape) {
                     return compileShapePredicate(**shape, ctxCell);
                   }
-                  if (const auto named =
-                          compileShapePredicateValue(*t, ctxCell))
-                    return named;
-                  const auto value = compileValueExpr(*t, ctxCell);
-                  if (value)
-                    if (const auto named =
-                            shapePredicateOfCell(*value, ctxCell))
-                      return named;
-                  return value ? *value : emitConstant(false);
+                  return compileBareTest(*t, ctxCell)
+                      .value_or(emitConstant(false));
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<
@@ -944,16 +977,7 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
               } else if constexpr (std::is_same_v<T, std::shared_ptr<
                                                                FunctionInvocation>>) {
                 if (t) {
-                  const ValueExpr call{.kind = t};
-                  if (const auto named =
-                          compileShapePredicateValue(call, ctxCell))
-                    return named;
-                  const auto value = compileValueExpr(call, ctxCell);
-                  if (value)
-                    if (const auto named =
-                            shapePredicateOfCell(*value, ctxCell))
-                      return named;
-                  return value;
+                  return compileBareTest(ValueExpr{.kind = t}, ctxCell);
                 }
                 return emitConstant(false);
               } else {
@@ -1368,8 +1392,15 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
                                  T, std::shared_ptr<FunctionInvocation>>) {
           if (!val) return std::nullopt;
           if (const auto builtin = compileBuiltinInvocation(*val, ctxCell))
-            return builtin;
+            return emitFirstCell(*builtin);
           const auto definition = definitions_.find(val->name);
+          if (definition == definitions_.end() && isImported(val->name)) {
+            const auto results =
+                compileImportedCall(val->name, *val, ctxCell, false);
+            return results.empty()
+                       ? std::nullopt
+                       : std::optional{emitFirstCell(results.front())};
+          }
           if (definition == definitions_.end()) {
             if (isSemanticShapeBuiltin(val->name))
               return compileSemanticShapeValue(*val, ctxCell);

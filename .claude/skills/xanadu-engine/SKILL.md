@@ -78,6 +78,15 @@ description: >-
 
 ## ZigZag cell representation and system store governance
 
+- **`noCell` is a wire sentinel only:** `zigzag::noCell` (CellRef 0) encodes an absent cell where a
+  CellRef is stored raw: a `DimLink` side, an arena slot, an `ops.nodes` record, a 9P message, a VM
+  register's `CellReference`. Every API above that layer (stdlib, host ops, frontends, marshal,
+  vagent) takes and returns `std::optional<CellRef>`, crossing the boundary with `zigzag::present()`
+  (raw to optional) and `zigzag::toWire()` (optional to raw) from `zigzag/cell_views.hpp`.
+  `ArenaManifold::contains(noCell)` is false, so a guard of the form `x == noCell || !contains(x)`
+  is just `!contains(x)`. `tools/check-nocell-boundary.py` (run by `make lint`) allows noCell freely
+  in the wire files it lists, pins every other file at its count in `tools/nocell-baseline.txt`, and
+  fails if a count rises or a new file uses it.
 - **Structure over prose:** Text that would require parsing or mixed-media cells belong in
   additional cells and dimensions (`d.parsed`, `d.media`, `d.roles`, etc.) rather than embedded
   markup inside a cell's canonical content span — keeping cells orthogonal, quotable, and free of

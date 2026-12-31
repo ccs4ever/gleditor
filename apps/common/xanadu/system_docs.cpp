@@ -930,17 +930,13 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                      {.expectedTypes = {"integer", "integer", "integer"},
                       .defaultValues = {std::int64_t{26}, std::int64_t{26},
                                         std::int64_t{26}}}}},
-        {.name    = std::string(settings::kVortexWorkerThreads),
-         .notes   = "Vortex worker thread count for data-parallel execution; 0 "
-                    "probes hardware_concurrency, 1 is caller-only",
+        {.name = std::string(settings::kVortexWorkerThreads),
+         .notes =
+             "Vortex worker thread count for query batches and parallel logic "
+             "search; 0 "
+             "probes hardware_concurrency, 1 is caller-only",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{0}}}}},
-        {.name    = std::string(settings::kVortexParallelThreshold),
-         .notes   = "Minimum element count before Vortex data-parallel "
-                    "map/filter/fold fans across workers; smaller arrays run "
-                    "serially",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{1024}}}}},
         {.name  = std::string(settings::kVortexOrParallelSearch),
          .notes = "Opt-in: run vprolog OR-parallel logic search across worker "
                   "contexts (independent goals on private arenas, merged by "
@@ -1049,13 +1045,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
                           zigzag::vortex::RuntimeLimits{}.callMaxCycles)}}}},
-        {.name  = std::string(settings::kVortexGoalMaxIterations),
-         .notes = "Role: how many times one std:goal while or until loop "
-                  "re-enters its condition (unit: iterations)",
-         .schemas =
-             {{.expectedTypes = {"integer"},
-               .defaultValues = {static_cast<std::int64_t>(
-                   zigzag::vortex::RuntimeLimits{}.goalMaxIterations)}}}},
         {.name = std::string(settings::kVortexMeshMaxArtifactNodes),
          .notes =
              "Role: the most cells, and the most instructions, one sealed "
@@ -3024,7 +3013,7 @@ MicroversionId refreshBounds(Store &store, MicroversionId cur,
         cur = store.setScalar(cur, *cell, *bound);
         return;
       }
-      zigzag::CellRef ref{zigzag::noCell};
+      zigzag::CellRef ref;
       cur    = makeValueCell(store, cur, CellValue{*bound}, ref);
       folded = fold();
       cur    = store.setLink(cur, types[i], dim, zigzag::DimVector::POS, ref);
@@ -3301,7 +3290,7 @@ MicroversionId ensureSetting(Store &store,
 
       // Default value
       if (i < shape.defaultValues.size()) {
-        zigzag::CellRef defValRef{zigzag::noCell};
+        zigzag::CellRef defValRef;
         cur    = makeValueCell(store, cur, shape.defaultValues[i], defValRef);
         folded = store.rebuildManifold(cur);
         m      = &folded.value();
@@ -3316,7 +3305,7 @@ MicroversionId ensureSetting(Store &store,
         const auto putBound = [&](const std::optional<std::int64_t> bound,
                                   const zigzag::DimRef dim) {
           if (!bound) return;
-          zigzag::CellRef boundRef{zigzag::noCell};
+          zigzag::CellRef boundRef;
           cur    = makeValueCell(store, cur, CellValue{*bound}, boundRef);
           folded = store.rebuildManifold(cur);
           m      = &folded.value();
@@ -3335,7 +3324,7 @@ MicroversionId ensureSetting(Store &store,
   const auto &initialDefaults = schemasToBuild[0].defaultValues;
   auto prevVal                = masterCell;
   for (const auto &val : initialDefaults) {
-    zigzag::CellRef valRef{zigzag::noCell};
+    zigzag::CellRef valRef;
     cur    = makeValueCell(store, cur, val, valRef);
     folded = store.rebuildManifold(cur);
     m      = &folded.value();
@@ -3952,7 +3941,7 @@ SystemStoreModel::updateEntry(Store &store, const MicroversionId curVer,
     }
     auto prev = entry->nameCell;
     for (const auto &v : values) {
-      zigzag::CellRef valRef{zigzag::noCell};
+      zigzag::CellRef valRef;
       cur    = makeValueCell(store, cur, v, valRef);
       folded = store.rebuildManifold(cur);
       m      = &folded.value();

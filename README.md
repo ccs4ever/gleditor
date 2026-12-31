@@ -95,6 +95,20 @@ the cell view. For batch and diagnostic options hidden from everyday help, run
 example `./build/xuzz --lens docs --raster`. The query and language tools also offer `--help` and
 headless execution.
 
+`vquery`, `vpl`, `vprolog`, `vlace`, `vicon` and `vagent` programs can call code written in any of
+the six languages. `--library DIR` finds the module `lib:geo` as `geo` with a language's extension
+in that folder, and `--with lib:geo=FILE` names its file:
+
+```sh
+printf 'def pure inc($a: Int): Int := $a + 1;' > geo.vql
+./build/vicon --with lib:geo=geo.vql -e 'import "lib:geo" (inc)
+inc(41)'
+```
+
+An import may rename what it takes and say its types, `import "lib:geo" (inc as next "Int -> Int")`,
+and every language can pass a function to one that calls it. The
+[module design](design/vortex-module-abi-extensions.md) (§9.3) says what crosses and how.
+
 The [vagent user guide](docs/vagent-user-guide.md) introduces its typed agent language and explains
 which commands are implemented. Build, check, and run a program with:
 
@@ -115,15 +129,16 @@ metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`), whil
 compatibility). `vagent run` defaults to `--engine=runtime` — compiling an agent, `.vnprog`, or
 `.vnpkg` onto a local actor mesh (`--agent`, `--arg`, `--send`, `--advance`) — and accepts
 `--engine=lineage` to seed a fresh local lineage and drive the single-node `MeshActorRuntime` +
-`VagentAdapter` metaprogramming runner until quiescence. Additional subcommands cover concurrent
-cluster nodes (`vagent node`), multi-target packaging (`vagent package` and
-`vagent package inspect`), sandboxed native modules and authority ledgers
-(`vagent native seal|approve|withdraw`), and the interactive terminal dashboard (`vagent tui`).
-Dedicated vagent test targets include `test/vagent-frontend`, `test/vagent-actor`,
-`test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and `test/vagent-genesis`.
-The runtime runner uses built-in `vagent.*` settings; the lineage runner also accepts the shared
-`--settings`, `--no-settings`, and repeatable `--limit KEY=VALUE` options. See the
-[implementation progress](design/vagent-implementation.md) for integration boundaries and open work.
+`VagentAdapter` metaprogramming runner until quiescence, which is the default when `--with`,
+`--library` or `--grant` names modules for it. Additional subcommands cover concurrent cluster nodes
+(`vagent node`), multi-target packaging (`vagent package` and `vagent package inspect`), sandboxed
+native modules and authority ledgers (`vagent native seal|approve|withdraw`), and the interactive
+terminal dashboard (`vagent tui`). Dedicated vagent test targets include `test/vagent-frontend`,
+`test/vagent-actor`, `test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and
+`test/vagent-genesis`. The runtime runner uses built-in `vagent.*` settings; the lineage runner also
+accepts the shared `--settings`, `--no-settings`, and repeatable `--limit KEY=VALUE` options. See
+the [implementation progress](design/vagent-implementation.md) for integration boundaries and open
+work.
 
 ## Library and rendering
 

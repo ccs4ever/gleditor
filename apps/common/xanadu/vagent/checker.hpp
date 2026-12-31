@@ -4,14 +4,60 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
 
 namespace xanadu::vagent {
+
+// An export a module import names (OAF-23), as the checker types it: by its
+// signature, or by what its module says of its types. What nothing says more
+// of is an Int, the way the other frontends type a foreign export they know
+// only by arity.
+struct ImportedExport {
+  /// The type of each argument, and of the answer.
+  std::vector<Type> parameters;
+  Type result;
+  /// Its module gives it a type without an effect.
+  bool pure{false};
+  /// The argument whose type the answer has, where it can have any.
+  std::optional<std::size_t> sameAs{};
+  // A Vprolog predicate: a call passes every argument, `_` for the one it
+  // asks for, or none to ask whether the predicate holds.
+  bool predicate{false};
+  // The other arities a predicate of this name is exported at.
+  std::vector<std::size_t> otherArities{};
+  // What the import wrote about its arguments and answer, or the export
+  // publishes: the call is typed by it, and several answers are a List.
+  std::optional<zigzag::vortex::abi::Signature> signature{};
+};
+
+/// `_` where a call of an imported predicate passes an argument: the call
+/// asks for it.
+[[nodiscard]] inline bool isOpenArgument(const Expr &argument) {
+  return argument.kind == ExprKind::Identifier && argument.text == "_";
+}
+
+/// Whether @p signature takes a function as argument @p index.
+[[nodiscard]] inline bool
+takesFunction(const zigzag::vortex::abi::Signature &signature,
+              const std::size_t index) {
+  return index < signature.parameters.size() &&
+         signature.parameters[index].type.kind ==
+             zigzag::vortex::abi::SignatureType::Kind::Function;
+}
+
+// The host's lookup of export @p key of the module current at @p path, for
+// an import outside std:. An error is the reason the import is refused. With
+// no resolver, such an import is refused as module loading not available.
+using ImportResolver = std::function<std::expected<ImportedExport, std::string>(
+    std::string_view path, const zigzag::vortex::abi::ImportedName &imported)>;
 
 struct CheckLimits {
   // Flat inheritance is independent of parser nesting. Count graph visits
@@ -81,6 +127,13 @@ struct FragmentInfo {
   // every value position. Code"…" literals never set this — their
   // results are values until a consumer gates them.
   bool condition{false};
+  // Whether the head carries its full `+d.recipe` replay template, which only
+  // `std:meta`'s reify, graft and learn verbs read. A member `def` of a
+  // program that does not import `std:meta` sets this false: the template
+  // is the larger part of a def's cells (about 490 of 650), and no verb
+  // that could read it is available to the program. Dimension-bearing
+  // members stay either way: genesis rebinds those by name.
+  bool replayable{true};
   // §5.8's member-body field set — populated only for skill/behavior
   // member heads (never by check()). When non-empty the head's
   // declared params carry a trailing `$owner` Cell slot and bare
@@ -96,7 +149,8 @@ using FragmentInfoMap = std::map<FragmentKey, FragmentInfo>;
 // phase 3's compileFragment reads into descriptors.
 [[nodiscard]] std::expected<void, std::vector<Diagnostic>>
 check(Program &program, const FragmentTable &fragments, CheckLimits limits = {},
-      FragmentInfoMap *infoOut = nullptr);
+      FragmentInfoMap *infoOut      = nullptr,
+      const ImportResolver *imports = nullptr);
 
 // The un-stamped/records-absent entry point. check() is a public API whose
 // existing callers parse but never resolve or expand, so the env walk

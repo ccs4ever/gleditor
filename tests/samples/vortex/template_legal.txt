@@ -132,3 +132,13 @@
 131 Ln not-mesh-runnable
 132 Sqrt not-mesh-runnable
 133 ScopedEvaluate not-mesh-runnable
+134 LinkedCall not-mesh-runnable
+135 LinkedCallEach not-mesh-runnable
+136 Collect not-mesh-runnable
+137 Keep not-mesh-runnable
+138 LinkedValue not-mesh-runnable
+139 HostRequest not-mesh-runnable
+140 Delay not-mesh-runnable
+141 Force not-mesh-runnable
+142 ForceDeep not-mesh-runnable
+143 UnifyLazy not-mesh-runnable

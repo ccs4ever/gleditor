@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/vlace/ast.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 
@@ -67,6 +68,8 @@ private:
   std::expected<Expr, ParseError> parseIf();
   std::expected<Expr, ParseError> parseCase();
   std::expected<Expr, ParseError> parseLambda();
+  struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
+  std::expected<Expr, ParseError> parseShape();
 
   std::expected<Pattern, ParseError> parsePattern();
   std::expected<Pattern, ParseError> parseAppPattern();
@@ -85,6 +88,7 @@ private:
   Lexer lexer_;
   Token cur_{};
   Token next_{};
+  ShapeRoutines literals_;
   std::unordered_map<std::string, OpInfo> fixity_;
 };
 

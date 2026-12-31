@@ -26,6 +26,7 @@
 
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu {
@@ -83,8 +84,8 @@ struct TemplateActuals {
 /// The first and last instruction cell of one expansion, for the compiler to
 /// splice into its chain; the last is the template's Nop join.
 struct TemplateExpansion {
-  CellRef first{noCell};
-  CellRef last{noCell};
+  CellRef first;
+  CellRef last;
 };
 
 /// Reads the InlineTemplate @p tmpl names from @p owner, checks it as verify
@@ -109,9 +110,13 @@ struct PayloadBlock {
   std::string namespaceId; ///< "vql.data-bindings", "vpl.view", ...
   std::uint32_t version{};
   bool required{}; ///< an unknown required block refuses; optional is dropped
-  CellRef root{noCell}; ///< becomes a reference cell
+  CellRef root;    ///< becomes a reference cell
   std::optional<std::variant<std::string, double, std::int64_t, bool>> opaque;
 };
+
+/// The block by which an export publishes @p signature (kSignaturePayload).
+[[nodiscard]] PayloadBlock signaturePayload(VortexCore &core,
+                                            const Signature &signature);
 
 /// The producer's export record (§9.1). The consumer sees ExportInfo.
 struct Export {
@@ -132,7 +137,7 @@ struct Export {
 
 /// What build() wrote: the unpublished module cell and its id.
 struct BuiltModule {
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
 };
 
@@ -157,6 +162,13 @@ public:
                              std::span<const ImportBinding> bindings);
   Result<void> addService(const ServiceRequirement &service);
   Result<void> addExtension(std::string id, bool required);
+  /// Makes @p holder, a LinkedCall's first operand, the link site of the
+  /// binding @p key of the dependency @p id (ext.linked-calls, OAF-23):
+  /// build() points it at that binding row, so the call site is part of the
+  /// module's identity. The dependency and binding must already be added;
+  /// the extension is named as required the first time. Malformed otherwise.
+  Result<void> addLinkSite(CellRef holder, const ModuleId &id,
+                           const ExportKey &key);
   /// Records a module-level payload block (§6.2): `+d.module.payload` on the
   /// module cell, a root of the closure walk, so it is inside the ModuleId. A
   /// second block of one namespace, an empty namespace, or a root outside the
@@ -207,6 +219,12 @@ private:
   std::vector<ExtensionRequirement> extensions_;
   std::vector<PayloadBlock> payloads_;
   std::vector<Export> exports_;
+  struct LinkSiteRecord {
+    CellRef holder;
+    ModuleId id;
+    ExportKey key;
+  };
+  std::vector<LinkSiteRecord> linkSites_;
   bool built_{false};
 };
 
@@ -245,6 +263,15 @@ public:
   /// not hold.
   Result<void> addExport(std::string name, CellRef entry);
 
+  /// Records @p descriptor, a frame or closure descriptor on this core, as
+  /// the export @p name: a frame Routine (§9.1 form A) every caller reaches
+  /// by InvokeFrame, ApplyClosure or a linked call. A @p signature, as
+  /// module_signature.hpp writes one, is published with it. Refuses as
+  /// addExport does, a cell that is no descriptor and a signature that does
+  /// not read.
+  Result<void> addFrameExport(std::string name, CellRef descriptor,
+                              std::string_view signature = {});
+
   /// Takes @p existing, a generation of this path and id already on the rank
   /// (a base that a VAgent image promote reached), as this library's: each
   /// export's routine is registered on the existing generation's entry, so
@@ -264,7 +291,9 @@ public:
 private:
   struct Entry {
     std::string name;
-    CellRef entry{noCell};
+    CellRef entry;
+    bool frame{false};
+    std::optional<Signature> signature{};
   };
   ModuleInstaller(VortexStdLib &stdlib, ModuleDimensions dims, ModulePath path,
                   std::string version, const ModuleId &id)

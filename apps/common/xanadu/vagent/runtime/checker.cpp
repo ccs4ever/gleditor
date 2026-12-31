@@ -83,6 +83,8 @@ std::string_view checkErrorName(CheckErrorCode code) noexcept {
     return "NotCallable";
   case C::NotAPlace:
     return "NotAPlace";
+  case C::InvalidPosition:
+    return "InvalidPosition";
   case C::IfWithoutElse:
     return "IfWithoutElse";
   case C::ImpureCondition:
@@ -2125,6 +2127,7 @@ private:
       }
       const Type base = unwrap(root->type);
       if (base.kind == K::List) {
+        refuseZeroPosition(*i->index);
         return Place{base.args[0], root->isField, root->isNonLocal};
       }
       if (base.kind == K::Map) {
@@ -2409,14 +2412,36 @@ private:
     return unknownCallQuiet(n);
   }
 
+  /// Positions of a string or list count from 1, so a literal `0` is refused.
+  /// A slice bound is a position too.
+  void refuseZeroPosition(const Expr &index) {
+    const auto isZero = [](const Expr &x) {
+      const auto *lit = std::get_if<ELiteral>(&x.node);
+      return lit != nullptr && lit->kind == ELiteral::Kind::Int &&
+             lit->intValue == 0;
+    };
+    const auto refuse = [&](const Expr &x) {
+      err(CheckErrorCode::InvalidPosition, x.loc,
+          "Index 0 is invalid in 1-based indexing; indices start at 1");
+    };
+    if (const auto *r = std::get_if<ERange>(&index.node)) {
+      if (r->lo != nullptr && isZero(*r->lo)) refuse(*r->lo);
+      if (r->hi != nullptr && isZero(*r->hi)) refuse(*r->hi);
+    } else if (isZero(index)) {
+      refuse(index);
+    }
+  }
+
   Type node(const EIndex &n, const Expr &e, Pos) {
     const Type b = infer(*n.base, operandPos);
     const Type i = infer(*n.index, operandPos);
     switch (b.kind) {
     case K::List:
+      refuseZeroPosition(*n.index);
       expectType(basic(K::Int), i, n.index->loc, "list index");
       return b.args[0];
     case K::Str:
+      refuseZeroPosition(*n.index);
       expectType(basic(K::Int), i, n.index->loc, "string index");
       return basic(K::Str);
     case K::Map:

@@ -74,7 +74,6 @@
 namespace xanadu::vagent {
 
 using zigzag::CellRef;
-using zigzag::noCell;
 using zigzag::vortex::VortexCore;
 using zigzag::vortex::VortexVM;
 
@@ -86,10 +85,10 @@ using zigzag::vortex::VortexVM;
 /// `finalizeProgramImage` cell whose `d.image-ops` record enumerates the
 /// program's instruction positions for (b).
 struct GenesisRoots {
-  CellRef programRoot{noCell};
-  CellRef agentCell{noCell};
-  CellRef ownModule{noCell};
-  CellRef imageRecord{noCell};
+  CellRef programRoot{};
+  CellRef agentCell{};
+  CellRef ownModule{};
+  CellRef imageRecord{};
   /// `E_ops` — the image band's op extent (the `MetaLineage::imageExtent`
   /// the bind set's `≤` classification compares against). Absent names no
   /// program image — genesis refuses to bind a lineage without one.

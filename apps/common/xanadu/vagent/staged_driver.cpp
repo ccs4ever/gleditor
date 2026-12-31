@@ -5,6 +5,7 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <unordered_set>
 
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
@@ -14,7 +15,6 @@ namespace xanadu::vagent {
 
 using zigzag::CellRef;
 using zigzag::DimVector;
-using zigzag::noCell;
 using zigzag::vortex::CellValue;
 
 StagedDriver::StagedDriver()
@@ -51,10 +51,10 @@ const MetaBindSet *StagedDriver::baseBinds() {
   // metaFor; the mint's own agentCell argument only has to be a live
   // cell, so the first module's primary agent (or home when it
   // declares none) stands in.
-  const CellRef agent =
-      modules_.empty() || modules_.front().image.agentCell == noCell
-          ? ctx_->core.home()
-          : modules_.front().image.agentCell;
+  const CellRef agent = modules_.empty()
+                            ? ctx_->core.home()
+                            : zigzag::present(modules_.front().image.agentCell)
+                                  .value_or(ctx_->core.home());
   auto binds =
       mintMetaBindSet(ctx_->arena, ctx_->core, ctx_->core.home(), agent);
   if (!binds) {
@@ -77,7 +77,7 @@ std::optional<MetaRuntime> &StagedDriver::metaFor(std::size_t index) {
   MetaBindSet binds = *base;
   const auto &image = modules_[index].image;
   binds.agentCell =
-      image.agentCell != noCell ? image.agentCell : ctx_->core.home();
+      zigzag::present(image.agentCell).value_or(ctx_->core.home());
   binds.ownModule = image.ownModule;
   slot.emplace(ctx_->core, ctx_->vm, std::move(binds));
   return slot;
@@ -116,7 +116,7 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
 
   // Scalar defs carry +d.entry → op; spine-bodied defs are +d.step roots
   // the fragment runner can't execute — report the class, not a VM fault.
-  if (mdims.entry == noCell ||
+  if (!zigzag::present(mdims.entry) ||
       !arena.linked(*head, mdims.entry, DimVector::POS).has_value())
     return StageInvoke{.refusal = StageInvoke::Refusal::SpineBody,
                        .detail =
@@ -152,7 +152,7 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
   // A ref-typed result's int64 is the produced cell's position — the
   // same channel member:call's refTypedResult reads. Surface it so
   // structured stage products (lists, cells, maps) are inspectable as
-  // arena cells; a bare position-0 `none` stays noCell while an `Opt`
+  // arena cells; a bare position-0 `none` stays unset while an `Opt`
   // `none` surfaces its noneCell sentinel, matching what the fragment
   // actually produced.
   if (outcome.result) {
@@ -161,7 +161,7 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
     if (const auto *r =
             std::get_if<zigzag::vortex::CellReference>(&*outcome.result);
         r && meta.resultIsRefTyped(*head))
-      out.resultCell = r->cell;
+      out.resultCell = zigzag::present(r->cell);
     else if (const auto *i = std::get_if<std::int64_t>(&*outcome.result);
              i && *i != 0 && meta.resultIsRefTyped(*head))
       out.resultCell = static_cast<zigzag::CellRef>(*i);
@@ -463,15 +463,15 @@ StagedDriver::astProduct(std::string_view product) {
   struct Open {
     std::int64_t depth;
     CellRef node;
-    CellRef lastChild;
+    std::optional<CellRef> lastChild;
   };
   std::vector<Open> stack;
-  CellRef rootLast  = zigzag::noCell;
-  const auto attach = [&](CellRef parent, CellRef &last, CellRef child) {
+  std::optional<CellRef> rootLast;
+  const auto attach = [&](CellRef parent, std::optional<CellRef> &last,
+                          CellRef child) {
     zigzag::expectWritten(
-        last == zigzag::noCell
-            ? arena.link(parent, dims.grab, zigzag::DimVector::POS, child)
-            : arena.link(last, dims.step, zigzag::DimVector::POS, child));
+        !last ? arena.link(parent, dims.grab, zigzag::DimVector::POS, child)
+              : arena.link(*last, dims.step, zigzag::DimVector::POS, child));
     last = child;
   };
 
@@ -523,7 +523,7 @@ StagedDriver::astProduct(std::string_view product) {
       attach(root, rootLast, node);
     else
       attach(stack.back().node, stack.back().lastChild, node);
-    stack.push_back({depth, node, zigzag::noCell});
+    stack.push_back({depth, node, std::nullopt});
   }
   return root;
 }
@@ -682,14 +682,14 @@ CellRef materializeR1(zigzag::ArenaManifold &arena,
     }
     varTail = rec;
   }
-  CellRef prevKid = noCell;
+  std::optional<CellRef> prevKid;
   for (const auto &childSnap : snap.children) {
     const CellRef kid = materializeR1(arena, core, childSnap);
-    if (prevKid == noCell)
+    if (!prevKid)
       zigzag::expectWritten(arena.link(node, dims.grab, DimVector::POS, kid));
     else
       zigzag::expectWritten(
-          arena.link(prevKid, dims.step, DimVector::POS, kid));
+          arena.link(*prevKid, dims.step, DimVector::POS, kid));
     prevKid = kid;
   }
   return node;
@@ -729,7 +729,7 @@ StagedDriver::runExprParseStage(std::string_view def,
     return std::unexpected(std::format("{}: {} refused ({}): {}", contextLabel,
                                        def, static_cast<int>(run.refusal),
                                        run.detail));
-  if (run.resultCell == zigzag::noCell)
+  if (!run.resultCell)
     return std::unexpected(
         std::format("{}: {}: no result cell", contextLabel, def));
 
@@ -1127,11 +1127,13 @@ StagedDriver::programCells(std::string_view source,
   return root;
 }
 
-std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
+std::vector<CellRef>
+StagedDriver::sequenceElements(std::optional<CellRef> maybeHead) const {
   std::vector<CellRef> elements;
-  if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;
-  auto &arena = ctx_->arena;
-  auto &dims  = ctx_->core.dims();
+  if (!maybeHead || !ctx_->arena.contains(*maybeHead)) return elements;
+  const CellRef head = *maybeHead;
+  auto &arena        = ctx_->arena;
+  auto &dims         = ctx_->core.dims();
   // The same two rank shapes VortexStdLib::rankElements normalizes:
   //   * materialize() sequence literals hang a container head off the
   //     first element — head -grab→ e0 then e0 -step→ e1… — so the head
@@ -1139,8 +1141,34 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   //   * stdlib chain lists (createList/#RANGE_LIST/#MAP_KEYS/pushBack)
   //     head the chain themselves — head IS e0 -step→ e1… — with no
   //     container and no grab.
+  //   * a VAgent list is a Vlog cons term, `.`(e0, `.`(e1, … structural
+  //     nil)), each element the term's first argument (read through any
+  //     clone). Only a proper tail is a list; an open or cyclic tail yields
+  //     no elements rather than a closed prefix.
   // Elements come back as cells so a nested collection keeps its head
-  // identity; the canonical empty list carries neither shape.
+  // identity; structural nil and the VM's canonical empty list carry none of
+  // these shapes.
+  {
+    auto vlog         = ctx_->core.vlog();
+    const auto isCons = [&](const CellRef cell) {
+      return arena.textOf(cell) == "." && vlog.argumentsOf(cell).size() == 2;
+    };
+    CellRef cursor = vlog.deref(head);
+    if (isCons(cursor)) {
+      std::unordered_set<CellRef> seen;
+      while (isCons(cursor)) {
+        if (!seen.insert(cursor).second) return {};
+        const auto args = vlog.argumentsOf(cursor);
+        elements.push_back(vlog.deref(args[0]));
+        cursor = vlog.deref(args[1]);
+      }
+      if (vlog.isNil(cursor) || cursor == ctx_->core.emptyListCell())
+        return elements;
+      return {};
+    }
+    if (vlog.isNil(cursor) || cursor == ctx_->core.emptyListCell())
+      return elements;
+  }
   const auto grabbed = zigzag::rank(arena, head, dims.grab) |
                        std::views::drop(1) | std::ranges::to<std::vector>();
   if (!grabbed.empty()) {
@@ -1156,19 +1184,20 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   return elements;
 }
 
-std::vector<MapEntry> StagedDriver::mapEntries(CellRef mapRoot) const {
+std::vector<MapEntry>
+StagedDriver::mapEntries(std::optional<CellRef> maybeRoot) const {
   std::vector<MapEntry> entries;
-  if (mapRoot == zigzag::noCell || !ctx_->arena.contains(mapRoot))
-    return entries;
-  auto &arena = ctx_->arena;
-  auto &dims  = ctx_->core.dims();
+  if (!maybeRoot || !ctx_->arena.contains(*maybeRoot)) return entries;
+  const CellRef mapRoot = *maybeRoot;
+  auto &arena           = ctx_->arena;
+  auto &dims            = ctx_->core.dims();
   // std:map's AVL keeps every key node on mapRoot's +d.step rank in
   // sorted order — the walk mapKeys/mapLen already take — with +d.grab
   // naming only the tree root and rotations never touching the chain.
   // Each node renders as its key; its value hangs off +d.values.
   for (const CellRef node : zigzag::rankAfter(arena, mapRoot, dims.step)) {
     const auto value = arena.linked(node, dims.values, DimVector::POS);
-    entries.push_back(MapEntry{.key = node, .value = value.value_or(noCell)});
+    entries.push_back(MapEntry{.key = node, .value = value});
   }
   return entries;
 }

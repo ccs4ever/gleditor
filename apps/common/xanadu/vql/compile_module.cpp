@@ -11,8 +11,12 @@
 #include <vector>
 
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
+
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include <algorithm>
+#include <map>
 
 namespace xanadu::vql {
 
@@ -123,6 +127,79 @@ VQLCompiler::queueModuleExports(const CompilationOptions::ModuleBuild &build) {
   return frames;
 }
 
+namespace {
+
+/// The signature of a def's type: one value, `Stream<T>` several, `T?` at most
+/// one. A type a signature has no name for is any value.
+struct TypedValues {
+  abi::SignatureType type;
+  abi::AnswerCount count{abi::AnswerCount::One};
+};
+TypedValues valuesOf(const TypeExpr &declared) {
+  using Kind                = abi::SignatureType::Kind;
+  constexpr auto kAnyValues = abi::AnswerCount::Any;
+  if (declared.unionType.members.size() != 1)
+    return {.type = {}, .count = kAnyValues};
+  const auto &member = declared.unionType.members.front();
+  if (const auto *grouped =
+          std::get_if<std::shared_ptr<TypeExpr>>(&member.kind);
+      grouped != nullptr && *grouped && !member.isOptional)
+    return valuesOf(**grouped);
+  if (const auto *generic = std::get_if<GenericType>(&member.kind)) {
+    if (generic->name != "Stream" || generic->args.size() != 1 ||
+        !generic->args.front())
+      return {.type = {}, .count = kAnyValues};
+    return {.type = valuesOf(*generic->args.front()).type, .count = kAnyValues};
+  }
+  TypedValues out{.type  = {},
+                  .count = member.isOptional ? abi::AnswerCount::AtMostOne
+                                             : abi::AnswerCount::One};
+  if (const auto *basic = std::get_if<BasicType>(&member.kind))
+    switch (basic->kind) {
+    case BasicType::Kind::Int:
+      out.type.kind = Kind::Int;
+      break;
+    case BasicType::Kind::Float:
+      out.type.kind = Kind::Float;
+      break;
+    case BasicType::Kind::String:
+      out.type.kind = Kind::Str;
+      break;
+    case BasicType::Kind::Bool:
+      out.type.kind = Kind::Bool;
+      break;
+    default:
+      break;
+    }
+  return out;
+}
+
+/// The signature a def publishes: one whose every parameter and answer is
+/// typed. A parameter that may be absent takes several values.
+std::optional<abi::Signature> signatureOf(const DefDeclaration &definition) {
+  if (!definition.returnType) return std::nullopt;
+  abi::Signature out;
+  for (const auto &parameter : definition.params) {
+    if (!parameter.type || parameter.isVariadic || parameter.defaultValue)
+      return std::nullopt;
+    // The def itself checks a lazy value, when it reads one.
+    if (parameter.isLazy) {
+      out.parameters.emplace_back();
+      continue;
+    }
+    auto values = valuesOf(*parameter.type);
+    out.parameters.push_back(
+        {.type    = std::move(values.type),
+         .several = values.count != abi::AnswerCount::One});
+  }
+  auto answer = valuesOf(*definition.returnType);
+  out.answer  = std::move(answer.type);
+  out.count   = answer.count;
+  return out;
+}
+
+} // namespace
+
 abi::ModuleBuilder
 VQLCompiler::recordModule(const CompilationOptions &options,
                           const std::vector<CellRef> &frames) {
@@ -134,26 +211,6 @@ VQLCompiler::recordModule(const CompilationOptions &options,
   for (std::size_t index = 0; index < build.definitions.size(); ++index) {
     const auto &name       = build.definitions[index];
     const auto &definition = definitions_.at(name);
-    // The view routines' slots are program cells that every step site
-    // writes, so a frame that reaches a view step writes outside its locals
-    // (§6.4). Refused until those slots are locals.
-    std::vector<std::string> pending{name};
-    std::unordered_set<std::string> seen{name};
-    while (!pending.empty()) {
-      const auto frame = std::move(pending.back());
-      pending.pop_back();
-      if (frameViewSteps_.contains(frame))
-        throw QueryRefusal(QueryErrorCategory::Unsupported,
-                           "def " + name +
-                               " is not exportable: it steps a dynamic view, "
-                               "whose routines keep their slots in program "
-                               "cells");
-      if (const auto callees = frameCallees_.find(frame);
-          callees != frameCallees_.end())
-        for (const auto &callee : callees->second)
-          if (seen.insert(callee).second) pending.push_back(callee);
-    }
-
     // A closure descriptor over the frame hides the context port and the
     // presence flags, so the formals are the def's own parameters (§9.1).
     // Leading parameters with no default are required; VQL refuses a call
@@ -193,11 +250,19 @@ VQLCompiler::recordModule(const CompilationOptions &options,
       throw QueryRefusal(QueryErrorCategory::Unsupported,
                          "def " + name + ": " + descriptor.error().message);
     const auto entry = checked(builder.addDefinition(*descriptor));
-    checked(builder.addExport({.key            = name,
-                               .kind           = abi::SymbolKind::Generator,
-                               .definition     = entry,
-                               .routine        = {},
-                               .frameSignature = true}));
+    abi::Export record{.key            = name,
+                       .kind           = abi::SymbolKind::Generator,
+                       .definition     = entry,
+                       .routine        = {},
+                       .frameSignature = true};
+    if (const auto signature = signatureOf(definition))
+      record.payloads.push_back(abi::signaturePayload(core_, *signature));
+    std::vector<bool> lazyFormals;
+    for (const auto &parameter : definition.params)
+      lazyFormals.push_back(parameter.isLazy);
+    if (std::ranges::contains(lazyFormals, true))
+      record.payloads.push_back(abi::lazyFormalsPayload(core_, lazyFormals));
+    checked(builder.addExport(record));
   }
 
   if (build.entry) {
@@ -247,6 +312,29 @@ VQLCompiler::recordModule(const CompilationOptions &options,
                                  .opaque      = {}});
     }
     checked(builder.addExport(record));
+  }
+
+  // Each imported call site is a LinkedCall whose holder names a binding row
+  // of the dependency (OAF-23): one dependency per module, one binding per
+  // distinct key, then a link site per call.
+  if (!pendingLinkSites_.empty()) {
+    std::vector<abi::ModuleId> order;
+    std::map<abi::ModuleId, std::vector<abi::ExportKey>> keys;
+    for (const auto &site : pendingLinkSites_) {
+      auto [it, fresh] = keys.try_emplace(site.id);
+      if (fresh) order.push_back(site.id);
+      if (std::ranges::find(it->second, site.key) == it->second.end())
+        it->second.push_back(site.key);
+    }
+    for (const auto &id : order) {
+      std::vector<abi::ImportBinding> bindings;
+      for (const auto &key : keys.at(id))
+        bindings.push_back({.remote = abi::ExportKey{key}, .localAlias = {}});
+      checked(builder.addDependency(id, bindings));
+    }
+    for (const auto &site : pendingLinkSites_)
+      checked(
+          builder.addLinkSite(site.holder, site.id, abi::ExportKey{site.key}));
   }
 
   bool contracts = false;

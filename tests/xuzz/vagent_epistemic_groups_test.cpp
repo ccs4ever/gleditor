@@ -640,7 +640,10 @@ TEST(VagentEpistemicGroups, ResumeAndUpgradeParityWithin32KiBScratchCap) {
   };
   checkGroups(b);
 
-  // In-place Schema upgrade on A within the 32 KiB scratch cap.
+  // In-place Schema upgrade on A within the 32 KiB scratch cap, which counts
+  // from what a new worker's library already holds.
+  const auto cap = zigzag::vortex::WorkerContext{}.arena.scratchBytes() +
+                   std::size_t{32} * 1024;
   auto progUp = CompiledProgram::fromSource(std::string(kProgram) + "\n");
   ASSERT_TRUE(progUp) << progUp.error();
   auto held = a.host->retainProgram(std::move(*progUp));
@@ -656,7 +659,7 @@ TEST(VagentEpistemicGroups, ResumeAndUpgradeParityWithin32KiBScratchCap) {
   const auto upgraded = a.host->upgrade(a.pid, held);
   ASSERT_TRUE(upgraded) << toString(upgraded.error());
   ASSERT_TRUE(report);
-  EXPECT_LE(a.arena().scratchBytes(), 32U * 1024U);
+  EXPECT_LE(a.arena().scratchBytes(), cap);
   EXPECT_EQ(*a.ex().epistemicCells(a.pid), srcCells);
   EXPECT_EQ(epistemicStateDigest(a.arena(), a.agent(), a.owned(),
                                  DigestMode::ModuloClock),
@@ -670,7 +673,7 @@ TEST(VagentEpistemicGroups, ResumeAndUpgradeParityWithin32KiBScratchCap) {
   ASSERT_TRUE(heldB);
   const auto upgradedB = b.host->upgrade(b.pid, heldB);
   ASSERT_TRUE(upgradedB) << toString(upgradedB.error());
-  EXPECT_LE(b.arena().scratchBytes(), 32U * 1024U);
+  EXPECT_LE(b.arena().scratchBytes(), cap);
   EXPECT_EQ(*b.ex().epistemicCells(b.pid), srcCells);
   EXPECT_EQ(epistemicStateDigest(b.arena(), b.agent(), b.owned(),
                                  DigestMode::ModuloClock),

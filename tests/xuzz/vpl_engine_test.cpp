@@ -330,10 +330,6 @@ TEST(VPLEngineTest, SysArrayStdLibIntegration) {
 
   EXPECT_TRUE(test_support::exportedEntry(engine.core(), "sys:array", "iota"));
   EXPECT_TRUE(test_support::exportedEntry(engine.core(), "sys:array", "tally"));
-
-  DimRef d1    = engine.resolveDimension("d.1");
-  CellRef head = engine.stdlib().arrayIota(7, d1).value();
-  EXPECT_EQ(engine.stdlib().arrayTally(head, d1), 7u);
 }
 
 } // namespace

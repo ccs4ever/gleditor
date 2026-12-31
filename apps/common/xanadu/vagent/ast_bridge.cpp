@@ -2291,6 +2291,28 @@ std::expected<Decl, Diagnostic> liftTopDecl(const runtime::TopDecl &topDecl) {
 // Program / Unit Lowering and Lifting
 // ============================================================================
 
+namespace {
+
+// The runtime dialect's import list names each export by its own name; it has
+// no local renaming (`as`) and no signature text.
+std::vector<std::string>
+exportNames(const std::vector<zigzag::vortex::abi::ImportedName> &symbols) {
+  std::vector<std::string> names;
+  names.reserve(symbols.size());
+  for (const auto &symbol : symbols) names.push_back(symbol.name);
+  return names;
+}
+
+std::vector<zigzag::vortex::abi::ImportedName>
+importedNames(const std::vector<std::string> &names) {
+  std::vector<zigzag::vortex::abi::ImportedName> symbols;
+  symbols.reserve(names.size());
+  for (const auto &name : names) symbols.emplace_back(name);
+  return symbols;
+}
+
+} // namespace
+
 std::expected<runtime::Unit, Diagnostic>
 lowerProgramToUnit(const Program &program) {
   runtime::Unit unit;
@@ -2303,7 +2325,7 @@ lowerProgramToUnit(const Program &program) {
     unit.imports.push_back(
         runtime::ImportDecl{.path     = splitModulePath(imp.path),
                             .alias    = imp.alias,
-                            .names    = imp.symbols,
+                            .names    = exportNames(imp.symbols),
                             .hasNames = !imp.symbols.empty(),
                             .loc      = imp.loc});
   }
@@ -2326,7 +2348,7 @@ liftUnitToProgram(const runtime::Unit &unit) {
   for (const auto &imp : unit.imports) {
     program.imports.push_back(Import{.path    = joinModulePath(imp.path),
                                      .alias   = imp.alias,
-                                     .symbols = imp.names,
+                                     .symbols = importedNames(imp.names),
                                      .loc     = imp.loc});
   }
   program.declarations.reserve(unit.decls.size());
@@ -2371,7 +2393,8 @@ bool areEquivalent(const Program &frontend, const runtime::Unit &runtime) {
     if (frontend.imports[i].path != joinModulePath(runtime.imports[i].path))
       return false;
     if (frontend.imports[i].alias != runtime.imports[i].alias) return false;
-    if (frontend.imports[i].symbols != runtime.imports[i].names) return false;
+    if (exportNames(frontend.imports[i].symbols) != runtime.imports[i].names)
+      return false;
   }
   if (frontend.declarations.size() != runtime.decls.size()) return false;
   for (std::size_t i = 0; i < frontend.declarations.size(); ++i) {

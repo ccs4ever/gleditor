@@ -17,29 +17,7 @@ namespace {
 }
 
 [[nodiscard]] std::string_view kindName(const SymbolKind kind) noexcept {
-  switch (kind) {
-  case SymbolKind::GraphEntry:
-    return "GraphEntry";
-  case SymbolKind::Routine:
-    return "Routine";
-  case SymbolKind::HostRoutine:
-    return "HostRoutine";
-  case SymbolKind::ClosureTemplate:
-    return "ClosureTemplate";
-  case SymbolKind::Fragment:
-    return "Fragment";
-  case SymbolKind::Generator:
-    return "Generator";
-  case SymbolKind::PredicateSet:
-    return "PredicateSet";
-  case SymbolKind::View:
-    return "View";
-  case SymbolKind::Data:
-    return "Data";
-  case SymbolKind::Initializer:
-    return "Initializer";
-  }
-  return "an unknown kind";
+  return symbolKindName(kind);
 }
 
 [[nodiscard]] std::string listOf(const std::span<const SymbolKind> kinds) {
@@ -145,7 +123,7 @@ Result<void> declareTargets(ModuleBuilder &builder, VortexCore &source,
     return std::unexpected(std::move(*refusal));
   auto &arena = source.arena();
   std::optional<CellRef> previous;
-  CellRef root{noCell};
+  std::optional<CellRef> root;
   for (const std::string &id : ids) {
     const CellRef record = arena.makeCell(id);
     if (previous)
@@ -158,7 +136,7 @@ Result<void> declareTargets(ModuleBuilder &builder, VortexCore &source,
   return builder.addPayload({.namespaceId = std::string{kTargetsExtension},
                              .version     = kTargetsPayloadVersion,
                              .required    = true,
-                             .root        = root,
+                             .root        = *root,
                              .opaque      = std::nullopt});
 }
 

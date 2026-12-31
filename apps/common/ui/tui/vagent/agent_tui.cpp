@@ -397,7 +397,7 @@ std::vector<std::string> AgentTui::queryVlog(std::string_view query) {
   // (P22.7)
   const auto mark = ctx->arena.mark();
   try {
-    vprolog::Compiler compiler(ctx->core);
+    vprolog::Compiler compiler(ctx->core, ctx->vm);
     auto compiledQuery = compiler.compileQuery(query);
     auto solutions =
         compiler.solve(compiledQuery, settings_.querySolutionLimit);

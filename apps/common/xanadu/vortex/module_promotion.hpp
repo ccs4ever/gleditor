@@ -51,7 +51,7 @@ struct ExportedModule {
   /// destination already had when it held the id.
   xanadu::MicroversionId version;
   /// The module cell in the destination.
-  CellRef module{noCell};
+  CellRef module;
   ModuleId id;
   /// The destination's rank already held the id, so nothing was written.
   bool existing{false};

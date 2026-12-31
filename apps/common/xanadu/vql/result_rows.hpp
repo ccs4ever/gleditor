@@ -20,7 +20,7 @@ namespace xanadu {
  *        be written (writeResultSlice) or printed while it lives.
  */
 [[nodiscard]] std::vector<ResultRow>
-vqlResultRows(const MultiStoreCoordinator &coordinator,
+vqlResultRows(MultiStoreCoordinator &coordinator,
               const std::vector<zigzag::CellRef> &results);
 
 } // namespace xanadu

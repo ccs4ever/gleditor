@@ -261,6 +261,23 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
   if (!expr.target()) {
     throw std::invalid_argument("VPL indexing requires a target");
   }
+  auto target = ctx.compileReached(*expr.target());
+  if (!target) {
+    throw std::invalid_argument("VPL indexing target has no VM result");
+  }
+  // A single value has no positions, so brackets call it, as they call a verb,
+  // where it may be a function another language made.
+  if (ctx.mayHoldTerms() && !ctx.isRank(*target) && !ctx.isLazyList(*target) &&
+      !ctx.isEnclosed(*target) && ctx.dimensionValuesOf(*target) == nullptr) {
+    std::vector<CellRef> operands;
+    for (const auto &index : expr.indices()) {
+      const auto operand = index ? ctx.compileNode(*index) : std::nullopt;
+      if (!operand)
+        throw std::invalid_argument("VPL call has an argument missing");
+      operands.push_back(*operand);
+    }
+    return lowerHeldCall(ctx, *target, operands);
+  }
   if (expr.indices().empty()) {
     throw std::invalid_argument("VPL indexing requires at least one index");
   }
@@ -268,9 +285,28 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
     refuse(kIndexMultiDim);
   }
 
-  const auto target = ctx.compileNode(*expr.target());
-  if (!target) {
-    throw std::invalid_argument("VPL indexing target has no VM result");
+  // Computed positions get the same whole-number test a literal count does,
+  // so 1.0 and 4÷2 index and 3÷2 is the DOMAIN ERROR that [1.5] is.
+  const auto checkedPosition = [&](CellRef position) {
+    const auto whole = checkedWholeNumber(ctx, position, kIndexNotNumber,
+                                          kIndexNonIntegerLiteral);
+    assertNotNegative(ctx, whole, "#INDEX_NONNEGATIVE",
+                      "VPL index out of range: negative index");
+    return whole;
+  };
+
+  const auto indexNode = expr.indices().front();
+  // Of a list another module gave lazily, one position reads only that far.
+  std::optional<CellRef> indexCell;
+  if (ctx.isLazyList(*target)) {
+    refuseBadIndexLiteral(indexNode.get());
+    indexCell = ctx.compileNode(*indexNode);
+    std::optional<CellRef> count;
+    if (indexCell && !ctx.isRank(*indexCell) && !ctx.isEnclosed(*indexCell) &&
+        ctx.dimensionValuesOf(*indexCell) == nullptr)
+      count = emitBinaryOp(ctx, OpcodeKind::Add, "#INDEX_REACH",
+                           checkedPosition(*indexCell), std::int64_t{1});
+    target = readLazyList(ctx, *target, count, kIndexOutOfRange);
   }
   if (ctx.dimensionValuesOf(*target) != nullptr) {
     refuse(kIndexTargetDimension);
@@ -286,9 +322,10 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
     refuse(kIndexValence);
   }
 
-  const auto indexNode = expr.indices().front();
-  refuseBadIndexLiteral(indexNode.get());
-  const auto indexCell = ctx.compileNode(*indexNode);
+  if (!indexCell) {
+    refuseBadIndexLiteral(indexNode.get());
+    indexCell = ctx.compileNode(*indexNode);
+  }
   if (!indexCell) {
     throw std::invalid_argument("VPL index has no VM result");
   }
@@ -305,16 +342,6 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
       indexAxes != nullptr && indexAxes->size() > 1) {
     refuse(kIndexIndexValence);
   }
-
-  // Computed positions get the same whole-number test a literal count does,
-  // so 1.0 and 4÷2 index and 3÷2 is the DOMAIN ERROR that [1.5] is.
-  const auto checkedPosition = [&](CellRef position) {
-    const auto whole = checkedWholeNumber(ctx, position, kIndexNotNumber,
-                                          kIndexNonIntegerLiteral);
-    assertNotNegative(ctx, whole, "#INDEX_NONNEGATIVE",
-                      "VPL index out of range: negative index");
-    return whole;
-  };
 
   const auto walk = axisWalkOf(ctx, *target);
   // The cell at a position is found by a walk that stops at the view's bound,

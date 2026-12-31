@@ -21,6 +21,7 @@ enum class TokenKind : std::uint8_t {
   StringLiteral,
   PrefixedStringLiteral,
   DurationLiteral,
+  Dimension, ///< d.step, -d.step (shape_literal.hpp)
   Newline,
   OpenParen,
   CloseParen,

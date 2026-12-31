@@ -54,7 +54,8 @@ enum class CheckErrorCode : std::uint8_t {
   NotAnEvent,
   NotCallable,
   NotAPlace,
-  IfWithoutElse, ///< `if c then e` in a value position with a non-`()` `e`
+  InvalidPosition, ///< literal `0` subscript of a string or list (1-based)
+  IfWithoutElse,   ///< `if c then e` in a value position with a non-`()` `e`
   // Truth and purity (§8.2)
   ImpureCondition,
   ImpureAnswer,

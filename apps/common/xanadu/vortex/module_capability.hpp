@@ -35,6 +35,9 @@ inline constexpr std::string_view kCapabilitiesExtension   = "ext.capabilities";
 inline constexpr std::uint32_t kCapabilitiesPayloadVersion = 1;
 
 [[nodiscard]] std::string_view scopeKindName(ScopeKind kind) noexcept;
+/// A scope in words, for a refusal: its kind and what it names, such as
+/// `the service "vql.contract-executor"`.
+[[nodiscard]] std::string describeScope(const Scope &scope);
 [[nodiscard]] std::optional<ScopeKind>
 scopeKindFromName(std::string_view name) noexcept;
 

@@ -18,7 +18,6 @@ namespace xanadu::vagent {
 namespace {
 
 using zigzag::CellRef;
-using zigzag::noCell;
 using zigzag::Posward;
 
 std::optional<Type> parseTypeString(std::string_view s) {
@@ -329,7 +328,7 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
     }
   }
 
-  CellRef prevChild = noCell;
+  std::optional<CellRef> prevChild;
   for (std::size_t i = 0; i < expr.children.size(); ++i) {
     if (!expr.children[i]) continue;
     auto childRes = marshalAstToR1(arena, core, *expr.children[i]);
@@ -338,8 +337,8 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
     if (i == 0) {
       zigzag::expectWritten(arena.link(node, core.dims().grab, Posward, child));
     } else {
-      zigzag::expectWritten(
-          arena.link(prevChild, core.dims().step, Posward, child));
+      zigzag::expectWritten(arena.link(zigzag::toWire(prevChild),
+                                       core.dims().step, Posward, child));
     }
     prevChild = child;
   }
@@ -711,13 +710,13 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   putExpr("trigger", decl.trigger);
   putExpr("deadline", decl.deadline);
 
-  CellRef prevChild      = noCell;
+  std::optional<CellRef> prevChild;
   const auto attachChild = [&](CellRef child) {
-    if (prevChild == noCell) {
+    if (!prevChild) {
       zigzag::expectWritten(arena.link(node, core.dims().grab, Posward, child));
     } else {
       zigzag::expectWritten(
-          arena.link(prevChild, core.dims().step, Posward, child));
+          arena.link(*prevChild, core.dims().step, Posward, child));
     }
     prevChild = child;
   };
@@ -814,13 +813,13 @@ marshalProgramToR1(zigzag::ArenaManifold &arena,
                                      arena.makeCell(*program.module)));
   }
 
-  CellRef prevChild      = noCell;
+  std::optional<CellRef> prevChild;
   const auto attachChild = [&](CellRef child) {
-    if (prevChild == noCell) {
+    if (!prevChild) {
       zigzag::expectWritten(arena.link(root, core.dims().grab, Posward, child));
     } else {
       zigzag::expectWritten(
-          arena.link(prevChild, core.dims().step, Posward, child));
+          arena.link(*prevChild, core.dims().step, Posward, child));
     }
     prevChild = child;
   };

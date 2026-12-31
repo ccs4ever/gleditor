@@ -10,12 +10,16 @@
 #define COMMON_XANADU_VPL_AST_HPP
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "common/xanadu/scanner_base.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vpl/token.hpp"
 
 namespace xanadu::vpl {
@@ -83,15 +87,19 @@ private:
 
 class DimensionExpr final : public AstNode {
 public:
-  DimensionExpr(SourceLocation loc, std::string name)
-      : AstNode(loc), name_(std::move(name)) {}
+  DimensionExpr(SourceLocation loc, std::string name, bool negward = false)
+      : AstNode(loc), name_(std::move(name)), negward_(negward) {}
 
+  /// The dimension's name, without a sign.
   [[nodiscard]] const std::string &name() const noexcept { return name_; }
+  /// Whether it is written `-d.x`: the dimension and the way against it.
+  [[nodiscard]] bool negward() const noexcept { return negward_; }
 
   void accept(AstVisitor &visitor) const override;
 
 private:
   std::string name_;
+  bool negward_;
 };
 
 class IdentifierExpr final : public AstNode {
@@ -283,20 +291,71 @@ private:
   std::shared_ptr<AstNode> arg_;
 };
 
+/// `import 'path' (name ...)`: each name is a Routine or Generator export of
+/// the module at `path`, used as a verb (OAF-23 step 2). A name may be
+/// written `add as plus 'Int Int -> Int'` (vortex/module_signature.hpp).
+struct ImportDeclaration {
+  std::string modulePath;
+  std::vector<zigzag::vortex::abi::ImportedName> names;
+  SourceLocation location{};
+};
+
+/// Something a program is given when it is called as a function.
+struct ProgramArgument {
+  std::string name;
+  /// Whether it is a function to call, `⍺⍺` or `⍵⍵`.
+  bool function{false};
+  /// How many arguments every call of the function passes; nothing where the
+  /// calls differ, or there is none.
+  std::optional<std::size_t> arity;
+};
+
+/// A function written in braces, `{⍺ + ⍵ × n}`: one expression over its
+/// arguments and what the names of the program hold where it stands.
+struct WrittenFunction {
+  std::shared_ptr<AstNode> body;
+  /// Whether it reads `⍺`, and so takes two arguments.
+  bool dyadic{false};
+  /// Every other name in it.
+  std::set<std::string> names;
+};
+/// They stand in the tree as an IdentifierExpr of their name
+/// (isWrittenFunction).
+using WrittenFunctions = std::map<std::string, WrittenFunction, std::less<>>;
+
 class Program final : public AstNode {
 public:
-  Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions)
-      : AstNode(loc), expressions_(std::move(expressions)) {}
+  Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions,
+          std::vector<ImportDeclaration> imports = {},
+          std::vector<ProgramArgument> arguments = {},
+          WrittenFunctions functions             = {})
+      : AstNode(loc), expressions_(std::move(expressions)),
+        imports_(std::move(imports)), arguments_(std::move(arguments)),
+        functions_(std::move(functions)) {}
 
   [[nodiscard]] const std::vector<std::shared_ptr<AstNode>> &
   expressions() const noexcept {
     return expressions_;
+  }
+  [[nodiscard]] const std::vector<ImportDeclaration> &imports() const noexcept {
+    return imports_;
+  }
+  /// Those of `⍺⍺`, `⍵⍵`, `⍺` and `⍵` the program reads, in that order: as a
+  /// module it is a function of them, and the first two are functions.
+  [[nodiscard]] const std::vector<ProgramArgument> &arguments() const noexcept {
+    return arguments_;
+  }
+  [[nodiscard]] const WrittenFunctions &functions() const noexcept {
+    return functions_;
   }
 
   void accept(AstVisitor &visitor) const override;
 
 private:
   std::vector<std::shared_ptr<AstNode>> expressions_;
+  std::vector<ImportDeclaration> imports_;
+  std::vector<ProgramArgument> arguments_;
+  WrittenFunctions functions_;
 };
 
 class AstVisitor {

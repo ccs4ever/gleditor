@@ -37,12 +37,14 @@ std::optional<std::string> boundedArenaText(const ArenaManifold &arena,
   return text;
 }
 
-/// Refuses, by name, a shape or path anywhere in the arena whose boxes cannot
-/// be trusted. Export writes the whole arena, so one stale handle blocks it.
+/// Refuses, by name, a shape, path or view anywhere in the arena whose boxes
+/// cannot be trusted. Export writes the whole arena, so one stale handle blocks
+/// it.
 void refuseUntrustedShapes(const VortexCore &core) {
   const auto &arena = core.arena();
   const auto shape  = zigzag::vortex::findShapeDimensions(core);
   const auto path   = zigzag::vortex::findPathDimensions(core);
+  const auto view   = zigzag::vortex::findViewDimensions(core);
   for (const auto &cell : arena.cells()) {
     const auto handle = cell.birthOp;
     const auto where  = " (cell " + std::to_string(handle) + ")";
@@ -63,6 +65,13 @@ void refuseUntrustedShapes(const VortexCore &core) {
               zigzag::vortex::stalePathReason(arena, *path, handle))
         throw std::runtime_error("export refuses a stale path" + where + ": " +
                                  *stale);
+    if (view && arena.linked(handle, view->marker, DimVector::POS)) {
+      const auto ends = zigzag::vortex::viewEndsOf(arena, *view, handle);
+      if (!ends ||
+          !zigzag::vortex::viewHandleIsFresh(arena, *view, handle, *ends))
+        throw std::runtime_error("export refuses a stale view" + where +
+                                 ": the cell it is over or its shape is gone");
+    }
   }
 }
 
@@ -313,8 +322,9 @@ ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
     }
     // A shape or path opcode's handle is a cell in the operand wing, which the
     // wing relocation below rewrites, so the handle travels like any operand.
-    // What cannot is a handle that is computed, a reference only a run
-    // resolves; that is checked once every output is known.
+    // What cannot is a handle found by a number, which names a cell only in
+    // this session; that is checked once every output is known. A shape the
+    // program makes when it runs is made again wherever it runs.
     if (const auto at = handleOperandOf(*kind)) {
       // An op with no such operand is a malformed program the VM refuses when
       // it runs; there is no handle here to relocate or to find computed.
@@ -432,17 +442,41 @@ ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
   if (!numberOperands.empty() || !handleOperands.empty() ||
       !dimensionCandidates.empty()) {
     std::set<CellRef> computed;
-    for (const auto opcode : visitedInstructions)
-      for (const auto output : core.outputsOf(opcode)) computed.insert(output);
+    std::set<CellRef> numbered;
+    std::vector<CellRef> carriers;
+    for (const auto opcode : visitedInstructions) {
+      const auto kind = vm.getOpcodeKind(opcode);
+      for (const auto output : core.outputsOf(opcode)) {
+        computed.insert(output);
+        if (kind == OpcodeKind::CellOfInt) numbered.insert(output);
+      }
+      if (kind == OpcodeKind::CopyCellRefs) carriers.push_back(opcode);
+    }
+    // A CopyCellRefs output holds the reference its paired input held, so a
+    // copy of a cell found by its number is still one. Copies may chain, and
+    // the walk's order is not the run's, so the carried set grows until no copy
+    // adds to it.
+    for (bool grew = !numbered.empty(); grew;) {
+      grew = false;
+      for (const auto copy : carriers) {
+        const auto inputs  = core.inputsOf(copy);
+        const auto outputs = core.outputsOf(copy);
+        for (std::size_t at = 0; at < inputs.size() && at < outputs.size();
+             ++at)
+          if (numbered.contains(inputs[at]) &&
+              numbered.insert(outputs[at]).second)
+            grew = true;
+      }
+    }
     for (const auto &[operand, refusal] : numberOperands)
       if (!computed.contains(operand))
         throw std::runtime_error(std::string{refusal});
     for (const auto &[operand, name] : handleOperands)
-      if (computed.contains(operand))
+      if (numbered.contains(operand))
         throw std::runtime_error(
             "cannot export " + std::string{name} +
-            ": its handle is computed by the program, so it names a cell only "
-            "in the session that ran it");
+            ": its handle is computed from a cell's number, so it names a "
+            "cell only in the session that ran it");
     // A dimension operand an instruction of the program computes is that
     // instruction's output, already in the program; one that is constant is
     // the dimension cell itself, which travels as the reference to it does and

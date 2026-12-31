@@ -15,7 +15,9 @@
 
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -69,6 +71,51 @@ public:
   /// Render a type to its textual form, e.g. "Int -> Int", "List a".
   [[nodiscard]] static std::string renderType(const TyPtr &t);
 
+  // -- Imports (OAF-23 step 3)
+  // A module carries each export's scheme as text in its `vlace.types`
+  // payload; an importer declares the names it binds from that text before
+  // checkProgram, so an imported name is typed by its module and not by
+  // annotations at the call.
+
+  /// The scheme of a top-level value or a constructor after checkProgram, as
+  /// the text declareImport reads: a parenthesized prefix form, `(-> a (List
+  /// a))`, where a lower-case name is a quantified variable. Absent for a name
+  /// the program does not bind.
+  [[nodiscard]] std::optional<std::string> schemeText(const std::string &name);
+  /// The signature of the top-level value @p name taking @p arity arguments,
+  /// as the module that exports it publishes it, after checkProgram.
+  [[nodiscard]] std::optional<zigzag::vortex::abi::Signature>
+  signatureOf(const std::string &name, std::size_t arity);
+  /// Whether the top-level function @p name answers an IO action, once every
+  /// argument is given, after checkProgram.
+  [[nodiscard]] bool answersAction(const std::string &name);
+  /// Binds @p name, as the importing program spells it, to the scheme @p text.
+  std::expected<void, TypeError> declareImport(const std::string &name,
+                                               std::string_view text,
+                                               SourceLocation loc = {});
+  /// Binds the constructor @p name to the scheme @p text, a function into its
+  /// data type, and, for a record constructor, an accessor per field in
+  /// @p fields, so its patterns, applications and field reads type-check.
+  std::expected<void, TypeError>
+  declareImportedConstructor(const std::string &name, std::string_view text,
+                             const std::vector<std::string> &fields,
+                             SourceLocation loc = {});
+  /// Binds @p name to another frontend's export: @p arity arguments of any
+  /// type, returning a value of any type, or a list of them when
+  /// @p listResult. Nothing in such a module says more.
+  void declareForeign(const std::string &name, std::size_t arity,
+                      bool listResult);
+  /// Binds @p name to an imported predicate of @p arity: a function to the
+  /// list of its answers. Declared once per arity the name has; a call that
+  /// writes every argument out picks among them and may leave some open with
+  /// `_`.
+  void declarePredicate(const std::string &name, std::size_t arity);
+  /// declarePredicate() of the one arity the import's signature has, typed by
+  /// the scheme @p text of it.
+  std::expected<void, TypeError> declareSignedPredicate(const std::string &name,
+                                                        std::size_t arity,
+                                                        std::string_view text);
+
 private:
   struct TypeEnv {
     std::unordered_map<std::string, Scheme> vars;
@@ -76,6 +123,8 @@ private:
   };
   using EnvPtr = std::shared_ptr<TypeEnv>;
 
+  std::expected<Scheme, TypeError> parseScheme(std::string_view text,
+                                               SourceLocation loc);
   TyPtr freshVar();
   TyPtr prune(TyPtr t); ///< follow a variable's instance chain
   bool occurs(int varId, const TyPtr &t);
@@ -87,6 +136,10 @@ private:
   void freeVars(const TyPtr &t, std::vector<int> &out);
 
   std::expected<TyPtr, TypeError> infer(const ExprNode &e, const EnvPtr &env);
+  /// The type of a call of an imported predicate with every argument written
+  /// out, or nullopt when @p call is not one.
+  std::optional<std::expected<TyPtr, TypeError>>
+  inferPredicate(const EApp &call, const EnvPtr &env);
   std::expected<TyPtr, TypeError> inferRecordUpdate(const ERecordUpdate &ru,
                                                     const EnvPtr &env,
                                                     SourceLocation loc);
@@ -115,6 +168,8 @@ private:
 
   int nextVar_{0};
   EnvPtr globals_{std::make_shared<TypeEnv>()};
+  // Imported predicate -> the arities it is exported at.
+  std::unordered_map<std::string, std::vector<std::size_t>> predicates_;
   // Constructor name -> its scheme (a function into its data type).
   std::unordered_map<std::string, Scheme> ctors_;
   // Data type name -> its constructor names (for exhaustiveness, §5.5).

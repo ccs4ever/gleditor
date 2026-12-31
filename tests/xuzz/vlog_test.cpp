@@ -36,15 +36,15 @@ struct Engine {
 TEST(VlogTest, constructionRequiresRealDimensions) {
   Engine e;
   EXPECT_NO_THROW(Vlog(e.arena, e.v.clone, e.v.grab, e.v.step, e.v.vars,
-                       e.v.name, e.v.open, e.v.varName));
+                       e.v.name, e.v.open, e.v.varName, e.v.nilDim));
   EXPECT_NO_THROW(Vlog(e.arena, e.v.clone, e.v.grab, e.v.step, e.v.vars,
-                       std::nullopt, std::nullopt, std::nullopt));
+                       std::nullopt, std::nullopt, std::nullopt, e.v.nilDim));
   EXPECT_THROW(Vlog(e.arena, noCell, e.v.grab, e.v.step, e.v.vars, e.v.name,
-                    e.v.open, e.v.varName),
+                    e.v.open, e.v.varName, e.v.nilDim),
                std::invalid_argument);
   EXPECT_THROW(Vlog(e.arena, e.v.clone, e.v.grab, e.v.step, e.v.vars,
                     std::optional<zigzag::DimRef>{noCell}, e.v.open,
-                    e.v.varName),
+                    e.v.varName, e.v.nilDim),
                std::invalid_argument);
 }
 
@@ -458,6 +458,24 @@ TEST(VlogVariablesTest, variablesOfReportsFirstAppearanceOrderOnce) {
                             {y, "a"}});
   EXPECT_THAT(e.v.variablesOf(term), testing::ElementsAre(y, x, z));
   EXPECT_TRUE(e.v.variablesOf(atom(e, "ground")).empty());
+}
+
+TEST(VlogTruthTest, aBooleanIsTheAtomNamingItAndNoOtherText) {
+  Engine e;
+  // The kind a store gives a text it reads back when that looks like a truth.
+  const auto stored = [&](const std::string_view text, const bool truth) {
+    const auto cell = atom(e, std::string{text});
+    zigzag::expectWritten(
+        e.arena.setValueBits(cell, xanadu::ValueKind::Bool, truth ? 1 : 0));
+    return cell;
+  };
+  const auto yes = e.arena.makeScalarCell(true);
+  EXPECT_TRUE(e.v.unify(yes, atom(e, "true")));
+  EXPECT_FALSE(e.v.unify(yes, atom(e, "false")));
+  EXPECT_TRUE(e.v.unify(stored("true", true), atom(e, "true")));
+  EXPECT_FALSE(e.v.unify(stored("on", true), atom(e, "true")));
+  EXPECT_FALSE(e.v.unify(atom(e, "true"), stored("yes", true)));
+  EXPECT_FALSE(e.v.unify(stored("off", false), atom(e, "false")));
 }
 
 TEST(VlogVariablesTest, aBoundVariableIsFollowedNotReported) {

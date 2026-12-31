@@ -95,7 +95,7 @@ struct LoadedPackage {
   /// store, which it borrows.
   std::unique_ptr<const xanadu::SpanReader> reader;
   Manifold manifold;
-  CellRef module{noCell};
+  CellRef module;
   /// The store's dimension list (§6.9), d.dims cell first.
   std::vector<CellRef> dimensions;
   /// The recompute over the store's cells: id, S_copy, vouch list.

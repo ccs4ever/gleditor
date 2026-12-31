@@ -3,6 +3,7 @@
 
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/code_path.hpp"
+#include "common/xanadu/vagent/foreign_types.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -16,6 +17,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace xanadu::vagent {
@@ -24,6 +26,9 @@ namespace {
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
 inline bool isLiteralZero(const Expr &expr) noexcept {
+  if (expr.kind == ExprKind::Unary && expr.text == "-" &&
+      !expr.children.empty())
+    return isLiteralZero(*expr.children.front());
   if (expr.kind != ExprKind::Integer) return false;
   auto text = expr.text;
   std::erase(text, '_');
@@ -34,6 +39,12 @@ inline bool isLiteralZero(const Expr &expr) noexcept {
                       val, hex ? 16 : 10);
   return (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
           val == 0);
+}
+inline bool isNegativeIntegerLiteral(const Expr &expr) noexcept {
+  if (expr.kind != ExprKind::Unary || expr.text != "-" || expr.children.empty())
+    return false;
+  const auto &operand = *expr.children.front();
+  return operand.kind == ExprKind::Integer && !isLiteralZero(operand);
 }
 inline bool isRefutablePattern(const Expr &pat) noexcept {
   switch (pat.kind) {
@@ -174,9 +185,18 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::AwaitEvent;
 }
 
-// Reading an emptiable place yields its value's type; an empty place
-// fails the read.
+bool isLazy(const Type &type) {
+  return type.name == "Lazy" && type.arguments.size() == 1;
+}
+/// Whether a value of @p type is all in one cell, so that a change of it can be
+/// kept where its links would be undone.
+bool plainValue(const Type &type) {
+  return type.name == "Int" || type.name == "Float" || type.name == "Str";
+}
+// What reading a place gives: an emptiable place's value (an empty place
+// fails the read), a lazy value's value.
 Type read(Type type) {
+  if (isLazy(type)) return read(type.arguments.front());
   if (isEmptiable(type)) return type.arguments.front();
   return type;
 }
@@ -220,7 +240,11 @@ struct Context {
   bool suspend{false};
   bool stageEffect{false};
   bool pure{false};
+  // An `if` or `while` test, which may call another module.
+  bool test{false};
   bool readonly{false};
+  // The value a field of an agent, a skill or a behavior starts with.
+  bool starts{false};
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
@@ -236,14 +260,18 @@ struct Function {
   bool pure{false};
   bool variadic{false};
   const Decl *declaration{};
+  // Another module's export: a condition may call it, and a predicate's
+  // arguments are predicateArguments()'s to check.
+  const ImportedExport *imported{};
 };
 
 class Checker {
 public:
   Checker(const Program &program, CheckLimits limits,
-          const FragmentTable &fragments)
+          const FragmentTable &fragments,
+          const ImportResolver *imports = nullptr)
       : program_(program), limits_(limits), fragments_(fragments),
-        inheritanceWork_(limits.maxInheritanceWork),
+        imports_(imports), inheritanceWork_(limits.maxInheritanceWork),
         purityWork_(limits.maxPurityWork),
         resolutionWork_(limits.maxResolutionWork) {}
   std::expected<void, std::vector<Diagnostic>> run();
@@ -313,7 +341,12 @@ private:
   bool deliveryTarget(const Type &type, std::string_view base) const;
   void expectDelivery(const Type &actual, std::string_view base,
                       SourceLocation loc);
-  void validateType(const Type &type, SourceLocation loc,
+  /// @p place says that the type is that of a local or of a def's parameter,
+  /// the two places a Lazy<T> may live: what is stored, sent or returned is
+  /// evaluated. A function may be a def's result as well. @p signatureResult
+  /// says that it is a method's, an answer's or a question's result, the only
+  /// place a Result<T, E> may be.
+  void validateType(const Type &type, SourceLocation loc, bool place = false,
                     bool signatureResult = false);
   // P39's deferred map-value categories, shared by validateType's Map arm
   // and literal inference. Returns the category a diagnostic names,
@@ -336,7 +369,33 @@ private:
   std::optional<Type> fieldType(const Type &type, std::string_view name) const;
   std::optional<Function> function(const Expr &callee, const Decl *owner,
                                    bool diagnose = true);
-  bool pureBody(const Expr &expression, const Decl *owner);
+  /// What pureBody lets an expression do besides answering.
+  enum class Allowed : std::uint8_t {
+    Nothing,
+    /// Call another module or a function, whatever that does.
+    Calls,
+    /// That, and give the agent's fields numbers, Bools and strings.
+    PlainValues,
+  };
+  /// Whether @p expression has no effect but what @p allowed says.
+  bool pureBody(const Expr &expression, const Decl *owner,
+                Allowed allowed = Allowed::Nothing);
+  /// Whether @p method, and every def it calls or passes on, changes nothing
+  /// the agent holds.
+  bool changesNothing(const Decl &method);
+  /// Whether all it changes, with those defs, is fields that hold a number, a
+  /// Bool or a string.
+  bool changesPlainValues(const Decl &method);
+  /// Finds what the two above answer, for every def.
+  void judgeMethods();
+  /// The type of the function that the local or parameter @p callee holds.
+  static std::optional<Type> heldFunction(const Expr &callee,
+                                          const Environment &env);
+  /// The type of the def or import @p name as a value: a function to call or
+  /// pass on. Nothing for any other name. With @p readonly, a def that changes
+  /// what the agent holds is refused.
+  std::optional<Type> namedFunction(const Expr &name, const Decl *owner,
+                                    bool readonly = false);
   void derivePurity();
   void purityWork(SourceLocation loc);
   // §5.5's form-level closedness judgment: true when the expression can
@@ -355,6 +414,9 @@ private:
                     std::vector<std::string> &coveredConstructors,
                     bool &hasWildcard);
   Type infer(const Expr &expression, Environment &env, Context context);
+  /// The type of @p expression where a lazy value may stand: `lazy e` and a
+  /// lazy name are not evaluated there.
+  Type inferLazy(const Expr &expression, Environment &env, Context context);
   Type condition(const Expr &expression, Environment &env, Context context);
   Type place(const Expr &expression, Environment &env, Context context);
   Type term(const Expr &expression, Environment &env, Context context,
@@ -362,12 +424,23 @@ private:
   Type call(const Expr &expression, Environment &env, Context context);
   Type construct(const Expr &expression, Environment &env, Context context,
                  DeclKind kind, Type result);
-  void arguments(const Expr &call, const std::vector<Type> &types,
-                 Environment &env, Context context);
+  /// The type of @p argument where @p wanted is: the name of an import stands
+  /// for a function that gives its answers one by one, or all in a list, as
+  /// the place it goes to has it.
+  Type asPassed(const Expr &argument, Type actual, const Type &wanted,
+                const Environment &env, const Decl *owner) const;
+  /// Checks the arguments of @p call, and gives their types.
+  std::vector<Type> arguments(const Expr &call, const std::vector<Type> &types,
+                              Environment &env, Context context,
+                              const ImportedExport *imported = nullptr);
   void deadline(const Expr *expression, Environment &env, Context context,
                 bool required);
   Type recover(const Expr &expression, Type value, Environment &env,
                Context context);
+  // The arguments of a call of an imported predicate, and its answer: whether
+  // it holds, or the one argument the call leaves open.
+  Type predicateArguments(const Expr &expression, const Function &callee,
+                          Environment &env, Context context);
   void actionAllowed(const Expr &expression, Context context);
   // std:meta's checker-level special forms (§6.1, phase 3): `run` and
   // `reify` are not signature rows — run's second operand is the
@@ -402,9 +475,16 @@ private:
   std::vector<const std::map<std::string, std::string, std::less<>> *>
       envRecords_;
   bool metaImported_{false};
+  // The import resolver, and the exports the program's module imports name:
+  // each a callable of Int arguments to Int (OAF-23).
+  const ImportResolver *imports_{};
+  std::map<std::string, ImportedExport, std::less<>> foreign_;
   Symbols globals_;
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
+  /// What judgeMethods found.
+  std::map<const Decl *, bool> changesNothing_;
+  std::map<const Decl *, bool> changesPlainValues_;
   std::map<const Decl *, const Decl *> methodOwners_;
   // A `def` with no `: T` takes its result type from its body. Callers
   // may reach a method before the declaration walk does, so the method is
@@ -761,8 +841,13 @@ void Checker::reservedName(std::string_view name, SourceLocation loc) {
                "namespace",
            loc);
   }
-  if (name == "splice" || name == "static" ||
-      (metaImported_ && isStdMetaReservedName(name))) {
+  if (name == "d")
+    report(DiagnosticCode::InvalidIdentifier,
+           "'d' is reserved: d.NAME is the dimension of that name; "
+           "declarations and bindings may not shadow it",
+           loc);
+  if (name == "splice" || name == "static" || name == "lazy" ||
+      name == "force" || (metaImported_ && isStdMetaReservedName(name))) {
     report(DiagnosticCode::InvalidIdentifier,
            "'" + std::string(name) +
                "' is a reserved contextual keyword; declarations and "
@@ -775,6 +860,10 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   if (actual == bottom || actual == unknown || expected == unknown ||
       actual == any || expected == any)
     return true;
+  // A value that is already there is as good as one still to be computed.
+  if (isLazy(expected))
+    return compatible(isLazy(actual) ? actual.arguments.front() : actual,
+                      expected.arguments.front());
   // An emptiable place accepts `none` and its value type; a value is
   // never emptiable, so only a place-to-place copy sees one on the left.
   if (isEmptiable(expected)) {
@@ -854,7 +943,26 @@ Checker::deferredMapValueCategory(std::string_view name) const {
   return {};
 }
 void Checker::validateType(const Type &type, SourceLocation loc,
-                           bool signatureResult) {
+                           const bool place, bool signatureResult) {
+  if (type.name == "Lazy") {
+    require(place, DiagnosticCode::InvalidDeclaration,
+            "a Lazy<T> lives only in a local or a parameter of a def; "
+            "anything stored, sent or returned is its value",
+            loc);
+    require(type.arguments.size() == 1, DiagnosticCode::TypeMismatch,
+            "wrong number of type arguments for 'Lazy'", loc);
+    for (const auto &argument : type.arguments) validateType(argument, loc);
+    return;
+  }
+  if (isFunctionType(type)) {
+    require(place, DiagnosticCode::InvalidDeclaration,
+            "a function lives only in a local, or in a parameter or the "
+            "result of a def; it names cells of the turn that made it",
+            loc);
+    for (const auto &argument : type.arguments)
+      validateType(argument, loc, isFunctionType(argument));
+    return;
+  }
   static const std::set<std::string_view> scalars{
       "Int",   "Float",        "Str",       "()",         "Duration", "Time",
       "Agent", "Space",        "Intention", "Timer",      "Event",    "Cell",
@@ -938,10 +1046,13 @@ void Checker::parameters(const Decl &decl) {
   std::set<std::string> names;
   bool nonkey = false;
   for (const auto &parameter : decl.parameters) {
-    validateType(parameter.type, parameter.loc);
+    validateType(parameter.type, parameter.loc, decl.kind == DeclKind::Method);
     require(snake(parameter.name), DiagnosticCode::InvalidIdentifier,
             "parameter/field names must be snake_case", parameter.loc);
-    reservedName(parameter.name, parameter.loc);
+    // `x.d` reads a field d; only a variable of that name is reserved.
+    if (parameter.name != "d" ||
+        (decl.kind != DeclKind::Record && decl.kind != DeclKind::Event))
+      reservedName(parameter.name, parameter.loc);
     if (isReservedDescriptorParamName(parameter.name)) {
       report(DiagnosticCode::InvalidIdentifier,
              "parameter name '" + parameter.name +
@@ -1111,6 +1222,34 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     return Function{std::move(args), std::move(result), false, pure, variadic,
                     nullptr};
   };
+  // A module import's export (OAF-23): the types of its signature, or without
+  // one what its module says of them. Opaque-impure like a member call unless
+  // its module says that it has no effect.
+  if (!qualifier)
+    if (const auto found = foreign_.find(name); found != foreign_.end()) {
+      if (const auto &written = found->second.signature) {
+        std::vector<Type> parameters;
+        for (const auto &parameter : written->parameters)
+          parameters.push_back(
+              parameter.several ? any : signatureType(parameter.type));
+        // Several answers are kept as one list.
+        using zigzag::vortex::abi::SignatureType;
+        const auto answer =
+            written->count == zigzag::vortex::abi::AnswerCount::Any
+                ? SignatureType{.kind  = SignatureType::Kind::List,
+                                .name  = {},
+                                .parts = {written->answer}}
+                : written->answer;
+        auto call      = builtin(std::move(parameters), signatureType(answer),
+                                 found->second.pure);
+        call->imported = &found->second;
+        return call;
+      }
+      auto exported = builtin(found->second.parameters, found->second.result,
+                              found->second.pure);
+      exported->imported = &found->second;
+      return exported;
+    }
   if (!qualifier || *qualifier == "std:agent") {
     if (name == "text") return builtin({any}, named("Str"));
     if (name == "intentions") return builtin({}, list(named("Intention")));
@@ -1154,7 +1293,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (imported.path != "std:goal") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::find(imported.symbols, name,
+                          &zigzag::vortex::abi::ImportedName::name) !=
+            imported.symbols.end();
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:goal");
     goalImported = goalImported || (selected && qualified);
@@ -1176,7 +1317,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (imported.path != "std:hypertime") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::any_of(imported.symbols, [&](const auto &symbol) {
+          return symbol.name == name;
+        });
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:hypertime");
     hypertimeCallable = hypertimeCallable || (selected && qualified);
@@ -1220,7 +1363,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (imported.path != "std:zigzag") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::any_of(imported.symbols, [&](const auto &symbol) {
+          return symbol.name == name;
+        });
     const bool qualified =
         qualifier && *qualifier == imported.alias.value_or("std:zigzag");
     zigzagCallable = zigzagCallable || (selected && qualified);
@@ -1254,7 +1399,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (imported.path != "std:meta") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::find(imported.symbols, name,
+                          &zigzag::vortex::abi::ImportedName::name) !=
+            imported.symbols.end();
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:meta");
     metaCallable = metaCallable || (selected && qualified);
@@ -1371,15 +1518,40 @@ void Checker::purityWork(SourceLocation loc) {
   --purityWork_;
 }
 
-bool Checker::pureBody(const Expr &expression, const Decl *owner) {
+bool Checker::pureBody(const Expr &expression, const Decl *owner,
+                       const Allowed allowed) {
   purityWork(expression.loc);
+  const bool calls = allowed != Allowed::Nothing;
   switch (expression.kind) {
   case ExprKind::Binary:
-    if (expression.text == ":=" || expression.text == "<-") return false;
+    if (expression.text == ":=" || expression.text == "<-") {
+      if (allowed != Allowed::PlainValues || expression.children.size() != 2 ||
+          expression.children.front()->kind != ExprKind::Identifier)
+        return false;
+      const auto *field =
+          member(owner, expression.children.front()->text, DeclKind::Field);
+      if (field != nullptr && !plainValue(field->result.value_or(unknown)))
+        return false;
+    }
+    break;
+  case ExprKind::Identifier:
+    // The name of a def, called or passed on.
+    if (calls)
+      if (const auto *def = member(owner, expression.text, DeclKind::Method))
+        return allowed == Allowed::PlainValues ? changesPlainValues(*def)
+                                               : changesNothing(*def);
     break;
   case ExprKind::Call: {
     if (expression.children.empty()) return false;
     auto callee = function(*expression.children.front(), owner, false);
+    if (calls && (!callee || callee->imported)) break;
+    // A def of the agent is judged by its name, below, and a capacity's method
+    // by the skills that implement it, as anywhere.
+    if (const auto &name = *expression.children.front();
+        calls && callee && callee->declaration != nullptr &&
+        name.kind == ExprKind::Identifier &&
+        member(owner, name.text, DeclKind::Method) == callee->declaration)
+      break;
     if (!callee || !callee->pure || callee->effect) return false;
     break;
   }
@@ -1424,17 +1596,17 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner) {
     // operand's own purity is what the 'static' arm verifies, so the
     // same answer serves derivePurity, conditions and this check alike.
     return !expression.children.empty() && expression.children.front() &&
-           pureBody(*expression.children.front(), owner);
+           pureBody(*expression.children.front(), owner, allowed);
   default:
     break;
   }
   for (const auto &child : expression.children)
-    if (child && !pureBody(*child, owner)) return false;
+    if (child && !pureBody(*child, owner, allowed)) return false;
   const Expr *extra[] = {expression.scope.get(), expression.recipients.get(),
                          expression.deadline.get(), expression.guard.get(),
                          expression.recovery.get()};
   for (const auto *child : extra)
-    if (child && !pureBody(*child, owner)) return false;
+    if (child && !pureBody(*child, owner, allowed)) return false;
   return true;
 }
 void Checker::derivePurity() {
@@ -1462,19 +1634,83 @@ void Checker::actionAllowed(const Expr &expression, Context context) {
            "action is not allowed in a pure condition or read-only answer",
            expression.loc);
 }
-void Checker::arguments(const Expr &expression, const std::vector<Type> &types,
-                        Environment &env, Context context) {
+std::vector<Type> Checker::arguments(const Expr &expression,
+                                     const std::vector<Type> &types,
+                                     Environment &env, Context context,
+                                     const ImportedExport *imported) {
+  std::vector<Type> given;
   const auto count =
       expression.children.empty() ? 0U : expression.children.size() - 1;
   require(count == types.size(), DiagnosticCode::TypeMismatch,
           "wrong number of call arguments", expression.loc);
   for (std::size_t i = 0; i < count; ++i) {
+    const auto &argument = *expression.children[i + 1];
+    // An import's name stands for it here under the type the call wants.
+    if (imported && imported->signature &&
+        takesFunction(*imported->signature, i) &&
+        argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
+        !member(context.owner, argument.text, DeclKind::Method) &&
+        foreign_.contains(argument.text)) {
+      given.push_back(any);
+      continue;
+    }
     auto argContext = operand(context);
     if (i < types.size()) argContext.result = types[i];
-    auto actual = infer(*expression.children[i + 1], env, argContext);
+    const auto actual = i < types.size() && isLazy(types[i])
+                            ? inferLazy(argument, env, argContext)
+                            : infer(argument, env, argContext);
+    given.push_back(actual);
     if (i < types.size())
-      expectType(actual, types[i], expression.children[i + 1]->loc);
+      expectType(asPassed(argument, actual, types[i], env, context.owner),
+                 types[i], argument.loc);
   }
+  return given;
+}
+Type Checker::asPassed(const Expr &argument, Type actual, const Type &wanted,
+                       const Environment &env, const Decl *owner) const {
+  if (wanted.name == kSeveralFunctionType && actual.name == kFunctionType &&
+      argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
+      !member(owner, argument.text, DeclKind::Method) &&
+      foreign_.contains(argument.text))
+    actual.name = kSeveralFunctionType;
+  return actual;
+}
+Type Checker::predicateArguments(const Expr &expression, const Function &callee,
+                                 Environment &env, Context context) {
+  const auto &predicate = *callee.imported;
+  const auto count      = expression.children.size() - 1;
+  require(count == predicate.parameters.size() ||
+              std::ranges::contains(predicate.otherArities, count),
+          DiagnosticCode::TypeMismatch,
+          "no predicate of this name takes this many arguments",
+          expression.loc);
+  std::size_t open = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto &argument = *expression.children[i + 1];
+    if (isOpenArgument(argument)) {
+      ++open;
+      continue;
+    }
+    const auto actual = infer(argument, env, operand(context));
+    if (predicate.signature) {
+      if (i < callee.parameters.size())
+        expectType(asPassed(argument, actual, callee.parameters[i], env,
+                            context.owner),
+                   callee.parameters[i], argument.loc);
+      continue;
+    }
+    require(actual.arguments.empty() &&
+                (actual.name == "Int" || actual.name == "Float" ||
+                 actual.name == "Str" || actual.name == "Cell" ||
+                 actual == unknown || actual == any),
+            DiagnosticCode::TypeMismatch,
+            "a predicate takes an Int, a Float, a Str or a Cell", argument.loc);
+  }
+  // With nothing open the call succeeds when the predicate holds.
+  if (open == 0) return unit;
+  if (predicate.signature) return callee.result;
+  // Several open arguments are answered together, by a tuple.
+  return open == 1 ? named("Int") : any;
 }
 Checker::MetaForm Checker::metaForm(const Expr &callee) const {
   std::string_view name;
@@ -1495,7 +1731,9 @@ Checker::MetaForm Checker::metaForm(const Expr &callee) const {
     if (imported.path != "std:meta") continue;
     const bool selected =
         imported.symbols.empty() ||
-        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+        std::ranges::find(imported.symbols, name,
+                          &zigzag::vortex::abi::ImportedName::name) !=
+            imported.symbols.end();
     const bool qualified =
         !qualifier || *qualifier == imported.alias.value_or("std:meta");
     if (selected && qualified) return run ? MetaForm::Run : MetaForm::Reify;
@@ -1603,6 +1841,29 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
       break;
     }
   }
+  if (const auto held = heldFunction(*expression.children.front(), env)) {
+    std::vector<Type> parameters(held->arguments.begin(),
+                                 std::prev(held->arguments.end()));
+    (void)arguments(expression, parameters, env, context, nullptr);
+    if (expression.recovery) {
+      auto otherwise   = copyEnvironment(env, expression.loc);
+      const auto value = infer(*expression.recovery, otherwise, context);
+      if (!context.discard)
+        expectType(value, held->arguments.back(), expression.recovery->loc);
+    }
+    // A condition undoes what the function changed once it has answered.
+    if ((context.pure || context.readonly) && !context.test)
+      report(DiagnosticCode::ImpureCondition,
+             "what a function given at run time changes is not known, so only "
+             "a statement or a condition calls one",
+             expression.loc);
+    require(!function(*expression.children.front(), context.owner, false),
+            DiagnosticCode::DuplicateName,
+            "'" + expression.children.front()->text +
+                "' names both a function held here and a def or an import",
+            expression.loc);
+    return held->arguments.back();
+  }
   const auto *calleeExpr = expression.children.front().get();
   if (calleeExpr && calleeExpr->kind == ExprKind::Field &&
       !calleeExpr->children.empty()) {
@@ -1664,8 +1925,25 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
       infer(*expression.children[i], env, operand(context));
     return unknown;
   }
-  arguments(expression, signature->parameters, env, context);
-  if ((context.pure || context.readonly) && !signature->pure)
+  if (signature->imported && signature->imported->predicate)
+    signature->result =
+        predicateArguments(expression, *signature, env, context);
+  else if (const auto given = arguments(expression, signature->parameters, env,
+                                        context, signature->imported);
+           signature->imported && signature->imported->sameAs &&
+           *signature->imported->sameAs < given.size())
+    signature->result = read(given[*signature->imported->sameAs]);
+  // A condition may ask another module, itself or through a def that changes
+  // nothing of its own: the call is undone once it answers. A literal makes
+  // cells of its own and changes no other, so a field may start as one.
+  const bool allowed =
+      (context.test &&
+       (signature->imported != nullptr ||
+        (signature->declaration != nullptr && !signature->effect &&
+         changesNothing(*signature->declaration)))) ||
+      (signature->imported != nullptr && context.starts &&
+       isLiteralCall(expression));
+  if ((context.pure || context.readonly) && !signature->pure && !allowed)
     report(DiagnosticCode::ImpureCondition,
            "called method is not transitively pure", expression.loc);
   if (signature->effect) {
@@ -1677,6 +1955,14 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
             "effect calls must be a plan suspension statement or a bare "
             "bounded handler action",
             expression.loc);
+  }
+  if (expression.recovery && signature->imported) {
+    // What a call that answers nothing is worth.
+    auto otherwise   = copyEnvironment(env, expression.loc);
+    const auto value = infer(*expression.recovery, otherwise, context);
+    if (!context.discard)
+      expectType(value, signature->result, expression.recovery->loc);
+    return signature->result;
   }
   if (expression.recovery) {
     require(
@@ -1713,15 +1999,20 @@ Type Checker::place(const Expr &expression, Environment &env, Context context) {
     return unknown;
   }
   if (expression.kind == ExprKind::Index && expression.children.size() == 2) {
-    if (isLiteralZero(*expression.children[1])) {
-      report(DiagnosticCode::InvalidPosition,
-             "Index 0 is invalid in 1-based indexing; indices start at 1",
-             expression.children[1]->loc);
-    }
+    // A list position counts from 1; a map's index is a key, so 0 is valid
+    // there. Assignment to a list place uses the same surface base as a read.
     (void)place(*expression.children.front(), env, context);
     auto base  = infer(*expression.children.front(), env, operand(context));
     auto index = infer(*expression.children[1], env, operand(context));
     if (base.name == "List" && base.arguments.size() == 1) {
+      if (isLiteralZero(*expression.children[1]))
+        report(DiagnosticCode::InvalidPosition,
+               "Index 0 is invalid in 1-based indexing; indices start at 1",
+               expression.children[1]->loc);
+      else if (isNegativeIntegerLiteral(*expression.children[1]))
+        report(DiagnosticCode::InvalidPosition,
+               "negative list indices do not wrap; indices start at 1",
+               expression.children[1]->loc);
       expectType(index, named("Int"), expression.children[1]->loc);
       return base.arguments.front();
     }
@@ -1825,6 +2116,7 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
 Type Checker::condition(const Expr &expression, Environment &env,
                         Context context) {
   context.pure        = true;
+  context.test        = true;
   context.stageEffect = false;
   context.suspend     = false;
   return infer(expression, env, context);
@@ -1882,7 +2174,7 @@ Type Checker::construct(const Expr &expression, Environment &env,
   std::vector<Type> types;
   for (const auto &parameter : decl->parameters)
     types.push_back(parameter.type);
-  arguments(invocation, types, env, context);
+  std::ignore = arguments(invocation, types, env, context);
   if (kind == DeclKind::Goal) goalConditions(*decl, context.owner);
   return result;
 }
@@ -1938,7 +2230,12 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
       return refuse("'static' operand may not name the implicit '" +
                     std::string(expression.text) + "'");
     const auto found = env.find(expression.text);
-    if (found == env.end()) return false; // infer's unknown-name covers it
+    if (found == env.end()) {
+      if (namedFunction(expression, owner))
+        return refuse("'static' operand may not name the function '" +
+                      expression.text + "'");
+      return false; // infer's unknown-name covers it
+    }
     if (found->second.unvalued)
       return refuse("'static' operand name '" +
                     std::string(displayName(expression.text)) +
@@ -2078,6 +2375,97 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
       if (child) closed &= staticClosed(*child, env, owner, diagnose);
     return closed;
   }
+}
+
+std::optional<Type> Checker::heldFunction(const Expr &callee,
+                                          const Environment &env) {
+  if (callee.kind != ExprKind::Identifier) return std::nullopt;
+  const auto found = env.find(callee.text);
+  return found != env.end() && isFunctionType(found->second.type)
+             ? std::optional{found->second.type}
+             : std::nullopt;
+}
+
+std::optional<Type> Checker::namedFunction(const Expr &name, const Decl *owner,
+                                           const bool readonly) {
+  if (name.kind != ExprKind::Identifier) return std::nullopt;
+  const auto *method = member(owner, name.text, DeclKind::Method);
+  if (method == nullptr && !foreign_.contains(name.text)) return std::nullopt;
+  const auto found = function(name, owner, false);
+  if (!found) return std::nullopt;
+  if (method != nullptr) {
+    require(!found->effect, DiagnosticCode::InvalidPosition,
+            "'" + name.text +
+                "' is an effect, which only a plan or a handler calls; it is "
+                "no function to pass on",
+            name.loc);
+    if (!changesNothing(*method)) {
+      require(!readonly, DiagnosticCode::ImpureCondition,
+              "'" + name.text +
+                  "' changes what the agent holds, which a condition or an "
+                  "answer does not",
+              name.loc);
+      // The call back is undone once it has answered, as any call into code
+      // that may still be waiting is; only plain values are kept
+      // (kept_values.hpp).
+      require(changesPlainValues(*method), DiagnosticCode::ImpureCondition,
+              "'" + name.text +
+                  "' makes cells or changes a list, and what a function "
+                  "changes there is undone when another language has called "
+                  "it; pass a def that changes only plain values",
+              name.loc);
+    }
+  }
+  Type out{std::string{kFunctionType}, {}};
+  for (const auto &parameter : found->parameters)
+    out.arguments.push_back(read(parameter));
+  out.arguments.push_back(found->result);
+  return out;
+}
+
+void Checker::judgeMethods() {
+  const auto settle = [&](std::map<const Decl *, bool> &within,
+                          const Allowed allowed) {
+    for (const auto &[each, owner] : methodOwners_) {
+      (void)owner;
+      within[each] = !each->effect && each->body;
+    }
+    bool changed;
+    do {
+      changed = false;
+      for (const auto &[each, owner] : methodOwners_)
+        if (within[each] && !pureBody(*each->body, owner, allowed)) {
+          within[each] = false;
+          changed      = true;
+        }
+    } while (changed);
+  };
+  settle(changesNothing_, Allowed::Calls);
+  settle(changesPlainValues_, Allowed::PlainValues);
+}
+
+bool Checker::changesNothing(const Decl &method) {
+  if (changesNothing_.empty()) judgeMethods();
+  const auto found = changesNothing_.find(&method);
+  return found != changesNothing_.end() && found->second;
+}
+
+bool Checker::changesPlainValues(const Decl &method) {
+  if (changesNothing_.empty()) judgeMethods();
+  const auto found = changesPlainValues_.find(&method);
+  return found != changesPlainValues_.end() && found->second;
+}
+
+Type Checker::inferLazy(const Expr &expression, Environment &env,
+                        Context context) {
+  if (expression.kind == ExprKind::Identifier)
+    if (const auto found = env.find(expression.text);
+        found != env.end() && isLazy(found->second.type))
+      return found->second.type;
+  auto value = infer(expression, env, context);
+  if (expression.kind == ExprKind::Unary && expression.text == "lazy")
+    return Type{"Lazy", {std::move(value)}};
+  return value;
 }
 
 void Checker::checkPattern(const Expr &pat, const Type &targetType,
@@ -2257,6 +2645,9 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::LogicVariable: {
     auto found = env.find(expression.text);
     if (found != env.end()) return read(found->second.type);
+    if (const auto function = namedFunction(expression, context.owner,
+                                            context.pure || context.readonly))
+      return *function;
     report(DiagnosticCode::UnknownName,
            "unknown name '" + std::string(displayName(expression.text)) + "'",
            expression.loc);
@@ -2283,6 +2674,22 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       if (!expression.children.empty())
         infer(*expression.children.front(), local, operand(context));
       return unit;
+    }
+    if (expression.text == "lazy" || expression.text == "force") {
+      if (expression.text == "force") return child(0, operand(context));
+      require(context.body != Body::Fragment, DiagnosticCode::InvalidPosition,
+              "'lazy' is not supported inside a code\"…\" fragment",
+              expression.loc);
+      require(!expression.children.empty() &&
+                  pureBody(*expression.children.front(), context.owner),
+              DiagnosticCode::ImpureCondition,
+              "'lazy' takes a pure expression: it runs when its value is "
+              "first needed, or not at all",
+              expression.loc);
+      auto local = copyEnvironment(env, expression.loc);
+      return expression.children.empty()
+                 ? unknown
+                 : infer(*expression.children.front(), local, operand(context));
     }
     auto value = child(0, operand(context));
     if (expression.text == "-") {
@@ -2411,13 +2818,25 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Call:
     return call(expression, env, context);
   case ExprKind::Index: {
-    if (expression.children.size() >= 2 &&
-        isLiteralZero(*expression.children[1])) {
-      report(DiagnosticCode::InvalidPosition,
-             "Index 0 is invalid in 1-based indexing; indices start at 1",
-             expression.children[1]->loc);
-    }
     auto value = child(0, operand(context));
+    // Str, List<T> and CellList positions count from 1, so a literal 0 is
+    // refused here rather than failing at run time. A list has no from-end
+    // form, so a negative literal is refused too; a map's index is a key and
+    // keeps 0.
+    if (expression.children.size() >= 2) {
+      const auto &indexExpr = *expression.children[1];
+      const bool positional = value.name == "Str" || value.name == "List" ||
+                              value.name == "CellList" || value.name == "Tuple";
+      if (positional && isLiteralZero(indexExpr)) {
+        report(DiagnosticCode::InvalidPosition,
+               "Index 0 is invalid in 1-based indexing; indices start at 1",
+               indexExpr.loc);
+      } else if (value.name == "List" && isNegativeIntegerLiteral(indexExpr)) {
+        report(DiagnosticCode::InvalidPosition,
+               "negative list indices do not wrap; indices start at 1",
+               indexExpr.loc);
+      }
+    }
     auto index = child(1, operand(context));
     // `coll[start..end]` — a two-child Range index is a slice, not a
     // scalar position: its bounds were already required Int by Range's
@@ -2504,12 +2923,18 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
                   directWaitPosition(*expression.children.front());
     rhs.suspend = context.suspend && rhs.bounded;
     if (expression.annotation) {
-      validateType(*expression.annotation, expression.loc);
+      validateType(*expression.annotation, expression.loc, true);
       // The annotation is the initializer's expected type — literals
       // that need one (empty Map/List) read it from result.
       rhs.result = *expression.annotation;
     }
-    auto value = child(0, rhs);
+    // `let x := lazy e` holds the lazy value, unless the annotation asks for
+    // the value.
+    const bool keepsLazy =
+        !expression.children.empty() &&
+        (!expression.annotation || isLazy(*expression.annotation));
+    auto value = keepsLazy ? inferLazy(*expression.children.front(), env, rhs)
+                           : child(0, rhs);
     if (expression.annotation) {
       if (value == absent) {
         // `let x: T := none` declares an emptiable local.
@@ -2922,7 +3347,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     std::vector<Type> types;
     for (const auto &parameter : question->parameters)
       types.push_back(parameter.type);
-    arguments(invocation, types, env, context);
+    std::ignore = arguments(invocation, types, env, context);
     return recover(expression, question->result.value_or(unit), env, context);
   }
   case ExprKind::AwaitTerm:
@@ -3289,7 +3714,9 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     const bool signatureResult = decl.kind == DeclKind::Method ||
                                  decl.kind == DeclKind::Answer ||
                                  decl.kind == DeclKind::Question;
-    validateType(*decl.result, decl.loc, signatureResult);
+    validateType(*decl.result, decl.loc,
+                 decl.kind == DeclKind::Method && isFunctionType(*decl.result),
+                 signatureResult);
   }
   if (decl.kind == DeclKind::Event || decl.kind == DeclKind::Capacity) {
     for (const auto &name : decl.names) {
@@ -3359,7 +3786,8 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     env[parameter.name] = {parameter.type, true, 1};
   switch (decl.kind) {
   case DeclKind::Field:
-    context.pure = true;
+    context.pure   = true;
+    context.starts = owner != nullptr;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
                  placeType(decl).value_or(unknown), decl.loc);
@@ -3387,7 +3815,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       std::vector<Type> types;
       for (const auto &parameter : target->parameters)
         types.push_back(parameter.type);
-      arguments(*decl.initializer, types, env, context);
+      std::ignore = arguments(*decl.initializer, types, env, context);
     }
     break;
   }
@@ -3608,17 +4036,45 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
     // acknowledged capability gate, not a load request. No module
     // references a sibling's symbols statically; StagedCompiler (Phase
     // 5.2) is what orchestrates them as agents.
-    const bool supported =
+    const bool catalog =
         imported.path == "std:agent" || imported.path == "std:goal" ||
         imported.path == "std:meta" || imported.path == "std:zigzag" ||
         imported.path == "std:hypertime" ||
         imported.path.starts_with("std:compiler:");
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";
-    require(supported, DiagnosticCode::InvalidDeclaration,
-            "module loading is not available for import '" + imported.path +
-                "'",
+    if (catalog) continue;
+    // Any other path is a module (OAF-23): each name it lists must be an
+    // export of the module current at that path, called by its bare name.
+    if (imports_ == nullptr) {
+      report(DiagnosticCode::InvalidDeclaration,
+             "module loading is not available for import '" + imported.path +
+                 "'",
+             imported.loc);
+      continue;
+    }
+    require(!imported.symbols.empty(), DiagnosticCode::InvalidDeclaration,
+            "import '" + imported.path + "' must list the names it uses",
             imported.loc);
+    require(!imported.alias, DiagnosticCode::InvalidDeclaration,
+            "import '" + imported.path +
+                "' names its exports bare; it takes no alias",
+            imported.loc);
+    for (const auto &symbol : imported.symbols) {
+      const auto &key = symbol.local;
+      resolutionWork(imported.loc);
+      auto found = (*imports_)(imported.path, symbol);
+      if (!found) {
+        report(DiagnosticCode::InvalidDeclaration,
+               "import of '" + key + "' from '" + imported.path +
+                   "': " + found.error(),
+               imported.loc);
+        continue;
+      }
+      require(foreign_.emplace(key, *found).second,
+              DiagnosticCode::DuplicateName, "'" + key + "' is imported twice",
+              imported.loc);
+    }
   }
   // Every builtin type name except `Result`, which a user `record Result`
   // may deliberately shadow (validateType's builtinResult carve-out).
@@ -3647,6 +4103,14 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
     for (const auto &method : decl.members)
       if (method.kind == DeclKind::Method) methodOwners_[&method] = &decl;
   }
+  for (const auto &imported : program_.imports)
+    for (const auto &symbol : imported.symbols)
+      require(!foreign_.contains(symbol.local) ||
+                  !globals_.contains(symbol.local),
+              DiagnosticCode::DuplicateName,
+              "import of '" + symbol.local + "' from '" + imported.path +
+                  "' clashes with the declaration of that name",
+              imported.loc);
   buildInheritance();
   derivePurity();
   for (const auto &decl : program_.declarations) declaration(decl, nullptr);
@@ -3670,8 +4134,8 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
 
 std::expected<void, std::vector<Diagnostic>>
 check(Program &program, const FragmentTable &fragments, CheckLimits limits,
-      FragmentInfoMap *infoOut) {
-  Checker checker(program, limits, fragments);
+      FragmentInfoMap *infoOut, const ImportResolver *imports) {
+  Checker checker(program, limits, fragments, imports);
   auto result = checker.run();
   if (result && infoOut) *infoOut = checker.fragmentInfo();
   // Lowering reads each method's result off the tree, so an inferred

@@ -200,11 +200,6 @@ void VQLCompiler::compileDynamicShapeProjection(const ShapeLiteral &shape) {
   refuseForm("this shape projection");
 }
 
-std::optional<ViewDimensions> VQLCompiler::viewDimensions() const {
-  if (!viewDimensions_) viewDimensions_ = findViewDimensions(core_);
-  return viewDimensions_;
-}
-
 VQLCompiler::HandleKind VQLCompiler::handleKindOf(const CellRef cell) const {
   if (const auto found = shapeHandles_.find(cell);
       found != shapeHandles_.end()) {
@@ -268,120 +263,16 @@ VQLCompiler::emitApplyPath(const std::span<const CellRef> subjects,
   return {result};
 }
 
-namespace {
-
-/// One rule as cells: the rule's own cell holds the dimension it names (never
-/// empty, DimByName refuses an empty name), and its kind, target, negation,
-/// direction and bidirectionality hang off it, so what a rule does is data and
-/// not a bit of a packed word.
-CellRef mintRuleCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
-                     const std::string &dimension, std::string_view kind,
-                     const CellRef target, const bool negated,
-                     const bool bidirectional,
-                     const zigzag::DimVector direction) {
-  const CellRef rule = arena.makeCell(dimension);
-  zigzag::expectWritten(
-      arena.link(rule, dims.kind, false, arena.makeCell(std::string{kind})));
-  zigzag::expectWritten(arena.link(rule, dims.to, false, target));
-  zigzag::expectWritten(
-      arena.link(rule, dims.neg, false, arena.makeScalarCell(negated)));
-  zigzag::expectWritten(
-      arena.link(rule, dims.bidir, false, arena.makeScalarCell(bidirectional)));
-  zigzag::expectWritten(
-      arena.link(rule, dims.dir, false,
-                 arena.makeScalarCell(
-                     static_cast<std::int64_t>(zigzag::toSign(direction)))));
-  return rule;
-}
-
-CellRef mintRuleCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
-                     const std::string &dimension, std::string_view kind,
-                     const std::string &target, const bool negated,
-                     const bool bidirectional,
-                     const zigzag::DimVector direction) {
-  return mintRuleCell(arena, dims, dimension, kind, arena.makeCell(target),
-                      negated, bidirectional, direction);
-}
-
-/// The view cell of @p shape: its base flag, then its rules in source order,
-/// which is the order the fold reads them.
-CellRef mintViewCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
-                     const ShapeLiteral &shape) {
-  const CellRef view = arena.makeCell();
-  // With no wildcard and no mask rule everything is shown until a rule says
-  // otherwise, so the fold starts from "allowed".
-  const bool shownByDefault =
-      std::ranges::none_of(shape.rules, [](const ShapeRule &rule) {
-        return std::holds_alternative<ShapeWildcard>(rule.rule) ||
-               std::holds_alternative<DimensionShapeRule>(rule.rule) ||
-               std::holds_alternative<DimensionDefaultRule>(rule.rule);
-      });
-  // A default no later rule takes back is the only one the fold reads, as the
-  // other consumers read it.
-  const auto surviving = survivingDefaults(shape);
-  zigzag::expectWritten(
-      arena.link(view, dims.base, false, arena.makeScalarCell(shownByDefault)));
-  const std::string none{viewNoDimensionName};
-  CellRef previous = view;
-  for (std::size_t index = 0; index < shape.rules.size(); ++index) {
-    const ShapeRule &entry = shape.rules[index];
-    CellRef rule{};
-    if (const auto *wildcard = std::get_if<ShapeWildcard>(&entry.rule)) {
-      rule = mintRuleCell(arena, dims, none,
-                          *wildcard == ShapeWildcard::Everything ? viewKindAll
-                                                                 : viewKindNone,
-                          none, false, false, zigzag::DimVector::POS);
-    } else if (const auto *fallback =
-                   std::get_if<DimensionDefaultRule>(&entry.rule)) {
-      // A default a later rule took back leaves nothing to read.
-      if (!surviving[index]) continue;
-      // A fresh scalar for this view, which every step copies and never links.
-      const auto &value = std::get<ScalarLiteral>(fallback->expr->kind).value;
-      const CellRef scalar = std::visit(
-          [&](const auto &held) -> CellRef {
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(held)>,
-                                       std::string>)
-              return arena.makeCell(held);
-            else
-              return arena.makeScalarCell(held);
-          },
-          value);
-      rule = mintRuleCell(arena, dims, fallback->dimName, viewKindDefault,
-                          scalar, false, false, fallback->direction);
-    } else if (const auto *mask =
-                   std::get_if<DimensionShapeRule>(&entry.rule)) {
-      rule = mintRuleCell(arena, dims, mask->dimName, viewKindMask, none,
-                          mask->negated, mask->isBidir, mask->direction);
-    } else if (const auto *pivot =
-                   std::get_if<DimensionPivotRule>(&entry.rule)) {
-      rule = mintRuleCell(arena, dims, pivot->fromDim, viewKindPivot,
-                          pivot->toDim, false, false, zigzag::DimVector::POS);
-    } else if (const auto *computed =
-                   std::get_if<VirtualDimensionDefRule>(&entry.rule)) {
-      rule = mintRuleCell(arena, dims, computed->dimName, viewKindComputed,
-                          none, false, false, computed->direction);
-    } else {
-      throw std::invalid_argument(
-          "a view's rules are expanded before they are minted");
-    }
-    zigzag::expectWritten(arena.link(previous, dims.rule, false, rule));
-    previous = rule;
-  }
-  return view;
-}
-
-} // namespace
-
 std::vector<CellRef>
 VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
                               const std::span<const CellRef> owners) {
-  bool hasComputed = false;
+  std::vector<const VirtualDimensionDefRule *> open;
   for (const ShapeRule &entry : shape.rules) {
     if (const auto *computed =
-            std::get_if<VirtualDimensionDefRule>(&entry.rule)) {
-      requireStaticComputedRule(*computed);
-      hasComputed = true;
-    }
+            std::get_if<VirtualDimensionDefRule>(&entry.rule);
+        computed && !(computed->expr && std::holds_alternative<ScalarLiteral>(
+                                            computed->expr->kind)))
+      open.push_back(computed);
     if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule);
         fallback &&
         std::ranges::any_of(shape.rules, [&](const ShapeRule &other) {
@@ -396,14 +287,6 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
                              "same signed dimension of one view: the computed "
                              "rule answers the step, so the default would "
                              "never be read");
-    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule);
-        fallback && !requireClosedDefault(*fallback, ShapeMint::Value))
-      throw QueryRefusal(
-          QueryErrorCategory::Unsupported,
-          "VQL a default rule ('" + fallback->dimName +
-              " ?: ...') in a view holds a literal: a view's value is "
-              "captured as the view is made, and an expression is read from "
-              "the cells of a shape handle, which a view is not");
     if (const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
         rule && rule->targetValue)
       throw QueryRefusal(
@@ -412,84 +295,116 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
               ": ...') cannot be mixed with a pivot or computed rule in one "
               "projection: a view writes nothing, an assignment does");
   }
-  std::vector<CellRef> runTimeOwners;
-  for (const CellRef owner : owners) {
-    if (handleKindOf(owner) == HandleKind::ViewHandle)
-      throw QueryRefusal(QueryErrorCategory::Unsupported,
-                         "VQL a projection over a dynamic view handle is not "
-                         "compiled to Vortex: project the source cell instead");
-    if (sessionCells_.contains(owner)) continue;
-    // A computed rule is compiled where the view is stepped, from the rule's
-    // own expression, which only a view the compiler holds can supply; a view
-    // over a source known only while running is read by the graph alone.
-    if (hasComputed)
-      throw QueryRefusal(
-          QueryErrorCategory::Unsupported,
-          "VQL a dynamic view over a source computed at run time is not "
-          "compiled to Vortex when a rule is computed: its handle needs a "
-          "source cell the session already holds, such as a variable bound by "
-          "an earlier query");
-    runTimeOwners.push_back(owner);
-  }
 
-  // Naming the dimensions after a step was compiled without its guard would
-  // leave that step blind to the handles made here, so compile again with
-  // them named from the start.
-  if (!viewDimensions() && viewGuardsSkipped_)
-    throw ViewDimensionsNeededEarlier{};
-  const ViewDimensions dims = ensureViewDimensions(core_);
-  viewDimensions_           = dims;
+  // A step compiled before the first view was made asks no cell whether it is
+  // one, so it would be blind to those made here: compile again, asking.
+  if (!viewsMet_ && viewGuardsSkipped_) throw ViewsMetLater{};
+  viewsMet_ = true;
 
-  auto &arena        = core_.arena();
-  const CellRef view = mintViewCell(arena, dims, shape);
-  if (hasComputed) {
-    ComputedViewRules computed;
-    for (const ShapeRule &entry : shape.rules)
-      if (const auto *rule = std::get_if<VirtualDimensionDefRule>(&entry.rule))
-        computed.rules.push_back(*rule);
-    shapeHandles_.emplace(view, std::move(computed));
-  }
+  // The rules are cells, as any shape's are, so the view can be stepped
+  // through by whatever it is given to.
+  CellRef seenThrough = makeViewShape(shape);
+  if (!open.empty()) seenThrough = bindShape(seenThrough, open);
+  return emitMap(owners, [&](const CellRef owner) {
+    const CellRef view = core_.arena().makeCell();
+    callShapeFrame(&ShapeFrames::wrap, "#VIEW", std::array{owner, seenThrough},
+                   std::array{view});
+    return std::vector<CellRef>{view};
+  });
+}
 
-  std::vector<std::pair<CellRef, CellRef>> made;
-  std::vector<CellRef> handles;
-  for (const CellRef owner : owners) {
-    if (!sessionCells_.contains(owner)) continue;
-    const auto again =
-        std::ranges::find(made, owner, &decltype(made)::value_type::first);
-    if (again != made.end()) {
-      handles.push_back(again->second);
-      continue;
+CellRef VQLCompiler::bindShape(
+    const CellRef shape,
+    const std::span<const VirtualDimensionDefRule *const> open) {
+  // What answers a computed rule is a value of the run: a function takes the
+  // variables it uses as they are now, and a loop makes one each turn.
+  const CellRef answers = emitStreamClear();
+  for (const VirtualDimensionDefRule *rule : open)
+    emitAppendStream(answers, std::array{computedAnswer(*rule)});
+  const CellRef bound = core_.arena().makeCell();
+  callShapeFrame(&ShapeFrames::bind, "#SHAPE_RULES", std::array{shape, answers},
+                 std::array{bound});
+  return bound;
+}
+
+CellRef VQLCompiler::answeredShape(const CellRef handle, const bool named) {
+  const auto found = shapeHandles_.find(handle);
+  if (found == shapeHandles_.end()) return handle;
+  const auto *recorded = std::get_if<ShapeLiteral>(&found->second);
+  if (!recorded) return handle;
+  ShapeLiteral shape = withHeldAnswers(*recorded, handle);
+  std::vector<const VirtualDimensionDefRule *> open;
+  for (ShapeRule &entry : shape.rules)
+    if (auto *computed = std::get_if<VirtualDimensionDefRule>(&entry.rule);
+        computed && !computed->held) {
+      computed->detached = named;
+      open.push_back(computed);
     }
-    // A source the session already holds needs no run-time work: the handle
-    // and its two boxes are program cells like the view, copied out with it.
-    const CellRef handle = arena.makeCell(arena.textOf(owner));
-    zigzag::expectWritten(arena.link(handle, dims.marker, false,
-                                     arena.makeReference(owner).value()));
-    zigzag::expectWritten(
-        arena.link(handle, dims.of, false, arena.makeReference(view).value()));
-    // The graph reads this witness when the handle is stepped in the same
-    // run, as it reads any other: the epochs are known here.
-    recordViewWitnesses(arena, dims, std::array{handle});
-    made.emplace_back(owner, handle);
-    handles.push_back(handle);
-    GLEDITOR_LOG_DEBUG("vql.compile", "dynamic view handle {} over cell {}",
-                       static_cast<std::uint64_t>(handle),
-                       static_cast<std::uint64_t>(owner));
+  return open.empty() ? handle : bindShape(handle, open);
+}
+
+CellRef VQLCompiler::makeViewShape(const ShapeLiteral &shape) {
+  const CellRef handle       = core_.arena().makeCell();
+  const ShapeDimensions dims = ensureShapeDimensions(core_);
+  zigzag::expectWritten(
+      core_.arena().link(handle, dims.marker, zigzag::DimVector::POS, handle));
+  zigzag::vortex::markHandleWhole(core_, handle);
+  std::size_t rulesLeft = shapeLimits_.maxRules;
+  fillShapeCells(handle, shape, dims, ShapeMint::View, 0, rulesLeft);
+  return handle;
+}
+
+CellRef VQLCompiler::computedAnswer(const VirtualDimensionDefRule &rule) {
+  // A rule of a shape a variable holds was given what answers it there.
+  if (rule.held) return *rule.held;
+  const auto refuse = [&rule](const std::string &why) {
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "VQL computed dimension '" + rule.dimName + "' " + why);
+  };
+  if (!rule.expr) refuse("has no expression");
+  const ValueExpr &expr = *rule.expr;
+  const auto closure    = [&](const PathLambda &lambda) {
+    if (rule.detached) {
+      const auto scope = analyzeFrameClosureScope(lambda);
+      if (!scope) refuse("cannot be a function: " + scope.error().message);
+      if (!scope->freeCaptureNames.empty())
+        refuse("uses $" + *scope->freeCaptureNames.begin() +
+                  ", which is not known where the view is made: its shape was "
+                     "made in a loop or a function body. Make the view there, or "
+                     "write the shape where it is used");
+    }
+    try {
+      return compileClosureLambda(lambda);
+    } catch (const std::invalid_argument &error) {
+      refuse("cannot be a function: " + std::string{error.what()});
+      throw;
+    }
+  };
+  if (const auto *lambda = std::get_if<std::shared_ptr<PathLambda>>(&expr.kind);
+      lambda && *lambda)
+    return closure(**lambda);
+  if (std::holds_alternative<std::shared_ptr<ShapeLiteral>>(expr.kind))
+    refuse("has a shape as its value: it answers a value of the cell");
+  using zigzag::vortex::abi::SignatureType;
+  if (const auto named = compileNamedFunction(
+          expr, SignatureType{.kind  = SignatureType::Kind::Function,
+                              .parts = {SignatureType{}, SignatureType{}}}))
+    return *named;
+  if (const auto *spelled = std::get_if<std::string>(&expr.kind)) {
+    const std::string name =
+        spelled->starts_with('$') ? spelled->substr(1) : *spelled;
+    if (functorBindings_.contains(name) || variableHoldsHandle(name))
+      refuse("names $" + name +
+             ", which holds a path, shape or view handle: it is answered by a "
+             "function of the cell, or a plain value");
+    if (!varBindings_.contains(name) && !streamBindings_.contains(name))
+      refuse("names $" + name + ", which is not bound");
+    return emitExactlyOneCell(streamOf(compileArgument(expr, std::nullopt)),
+                              "the value of computed dimension '" +
+                                  rule.dimName + "'");
   }
-  if (!runTimeOwners.empty()) {
-    rejectViewHandlesAtRunTime(
-        runTimeOwners,
-        "VQL a projection over a dynamic view handle is not compiled to "
-        "Vortex: project the source cell instead");
-    // The view is a cell of this program, so the handle's box names it as one
-    // (a reference cell) and export relocates it with the program.
-    const CellRef viewRef = emitReferenceCopy(view);
-    const auto wrapped    = emitMap(runTimeOwners, [&](const CellRef owner) {
-      return std::vector<CellRef>{emitViewHandle(owner, viewRef, dims)};
-    });
-    handles.insert(handles.end(), wrapped.begin(), wrapped.end());
-  }
-  return handles;
+  return closure(
+      PathLambda{.params = {LambdaParam{.target = true}}, .body = rule.expr});
 }
 
 std::optional<std::string>
@@ -529,130 +444,10 @@ bool VQLCompiler::isViewFollowableStep(const PathStep &step) const {
   return dimension && !dimension->dimName.starts_with('$');
 }
 
-void VQLCompiler::requireStaticComputedRule(
-    const VirtualDimensionDefRule &rule) {
-  const auto refuse = [&rule](const std::string &why) {
-    throw QueryRefusal(
-        QueryErrorCategory::Unsupported,
-        "VQL computed dimension '" + rule.dimName +
-            "' in a dynamic view cannot be compiled to Vortex: " + why +
-            "; only a literal or a path from the source (./ steps along "
-            "plain dimensions, then value() or count()) is lowered");
-  };
-  if (!rule.expr) refuse("it has no expression");
-  if (std::holds_alternative<ScalarLiteral>(rule.expr->kind)) return;
-  const auto *path =
-      std::get_if<std::shared_ptr<PathExpression>>(&rule.expr->kind);
-  if (!path || !*path) refuse("its expression is not a literal or a path");
-  const PathExpression &expr = **path;
-  if (expr.anchor.kind != AnchorKind::Context || expr.isFunctor ||
-      expr.isInvocationRoot)
-    refuse("its path does not start at the source cell (./)");
-  if (!expr.anchorPredicates.empty() || expr.anchorProjection ||
-      expr.shapeProjection || expr.cloneTail)
-    refuse("its path carries a predicate, projection or clone");
-  for (const PathStep &step : expr.steps) {
-    if (step.versionPin || step.capturedFunctor || step.derefMaster ||
-        !step.predicates.empty() || !step.shapePredicates.empty() ||
-        step.projectionAfter || step.rangeClamp ||
-        step.yieldMode != YieldMode::Default)
-      refuse("a step of its path carries a predicate, projection, range, "
-             "pin or yield mode");
-    if (const auto *function =
-            std::get_if<FunctionInvocation>(&step.selector)) {
-      if ((function->name != "value" && function->name != "count") ||
-          !function->args.empty())
-        refuse("function " + function->name + "() is not value() or count()");
-      continue;
-    }
-    const auto *dimension = std::get_if<SignedDimensionStep>(&step.selector);
-    if (!dimension || dimension->dimName.starts_with('$') ||
-        !dimension->creates.empty() ||
-        dimension->placement != Placement::Default)
-      refuse("a step of its path is not a read along a plain dimension");
-  }
-}
-
-std::optional<std::string>
-VQLCompiler::computedResultEndsRefusal(const VirtualDimensionDefRule &rule,
-                                       const std::span<const PathStep> rest) {
-  for (const PathStep &step : rest) {
-    const auto *function = std::get_if<FunctionInvocation>(&step.selector);
-    if (function && (function->name == "value" || function->name == "count") &&
-        function->args.empty())
-      continue;
-    return "VQL a step after computed dimension '" + rule.dimName +
-           "' of a dynamic view is not compiled to Vortex: its result is a "
-           "fresh cell, so only value() or count() may follow";
-  }
-  return std::nullopt;
-}
-
-std::vector<CellRef>
-VQLCompiler::compileComputedDimension(const VirtualDimensionDefRule &rule,
-                                      const std::span<const CellRef> sources) {
-  // Evaluated against the source, as the oracle did, so a computed dimension
-  // cannot resolve itself through its own view.
-  return emitMap(sources, [&](const CellRef sourceCell) {
-    std::vector<CellRef> reached;
-    if (const auto *literal = std::get_if<ScalarLiteral>(&rule.expr->kind)) {
-      reached = {std::visit(
-          [this](const auto &value) { return emitConstant(CellValue(value)); },
-          literal->value)};
-    } else {
-      const auto &path =
-          *std::get<std::shared_ptr<PathExpression>>(rule.expr->kind);
-      reached = compileSteps(path.steps, {sourceCell}, true);
-      // A computed dimension is one value per source. The oracle kept the
-      // first cell of a longer answer and said nothing; here a second cell
-      // is a named run-time error, so the first is never mistaken for all.
-      const auto begin = emitOp(OpcodeKind::StreamBegin, "#COMPUTED_DIM_BEGIN");
-      for (const CellRef cell : reached) emitInput(begin, cell);
-      const CellRef iterator = core_.arena().makeCell();
-      emitOutput(begin, iterator);
-      CellRef extraPresent = iterator;
-      for (const char *label : {"#COMPUTED_DIM_FIRST", "#COMPUTED_DIM_EXTRA"}) {
-        const auto next = emitOp(OpcodeKind::IteratorNext, label);
-        emitInput(next, iterator);
-        emitOutput(next, core_.arena().makeCell());
-        emitOutput(next, extraPresent = core_.arena().makeCell());
-      }
-      const auto none = emitOp(OpcodeKind::Not, "#COMPUTED_DIM_NO_EXTRA");
-      emitInput(none, extraPresent);
-      const CellRef single = core_.arena().makeCell();
-      emitOutput(none, single);
-      const auto require = emitOp(OpcodeKind::Assert, "#COMPUTED_DIM_SINGLE");
-      emitInput(require, single);
-      emitInputConstant(
-          require, "computed dimension '" + rule.dimName +
-                       "' of a dynamic view: its expression answered more "
-                       "than one cell for a source, and a computed dimension "
-                       "holds one value");
-      reached = emitClamp(reached, RangeClamp{.start = 1, .end = 1});
-    }
-    // value() and count() already answer a fresh cell; a plain dimension step
-    // or a literal answers a cell the source or the program owns.
-    const auto *path =
-        std::get_if<std::shared_ptr<PathExpression>>(&rule.expr->kind);
-    if (path && !(*path)->steps.empty() &&
-        std::holds_alternative<FunctionInvocation>(
-            (*path)->steps.back().selector))
-      return reached;
-    return emitMap(reached, [&](const CellRef value) {
-      const CellRef copy = core_.arena().makeCell();
-      const auto read    = emitOp(OpcodeKind::Value, "#COMPUTED_DIM_VALUE");
-      emitInput(read, value);
-      emitOutput(read, copy);
-      return std::vector<CellRef>{copy};
-    });
-  });
-}
-
 std::string VQLCompiler::viewHandleRefusal(const std::string &where) {
   return "VQL a dynamic view handle cannot be used by " + where +
-         ": the compiler follows a view only along a path from its variable, "
-         "and a handle carried elsewhere would walk as a plain cell with none "
-         "of the view's rules";
+         ": it would read the view's own cell and none of its rules. Step it "
+         "first, or project the cell the view is over";
 }
 
 void VQLCompiler::refuseViewHandles(const std::span<const CellRef> cells,
@@ -663,36 +458,27 @@ void VQLCompiler::refuseViewHandles(const std::span<const CellRef> cells,
                          viewHandleRefusal(where));
 }
 
-void VQLCompiler::refuseViewHandleArgument(const ValueExpr &argument) const {
-  const std::string *name = std::get_if<std::string>(&argument.kind);
-  if (!name) {
-    const auto *path =
-        std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
-    if (!path || !*path || (*path)->anchor.kind != AnchorKind::Variable ||
-        !(*path)->steps.empty())
-      return;
-    name = &(*path)->anchor.name;
-  }
-  std::vector<CellRef> cells;
-  if (const auto found = streamBindings_.find(*name);
-      found != streamBindings_.end()) {
-    cells = found->second;
-  } else if (const auto found = varBindings_.find(*name);
-             found != varBindings_.end() && found->second) {
-    cells.push_back(*found->second);
-  }
-  refuseViewHandles(cells, "a function call argument");
+void VQLCompiler::refuseForeignViews(
+    const std::span<const CellRef> cells) const {
+  const auto marker = core_.findDimension(viewMarkerDimension);
+  for (const CellRef cell : cells)
+    if (carriesForeignViewMarker(core_.arena(), marker, cell))
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "VQL a dynamic view handle made through another core cannot be "
+          "stepped here: its shape and source are named on dimensions this "
+          "core does not hold");
 }
 
 void VQLCompiler::rejectViewHandlesAtRunTime(
     const std::span<const CellRef> cells, const std::string &message) {
-  const auto dims = viewDimensions();
-  if (!dims) {
-    // No handle exists yet; one made later in this compile would need the
+  if (!viewsMet_) {
+    // No view is met yet; one made later in this compile would need the
     // guard this place is leaving out.
     viewGuardsSkipped_ = true;
     return;
   }
+  const DimRef marker = *viewMarker();
   // A cell the compiler holds is judged now; the rest is judged when it runs.
   std::vector<CellRef> unknown;
   for (const CellRef cell : cells)
@@ -704,8 +490,8 @@ void VQLCompiler::rejectViewHandlesAtRunTime(
   const CellRef iterator = core_.arena().makeCell();
   emitOutput(begin, iterator);
   emitIteratorLoop(iterator, [&](const CellRef item) {
-    const CellRef marker = emitLinkRead(item, dims->marker);
-    const CellRef absent = emitIsAbsent(marker, "#VIEW_REJECT_PLAIN");
+    const CellRef absent =
+        emitIsAbsent(emitLinkRead(item, marker), "#VIEW_REJECT_PLAIN");
     emitRequire(absent, message);
   });
 }

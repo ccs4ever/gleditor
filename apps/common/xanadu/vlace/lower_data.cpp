@@ -25,6 +25,7 @@
  * A nullary constructor is one canonical atom per tag, made at lowering time.
  */
 #include <array>
+#include <format>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -35,6 +36,8 @@
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/render_error.hpp"
 #include "common/xanadu/vlace/tail_position.hpp"
+#include "common/xanadu/vortex/kept_term.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace::lower {
@@ -162,12 +165,6 @@ Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   return out;
 }
 
-void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
-                   CellRef target) {
-  emit(ctx, OpcodeKind::Link, "#vlace_data_link_write",
-       {subject, dim, intConstant(ctx, linkPosward), target});
-}
-
 /// A fresh cell holding a copy of the scalar in @p constant (BoxScalar mints
 /// a new cell on every execution, so a frame that runs often gets a distinct
 /// one each time).
@@ -292,16 +289,18 @@ Lowered<CellRef> forwarderDescriptor(LowerContext &ctx) {
 Lowered<Operand> emitForwarder(LowerContext &ctx, Operand target) {
   const auto descriptor = forwarderDescriptor(ctx);
   if (!descriptor) return std::unexpected(descriptor.error());
-  const auto cell =
-      emitFreshScalar(ctx, ctx.emitConstant(CellValue{thunkSuspended}));
+  // Cleared first: in a loop the register still holds the last round's
+  // capture, and the closure would read that one.
   const auto stream = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_data_capture_clear", {},
+       {stream.cell});
   emit(ctx, OpcodeKind::StreamAppend, "#vlace_data_capture", {target.cell},
        {stream.cell});
   const auto code = ctx.newRegister();
   emit(ctx, OpcodeKind::CreateClosure, "#vlace_data_forwarder",
        {*descriptor, stream.cell}, {code.cell});
-  emitLinkWrite(ctx, cell.cell, ctx.state().kernelDims(ctx.core()).thunk,
-                code.cell);
+  const auto cell = ctx.newRegister();
+  emit(ctx, OpcodeKind::Delay, "#vlace_data_forward", {code.cell}, {cell.cell});
   return cell;
 }
 
@@ -574,6 +573,10 @@ Lowered<Operand> lowerCons(LowerContext &ctx, const EBinOp &e, SourceLocation) {
     }
   }
   return buildCons(ctx, heads, tail);
+}
+
+Lowered<Operand> forwardSlot(LowerContext &ctx, const Operand value) {
+  return emitForwarder(ctx, value);
 }
 
 Lowered<Operand> makeTerm(LowerContext &ctx, std::string_view tag,
@@ -863,8 +866,16 @@ std::optional<Lowered<ValuePtr>> readbackData(Compiler &compiler,
   const auto &dims  = core.dims();
   const auto head   = arena.linked(cell, dims.grab, DimVector::POS);
   if (!head) return std::nullopt;
+  // A view reads as the cell it is over.
+  if (const CellRef seen = zigzag::vortex::viewedCell(core, cell); seen != cell)
+    return readbackCell(compiler, seen);
   auto value  = std::make_shared<Value>();
   value->cell = cell;
+  if (const auto kind = zigzag::vortex::handleKind(core, cell)) {
+    value->kind = Value::Kind::Str;
+    value->s    = std::format("<{}>", *kind);
+    return value;
+  }
   if (readingFields) {
     value->kind = Value::Kind::Thunk;
     return value;

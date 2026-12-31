@@ -19,6 +19,8 @@
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -108,13 +110,10 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // else discovered: R12's fiat reads home and dimsDim off the band's
   // first two positions, and the d.dims rank is the one rank promote's
   // discovery walk skips outright.
-  const auto dimNamed = [&](std::string_view name) {
-    return findDimensionByName(arena, name).value_or(zigzag::noCell);
-  };
-  const auto dimsDim = dimNamed("d.dims");
+  const auto dimsDim = findDimensionByName(arena, "d.dims");
 
   std::vector<zigzag::CellRef> extra;
-  if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
+  if (dimsDim) extra.push_back(*dimsDim);
 
   // An operand slot, a scope arm and an image-record op are reference cells
   // that no marker vouches for: promote is told, so it follows each to what it
@@ -126,7 +125,8 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
       zigzag::vortex::abi::collectVouchList(arena, programRoot, extra);
   auto promoted = zigzag::promote(
       lineage, lineage.latest(), arena, programRoot,
-      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
+      zigzag::PromotionBudget{.keepsTexts = true, .relocatedHandles = slots},
+      extra);
   if (!promoted) {
     return std::unexpected("seedProgramImage: " +
                            zigzag::toString(promoted.error()));
@@ -137,6 +137,33 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
 // ---------------------------------------------------------------------------
 // mint/file
 // ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::array kHandleDimensionNames{
+    zigzag::vortex::shapeMarkerDimension,
+    zigzag::vortex::viewRuleDimension,
+    zigzag::vortex::viewKindDimension,
+    zigzag::vortex::viewToDimension,
+    zigzag::vortex::viewNegDimension,
+    zigzag::vortex::viewBidirDimension,
+    zigzag::vortex::viewDirDimension,
+    zigzag::vortex::viewEpochDimension,
+    zigzag::vortex::dimensionEdgeDimension,
+    zigzag::vortex::shapeTargetDimension,
+    zigzag::vortex::shapeVoidDimension,
+    zigzag::vortex::shapeNestedDimension,
+    zigzag::vortex::shapeLateDimension,
+    zigzag::vortex::shapeViaDimension,
+    zigzag::vortex::shapeFunctionDimension,
+    zigzag::vortex::viewMarkerDimension,
+    zigzag::vortex::viewOfDimension,
+    zigzag::vortex::pathMarkerDimension,
+    zigzag::vortex::pathStepDimension,
+    zigzag::vortex::pathClampDimension,
+};
+
+} // namespace
 
 std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
   std::set<std::string> names;
@@ -159,6 +186,11 @@ std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
   // The module ABI's fields, so a resumed fork that publishes a module finds
   // them filed and mints no arena-side twins (PR-12).
   for (const auto name : zigzag::vortex::abi::kModuleDimensionNames) {
+    names.emplace(name);
+  }
+  // What a shape and a path of another module are made of: the module's code
+  // writes them and the VM reads them, each by its own lookup of the name.
+  for (const auto name : kHandleDimensionNames) {
     names.emplace(name);
   }
   // The base∪arenaDims_ surface — never the arena-local d.dims rank.
@@ -261,6 +293,7 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   // never Values and carry no edge-drops, so they stay additive.
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
+  budget.keepsTexts     = true;
   budget.maxOps         = maxOps;
   budget.commitShadowed = commitPolicy;
   // The same vouching for every operand slot the agent's walk meets: the

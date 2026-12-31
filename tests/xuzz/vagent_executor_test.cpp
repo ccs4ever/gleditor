@@ -3460,8 +3460,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(*s, want) << src;
   };
   // A host call that yields a List<Int> — #RANGE_LIST — returns the list
-  // head as a typed cell reference, so the elements are read back off the
-  // step-dim rank rather than compared as a scalar.
+  // as a typed cell reference to its cons term, so the elements are read
+  // back off the term rather than compared as a scalar.
   const auto expectList = [&](const char *src, const char *ops,
                               const std::vector<std::int64_t> &want) {
     const auto ro = runOne(src);
@@ -3470,9 +3470,17 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *head = std::get_if<zigzag::vortex::CellReference>(&*ro.result);
     ASSERT_NE(head, nullptr) << src << " expected list ref result";
-    const auto step = h.ctx.core.dims().step;
+    auto vlog = h.ctx.core.vlog();
+    std::vector<CellRef> cells;
+    for (CellRef cons = vlog.deref(head->cell);
+         h.ctx.arena.textOf(cons) == "." && cells.size() < 64;) {
+      const auto args = vlog.argumentsOf(cons);
+      ASSERT_EQ(args.size(), 2u) << src;
+      cells.push_back(vlog.deref(args[0]));
+      cons = vlog.deref(args[1]);
+    }
     std::vector<std::int64_t> got;
-    for (const CellRef cell : zigzag::rank(h.ctx.arena, head->cell, step)) {
+    for (const CellRef cell : cells) {
       const auto v = h.ctx.core.render(cell);
       ASSERT_TRUE(v.has_value()) << src << " unrenderable list element";
       const auto *iv = std::get_if<std::int64_t>(&*v);
@@ -5564,7 +5572,8 @@ TEST(VagentExecutorTest,
   };
 
   // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #RANK_AT /
-  // #RANK_SLICE, Map<Str, Int> -> #MAP_GET, plus descriptor metadata.
+  // #RANK_SLICE (VAgent 1-based, VM 0-based), Map<Str, Int> -> #MAP_GET,
+  // plus descriptor metadata.
   {
     const CellRef pS = makeParam("s", "Str");
     auto r1          = parseSourceToR1(arena, core, "s[2]");
@@ -5640,13 +5649,19 @@ TEST(VagentExecutorTest,
     auto out = meta.runFragment(*em.head, {});
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
-    // A List value is a reference to its rank head.
+    // A List value is a reference to its cons term, `.`(20, `.`(30, [])).
     const auto *const listRef =
         std::get_if<zigzag::vortex::CellReference>(&*out.result);
     ASSERT_NE(listRef, nullptr) << "got variant " << out.result->index();
-    const auto listHead = listRef->cell;
-    const auto elems    = zigzag::rank(arena, listHead, dims.step) |
-                       std::ranges::to<std::vector>();
+    auto vlog = core.vlog();
+    std::vector<CellRef> elems;
+    for (CellRef cons = vlog.deref(listRef->cell);
+         arena.textOf(cons) == "." && elems.size() < 8;) {
+      const auto args = vlog.argumentsOf(cons);
+      ASSERT_EQ(args.size(), 2u);
+      elems.push_back(vlog.deref(args[0]));
+      cons = vlog.deref(args[1]);
+    }
     ASSERT_EQ(elems.size(), 2u);
     EXPECT_EQ(arena.asInt64(elems[0]), 20);
     EXPECT_EQ(arena.asInt64(elems[1]), 30);
@@ -5892,7 +5907,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     EXPECT_EQ(intOf(*out.result), 71);
   }
 
-  // 5. `cells` literal path anchored at home (`List<Cell>` indexed at 1).
+  // 5. `cells` literal path anchored at home (`List<Cell>` indexed from 1).
   {
     auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[1]");
     ASSERT_TRUE(r1.has_value()) << r1.error();
@@ -7725,12 +7740,13 @@ TEST(VagentExecutorTest, SpawnedMemberRunsItsOwnTurnOnItsSequence) {
   const auto deliveries =
       VagentExecutor::route(arena, h.ctx.core, h.ctx.core.home(), outbox[1]);
   ASSERT_EQ(deliveries.size(), 2u);
-  CellRef spawned = noCell;
+  std::optional<CellRef> spawnedMember;
   for (const auto &d : deliveries) {
     exec.deliver(arena, h.ctx.core, d);
-    if (d.agent != image->agentCell) spawned = d.agent;
+    if (d.agent != image->agentCell) spawnedMember = d.agent;
   }
-  ASSERT_NE(spawned, noCell);
+  ASSERT_TRUE(spawnedMember.has_value());
+  const CellRef spawned = *spawnedMember;
 
   // Sequence 1 is the declared agent; sequence 2 is the spawned
   // member — each runs its own settle over its own ranks. Both
@@ -8881,7 +8897,7 @@ TEST(VagentExecutorTest, RemoteAchieveAdoptsReceiverSideAndCompletes) {
               "goal Outer() perform\n"
               "agent A {\n"
               "  on Tick { adopt Outer() }\n"
-              "  plan d for Deliver { emit ChildDone{} }\n"
+              "  plan deliver for Deliver { emit ChildDone{} }\n"
               "  plan o for Outer { achieve Deliver() by self within 9s;\n"
               "                     emit Done{} }\n"
               "}");
@@ -8934,7 +8950,7 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
               "agent A {\n"
               "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Outer() }\n"
-              "  plan d for Deliver { emit ChildDone{} }\n"
+              "  plan deliver for Deliver { emit ChildDone{} }\n"
               "  plan o for Outer { achieve Deliver() by child within 9s;\n"
               "                     emit Done{} }\n"
               "}");
@@ -8956,12 +8972,13 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
   const auto deliveries =
       VagentExecutor::route(arena, h.ctx.core, h.ctx.core.home(), outbox[1]);
   ASSERT_EQ(deliveries.size(), 2u);
-  CellRef spawned = noCell;
+  std::optional<CellRef> spawnedMember;
   for (const auto &d : deliveries) {
     exec.deliver(arena, h.ctx.core, d);
-    if (d.agent != image->agentCell) spawned = d.agent;
+    if (d.agent != image->agentCell) spawnedMember = d.agent;
   }
-  ASSERT_NE(spawned, noCell);
+  ASSERT_TRUE(spawnedMember.has_value());
+  const CellRef spawned = *spawnedMember;
 
   // The spawn seeded the lineage record the accepts default reads.
   const auto parent = varsRecord(arena, h.ctx.core, spawned, "$parent", false);
@@ -9079,7 +9096,7 @@ TEST(VagentExecutorTest, DelegatedAchieveRefusedByNonKinRunsTheElse) {
   // `else` with cause `refused` — recovery, not a fault — and the
   // spine resumes on the next turn like every else path.
   ASSERT_TRUE(exec(h.execution(), h.ctx));
-  EXPECT_EQ(meta.intentionField(delegator, "faulted").value_or(0), 0);
+  EXPECT_EQ(meta.intentionField(*delegator, "faulted").value_or(0), 0);
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   const auto after =
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
@@ -9228,8 +9245,8 @@ TEST(VagentExecutorTest, AskComputedTermArgHoists) {
   ASSERT_EQ(outbox.size(), 1u);
   EXPECT_EQ(outbox[0].kind, "ask");
   EXPECT_EQ(outbox[0].payload, "stock");
-  ASSERT_NE(outbox[0].payloadCell, zigzag::noCell);
-  const auto args = termArgValues(h.ctx.core, outbox[0].payloadCell);
+  ASSERT_TRUE(outbox[0].payloadCell.has_value());
+  const auto args = termArgValues(h.ctx.core, *outbox[0].payloadCell);
   ASSERT_EQ(args.size(), 1u);
   EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
 }
@@ -13510,7 +13527,7 @@ TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
                              "  var reg_turn: Str := \"\"\n"
                              "  var valid_turn: Int := 0\n"
                              "  on Probe as ev {\n"
-                             "    let d := dim_named(\"d.step\")\n"
+                             "    let dim := dim_named(\"d.step\")\n"
                              "    validate(ev.h)\n"
                              "    valid_turn := 1\n"
                              "    let reg := register(ev.h)\n"
@@ -13706,7 +13723,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   const auto outbox     = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
   std::size_t requests  = 0;
   std::size_t completed = 0;
-  CellRef completedPayload = zigzag::noCell;
+  std::optional<CellRef> completedPayload;
   for (const auto &e : outbox) {
     if (e.payload == "StageRequest") ++requests;
     if (e.payload == "CompileCompleted") {
@@ -13721,8 +13738,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // Event fields marshal as labelled term arguments.
   {
     std::string imageText;
-    if (const auto image =
-            xanadu::vagent::termField(h.ctx.core, completedPayload, "image"))
+    if (const auto image = xanadu::vagent::termField(
+            h.ctx.core, completedPayload.value(), "image"))
       imageText = arena.textOf(*image);
     EXPECT_EQ(imageText, "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
                          "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"
@@ -15645,8 +15662,8 @@ TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
 
 TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
   // Index dispatch needs the base type: sig params carry it, literal
-  // bases infer it. xs[0] on List<Int> → #RANK_AT, s[1..3] on Str →
-  // StrSlice with the .. bounds verbatim, [1,2][0] infers List.
+  // bases infer it. xs[1] on List<Int> → #RANK_AT, s[1..3] on Str →
+  // StrSlice with the .. bounds verbatim, [1,2][1] infers List.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
   const auto host = h.lower("agent Host {}");
@@ -15662,7 +15679,7 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
                             "tok\tKeyword\treturn\n"
                             "tok\tIdentifier\txs\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "frag\t1\tdecl.fn\tg\t-\n"
@@ -15685,7 +15702,7 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
                             "tok\tInteger\t2\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t3\n";
@@ -15703,7 +15720,7 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
 
 TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
   // `let p := x + 1` binds p to an Add result — Binary roots infer no
-  // type and aren't aliases — so p[0] refuses rather than guess
+  // type and aren't aliases — so p[1] refuses rather than guess
   // between #RANK_AT/#MAP_GET/StrSlice.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
@@ -15725,7 +15742,7 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
                             "tok\tNewline\t\n"
                             "tok\tIdentifier\tp\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t1\n";
@@ -15739,7 +15756,7 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
 
 TEST(VagentExecutorTest, StagedMaterializeLetTypePropagation) {
   // `let p := xs` aliases the param's type head; `let q : List < Int >
-  // := xs` carries the declared annotation. Both feed p[0]/q[1] →
+  // := xs` carries the declared annotation. Both feed p[1]/q[2] →
   // #RANK_AT under #ADD — before this, aliases stayed untyped.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
@@ -15768,12 +15785,12 @@ TEST(VagentExecutorTest, StagedMaterializeLetTypePropagation) {
                             "tok\tNewline\t\n"
                             "tok\tIdentifier\tp\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t0\n"
+                            "tok\tInteger\t1\n"
                             "tok\tCloseBracket\t]\n"
                             "op\t0\t#ADD\t+\n"
                             "tok\tIdentifier\tq\n"
                             "tok\tOpenBracket\t[\n"
-                            "tok\tInteger\t1\n"
+                            "tok\tInteger\t2\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t1\n";
@@ -16581,18 +16598,18 @@ TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {
 }
 
 TEST(VagentExecutorTest, LetBoundMetaCallResolvesInGuardHead) {
-  // `let d := dim_named(...)` binds d as an Opt<Cell> agent-var result.
-  // A spine `if` lowers its condition to a guard head — a separate
-  // fragment that must resolve d through the spine frame. Before the
-  // let-bound meta result registered a state-side binding, d was
+  // `let dim := dim_named(...)` binds dim as an Opt<Cell> agent-var
+  // result. A spine `if` lowers its condition to a guard head — a separate
+  // fragment that must resolve dim through the spine frame. Before the
+  // let-bound meta result registered a state-side binding, dim was
   // unbound there even though the host step wrote it at run time.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\nimport std:meta\nevent Tick\n"
                              "agent A {\n  var hits: Int := 0\n"
                              "  on Tick {\n"
-                             "    let d := dim_named(\"d.step\")\n"
-                             "    if d then {\n"
+                             "    let dim := dim_named(\"d.step\")\n"
+                             "    if dim then {\n"
                              "      hits := hits + 1\n"
                              "    }\n  }\n}\n");
   ASSERT_TRUE(image);
@@ -16988,9 +17005,9 @@ agent Stage {
     double(n) + sum_to(n, 0)
   }
   def tricky(n: Int): Int {
-    let d := double(n)
+    let twice := double(n)
     let s := sum_to(n, 0)
-    n + d + s
+    n + twice + s
   }
 }
 )vagent"));
@@ -17033,14 +17050,14 @@ agent Transport {
 
   auto &arena = driver.context().arena;
 
-  // Scalar results stay literal: resultCell stays noCell and `result`
+  // Scalar results stay literal: resultCell stays empty and `result`
   // carries the value itself, not a position.
   const auto asInt = driver.invoke("std:test:transport", "as_int",
                                    {CellValue{std::int64_t{41}}});
   ASSERT_EQ(asInt.refusal, StageInvoke::Refusal::None) << asInt.detail;
   ASSERT_TRUE(asInt.result.has_value());
   EXPECT_EQ(*asInt.result, CellValue(std::int64_t{42}));
-  EXPECT_EQ(asInt.resultCell, zigzag::noCell);
+  EXPECT_FALSE(asInt.resultCell);
 
   // A comparison yields its right operand: `0 < x` answers x.
   const auto asPos = driver.invoke("std:test:transport", "as_pos",
@@ -17048,13 +17065,13 @@ agent Transport {
   ASSERT_EQ(asPos.refusal, StageInvoke::Refusal::None) << asPos.detail;
   ASSERT_TRUE(asPos.result.has_value());
   EXPECT_EQ(*asPos.result, CellValue(std::int64_t{1}));
-  EXPECT_EQ(asPos.resultCell, zigzag::noCell);
+  EXPECT_FALSE(asPos.resultCell);
 
   const auto asStr = driver.invoke("std:test:transport", "as_str", {});
   ASSERT_EQ(asStr.refusal, StageInvoke::Refusal::None) << asStr.detail;
   ASSERT_TRUE(asStr.result.has_value());
   EXPECT_EQ(*asStr.result, CellValue(std::string{"hi"}));
-  EXPECT_EQ(asStr.resultCell, zigzag::noCell);
+  EXPECT_FALSE(asStr.resultCell);
 
   // A ref-typed result: `result` carries a typed reference to the produced
   // cell and `resultCell` names the same cell — a real arena cell the
@@ -17065,17 +17082,17 @@ agent Transport {
   const auto *listRef =
       std::get_if<zigzag::vortex::CellReference>(&*asList.result);
   ASSERT_NE(listRef, nullptr);
-  EXPECT_NE(asList.resultCell, zigzag::noCell);
+  EXPECT_TRUE(asList.resultCell);
   EXPECT_EQ(asList.resultCell, listRef->cell);
-  EXPECT_TRUE(arena.contains(asList.resultCell))
+  EXPECT_TRUE(arena.contains(*asList.resultCell))
       << "structured result did not surface as a live arena cell";
 }
 
 TEST(VagentExecutorTest, StagedDriverReadsSequenceElements) {
-  // resultCell names the product head; sequenceElements walks the
-  // materialize() layout — head +d.grab→first, then each element's +d.step
-  // →next — so a List/Tuple literal's contents are actually readable, not
-  // just a valid cell reference.
+  // resultCell names the product head; sequenceElements walks a List's
+  // cons term and a Tuple's materialize() layout (head +d.grab→first,
+  // then each element's +d.step →next), so a List/Tuple literal's
+  // contents are actually readable, not just a valid cell reference.
   StagedDriver driver;
   ASSERT_TRUE(driver.addModule(R"vagent(
 module std:test:sequences
@@ -17088,7 +17105,7 @@ agent Sequences {
 }
 )vagent"));
   auto &arena       = driver.context().arena;
-  const auto intsOf = [&](zigzag::CellRef head) {
+  const auto intsOf = [&](std::optional<zigzag::CellRef> head) {
     std::vector<std::int64_t> out;
     for (const CellRef e : driver.sequenceElements(head))
       out.push_back(arena.asInt64(e).value_or(-1));
@@ -17099,26 +17116,26 @@ agent Sequences {
   ASSERT_EQ(numbers.refusal, StageInvoke::Refusal::None) << numbers.detail;
   EXPECT_EQ(intsOf(numbers.resultCell), (std::vector<std::int64_t>{1, 2, 3}));
 
-  // A Tuple shares the same materialize layout.
+  // A Tuple is a materialized rank.
   const auto pair = driver.invoke("std:test:sequences", "pair", {});
   ASSERT_EQ(pair.refusal, StageInvoke::Refusal::None) << pair.detail;
   EXPECT_EQ(intsOf(pair.resultCell), (std::vector<std::int64_t>{4, 5}));
 
-  // `[]` is the canonical emptyListCell — no grab, so no elements.
+  // `[]` is the empty list, with no elements.
   const auto empty = driver.invoke("std:test:sequences", "empty", {});
   ASSERT_EQ(empty.refusal, StageInvoke::Refusal::None) << empty.detail;
   EXPECT_TRUE(driver.sequenceElements(empty.resultCell).empty());
 
-  // A nested element is itself a head: its cell holds the inner list's
-  // position as an int64, which sequenceElements reads once resolved to
-  // a CellRef — the same scalar/ref ambiguity resultCell disambiguates
-  // at the top level, now one rank down.
+  // A nested element is itself a list: in a list literal's cons term the
+  // element is the inner term, and in a rank its cell holds the inner
+  // head's position as an int64, which sequenceElements reads once
+  // resolved to a CellRef.
   const auto nested = driver.invoke("std:test:sequences", "nested", {});
   ASSERT_EQ(nested.refusal, StageInvoke::Refusal::None) << nested.detail;
   const auto outer = driver.sequenceElements(nested.resultCell);
   ASSERT_EQ(outer.size(), 2u);
   const auto innerHead = [&](std::size_t i) {
-    return namedCell(arena, outer.at(i)).value_or(zigzag::noCell);
+    return namedCell(arena, outer.at(i)).value_or(outer.at(i));
   };
   EXPECT_EQ(intsOf(innerHead(0)), (std::vector<std::int64_t>{7}));
   EXPECT_EQ(intsOf(innerHead(1)), (std::vector<std::int64_t>{8, 9}));
@@ -17145,8 +17162,8 @@ agent HostSeq {
 
   const auto rng = driver.invoke("std:test:hostseq", "rng", {});
   ASSERT_EQ(rng.refusal, StageInvoke::Refusal::None) << rng.detail;
-  ASSERT_NE(rng.resultCell, zigzag::noCell);
-  EXPECT_TRUE(arena.contains(rng.resultCell));
+  ASSERT_TRUE(rng.resultCell);
+  EXPECT_TRUE(arena.contains(*rng.resultCell));
   std::vector<std::int64_t> values;
   for (const CellRef e : driver.sequenceElements(rng.resultCell))
     values.push_back(arena.asInt64(e).value_or(-1));
@@ -17154,7 +17171,7 @@ agent HostSeq {
 
   const auto keys = driver.invoke("std:test:hostseq", "mapkeys", {});
   ASSERT_EQ(keys.refusal, StageInvoke::Refusal::None) << keys.detail;
-  ASSERT_NE(keys.resultCell, zigzag::noCell);
+  ASSERT_TRUE(keys.resultCell);
   std::vector<std::string> names;
   for (const CellRef e : driver.sequenceElements(keys.resultCell))
     names.push_back(arena.textOf(e));
@@ -17190,16 +17207,16 @@ agent Maps {
 
   const auto scores = driver.invoke("std:test:maps", "scores", {});
   ASSERT_EQ(scores.refusal, StageInvoke::Refusal::None) << scores.detail;
-  ASSERT_NE(scores.resultCell, zigzag::noCell);
+  ASSERT_TRUE(scores.resultCell);
   const auto entries = driver.mapEntries(scores.resultCell);
   ASSERT_EQ(entries.size(), 3u);
   // Sorted by key — the AVL's in-order step rank, matching mapKeys.
   EXPECT_EQ(strOf(entries[0].key), "alpha");
-  EXPECT_EQ(intOf(entries[0].value), 1);
+  EXPECT_EQ(intOf(*entries[0].value), 1);
   EXPECT_EQ(strOf(entries[1].key), "beta");
-  EXPECT_EQ(intOf(entries[1].value), 2);
+  EXPECT_EQ(intOf(*entries[1].value), 2);
   EXPECT_EQ(strOf(entries[2].key), "gamma");
-  EXPECT_EQ(intOf(entries[2].value), 3);
+  EXPECT_EQ(intOf(*entries[2].value), 3);
 
   // `Map {}` is a bare createMap cell — no step rank, so no entries.
   const auto empty = driver.invoke("std:test:maps", "empty", {});

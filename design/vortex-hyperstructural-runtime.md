@@ -128,7 +128,9 @@ one overloaded primitive, `link`, distinguished by whether a `target` was passed
      `[offset, offset + length)` of the clone rank's master and returns **`cell`**, so a path can
      carry on through a write — `$path/value("foo")/d.bar%`. A write lands on the **clone rank's
      master**, which is what every cell on that rank reads, so one write is instantly visible from
-     all of them with nothing copied and nothing aliased.
+     all of them with nothing copied and nothing aliased. A write of the whole content may take one
+     operand more, which has the cell name the one the content was copied from (`origin.hpp`, §7.2
+     `std:shape`); any other write lets go of it.
 
    **Why one primitive rather than `get` and `set`.** `link` earns its single-primitive status
    because read, allocate, break and literal-target all answer one question — *which cell is on the
@@ -672,6 +674,45 @@ graph TD
 
 ______________________________________________________________________
 
+### 3.4 Asking the Host: `HostRequest`
+
+A program asks the program that runs it for something (to print a line, to read one) with one
+opcode, `HostRequest`. Its first operand is the service's name, a text of the program itself and
+never a computed one, so what a module can ask for is known before it runs. The operands after it
+are the cells it passes, and its one output, if bound, is the cell the host answers with, or an
+absent value.
+
+| Service       | What it is passed                                         | What it answers                           |
+| ------------- | --------------------------------------------------------- | ----------------------------------------- |
+| `output`      | the texts and values to print, in order; nothing is added | nothing                                   |
+| `input`       | nothing                                                   | the next line without its end, or nothing |
+| `input-ended` | nothing                                                   | whether no more input is left             |
+
+The host offers a service by its name (`VortexVM::setHostService`) and may offer any others it
+likes. An agent's turn offers two of its own, `agent-keep` and `agent-kept`, for the fields that a
+`def` called back by another language changes (`vortex-module-abi-extensions.md` §9.3). No frontend
+has a switch in the VM: Vicon's `write`, Vprolog's `writeln/1` and VLACE's performed `IO` actions
+are the same request, and a new language or a new host needs no new opcode. The rules are:
+
+- **It reaches the same host from any depth.** A call into another module runs on the calling
+  cursor, so a request made by a Vicon procedure that a VQL function calls from a VPL program goes
+  where the VPL program's own would.
+- **A service no host offers stops the run by name** (`FaultKind::MissingService`), and so does a
+  service that fails, with its own words. Nothing the program wrote is dropped silently.
+- **The host may answer later.** A service that answers `AnswerLater` stops the run at the request
+  (`ExecutionResult::waiting`). `pendingRequest(cursor)` says what is asked,
+  `answerRequest(cursor, cell)` gives the answer, and the next `run` goes on after it. Running
+  without answering asks again.
+- **A service does not run the VM** that asks it, and mints cells only for its answer.
+- **Backtracking does not take a request back.** The text is out, as with any program that prints. A
+  host that can discard a run's effects holds them: an agent's turn hands over what its modules
+  wrote once the turn has finished, and a turn that fails has written nothing.
+
+A sandbox lists a service as `host.<name>` (module ABI extensions §4.3), and a sealed mesh program
+has no host to ask, so the row cannot be sealed. `offerConsole`
+(`apps/common/xanadu/module_host.hpp`) offers the three services over a pair of streams, which is
+all `vquery`, `vpl`, `vlace`, `vicon` and `vprolog` need; an agent's turn has no input to read.
+
 ## 4. Cursor Associative Scopes: `d.vars` and `d.values`
 
 Process cursors (Spin-Heads) maintain their own variable lookup environments directly on the spatial
@@ -918,17 +959,14 @@ stay false. There is no second eligibility predicate in the VM; the row is the w
 `opcode_tables_agree_test.cpp` checks every row against the reviewed allowlist.
 
 `VortexVM::enableMemoization` returns `std::expected<VortexVM *, std::string>` and refuses an
-unknown opcode cell or an ineligible row by name, without changing VM state. `VortexStdLib::memoize`
-returns `std::expected<CellRef, std::string>` and refuses before creating the cache pin. This closes
-the old permissive default, under which a memo hit could skip a `Jump`, an output-less `New`, a
-`Linked`, a `Unify` or a `FieldSet` and lose the control, state or identity effect.
+unknown opcode cell or an ineligible row by name, without changing VM state and before creating the
+cache pin. This closes the old permissive default, under which a memo hit could skip a `Jump`, an
+output-less `New`, a `Linked`, a `Unify` or a `FieldSet` and lose the control, state or identity
+effect.
 
-The declared `std:memoize/memoize` export is presently only a `Nop` wrapper with parameter bindings;
-it does not reach the C++ `memoize` method and no front end emits it. It is therefore not an
-alternative route around the eligibility check. If that wrapper is made functional, it must go
-through `VortexStdLib::memoize` so the same refusal applies.
-
-Operations opt in to memoization through a standardized Vortex wrapper:
+A function opts in through `std:memoize` (§7.2), whose table has the shape of §6.1 with its entries
+on the table's cell, so the memory goes when the function does. An operation opts in through a
+standardized wrapper:
 
 1. **Cache Lookup**: When the operation is invoked with input operands $I_1, I_2, \dots$:
    - The wrapper resolves the pin cursor via its name on `d.pinning-cursors`.
@@ -997,12 +1035,10 @@ to `home`. The standard library lives as a rank of module cells branching poswar
 ```mermaid
 graph TD
     Home["home (Origin)"]
-    Home -->|"+d.stdlib"| ModMemoize["Module: 'std:memoize'"]
-    ModMemoize -->|"+d.stdlib"| ModContract["Module: 'std:contract'"]
+    Home -->|"+d.stdlib"| ModContract["Module: 'std:contract'"]
     ModContract -->|"+d.stdlib"| ModPipeline["Module: 'std:pipeline'"]
     ModPipeline -->|"+d.stdlib"| ModFunctional["Module: 'std:functional'"]
-    ModFunctional -->|"+d.stdlib"| ModCollections["Module: 'std:collections'"]
-    ModCollections -->|"+d.stdlib"| ModMath["Module: 'std:math'"]
+    ModFunctional -->|"+d.stdlib"| ModMath["Module: 'std:math'"]
     ModMath -->|"+d.stdlib"| ModString["Module: 'std:string'"]
 
     ModMath -->|"+d.vars"| FnAbs["Symbol: 'abs'"]
@@ -1011,7 +1047,7 @@ graph TD
 ```
 
 - **Module Anchoring**: Each module is a cell along the `d.stdlib` rank identified by its module
-  path string (`"std:memoize"`, `"std:contract"`, `"std:math"`).
+  path string (`"std:contract"`, `"std:math"`).
 - **Symbol Export**: Within a module, exported symbols extend posward along `+d.vars`, with their
   entry opcodes or function pipelines anchored along `+d.values` (conforming to §4's associative
   scope topology).
@@ -1022,44 +1058,201 @@ graph TD
 
 ### 7.2 Standard Library Modules
 
-The standard library provides seven fundamental modules:
-
-1. **`std:memoize`**: Implements the opt-in memoization protocol described in §6. Provides
-   higher-order wrapper combinators that attach pinning cursors on `d.pinning-cursors`, maintain LRU
-   entry ranks along `+d.cache`, intercept argument wings on `+d.grab`, and expose `flush(op)` and
-   `retire(op)` routines.
+The core modules are the rows of `kInstallerModules` (`vortex_stdlib.cpp`). Their routines are
+Vortex code, written with `RoutineAssembler`: an entry is a frame, or a closure descriptor when an
+argument may be left out, so any language calls one as it calls its own procedure and a routine may
+call itself. `std:collections` was removed: its exports ran and never answered. The modules this
+section specifies:
 
 1. **`std:contract`**: Supplies reusable assertion and invariant templates for `-d.contract`
-   (preconditions) and `+d.contract` (postconditions). Includes routines such as `require_positive`,
-   `require_range(min, max)`, `require_non_empty`, `ensure_monotonic_growth`, and structural
-   predicates verifying acyclic manifold paths.
+   (preconditions) and `+d.contract` (postconditions). Exports `require_positive`,
+   `require_non_negative`, and `require_non_empty`.
+
+   A program puts the same conditions on a function of its own with `requires(rule, message, fn)`,
+   `ensures(rule, message, fn)` and `ensures_of(rule, message, fn)`. Each answers a function called
+   as `fn` is. `requires` asks `rule` of the arguments before the call, `ensures` asks it of the
+   answer, and `ensures_of` of the answer followed by the arguments; the run stops with `message`
+   when it answers false. `check(rule, message, value)` answers `value` when the rule holds of it.
 
 1. **`std:pipeline`**: Standard parameter preprocessors and postprocessors for `+d.spin` pipelines.
-   Includes `#TRIM`, `#CLAMP`, `#TO_LOWER`, `#PARSE_NUM`, and `#FORMAT_CURRENCY`.
+   Exports `trim`, `to_lower`, and `to_upper`.
 
-1. **`std:functional`**: Higher-order spatial combinators operating across arbitrary manifold
-   dimensions:
+   For a function: `before(position, stage, fn)` passes the argument at `position` (from 1) through
+   the function `stage` first, `after(stage, fn)` passes the answer through it, and
+   `through(stages, value)` passes one value through a list of functions.
 
-   - `map(dim, fn)`: walks a rank along `dim`, applying `fn` to each cell's value or sub-manifold.
-   - `filter(dim, pred)`: links cells satisfying `pred` into a new result rank.
-   - `fold(dim, initial, fn)`: reduces a dimensional rank to an accumulated result.
-   - `zip(dim_a, dim_b)`: traverses two parallel ranks simultaneously, producing paired tuples on
-     orthogonal wings.
+1. **`std:memoize`**: §6 for a function. `memoize(fn)` answers a function that keeps the answers of
+   its last 100 calls. `table(most)` makes a table of another size, `memoize_in(table, fn)` uses it,
+   `size(table)` counts its answers and `forget(table)` drops them. The arguments of two calls are
+   the same when Prolog's standard order calls them equal, so `1`, `1.0` and `"1"` differ;
+   `memoize_by(rule, table, fn)` takes any compare rule instead. A key is content and never which
+   cell holds it, so memoize only a function whose answer depends on the values it is given. The
+   table is searched from the answer used last, about 20 instructions for each entry passed, so it
+   pays for a function that does a good deal more than that.
 
-1. **`std:collections`**: Spatial data structures built on zzstructures:
+   A wrapped function takes up to eight arguments, each one value, and answers one value; the run
+   stops with a message where the function answers a list. Wrappers nest, since each answers a
+   function. They work wherever a language can pass a function of its own: VQL and VLACE today.
 
-   - **Sequences / Lists**: Ranks along `+d.step` or `+d.1` (push, pop, head, tail, slice).
-   - **Associative Maps**: 2D structures over `d.vars` and `d.values`.
-   - **Matrices / 2D Grids**: Orthogonal grids over `d.1` (rows) and `d.2` (columns) supporting
-     spatial transposition (swapping dimension references without moving data).
-   - **Deques & Queues**: Double-ended ranks with $O(1)$ push/pop at both heads via directional
-     links.
+1. **`std:functional`**: Higher-order combinators over ranks. A rank is named by its first cell, and
+   an empty rank by no cell. A function argument is a closure or a descriptor:
 
-1. **`std:math`**: Pure mathematical functions: `abs`, `min`, `max`, `clamp`, `gcd`, `lcm`, `pow`,
-   `sqrt`, and vector dot product across dimensional ranks.
+   - `map(rank, dim, resultDim, fn)`, `filter(rank, dim, resultDim, pred)`: a new rank along
+     `resultDim`, of `fn`'s answers or of the values `pred` keeps.
+   - `fold(rank, dim, initial, fn)`: reduces the rank to one value.
+   - `zip(rankA, rankB, dimA, dimB, resultDim)`: walks two ranks together, a pair per step.
 
-1. **`std:string`**: Text processing utilities leveraging `value()` splices and regex caching:
-   `split`, `join`, `starts_with`, `ends_with`, `to_upper`, `to_lower`, and `regex_match`.
+1. **`std:list`**: The same work over a list as the languages pass one, a stream of values: `range`,
+   `length`, `reverse`, `take`, `drop`, `nth`, `map`, `filter` and `fold`. Each takes a fixed number
+   of arguments, so every language can import it.
+
+   `sort(rule, list)`, `unique(rule, list)`, `max(rule, list)` and `min(rule, list)` put values in
+   the order of a **compare rule**: a function of two values that answers a number below zero, zero
+   or above zero. A language with an order of its own supplies it as such a function
+   (`std:logic/compare` for Prolog, `std:vql/compare` for VQL), and a program may pass its own; the
+   VM and the sort know none of them. `sort` keeps values the rule calls equal in the order they
+   came.
+
+1. **`std:vql`**: `compare`, VQL's compare rule.
+
+1. **`std:shape`**: Shapes and paths. A shape says which links a cell has and what they lead to; it
+   is a value, a cell whose rules are cells on `d.vortex.*` dimensions (`shape_cells.hpp`). VQL
+   writes `{ +d.tag: "red" }` and another language calls `has_value("d.tag", "red")`: the cells are
+   the same, so each uses a shape the other made. A dimension is written as VQL writes it, its name
+   with `+` (which may be left out), `-` or `~` before it, or is the dimension's own cell, or a path
+   of one step along it, which says the way too. Every routine takes a fixed number of arguments.
+
+   | Routine                                                 | What it answers                                                       | In VQL                    |
+   | ------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------- |
+   | `has(dim)`                                              | the shape of a cell with that link                                    | `{ +d.x }`                |
+   | `has_value(dim, value)`                                 | ... that leads to this value, to a cell of this shape or by this path | `{ +d.x: v }`             |
+   | `lacks(dim)`                                            | the shape of a cell with no such link either way                      | `{ !d.x }`                |
+   | `fallback(dim, value)`                                  | a link that `apply` makes only where there is none                    | `{ +d.x ?: v }`           |
+   | `pivot(dim, dim)`                                       | in a view, the first dimension goes along the second                  | `{ d.x <=> d.y }`         |
+   | `computed(dim, function)`                               | in a view, a step there answers the function of the cell              | `{ +d.x := f }`           |
+   | `constant(dim, value)`                                  | ... or this value                                                     | `{ +d.x := 3 }`           |
+   | `combine(shape, shape)`                                 | the shape with the rules of both, in order                            | `{ $a, $b }`              |
+   | `wildcard("*")`, `wildcard("!*")`                       | the shape that keeps any link, or that allows none                    | `{ * }`, `{ !* }`         |
+   | `open(shape)`, `exact(shape)`                           | the shape with any other link kept, or with none allowed              | `{ *, $s }`, `{ !*, $s }` |
+   | `dimension(dim)`                                        | the dimension's own cell                                              |                           |
+   | `step(dim)`                                             | a path of one step                                                    | `/+d.x`                   |
+   | `step_at(dim, place)`, `step_between(dim, first, last)` | ... cut down to one or some of its cells, from 0 (VQL writes from 1)  | `/+d.x[2]`, `/+d.x[2, 3]` |
+   | `join(path, path)`                                      | the path of the steps of both; a dimension is one step                | `/+d.x/+d.y`              |
+   | `holds(cell, shape)`                                    | whether the cell has the shape                                        | `[$s]`                    |
+   | `select(cells, shape)`                                  | those of the cells that have it                                       | `$cells[$s]`              |
+   | `first(cell, shape, dim)`                               | the first cell after it along `dim` that has it                       |                           |
+   | `apply(cells, shape)`                                   | the cells, given the links the shape names                            | `apply_shape`             |
+   | `project(cells, shape)`                                 | copies of the cells with the links the shape keeps                    | `project`                 |
+   | `reach(cells, path)`                                    | the cells the path, or one step of a dimension, leads to from them    | `$cells/$p`               |
+   | `view(cell, shape)`                                     | the cell seen through the shape                                       | `$c{ ... }`               |
+   | `source(cell)`                                          | the cell a view is over, through any others; another cell is itself   |                           |
+
+   A shape or path never changes once made: `combine` and `join` copy what they are given. What a
+   shape says of a cell is decided by the opcodes `ShapeHolds`, `ApplyShape`, `ShapeProject` and
+   `ApplyPath`, which the library calls and does not repeat. An opcode that names no ceilings of its
+   own is held to the VM's (`VortexVM::setShapeLimits`, from the settings `vortex.shape.max_rules`,
+   `vortex.shape.max_depth` and `vortex.path.max_steps`).
+
+   A shape and a path are passed on whole by every language, and so is a cell with its links. Vicon,
+   VLACE and VPL keep a value in a cell of their own; one that is a copy of what a call answered
+   names that cell on `+d.vortex.origin`, by a reference (`origin.hpp`), and a call gets the cell
+   named and not the copy. So `d := apply(c, s)` followed by `reach(d, p)` finds what `s` added, in
+   a variable, a parameter, an element of an array or a list alike. A name that is given another
+   value, or a value computed from it (`d + 0`), stands for no cell but its own; so does a copy
+   whose original has been given another value since. In VLACE, import `apply` with the signature
+   `"_ _ -> _"`, which answers the cell and not a list. A call of a Vicon or Vprolog routine that
+   collects every answer undoes what the routine did, and makes the cells it answers again with
+   their links; what it changed about a cell that was there before, such as `apply(c, s)` of its
+   parameter `c`, stays undone.
+
+   **Views.** `view(c, s)` answers a cell of its own that holds the value of `c`, and names `c` and
+   `s` on `+d.vortex.view` and `+d.vortex.of` (`view_cells.hpp`). It gives `c` no link and copies
+   none, so a later change of `c` shows in it. A step from a view asks its shape first:
+
+   - A pivot, `d.x <=> d.y`, goes along `d.y` when asked for `d.x`, the way it was asked. It is one
+     way: `d.y` itself is seen only when a rule shows it.
+   - A computed rule, `+d.x := f`, calls `f` with the cell the view is over at each step, and
+     nothing is kept. An `f` that answers nothing gives no cell, and one that answers twice is
+     refused. `f` may be a function of any language.
+   - `+d.x ?: v` shows the link of the cell, or a fresh copy of `v` where it has none.
+   - `+d.x` shows a link and `!d.x` hides one, either way. The last rule about a dimension decides,
+     so `+d.x` after a pivot or a function of `d.x` shows the cell's own link again. A shape with
+     either of the two, or with a default, hides every dimension it does not name, unless `*` keeps
+     them. `+d.x: v` is refused, as a view writes nothing.
+
+   The cells a step reaches are seen through the same shape, but for a computed value and a default,
+   which are no part of what the view is over. A view over a view asks both. `reach`, `first`,
+   `select`, `holds` and `along`, VQL's paths, VLACE's `linked` and VAgent's `cells"..."` all step
+   so; VPL's own axis verbs do not, so VPL uses `reach`. `holds` and `select` cannot say of a view
+   what `*`, `!*` or the empty shape ask, which other links it has, and refuse them by name. VQL's
+   writes and VLACE's `setLink` go to the cell below, along the dimension a pivot leads to, and
+   `setLink` links to the cell below one that was reached; a write to a computed or a hidden
+   dimension is refused. `apply` and `project` work on a cell's own links, of which a view has none,
+   so they refuse one by name: they are given `source(v)`. The edits of `std:zigzag` act on the cell
+   they are given, whichever it is. A view that a call answers may outlive what the call made: it
+   takes the cell it is over with it, links and all. These steps are frames (`shape_frames.hpp`)
+   that the library installs and that a compiler puts into its own program, so there is one text of
+   them.
+
+   A mask does not count what a cell carries for others' sake: the link of a logic variable bound to
+   it, and a copy's to its original. So `{!*}` is true of a cell only a Vprolog variable names, and
+   a closed `apply` leaves the variable bound.
+
+   **Literals.** The other five languages write a shape in braces and a dimension by its name, as
+   VQL does. A literal is calls of this library, which the parser puts there, so it needs no import
+   and makes the cells VQL makes:
+
+   | Language | A shape                               | What stands between rules |
+   | -------- | ------------------------------------- | ------------------------- |
+   | Vicon    | `holds(c, { +d.step: 2, !d.tag })`    | `,`                       |
+   | Vprolog  | `holds(C, { +d.step: 2, !d.tag }, Y)` | `,`                       |
+   | VLACE    | `holds c { +d.step: 2, !d.tag }`      | `,`                       |
+   | VPL      | `holds[c; { +d.step: 2; !d.tag }]`    | `;`, as `,` is catenate   |
+   | VAgent   | `holds(c, { +d.step: 2, !d.tag })`    | `,`                       |
+
+   The rules are `+d.x`, `-d.x` and `~d.x` (a link that way, or either way), `!d.x` (no link), `*`
+   and `!*`, `+d.x: v` (a link to a value, a shape or a path's end) and `+d.x ?: v` (what `apply`
+   links where there is nothing). An expression that is no rule is a shape whose rules are added, so
+   `{ s, !d.tag }` extends `s`. `{!*}` is the empty shape. `d.x <=> d.y` is a pivot and `+d.x := f`
+   a computed dimension. They are for a view: elsewhere a pivot is refused, and a computed rule
+   stands for `+d.x: v` with what `f` answers of the cell, so `holds` compares it and `apply` links
+   it. In the shape of a neighbour, `f` is asked of the neighbour. What follows `:=` is a function
+   of the cell, or a literal value:
+
+   | Language | A view, with `total` a function of the program                   |
+   | -------- | ---------------------------------------------------------------- |
+   | VQL      | `$t{ d.1 <=> d.priority, +d.total := ./+d.spent/value() + 1 }`   |
+   | Vicon    | `view(t, { d.1 <=> d.priority, +d.total := total })`             |
+   | Vprolog  | `view(T, { d.1 <=> d.priority, +d.total := total }, V)`          |
+   | VLACE    | `view t { d.1 <=> d.priority, +d.total := fn c => total c + 1 }` |
+   | VPL      | `view[t; { d.1 <=> d.priority; +d.total := {1 + total ⍵} }]`     |
+   | VAgent   | `view(t, { d.1 <=> d.priority, +d.total := total })`             |
+
+   Outside braces `d.x`, and `+d.x`, is the dimension's own cell. `-d.x` and `~d.x` are a path of
+   one step, which holds that cell and the way along it, so `reach(c, -d.x)` and `join` take them as
+   they are and each routine above takes them as a dimension. The other way round, `reach` and
+   `join` take a dimension for the path of one step along it: `reach(c, d.x)`. The name follows `d.`
+   directly, and a sign the `d`. Only in VAgent is `d` itself reserved; elsewhere a variable may
+   still be called that. `shape_literal.hpp` reads the rules for all five, and each language's own
+   document says where its grammar meets them.
+
+   VQL writes out the rules of a shape it saw being made. Any other, such as one the library or
+   another language made, is tested by its cells when the query runs: `[$s]`, `[f(x)]` and the
+   predicate of `any`, `all` and `none` take either. `{ $a, $b }` needs shapes VQL saw made, and a
+   function that a VQL module exports cannot write `{ ... }` in its body; `combine` and `has_value`
+   serve there.
+
+   A shape, path or view stored under the older `d.vql.*` names is not read: a shape or a path is
+   refused by name where it is used, and has to be made again.
+
+1. **`std:zigzag`**: Edits of the cells themselves: `step`, `insert`, `unlink`, `link`, `delete`,
+   `clone_to_chain` and `duplicate`.
+
+1. **`std:math`**: Pure mathematical functions: `abs`, `min`, `max`, `clamp`, `add`, `sub`, `mul`,
+   `div`, `mod`, and `neg`.
+
+1. **`std:string`**: Text processing over `value()` splices: `to_upper`, `to_lower`, `trim`, and
+   `clean`.
 
 ### 7.3 Metacircular Execution & Compilation into the Manifold
 
@@ -1119,7 +1312,8 @@ VortexVM incorporates eight dedicated logic opcodes implementing the Vlog instru
 1. **`#MAKE_TERM` (`OpcodeKind::MakeTerm`)**: Constructs a compound term cell with functor and
    arguments chained along `+d.grab` and `+d.step`. Clones repeated or pre-linked variables along
    `d.clone` to prevent spatial link collisions.
-1. **`#DEREF` (`OpcodeKind::Deref`)**: Resolves the clone master along `-d.clone`.
+1. **`#DEREF` (`OpcodeKind::Deref`)**: Answers what the input cell stands for: the clone master
+   along `-d.clone`, or the cell that one was copied from (`origin.hpp`, `std:shape` in §7.2).
 1. **`#CHOICE` (`OpcodeKind::Choice`)**: Takes an arena snapshot (`mark()`) and pushes a choice
    point frame recording the alternative target opcode.
 1. **`#FAIL` (`OpcodeKind::Fail`)**: Triggers immediate backtracking to the most recent choice
@@ -1150,6 +1344,26 @@ The standard library exports the `std:logic` module off `d.stdlib`:
   - `std:logic/append`: `append([], L, L)`, `append([H|T], L, [H|R]) :- append(T, L, R)`. Fully
     reversible (concatenation and splitting).
   - `std:logic/length`: Computes and verifies list lengths.
+- **Functions any language calls**:
+  - `std:logic/compare`: Prolog's compare rule, the standard order of terms, answered as a number
+    below zero, zero or above zero.
+  - `std:logic/compare_keys` and `std:logic/compare_keys_down`: the same rule on the keys of two
+    `Key-Value` pairs, and its reverse.
+  - `std:term` holds what any language needs to make a term and take one apart, a constructor, a
+    tuple and a list of another language included: `make(name, values)`, `name(term)`,
+    `arity(term)`, `arg(n, term)` counted from 1, `args(term)`, `list(values)` and `items(list)`.
+    Values and arguments cross as a stream, so each is the argument of any `std:list` routine.
+
+The rest of Prolog's library is the module `std:prolog`: Prolog clauses
+(`apps/common/xanadu/vprolog/library.cpp`) the Vprolog compiler publishes on a core the first time a
+program names one of them, and a Vprolog module that uses them depends on it by its exact id. A
+program's own predicate of a library name and arity answers the program's goals, and the library's
+keeps answering the library's. What no clause can say is a goal the logic compiler emits
+(`logic_compile_library.cpp`): `;`, `->`, `call/N`, `once/1`, `ignore/1`, `forall/2`, `findall/3`,
+the type tests and the standard order. `write/1`, `print/1`, `writeln/1` and `nl/0` ask the host to
+print (§3.4). `catch/3`, `throw/1`, `*->`, `halt`, reading, quoted and formatted printing, the
+clause database, text and global variables are still refused by name.
+
 - **SLD Resolution Engine**: `solveQuery` and `solveOnce` execute recursive depth-first search with
   chronological backtracking, rational tree support ($X = f(X)$), and variable freshening via
   `d.clone` ranks.

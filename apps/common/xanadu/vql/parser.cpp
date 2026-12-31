@@ -97,12 +97,16 @@ bool Parser::isNextTokenComparisonOperand() {
 }
 
 QueryExpression Parser::parseQuery() {
+  std::vector<ImportDeclaration> imports;
   std::vector<DefDeclaration> defs;
   std::vector<MountDeclaration> mounts;
   std::vector<NamespaceDeclaration> namespaceDeclarations;
   while (check(TokenKind::KwDef) || check(TokenKind::KwMount) ||
-         check(TokenKind::KwUnmount)) {
-    if (check(TokenKind::KwDef)) {
+         check(TokenKind::KwUnmount) || check(TokenKind::KwImport)) {
+    if (check(TokenKind::KwImport)) {
+      imports.push_back(parseImportDeclaration());
+      match(TokenKind::Semicolon);
+    } else if (check(TokenKind::KwDef)) {
       defs.push_back(parseDefDeclaration());
       match(TokenKind::Semicolon);
     } else {
@@ -135,6 +139,7 @@ QueryExpression Parser::parseQuery() {
   }
 
   return QueryExpression{
+      .imports               = std::move(imports),
       .defs                  = std::move(defs),
       .mounts                = std::move(mounts),
       .namespaceDeclarations = std::move(namespaceDeclarations),
@@ -350,6 +355,28 @@ MountDeclaration Parser::parseMountDeclaration() {
   };
 }
 
+ImportDeclaration Parser::parseImportDeclaration() {
+  const Token keyword = consume(TokenKind::KwImport, "Expected 'import'");
+  const Token path    = consume(TokenKind::StringLiteral,
+                                "Expected a module path string after 'import'");
+  ImportDeclaration declaration{
+      .modulePath = path.stringValue, .names = {}, .loc = keyword.loc};
+  consume(TokenKind::OpenParen,
+          "Expected '(' and the names to import after the module path");
+  do {
+    const Token name =
+        consume(TokenKind::Identifier, "Expected an export name to import");
+    auto &imported = declaration.names.emplace_back(std::string{name.text});
+    if (match(TokenKind::KwAs))
+      imported.local =
+          consume(TokenKind::Identifier, "Expected a name after 'as'").text;
+    if (check(TokenKind::StringLiteral))
+      imported.signature = advance().stringValue;
+  } while (match(TokenKind::Comma));
+  consume(TokenKind::CloseParen, "Expected ')' to close the import list");
+  return declaration;
+}
+
 UnmountDeclaration Parser::parseUnmountDeclaration() {
   consume(TokenKind::KwUnmount, "Expected 'unmount'");
   zigzag::DimVector direction = zigzag::DimVector::POS;
@@ -531,6 +558,7 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
   return PathExpression{.anchor           = std::move(anchor),
                         .isFunctor        = isFunctor,
                         .isInvocationRoot = isInvocationRoot,
+                        .implicitContext  = implicitContext,
                         .anchorPredicates = std::move(anchorPredicates),
                         .anchorProjection = std::move(anchorProjection),
                         .steps            = std::move(steps),
@@ -2004,9 +2032,17 @@ LambdaParam Parser::parseLambdaParam() {
   }
 
   std::shared_ptr<TypeExpr> type = nullptr;
+  bool isLazy                    = false;
   if (!std::holds_alternative<DestructurePattern>(target) &&
       match(TokenKind::Colon)) {
-    type = std::make_shared<TypeExpr>(parseTypeExpr());
+    // `lazy` is a word only here, before a type or in place of one.
+    if (check(TokenKind::Identifier) && current_.text == "lazy") {
+      advance();
+      isLazy = true;
+    }
+    if (!isLazy || check(TokenKind::Identifier) ||
+        check(TokenKind::OpenBrace) || check(TokenKind::OpenParen))
+      type = std::make_shared<TypeExpr>(parseTypeExpr());
   }
 
   std::shared_ptr<ValueExpr> defVal = nullptr;
@@ -2022,6 +2058,7 @@ LambdaParam Parser::parseLambdaParam() {
       .type         = std::move(type),
       .defaultValue = std::move(defVal),
       .isVariadic   = isVariadic,
+      .isLazy       = isLazy,
   };
 }
 

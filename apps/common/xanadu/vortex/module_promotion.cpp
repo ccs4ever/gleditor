@@ -195,6 +195,7 @@ Result<ExportedModule> exportModule(const VortexCore &core,
       static_cast<std::uint32_t>(closure->copySet.size() + dimensions.size());
   auto promoted = promote(destination, version, arena, module,
                           PromotionBudget{.maxOps            = bound,
+                                          .keepsTexts        = true,
                                           .relocatedHandles  = closure->vouched,
                                           .carriedDimensions = carried,
                                           .followEdge        = withinClosure});

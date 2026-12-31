@@ -51,6 +51,27 @@ scopeKindFromName(const std::string_view name) noexcept {
   return std::nullopt;
 }
 
+std::string describeScope(const Scope &scope) {
+  const auto named = std::visit(
+      []<class T>(const T &each) -> std::string {
+        if constexpr (std::is_same_v<T, StoreScope>)
+          return each.store;
+        else if constexpr (std::is_same_v<T, PublicationScope>)
+          return each.publisher;
+        else if constexpr (std::is_same_v<T, SpanScope>)
+          return each.scroll;
+        else if constexpr (std::is_same_v<T, EndpointScope>)
+          return each.host;
+        else if constexpr (std::is_same_v<T, ServiceScope>)
+          return each.service;
+        else
+          return each.target;
+      },
+      scope);
+  return "the " + std::string{scopeKindName(kindOf(scope))} + " \"" + named +
+         "\"";
+}
+
 bool isContained(const Scope &parent, const Scope &child) {
   if (kindOf(parent) != kindOf(child)) return false;
   switch (kindOf(parent)) {

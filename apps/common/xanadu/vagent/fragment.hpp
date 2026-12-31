@@ -12,6 +12,7 @@
 #include <expected>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <variant>
@@ -22,6 +23,7 @@
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu::vagent {
@@ -62,10 +64,55 @@ struct FragmentObject {
 struct MethodTarget {
   zigzag::CellRef head{};
   Type result{};
+  std::vector<Parameter> parameters;
+  // Whether it runs code whose changes are not known here, an import or a
+  // function it was given: a condition that calls it undoes them.
+  bool callsOut{false};
+  // The fields it gives a value, itself or in a def it names.
+  std::set<std::string, std::less<>> changes;
   // §5.2: the body holds a host verb, so the method lowers as a `+d.step`
   // spine (sym +d.values → spine root) rather than a `+d.entry` fragment —
   // statement-position calls dispatch through runSpine, not RunCall.
   bool spine{};
+};
+
+// A field of the agent that a `def` passed as a function gives a value, and the
+// cell that holds it (kept_values.hpp).
+struct KeptField {
+  std::string name;
+  zigzag::CellRef cell{};
+};
+
+// The body of a `lazy e` (ext.lazy), emitted but not yet a closure: its frame
+// lists every cell the body can write, in the defs it calls as well, so it is
+// finished once they are all emitted (Compiler::finishDelays).
+struct PendingDelay {
+  zigzag::CellRef frame{};
+  zigzag::CellRef entry{};
+  // The cell the body's value leaves in.
+  zigzag::CellRef out{};
+  // The CreateClosure whose operands wait for the frame, the stream of each
+  // value it captures, and the frame's port for each.
+  zigzag::CellRef create{};
+  // The op that gives the body cells to write, once they are known.
+  zigzag::CellRef open{};
+  std::vector<zigzag::CellRef> streams;
+  std::vector<zigzag::CellRef> ports;
+  SourceLocation loc{};
+};
+
+// The function a `def`'s name stands for as a value: a closure whose frame has
+// the cells of every def it reaches, so it is made once they are all emitted
+// (Compiler::finishFunctions), for the CreateClosure that waits for it.
+struct PendingFunction {
+  std::string name;
+  zigzag::CellRef head{};
+  std::vector<Parameter> parameters;
+  Type result{};
+  zigzag::CellRef create{};
+  // The fields it takes when it is called and hands back when it answers.
+  std::vector<KeptField> kept;
+  SourceLocation loc{};
 };
 
 // A closed `let` carried into a deferred `static` eval: the name bound
@@ -105,6 +152,15 @@ struct PendingStatic {
 // provenance reads, and the binding table the body's cap$N aliases and
 // outside references resolve through. `emitted` memoizes one head per
 // literal — the same literal referenced by `let` and `run` emits once.
+// A LinkedCall a body emitted for a module import's export (OAF-23): its
+// holder becomes a link site on the binding of @c key under the dependency
+// on @c id when the module is built.
+struct ImportLinkSite {
+  zigzag::CellRef holder{};
+  zigzag::vortex::abi::ModuleId id;
+  zigzag::vortex::abi::ExportKey key;
+};
+
 struct FragmentContext {
   const FragmentTable *fragments{};
   const std::map<FragmentKey, FragmentMeta> *meta{};
@@ -129,6 +185,19 @@ struct FragmentContext {
   // site. Absent, `static` evaluates eagerly at emit — the statement-
   // level path's behavior.
   std::vector<PendingStatic> *pendingStatics{};
+  // The bodies of `lazy e`, finished after the member walk. Absent, each
+  // statement finishes its own.
+  std::vector<PendingDelay> *pendingDelays{};
+  // The `def`s that stand for a function, made after the member walk too.
+  std::vector<PendingFunction> *pendingFunctions{};
+  // The fields a call out hands over and takes back: those that the `def`s the
+  // agent passes as functions change.
+  std::vector<KeptField> kept;
+  // The module imports' exports by local name (OAF-23): a call of one
+  // emits a LinkedCall whose holder lands in `linkSites`.
+  const std::map<std::string, zigzag::vortex::abi::ImportTarget, std::less<>>
+      *imports{};
+  std::vector<ImportLinkSite> *linkSites{};
   // The compiling unit's module name — the `src:<module>:<line>:<col>`
   // head label's first segment (§6.7); absent for a module-less unit.
   std::optional<std::string> module;

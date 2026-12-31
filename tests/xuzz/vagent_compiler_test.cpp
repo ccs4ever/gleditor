@@ -541,10 +541,11 @@ TEST(VAgentCompilerTest, StringSliceLowersToInclusiveStrSlice) {
   ASSERT_FALSE(mapSlice);
 }
 
-// `list[start..end]` lowers to the #RANK_SLICE host op — the rank analogue
-// of StrSlice's 1-based inclusive interval — so like `list[i]` it needs
-// HostHarness's WorkerContext stdlib handler. Slice then index to observe
-// the elements; the slice itself is a rank head ref, not a scalar.
+// `list[start..end]` lowers to the 0-based #RANK_SLICE host op after the
+// frontend translates VAgent's 1-based inclusive bounds (and any from-end
+// wrap). It is a `#` host op, so HostHarness's WorkerContext stdlib handler
+// serves it. Slice then index to observe the elements; the slice itself is a
+// list, not a scalar.
 TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
   HostHarness h;
   auto sum = h.compile("{ let s := [10, 20, 30, 40][2..3]; s[1] + s[2] }");
@@ -552,11 +553,21 @@ TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
   h.run(*sum);
   EXPECT_EQ(h.ctx.core.render(sum->result), CellValue(std::int64_t{50}));
 
-  // `to` spells the same bounds; negative indices wrap from the end.
-  auto neg = h.compile("{ let s := [10, 20, 30, 40][-2..-1]; s[1] + s[2] }");
+  // Negative bounds count from the end, so [-2..-1] is [30,40].
+  auto neg = h.compile("{ let s := [10, 20, 30, 40][-2..-1]; s[1] }");
   ASSERT_TRUE(neg.has_value()) << (neg ? "" : neg.error().detail);
   h.run(*neg);
-  EXPECT_EQ(h.ctx.core.render(neg->result), CellValue(std::int64_t{70}));
+  EXPECT_EQ(h.ctx.core.render(neg->result), CellValue(std::int64_t{30}));
+
+  // hi == lo-1 is the empty list; a bound outside the list fails.
+  auto empty = h.compile("{ let s := [10, 20, 30, 40][2..1]; s[1] } | 70");
+  ASSERT_TRUE(empty.has_value()) << (empty ? "" : empty.error().detail);
+  h.run(*empty);
+  EXPECT_EQ(h.ctx.core.render(empty->result), CellValue(std::int64_t{70}));
+  auto outside = h.compile("{ let s := [10, 20, 30, 40][1..5]; s[1] } | 70");
+  ASSERT_TRUE(outside.has_value()) << (outside ? "" : outside.error().detail);
+  h.run(*outside);
+  EXPECT_EQ(h.ctx.core.render(outside->result), CellValue(std::int64_t{70}));
 
   // Map/tuple Range indexing still refuses before minting.
   EXPECT_FALSE(h.compile(R"(Map { "a": 1 }[1..2])"));
@@ -1061,6 +1072,54 @@ TEST(VAgentCompilerTest, CellsAStepAfterMultiCreationIsRefused) {
   const auto before = h.arena.cellCount();
   EXPECT_FALSE(h.compile(R"(cells"##/+d.items%\"a\"%\"b\"/d.next")"));
   EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+// `cells"…"[lo..hi]`: a [Cell] slice takes VAgent's 1-based inclusive bounds
+// with from-end wrap, lowered to the VM's 0-based #RANK_SLICE through the
+// rank head. The slice is a list of the same cells. HostHarness serves the
+// host op.
+TEST(VAgentCompilerTest, CellListSliceLowersToRankSlice) {
+  HostHarness h;
+  const auto items = h.ctx.core.findOrMintDimension("d.items");
+  CellRef tail     = h.ctx.core.home();
+  std::vector<CellRef> rank;
+  for (const char *const text : {"a", "b", "c", "d"}) {
+    const auto cell = h.ctx.arena.makeCell(std::string{text});
+    ASSERT_TRUE(h.ctx.arena.link(tail, items, zigzag::DimVector::POS, cell));
+    rank.push_back(cell);
+    tail = cell;
+  }
+  const auto value =
+      [&](const std::string &source) -> std::optional<CellValue> {
+    auto statement = h.compile(source);
+    EXPECT_TRUE(statement.has_value())
+        << source << ": "
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return std::nullopt;
+    h.run(*statement);
+    if (!h.produced(*statement)) return std::nullopt;
+    return h.ctx.core.render(statement->result);
+  };
+  const auto ref = [](const CellRef cell) {
+    return std::optional<CellValue>{zigzag::vortex::CellReference{cell}};
+  };
+  const std::string f = R"({ let f := cells"##/d.items"; )";
+
+  // [2..3] is the second and third cell; a path slices as its name does.
+  EXPECT_EQ(value(f + "f[2..3][1] }"), ref(rank[1]));
+  EXPECT_EQ(value(f + "f[2..3][2] }"), ref(rank[2]));
+  EXPECT_EQ(value(R"(cells"##/d.items"[2..3][1])"), ref(rank[1]));
+  EXPECT_EQ(value(f + "let s := f[2..3]; if s[1] == f[2] then 1 else 0 }"),
+            std::optional<CellValue>{std::int64_t{1}});
+  // Negative bounds count from the end: [-2..-1] is the last two.
+  EXPECT_EQ(value(f + "f[-2..-1][1] }"), ref(rank[2]));
+  EXPECT_EQ(value(f + "f[2..-1][3] }"), ref(rank[3]));
+  // hi == lo-1 is the empty slice; a bound outside the list fails.
+  EXPECT_EQ(value(f + "f[3..2][1] | f[4] }"), ref(rank[3]));
+  EXPECT_EQ(value(f + "let s := f[3..2]; 8 }"),
+            std::optional<CellValue>{std::int64_t{8}});
+  EXPECT_EQ(value(f + "let s := f[1..5]; 8 }"), std::nullopt);
+  EXPECT_EQ(value(f + "let s := f[0..2]; 8 }"), std::nullopt);
 }
 
 TEST(VAgentCompilerTest, CellsFilterKeepsOnlyMembersLinkedOnTheFilterDim) {
@@ -1604,8 +1663,8 @@ TEST(VAgentCompilerTest, MatchLowersListSpread) {
       // [...?t] alone binds the whole list.
       {"match [4, 5] with { [...?t] => { t[1] + t[2] }; _ => { 0 } }",
        CellValue(std::int64_t{9})},
-      // An exhausted tail is the canonical empty list — re-matching it
-      // against [] succeeds.
+      // An exhausted tail is structural nil — re-matching it against []
+      // succeeds.
       {"match [1, 2] with { [?a, ?b, ...?t] => { match t with { [] => "
        "{ 9 }; _ => { 0 } } }; _ => { 0 } }",
        CellValue(std::int64_t{9})},

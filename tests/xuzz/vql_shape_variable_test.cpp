@@ -190,20 +190,20 @@ TEST_F(VQLShapeVariableTest, VariableHoldingAScalarIsNotAShape) {
   EXPECT_THAT(message, testing::HasSubstr("$n"));
 }
 
-TEST_F(VQLShapeVariableTest,
-       PivotAndComputedRulesInAVariableKeepTheirRefusals) {
+TEST_F(VQLShapeVariableTest, PivotAndComputedRulesInAVariableMakeAView) {
   // A pivot is a dynamic view (Q-VIEW-A): a variable's shape expands into it.
   // V12: ## is a source known at run time, which a pivot view now takes.
   EXPECT_EQ(
       engine.execute("let $s := { d.1 <=> d.priority } return ##{ $s }").size(),
       1u);
-  // Q-VIEW-B: a computed rule is a view too, so ## refuses the same way.
-  EXPECT_THAT(refusalOf("let $s := { +d.label := ./value() } return ##{ $s }"),
-              testing::HasSubstr("dynamic view over a source computed at run "
-                                 "time"));
-  // A computed rule whose expression is not static still refuses by name.
+  // Q-VIEW-B: a computed rule is a view too.
+  EXPECT_EQ(
+      engine.execute("let $s := { +d.label := ./value() } return ##{ $s }")
+          .size(),
+      1u);
+  // A computed rule with no value to capture is refused by name.
   EXPECT_THAT(refusalOf("let $s := { +d.label := $x/value() } return ##{ $s }"),
-              testing::HasSubstr("computed dimension 'd.label'"));
+              testing::HasSubstr("computed shape rule 'd.label' yields no"));
   EXPECT_EQ(
       engine.execute("def p() := { d.1 <=> d.priority }; ##{ p() }").size(),
       1u);
@@ -276,10 +276,11 @@ TEST_F(VQLShapeVariableTest,
   // the session has not held, so nothing is interned, and the one it rebinds
   // away from leaves its cells in the middle of the arena where no mark spans
   // them. Until the arena has grown by the collection trigger that is a rate:
-  // a handle, its witness, five cells for its one rule and one for its literal
-  // target. The bound above the trigger is the footprint test below.
+  // a handle, its field and its witness, five cells for its one rule and one
+  // for its literal target. The bound above the trigger is the footprint test
+  // below.
   constexpr int rounds                              = 25;
-  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 1 + 5 + 1;
+  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 2 + 5 + 1;
   (void)engine.execute("let $n := 1 return $n");
   const auto scalarBefore = arena.cellCount();
   for (int round = 0; round < rounds; ++round)
@@ -300,7 +301,7 @@ TEST_F(VQLShapeVariableTest, DistinctShapesPerQueryHaveABoundedFootprint) {
   // RECLAIM R-C turns the rate above into a bound: the arena is held to the
   // live set plus the trigger, however many queries ran.
   constexpr std::size_t trigger                     = 40;
-  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 1 + 5 + 1;
+  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 2 + 5 + 1;
   engine.setShapeLimits({.reclaimTriggerCells = trigger});
   (void)engine.execute("let $s := { +d.n: 0 } return $s");
   (void)engine.execute("let $s := { +d.n: 1 } return $s");

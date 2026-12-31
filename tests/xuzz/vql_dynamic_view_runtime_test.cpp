@@ -214,7 +214,6 @@ TEST_F(VQLDynamicViewRuntimeTest, AHiddenFormOnAHandleRefusesByName) {
   expectRefusal("def f($x) := 1; $v/+d.1/f()", "function f()");
   expectRefusal("$v/+d.1!keep", "yield mode");
   expectRefusal("$v{*}", "dynamic view handle");
-  expectRefusal("$v{ d.2 <=> d.assignee }", "dynamic view handle");
   expectRefusal("let $s := $v + 1 return $s", "dynamic view");
 }
 
@@ -222,8 +221,6 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleIsNeitherALensNorAClosure) {
   warm();
   engine.setVariable("v", engine.execute("$task{ d.1 <=> d.priority }"));
   expectRefusal("$task/$v", "dynamic view handle");
-  expectRefusal("let $s := $v return $s{ d.2 <=> d.priority }",
-                "dynamic view handle");
   expectRefusal("let $s := { *, $v } return $task{ $s }", "dynamic view");
 }
 
@@ -234,8 +231,7 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleOfAnotherEngineStepsLikeItsOwn) {
   ASSERT_EQ(view.size(), 1u);
   engine.setVariable("v", view);
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "low");
-  // It is still not a loop source or an operand: those sites refuse by name.
-  expectRefusal("for $c in $v return $c", "dynamic view handle");
+  EXPECT_EQ(textsOf("for $c in $v return $c/+d.1/value()"), "low");
 }
 
 TEST_F(VQLDynamicViewRuntimeTest, AHandleHeldAfterClearVariablesStillSteps) {
@@ -246,23 +242,21 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleHeldAfterClearVariablesStillSteps) {
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "low");
 }
 
-TEST_F(VQLDynamicViewRuntimeTest,
-       AComputedRuleOverARunTimeSourceRefusesByName) {
-  expectRefusal("##{ +d.label := ./value() }", "source computed at run time");
-  expectRefusal("let $t := $task/+d.priority return "
-                "$t{ d.1 <=> d.x, +d.label := ./value() }",
-                "source computed at run time");
+TEST_F(VQLDynamicViewRuntimeTest, AComputedRuleTakesARunTimeSource) {
+  EXPECT_EQ(textsOf("let $t := $task/+d.priority return "
+                    "$t{ d.1 <=> d.x, +d.label := ./value() }"
+                    "/+d.label/value()"),
+            "low");
 }
 
-TEST_F(VQLDynamicViewRuntimeTest, AComputedHandleOfAnotherEngineRefusesByName) {
+TEST_F(VQLDynamicViewRuntimeTest, AComputedHandleOfAnotherEngineComputes) {
   VQLEngine other{engine.core()};
   other.setVariable("task", source);
   const auto view = other.execute("$task{ +d.label := ./value() }");
   ASSERT_EQ(view.size(), 1u);
   engine.setVariable("v", view);
-  // The expression lives in the other engine's compile-time table, so this
-  // engine can read the view's other rules but not evaluate that one.
-  expectRefusal("$v/+d.label/value()", "dynamic view handle");
+  // The function is kept with the view, not in the engine that made it.
+  EXPECT_EQ(textsOf("$v/+d.label/value()"), textsOf("$task/value()"));
 }
 
 // -- program release ---------------------------------------------------------
@@ -278,7 +272,8 @@ TEST_F(VQLDynamicViewRuntimeTest, AViewOverAnOlderSourceReleasesTheProgram) {
   engine.setVariable("v", *first);
   const auto read = executor.execute("$v/+d.1/value()");
   ASSERT_TRUE(read) << read.error().message;
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   ASSERT_EQ(read->size(), 2u);
   EXPECT_EQ(arena.textOf(read->front()), "high");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -304,7 +299,8 @@ TEST_F(VQLDynamicViewRuntimeTest,
       executor.execute("##/+d.priority/count(){ d.1 <=> d.priority }");
   ASSERT_TRUE(made) << made.error().message;
   ASSERT_EQ(made->size(), 1u);
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   engine.setVariable("v", *made);
   EXPECT_TRUE(arena.contains(made->front()));
   EXPECT_TRUE(engine.execute("$v/+d.1/value()").empty());
@@ -320,12 +316,14 @@ TEST_F(VQLDynamicViewRuntimeTest, SteppingAStoredViewWritesNoOlderCell) {
   ASSERT_TRUE(read) << read.error().message;
   // An older-cell write retains the program with this reason; there is none,
   // so the source gained no handles rank, no marker and no link of any kind.
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   EXPECT_EQ(footprint(), before);
-  EXPECT_FALSE(arena.linkedMinting(
-      source, engine.resolveDimension("d.vql.view"), zigzag::DimVector::POS));
-  EXPECT_FALSE(arena.linkedMinting(source, engine.resolveDimension("d.vql.of"),
+  EXPECT_FALSE(arena.linkedMinting(source,
+                                   engine.resolveDimension("d.vortex.view"),
                                    zigzag::DimVector::POS));
+  EXPECT_FALSE(arena.linkedMinting(
+      source, engine.resolveDimension("d.vortex.of"), zigzag::DimVector::POS));
   EXPECT_FALSE(arena.linkedMinting(source,
                                    engine.resolveDimension("d.vql.handles"),
                                    zigzag::DimVector::POS));
@@ -390,7 +388,8 @@ TEST_F(VQLDynamicViewRuntimeTest, ManyHandlesOverAProgramMintedViewSettle) {
   const auto handles = executor.execute("##{ d.1 <=> d.many }/+d.1");
   ASSERT_TRUE(handles) << handles.error().message;
   ASSERT_EQ(handles->size(), static_cast<std::size_t>(reached));
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   engine.setVariable("h", *handles);
   // Each handle kept its view: the second step reads one cell further on.
   EXPECT_EQ(engine.execute("$h/+d.1/value()").size(),
@@ -433,7 +432,7 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleOfASeparateCoreRefusesByName) {
   EXPECT_EQ(footprint(), before);
   EXPECT_THAT(std::string{[&] {
                 try {
-                  (void)other.execute("for $c in $v return $c");
+                  (void)other.execute("for $c in $v return $c/+d.1");
                 } catch (const std::exception &error) {
                   return std::string{error.what()};
                 }
@@ -456,22 +455,13 @@ TEST_F(VQLDynamicViewRuntimeTest, TheStepProgramGrowsByABoundedAmountPerStep) {
     EXPECT_TRUE(result.success) << result.errorMessage;
     return result.generatedOpcodes.size();
   };
-  // The fold, the handle wrap and the handle's resolution are subroutines
-  // built once per program. What a site still emits is the map harness, its
-  // dispatch, the plain branch (the step as it always compiled, about the
-  // size of a step without views), its arguments and calls, and the walk that
-  // wraps what is reached: 57 per site before defaults, pinned exactly so a
-  // change to a site is a decision. (Before the routines were shared a site
-  // cost 102.) The epoch witness is written by the wrap routine and checked by
-  // the resolve routine (EpochOfCell of the source and the view against what
-  // was recorded, with the witness itself checked to be two Int64s), so it
-  // costs nothing per site: it is in the program once, and a one-step program
-  // is pinned at 183 ops (163 when the check only compared a witness that was
-  // present). A default rule (`+d.x ?: v`) adds 13 to a site: it marks each
-  // reached cell, then yields the boxed copy of the value when none was
-  // reached, so the figures are 70 a site and 191 for a one-step program.
-  constexpr std::size_t opsPerStep    = 70;
-  constexpr std::size_t opsOneStepRun = 191;
+  // What a view does is in frames built once per program (shape_frames.hpp).
+  // A site emits the step it always was, the question whether the cell is a
+  // view and the call of those frames: 18, pinned exactly so a change to a
+  // site is a decision. (With the walk that wraps what is reached at the site
+  // it was 70.) The frames make up the rest of a one-step program.
+  constexpr std::size_t opsPerStep    = 18;
+  constexpr std::size_t opsOneStepRun = 337;
   const auto one                      = opsFor(1);
   EXPECT_EQ(one, opsOneStepRun);
   std::size_t previous = one;
@@ -519,7 +509,7 @@ TEST_F(VQLDynamicViewRuntimeTest, AStaleHandleNamedByIdRefuses) {
   const auto freed = static_cast<std::int64_t>(arena.makeCell("short lived"));
   ASSERT_TRUE(arena.release(mark).has_value());
   ASSERT_EQ(static_cast<std::int64_t>(arena.makeCell("reused")), freed);
-  repoint(arena, engine, view.front(), "d.vql.view", freed);
+  repoint(arena, engine, view.front(), "d.vortex.view", freed);
   EXPECT_THAT(refusalOf("#" + std::to_string(view.front()) + "/+d.1/value()"),
               testing::HasSubstr("number reused"));
 }
@@ -545,7 +535,7 @@ TEST_F(VQLDynamicViewRuntimeTest, ANumberNamingNoCellSaysSo) {
   // released number would be handed out again by the query's own cells.
   const auto freed =
       static_cast<std::int64_t>(zigzag::ArenaManifold::refOf(1U << 20));
-  repoint(arena, engine, view.front(), "d.vql.view", freed);
+  repoint(arena, engine, view.front(), "d.vortex.view", freed);
   engine.setVariable("v", view);
   const auto message = refusalOf("$v/+d.1/value()");
   EXPECT_THAT(message, testing::HasSubstr("no longer a cell"));
@@ -557,23 +547,23 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleWithoutAValidWitnessRefuses) {
   const auto view = engine.execute("$task{ d.1 <=> d.priority }");
   ASSERT_EQ(view.size(), 1u);
   const auto box =
-      arena.linked(view.front(), engine.resolveDimension("d.vql.of"),
+      arena.linked(view.front(), engine.resolveDimension("d.vortex.of"),
                    zigzag::DimVector::POS);
   ASSERT_TRUE(box.has_value());
   // A forged handle: both boxes, no witness.
   const auto forged = arena.makeCell("forged");
   zigzag::expectWritten(arena.link(forged,
-                                   engine.resolveDimension("d.vql.view"), false,
-                                   arena.makeReference(source).value()));
+                                   engine.resolveDimension("d.vortex.view"),
+                                   false, arena.makeReference(source).value()));
   zigzag::expectWritten(
-      arena.link(forged, engine.resolveDimension("d.vql.of"), false,
+      arena.link(forged, engine.resolveDimension("d.vortex.of"), false,
                  arena.makeReference(*arena.handleTarget(*box)).value()));
   engine.setVariable("f", forged);
   EXPECT_THAT(refusalOf("$f/+d.1/value()"),
               testing::HasSubstr("epoch witness"));
   // A real handle whose witness was overwritten with text.
   const auto witness =
-      arena.linked(view.front(), engine.resolveDimension("d.vql.epoch"),
+      arena.linked(view.front(), engine.resolveDimension("d.vortex.epoch"),
                    zigzag::DimVector::POS);
   ASSERT_TRUE(witness.has_value());
   ASSERT_TRUE(engine.core()
@@ -598,14 +588,14 @@ TEST_F(VQLDynamicViewRuntimeTest, AReusedSourceNumberRefusesByName) {
   ASSERT_TRUE(arena.release(mark).has_value());
   const auto reused = arena.makeCell("reused");
   ASSERT_EQ(static_cast<std::int64_t>(reused), freed);
-  repoint(arena, engine, view.front(), "d.vql.view", freed);
+  repoint(arena, engine, view.front(), "d.vortex.view", freed);
   engine.setVariable("v", view);
   EXPECT_THAT(refusalOf("$v/+d.1/value()"),
               testing::HasSubstr("source cell was released and its number "
                                  "reused"));
 }
 
-TEST_F(VQLDynamicViewRuntimeTest, AReusedViewNumberRefusesByName) {
+TEST_F(VQLDynamicViewRuntimeTest, AReusedShapeNumberRefusesByName) {
   warm();
   const auto view = engine.execute("$task{ d.1 <=> d.priority }");
   ASSERT_EQ(view.size(), 1u);
@@ -614,10 +604,10 @@ TEST_F(VQLDynamicViewRuntimeTest, AReusedViewNumberRefusesByName) {
   const auto freed = static_cast<std::int64_t>(gone);
   ASSERT_TRUE(arena.release(mark).has_value());
   ASSERT_EQ(static_cast<std::int64_t>(arena.makeCell("reused")), freed);
-  repoint(arena, engine, view.front(), "d.vql.of", freed);
+  repoint(arena, engine, view.front(), "d.vortex.of", freed);
   engine.setVariable("v", view);
   EXPECT_THAT(refusalOf("$v/+d.1/value()"),
-              testing::HasSubstr("view cell was released and its number "
+              testing::HasSubstr("shape cell was released and its number "
                                  "reused"));
 }
 

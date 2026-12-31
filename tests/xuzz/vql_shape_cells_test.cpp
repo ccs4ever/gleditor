@@ -121,7 +121,7 @@ TEST_F(VQLShapeCellsTest, RulesAreCellsInSourceOrderOnTheViewRank) {
   EXPECT_EQ(rules[5].kind, "wildcard");
   EXPECT_TRUE(rules[5].negated);
   // Same dimension a view's rules are on, and the same marker as ever.
-  EXPECT_EQ(arena.textOf(dims().rule), "d.vql.rule");
+  EXPECT_EQ(arena.textOf(dims().rule), "d.vortex.rule");
   EXPECT_TRUE(zigzag::vortex::carriesShapeMarker(arena, handle));
 }
 
@@ -285,7 +285,7 @@ TEST_F(VQLShapeCellsTest, TheInlineFormAtItsConsumerStillWorks) {
 
 // A computed target made where the handle is one cell for many turns or calls
 // (a loop, a def) is not captured: the cells hold none, the rule says so
-// (d.vql.late), and this query's consumers read the expression where they
+// (d.vortex.late), and this query's consumers read the expression where they
 // stand, as they did before shapes were cells. Everything df0967b6 compiled
 // still compiles.
 TEST_F(VQLShapeCellsTest, AComputedTargetInALoopIsLateNotCaptured) {
@@ -686,9 +686,9 @@ TEST(VQLShapeSettings, TheCeilingsAreSettingsSeededWithTheDefaults) {
           return *value;
     return std::nullopt;
   };
-  EXPECT_EQ(defaultOf("vql.shape.max_rules"),
+  EXPECT_EQ(defaultOf("vortex.shape.max_rules"),
             static_cast<std::int64_t>(zigzag::vortex::defaultShapeMaxRules));
-  EXPECT_EQ(defaultOf("vql.shape.max_depth"),
+  EXPECT_EQ(defaultOf("vortex.shape.max_depth"),
             static_cast<std::int64_t>(zigzag::vortex::defaultShapeMaxDepth));
 }
 

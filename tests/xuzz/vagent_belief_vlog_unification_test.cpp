@@ -214,7 +214,8 @@ agent Tracker {
 TEST(VagentBeliefVlogUnificationTest, DeductivePathfindingViaHornRules) {
   ArenaManifold arena;
   VortexCore core{arena};
-  vprolog::Compiler prologCompiler{core};
+  VortexVM vm{core};
+  vprolog::Compiler prologCompiler{core, vm};
 
   // Program defining directed graph and recursive path/2 rules
   const std::string progSrc = R"(
@@ -258,7 +259,7 @@ TEST(VagentBeliefVlogUnificationTest, NegationAsFailureAndFlounderingGuard) {
   VortexCore core{arena};
   VortexVM vm{core};
   VortexStdLib stdlib{core, vm};
-  vprolog::Compiler prologCompiler{core};
+  vprolog::Compiler prologCompiler{core, vm};
 
   const std::string progSrc = R"(
     node(a).
@@ -302,7 +303,8 @@ TEST(VagentBeliefVlogUnificationTest,
      LogicBacktrackingDoesNotRollBackActorState) {
   ArenaManifold arena;
   VortexCore core{arena};
-  vprolog::Compiler prologCompiler{core};
+  VortexVM vm{core};
+  vprolog::Compiler prologCompiler{core, vm};
 
   // Setup rules that backtrack
   const std::string progSrc = R"(

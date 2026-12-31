@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "common/xanadu/transcopyright_logic.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
 namespace zigzag {
@@ -92,11 +93,11 @@ void UnifiedTransclusionEngine::syncIncremental() {
       }
       if (node->kind == xanadu::OpKind::Structure) {
         dirtyFormatCells_.insert(idx);
-        if (node->sourceOpIndex != zigzag::noCell && node->sourceOpIndex != 0) {
-          dirtyFormatCells_.insert(node->sourceOpIndex);
+        if (const auto source = zigzag::present(node->sourceOpIndex)) {
+          dirtyFormatCells_.insert(*source);
         }
-        if (node->to != zigzag::noCell && node->to != 0) {
-          dirtyFormatCells_.insert(node->to);
+        if (const auto target = zigzag::present(node->to)) {
+          dirtyFormatCells_.insert(*target);
         }
       }
     }
@@ -457,7 +458,7 @@ bool UnifiedTransclusionEngine::validate2RankManifold(
   // Manifold::verifyAgainstFullRebuild() is the other half of the same check.
   for (const auto &slot : manifold_.cells()) {
     for (const auto &link : manifold_.dimensionsOf(slot.birthOp)) {
-      if (link.pos != zigzag::noCell) {
+      if (link.neighbor(DimVector::POS)) {
         const auto backlink =
             manifold_.linked(link.pos, link.dim, DimVector::NEG);
         if (!backlink || *backlink != slot.birthOp) {
@@ -471,7 +472,7 @@ bool UnifiedTransclusionEngine::validate2RankManifold(
           return false;
         }
       }
-      if (link.neg != zigzag::noCell) {
+      if (link.neighbor(DimVector::NEG)) {
         const auto backlink =
             manifold_.linked(link.neg, link.dim, DimVector::POS);
         if (!backlink || *backlink != slot.birthOp) {

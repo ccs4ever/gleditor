@@ -64,15 +64,15 @@ struct OutboxEntry {
   std::string scope;
   // The staged record's payload cell — the marshaled term with its
   // +d.step field children, which tell/untell deliveries re-assert
-  // receiver-side. noCell when the field is absent.
-  zigzag::CellRef payloadCell{zigzag::noCell};
+  // receiver-side. Absent when the field is.
+  std::optional<zigzag::CellRef> payloadCell;
   // The agent whose outbox the entry drained from — the provenance
   // peer a delivered fact cites.
-  zigzag::CellRef sender{zigzag::noCell};
+  std::optional<zigzag::CellRef> sender;
   // The parked parent intention behind a kind "achieve" record —
   // the receiver-side adoption points the child's delegator field
-  // back at it. noCell for every other kind.
-  zigzag::CellRef delegator{zigzag::noCell};
+  // back at it. Absent for every other kind.
+  std::optional<zigzag::CellRef> delegator;
   // An ask reply's wake name — the question functor the sender's
   // parked `await` matches on, which the payload cell's own text
   // cannot supply (the answer is a bare value). Empty for other
@@ -88,15 +88,15 @@ struct OutboxEntry {
   // The staged record cell itself — a host binding marks invoke-once
   // state on it (the adapter's `dispatched`), which a pure-read drain
   // could not otherwise carry back.
-  zigzag::CellRef cell{zigzag::noCell};
+  std::optional<zigzag::CellRef> cell;
   // An "effect" entry's provider name — the capacity the call
   // qualified on, which the host's `capacity.method` binding table
   // keys against. Empty for every other kind.
   // Member-addressed target — the adapter-originated sends (Moved,
   // stop, ChildStopping) name their receiver by member cell, not by
   // the directory-name text `target` carries, because a remote peer's
-  // name is not reliably known. noCell for name-addressed entries.
-  zigzag::CellRef targetMember{zigzag::noCell};
+  // name is not reliably known. Absent for name-addressed entries.
+  std::optional<zigzag::CellRef> targetMember;
   std::string capacity;
   // V6's `effect preempts` — the entry carries the signature's
   // modifier so a scheduling binding honors start-at-once; the
@@ -109,7 +109,7 @@ struct OutboxEntry {
 /// is the adapter's name-resolution half — the receiver's own turn
 /// still owns journaling, dispatch and belief mutation.
 struct Delivery {
-  zigzag::CellRef agent{zigzag::noCell};
+  std::optional<zigzag::CellRef> agent;
   std::string percept;
   // The outbox entry's idempotence id — the receiver's +d.delivered
   // journal keys on it so a re-drained record delivers once.
@@ -119,15 +119,15 @@ struct Delivery {
   std::string kind;
   // The marshaled payload term — carried for tell/untell so the
   // receiver asserts the same fact cell the sender marshaled.
-  zigzag::CellRef payloadCell{zigzag::noCell};
+  std::optional<zigzag::CellRef> payloadCell;
   // The answer's correlation token — for kind "ask" the request
   // entry's id, echoed onto the journal cell's `correlation` record.
   std::string correlation;
   // The sender's member cell — the belief's +d.source peer.
-  zigzag::CellRef sender{zigzag::noCell};
+  std::optional<zigzag::CellRef> sender;
   // The delegating intention an "achieve" delivery answers to —
   // the receiver adoption writes it as the child's delegator.
-  zigzag::CellRef delegator{zigzag::noCell};
+  std::optional<zigzag::CellRef> delegator;
   // The typed fault an "answer" delivery carries — journaled as a
   // `fault` record on the percept so the wake match takes the
   // sender's `else` cause instead of binding a payload.
@@ -148,6 +148,15 @@ public:
   [[nodiscard]] std::expected<std::string, zigzag::vortex::mesh::ActorError>
   operator()(const zigzag::vortex::mesh::ActorExecution &exec,
              zigzag::vortex::WorkerContext &ctx);
+
+  /// Why the last turn failed, in words for whoever runs the agent; empty if
+  /// it did not, or for a cause the turn does not know.
+  [[nodiscard]] const std::string &fault() const noexcept { return fault_; }
+  /// What went wrong in the last turn without failing it, in words: each body
+  /// that failed, which undoes what it did, and each plan that stopped.
+  [[nodiscard]] const std::vector<std::string> &notes() const noexcept {
+    return notes_;
+  }
 
   /// The §3.7 drain: a pure `rankAfter`/`linked` read of the agent's
   /// `+d.outbox` rank. ConsumeWork-free by construction — the adapter
@@ -282,6 +291,8 @@ private:
                                      std::int64_t fallback) const;
 
   std::function<std::optional<std::int64_t>(std::string_view)> settingReader_;
+  std::string fault_;
+  std::vector<std::string> notes_;
 };
 
 } // namespace xanadu::vagent

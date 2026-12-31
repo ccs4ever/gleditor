@@ -380,7 +380,8 @@ TEST(VortexAbsentValueTest, AbsentUnifiesWithNothingNotEvenAbsent) {
                     h.core.dims().vars,
                     std::nullopt,
                     std::nullopt,
-                    std::nullopt};
+                    std::nullopt,
+                    h.core.findOrMintDimension(zigzag::kNilDimension)};
   EXPECT_FALSE(vlog.unify(left, right));
 }
 

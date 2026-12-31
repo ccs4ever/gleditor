@@ -7,6 +7,7 @@
 #include <cctype>
 #include <limits>
 
+#include "common/xanadu/shape_literal.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vprolog {
@@ -29,6 +30,14 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "String";
   case TokenKind::CellReference:
     return "CellReference";
+  case TokenKind::Dimension:
+    return "Dimension";
+  case TokenKind::Colon:
+    return ":";
+  case TokenKind::Default:
+    return "?:";
+  case TokenKind::ColonEqual:
+    return ":=";
   case TokenKind::OpenParen:
     return "(";
   case TokenKind::CloseParen:
@@ -57,6 +66,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "!";
   case TokenKind::Arrow:
     return "->";
+  case TokenKind::SoftArrow:
+    return "*->";
   case TokenKind::Not:
     return "\\+";
   case TokenKind::Equal:
@@ -67,6 +78,14 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "==";
   case TokenKind::StrictNotEqual:
     return "\\==";
+  case TokenKind::OrderLess:
+    return "@<";
+  case TokenKind::OrderGreater:
+    return "@>";
+  case TokenKind::OrderNotAfter:
+    return "@=<";
+  case TokenKind::OrderNotBefore:
+    return "@>=";
   case TokenKind::Univ:
     return "=..";
   case TokenKind::Is:
@@ -99,6 +118,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "rem";
   case TokenKind::Power:
     return "**";
+  case TokenKind::Caret:
+    return "^";
   case TokenKind::BitAnd:
     return "/\\";
   case TokenKind::BitOr:
@@ -184,7 +205,14 @@ Token Lexer::nextToken() {
 
   const SourceLocation startLoc = currentLocation();
   const std::size_t startPos    = pos_;
-  const char c                  = advanceChar().value();
+  if (const auto length = dimensionLiteralLength(source_.substr(pos_));
+      length != 0) {
+    while (pos_ < startPos + length) advanceChar();
+    return Token{.kind = TokenKind::Dimension,
+                 .text = source_.substr(startPos, length),
+                 .loc  = startLoc};
+  }
+  const char c = advanceChar().value();
 
   // Delimiters
   switch (c) {
@@ -258,10 +286,22 @@ Token Lexer::nextToken() {
                    .text = source_.substr(startPos, 2),
                    .loc  = startLoc};
     }
-    break;
+    if (match('=')) {
+      return Token{.kind = TokenKind::ColonEqual,
+                   .text = source_.substr(startPos, 2),
+                   .loc  = startLoc};
+    }
+    return Token{.kind = TokenKind::Colon,
+                 .text = source_.substr(startPos, 1),
+                 .loc  = startLoc};
   case '?':
     if (match('-')) {
       return Token{.kind = TokenKind::Query,
+                   .text = source_.substr(startPos, 2),
+                   .loc  = startLoc};
+    }
+    if (match(':')) {
+      return Token{.kind = TokenKind::Default,
                    .text = source_.substr(startPos, 2),
                    .loc  = startLoc};
     }
@@ -284,6 +324,14 @@ Token Lexer::nextToken() {
       return Token{.kind = TokenKind::Power,
                    .text = source_.substr(startPos, 2),
                    .loc  = startLoc};
+    }
+    if (match('-')) {
+      if (match('>')) {
+        return Token{.kind = TokenKind::SoftArrow,
+                     .text = source_.substr(startPos, 3),
+                     .loc  = startLoc};
+      }
+      backupChar();
     }
     return Token{.kind = TokenKind::Star,
                  .text = source_.substr(startPos, 1),
@@ -359,6 +407,26 @@ Token Lexer::nextToken() {
     return Token{.kind = TokenKind::Equal,
                  .text = source_.substr(startPos, 1),
                  .loc  = startLoc};
+  case '^':
+    return Token{.kind = TokenKind::Caret,
+                 .text = source_.substr(startPos, 1),
+                 .loc  = startLoc};
+  case '@': {
+    const auto order = [&](const TokenKind kind, const std::size_t length) {
+      return Token{.kind = kind,
+                   .text = source_.substr(startPos, length),
+                   .loc  = startLoc};
+    };
+    if (match('<')) return order(TokenKind::OrderLess, 2);
+    if (match('>'))
+      return match('=') ? order(TokenKind::OrderNotBefore, 3)
+                        : order(TokenKind::OrderGreater, 2);
+    if (match('=')) {
+      if (match('<')) return order(TokenKind::OrderNotAfter, 3);
+      backupChar();
+    }
+    break;
+  }
   case '<':
     if (match('<')) {
       return Token{.kind = TokenKind::BitShiftLeft,

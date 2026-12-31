@@ -55,21 +55,18 @@ TEST(ModuleRetentionTest, TheBaseRegionClosesAtCreateContext) {
   EXPECT_EQ(cursorRank(f), f.runtime->limits().abiMaxScopeDepth);
 }
 
-TEST(ModuleRetentionTest, GoalRoutinesThatLeaveCursorsStayFlat) {
+TEST(ModuleRetentionTest, ARoutineCalledTenThousandTimesStaysFlat) {
   RuntimeLimits limits;
   limits.abiReclaimCells = 512;
   AbiFixture f{limits};
-  const auto halt = adopt(*f.context, f.stdlib.goalHaltOp());
-  ASSERT_TRUE(halt);
   const auto pinned   = f.context->retention().pinned;
   std::size_t largest = 0;
   for (int i = 0; i < 10'000; ++i) {
     auto scope = f.context->beginScope({});
     ASSERT_TRUE(scope);
     const auto before = f.arena.cellCount();
-    const auto done   = callIn(
-        f, *scope, "std:goal", "if",
-        {Value{Reference{*halt}}, Value{Absent{}}, Value{Reference{*halt}}});
+    const auto done =
+        callIn(f, *scope, "sys:array", "tally", {Value{std::int64_t{4}}});
     ASSERT_TRUE(std::holds_alternative<Returned>(done.outcome)) << i;
     largest = std::max(largest, f.arena.cellCount() - before);
     ASSERT_TRUE(scope->end());
@@ -124,7 +121,7 @@ TEST(ModuleRetentionTest, RollbackScopesLeaveTheArenaAndTablesFlat) {
 
 TEST(ModuleRetentionTest, AContextLevelHandleIsARootAndFollowsTheMove) {
   RuntimeLimits limits;
-  limits.abiReclaimCells = 300;
+  limits.abiReclaimCells = 2'000;
   AbiFixture f{limits};
   // Garbage below the kept cell, so the collection moves it down.
   for (int i = 0; i < 40; ++i) {

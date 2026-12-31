@@ -34,7 +34,7 @@ struct LimitBounds {
 /// is a literal type and a table of them is `constexpr`.
 template <class Owner> struct LimitRow {
   std::string_view
-      key; ///< `system://settings` name, e.g. `vql.shape.max_depth`
+      key; ///< `system://settings` name, e.g. `vortex.shape.max_depth`
   std::string_view unit; ///< what one unit is: "frames", "bytes", "cells"
   std::string_view role; ///< what the limit bounds
   std::string_view cost; ///< what raising it costs; empty when nothing to say

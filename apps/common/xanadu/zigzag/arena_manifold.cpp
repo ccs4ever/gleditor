@@ -2117,14 +2117,43 @@ std::expected<std::string, DimensionLookupRefusal> ArenaManifold::boundedTextOf(
 
 xanadu::PrimediaSpan ArenaManifold::intern(const std::string_view text) {
   consumeWork();
-  if (scratchLimit_ && (scratch_.size() > *scratchLimit_ ||
-                        text.size() > *scratchLimit_ - scratch_.size()))
+  if (const auto counted = scratchBytes();
+      scratchLimit_ &&
+      (counted > *scratchLimit_ || text.size() > *scratchLimit_ - counted))
     throw BudgetExhausted("Vortex evaluation byte budget exhausted",
                           BudgetDimension::ScratchBytes);
   const auto start = scratch_.size();
   scratch_ += text;
   return xanadu::PrimediaSpan{
       .scroll = xanadu::scratchScroll, .start = start, .length = text.size()};
+}
+
+ArenaManifold *ArenaManifold::exemptScratch(std::size_t start) {
+  const auto end = scratch_.size();
+  // Runs it holds or touches become part of it.
+  while (!exemptScratch_.empty() && exemptScratch_.back().end >= start) {
+    const auto run = exemptScratch_.back();
+    exemptScratch_.pop_back();
+    exemptBytes_ -= run.end - run.start;
+    start = std::min(start, run.start);
+  }
+  if (start < end) {
+    exemptScratch_.push_back({.start = start, .end = end});
+    exemptBytes_ += end - start;
+  }
+  return this;
+}
+
+void ArenaManifold::trimExemptScratch() noexcept {
+  while (!exemptScratch_.empty() &&
+         exemptScratch_.back().end > scratch_.size()) {
+    auto &run      = exemptScratch_.back();
+    const auto end = std::max(run.start, scratch_.size());
+    exemptBytes_ -= run.end - end;
+    run.end = end;
+    if (run.start != end) break;
+    exemptScratch_.pop_back();
+  }
 }
 
 CellRef
@@ -2570,6 +2599,7 @@ std::optional<std::uint32_t> ArenaManifold::shadow(const CellRef ref) {
 }
 
 void ArenaManifold::trail(const std::uint32_t dense) {
+  if (writes_) writes_->add(refOf(dense));
   if (0 == outstandingMarks_) {
     return;
   }
@@ -2904,7 +2934,10 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
   for (std::size_t i = trail_.size(); i > m.trailSize; i--) {
     const auto &entry   = trail_[i - 1];
     slots_[entry.dense] = entry.saved;
+    if (writes_) writes_->add(refOf(entry.dense));
   }
+  // Whoever watched has let go of it.
+  if (writes_ && writes_.use_count() == 1) writes_.reset();
   trail_.resize(m.trailSize);
 
   // Dropping a shadow is the undo, for an overlaid cell: the slot goes and the
@@ -2930,6 +2963,7 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
   links_.resize(m.linkSize);
   content_.resize(m.contentSize);
   scratch_.resize(m.scratchSize);
+  trimExemptScratch();
   liveLinks_   = m.liveLinks;
   liveContent_ = m.liveContent;
 
@@ -3152,6 +3186,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
   std::vector<DimLink> links;
   std::vector<xanadu::PrimediaSpan> content;
   std::string scratch;
+  std::vector<ScratchRun> exempt;
+  std::size_t exemptBytes = 0;
   slots.reserve(next);
   links.reserve(liveLinks_);
   content.reserve(liveContent_);
@@ -3188,6 +3224,17 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
       if (span.scroll == xanadu::scratchScroll) {
         const auto start = scratch.size();
         scratch.append(scratch_, span.start, span.length);
+        // Text that no limit counted stays so.
+        const auto run = std::ranges::upper_bound(exemptScratch_, span.start,
+                                                  {}, &ScratchRun::end);
+        if (span.length != 0 && run != exemptScratch_.end() &&
+            run->start <= span.start) {
+          if (!exempt.empty() && exempt.back().end == start)
+            exempt.back().end = scratch.size();
+          else
+            exempt.push_back({.start = start, .end = scratch.size()});
+          exemptBytes += span.length;
+        }
         span.start = start;
       }
       content.push_back(span);
@@ -3199,6 +3246,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
   links_.swap(links);
   content_.swap(content);
   scratch_.swap(scratch);
+  exemptScratch_.swap(exempt);
+  exemptBytes_ = exemptBytes;
   liveLinks_   = links_.size();
   liveContent_ = content_.size();
   trail_.clear();
@@ -3831,6 +3880,13 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
                                xanadu::ValueKind::None);
 
     xanadu::MicroversionId minted = out.version;
+    // Such a text is stated again as one, like a labelled scalar's value.
+    if (budget.keepsTexts && xanadu::ValueKind::None == kind &&
+        !holdsAbsentTag && spans.size() == 1 &&
+        xanadu::inferTextValue(from.textOf(arena)).kind !=
+            xanadu::ValueKind::None)
+      labelled.emplace_back(arena, 0);
+
     if (keepsLabel) {
       if (spans.front().scroll == xanadu::scratchScroll)
         minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));
@@ -4886,6 +4942,8 @@ ArenaResult ArenaManifold::hydratePrefix(const PrefixSnapshot &snapshot) {
   links_.swap(links);
   content_.swap(content);
   scratch_.swap(scratch);
+  exemptScratch_.clear();
+  exemptBytes_ = 0;
   shadowOrder_.swap(shadowOrder);
   arenaDims_.swap(arenaDims);
   overlay_.swap(overlay);

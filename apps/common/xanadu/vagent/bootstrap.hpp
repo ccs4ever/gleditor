@@ -10,8 +10,8 @@
 namespace xanadu::vagent {
 
 struct BootstrapPair {
-  zigzag::CellRef writer{zigzag::noCell};
-  zigzag::CellRef linker{zigzag::noCell};
+  zigzag::CellRef writer{};
+  zigzag::CellRef linker{};
 };
 
 /// Stage 4 (P7) Bootstrap fragment pair (`boot:writer` and `boot:linker`):

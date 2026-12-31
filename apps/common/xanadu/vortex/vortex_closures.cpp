@@ -36,6 +36,7 @@ constexpr std::string_view presenceInputRole     = "input.applied-presence";
 constexpr std::string_view restInputRole         = "input.applied-rest";
 constexpr std::string_view restGroupsInputRole   = "input.applied-rest-groups";
 constexpr std::string_view selfInputRole         = "input.self";
+constexpr std::string_view answerModeInputRole   = "input.answer-mode";
 constexpr std::string_view valueDescriptorRole   = "ref.descriptor";
 constexpr std::string_view environmentStreamRole = "env.stream";
 constexpr std::string_view environmentMemberRole = "ref.environment-member";
@@ -103,7 +104,8 @@ std::optional<std::string> claimedTag(const VortexCore &core,
                                ? SIZE_MAX
                                : std::max<std::size_t>(4096, byteLimit * 4)});
   if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
-    throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted");
+    throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted",
+                                  BudgetDimension::Fuel);
   if (claim != zigzag::RuntimeObjectClaimResult::Claimed) return std::nullopt;
   const auto kindCell = arena.linked(root, *dimension, DimVector::POS);
   if (!kindCell) return std::nullopt;
@@ -310,6 +312,10 @@ validateClosureSpec(const VortexVM &vm, const ClosureDescriptorSpec &spec) {
           ++selfSourceCount > 1)
         return fail("closure self source must map once to a Cell port");
       continue;
+    case ClosureInputSource::AnswerMode:
+      if (input.index != 0 || portKind != FramePortKind::Cell)
+        return fail("closure answer-mode source must map to a Cell port");
+      continue;
     case ClosureInputSource::AppliedRest:
     case ClosureInputSource::AppliedRestGroups:
       if (spec.variadicFormalIndex && input.index == *spec.variadicFormalIndex)
@@ -474,8 +480,8 @@ readClosureActualNames(ArenaManifold &arena,
           arena, slot, *runtimeObjectClaim,
           {.maxRootRelations = relationLimit, .maxMappingWork = mappingWork});
       if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
-        throw zigzag::BudgetExhausted(
-            "Vortex evaluation work budget exhausted");
+        throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted",
+                                      BudgetDimension::Fuel);
       if (claim != zigzag::RuntimeObjectClaimResult::NoClaim)
         return std::unexpected(closureError(
             "closure actual name must be an unclaimed plain String cell"));
@@ -535,6 +541,7 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
       roleTooLong(appliedInputRole) || roleTooLong(contextInputRole) ||
       roleTooLong(presenceInputRole) || roleTooLong(restInputRole) ||
       roleTooLong(restGroupsInputRole) || roleTooLong(selfInputRole) ||
+      roleTooLong(answerModeInputRole) ||
       zigzag::runtimeObjectProbeText.size() > limits.maxMetadataBytes ||
       closureDescriptorTag.size() > limits.maxMetadataBytes)
     return std::unexpected(
@@ -612,6 +619,9 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
       case ClosureInputSource::Self:
         role = selfInputRole;
         break;
+      case ClosureInputSource::AnswerMode:
+        role = answerModeInputRole;
+        break;
       }
       addRecord(core_, root, role, static_cast<std::uint64_t>(input.index),
                 tail);
@@ -619,9 +629,13 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
     savepoint.commit();
     return root;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return std::unexpected(closureError(error.what()));
   }
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -743,7 +757,7 @@ VortexVM::closureDescriptor(const CellRef root) const try {
     } else if (*role == captureInputRole || *role == appliedInputRole ||
                *role == contextInputRole || *role == presenceInputRole ||
                *role == restInputRole || *role == restGroupsInputRole ||
-               *role == selfInputRole) {
+               *role == selfInputRole || *role == answerModeInputRole) {
       if (static_cast<std::uint64_t>(*value) > SIZE_MAX)
         return fail("closure source index is not representable");
       const auto source =
@@ -753,7 +767,9 @@ VortexVM::closureDescriptor(const CellRef root) const try {
           : *role == presenceInputRole ? ClosureInputSource::AppliedPresence
           : *role == restInputRole     ? ClosureInputSource::AppliedRest
           : *role == selfInputRole     ? ClosureInputSource::Self
-                                       : ClosureInputSource::AppliedRestGroups;
+          : *role == answerModeInputRole
+              ? ClosureInputSource::AnswerMode
+              : ClosureInputSource::AppliedRestGroups;
       mappedInputs.emplace_back(source, static_cast<std::size_t>(*value));
     } else {
       return fail("closure descriptor contains an unknown record role");
@@ -804,6 +820,8 @@ VortexVM::closureDescriptor(const CellRef root) const try {
     return fail(valid.error().message);
   return parsed;
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -1007,6 +1025,8 @@ VortexVM::closureValue(const CellRef root) const try {
                       .captures   = std::move(environment)};
   return result;
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -1164,6 +1184,8 @@ VortexVM::closureReferences(const CellRef root) const try {
   if (!descriptorWalk) return std::unexpected(descriptorWalk.error());
   return references;
 } catch (const std::exception &error) {
+  // A spent budget is no descriptor fault; let it reach the typed channel.
+  if (faultOf(error)) throw;
   return std::unexpected(closureError(error.what()));
 }
 
@@ -1332,10 +1354,9 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
           "CheckClosureCall requires scalar operands and a distinct output");
     const auto rawMode  = arena.asInt64(modeSlot);
     const auto rawCount = arena.asInt64(countSlot);
-    if (!rawMode ||
-        (*rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit) &&
-         *rawMode != static_cast<std::int64_t>(ClosureCallMode::Contextual)))
-      return fail("CheckClosureCall has an invalid call mode");
+    const auto parsedMode =
+        rawMode ? callModeOf(*rawMode) : std::optional<ClosureCallMode>{};
+    if (!parsedMode) return fail("CheckClosureCall has an invalid call mode");
     if (!rawCount || *rawCount < 0 ||
         static_cast<std::uint64_t>(*rawCount) >
             closureLimits_.maxAppliedStreams ||
@@ -1345,7 +1366,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     if (inputs.size() != 3 + rawArgumentCount)
       return fail(
           "CheckClosureCall operand count does not match its actual count");
-    const auto mode = static_cast<ClosureCallMode>(*rawMode);
+    const auto mode = *parsedMode;
     if (mode == ClosureCallMode::Contextual && *rawCount != 0)
       return fail("Contextual CheckClosureCall cannot have explicit arguments");
 
@@ -1458,11 +1479,10 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       isGroupsPort(modeSlot))
     return fail(who + " mode must be an Int64 cell");
   const auto rawMode = arena.asInt64(modeSlot);
-  if (!rawMode ||
-      (*rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit) &&
-       *rawMode != static_cast<std::int64_t>(ClosureCallMode::Contextual)))
-    return fail(who + " has an invalid call mode");
-  const auto mode = static_cast<ClosureCallMode>(*rawMode);
+  const auto parsedMode =
+      rawMode ? callModeOf(*rawMode) : std::optional<ClosureCallMode>{};
+  if (!parsedMode) return fail(who + " has an invalid call mode");
+  const auto mode = *parsedMode;
   if (streamSlots_.contains(inputs[3]) || iteratorSlots_.contains(inputs[3]) ||
       isGroupsPort(inputs[3]))
     return fail(who + " count must be an Int64 cell");
@@ -1509,6 +1529,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   return applyClosureValue({.who       = who,
                             .handle    = *handle,
                             .mode      = mode,
+                            .modeCell  = modeSlot,
                             .context   = inputs[2],
                             .arguments = applicationArguments,
                             .nameSlots = &nameSlots,
@@ -1572,8 +1593,8 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       }))
     return fail(who + " output cannot target a private Groups port");
 
-  const CellRef contextSlot = application.context;
-  if (iteratorSlots_.contains(contextSlot))
+  const std::optional<CellRef> contextSlot = application.context;
+  if (contextSlot && iteratorSlots_.contains(*contextSlot))
     return fail(who + " hidden context iterator is unsupported");
   std::array<std::size_t, closureStreamCapacity> sourceCounts{};
   std::size_t contextCount = 0;
@@ -1587,7 +1608,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
     });
   };
   try {
-    countStream(contextSlot, contextCount);
+    if (contextSlot) countStream(*contextSlot, contextCount);
     if (!addWithin(sourceRefs, contextCount, closureLimits_.maxInvocationRefs))
       return fail(who + " invocation-reference limit exceeded");
     for (std::size_t index = 0; index < rawArgumentCount; ++index) {
@@ -1659,6 +1680,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       break;
     case ClosureInputSource::AppliedPresence:
     case ClosureInputSource::Self:
+    case ClosureInputSource::AnswerMode:
       count = 1;
       break;
     case ClosureInputSource::AppliedRest:
@@ -1698,10 +1720,17 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
 
   std::vector<CellRef> context;
   context.reserve(contextCount);
-  forEachResultCell(contextSlot, [&](const CellRef cell) {
-    arena.consumeWork();
-    context.push_back(cell);
-  });
+  if (contextSlot)
+    forEachResultCell(*contextSlot, [&](const CellRef cell) {
+      arena.consumeWork();
+      context.push_back(cell);
+    });
+  // A caller that holds lazy values may keep one, or a term, as a reference in
+  // a cell of its own; the callee gets the value. A lazy value kept so is
+  // never read as the reference, whoever calls.
+  const bool lazyCaller =
+      application.modeCell &&
+      (arena.asInt64(*application.modeCell).value_or(0) & callAnswerLazy) != 0;
   std::vector<std::vector<CellRef>> applied(descriptor->maxFormalCount);
   std::vector<std::vector<CellRef>> restGroups;
   restGroups.reserve(groupHeaders);
@@ -1712,7 +1741,8 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
     target.reserve(sourceCounts[index]);
     forEachResultCell(application.arguments[index], [&](const CellRef cell) {
       arena.consumeWork();
-      target.push_back(cell);
+      const CellRef held = heldValue(cell);
+      target.push_back(lazyCaller || lazyCell(held) ? held : cell);
     });
   }
   if (mode == ClosureCallMode::Contextual && descriptor->maxFormalCount != 0) {
@@ -1749,6 +1779,12 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       // applyClosureValue has already vouched for it, so a closure never
       // receives a number it was refused for.
       argument.cells = {application.handle};
+      break;
+    case ClosureInputSource::AnswerMode:
+      argument.cells = {application.modeCell
+                            ? *application.modeCell
+                            : arena.makeScalarCell(static_cast<std::int64_t>(
+                                  ClosureCallMode::Explicit))};
       break;
     case ClosureInputSource::AppliedRest:
       for (const auto &group : restGroups)

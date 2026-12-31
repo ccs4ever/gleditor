@@ -294,6 +294,12 @@ EvalError failureToEval(const zigzag::vortex::ExecutionResult &r,
                         zigzag::vortex::VortexCore &core, LowerState &state) {
   if (auto typed = readRuntimeFailure(r, core, state)) return *typed;
   if (r.budgetExhausted()) return budgetError(r.errorMessage);
+  // A thunk that demands its own value never finishes: the program ran out
+  // of evaluation, not of a setting.
+  if (r.faultKind() == zigzag::vortex::FaultKind::Loop)
+    return EvalError{.code   = CompileError::BudgetExhausted,
+                     .detail = r.errorMessage,
+                     .loc    = {}};
   return EvalError{.code = CompileError::UnexpectedToken,
                    .detail =
                        std::format("vlace: VM failure: {}", r.errorMessage),

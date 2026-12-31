@@ -431,7 +431,12 @@ aexpr       = qidentifier | constructor | literal
             | "(" , expr , ")"
             | "(" , expr , "," , expr , { "," , expr } , ")"   (* tuple, >= 2 fields *)
             | "[" , [ expr , { "," , expr } ] , "]"            (* list literal *)
-            | aexpr , "{" , fieldset , "}" ;                   (* record update, §5.7 *)
+            | aexpr , "{" , fieldset , "}"                     (* record update, §5.7 *)
+            | dimension | shape ;
+dimension   = [ "+" | "-" | "~" ] , "d." , name , { "." , name } ;  (* no space inside *)
+shape       = "{" , rule , { "," , rule } , "}" ;
+rule        = "*" | "!*" | "!" , dimension | expr
+            | dimension , [ ( ":" | "?:" ) , expr ] ;
 fieldset    = identifier , "=" , expr , { "," , identifier , "=" , expr } ;
 
 pattern     = "_" | identifier | literal
@@ -457,6 +462,14 @@ The grammar is now unambiguous on the two places 1.0 was not: a parenthesised si
 `(e)` is grouping, and a tuple requires at least one comma (there are no 1-tuples); application
 binds tighter than every operator, and operators resolve by the fixity table above. Every production
 has a lowering, named in §5.2–§5.8 and collected in the §5.6 table.
+
+A **dimension** and a **shape** are written as VQL writes them; what each means, and the rules, are
+in `vortex-hyperstructural-runtime.md` §7.2 (`std:shape`). `d.x` is a `Dim`, as `makeDim "d.x"` is,
+and `linked` and `setLink` take `-d.x` for the other way. After `:=` comes a function of the cell,
+`view c { +d.n := fn t => size t + 1 }`, or a literal value; `linked`, `setLink` and `cellText` take
+a view where they take a `Cell`. The sign belongs to the dimension, so `f -d.x` applies `f`. `d.f`
+with no space is the dimension, so the composition of a function called `d` needs the spaces:
+`d . f`. The `:` after a rule's dimension is the rule's, not `cons`.
 
 ### 5.2 `let`, `letrec`, and lexical scope as a `d.vars` rank
 
@@ -609,6 +622,26 @@ needs that 1.0 left implicit: calling a sibling is `import "vql"` (a module whos
 query combinators), and the call runs in vlace's arena (§3), so a sibling invoked from vlace never
 writes persistently behind the type system's back.
 
+An import may name another language's export (module ABI extensions §9.3). A routine is a curried
+function, and a generator a curried function to the list of its answers. A Vprolog predicate is one
+too, and a call that writes all its arguments out may leave any of them open with `_`: `likes 1 _`
+is the list of what 1 likes, `route 1 _ _` a list of tuples, and `likes 1 10` is `[True]` or `[]`.
+`_` is an expression only there. A VPL view is a value, the list of the cells it presents.
+Constructor values cross as logic terms and come back as constructors of the same name and arity. An
+unbound variable inside an answer is a value that vlace can only pass on.
+
+An argument stays unevaluated where the export reads that parameter lazily, as every predicate does,
+and is evaluated before the call elsewhere. `take n`, `head`, `any p`, `fold f z` and `length`
+applied directly to a call of a generator ask it for its answers one at a time and stop when they
+have what they need, so `take 20 (seqn 100000000)` takes twenty steps; any other use of the call
+builds the list first. `fold` keeps every answer while it runs.
+
+A name may be renamed and given a signature, `import "lib:geo" (add as plus "Int Int -> Int")`; the
+call is then typed by it, and `T` as the answer is one value where a bare import answers a list. A
+function may be passed where the signature takes one, `each (fn x => x * 2) 3`, and an exported
+function whose parameter is one is called with a function of any language. A constant is exported as
+a function of no arguments.
+
 ______________________________________________________________________
 
 ## 6. Evaluation
@@ -707,6 +740,11 @@ getLine        :: IO String                   -- console input (§6.6, §7.4)
 isEOF          :: IO Bool                     -- is the console input exhausted?
 putStr         :: String -> IO ()             -- console output
 ```
+
+The last three and `putStrLn` ask the host through the VM's one request (`HostRequest`, runtime
+design §3.4). An action performed inside a VLACE program is run by the driver's trampoline; an
+exported function whose answer is an action performs it when another language calls it, and answers
+its value.
 
 **`isEOF` (end of input).** `getLine` has no value for "no more input" and an empty line is a
 legitimate answer, so a reader that cannot ask would find the end only by hitting `getLine`'s named
@@ -901,6 +939,7 @@ exports it (§7.1–§7.3) or the prelude ADT it belongs to. Signatures use the 
 | `List`, `[]`, `(:)`                                                  | `data List a = Nil \| Cons a (List a)`                 | prelude ADT (§5.1)            |
 | `IO`, `pure`, `(>>=)`, `(>>)`                                        | the `IO` monad (§6.5)                                  | `std:fun/io`                  |
 | `id`, `const`, `flip`, `(.)`, `($)`                                  | combinator basis                                       | `std:fun`                     |
+| `any`, `fold`                                                        | `(a -> Bool) -> List a -> Bool` / as `foldl`           | `std:fun`                     |
 | `fst`, `snd`                                                         | `(a, b) -> a` / `-> b`                                 | `std:fun`                     |
 | `map`, `filter`, `foldr`, `foldl`, `zip`                             | over `List`                                            | `std:functional`              |
 | `cons`, `head`, `tail`, `take`, `drop`, `repeat`, `iterate`          | lazy lists                                             | `std:fun` (§7.2)              |

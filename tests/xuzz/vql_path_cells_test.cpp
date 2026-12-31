@@ -108,11 +108,12 @@ TEST_F(VQLPathCellsTest, AMintedPathDecodesBackToItsSteps) {
   ASSERT_TRUE(back.has_value());
   EXPECT_EQ(*back, *steps);
   ASSERT_TRUE((*back)[0].clamp.has_value());
-  EXPECT_EQ((*back)[0].clamp->start, 1);
-  // The parser writes `[1]` as the window [1, 1]; both spellings round-trip.
-  EXPECT_EQ((*back)[0].clamp->end, 1);
+  // VQL writes places from 1; the cells hold them from 0, and -1 stays the
+  // end. The parser writes `[1]` as the window [1, 1], held as [0, 0].
+  EXPECT_EQ((*back)[0].clamp->start, 0);
+  EXPECT_EQ((*back)[0].clamp->end, 0);
   const std::vector<PathStepSpec> open{
-      {.dimension = "d.fwd", .clamp = RangeClamp{.start = 2}}};
+      {.dimension = "d.fwd", .clamp = zigzag::vortex::RangeClamp{.start = 2}}};
   const auto openPath = mintPath(engine.core(), dims(), open, ceiling);
   ASSERT_TRUE(openPath.has_value());
   const auto openBack = readPath(arena, dims(), *openPath, ceiling);
@@ -122,7 +123,7 @@ TEST_F(VQLPathCellsTest, AMintedPathDecodesBackToItsSteps) {
   EXPECT_EQ((*back)[1].direction, DimVector::NEG);
   EXPECT_TRUE((*back)[2].bidirectional);
   ASSERT_TRUE((*back)[2].clamp.has_value());
-  EXPECT_EQ((*back)[2].clamp->start, 2);
+  EXPECT_EQ((*back)[2].clamp->start, 1);
   EXPECT_EQ((*back)[2].clamp->end, -1);
   EXPECT_FALSE((*back)[4].clamp.has_value());
 }
@@ -259,7 +260,7 @@ TEST_F(VQLPathCellsTest, ResultsAreZeroOneOrMany) {
   EXPECT_EQ(walk(chain[0], mint("/+d.fwd[1]")).size(), 1u);
   EXPECT_EQ(walk(chain[0], mint("/+d.fwd")).size(), 3u);
   // A dimension no one has named is named by the mint, which writes its cell
-  // on the step's d.vql.dim edge; the walk then reaches nothing and mints
+  // on the step's d.vortex.dim edge; the walk then reaches nothing and mints
   // nothing, so a link written along it later is seen as it would have been by
   // a search by text.
   const auto unnamed = mint("/+d.never_named");
@@ -382,7 +383,7 @@ TEST(VQLPathSettings, TheCeilingIsASettingSeededWithItsDefault) {
       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
   std::optional<std::int64_t> seeded;
   for (const auto &spec : specs)
-    if (spec.name == "vql.path.max_steps" && !spec.schemas.empty() &&
+    if (spec.name == "vortex.path.max_steps" && !spec.schemas.empty() &&
         !spec.schemas.front().defaultValues.empty()) {
       EXPECT_FALSE(spec.notes.empty());
       EXPECT_EQ(spec.schemas.front().expectedTypes,
@@ -402,7 +403,8 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
             defaultPathMaxSteps);
 
   auto head = store.primaryCurrentVersion();
-  head = xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{3});
+  head =
+      xanadu::setSetting(store, head, "vortex.path.max_steps", std::int64_t{3});
   store.repointCurrentVersion(head);
   const auto config = zigzag::vortex::VortexHostConfig::fromStore(store);
   ASSERT_EQ(config.limits.shape.maxPathSteps, 3u);
@@ -429,7 +431,7 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
   // A ceiling of zero would refuse every path, so the editor refuses it (the
   // reader's refusal of a hand-edited zero is in limits_registry_test).
   EXPECT_THROW(
-      xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{0}),
+      xanadu::setSetting(store, head, "vortex.path.max_steps", std::int64_t{0}),
       std::invalid_argument);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
                 .limits.shape.maxPathSteps,

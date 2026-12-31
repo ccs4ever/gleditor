@@ -678,6 +678,10 @@ SourceRoutes::install(Frontend frontend,
   routes_.insert_or_assign(frontend, std::move(route));
   return this;
 }
+SourceRoutes *SourceRoutes::runIn(JobContextFactory factory) {
+  contexts_ = std::move(factory);
+  return this;
+}
 const SourceFrontend *SourceRoutes::find(Frontend frontend) const {
   const auto found = routes_.find(frontend);
   return found == routes_.end() ? nullptr : found->second.get();
@@ -712,13 +716,24 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
   if (auto valid = checkSource(routes, frontend, source, syntax); !valid)
     return std::unexpected(valid.error());
   try {
-    auto context = std::make_unique<WorkerContext>(snapshot, reader);
-    auto &arena  = context->arena;
-    if (arena.cellCount() >= budget.maxCells)
+    std::shared_ptr<WorkerContext> context;
+    if (frontend != Frontend::Vortex && routes.contexts()) {
+      auto made = routes.contexts()(snapshot, reader);
+      if (!made) return std::unexpected(std::move(made.error()));
+      context = std::move(*made);
+    } else {
+      context = std::make_shared<WorkerContext>(snapshot, reader);
+    }
+    auto &arena = context->arena;
+    // The budget is what the program may add: the library's own cells and
+    // text do not count against it.
+    const auto genesis = arena.cellCount();
+    if (budget.maxCells >= ephemeralBit - genesis)
       return std::unexpected(
-          "Evaluation cell budget is smaller than runtime genesis");
-    arena.setExecutionLimits(static_cast<std::uint32_t>(budget.maxCells),
-                             budget.maxCycles, budget.maxOutputBytes);
+          "Evaluation budgets must be positive and representable");
+    arena.setExecutionLimits(
+        static_cast<std::uint32_t>(genesis + budget.maxCells), budget.maxCycles,
+        arena.scratchBytes() + budget.maxOutputBytes);
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
     CellRef tail = root;
@@ -736,9 +751,16 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
     // before exposing an answer. Scratch limits alone do not cover quotations.
     std::unordered_set<CellRef> visited;
     std::vector<CellRef> pending;
-    auto enqueue = [&](CellRef cell) {
-      if (cell != noCell && visited.insert(cell).second) {
-        if (visited.size() > budget.maxCells)
+    // A cell the arena began with (the library's, or a dimension of the core)
+    // is no part of the answer: it is read where the answer names it, and what
+    // a program linked to it is followed, but not its place in the library.
+    const auto given = [&](const CellRef cell) {
+      return (cell & ephemeralBit) != 0 && (cell & ~ephemeralBit) < genesis;
+    };
+    std::size_t counted = 0;
+    auto enqueue        = [&](CellRef cell) {
+      if (visited.insert(cell).second) {
+        if (!given(cell) && ++counted > budget.maxCells)
           throw std::runtime_error("Result graph cell budget exhausted");
         pending.push_back(cell);
       }
@@ -755,11 +777,11 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
         bytes += static_cast<std::size_t>(span.length);
       }
       if (auto target = arena.handleTarget(cell)) enqueue(*target);
-      for (const auto &edge : arena.dimensionsOf(cell)) {
-        enqueue(edge.dim);
-        enqueue(edge.pos);
-        enqueue(edge.neg);
-      }
+      const bool library = given(cell);
+      for (const auto &edge : arena.dimensionsOf(cell))
+        for (const auto next :
+             {present(edge.dim), present(edge.pos), present(edge.neg)})
+          if (next && (!library || !given(*next))) enqueue(*next);
     }
     return EvaluatedValue{.context = std::move(context), .root = root};
   } catch (const std::exception &error) {

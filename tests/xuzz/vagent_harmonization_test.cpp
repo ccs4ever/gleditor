@@ -1,10 +1,9 @@
-// P31–P35 coverage: the harmonized surface end to end — 1-based
-// indexing with literal-0 refusal, Opt soft-unwrap/coalesce/safe-nav
+// P31–P35 coverage: the harmonized surface end to end — Str indexing
+// from 1 with literal-0 refusal, Opt soft-unwrap/coalesce/safe-nav
 // through the erased-Opt host ops, delimiter orthogonality for tuple/
 // list/record literals, and the goal-alternation/sequence tiers.
-// List positional indexing stays a named residual: it lowers through
-// #RANK_AT, which the runtime does not service yet (the same gap that
-// keeps tuple/list patterns refused).
+// List positional indexing counts from 1 and translates to the VM's 0-based
+// #RANK_AT.
 
 #include <cstdint>
 #include <optional>
@@ -97,8 +96,8 @@ TEST(VAgentHarmonizationTest, StringIndexOutOfBoundsFailsGoalDirected) {
 }
 
 TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
-  // #RANK_AT is a `#`-labelled host op — it needs the stdlib handler a
-  // WorkerContext registers, not the bare harness VM.
+  // A list index walks the list's cons term; a WorkerContext stands in for
+  // the runtime the other list ops need.
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};
   const auto compileRun = [&](std::string_view source) {
@@ -115,10 +114,8 @@ TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
     EXPECT_TRUE(ran.success) << ran.errorMessage;
     return *statement;
   };
-  // 1-based positional reads over the +d.step rank. Out-of-domain
-  // indices answer the none cell rather than failing — the Opt-wrap
-  // residual documented in the plan until list indexing grows spec
-  // failure semantics.
+  // Positional reads counted from 1. An index past the end fails, so the
+  // alternation's right side answers.
   const struct {
     const char *source;
     CellValue expected;
@@ -127,6 +124,7 @@ TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
       {"[10, 20, 30][2]", CellValue(std::int64_t{20})},
       {"[10, 20, 30][3]", CellValue(std::int64_t{30})},
       {"[10, 20, 30][1 + 1]", CellValue(std::int64_t{20})},
+      {"[10, 20, 30][4] | 7", CellValue(std::int64_t{7})},
   };
   for (const auto &testCase : cases) {
     SCOPED_TRACE(testCase.source);
@@ -139,13 +137,12 @@ TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
 }
 
 TEST(VAgentHarmonizationTest, LiteralZeroIndexIsAStaticRefusal) {
+  // Str and list positions count from 1, so literal 0 is refused for both.
+  // A map's index is a key, so 0 stays valid there.
   HarmHarness h;
-  for (const char *source :
-       {"\"abc\"[0]", "[1, 2, 3][0]", "Map{\"a\": 1}[0]"}) {
-    SCOPED_TRACE(source);
-    auto statement = h.compile(source);
-    EXPECT_FALSE(statement.has_value()) << source;
-  }
+  EXPECT_FALSE(h.compile("\"abc\"[0]").has_value());
+  EXPECT_FALSE(h.compile("[1, 2, 3][0]").has_value());
+  EXPECT_TRUE(h.compile("Map{0: 1}[0]").has_value());
 }
 
 TEST(VAgentHarmonizationTest, AMapMissFallsBackThroughAlternation) {

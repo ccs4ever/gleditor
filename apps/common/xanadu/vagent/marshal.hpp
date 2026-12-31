@@ -10,6 +10,7 @@
 // side marker.
 
 #include <bit>
+#include <charconv>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -18,6 +19,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <variant>
 #include <vector>
 
 #include "common/xanadu/scalar.hpp"
@@ -39,14 +42,48 @@ using zigzag::DimVector;
 using zigzag::Posward;
 using zigzag::vortex::VortexCore;
 
+/// The number an Integer or Float literal spells, as in `1_000`, `0x10` or
+/// `2.5`, or its negative; none if it spells none in range.
+[[nodiscard]] inline std::optional<zigzag::vortex::CellValue>
+literalNumber(const Expr &expr) {
+  const bool negative = expr.kind == ExprKind::Unary && expr.text == "-" &&
+                        expr.children.size() == 1;
+  const auto &number = negative ? *expr.children.front() : expr;
+  auto digits        = number.text;
+  std::erase(digits, '_');
+  const auto read = [&](auto &value, const auto format) {
+    const auto end  = digits.data() + digits.size();
+    const auto done = std::from_chars(digits.data(), end, value, format);
+    return done.ec == std::errc{} && done.ptr == end;
+  };
+  if (number.kind == ExprKind::Float) {
+    double value{};
+    if (!read(value, std::chars_format::general)) return std::nullopt;
+    return zigzag::vortex::CellValue{negative ? -value : value};
+  }
+  if (number.kind != ExprKind::Integer) return std::nullopt;
+  const bool hex = digits.starts_with("0x") || digits.starts_with("0X");
+  digits.replace(0, hex ? 2 : 0, negative ? "-" : "");
+  std::int64_t value{};
+  if (!read(value, hex ? 16 : 10)) return std::nullopt;
+  return zigzag::vortex::CellValue{value};
+}
+
+/// Why @p expr cannot be an argument that is made before the program runs.
+[[nodiscard]] inline Diagnostic notLiteral(const Expr &expr) {
+  return {DiagnosticCode::InvalidPosition,
+          "an argument here must be a literal, not a computed value", expr.loc};
+}
+
 /// Resolves a bare identifier in term position to the arena cell holding
 /// its runtime value — the spine frame's shared-cell channel (§5.2). A
 /// `let` in an earlier +d.step segment exports name → that cell, so a
 /// host-step arg like `emit Seen{v: x}` marshals `x` as the cell itself
 /// and factValue/evalMetaArg read the value the declaring segment wrote.
-/// Returning noCell leaves the name unresolved and the identifier keeps
+/// Returning nullopt leaves the name unresolved and the identifier keeps
 /// the literal-term refusal every non-frame name gets.
-using TermIdentResolver = std::function<CellRef(std::string_view)>;
+using TermIdentResolver =
+    std::function<std::optional<CellRef>(std::string_view)>;
 
 /// The term cell for @p expr over already-marshalled @p values. Records label
 /// each argument with its field; a record that names a field twice has no
@@ -83,25 +120,22 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   // cell holding its value — the same slot later scalar segments read.
   // Unresolved names fall through to the literal-term refusal below.
   if (expr.kind == ExprKind::Identifier && resolveIdent)
-    if (const auto cell = resolveIdent(expr.text); cell != zigzag::noCell)
-      return cell;
-  const auto namedLiteral = [&](const Expr &literal) -> CellRef {
+    if (const auto cell = resolveIdent(expr.text)) return *cell;
+  const auto namedLiteral =
+      [&](const Expr &literal) -> std::expected<CellRef, Diagnostic> {
+    const auto number = literalNumber(literal);
+    if (!number &&
+        (literal.kind == ExprKind::Integer || literal.kind == ExprKind::Float))
+      return std::unexpected(notLiteral(literal));
     const auto cell = arena.makeCell(literal.text);
-    switch (literal.kind) {
-    case ExprKind::Integer:
+    if (number && literal.kind == ExprKind::Integer)
       zigzag::expectWritten(arena.setValueBits(
           cell, xanadu::ValueKind::Int64,
-          std::bit_cast<std::uint64_t>(
-              static_cast<std::int64_t>(std::stoll(literal.text)))));
-      break;
-    case ExprKind::Float:
+          std::bit_cast<std::uint64_t>(std::get<std::int64_t>(*number))));
+    else if (number)
       zigzag::expectWritten(arena.setValueBits(
           cell, xanadu::ValueKind::Double,
-          xanadu::canonicalDoubleBits(std::stod(literal.text))));
-      break;
-    default:
-      break;
-    }
+          xanadu::canonicalDoubleBits(std::get<double>(*number))));
     return cell;
   };
   switch (expr.kind) {
@@ -120,11 +154,7 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   case ExprKind::Float:
     return namedLiteral(expr);
   default:
-    return std::unexpected(Diagnostic{
-        DiagnosticCode::InvalidPosition,
-        std::format("host-step term argument does not lower: kind {}",
-                    static_cast<int>(expr.kind)),
-        expr.loc});
+    return std::unexpected(notLiteral(expr));
   }
 }
 

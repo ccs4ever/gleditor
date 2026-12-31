@@ -16,7 +16,7 @@ using zigzag::DimVector;
 std::optional<ShapeDimensions>
 findShapeDimensions(const zigzag::vortex::VortexCore &core) {
   ShapeDimensions dims;
-  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 14> names{{
+  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 15> names{{
       {&dims.marker, shapeMarkerDimension},
       {&dims.rule, viewRuleDimension},
       {&dims.kind, viewKindDimension},
@@ -29,6 +29,7 @@ findShapeDimensions(const zigzag::vortex::VortexCore &core) {
       {&dims.nested, shapeNestedDimension},
       {&dims.late, shapeLateDimension},
       {&dims.via, shapeViaDimension},
+      {&dims.fn, shapeFunctionDimension},
       {&dims.dim, dimensionEdgeDimension},
       {&dims.epoch, viewEpochDimension},
   }};
@@ -54,9 +55,16 @@ ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core) {
       .nested = core.findOrMintDimension(shapeNestedDimension),
       .late   = core.findOrMintDimension(shapeLateDimension),
       .via    = core.findOrMintDimension(shapeViaDimension),
+      .fn     = core.findOrMintDimension(shapeFunctionDimension),
       .dim    = core.findOrMintDimension(dimensionEdgeDimension),
       .epoch  = core.findOrMintDimension(viewEpochDimension),
   };
+}
+
+void markHandleWhole(zigzag::vortex::VortexCore &core, const CellRef handle) {
+  if (const auto self = core.makeReference(handle))
+    zigzag::expectWritten(
+        core.arena().link(handle, core.dims().grab, DimVector::POS, *self));
 }
 
 void recordShapeWitness(zigzag::ArenaManifold &arena,
@@ -92,8 +100,7 @@ enum class Walk : std::uint8_t { Finished, Stopped, TooDeep, Dangling };
 
 std::string depthReason(const std::size_t maxDepth) {
   // The wording the compiler uses when it refuses to write such a nest.
-  return std::format("VQL shape value exceeds maximum nesting depth {}",
-                     maxDepth);
+  return std::format("shape value exceeds maximum nesting depth {}", maxDepth);
 }
 
 /// The refusal a walk that did not finish or stop says, by name.
@@ -102,21 +109,21 @@ std::optional<std::string> walkRefusal(const Walk ended,
   if (ended == Walk::TooDeep) return depthReason(maxDepth);
   if (ended == Walk::Dangling)
     return std::string{
-        "VQL a shape nested in a handle names a cell that is no longer there: "
+        "a shape nested in a handle names a cell that is no longer there: "
         "the handle it shares was released"};
   return std::nullopt;
 }
 
 /// Calls @p visit on @p shape and on every shape nested under it, walking the
 /// rule rank and each rule's nested edge. A nested edge to a shared handle
-/// (d.vql.nested through a box) is followed only when @p followShared: a
+/// (d.vortex.nested through a box) is followed only when @p followShared: a
 /// caller that rewrites or refreshes per handle visits the shared handle on
 /// its own, so following would do it twice. @p visit answers true to stop. A
 /// rank is walked with zigzag::rank, which ends at a dead end, a self-link, a
 /// ring closing on its start or the traversal bound, so a rank of rules that
 /// loops back ends where it began. A nested edge is not a rank and has no
 /// start to come back to, so a shape that nests itself, however far round, is
-/// bounded by @p maxDepth (vql.shape.max_depth) and refused by name there
+/// bounded by @p maxDepth (vortex.shape.max_depth) and refused by name there
 /// instead of being remembered in a set: the bound is a number the owner can
 /// read, and the walk allocates nothing.
 template <class Visit>
@@ -234,9 +241,9 @@ sharedShapeBoxes(const zigzag::ArenaManifold &arena,
 }
 
 std::string shapeWitnessMissingReason(const bool outermost) {
-  return std::string{outermost ? "VQL a shape handle"
-                               : "VQL a shape nested in a handle"} +
-         " has no epoch witness: it was not made by a query of this session, "
+  return std::string{outermost ? "a shape handle"
+                               : "a shape nested in a handle"} +
+         " has no epoch witness: it was not made in this session, "
          "so whether its number still names the cell it was made with cannot "
          "be told";
 }
@@ -250,9 +257,8 @@ std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,
       arena, dims, shape,
       [&](const CellRef level) {
         const auto witness = arena.linked(level, dims.epoch, DimVector::POS);
-        const std::string what = level == shape
-                                     ? "VQL a shape handle"
-                                     : "VQL a shape nested in a handle";
+        const std::string what =
+            level == shape ? "a shape handle" : "a shape nested in a handle";
         // Absent means refuse, at every level, for a cell this arena made: a
         // witness-less inner shape under a valid outer one, or a handle copied
         // without the rank, says nothing about which cell its number named
@@ -265,9 +271,8 @@ std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,
           return true;
         case zigzag::ArenaManifold::Freshness::NoCell:
         case zigzag::ArenaManifold::Freshness::NotANumber:
-          reason =
-              "VQL a shape handle's epoch witness is not a number: it was not "
-              "made by a query of this session";
+          reason = "a shape handle's epoch witness is not a number: it was not "
+                   "made in this session";
           return true;
         case zigzag::ArenaManifold::Freshness::Released:
           reason = what + " was released and its number reused: it no longer "

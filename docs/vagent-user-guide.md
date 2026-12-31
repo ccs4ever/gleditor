@@ -10,10 +10,11 @@ The design document defines the exact contract; this guide teaches how to use it
 distinctions matter.
 
 The unified `vagent` command provides both `check` and `check-runtime`; `run` defaults to the actor
-runtime and accepts `--engine=lineage` for the single-node lineage runner. `vagent check` uses the
-bounded frontend, so successful checking there does not establish runtime compatibility. Examples in
-this guide retain their stated validation level. See the
-[implementation progress](../design/vagent-implementation.md) for this integration boundary.
+runtime and accepts `--engine=lineage` for the single-node lineage runner, the default when
+`--with`, `--library` or `--grant` names modules. `vagent check` uses the bounded frontend, so
+successful checking there does not establish runtime compatibility. Examples in this guide retain
+their stated validation level. See the [implementation progress](../design/vagent-implementation.md)
+for this integration boundary.
 
 ## Contents
 
@@ -189,9 +190,9 @@ Delimiters in VAgent are strictly and orthogonally partitioned by construct:
   function call arguments, and expression grouping. Single-element tuple patterns require a trailing
   comma: `(?a,)`, distinguishing them from parenthesized grouping.
 - **Square brackets `[...]`**: Homogeneous dynamic lists (`[1, 2, 3]`, `[Int]`), 1-based element
-  subscripting (`arr[1]`), interval slicing (`text[1..3]`), and list destructuring patterns
-  (`[?head, ...?tail]`). The ellipsis spread operator `...` avoids lexical collision with the
-  alternation operator `|`.
+  subscripting (`arr[1]`), inclusive slicing (`arr[1..3]`, `text[1..3]` for strings), and list
+  destructuring patterns (`[?head, ...?tail]`). The ellipsis spread operator `...` avoids lexical
+  collision with the alternation operator `|`.
 - **Curly braces `{...}`**: Structured records, event payloads, map literals, and procedural blocks
   (`Point { x: 3, y: 4 }`, `Move { destination: ... }`, `map { "k" => 42 }`, and
   `{ stmt1; stmt2 }`).
@@ -276,64 +277,50 @@ enclosing Move event supplies the delivery meaning. On a copy, change the last a
 **Check your reasoning.** The edit is accepted; the predicted last_x is 4. An Int cannot be
 substituted for the Point-valued destination.
 
-### Universal 1-based indexing and slicing
+### Indexing and slicing
 
-In harmony with relational logic, ISO Prolog, VQL, Vicon, and ZigZag manifold ranks (`+d.step`),
-indexing in VAgent is strictly **1-based**:
+Lists, strings and tuples count from 1. The VM's positional operations are 0-based and carry no
+from-end policy; VAgent applies its 1-based surface at the lowering boundary.
 
 ```text
-Sequence of length N:
-Elements:      [  e_1  ,  e_2  ,  e_3  , ... ,  e_N  ]
-1-Based Index:     1       2       3             N
-Reverse Index:    -N    -(N-1)  -(N-2)          -1
+List of length N:   xs[1] ... xs[N]            valid indices 1 .. N
+String of length N: s[1] ... s[N]              valid indices 1 .. N, or -N .. -1 from the tail
 ```
 
-- **Domain**: For any sequence of length $N$ (lists, strings, grids), valid element indices belong
-  to the closed integer set $\{1, 2, \dots, N\}$.
+- **Lists** are Vlog cons terms (`.`(head, tail), ending in structural `[]`). `xs[1]` is the first
+  element and `xs[N]` the last. A negative index, or one at or past the end, fails the statement;
+  scalar list indexing does not wrap. There is no append position: `xs[N + 1]` fails.
 
-- **Subscript access**: `arr[1]` accesses the first element (head); `arr[N]` accesses the final
-  element.
+- **List slices** `xs[a..b]` are 1-based and inclusive, with the same from-end wrap as strings:
+  `[10, 20, 30][1..2]` is `[10, 20]`, and `[10, 20, 30][-2..-1]` is `[20, 30]`. The slice has length
+  $b - a + 1$. When $b = a - 1$ the slice is the empty list. Any bound outside the list, or
+  $b < a - 1$, fails.
 
-- **Symmetrical negative indexing**: Negative indices count backward from the tail:
+- **Strings** keep 1-based indexing with symmetrical negative indexing:
 
   ```math
   \text{effective}(k) = \begin{cases} k & \text{if } k > 0 \\ N + 1 + k & \text{if } k < 0 \end{cases}
   ```
 
-  `arr[-1]` yields element $N$ (the last element), `arr[-2]` yields element $N-1$, and `arr[-N]`
-  yields element 1.
-
-- **Strict rejection of index 0**: Index 0 does not belong to either forward or reverse element
-  coordinates. Subscripting with a literal integer `0` (e.g. `arr[0]`, `str[0]`) triggers a fatal
-  compile-time diagnostic:
+  `s[-1]` is the last character. A literal `s[0]` is a compile-time diagnostic, since 0 is neither a
+  forward nor a reverse position:
 
   ```text
   error[E101]: 1-based indexing violation: index 0 is invalid in 1-based indexing
   ```
 
-  At run time, an index expression evaluating to `0` triggers goal failure (`#Fail`) in
-  goal-directed contexts or raises `IndexOutOfBounds` in deterministic expressions.
+  A string slice `text[a..b]` is inclusive: `text[1..3]` yields characters 1, 2 and 3, and
+  `text[2..-1]` yields from character 2 to the end. When $b = a - 1$ the slice is empty; when
+  $b < a - 1$ it fails.
 
-- **Goal-directed out-of-bounds failure**: Subscripting beyond sequence bounds ($i < -N$ or $i > N$)
-  fails goal-directed evaluation (`#Fail`), participating directly in backtracking search or
+- **Out of range** fails goal-directed evaluation (`#Fail`), taking part in backtracking search or
   recovering via `else`:
 
   ```vagent-harmonized
   let first := arr[1] else return none
   ```
 
-- **Inclusive interval slices**: Slicing uses closed inclusive intervals $[start..end]$:
-
-  ```vagent-harmonized
-  let sub := text[1..3]    // Yields characters 1, 2, and 3 (length 3)
-  let tail := text[2..-1]  // Yields from character 2 to the end
-  ```
-
-  Slice length is $L = end - start + 1$. When $end = start - 1$, an empty sequence is produced; when
-  $end < start - 1$, the slice fails (`#Fail`).
-
-- **Loop ranges**: Range iteration `for i in start..end do` iterates through inclusive values from
-  `start` to `end`.
+- **Loop ranges**: `for i in start..end do` iterates the inclusive values from `start` to `end`.
 
 ### No empty values, no sentinels
 
@@ -803,10 +790,13 @@ agent Loops {
 }
 ```
 
-After one Run, total is 8. `1 to 3` would visit the same three integers, including both endpoints. A
-bounded `let x := ![1, 2, 3]` instead takes only the first generated element. There is no `every`
-loop, `break`, or `next`; express early termination with a `while` condition or split work into
-goals.
+After one Run, total is 8: `vagent run loops.vagent --send Run` shows it. `1 to 3` would visit the
+same three integers, including both endpoints. `[4, 5][1]` is 4 and `[4, 5][2]` is 5, counting from
+1 like strings and tuples, and an index past the end fails the statement. A list holds numbers,
+strings or lists of them; a local, a parameter or a result can be a list, and `vagent run` does not
+yet keep one in a field. A bounded `let x := ![1, 2, 3]` instead takes only the first generated
+element, which `vagent run` does not compile yet. There is no `every` loop, `break`, or `next`;
+express early termination with a `while` condition or split work into goals.
 
 An ordinary `def` call returns within the same turn. Its last expression gives its value; an
 explicit bounded `return` can exit early. Preconditions and postconditions are pure:
@@ -832,6 +822,34 @@ Set with value 9 stores 5. Set with value -2 fails the precondition and leaves t
 unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
 language exception that stops the actor. Since `store` writes a field, it is not callable from a
 pure condition or an answer. The purity restriction follows calls transitively.
+
+### Values computed only when they are used
+
+`lazy e` puts off a pure expression until something reads it, and then keeps the answer. A local or
+a `def` parameter holds one with the type `Lazy<T>`:
+
+```vagent
+agent Chooser {
+  def slow(n: Int): Int { if n == 0 then 0 else slow(n - 1) }
+  def choose(first: Int, a: Lazy<Int>, b: Lazy<Int>): Int {
+    if first == 1 then a else b
+  }
+  def quick(): Int { choose(1, lazy 6 * 7, lazy slow(1000)) }
+}
+```
+
+`quick` gives 42 and `slow` never runs. `choose` takes an Int, not a truth value: the caller says
+which branch it wants with 1 or 0. Reading `a` where an `Int` is expected evaluates it; passing it
+on to another `Lazy<Int>` does not. An ordinary value may be given where a `Lazy<T>` is asked for.
+`force e` evaluates a value completely, with everything inside it.
+
+`Lazy<T>` is for locals and `def` parameters only. A field, an event, a belief or a message holds a
+value, so storing one evaluates it first. The expression must be pure, by the same rule that a
+condition follows, and it uses the values its names had where `lazy` is written. If it fails, the
+expression that reads it fails.
+
+A list that comes from another language, such as a VLACE list, is evaluated as far as it is read:
+`xs[4]` computes five elements, and `for x in xs do` one for each turn.
 
 ### String scanning
 
@@ -1489,10 +1507,12 @@ agent Scaling {
 }
 ```
 
-The fields become 4 and 6. Installing Triple removes the conflicting Double skill first. A skill can
-implement several capacities, with one shared field frame; replacement removes the conflicting skill
-whole rather than splitting its capacities. Uninstalling does not resurrect an earlier skill. A
-skill may use other capacities and has `on install`/`on uninstall` lifecycle blocks.
+The fields become 4 and 6. `vagent run` compiles a skill's method only with its capacity in front
+and as a statement of its own, `first := Scale.adjust(2)`; it refuses the shorter call above.
+Installing Triple removes the conflicting Double skill first. A skill can implement several
+capacities, with one shared field frame; replacement removes the conflicting skill whole rather than
+splitting its capacities. Uninstalling does not resurrect an earlier skill. A skill may use other
+capacities and has `on install`/`on uninstall` lifecycle blocks.
 
 An effect method is different from these ordinary calls:
 
@@ -1652,6 +1672,87 @@ Keep declaration signatures in one place and import their typed events, predicat
 capacities and goals. A capacity method can be qualified when used capacities have the same method
 name. Native skill bindings use qualified names too, so host and source must agree on the artifact's
 module identity.
+
+`vagent check` and `vagent run` find the source of an imported module by `--with PATH=FILE` or
+`--library DIR`, both repeatable: `--with lib:geo=geo.vql` names one file, and `--library modules`
+finds `lib:geo` as `modules/geo` with the extension of whichever of the six Vortex languages it is
+written in. An agent calls such a module's exports by name, wherever they are written, and a module
+written in VAgent has to open with the `module` line that its importers use. What such an export
+writes is printed once the turn that called it has finished, and a turn that fails prints nothing.
+An export that reads input fails the turn, since an agent is told things by events.
+
+An import may be renamed and typed: `import lib:geo (add as plus "Int Int -> Int")`. Without a
+signature of its own it takes the one its module publishes, and otherwise every argument and the
+answer is an `Int`. A list, a tuple or a constructor is a `Cell` to an agent, which it can keep and
+hand to another call; `std:term` takes one apart. `got := odd_of(4) else 9` is 9 when the call
+answers nothing. A call may stand in an `if`, where whatever the callee changed is undone once it
+has answered. The condition may also call a `def` that makes such a call, as long as the `def`
+changes nothing the agent holds.
+
+A call that takes a function is given a name, of an import or of a `def`: `twice(inc, 5)`. An agent
+can hold and call one too. Its type is written `(Int) -> Int`, with the types of the arguments in
+the parentheses:
+
+```vagent
+agent Doubler {
+  def apply(f: (Int) -> Int, x: Int): Int { f(x) }
+  def double(x: Int): Int { x + x }
+  def eight(): Int { apply(double, 4) }
+}
+```
+
+A local, a parameter and the result of a `def` may be a function; a field, an event or a message may
+not, because a function goes with the turn that made it. A condition may call one,
+`if f(x) > 5 then …`, and undoes what it changed once it has answered.
+
+A `def` that gives a field a value may be passed on too, and the field keeps it:
+
+```vagent
+agent Counter {
+  var sum: Int := 10
+  def twice(f: (Int) -> Int, x: Int): Int { f(f(x)) }
+  def add(x: Int): Int { sum := sum + x
+    sum }
+  on Initialize { twice(add, 1) }
+}
+```
+
+`twice` calls `add` two times, the second time with the answer of the first, and `sum` ends at 22.
+It does so too where `twice` is another module's, in any language: the field keeps its value even
+where the caller backtracks past the call, as text that a function printed stays printed. Only a
+turn that fails leaves the field as it was. This holds for a field that has a number or a string. A
+`def` that makes cells or gives a field a list is still refused, and so is one that changes anything
+where a condition or an answer would pass it on. A list that comes back from a call given a function
+is worked out in full, so that every change is made before the agent goes on.
+
+A function another module answers may give several answers, `(Int -> Int*)` in the import's
+signature. A call of it is the list of them, and it goes on only to an import that takes such a
+function. It is no `(Int) -> List<Int>`, which answers one list, and the checker refuses one for the
+other. The name of an import stands for whichever of the two the place wants.
+
+Shapes of `std:shape` are `Cell`s to an agent, and are written in braces:
+`holds(first, { +d.tag: "red", !d.done })` answers 1 when the shape holds and 0 otherwise. Its
+published ABI type is Bool for languages that have one; VAgent has no Bool, so the import boundary
+converts that direct answer to Int. `d.tag` alone is the dimension itself, and `-d.tag` the
+dimension taken the other way, as in `reach(first, -d.tag)`. A method's body has braces of its own
+around those of the shape it answers:
+
+```vagent
+agent Sorter {
+  def wanted(color: Str): Cell { { +d.tag: color, !d.done } }
+}
+```
+
+A shape can also say how a cell is seen. `view(first, { d.next <=> d.due, +d.late := lateness })`
+leaves `first` as it is and answers a view of it, a `Cell` too. A step along `d.next` from the view
+goes along `d.due`, and one along `d.late` calls the def `lateness` with the cell. `reach` and
+`cells"$seen/+d.next"` follow it, and so does a function of another module that is given the view.
+
+A field may start with one, `var wanted: Cell := { +d.tag: "red" }`, which the agent's first turn
+makes before anything else in it runs. A skill's field may too, and is made when the skill is
+installed.
+
+The name `d` is kept for dimensions, so no variable, parameter or method can have it.
 
 `vagent run` builds the program's module and loads it in process: it finishes, publishes and
 instantiates the module in a module-ABI context, then registers the instance's agent. It does not
@@ -2797,9 +2898,18 @@ an executing vagent binary.
 | `vagent.compact_every`       | 0 (off)        | Dead-link-run compaction, not whole-arena garbage collection; 64 turns if unset.        |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
-by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank
-appends may walk linearly. A thousand intentions or repeated large list copies can therefore cost
-more than source size suggests. Keep event payloads small and bound conversation/state growth.
+by the actor grant at at most 32 KiB. The code of the modules an agent imports does not count,
+however large they are. Lists and maps are copied when stored, and queries/rank appends may walk
+linearly. A thousand intentions or repeated large list copies can therefore cost more than source
+size suggests. Keep event payloads small and bound conversation/state growth.
+
+Module size limits. One module's closure may hold 500,000 cells (`vortex.module.max_closure_cells`;
+it was 200,000), and a module is refused past it with "the module closure exceeds N cells". A member
+`def` costs about 330 cells in a program that does not `import std:meta` and about 650 in one that
+does, because only the reflection verbs read a def's replay template, so a module of 1,000 defs fits
+either way. A VLACE function costs about 330 cells, a VQL def about 480. A VQL expression may chain
+256 terms (`vql.expression.max_depth`), and one compiled VQL module may emit 262,144 opcodes
+(`vql.contract.max_emissions`).
 
 Initial peers share one owner. The host holds the delegated key/capability issuer; an agent cannot
 sign its own unlimited child grants. Authenticate transport identities rather than trusting a name
@@ -2846,6 +2956,8 @@ trace does not claim to reconstruct whole-node timing or crash-safe exactly-once
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
 | A fallback always succeeds                       | Parenthesize alternation on the right of comparisons.                                                        |
 | A state write vanished                           | Identify whether a branch, statement, handler or whole turn failed. `:=` does not bypass outer rollback.     |
+| `vagent run` says "cannot be run yet"            | The source is valid, but the compiler has no code for the part at that line, so nothing of it is run.        |
+| `vagent run` says a body failed                  | A statement of that handler or plan failed, such as an index past a list's end, and what it did is undone.   |
 | The goal fails without trying to wait            | No applicable untried plan remained. Put an await inside a plan or design a bounded re-adoption policy.      |
 | An achievement plan ends but the goal fails      | Its `succeed when` did not hold. A plan's end is sufficient only for perform.                                |
 | A maintain restorer repeatedly fails             | Verify seeded self beliefs, real device outcomes and drop/retry policy; belief events do not reset back-off. |
@@ -2899,7 +3011,9 @@ rules in §8.1 of the design when choosing identifiers.
 | `await`, `as`, `within`                              | Wait for a fact or future event; capture the match and bound its lifetime.                                |
 | `spawn`, `image`, `self`, `parent`, `inner`, `outer` | Named actors, dynamic store image spawning, family relationships and space context.                       |
 | `yield`, `fail`, `stop`, `terminate`                 | Cooperate, fail computation, request a child's stop, or stop self.                                        |
+| `lazy`, `force`                                      | Prefix forms: put an expression off, or evaluate a value fully. Neither can name a declaration.           |
 | `code`, `splice`, `static`, `cells`                  | Prefix forms — fragment literal, compile-time substitution/eval, arena path — contextual, not bare names. |
+| `d`                                                  | `d.name` is a dimension; reserved as a name, but a record may have a field `d`.                           |
 | `run`, `reify`, `graft_*`, `learn_*`, `unlearn`      | `std:meta` special forms and mutation verbs — available only after `import std:meta`.                     |
 
 ## Initial boundaries and where to continue
@@ -2933,6 +3047,11 @@ management, and the TUI; examples below distinguish syntax checking from runtime
 | Native host sandbox                   | `vagent native seal`, `approve`, and `withdraw` manage sandboxed `.vnprog` modules.                                                                        |
 | Terminal user interface (TUI)         | `vagent tui` launches the interactive NCurses dashboard for monitoring, querying, and orchestrating agents.                                                |
 | Deferred extensions                   | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations, and shared programs remain deferred.                    |
+
+`vagent run` refuses a program with a part that has no compiled form, and names its line and column;
+so does a mesh job, and so does an import of a `def` that has none. A turn that fails says why, and
+a handler or plan body that fails is reported as undone. An import of another file needs `--with` or
+`--library` to say where it is, and gives callable exports, not declarations.
 
 ### Command line reference
 

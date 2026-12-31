@@ -154,6 +154,7 @@ enum class Card : std::uint8_t {
   Io,
   Xanadu,
   Effects,
+  Modules,
   Count,
 };
 

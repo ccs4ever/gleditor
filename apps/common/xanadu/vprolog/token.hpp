@@ -26,6 +26,7 @@ enum class TokenKind : std::uint8_t {
   FloatLiteral,   ///< e.g. 3.14159
   StringLiteral,  ///< e.g. "text"
   CellReference,  ///< e.g. #42, a cell of the arena named by number
+  Dimension,      ///< e.g. d.step, -d.step (shape_literal.hpp)
 
   // Delimiters
   OpenParen,    ///< "("
@@ -39,16 +40,26 @@ enum class TokenKind : std::uint8_t {
   Pipe,         ///< "|" (list head/tail divider)
   Semicolon,    ///< ";" (disjunction)
 
+  // What a shape literal's rules use beside a dimension
+  Colon,      ///< ":" (the value a rule links)
+  Default,    ///< "?:" (the value a rule links where there is none)
+  ColonEqual, ///< ":=" (VQL's computed dimension, refused by name)
+
   // Operators & Control
   Neck,           ///< ":-" (rule neck)
   Query,          ///< "?-" (query prompt)
   Cut,            ///< "!"
   Arrow,          ///< "->" (if-then)
+  SoftArrow,      ///< "*->" (soft if-then)
   Not,            ///< "\+" (negation by failure)
   Equal,          ///< "=" (unification)
   NotEqual,       ///< "\=" (not unifiable)
   StrictEqual,    ///< "==" (identical)
   StrictNotEqual, ///< "\==" (not identical)
+  OrderLess,      ///< "@<" (before in the standard order)
+  OrderGreater,   ///< "@>" (after)
+  OrderNotAfter,  ///< "@=<" (before or identical)
+  OrderNotBefore, ///< "@>=" (after or identical)
   Univ,           ///< "=.." (univ decomposer)
   Is,             ///< "is" (arithmetic evaluation)
   EqualArith,     ///< "=:=" (arithmetic equal)
@@ -65,6 +76,7 @@ enum class TokenKind : std::uint8_t {
   Mod,            ///< "mod"
   Rem,            ///< "rem"
   Power,          ///< "**"
+  Caret,          ///< "^" (a power, or a variable bagof/3 leaves open)
   BitAnd,         ///< "/\"
   BitOr,          ///< "\/"
   BitShiftLeft,   ///< "<<"

@@ -46,7 +46,8 @@ std::uint64_t idOf(const std::string &text) {
 struct RelationHarness {
   ArenaManifold arena;
   VortexCore core{arena};
-  xanadu::vprolog::Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  xanadu::vprolog::Compiler compiler{core, vm};
 
   std::vector<std::string> all(const std::string &query, const std::string &var,
                                std::size_t max = 100000) {

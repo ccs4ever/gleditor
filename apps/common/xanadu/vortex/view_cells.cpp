@@ -12,16 +12,9 @@ using zigzag::DimVector;
 std::optional<ViewDimensions>
 findViewDimensions(const zigzag::vortex::VortexCore &core) {
   ViewDimensions dims;
-  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 10> names{{
+  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 3> names{{
       {&dims.marker, viewMarkerDimension},
       {&dims.of, viewOfDimension},
-      {&dims.rule, viewRuleDimension},
-      {&dims.kind, viewKindDimension},
-      {&dims.to, viewToDimension},
-      {&dims.neg, viewNegDimension},
-      {&dims.bidir, viewBidirDimension},
-      {&dims.dir, viewDirDimension},
-      {&dims.base, viewBaseDimension},
       {&dims.epoch, viewEpochDimension},
   }};
   for (const auto &[slot, name] : names) {
@@ -36,13 +29,6 @@ ViewDimensions ensureViewDimensions(zigzag::vortex::VortexCore &core) {
   return ViewDimensions{
       .marker = core.findOrMintDimension(viewMarkerDimension),
       .of     = core.findOrMintDimension(viewOfDimension),
-      .rule   = core.findOrMintDimension(viewRuleDimension),
-      .kind   = core.findOrMintDimension(viewKindDimension),
-      .to     = core.findOrMintDimension(viewToDimension),
-      .neg    = core.findOrMintDimension(viewNegDimension),
-      .bidir  = core.findOrMintDimension(viewBidirDimension),
-      .dir    = core.findOrMintDimension(viewDirDimension),
-      .base   = core.findOrMintDimension(viewBaseDimension),
       .epoch  = core.findOrMintDimension(viewEpochDimension),
   };
 }
@@ -51,7 +37,7 @@ bool carriesViewMarker(const zigzag::ArenaManifold &arena, const CellRef cell) {
   if (!arena.contains(cell)) return false;
   return std::ranges::any_of(
       arena.dimensionsOf(cell), [&](const zigzag::DimLink &link) {
-        return (link.pos != zigzag::noCell || link.neg != zigzag::noCell) &&
+        return (zigzag::present(link.pos) || zigzag::present(link.neg)) &&
                arena.textOf(link.dim) == viewMarkerDimension;
       });
 }
@@ -61,16 +47,16 @@ bool carriesShapeMarker(const zigzag::ArenaManifold &arena,
   if (!arena.contains(cell)) return false;
   return std::ranges::any_of(
       arena.dimensionsOf(cell), [&](const zigzag::DimLink &link) {
-        return (link.pos != zigzag::noCell || link.neg != zigzag::noCell) &&
+        return (zigzag::present(link.pos) || zigzag::present(link.neg)) &&
                arena.textOf(link.dim) == shapeMarkerDimension;
       });
 }
 
 bool carriesForeignViewMarker(const zigzag::ArenaManifold &arena,
-                              const std::optional<ViewDimensions> &dims,
+                              const std::optional<zigzag::DimRef> marker,
                               const CellRef cell) {
   if (!carriesViewMarker(arena, cell)) return false;
-  return !dims || !arena.linked(cell, dims->marker, DimVector::POS);
+  return !marker || !arena.linked(cell, *marker, DimVector::POS);
 }
 
 std::optional<ViewEnds> viewEndsOf(const zigzag::ArenaManifold &arena,
@@ -78,13 +64,13 @@ std::optional<ViewEnds> viewEndsOf(const zigzag::ArenaManifold &arena,
                                    const CellRef cell) {
   if (!arena.contains(cell)) return std::nullopt;
   const auto sourceBox = arena.linked(cell, dims.marker, DimVector::POS);
-  const auto viewBox   = arena.linked(cell, dims.of, DimVector::POS);
-  if (!sourceBox || !viewBox) return std::nullopt;
+  const auto shapeBox  = arena.linked(cell, dims.of, DimVector::POS);
+  if (!sourceBox || !shapeBox) return std::nullopt;
   const auto source = arena.handleTarget(*sourceBox);
-  const auto view   = arena.handleTarget(*viewBox);
-  if (!source || !view || !arena.contains(*source) || !arena.contains(*view))
+  const auto shape  = arena.handleTarget(*shapeBox);
+  if (!source || !shape || !arena.contains(*source) || !arena.contains(*shape))
     return std::nullopt;
-  return ViewEnds{.source = *source, .view = *view};
+  return ViewEnds{.source = *source, .shape = *shape};
 }
 
 } // namespace zigzag::vortex
@@ -100,7 +86,7 @@ void recordViewWitnesses(zigzag::ArenaManifold &arena,
     const auto ends = viewEndsOf(arena, dims, cell);
     if (!ends) continue;
     CellRef previous = cell;
-    for (const CellRef named : {ends->source, ends->view}) {
+    for (const CellRef named : {ends->source, ends->shape}) {
       const auto witness = arena.mintWitness(named);
       if (!witness) break;
       zigzag::expectWritten(arena.link(previous, dims.epoch, false, *witness));
@@ -120,7 +106,7 @@ void refreshViewWitnesses(zigzag::ArenaManifold &arena,
         first ? arena.linked(*first, dims.epoch, DimVector::POS) : std::nullopt;
     if (!first || !second) continue;
     for (const auto &[witness, named] :
-         {std::pair{*first, ends->source}, std::pair{*second, ends->view}}) {
+         {std::pair{*first, ends->source}, std::pair{*second, ends->shape}}) {
       arena.refreshWitness(witness, named);
     }
   }
@@ -134,17 +120,28 @@ bool viewHandleIsFresh(const zigzag::ArenaManifold &arena,
       first ? arena.linked(*first, dims.epoch, DimVector::POS) : std::nullopt;
   using Freshness = zigzag::ArenaManifold::Freshness;
   return arena.freshness(ends.source, first) == Freshness::Fresh &&
-         arena.freshness(ends.view, second) == Freshness::Fresh;
+         arena.freshness(ends.shape, second) == Freshness::Fresh;
+}
+
+CellRef viewedCell(const VortexCore &core, CellRef cell) {
+  const auto dims = findViewDimensions(core);
+  if (!dims) return cell;
+  // A view is made over a cell that is there already, so the walk ends.
+  while (const auto ends = viewEndsOf(core.arena(), *dims, cell)) {
+    if (!viewHandleIsFresh(core.arena(), *dims, cell, *ends)) break;
+    cell = ends->source;
+  }
+  return cell;
 }
 
 std::string viewWitnessMissingReason() {
-  return "VQL a dynamic view handle has no valid epoch witness: it was not "
-         "made by a query of this session, so whether its source and view "
+  return "a dynamic view handle has no valid epoch witness: it was not "
+         "made in this session, so whether its source and shape "
          "numbers still name their cells cannot be told";
 }
 
 std::string viewNumberReusedReason(const std::string_view what) {
-  return "VQL a dynamic view handle's " + std::string{what} +
+  return "a dynamic view handle's " + std::string{what} +
          " cell was released and its number reused: the handle no longer "
          "names the cell it was made with";
 }
@@ -166,18 +163,19 @@ readDimensionEdge(const zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
                   const CellRef owner, const std::string_view what) {
   const auto damaged = [&](const std::string_view why) {
     return std::unexpected{std::format(
-        "VQL {} is damaged: {} (cell {}); it has no usable dimension edge "
-        "(d.vql.dim) and is never read by searching for its dimension by text",
+        "{} is damaged: {} (cell {}); it has no usable dimension edge "
+        "(d.vortex.dim) and is never read by searching for its dimension by "
+        "text",
         what, why, owner)};
   };
   const auto box = arena.linked(owner, edge, DimVector::POS);
-  if (!box) return damaged("it has no d.vql.dim edge");
+  if (!box) return damaged("it has no d.vortex.dim edge");
   const auto dimension = arena.handleTarget(*box);
-  if (!dimension) return damaged("its d.vql.dim edge is not a reference");
+  if (!dimension) return damaged("its d.vortex.dim edge is not a reference");
   if (!arena.contains(*dimension))
-    return damaged("its d.vql.dim edge names no cell");
+    return damaged("its d.vortex.dim edge names no cell");
   if (arena.textOf(*dimension) != arena.textOf(owner))
-    return damaged("its d.vql.dim edge names a cell of another name");
+    return damaged("its d.vortex.dim edge names a cell of another name");
   return *dimension;
 }
 

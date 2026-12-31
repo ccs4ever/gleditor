@@ -52,6 +52,50 @@ TEST(ArenaCallLimitsTest, ScratchLimitReadsAndRestoresUnlimited) {
   EXPECT_NO_THROW((void)arena.intern("ghi"));
 }
 
+TEST(ArenaCallLimitsTest, ExemptTextCountsNowhereUntilAnUndoTakesIt) {
+  ArenaManifold arena;
+  (void)arena.intern("abc");
+  const auto counted = arena.scratchBytes();
+  const auto put     = [&](const std::string_view text) {
+    const auto start = arena.scratchEnd();
+    (void)arena.intern(text);
+    arena.exemptScratch(start);
+  };
+  const auto before = arena.mark();
+  put("some code");
+  EXPECT_EQ(arena.scratchBytes(), counted);
+  EXPECT_EQ(arena.scratchEnd(), counted + 9);
+
+  // The limit is the program's alone, whatever code stands between its text.
+  arena.setScratchLimit(arena.scratchBytes() + 4);
+  EXPECT_NO_THROW((void)arena.intern("de"));
+  arena.setScratchLimit(std::nullopt);
+  const auto within = arena.mark();
+  put("more");
+  put("code");
+  arena.setScratchLimit(counted + 4);
+  EXPECT_NO_THROW((void)arena.intern("fg"));
+  EXPECT_EQ(stopOf([&] { (void)arena.intern("h"); }),
+            std::optional{std::optional{BudgetDimension::ScratchBytes}});
+
+  // An undo gives back what the text it takes counted, and no more.
+  std::ignore = arena.release(within);
+  EXPECT_EQ(arena.scratchBytes(), counted + 2);
+  std::ignore = arena.release(before);
+  EXPECT_EQ(arena.scratchBytes(), counted);
+  EXPECT_EQ(arena.scratchEnd(), counted);
+  EXPECT_NO_THROW((void)arena.intern("four"));
+  EXPECT_EQ(stopOf([&] { (void)arena.intern("h"); }),
+            std::optional{std::optional{BudgetDimension::ScratchBytes}});
+
+  // A part of what is exempt already changes nothing twice.
+  arena.setScratchLimit(std::nullopt);
+  const auto start = arena.scratchEnd();
+  (void)arena.intern("inner");
+  arena.exemptScratch(start + 2)->exemptScratch(start)->exemptScratch(start);
+  EXPECT_EQ(arena.scratchBytes(), counted + 4);
+}
+
 TEST(ArenaCallLimitsTest, SettingOneLimitLeavesTheOthersAlone) {
   ArenaManifold arena;
   arena.setExecutionLimits(1'000'000, 50, 4096);

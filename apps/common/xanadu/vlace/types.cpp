@@ -5,10 +5,12 @@
 #include "common/xanadu/vlace/types.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <functional>
 #include <initializer_list>
 #include <ranges>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -161,6 +163,7 @@ TypeChecker::TypeChecker() {
   const auto tyDim      = tycon("Dim");
   builtins_["makeText"] = Scheme{.vars = {}, .body = tyFun(tyStr(), tyCell)};
   builtins_["makeDim"]  = Scheme{.vars = {}, .body = tyFun(tyStr(), tyDim)};
+  builtins_[std::string{dimensionBuiltin}] = builtins_["makeDim"];
   builtins_["dimensionNamed"] =
       Scheme{.vars = {}, .body = tyFun(tyStr(), tyOption(tyDim))};
   builtins_["setLink"] = Scheme{
@@ -183,6 +186,33 @@ TypeChecker::TypeChecker() {
   // words :: String -> List String  -- whitespace tokenization (§7.4).
   builtins_["words"] =
       Scheme{.vars = {}, .body = tyFun(tyStr(), tyList(tyStr()))};
+
+  // The functions that read a foreign generator's answers as they come
+  // (lower_modules.cpp, lowerBoundedForm). A program's own function of the
+  // name, or the prelude's, comes before these.
+  {
+    const auto variable = [this] {
+      auto type   = std::make_shared<Ty>();
+      type->kind  = Ty::Kind::Var;
+      type->varId = nextVar_++;
+      return type;
+    };
+    const auto a  = variable();
+    const auto b  = variable();
+    const auto of = [this](const TyPtr &type) { return tyList(type); };
+    builtins_["take"] =
+        Scheme{.vars = {a->varId}, .body = tyFun(tyInt(), tyFun(of(a), of(a)))};
+    builtins_["head"] = Scheme{.vars = {a->varId}, .body = tyFun(of(a), a)};
+    builtins_["any"] =
+        Scheme{.vars = {a->varId},
+               .body = tyFun(tyFun(a, tyBool()), tyFun(of(a), tyBool()))};
+    builtins_["fold"] =
+        Scheme{.vars = {a->varId, b->varId},
+               .body = tyFun(tyFun(b, tyFun(a, b)), tyFun(b, tyFun(of(a), b)))};
+    builtins_["foldl"] = builtins_["fold"];
+    builtins_["length"] =
+        Scheme{.vars = {a->varId}, .body = tyFun(of(a), tyInt())};
+  }
 
   // Lens session gestures (vlace-lens-bridge §4). Each takes a
   // session-member cell and reports refusal as Err String inside the IO;
@@ -712,6 +742,45 @@ TypeChecker::inferRecordUpdate(const ERecordUpdate &ru, const EnvPtr &env,
   return resultTy;
 }
 
+std::optional<std::expected<TyPtr, TypeError>>
+TypeChecker::inferPredicate(const EApp &call, const EnvPtr &env) {
+  if (predicates_.empty()) return std::nullopt;
+  std::vector<const ExprNode *> args{call.arg.get()};
+  const ExprNode *head = call.fn.get();
+  while (const auto *inner = std::get_if<EApp>(&head->node)) {
+    args.push_back(inner->arg.get());
+    head = inner->fn.get();
+  }
+  const auto *var = std::get_if<EVar>(&head->node);
+  if (var == nullptr) return std::nullopt;
+  const auto found = predicates_.find(var->name);
+  if (found == predicates_.end() ||
+      std::ranges::find(found->second, args.size()) == found->second.end())
+    return std::nullopt;
+  // A name bound closer than the import is not the predicate.
+  for (const TypeEnv *x = env.get(); x != nullptr; x = x->parent.get())
+    if (x != globals_.get() && x->vars.contains(var->name)) return std::nullopt;
+  // Its import's signature types the call, where one was written; otherwise
+  // every argument and answer is of any type.
+  const auto scheme = globals_->vars.find(var->name);
+  TyPtr type        = scheme == globals_->vars.end() || found->second.size() > 1
+                          ? nullptr
+                          : prune(instantiate(scheme->second));
+  for (const auto *arg : args | std::views::reverse) {
+    const bool typed = type && type->con == "->" && type->args.size() == 2;
+    const auto *open = std::get_if<EVar>(&arg->node);
+    if (open == nullptr || open->name != openArgumentName) {
+      auto actual = infer(*arg, env);
+      if (!actual) return actual;
+      if (typed)
+        if (auto same = unify(type->args.front(), *actual, arg->loc); !same)
+          return std::unexpected(same.error());
+    }
+    if (typed) type = prune(type->args.back());
+  }
+  return type ? type : tyList(freshVar());
+}
+
 std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
                                                    const EnvPtr &env) {
   // The parser bounds nesting, but a checker can be handed a tree directly.
@@ -746,6 +815,9 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           }
           return tyInt();
         } else if constexpr (std::is_same_v<T, EVar>) {
+          if (node.name == openArgumentName)
+            return terr(CompileError::UnexpectedToken,
+                        std::string{openArgumentRefusal}, e.loc);
           if (const Scheme *s = lookup(node.name)) {
             return instantiate(*s);
           }
@@ -789,6 +861,7 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           }
           return ty;
         } else if constexpr (std::is_same_v<T, EApp>) {
+          if (auto answers = inferPredicate(node, env)) return *answers;
           auto fnTy = infer(*node.fn, env);
           if (!fnTy) return fnTy;
           auto argTy = infer(*node.arg, env);
@@ -1150,6 +1223,228 @@ TypeChecker::checkProgram(const Program &prog) {
     return renderCanonical(*t);
   }
   return std::string("()");
+}
+
+// -- Imports (OAF-23 step 3)
+// ---------------------------------------------------
+
+std::optional<zigzag::vortex::abi::Signature>
+TypeChecker::signatureOf(const std::string &name, const std::size_t arity) {
+  using zigzag::vortex::abi::SignatureType;
+  using Kind       = SignatureType::Kind;
+  const auto found = globals_->vars.find(name);
+  if (found == globals_->vars.end()) return std::nullopt;
+  std::function<SignatureType(const TyPtr &)> typeOf =
+      [&](const TyPtr &in) -> SignatureType {
+    const TyPtr type = prune(in);
+    // A type with no value of its own in another language is any value.
+    static const std::set<std::string, std::less<>> kUnnamed{
+        "Cell", "Char", "Dim", "IO", "Scalar", "Unit"};
+    if (type->kind == Ty::Kind::Var || kUnnamed.contains(type->con)) return {};
+    SignatureType out;
+    if (type->con == "Int")
+      out.kind = Kind::Int;
+    else if (type->con == "Float")
+      out.kind = Kind::Float;
+    else if (type->con == "Bool")
+      out.kind = Kind::Bool;
+    else if (type->con == "String")
+      out.kind = Kind::Str;
+    else if (type->con == "->") {
+      // Curried here, called with every argument at once by another language.
+      out.kind   = Kind::Function;
+      TyPtr rest = type;
+      for (; rest->con == "->"; rest = prune(rest->args.back()))
+        out.parts.push_back(typeOf(rest->args.front()));
+      out.parts.push_back(typeOf(rest));
+    } else if (type->con == "List" || type->con == "Tuple") {
+      out.kind = type->con == "List" ? Kind::List : Kind::Tuple;
+      for (const auto &part : type->args) out.parts.push_back(typeOf(part));
+    } else {
+      out.kind = Kind::Named;
+      out.name = type->con;
+    }
+    return out;
+  };
+  zigzag::vortex::abi::Signature out;
+  TyPtr type = prune(found->second.body);
+  for (std::size_t i = 0; i < arity; ++i) {
+    if (type->con != "->" || type->args.size() != 2) return std::nullopt;
+    out.parameters.push_back(
+        {.type = typeOf(type->args.front()), .several = false});
+    type = prune(type->args.back());
+  }
+  // The call performs an action and answers what it answers.
+  if (type->con == "IO" && type->args.size() == 1) type = type->args.front();
+  out.answer = typeOf(type);
+  return out;
+}
+
+bool TypeChecker::answersAction(const std::string &name) {
+  const auto found = globals_->vars.find(name);
+  if (found == globals_->vars.end()) return false;
+  TyPtr type = prune(found->second.body);
+  while (type->con == "->" && type->args.size() == 2)
+    type = prune(type->args.back());
+  return type->con == "IO";
+}
+
+std::optional<std::string> TypeChecker::schemeText(const std::string &name) {
+  const Scheme *scheme = nullptr;
+  if (const auto it = globals_->vars.find(name); it != globals_->vars.end())
+    scheme = &it->second;
+  else if (const auto ctor = ctors_.find(name); ctor != ctors_.end())
+    scheme = &ctor->second;
+  if (scheme == nullptr) return std::nullopt;
+  // Every variable is written by a name of its own; the reader quantifies
+  // them all, which is what a generalized top-level scheme says.
+  std::unordered_map<int, std::string> names;
+  std::function<std::string(const TyPtr &)> go =
+      [&](const TyPtr &in) -> std::string {
+    const TyPtr t = prune(in);
+    if (t->kind == Ty::Kind::Var) {
+      const auto [it, fresh] = names.try_emplace(t->varId);
+      if (fresh) it->second = "t" + std::to_string(names.size() - 1);
+      return it->second;
+    }
+    if (t->args.empty()) return t->con;
+    std::string out = "(" + t->con;
+    for (const auto &a : t->args) out += " " + go(a);
+    return out + ")";
+  };
+  return go(scheme->body);
+}
+
+std::expected<Scheme, TypeError>
+TypeChecker::parseScheme(const std::string_view text,
+                         const SourceLocation loc) {
+  std::vector<std::string_view> tokens;
+  for (std::size_t i = 0; i < text.size();) {
+    const char c = text[i];
+    if (c == ' ' || c == '\t' || c == '\n') {
+      ++i;
+    } else if (c == '(' || c == ')') {
+      tokens.push_back(text.substr(i, 1));
+      ++i;
+    } else {
+      const auto end = text.find_first_of(" \t\n()", i);
+      const auto n = end == std::string_view::npos ? text.size() - i : end - i;
+      tokens.push_back(text.substr(i, n));
+      i += n;
+    }
+  }
+  const auto bad = [&](const std::string &why) {
+    return terr(CompileError::TypeMismatch,
+                "imported type '" + std::string(text) + "' " + why, loc);
+  };
+  Scheme scheme;
+  std::unordered_map<std::string, TyPtr> vars;
+  std::size_t at = 0;
+  std::function<std::expected<TyPtr, TypeError>()> one =
+      [&]() -> std::expected<TyPtr, TypeError> {
+    if (at >= tokens.size()) return bad("ends early");
+    const auto token = tokens[at++];
+    if (token == ")") return bad("has an unmatched ')'");
+    if (token != "(") {
+      if (std::islower(static_cast<unsigned char>(token.front())) != 0) {
+        const auto [it, fresh] = vars.try_emplace(std::string(token));
+        if (fresh) {
+          it->second = freshVar();
+          scheme.vars.push_back(it->second->varId);
+        }
+        return it->second;
+      }
+      return tycon(std::string(token));
+    }
+    if (at >= tokens.size() || tokens[at] == "(" || tokens[at] == ")")
+      return bad("applies no constructor");
+    std::string con(tokens[at++]);
+    std::vector<TyPtr> args;
+    while (at < tokens.size() && tokens[at] != ")") {
+      auto arg = one();
+      if (!arg) return arg;
+      args.push_back(std::move(*arg));
+    }
+    if (at >= tokens.size()) return bad("has an unclosed '('");
+    ++at;
+    if (con == "->" && args.size() != 2)
+      return bad("applies -> to " + std::to_string(args.size()) +
+                 " types, not 2");
+    return tycon(std::move(con), std::move(args));
+  };
+  auto body = one();
+  if (!body) return std::unexpected(body.error());
+  if (at != tokens.size()) return bad("has text after its type");
+  scheme.body = std::move(*body);
+  return scheme;
+}
+
+std::expected<void, TypeError>
+TypeChecker::declareImport(const std::string &name, const std::string_view text,
+                           const SourceLocation loc) {
+  auto scheme = parseScheme(text, loc);
+  if (!scheme) return std::unexpected(scheme.error());
+  globals_->vars[name] = std::move(*scheme);
+  return {};
+}
+
+std::expected<void, TypeError> TypeChecker::declareImportedConstructor(
+    const std::string &name, const std::string_view text,
+    const std::vector<std::string> &fields, const SourceLocation loc) {
+  auto scheme = parseScheme(text, loc);
+  if (!scheme) return std::unexpected(scheme.error());
+  std::vector<TyPtr> argTys;
+  TyPtr result = scheme->body;
+  while (result->kind == Ty::Kind::Con && result->con == "->") {
+    argTys.push_back(result->args[0]);
+    result = result->args[1];
+  }
+  if (result->kind != Ty::Kind::Con)
+    return terr(CompileError::TypeMismatch,
+                "imported constructor '" + name + "' builds no data type", loc);
+  const std::string &data = result->con;
+  ctorData_[name]         = data;
+  auto &siblings          = dataCtors_[data];
+  if (std::ranges::find(siblings, name) == siblings.end())
+    siblings.push_back(name);
+  if (!fields.empty() && fields.size() == argTys.size()) {
+    recordFields_[name] = fields;
+    for (std::size_t i = 0; i < fields.size(); ++i)
+      fieldAccessors_[fields[i]] =
+          Scheme{.vars = scheme->vars, .body = tyFun(result, argTys[i])};
+  }
+  ctors_[name] = std::move(*scheme);
+  return {};
+}
+
+void TypeChecker::declareForeign(const std::string &name,
+                                 const std::size_t arity,
+                                 const bool listResult) {
+  Scheme scheme;
+  const auto var = [&] {
+    auto v = freshVar();
+    scheme.vars.push_back(v->varId);
+    return v;
+  };
+  TyPtr body = listResult ? tyList(var()) : var();
+  for (std::size_t i = 0; i < arity; ++i) body = tyFun(var(), body);
+  scheme.body          = std::move(body);
+  globals_->vars[name] = std::move(scheme);
+}
+
+void TypeChecker::declarePredicate(const std::string &name,
+                                   const std::size_t arity) {
+  auto &arities = predicates_[name];
+  if (arities.empty()) declareForeign(name, arity, true);
+  arities.push_back(arity);
+}
+
+std::expected<void, TypeError>
+TypeChecker::declareSignedPredicate(const std::string &name,
+                                    const std::size_t arity,
+                                    const std::string_view text) {
+  predicates_[name] = {arity};
+  return declareImport(name, text);
 }
 
 } // namespace xanadu::vlace

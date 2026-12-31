@@ -160,19 +160,13 @@ Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr) {
           acc = out;
         }
 
-        const auto axis = ctx.core().dims().step;
-        for (std::size_t i = 0; i + 1 < scanCells.size(); ++i) {
-          zigzag::expectWritten(ctx.core().arena().link(
-              scanCells[i], axis, DimVector::POS, scanCells[i + 1]));
-        }
-        ctx.rankAxes()[scanCells.front()] = {
-            zigzag::DirectedDim{axis, DimVector::POS}};
-        auto &dependencies = ctx.rankDependencies()[scanCells.front()];
+        const auto first = rankOfCells(ctx, scanCells, ctx.core().dims().step);
+        auto &dependencies = ctx.rankDependencies()[first];
         for (const auto cell : scanCells) {
           ctx.core().arena().consumeWork();
           mergeDependencies(dependencies, ctx.dependenciesOf(cell));
         }
-        return scanCells.front();
+        return first;
       }
     }
 

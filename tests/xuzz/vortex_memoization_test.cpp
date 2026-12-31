@@ -11,14 +11,15 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <ranges>
 #include <string>
 #include <string_view>
 
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 
 namespace zigzag::vortex {
@@ -29,7 +30,14 @@ struct Harness {
   ArenaManifold &arena = abi.arena;
   VortexCore &core     = abi.core;
   VortexVM &vm         = abi.vm;
-  VortexStdLib &stdlib = abi.stdlib;
+
+  /// How many results the memo pin @p key holds.
+  [[nodiscard]] std::size_t memoEntries(const std::string_view key) const {
+    const auto pin = core.findPin(key);
+    if (!pin) return 0;
+    return static_cast<std::size_t>(
+        std::ranges::distance(rankAfter(arena, *pin, core.dims().cache)));
+  }
 };
 
 std::string refusalFor(const OpcodeInfo &row) {
@@ -87,45 +95,6 @@ TEST(VortexMemoizationTest, ACellWithNoOpcodeKindIsRefusedWithoutAPin) {
   EXPECT_FALSE(h.vm.isMemoized(notAnOpcode));
   EXPECT_FALSE(h.core.findPin("oa-m:not-an-opcode"));
   EXPECT_EQ(h.arena.cellCount(), before);
-}
-
-TEST(VortexMemoizationTest, StdlibMemoizeRefusesBeforeCreatingAPin) {
-  Harness h;
-  const auto jump   = h.vm.mintOpcode(OpcodeKind::Jump);
-  const auto before = h.arena.cellCount();
-
-  const auto refused = h.stdlib.memoize(jump, "oa-m:stdlib-jump");
-
-  ASSERT_FALSE(refused);
-  EXPECT_NE(refused.error().find("Jump cannot be memoized"), std::string::npos)
-      << refused.error();
-  EXPECT_FALSE(h.vm.isMemoized(jump));
-  EXPECT_FALSE(h.core.findPin("oa-m:stdlib-jump"));
-  EXPECT_EQ(h.arena.cellCount(), before);
-
-  const auto add = h.vm.mintOpcode(OpcodeKind::Add);
-  const auto pin = h.stdlib.memoize(add, "oa-m:stdlib-add");
-  ASSERT_TRUE(pin);
-  EXPECT_TRUE(h.vm.isMemoized(add));
-  EXPECT_EQ(h.core.findPin("oa-m:stdlib-add"), *pin);
-}
-
-TEST(VortexMemoizationTest, ExportedStdMemoizeWrapperCannotBypassEligibility) {
-  Harness h;
-  const auto jump = h.vm.mintOpcode(OpcodeKind::Jump);
-
-  // std:memoize/memoize is a declared stdlib wrapper, not a direct route to
-  // VortexStdLib::memoize: calling it must not opt an ineligible opcode in.
-  // If the wrapper is wired to the C++ method later, that method now refuses
-  // by table eligibility before it creates the pin.
-  const auto answer =
-      h.abi.call("std:memoize", "memoize",
-                 {CellValue{CellReference{.cell = jump}},
-                  std::string{"oa-m:wrapper"}, std::int64_t{100}});
-
-  EXPECT_TRUE(answer.empty());
-  EXPECT_FALSE(h.vm.isMemoized(jump));
-  EXPECT_FALSE(h.core.findPin("oa-m:wrapper"));
 }
 
 TEST(VortexMemoizationTest, JumpControlTransferIsNotReplayedFromCache) {
@@ -273,7 +242,7 @@ TEST(VortexMemoizationTest, EligibleScalarAndStringOpsStillUseMemoHits) {
   h.vm.setCursorOpcode(trimCursor, trim);
   ASSERT_TRUE(h.vm.step(trimCursor).success);
   EXPECT_EQ(h.core.render(output), CellValue{std::string{"padded"}});
-  EXPECT_EQ(h.stdlib.memoEntryCount("oa-m:trim"), 1U);
+  EXPECT_EQ(h.memoEntries("oa-m:trim"), 1U);
 
   const auto negate = h.vm.mintOpcode(OpcodeKind::Not);
   const auto no     = h.arena.makeScalarCell(false);
@@ -288,7 +257,7 @@ TEST(VortexMemoizationTest, EligibleScalarAndStringOpsStillUseMemoHits) {
   h.vm.setCursorOpcode(notCursor, negate);
   ASSERT_TRUE(h.vm.step(notCursor).success);
   EXPECT_EQ(h.core.render(yes), CellValue{true});
-  EXPECT_EQ(h.stdlib.memoEntryCount("oa-m:not"), 1U);
+  EXPECT_EQ(h.memoEntries("oa-m:not"), 1U);
 }
 
 } // namespace

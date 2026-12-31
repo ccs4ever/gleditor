@@ -2114,8 +2114,7 @@ TEST_F(ScopedEvaluationTest, OpcodeNumbersAppendAndDecodeStable) {
   auto op = arena.makeScalarCell(
       static_cast<std::int64_t>(OpcodeKind::ScopedEvaluate));
   EXPECT_EQ(vm.getOpcodeKind(op), OpcodeKind::ScopedEvaluate);
-  auto unknown = arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ScopedEvaluate) + 1);
+  auto unknown = arena.makeScalarCell(static_cast<std::int64_t>(opcodeCount));
   EXPECT_FALSE(vm.getOpcodeKind(unknown));
 }
 

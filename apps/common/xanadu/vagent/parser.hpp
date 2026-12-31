@@ -85,6 +85,12 @@ private:
   ExprPtr operand();
   ExprPtr pattern();
   ExprPtr block();
+  struct ShapeSyntax; ///< shape_literal.hpp's Syntax over this parser
+  /// `{ … }` as an operand: a shape when it opens with a shape rule or a comma
+  /// follows its first expression, a block otherwise.
+  ExprPtr braces();
+  ExprPtr shape();
+  [[nodiscard]] bool opensShape() const;
   ExprPtr list();
   ExprPtr record(Token name);
   ExprPtr action(Token keyword);
@@ -106,6 +112,8 @@ private:
   std::size_t depth_{0};
   bool significantNewlines_{false};
   bool allowRecord_{true};
+  bool allowScan_{true};
+  ShapeRoutines literals_;
   // GoalPattern arguments follow the spec grammar where a bare identifier
   // is a nullary CtorPattern and only '?x' binds a variable; the flag
   // scopes that reading to the plan header's argument list.

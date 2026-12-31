@@ -39,7 +39,7 @@ QuotationBuilder::setRootCell(const std::optional<zigzag::CellRef> cell) {
     config_.rootLabel.clear();
     return recomputePreview();
   }
-  if (nullptr == foreignStore_ || !foreignFold_ || zigzag::noCell == *cell ||
+  if (nullptr == foreignStore_ || !foreignFold_ ||
       !foreignFold_->contains(*cell)) {
     throw std::invalid_argument("quotation root must be a cell in the store");
   }

@@ -323,7 +323,8 @@ agent MetaUser {
 TEST(EmittedShapeConformanceTest, Vicon) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  xanadu::vicon::Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  xanadu::vicon::Compiler compiler{core, vm};
   const auto before = opcodeCells(arena, compiler.vm());
   const CellRefSet beforeSet(before.begin(), before.end());
   const std::vector<std::string> sources = {
@@ -354,8 +355,8 @@ TEST(EmittedShapeConformanceTest, Vicon) {
 TEST(EmittedShapeConformanceTest, Vprolog) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
-  xanadu::vprolog::Compiler compiler{core};
   zigzag::vortex::VortexVM vm{core};
+  xanadu::vprolog::Compiler compiler{core, vm};
   zigzag::vortex::VortexStdLib stdlib{core, vm};
   const auto before = opcodeCells(arena, vm);
   const CellRefSet beforeSet(before.begin(), before.end());

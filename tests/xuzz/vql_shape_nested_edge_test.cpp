@@ -1,4 +1,4 @@
-// The d.vql.nested edge of a composed shape: a rule whose target is a held
+// The d.vortex.nested edge of a composed shape: a rule whose target is a held
 // shape handle names that handle by an Int64 box instead of copying its rules
 // (design/projects/vql-shape-dispatch-design.md section 11.4). What is pinned:
 // the cells grow linearly with the depth, the answers are the copy's, a stale
@@ -65,7 +65,7 @@ struct VQLNestedEdgeTest : testing::Test {
     (void)engine.resolveDimension("d.n");
     (void)engine.resolveDimension("d.leaf");
     engine.setShapeLimits({.reclaimTriggerCells = std::size_t{1} << 30});
-    // The first shape of a session names the d.vql.* dimensions, which keeps
+    // The first shape of a session names the shape dimensions, which keeps
     // that query's program and pins the arena below it.
     (void)engine.execute("let $warm := { +d.warm } return $warm");
     engine.clearVariables();
@@ -151,9 +151,10 @@ TEST_F(VQLNestedEdgeTest, CellsGrowLinearlyWithTheDepth) {
   for (std::size_t at = 2; at < added.size(); ++at)
     EXPECT_EQ(added[at] - added[at - 1], added[at - 1] - added[at - 2])
         << "depth " << at + 1;
-  // A level is a handle, its witness, a rule with its kind, three flags and
-  // dimension box, and the nested box: nine cells, where a copy is 15,015.
-  constexpr std::size_t cellsPerLevel = 9;
+  // A level is a handle, its field and witness, a rule with its kind, three
+  // flags and dimension box, and the nested box: ten cells, where a copy is
+  // over 15,000.
+  constexpr std::size_t cellsPerLevel = 10;
   EXPECT_LE(added[63], 64U * cellsPerLevel + cellsPerLevel);
 }
 

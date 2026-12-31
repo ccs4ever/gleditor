@@ -4,20 +4,20 @@
  *
  * Implements Section 7 of the Vortex Hyperstructural Runtime specification.
  * The standard library lives as zzstructures in the manifold off `d.stdlib`
- * with spatial symbol resolution ("std:<module>/<symbol>") and provides the
- * 7 fundamental modules:
- * 1. std:memoize    (topological caching, LRU, atomic flush, retirement)
- * 2. std:contract   (reusable precondition and postcondition assertion
- * templates)
- * 3. std:pipeline   (parameter pre/postprocessing pipelines along +d.spin)
- * 4. std:functional (map, filter, fold, zip combinators)
- * 5. std:collections (sequences/lists, associative maps, 2D matrix grids)
- * 6. std:math       (abs, min, max, clamp, gcd, lcm, pow, sqrt)
- * 7. std:string     (split, join, starts_with, ends_with, to_upper, to_lower,
- * trim)
- * 8. std:logic      (unification, terms, variables, choice points, resolution)
- * 9. std:goal       (vicon's goal-directed evaluation: generators, outcomes,
- * alternation, limitation, and the d.scan string-scanning environment)
+ * with spatial symbol resolution ("std:<module>/<symbol>"). Its modules:
+ * - std:contract   (reusable precondition templates)
+ * - std:pipeline   (parameter pre/postprocessing pipelines along +d.spin)
+ * - std:functional (map, filter, fold, zip combinators)
+ * - std:math       (abs, min, max, clamp, add, sub, mul, div, mod, neg)
+ * - std:string     (to_upper, to_lower, trim, clean)
+ * - std:logic      (unification, terms, variables, choice points, resolution)
+ * - std:term       (making and taking apart a term, as Vortex code)
+ * - std:goal       (vicon's goal-directed evaluation: generators, outcomes,
+ *   alternation, limitation, and the d.scan string-scanning environment)
+ * - sys:array, std:nav (ranks and the cursor, as Vortex code; see
+ *   vortex_stdlib_routines.cpp, which holds std:functional too)
+ * - std:zigzag, std:gc (host routines over cells and the arena)
+ * - std:shape      (shapes and paths: made, combined, tested and applied)
  */
 #ifndef COMMON_XANADU_VORTEX_STDLIB_HPP
 #define COMMON_XANADU_VORTEX_STDLIB_HPP
@@ -39,7 +39,6 @@
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
 #include <gleditor/cpp26.hpp>
@@ -62,7 +61,6 @@ inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;
 /// because no VM opcode reads it.
 inline constexpr std::string_view scanDimensionName = "d.scan";
 
-class VortexWorkerPool;
 class EpistemicOpEmitter;
 struct EpistemicSubgraph;
 namespace logic {
@@ -98,14 +96,6 @@ struct LogicSolution {
   std::unordered_map<std::string, std::string> formatted;
 };
 
-/// A grid's head plus its shape. An empty dimension has no head, but retains
-/// both requested dimensions so empty grids remain distinguishable values.
-struct GridResult {
-  std::optional<CellRef> head;
-  std::size_t rows{};
-  std::size_t cols{};
-};
-
 /// Result of running a `std:epistemic` routine via its ScopedEvaluate
 /// harness (`I4-D2` §6.2 / `ARCH-1`).
 struct EpistemicCallResult {
@@ -138,27 +128,7 @@ struct LibraryImportRefusal {
 /// written on the cell for display and for people who read the arena, never
 /// read back.
 enum class RoutineKind : std::uint8_t {
-  ArrayIota,
-  ArrayTally,
-  ArrayTake,
-  ArrayDrop,
-  ArrayReverse,
-  ZzStep,
-  ZzInsert,
-  ZzUnlink,
-  ZzLink,
-  ZzDelete,
-  ZzCloneChain,
-  ZzDuplicate,
-  NavHopHead,
-  NavHopTail,
-  NavJumpHome,
   GcSweep,
-  GoalBang,
-  GoalEvery,
-  GoalIf,
-  GoalWhile,
-  GoalUntil,
   GoalTab,
   GoalMove,
   GoalMatch,
@@ -179,28 +149,8 @@ struct RoutineRow {
   RoutineKind kind;
   std::string_view label;
 };
-inline constexpr std::array<RoutineRow, 29> kRoutineTable{{
-    {RoutineKind::ArrayIota, "#ARRAY_IOTA"},
-    {RoutineKind::ArrayTally, "#ARRAY_TALLY"},
-    {RoutineKind::ArrayTake, "#ARRAY_TAKE"},
-    {RoutineKind::ArrayDrop, "#ARRAY_DROP"},
-    {RoutineKind::ArrayReverse, "#ARRAY_REVERSE"},
-    {RoutineKind::ZzStep, "#ZZ_STEP"},
-    {RoutineKind::ZzInsert, "#ZZ_INSERT"},
-    {RoutineKind::ZzUnlink, "#ZZ_UNLINK"},
-    {RoutineKind::ZzLink, "#ZZ_LINK"},
-    {RoutineKind::ZzDelete, "#ZZ_DELETE"},
-    {RoutineKind::ZzCloneChain, "#ZZ_CLONE_CHAIN"},
-    {RoutineKind::ZzDuplicate, "#ZZ_DUPLICATE"},
-    {RoutineKind::NavHopHead, "#NAV_HOP_HEAD"},
-    {RoutineKind::NavHopTail, "#NAV_HOP_TAIL"},
-    {RoutineKind::NavJumpHome, "#NAV_JUMP_HOME"},
+inline constexpr std::array<RoutineRow, 9> kRoutineTable{{
     {RoutineKind::GcSweep, "#GC_SWEEP"},
-    {RoutineKind::GoalBang, "#GOAL_BANG"},
-    {RoutineKind::GoalEvery, "#GOAL_EVERY"},
-    {RoutineKind::GoalIf, "#GOAL_IF"},
-    {RoutineKind::GoalWhile, "#GOAL_WHILE"},
-    {RoutineKind::GoalUntil, "#GOAL_UNTIL"},
     {RoutineKind::GoalTab, "#GOAL_TAB"},
     {RoutineKind::GoalMove, "#GOAL_MOVE"},
     {RoutineKind::GoalMatch, "#GOAL_MATCH"},
@@ -306,13 +256,14 @@ public:
   // -- Host routines ----------------------------------------------------------
   /// Runs the native routine @p entry, the entry of a HostRoutine export
   /// (§6.6), over @p args: its results, NotAHostRoutine for a cell that is
-  /// no native routine, NoResult when it produced nothing (a failed goal, an
-  /// absent operand). Context::invoke is the caller: a host or a test calls
+  /// no native routine, NoResult when it produced nothing (a failed scan, an
+  /// absent operand). Only std:goal's scanning routines read an argument.
+  /// Context::invoke is the caller: a host or a test calls
   /// a routine through a module Context, which owns budgets and faults.
   /// Throws ReentrancyRefused (FaultKind::Reentrancy through faultOf) while
   /// the VM is executing a step.
   [[nodiscard]] std::expected<std::vector<CellValue>, HostRoutineRefusal>
-  runHostRoutine(CellRef entry, std::span<const CellValue> args);
+  runHostRoutine(CellRef entry, std::span<const CellValue> args = {});
 
   /// Services a `#`-labelled host operation the vagent compiler emits inline
   /// (maps, ranks, ranges, hypertime, zigzag cell access, env, io), a native
@@ -321,118 +272,49 @@ public:
   std::vector<CellValue> serviceHostOp(CellRef fnOp,
                                        const std::vector<CellValue> &args);
 
-  // -- Module 1: std:memoize --------------------------------------------------
-  /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
-  /// An opcode whose row is not memoizable is refused by name before any pin
-  /// is minted or arena state changes.
-  [[nodiscard]] std::expected<CellRef, std::string>
-  memoize(CellRef op, std::string_view cacheKey, std::size_t capacity = 100);
-  bool flushMemo(std::string_view cacheKey);
-  bool retireMemo(std::string_view cacheKey);
-  [[nodiscard]] std::size_t memoEntryCount(std::string_view cacheKey) const;
-
   // -- Module 2: std:contract -------------------------------------------------
   CellRef createRequirePositive(CellRef inParam);
   CellRef createRequireNonNegative(CellRef inParam);
-  CellRef createRequireRange(CellRef inParam, double lo, double hi);
   CellRef createRequireNonEmpty(CellRef inParam);
-  CellRef createEnsureGrowth(CellRef outParam, CellRef inParam);
 
   // -- Module 3: std:pipeline -------------------------------------------------
   CellRef createTrimPipeline();
   CellRef createToLowerPipeline();
   CellRef createToUpperPipeline();
-  CellRef createClampPipeline(double lo, double hi);
-  CellRef createParseNumPipeline();
-  CellRef createFormatCurrencyPipeline();
-
-  // -- Module 4: std:functional -----------------------------------------------
-  std::optional<CellRef>
-  map(CellRef head, DimRef inDim, DimRef outDim,
-      gleditor::cpp26::function_ref<CellValue(const CellValue &)> fn);
-
-  std::optional<CellRef>
-  filter(CellRef head, DimRef inDim, DimRef outDim,
-         gleditor::cpp26::function_ref<bool(const CellValue &)> pred);
-
-  CellValue fold(CellRef head, DimRef inDim, CellValue initial,
-                 gleditor::cpp26::function_ref<CellValue(const CellValue &,
-                                                         const CellValue &)>
-                     fn);
-
-  std::optional<CellRef> zip(CellRef headA, CellRef headB, DimRef dimA,
-                             DimRef dimB, DimRef outDim);
-
-  // -- Stage 2: data-parallel execution hook ----------------------------------
-  /// Attach a worker pool so map/filter/fold fan their per-element function
-  /// across workers when the input length reaches @p threshold. Both the pool
-  /// and threshold come from the host, which reads vortex.worker_threads and
-  /// vortex.parallel_threshold from system://settings (no magic numbers,
-  /// vortex-multithreading-study.md §3.2/§6.2). Null pool or a length below
-  /// the threshold runs serially, so the default is byte-identical to before.
-  /// Setter chains, as the engine's setters do.
-  VortexStdLib *setWorkerPool(VortexWorkerPool *pool,
-                              std::size_t threshold) noexcept {
-    workerPool_        = pool;
-    parallelThreshold_ = threshold;
-    return this;
-  }
 
   // -- Module 5: std:collections ----------------------------------------------
-  /// The head of a non-empty list; empty input names `emptyListCell()`.
+  /// The head of a non-empty list; empty input names the structural nil.
   std::optional<CellRef> createList(const std::vector<CellValue> &items,
                                     std::optional<DimRef> dim = std::nullopt);
-  /// The element sequence of either rank shape — the compiler's
-  /// container head (-grab→ e0 -step→ e1…) and the stdlib's own
-  /// element-headed chain — normalized to rendered values.
+  /// A list as VAgent holds one: a Vlog cons term (`.`(head, tail), ending in
+  /// structural nil) of a cell for each of @p items; empty input is structural
+  /// nil. The `#` host ops a VAgent program calls give this shape.
+  CellRef createTermList(const std::vector<CellValue> &items);
+  /// Whether @p cell is the structural empty list: the VM's canonical empty
+  /// cell or a `[]` term carrying the nil role marker. A bare string "[]"
+  /// is not empty.
+  [[nodiscard]] bool isEmptyList(CellRef cell) const;
+  /// Whether @p cell is a two-argument `.` cons, proper or not.
+  [[nodiscard]] bool isConsCell(CellRef cell) const;
+  /// The elements of a proper cons list ending in structural nil; nullopt for
+  /// an open or cyclic tail, or a value that is not a list. A nested list is a
+  /// reference to its term.
+  [[nodiscard]] std::optional<std::vector<CellValue>>
+  termElements(CellRef head) const;
+  /// The element sequence of any list shape: a cons term (VAgent's own, the
+  /// structural `[]` included), the compiler's container head (-grab→ e0
+  /// -step→ e1…) and the stdlib's own element-headed chain, normalized to
+  /// rendered values. An open or cyclic cons tail yields no elements.
   [[nodiscard]] std::vector<CellValue>
   rankElements(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
+  /// The values of a rank list. Structural nil has no rank; a user string
+  /// "[]" remains a one-element value.
   [[nodiscard]] std::vector<CellValue>
   listToVector(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   void pushBack(CellRef head, const CellValue &val,
                 std::optional<DimRef> dim = std::nullopt);
-  CellRef pushFront(CellRef head, const CellValue &val,
-                    std::optional<DimRef> dim = std::nullopt);
-  std::optional<CellValue> popBack(CellRef head,
-                                   std::optional<DimRef> dim = std::nullopt);
-  std::optional<CellRef> popFront(std::optional<CellRef> head,
-                                  std::optional<DimRef> dim = std::nullopt);
   [[nodiscard]] std::size_t
   listLength(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
-
-  /// The first cell and dimensions; a zero-sized grid has no head but retains
-  /// its shape in the result.
-  GridResult
-  createGrid(std::size_t rows, std::size_t cols, DimRef dRow, DimRef dCol,
-             const CellValue &initVal = static_cast<std::int64_t>(0));
-  [[nodiscard]] std::optional<CellValue> getGrid(CellRef gridRoot,
-                                                 std::size_t r, std::size_t c,
-                                                 DimRef dRow,
-                                                 DimRef dCol) const;
-  void setGrid(CellRef gridRoot, std::size_t r, std::size_t c, DimRef dRow,
-               DimRef dCol, const CellValue &val);
-
-  // -- Module 6: std:math -----------------------------------------------------
-  static CellValue mathAbs(const CellValue &x);
-  static CellValue mathMin(const CellValue &a, const CellValue &b);
-  static CellValue mathMax(const CellValue &a, const CellValue &b);
-  static CellValue mathClamp(const CellValue &x, const CellValue &lo,
-                             const CellValue &hi);
-  static std::int64_t mathGcd(std::int64_t a, std::int64_t b);
-  static std::int64_t mathLcm(std::int64_t a, std::int64_t b);
-  static double mathPow(double base, double exp);
-  static double mathSqrt(double x);
-
-  // -- Module 7: std:string ---------------------------------------------------
-  static std::string strToUpper(std::string_view s);
-  static std::string strToLower(std::string_view s);
-  static bool strStartsWith(std::string_view s, std::string_view prefix);
-  static bool strEndsWith(std::string_view s, std::string_view suffix);
-  static std::vector<std::string> strSplit(std::string_view s,
-                                           std::string_view delim);
-  static std::string strJoin(const std::vector<std::string> &parts,
-                             std::string_view delim);
-  static std::string strTrim(std::string_view s);
 
   // -- Module 8: std:logic ----------------------------------------------------
   CellRef makeVar(std::string_view name = {});
@@ -461,39 +343,6 @@ public:
     return boundStore_;
   }
 
-  [[nodiscard]] CellRef predicateEqual() const noexcept { return predEqual_; }
-  [[nodiscard]] CellRef predicateUnify() const noexcept { return predUnify_; }
-  [[nodiscard]] CellRef predicateMember() const noexcept { return predMember_; }
-  [[nodiscard]] CellRef predicateAppend() const noexcept { return predAppend_; }
-  [[nodiscard]] CellRef predicateLength() const noexcept { return predLength_; }
-  [[nodiscard]] CellRef predicateSetting() const noexcept {
-    return predSetting_;
-  }
-  [[nodiscard]] CellRef predicateSettingShape() const noexcept {
-    return predSettingShape_;
-  }
-  [[nodiscard]] CellRef predicateSettingDefault() const noexcept {
-    return predSettingDefault_;
-  }
-  [[nodiscard]] CellRef predicateCellValue() const noexcept {
-    return predCellValue_;
-  }
-  [[nodiscard]] CellRef predicateCellLink() const noexcept {
-    return predCellLink_;
-  }
-  [[nodiscard]] CellRef predicateTransclude() const noexcept {
-    return predTransclude_;
-  }
-  [[nodiscard]] CellRef predicateXanalink() const noexcept {
-    return predXanalink_;
-  }
-  [[nodiscard]] CellRef predicateCellSpan() const noexcept {
-    return predCellSpan_;
-  }
-  [[nodiscard]] CellRef predicateBridgeEdge() const noexcept {
-    return predBridgeEdge_;
-  }
-
   /// The predicate cells bootstrap() seeded, in the order the old solver tried
   /// them (equal, =, member, append, length, then the extensional builtins).
   /// Cells that bootstrap() has not made are omitted.
@@ -506,15 +355,6 @@ public:
   }
   [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
     return logicMaxCycles_;
-  }
-  /// Condition re-entries one std:goal `while` or `until` loop may make
-  /// (`vortex.goal.max_iterations`).
-  VortexStdLib *setGoalIterationBound(std::uint64_t maxIterations) noexcept {
-    goalMaxIterations_ = maxIterations;
-    return this;
-  }
-  [[nodiscard]] std::uint64_t goalIterationBound() const noexcept {
-    return goalMaxIterations_;
   }
   /// Cells one module's closure walk, and so its promotion, may copy when a
   /// module is exported (`vortex.module.max_closure_cells`).
@@ -597,26 +437,6 @@ public:
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
              std::size_t maxSolutions                  = 100);
-
-  // -- Module 9: sys:array ----------------------------------------------------
-  /// Nullopt is the valid empty array for n == 0. A supplied origin must exist.
-  std::optional<CellRef>
-  arrayIota(std::size_t n, std::optional<DimRef> dim = std::nullopt,
-            std::optional<CellRef> origin = std::nullopt);
-  /// Absence means the origin is invalid; a present vector is its extents.
-  [[nodiscard]] std::optional<std::vector<std::size_t>>
-  arrayShape(CellRef origin, std::span<const DimRef> dims) const;
-  /// Nullopt is a valid empty result when count is zero or the source rank is
-  /// empty. Invalid origins throw std::invalid_argument.
-  std::optional<CellRef> arrayTake(CellRef origin, DimRef dim,
-                                   std::size_t count);
-  std::optional<CellRef> arrayDrop(CellRef origin, DimRef dim,
-                                   std::size_t count);
-  /// Nullopt is a valid empty result for an empty source rank.
-  std::optional<CellRef> arrayReverse(CellRef origin, DimRef dim);
-  /// Absence means an invalid origin; a present zero remains a valid tally.
-  [[nodiscard]] std::optional<std::size_t> arrayTally(CellRef origin,
-                                                      DimRef dim) const;
 
   // -- Module 10: std:zigzag --------------------------------------------------
   [[nodiscard]] std::optional<CellRef> zzStep(std::optional<CellRef> cursor,
@@ -727,31 +547,6 @@ public:
   static void setView(ViewAxisBinding &axes, std::string_view dimX,
                       std::string_view dimY, std::string_view dimZ);
 
-  // -- Module 13: std:nav -----------------------------------------------------
-  std::optional<CellRef> hopHead(CellRef cursor, DimRef dim);
-  std::optional<CellRef> hopTail(CellRef cursor, DimRef dim);
-  [[nodiscard]] CellRef jumpHome() const noexcept;
-
-  // -- Bridge helpers (the std:bridge module is the host's, common/ui) -------
-  /// Returns primary document text from the store as an ephemeral cell.
-  CellRef bridgeDocText(const xanadu::Store &store);
-  /// Returns primary version string of the store as an ephemeral cell.
-  CellRef bridgeStoreVersion(const xanadu::Store &store);
-  /// Links or transcludes a Zigzag cell into a Xanadoc document span.
-  bool bridgeCellToDoc(xanadu::Store &store, CellRef cell,
-                       std::uint32_t docOffset);
-  /// Transcludes a document span into a new Zigzag cell.
-  CellRef bridgeDocToCell(xanadu::Store &store, std::uint32_t docOffset,
-                          std::uint32_t length);
-  /// Queries transcopyright royalty for a Zigzag cell.
-  static std::optional<xanadu::TranscopyrightDescriptor>
-  bridgeCellRoyalty(const xanadu::ZigzagPresentationSurface &surface,
-                    CellRef cell);
-  /// Unlocks a transcopyright-locked Zigzag cell, paying royalty via state
-  /// channel.
-  static bool bridgeCellUnlock(xanadu::ZigzagPresentationSurface &surface,
-                               CellRef cell);
-
   // -- Module 15: std:goal (vicon goal-directed evaluation) -------------------
   //
   // design/vicon-implementation.md's export table, over the suspension
@@ -766,14 +561,19 @@ public:
   /// The shared suspension point every std:goal producer's `cont` operand
   /// names by default: run() stops on it without executing, which *is*
   /// Icon's suspension.
-  [[nodiscard]] CellRef goalHaltOp() const noexcept { return goalHalt_; }
+  /// Absent until bootstrap() weaves std:goal.
+  [[nodiscard]] std::optional<CellRef> goalHaltOp() const noexcept {
+    return goalHalt_;
+  }
   /// The shared resume op: landing a suspended cursor on it backtracks into
   /// the generator's top choice point.
-  [[nodiscard]] CellRef goalFailOp() const noexcept { return goalFail_; }
+  [[nodiscard]] std::optional<CellRef> goalFailOp() const noexcept {
+    return goalFail_;
+  }
   /// The Halt a host-driven activation pushes beneath its generator's frames
   /// so a drained sequence lands on it instead of consuming choice points
   /// that are not its own.
-  [[nodiscard]] CellRef goalSentinelOp() const noexcept {
+  [[nodiscard]] std::optional<CellRef> goalSentinelOp() const noexcept {
     return goalSentinel_;
   }
 
@@ -782,27 +582,14 @@ public:
   /// cursor on produce (its `out` operand holds the result, and the cursor
   /// may be resumed); nullopt is Icon failure, not an error.
   [[nodiscard]] std::optional<CellRef>
-  goalProduce(CellRef entryOp, CellRef haltOp, std::string_view name = {});
+  goalProduce(CellRef entryOp, std::optional<CellRef> haltOp,
+              std::string_view name = {});
   /// Resume @p cursor's generator once: land it on @p failOp and run to the
   /// next produce (PC == @p haltOp). nullopt when the #Fail found nothing --
   /// the sequence ran dry.
   [[nodiscard]] std::optional<CellRef>
-  goalResume(CellRef cursor, CellRef failOp, CellRef haltOp);
-
-  /// Bounded first produce of the generator at @p entryOp: on produce the
-  /// result is read from @p outCell and the live choice points are committed
-  /// (discarded, keeping the writes); an absent @p outCell is unit (`true`),
-  /// while a present false, zero or empty text value stays present. On
-  /// exhaustion the activation is
-  /// unwound. This is section 4.4's bounded expression as a host call.
-  [[nodiscard]] std::optional<CellValue>
-  goalBoundedFirst(CellRef entryOp, std::optional<CellRef> outCell,
-                   CellRef haltOp);
-  /// Every produce of @p entryOp, collected eagerly -- the synchronous form
-  /// of `every e` (spec section 5.1); absent @p outCell produces unit (`true`).
-  /// The lazy resume-per-result form is what the vicon compiler emits inline.
-  [[nodiscard]] std::vector<CellValue>
-  goalResults(CellRef entryOp, std::optional<CellRef> outCell, CellRef haltOp);
+  goalResume(CellRef cursor, std::optional<CellRef> failOp,
+             std::optional<CellRef> haltOp);
 
   /// The operand cells bound for routine @p entryOp: the argument cells
   /// Context::invoke writes, in contract order. Empty for an unregistered op.
@@ -906,10 +693,9 @@ public:
   importModuleFromStore(const xanadu::Store &srcStore);
 
 private:
-  /// The body of runHostRoutine: what @p routine answers for @p args, empty
-  /// when it produced nothing.
+  /// The body of runHostRoutine: what @p routine answers.
   [[nodiscard]] std::vector<CellValue>
-  dispatchRoutine(RoutineKind routine, std::span<const CellValue> args);
+  dispatchRoutine(RoutineKind routine, std::span<const CellValue> args = {});
   /// The texts of the cells on @p from's rank along @p dim, after @p from.
   [[nodiscard]] std::vector<std::string> namesAfter(CellRef from,
                                                     DimRef dim) const;
@@ -920,26 +706,46 @@ private:
   CellRef copyValueCell(CellRef source);
   /// @p dim, or d.step when a list builtin was handed no dimension.
   [[nodiscard]] DimRef listDim(std::optional<DimRef> dim) const noexcept;
-  /// The cell @p r hops along @p dRow then @p c along @p dCol from the root.
-  [[nodiscard]] std::optional<CellRef> gridCell(CellRef gridRoot, std::size_t r,
-                                                std::size_t c, DimRef dRow,
-                                                DimRef dCol) const;
 
   /// Adds @p entry as export @p name of @p mod; a refusal is a defect of
   /// the installer's own tables, so it throws.
   static void exportTo(abi::ModuleInstaller &mod, std::string_view name,
                        CellRef entry);
 
+  /// The same for @p descriptor, the frame or closure descriptor of a routine
+  /// written as Vortex code (vortex_stdlib_routines.cpp), with the
+  /// @p signature it publishes (module_signature.hpp), if any.
+  static void exportFrame(abi::ModuleInstaller &mod, std::string_view name,
+                          CellRef descriptor, std::string_view signature = {});
+
   void buildMathModule(abi::ModuleInstaller &mod);
   void buildStringModule(abi::ModuleInstaller &mod);
   void buildContractModule(abi::ModuleInstaller &mod);
   void buildPipelineModule(abi::ModuleInstaller &mod);
+  void buildContractFunctions(abi::ModuleInstaller &mod);
+  void buildPipelineFunctions(abi::ModuleInstaller &mod);
   void buildMemoizeModule(abi::ModuleInstaller &mod);
+  /// A frame that applies a function to the values of a list; each module of
+  /// wrappers holds its own, named for @p path.
+  CellRef applyToList(const std::string &path);
+  /// Exports as @p name a function of @p count values that answers the
+  /// closure @p descriptor over them.
+  void exportWrapper(abi::ModuleInstaller &mod, std::string_view name,
+                     CellRef descriptor, std::size_t count);
   void buildFunctionalModule(abi::ModuleInstaller &mod);
-  void buildCollectionsModule(abi::ModuleInstaller &mod);
   void buildLogicModule(abi::ModuleInstaller &mod);
   void buildGoalModule(abi::ModuleInstaller &mod);
+  void buildGoalLoops(abi::ModuleInstaller &mod);
   void buildArrayModule(abi::ModuleInstaller &mod);
+  void buildListModule(abi::ModuleInstaller &mod);
+  void buildOrderRoutines(abi::ModuleInstaller &mod);
+  void buildTermOrder(abi::ModuleInstaller &mod);
+  /// A frame that answers the standard order of two terms, as std:logic's
+  /// compare; each module that calls it holds its own.
+  CellRef termOrder();
+  void buildKeyOrder(abi::ModuleInstaller &mod, CellRef compare);
+  void buildTermModule(abi::ModuleInstaller &mod);
+  void buildQueryModule(abi::ModuleInstaller &mod);
   void buildZigzagModule(abi::ModuleInstaller &mod);
   void buildGCModule(abi::ModuleInstaller &mod);
   void buildNavModule(abi::ModuleInstaller &mod);
@@ -971,21 +777,16 @@ private:
   /// @p node's child on d.left (left=true) or d.right.
   [[nodiscard]] std::optional<CellRef> mapChild(CellRef node, bool left) const;
   /// Rotations of the subtree rooted at @p x; @return its new root.
-  CellRef mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
-                        DimRef parentDim);
-  CellRef mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
-                         DimRef parentDim);
+  CellRef mapRotateLeft(CellRef mapRoot, CellRef x,
+                        std::optional<CellRef> parent, DimRef parentDim);
+  CellRef mapRotateRight(CellRef mapRoot, CellRef x,
+                         std::optional<CellRef> parent, DimRef parentDim);
   xanadu::Store *boundStore_{nullptr};
   std::vector<std::string> cliArgs_;
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller
   /// (the mesh evaluator's budget.maxCycles) sets it.
   std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
-  std::uint64_t goalMaxIterations_{RuntimeLimits{}.goalMaxIterations};
   std::uint32_t moduleMaxClosureCells_{RuntimeLimits{}.moduleMaxClosureCells};
-
-  // Stage 2 data-parallel hook: borrowed, not owned. Null => serial.
-  VortexWorkerPool *workerPool_{nullptr};
-  std::size_t parallelThreshold_{1024};
 
   struct RoutineBinding {
     std::vector<CellRef> inputParams;
@@ -1003,12 +804,12 @@ private:
   void registerEpistemicRoutine(std::string_view name,
                                 const EpistemicBodyBuilder &buildBody);
   struct EpistemicHarness {
-    CellRef invokeOp{noCell};
-    CellRef argsRecord{noCell};
-    CellRef destRecord{noCell};
-    CellRef destResetName{noCell};
-    CellRef pinArgs{noCell};
-    CellRef pinRoot{noCell};
+    CellRef invokeOp;
+    CellRef argsRecord;
+    CellRef destRecord;
+    CellRef destResetName;
+    CellRef pinArgs;
+    CellRef pinRoot;
     std::vector<CellRef> userArgCells;
     std::vector<std::string> userArgKinds;
     std::vector<std::string> resultFieldOrder;
@@ -1049,32 +850,33 @@ private:
   std::vector<CellRef> suppressedHostOps_;
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
-  CellRef goalHalt_{noCell};     ///< the produce-side Jump target
-  CellRef goalFail_{noCell};     ///< the resume-side backtrack entry
-  CellRef goalSentinel_{noCell}; ///< activation floor for host-driven drains
+  std::optional<CellRef> goalHalt_; ///< the produce-side Jump target
+  std::optional<CellRef> goalFail_; ///< the resume-side backtrack entry
+  std::optional<CellRef>
+      goalSentinel_; ///< activation floor for host-driven drains
 
-  CellRef predEqual_{noCell};
-  CellRef predUnify_{noCell};
-  CellRef predMember_{noCell};
-  CellRef predAppend_{noCell};
-  CellRef predLength_{noCell};
-  std::size_t bootstrapCells_{0}; ///< cell count when the constructor ended
-  bool bootstrapped_{false};      ///< bootstrap() has built the modules
-  CellRef predEval_{noCell};      ///< '$eval'/2, internal; never exported
-  CellRef predVortexFunction_{noCell};
-  CellRef predVortexModule_{noCell};
-  CellRef predVortexInstruction_{noCell};
-  CellRef predVortexContract_{noCell};
-  CellRef predVortexParam_{noCell};
-  CellRef predSetting_{noCell};
-  CellRef predSettingShape_{noCell};
-  CellRef predSettingDefault_{noCell};
-  CellRef predCellValue_{noCell};
-  CellRef predCellLink_{noCell};
-  CellRef predTransclude_{noCell};
-  CellRef predXanalink_{noCell};
-  CellRef predCellSpan_{noCell};
-  CellRef predBridgeEdge_{noCell};
+  std::optional<CellRef> predEqual_;
+  std::optional<CellRef> predUnify_;
+  std::optional<CellRef> predMember_;
+  std::optional<CellRef> predAppend_;
+  std::optional<CellRef> predLength_;
+  std::size_t bootstrapCells_{0};   ///< cell count when the constructor ended
+  bool bootstrapped_{false};        ///< bootstrap() has built the modules
+  std::optional<CellRef> predEval_; ///< '$eval'/2, internal; never exported
+  std::optional<CellRef> predVortexFunction_;
+  std::optional<CellRef> predVortexModule_;
+  std::optional<CellRef> predVortexInstruction_;
+  std::optional<CellRef> predVortexContract_;
+  std::optional<CellRef> predVortexParam_;
+  std::optional<CellRef> predSetting_;
+  std::optional<CellRef> predSettingShape_;
+  std::optional<CellRef> predSettingDefault_;
+  std::optional<CellRef> predCellValue_;
+  std::optional<CellRef> predCellLink_;
+  std::optional<CellRef> predTransclude_;
+  std::optional<CellRef> predXanalink_;
+  std::optional<CellRef> predCellSpan_;
+  std::optional<CellRef> predBridgeEdge_;
 };
 
 } // namespace zigzag::vortex

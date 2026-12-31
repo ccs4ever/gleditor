@@ -172,7 +172,12 @@ std::optional<VortexVM::LiveControl>
 VortexVM::liveControlState() const noexcept {
   if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
       !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
-      !resumeTokenIds_.empty())
+      !resumeTokenIds_.empty() ||
+      std::ranges::any_of(imageCalls_,
+                          [](const auto &entry) {
+                            return entry.second && !entry.second->empty();
+                          }) ||
+      !lazyRuns_.empty())
     return LiveControl::Control;
   const auto live = [](const auto &entry) {
     return entry.second && !entry.second->empty();
@@ -271,6 +276,8 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
   auto iteratorSlots      = renamedSet(iteratorSlots_, rename);
   auto groupIteratorSlots = renamedSet(groupIteratorSlots_, rename);
 
+  // A quiescent VM has no choice point whose release these would answer.
+  opsUnderChoice_.clear();
   opcodeMap_.swap(opcodeMap);
   memoizedOps_.swap(memoizedOps);
   cursorPC_.swap(cursorPC);

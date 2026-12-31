@@ -111,7 +111,7 @@ agent SearchCoordinator(partitions: Int) {
   on SearchQuery as q [q.space == outer] {
     believe pending(q.query_id)
     for i in 0 to partitions - 1 do
-      emit SubTask{query_id: q.query_id, partition: i, pattern: q.pattern} in inner for workers[i]
+      emit SubTask{query_id: q.query_id, partition: i, pattern: q.pattern} in inner for workers[i + 1]
   }
 
   // A duplicate delivery of one partition fails the guard and changes nothing.
@@ -638,6 +638,26 @@ TEST(VagentCheckerNames, DuplicateLocalInOneBlock) {
 TEST(VagentCheckerNames, UnknownName) {
   neg("agent A {\n  on Ping {\n    emit Ping{n: missing, tag: \"a\"}\n  }\n}\n",
       C::UnknownName, 3);
+}
+TEST(VagentCheckerPositions, LiteralZeroListIndexIsRefused) {
+  neg("agent A {\n  var xs: [Int] := [1]\n  on Ping {\n"
+      "    emit Ping{n: xs[0], tag: \"a\"}\n  }\n}\n",
+      C::InvalidPosition, 4);
+}
+TEST(VagentCheckerPositions, LiteralZeroStringIndexIsRefused) {
+  neg("agent A {\n  var s: Str := \"ab\"\n  on Ping {\n"
+      "    emit Ping{n: 1, tag: s[0]}\n  }\n}\n",
+      C::InvalidPosition, 4);
+}
+TEST(VagentCheckerPositions, LiteralZeroSliceBoundIsRefused) {
+  neg("agent A {\n  var s: Str := \"ab\"\n  on Ping {\n"
+      "    emit Ping{n: 1, tag: s[0 to 1]}\n  }\n}\n",
+      C::InvalidPosition, 4);
+}
+TEST(VagentCheckerPositions, LiteralZeroListAssignmentIsRefused) {
+  neg("agent A {\n  var xs: [Int] := [1]\n  on Ping {\n"
+      "    xs[0] := 2\n  }\n}\n",
+      C::InvalidPosition, 4);
 }
 TEST(VagentCheckerNames, DollarNamesAreReserved) {
   neg("agent A {\n  var $x: Int := 1\n}\n", C::ReservedName, 2);

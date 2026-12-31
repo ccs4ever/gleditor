@@ -490,6 +490,15 @@ appends each imported variable to the destination's rank in import order, and `e
 the promoted variables at the end of the store's rank, which is all `Vlog::isUnbound` asks of a
 variable. The change moved one installer id, `std:logic`'s, which `ModuleInstallerTest` recomputes.
 
+*Closure freshness witnesses (amended 2026-12-24, owner's choice).* A closure value's root links
+`+d.vortex.epoch` to an Int64 box of the epoch of the arena that made it, which `ApplyClosure`
+checks so a closure from a released arena is refused (`V/closure_witness.hpp`). The epoch says when
+a cell was made, not what the code is, so the digest spells such a box as the leaf `["witness"]` in
+place of its value, and `importCells` refreshes every copied witness to the destination's epoch. Two
+builds of one source therefore get one `ModuleId` across arenas, and a module imported into another
+arena runs its closures there. No installer id moved, since no installer module holds a closure; a
+VLACE module that exports a function did change id.
+
 **Where the walk stops.** Each case is decided from the reached cell alone:
 
 - `M`: the edge is emitted as `(dimension text, ±1, anchor)`. `M`'s own edges are not followed, so
@@ -724,27 +733,28 @@ are others.
 
 ### 6.6 Export and symbol kinds
 
-| Kind              | Meaning                                                   | ABI entry point                                                                                      |
-| ----------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `GraphEntry`      | Whole-program entry (an executable query or script)       | `Context::run`; always `Yielded` over the entry's outputs (§7.6); not a function                     |
-| `Routine`         | Parameterized callable                                    | `Context::invoke`                                                                                    |
-| `HostRoutine`     | In-tree native stdlib routine (the 21 `RoutineKind` rows) | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
-| `ClosureTemplate` | Code plus capture layout                                  | `Context::createCallable`, then `invoke`                                                             |
-| `Fragment`        | Dynamically invocable head                                | `RunCall`/`RunResume` in compiled code; `Context::invoke` for any descriptor the §7.6 entry supports |
-| `Generator`       | Resumable routine                                         | `Context::invoke` returning `Yielded`, then `pull`                                                   |
-| `PredicateSet`    | One `(functor, arity)` logic export                       | `Context::query`, returning a stream                                                                 |
-| `View`            | Array/view value with frontend payload                    | `Context::readExport`                                                                                |
-| `Data`            | Immutable value or table                                  | `Context::readExport`                                                                                |
-| `Initializer`     | Module-instance entry, at most one per module             | Run by `instantiate`                                                                                 |
+| Kind              | Meaning                                                | ABI entry point                                                                                      |
+| ----------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `GraphEntry`      | Whole-program entry (an executable query or script)    | `Context::run`; always `Yielded` over the entry's outputs (§7.6); not a function                     |
+| `Routine`         | Parameterized callable                                 | `Context::invoke`                                                                                    |
+| `HostRoutine`     | In-tree native stdlib routine (the `RoutineKind` rows) | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
+| `ClosureTemplate` | Code plus capture layout                               | `Context::createCallable`, then `invoke`                                                             |
+| `Fragment`        | Dynamically invocable head                             | `RunCall`/`RunResume` in compiled code; `Context::invoke` for any descriptor the §7.6 entry supports |
+| `Generator`       | Resumable routine                                      | `Context::invoke` returning `Yielded`, then `pull`                                                   |
+| `PredicateSet`    | One `(functor, arity)` logic export                    | `Context::query`, returning a stream                                                                 |
+| `View`            | Array/view value with frontend payload                 | `Context::readExport`                                                                                |
+| `Data`            | Immutable value or table                               | `Context::readExport`                                                                                |
+| `Initializer`     | Module-instance entry, at most one per module          | Run by `instantiate`                                                                                 |
 
 `SymbolKind` enumerates these kinds in table order, as an append-only ordinal (§6.2).
 
 `HostRoutine` exists so the standard library loads when package `Native` modules are refused. It
-describes the in-process routines that `VortexStdLib::call` runs in a C++ switch
-(`V/vortex_stdlib.hpp:91-130`). Its `ModuleId` input is the routine kind's identifier and the label
-table, not machine code. Only the stdlib installer, which is part of the runtime, registers them. A
-package that declares one is `FaultKind::Malformed` with `RefusalReason::MalformedPackage`.
-Third-party native code is a different thing, a reserved extension (§17).
+describes the in-process routines that `VortexStdLib::runHostRoutine` runs in C++: the collector's
+sweep and a host's acknowledged effects. Everything else the library exports is Vortex code. Its
+`ModuleId` input is the routine kind's identifier and the label table, not machine code. Only the
+stdlib installer, which is part of the runtime, registers them. A package that declares one is
+`FaultKind::Malformed` with `RefusalReason::MalformedPackage`. Third-party native code is a
+different thing, a reserved extension (§17).
 
 `GraphEntry` is for executable programs. It is not a function, and `targetLibrary` stops using it
 for a callable. There is no `Internal` visibility: a definition that is not exported is a
@@ -2223,17 +2233,21 @@ Its fallback, which drops those dimensions from the §16.1 row, is in §14.
 is the actor's lifetime fuel (applied once at spawn, `V/mesh_actor.cpp:200-204,330-334`), `maxCells`
 the cell ceiling, `maxOutputBytes` the scratch bytes (and, capped at 32768, the largest result:
 `V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:24-29`) feeds both
-fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`). `maxLiveCells` is declared and
-read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on it.
+fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`). The text of a module's code, put
+in the arena when an instance is made or a plain run's modules are made ready, counts against
+neither `maxOutputBytes`: it is held to `vortex.call.max_scratch_bytes` alone, and is left out of
+what a limit counts from then on (`ArenaManifold::exemptScratch`; amended 2026-12-25). What its
+initializers make still counts. `maxLiveCells` is declared and read nowhere (`V/mesh_actor.hpp:68`);
+this proposal does not rely on it.
 
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
 price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant
-except as that key's default. The keys follow the existing style (`vql.shape.max_rules`,
-`vortex.parallel_threshold`, `X/system_docs.hpp:277-287`).
+except as that key's default. The keys follow the existing style (`vortex.shape.max_rules`,
+`vortex.worker_threads`, `X/system_docs.hpp:277-287`).
 
 | Limit                      | Key                                    | Unit         |   Default | Price of the default                                                                            | Inherits                                                                                                                                        |
 | -------------------------- | -------------------------------------- | ------------ | --------: | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Closure cells promoted     | `vortex.module.max_closure_cells`      | cells        |    200000 | The closure walk and promotion are linear in cells; one module past it refuses                  | Larger of the two literals `V/vortex_stdlib.cpp:3566,3588`; `maxOps` counts cells, not ops (`Z/arena_manifold.hpp:387`)                         |
+| Closure cells promoted     | `vortex.module.max_closure_cells`      | cells        |    500000 | The closure walk and promotion are linear in cells; one module past it refuses                  | Larger of the two literals `V/vortex_stdlib.cpp:3566,3588`; `maxOps` counts cells, not ops (`Z/arena_manifold.hpp:387`)                         |
 | Manifest size              | `vortex.module.max_manifest_bytes`     | bytes        |   4194304 | Bounds decode before allocation                                                                 | `ValueLimits::manifestBytes`, `V/mesh_value.hpp:26`                                                                                             |
 | Descriptor records         | `vortex.module.max_descriptor_records` | records      |     65536 | Bounds preflight work per module                                                                | `ValueLimits::operations`, `V/mesh_value.hpp:28`                                                                                                |
 | Dependencies               | `vortex.module.max_dependencies`       | modules      |      1024 | Preflight is one id lookup per dependency                                                       | none; new                                                                                                                                       |
@@ -2245,7 +2259,6 @@ except as that key's default. The keys follow the existing style (`vql.shape.max
 | Root scratch bytes         | `vortex.call.max_scratch_bytes`        | bytes        |  67108864 | A call may add at most this much scratch text                                                   | `ValueLimits::payloadBytes`, `V/mesh_value.hpp:27`                                                                                              |
 | Root activation depth      | `vortex.call.max_depth`                | frames       |       128 | The existing frame depth; a `PredicateSet` call runs under the raised logic limits (above)      | `FrameLimits::maxDepth`, `V/vortex_vm.hpp:141`                                                                                                  |
 | Host call cycles           | `vortex.call.max_cycles`               | VM steps     |    100000 | A runaway routine spends at most this many steps                                                | `run`'s default, `V/vortex_vm.hpp:618`; a `PredicateSet` call defaults to `vortex.logic.max_cycles` (10'000'000, `LogicLimits`, `X/limits.hpp`) |
-| `std:goal` loop bound      | `vortex.goal.max_iterations`           | iterations   |    100000 | Bounds `while`/`repeat` condition re-entry                                                      | Literal at `V/vortex_stdlib.cpp:810`                                                                                                            |
 | Sealed mesh artifact nodes | `vortex.mesh.max_artifact_nodes`       | nodes        |       512 | Decode memory is linear in nodes; both the cell list and the instruction list are capped        | `SyntaxLimits::artifactNodes`, `V/mesh_evaluator.hpp:33-42`                                                                                     |
 
 The root fuel default is a number chosen from an existing precedent, ten times the largest per-run
@@ -3267,8 +3280,8 @@ order. Both scans therefore read the `ownModule` record with
 `varsRecord(arena, core, programRoot, "ownModule", false)` and follow its reference cell to the
 module and then to its declaration table (`ownDeclarations`, `X/vagent/module.hpp`), so a spawned or
 resumed context finds the same table. OAF-16's first step confirmed the reading: the first
-`+d.stdlib` member of a context that lowered a program is `std:memoize`, where a bare goal name does
-not resolve.
+`+d.stdlib` member of a context that lowered a program was `std:memoize` (it is `std:contract` since
+that module's removal), where a bare goal name does not resolve.
 
 `regenesisCycle` promotes the agent cell into the lineage store every cycle
 (`X/vagent/lineage.cpp:191-250`): that is the exception to "instances are never promoted" (§6.7).
@@ -3367,9 +3380,15 @@ As landed (OAF-17), the code differs from that plan in these places:
   each top-level function as a `Data` export of its global, the forced thunk over the function's
   closure, and each data constructor as a `Data` export of a constructor record (name, arity on
   `+d.values`, field names on `+d.grab` then `+d.step`) carrying a `vlace.constructor` payload, so
-  an importer tells the two apart by structure. A function is not yet callable through
-  `Context::invoke`: mapping VLACE's thunk-passing call onto the frame and closure ABI is deferred.
-  There is no `vlace.types` payload: the type checker does not read imports yet.
+  an importer tells the two apart by structure. There is no `vlace.types` payload: the type checker
+  does not read imports yet. Amended 2026-12-23 (owner's choice): a function of one or more
+  parameters is exported as its callable form, a `Generator` over a closure descriptor of a frame of
+  its own (form A) that takes each argument as a stream of one evaluated value, applies the function
+  to them, and answers a stream of the result evaluated to weak head normal form, a list as its
+  elements each so evaluated in order and any other value as one item, so other frontends and
+  `Context::invoke` call it. The function's lazy value rides on the export as a `vlace.value`
+  payload, which a VLACE importer binds as it binds `Data`, so a call between VLACE modules stays
+  lazy.
 - **A lazy value is not exported.** A zero-parameter declaration is a thunk its first force writes,
   a live thunk, and is refused as `NotExportable` (a `CompileError` appended for it).
 - **Imports resolve on the compiling core.** An `import` finds the module by exact path
@@ -3381,10 +3400,20 @@ As landed (OAF-17), the code differs from that plan in these places:
 - **The prelude is the module `std:fun`.** The first `import "std:fun"` on a core builds the prelude
   source as a module and publishes it there (`Compiler::installPrelude`); later imports find it. A
   program that does not import it does not see it.
-- **An importing module is not built yet.** The closure walk stops only at another module's module
-  cell, so a module whose code names an imported global would take the dependency's code into its
-  own closure. `moduleOf` refuses a program with an import as `NotExportable`; evaluation imports
-  work.
+- **An importing module links what it uses** (amended 2026-12-24, owner's choice of lazy shared
+  values). A module build lowers each use of an imported value, a VLACE function's `vlace.value` or
+  another module's `Data`, as a linked `LinkedValue` (extensions §9.3) whose binding the loader
+  resolves, so the module's closure holds none of the dependency's cells and the value it reads is
+  the same lazy value a plain import binds. A call of another frontend's code stays a `LinkedCall`.
+  An importing module therefore requires `ext.linked-calls`, and its code runs only where a context
+  links it: a VM with no value linker refuses the read by name.
+- **A module's constants are lazy per instance** (amended 2026-12-24). A zero-parameter VLACE
+  declaration is exported as `Data` whose definition and `vlace.value` payload are its suspended
+  template thunk, which no code forces. Every read, the module's own and an importer's, takes the
+  running instance's cell for it (`LinkedValue` with the `instance` flag); a blank cell becomes a
+  suspended thunk whose code runs the template's, so the first force memoises in the instance and
+  never writes the published module. A constant may be infinite (`nats = from 1`). A plain program
+  that imports a constant prepares a scratch instance for it before the run (`abi::plainValueLink`).
 
 ### 11.7 Vlog and `std:logic`
 
@@ -3548,10 +3577,12 @@ Shared UI and bridge modules go to `apps/common/ui/vortex_stdlib_ui.*`, installe
 The `std:xuzz` and `std:xudu` catalogs go to `apps/xuzz/`, installed by `xuzz_app` at startup
 through the public installer. As landed (OAF-8), the moved `std:nav` action list is its own module,
 `std:nav-actions`, because a second module at the `std:nav` path would replace the core one in path
-lookup (§6.7); the host still dispatches those keymap actions by name. There is no `std:xudu`
-module: its catalog held the same exports as `std:xuzz`, the digest does not read an instruction's
-display label, so both hash to one id, and one id is one module (§6.7). The keymap already reads
-every `std:xudu` action as its `std:xuzz` one (`X/system_docs.cpp`).
+lookup (§6.7); the host still dispatches those keymap actions by name. The 13 cell actions of
+`std:zigzag` (`save_store`, `insert_cell_x_pos`, ...) followed later as `std:zigzag-actions`, for
+the same reason, and `std:zigzag` keeps its seven cell routines. There is no `std:xudu` module: its
+catalog held the same exports as `std:xuzz`, the digest does not read an instruction's display
+label, so both hash to one id, and one id is one module (§6.7). The keymap already reads every
+`std:xudu` action as its `std:xuzz` one (`X/system_docs.cpp`).
 
 ## 14. Proposal Register
 
@@ -3816,7 +3847,9 @@ after both). OAF-11a landed these, and nothing else:
   (only a positive value that fits replaces a default), and the host applies the two that existing
   code reads, `vortex.call.max_cycles` (`VortexStdLib::setCallCycleBudget`, which replaces the two
   `100` literals) and `vortex.goal.max_iterations` (`VortexStdLib::setGoalIterationBound`, which
-  replaces the `100000` literal), to its primary and worker stdlibs.
+  replaces the `100000` literal), to its primary and worker stdlibs. The goal bound is gone since:
+  `std:goal`'s loops are Vortex code, so `vortex.call.max_cycles` bounds them as it bounds any
+  routine.
 - **PR-19.** `ArenaManifold::scratchLimit()`, `scratchBytes()`, `setScratchLimit`, and
   `setCellCeiling` (the renamed `setAllocationLimitForTesting`). `BudgetExhausted` carries an
   optional `BudgetDimension`; the arena's fuel, scratch, and cell stops name theirs, and the cell
@@ -3923,10 +3956,9 @@ lifecycle, instances, and the write scan. Part 1 landed these:
   `module_runtime.hpp` is the engine side: `workerOf`, `cellOf`, `symbolEntry`, and
   `installerModuleId`.
 - **Runtime and contexts.** `Runtime::create` refuses a zero limit by name and keeps the fourteen
-  settings; `createContext` builds the `WorkerContext`, applies `vortex.call.max_cycles` and
-  `vortex.goal.max_iterations` to its stdlib, runs `ContextBase::setup` and keeps the services it
-  returns, mints the module dimensions, spawns the pool of `vortex.abi.max_scope_depth` idle
-  cursors, and closes the base region.
+  settings; `createContext` builds the `WorkerContext`, applies its settings to its stdlib, runs
+  `ContextBase::setup` and keeps the services it returns, mints the module dimensions, spawns the
+  pool of `vortex.abi.max_scope_depth` idle cursors, and closes the base region.
 - **Scopes and calls.** The LIFO stack, `NotInnermost`, the per-call sentinel on the next pooled
   cursor, the cut floor around each call, `end` and the destructor's rules (an outer end unwinds the
   inner, a second end succeeds), `OpenScope` for `makeScalar` and `instantiate`, and poisoning when
@@ -4191,18 +4223,20 @@ OAF-8 landed these:
   already on the rank under another path is refused as `IdentityMismatch`. The kind follows the
   stdlib's registration: a native routine is a `HostRoutine`, a cell with wing parameters a wing
   `Routine`, anything else `Data`. `abi::installModule` is a host catalog's one call.
-- **The core stdlib.** `VortexStdLib::bootstrap` installs the 14 core modules of `kInstallerModules`
-  through installers. Of the 119 `exportSymbol` calls (the 120 counted the wrapper), 99 are
-  `exportTo` calls on them and 20 left with the UI, bridge, and application builders, whose catalogs
-  are tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds
-  every module by path and id and writes nothing. A module whose generation is already on the rank
-  (a base the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog
-  compiler makes) is not installed again: one id is one module, and the library's routines are its
-  own cells. `mintAcknowledgement` and `registerWingRoutine` are public, for a host's catalog.
-- **UI and application modules.** `std:ui`, `std:nav-actions` (the moved `std:nav` action list), and
-  `std:bridge` are `U/vortex_stdlib_ui.{hpp,cpp}`, which `VortexHost::initHostServices` installs;
-  `std:xuzz` is `apps/xuzz/xuzz_stdlib.{hpp,cpp}`, which `xuzz_app` installs on its host at startup.
-  Both objects join the `xuzz_test` link line.
+- **The core stdlib.** `VortexStdLib::bootstrap` installs the 15 core modules of `kInstallerModules`
+  through installers (`std:collections`, whose exports never answered, was removed). Of the 119
+  `exportSymbol` calls (the 120 counted the wrapper), 99 are `exportTo` calls on them and 20 left
+  with the UI, bridge, and application builders, whose catalogs are tables;
+  `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds every module by
+  path and id and writes nothing. A module whose generation is already on the rank (a base the
+  VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog and Vicon
+  compilers make on their caller's VM) is not installed again: one id is one module, and the
+  library's routines are its own cells. `mintAcknowledgement` and `registerWingRoutine` are public,
+  for a host's catalog.
+- **UI and application modules.** `std:ui`, `std:nav-actions` (the moved `std:nav` action list),
+  `std:bridge`, and since then `std:zigzag-actions` are `U/vortex_stdlib_ui.{hpp,cpp}`, which
+  `VortexHost::initHostServices` installs; `std:xuzz` is `apps/xuzz/xuzz_stdlib.{hpp,cpp}`, which
+  `xuzz_app` installs on its host at startup. Both objects join the `xuzz_test` link line.
 - **The host.** The two extra `bootstrap()` calls are gone (`bindManifold` installs once into the
   arena it replaces). The five `resolve` sites resolve the module by path and the export by its
   whole name (`VortexHost::exportedEntry`); a keymap action spelled `module/symbol` is matched
@@ -4576,7 +4610,8 @@ The code corrects this document in these places:
   `join/2` and `join/3`; the fix is OAF-32.
 - **`main` has a shell** (§11.4), and **VLACE exports are `Data`** with a `vlace.constructor`
   payload for constructors, not closure-ABI callables, and an importing VLACE module is not built
-  (§11.6).
+  (§11.6). Since 2026-12-23 a function is exported as its callable form, a `Generator` with its lazy
+  value on a `vlace.value` payload (§11.6).
 - **The Stream-port limit does not reach Vicon.** A Vicon generator uses choice points and no stream
   opcode, so a second instance's generator runs in a scope above an open stream; the stream's own
   instance refuses as `ActivationOpen`. OAF-17 hit the limit nowhere.
@@ -5001,6 +5036,7 @@ stay unfunded. A frontend may not use a reserved field, mode, or kind and expect
 | `ext.compile-time`          | A `CompileTimeEntry` symbol kind and a closed compiler environment (a base-less context under the `Isolated` profile; scalar arguments and results only)                                                                                                                                                                                                                                                                                 | Generated artifacts obey the same rules; no compile-arena cell leaks         | none beyond new `module_*` files                                                                                                    | OAF-38; designed, no register entry                                       |
 | `ext.targets`               | A module-level declaration of execution targets, verified with the sandbox profiles; `vortex.vm` and `vortex.mesh-sealed` built in                                                                                                                                                                                                                                                                                                       | Opcode ordinals checked at verify                                            | none beyond new `module_*` files                                                                                                    | OAF-37; landed e3cb6f06, no register entry                                |
 | `ext.linked-calls`          | A `LinkedCall` row whose operand is a reference cell to a dependency binding record (a portable form: the binding is resolved at link time). A link may name only the generation current at its path, never its history, and a host-held, grow-only revoked-id list refuses revoked and superseded ids by name at link time and at each call (`vortex-module-abi-extensions.md` §9). Its first compiler consumer is OAF-23 step 2 (U-Q4) | A module's code holds no cell of another module (§6.4)                       | `V/vortex_vm.{hpp,cpp}`, `V/vortex_frames.cpp`, `V/vortex_closures.cpp`, `V/opcode_*`, `X/system_docs.*`, `U/vortex_host.*` (PR-28) | OAF-23; designed, pending owner approval of PR-25, PR-28 (PR-30 optional) |
+| `ext.lazy`                  | Four rows, `Delay`, `Force`, `ForceDeep` and `UnifyLazy`, over one shape for a value that is not evaluated yet, which every front end can hold (`vortex-module-abi-extensions.md` §18)                                                                                                                                                                                                                                                   | A lazy value never leaves the arena                                          | `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`, `V/vortex_frames.cpp`                                                                |                                                                           |
 | `ext.inline-templates`      | Compiler-instantiated templates: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate (`vortex-vql-scalar-extraction.md`). Its own card, OAF-19, for niche cases; landed                                                                                                                                                                                                                   | Ordinals are append-only: the enumerators sit at 4 and 3, behind the id      | `V/opcode_table.hpp` (PR-16)                                                                                                        | OAF-19; landed 430920bb                                                   |
 
 **The design round of 2026-12-14.** It covers the seven extensions the owner named,

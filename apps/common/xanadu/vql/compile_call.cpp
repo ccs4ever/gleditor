@@ -12,6 +12,7 @@
 #include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/invocation.hpp"
+#include "common/xanadu/vql/lazy_syntax.hpp"
 
 namespace xanadu::vql {
 namespace {
@@ -203,6 +204,10 @@ VQLCompiler::compileBuiltinInvocation(const FunctionInvocation &invocation,
     return result;
   }
 
+  if (isLazyFunction(invocation.name) &&
+      !definitions_.contains(invocation.name))
+    return compileLazyCall(invocation, context);
+
   if (invocation.name != "string" || definitions_.contains(invocation.name))
     return std::nullopt;
   if (invocation.isSliceRead)
@@ -241,6 +246,7 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     else
       refuseUnboundSelf(*name);
     if (!shapeUse.consumes) refuseShapeCells(held, shapeUse.use);
+    refuseForeignViews(held);
     return held;
   }
   if (const auto *path =
@@ -259,6 +265,8 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     if (const auto builtin = compileBuiltinInvocation(**function, context))
       return {*builtin};
     const auto found = definitions_.find((*function)->name);
+    if (found == definitions_.end() && isImported((*function)->name))
+      return compileImportedCall((*function)->name, **function, context, false);
     if (found == definitions_.end()) {
       const auto &invocation = **function;
       if (isSemanticShapeBuiltin(invocation.name))
@@ -421,12 +429,6 @@ std::vector<CellRef> VQLCompiler::compileCall(
     const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
     std::optional<CellRef> context, bool ufcs, const bool entersActiveCallStack,
     const bool tailPosition) {
-  for (const ValueExpr &argument : arguments)
-    refuseViewHandleArgument(argument);
-  if (context) {
-    const std::array<CellRef, 1> contextCell{*context};
-    refuseViewHandles(contextCell, "a function call");
-  }
   const bool hasVariadic =
       !definition.params.empty() && definition.params.back().isVariadic;
   if (!hasVariadic && arguments.size() > definition.params.size())
@@ -449,6 +451,7 @@ std::vector<CellRef> VQLCompiler::compileCall(
   for (const auto &argument : arguments) {
     const bool acceptsFunctor = functorIndex < definition.params.size() &&
                                 !definition.params[functorIndex].type &&
+                                !definition.params[functorIndex].isLazy &&
                                 !definition.params[functorIndex].isVariadic &&
                                 std::holds_alternative<std::string>(
                                     definition.params[functorIndex].target);
@@ -1576,8 +1579,6 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
   for (const auto &group : typedRestGroups)
     typedRestStreams.push_back(normalizeFrameStream(group));
 
-  if (compilingFrameDefinition_)
-    frameCallees_[compilingFrameDefinitionName_].insert(definition.name);
   // A frame the call may replace has its result forwarded to its own caller,
   // so there is no result stream to clear or to bind.
   // A frame that declares a return type is replaced only by a call of a def
@@ -2201,7 +2202,71 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   finalizeNativeFrame(descriptor, spec, completedKey);
 }
 
-CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
+CellRef VQLCompiler::compileLazyCall(const FunctionInvocation &call,
+                                     const std::optional<CellRef> context) {
+  requirePositionalArguments(call);
+  if (call.args.empty())
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       call.name + "() takes one expression");
+  const auto &expression = call.args.front();
+  if (call.name == kDelayCall) {
+    // One body, run at most once per value: a closure of no arguments that
+    // carries the context the expression was written in.
+    const PathLambda body{.params = {},
+                          .body   = std::make_shared<ValueExpr>(expression)};
+    const CellRef code = compileClosureLambda(
+        body, context.has_value() ? context : ambientContext_);
+    const CellRef delay = emitOp(OpcodeKind::Delay, "#LAZY_DELAY");
+    emitInput(delay, code);
+    const CellRef made = core_.arena().makeCell();
+    emitOutput(delay, made);
+    const CellRef lazy = streamOf(std::span{&made, std::size_t{1}});
+    lazyStreams_.insert(lazy);
+    return lazy;
+  }
+
+  const CellRef held = streamOf(compileArgument(expression, context));
+  // Without a mark this is a lazy value looked at at once.
+  if (call.name == "lazy") return held;
+  if (call.name == kPassLazyCall) {
+    lazyStreams_.insert(held);
+    return held;
+  }
+  const CellRef value = emitForce(held, call.name == "force");
+  dynamicStreams_.insert(value);
+  if (call.args.size() < 2) return value;
+
+  // The declared type of a lazy parameter holds of the value, so it is
+  // checked here; one that does not match is no value, as at a call.
+  const auto *declared =
+      std::get_if<std::shared_ptr<PathLambda>>(&call.args[1].kind);
+  if (!declared || !*declared || (*declared)->params.size() != 1 ||
+      !(*declared)->params.front().type)
+    throw std::logic_error("a look at a lazy value names no type");
+  const CellRef result = emitStreamClear();
+  const CellRef matched =
+      emitContractMatch(*(*declared)->params.front().type,
+                        std::span{&value, std::size_t{1}}, true);
+  const CellRef end = mintOpcode(OpcodeKind::Nop, "#LAZY_TYPE_END");
+  const CellRef branch =
+      emitOp(OpcodeKind::BranchFalseCell, "#LAZY_TYPE_FILTER");
+  emitInput(branch, matched);
+  emitInput(branch, end);
+  emitAppendStream(result, std::span{&value, std::size_t{1}});
+  appendOpcode(end);
+  dynamicStreams_.insert(result);
+  return result;
+}
+
+CellRef VQLCompiler::streamOf(const std::span<const CellRef> cells) {
+  const CellRef stream = normalizeFrameStream(cells);
+  dynamicStreams_.insert(stream);
+  return stream;
+}
+
+CellRef
+VQLCompiler::compileClosureLambda(const PathLambda &lambda,
+                                  const std::optional<CellRef> fixedContext) {
   const auto analyzed = analyzeClosureLambdaSyntax(lambda);
   if (!analyzed) throwEligibilityError(analyzed.error());
   // The bounded walk must precede recursive type validation, including when
@@ -2479,9 +2544,6 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   if (!frameDefinitions_.emplace(key, std::move(frameState)).second)
     throw std::invalid_argument(
         "compiled VQL lambda frame is already reserved");
-  // A lambda's frame is reached from the frame that creates it.
-  if (compilingFrameDefinition_)
-    frameCallees_[compilingFrameDefinitionName_].insert(name);
   compileFrameDefinition(definition, key);
 
   std::vector<CellRef> captureSources;
@@ -2500,8 +2562,16 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
 
   std::vector<zigzag::vortex::ClosureFrameInput> frameInputs;
   frameInputs.reserve(argumentPortCount);
-  frameInputs.push_back(
-      {.source = zigzag::vortex::ClosureInputSource::Context, .index = 0});
+  if (fixedContext) {
+    frameInputs.push_back(
+        {.source = zigzag::vortex::ClosureInputSource::Capture,
+         .index  = captures.size()});
+    captureSources.push_back(
+        normalizeFrameStream(std::span{&*fixedContext, std::size_t{1}}));
+  } else {
+    frameInputs.push_back(
+        {.source = zigzag::vortex::ClosureInputSource::Context, .index = 0});
+  }
   for (std::size_t index = 0; index < captures.size(); ++index)
     frameInputs.push_back(
         {.source = zigzag::vortex::ClosureInputSource::Capture,

@@ -62,6 +62,11 @@ enum class FaultKind : std::uint8_t {
   DependentsLive,
   NonPortable,
   InitializationFailed,
+  /// A lazy value demanded itself while it was being evaluated (ext.lazy).
+  Loop,
+  /// The body of a lazy value failed where a failure has no meaning: a Force
+  /// in Trap mode (ext.lazy).
+  LazyFailed,
 };
 
 } // namespace zigzag::vortex

@@ -49,10 +49,10 @@ TEST(TailCallRowsTest, TheTwoRowsAreAppendedAndNameTheirExtension) {
             kFirstExtensionOrdinal);
   EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::TailApplyClosure),
             kFirstExtensionOrdinal + 1);
-  // The string, scanner, math and scoped-evaluation rows came after; the last
-  // of them closes the table.
-  EXPECT_EQ(opcodeCount,
-            static_cast<std::size_t>(OpcodeKind::ScopedEvaluate) + 1)
+  // The string, scanner, math and scoped-evaluation rows came after, then
+  // OAF-23's linked-call, host-request and lazy rows; the last of them closes
+  // the table.
+  EXPECT_EQ(opcodeCount, static_cast<std::size_t>(OpcodeKind::UnifyLazy) + 1)
       << "a later card appends after these; this pin moves with it";
   for (const auto kind :
        {OpcodeKind::TailInvokeFrame, OpcodeKind::TailApplyClosure}) {
@@ -370,8 +370,8 @@ EvenOdd evenOdd(Machine &m) {
 }
 
 TEST(TailCallVmTest, MutualTailCallsAlternateAtConstantDepth) {
-  for (const auto [n, even] : {std::pair{std::int64_t{100'000}, 1},
-                               std::pair{std::int64_t{100'001}, 0}}) {
+  for (const auto &[n, even] : {std::pair{std::int64_t{100'000}, 1},
+                                std::pair{std::int64_t{100'001}, 0}}) {
     Machine m;
     m.limit(1);
     const auto frames = evenOdd(m);

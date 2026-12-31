@@ -45,7 +45,7 @@ const auto namedByNothing = [](CellRef,
                                gleditor::cpp26::function_ref<void(CellRef)>) {};
 const auto anyMayMove     = [](CellRef) { return true; };
 
-TEST(VortexCellTablesTest, TheMacroDeclaresNineteenRowsInTwentyMembers) {
+TEST(VortexCellTablesTest, TheMacroDeclaresTwentyOneRowsInTwentyTwoMembers) {
   Rig rig;
   Names all, persistent, transient, restored, streamGroup, backingKeyed;
   rig.vm.forEachCellKeyedTable([&](const CellTableRow &row, const auto &) {
@@ -56,16 +56,32 @@ TEST(VortexCellTablesTest, TheMacroDeclaresNineteenRowsInTwentyMembers) {
     if (row.streamGroup) streamGroup.emplace_back(row.name);
     if (row.backingKeyed) backingKeyed.emplace_back(row.name);
   });
-  EXPECT_EQ(all.size(), 20U);
-  EXPECT_EQ(std::set<std::string>(all.begin(), all.end()).size(), 20U);
+  EXPECT_EQ(all.size(), 22U);
+  EXPECT_EQ(std::set<std::string>(all.begin(), all.end()).size(), 22U);
   EXPECT_EQ(sorted(persistent), kPersistent);
-  // Nine transient rows; the resume pair is one row in two members.
-  EXPECT_EQ(transient.size(), 10U);
-  EXPECT_EQ(restored.size(), 15U);
+  // Eleven transient rows; the resume pair is one row in two members.
+  EXPECT_EQ(transient.size(), 12U);
+  EXPECT_EQ(restored.size(), 17U);
   EXPECT_EQ(sorted(streamGroup),
             sorted({"streams_", "iterators_", "groupIterators_",
                     "groupIteratorSlots_"}));
   EXPECT_EQ(backingKeyed.size(), 9U);
+}
+
+TEST(VortexCellTablesTest, AReleasedOpsNumberIsNoInstructionAgain) {
+  // A run mints the trampolines its calls enter through. Backtracking past one
+  // gives its number back, and what is minted there next is a plain cell.
+  Rig rig;
+  const auto kept   = rig.vm.mintOpcode(OpcodeKind::Halt);
+  const auto cursor = rig.vm.spawnCursor(kept, "released op");
+  rig.vm.pushChoicePoint(cursor, kept);
+  const auto released = rig.vm.mintOpcode(OpcodeKind::Halt);
+  ASSERT_TRUE(rig.vm.hasOpcodeKind(released));
+  ASSERT_TRUE(rig.vm.backtrack(cursor));
+  EXPECT_TRUE(rig.vm.hasOpcodeKind(kept));
+  EXPECT_FALSE(rig.vm.hasOpcodeKind(released));
+  ASSERT_EQ(rig.arena.makeScalarCell(std::int64_t{7}), released);
+  EXPECT_FALSE(rig.vm.hasOpcodeKind(released));
 }
 
 TEST(VortexCellTablesTest, ForgetCellsErasesAKeyFromEveryTable) {
@@ -74,7 +90,7 @@ TEST(VortexCellTablesTest, ForgetCellsErasesAKeyFromEveryTable) {
   const auto named = rig.arena.makeCell("named");
   const auto pc    = rig.vm.mintOpcode(OpcodeKind::Halt);
   FrameTestAccess::seedEveryTable(rig.vm, key, named, pc);
-  ASSERT_EQ(FrameTestAccess::tablesHolding(rig.vm, key).size(), 20U);
+  ASSERT_EQ(FrameTestAccess::tablesHolding(rig.vm, key).size(), 21U);
 
   const std::vector<CellRef> cells{key};
   rig.vm.forgetCells(cells);

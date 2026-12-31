@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vortex/shape_frames.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -83,6 +84,8 @@ struct CompiledStatement {
 // fragment.hpp; forward-declared so the scalar API needs no
 // expand/checker includes.
 struct FragmentContext;
+struct PendingDelay;
+struct PendingFunction;
 
 // §6.1's marking inventory item — one emitter-minted int64 ref cell
 // (a wing slot, a jump/branch/choice `reference`, a ref-box, a
@@ -250,6 +253,14 @@ public:
   [[nodiscard]] std::expected<void, std::vector<Diagnostic>>
   drainStatics(FragmentContext &context);
 
+  // Finishes the bodies of the program's `lazy e` expressions, once every
+  // def they may call is emitted.
+  [[nodiscard]] std::expected<void, Diagnostic>
+  finishDelays(std::vector<PendingDelay> &delays);
+  /// Makes the function of each `def` a program names as a value.
+  [[nodiscard]] std::expected<void, Diagnostic>
+  finishFunctions(std::vector<PendingFunction> &functions);
+
   // The program-image bookkeeping §6.6's programRef record reads: ops
   // minted in mint order (the canonical post-fold positions for a
   // linearly-appended session image) plus the emission floor — the arena
@@ -264,6 +275,11 @@ public:
   // record through; only emissions inside a fragment or statement
   // image append — `static` eval residue is not program code.
   void recordProgramOp(zigzag::CellRef op) { programOps_.push_back(op); }
+  /// The frames that step through a view of a cell (shape_frames.hpp), made as
+  /// the program first needs them.
+  std::optional<zigzag::vortex::ShapeFrames> &shapeFrames() {
+    return shapeFrames_;
+  }
   void noteEmissionStart() {
     if (!imageFloorSet_) {
       imageFloor_    = core_.arena().cellCount();
@@ -272,10 +288,22 @@ public:
   }
 
 private:
+  /// The cells that code writes: every op's outputs, and the ones it writes
+  /// the content of, which have to be there.
+  struct ReachedCells {
+    std::vector<zigzag::CellRef> written;
+    std::vector<zigzag::CellRef> opened;
+  };
+  /// The cells of every op the code at @p entry can reach, through the defs it
+  /// calls as well, which it readies to run in a frame. The refusal says why
+  /// they are not known.
+  std::expected<ReachedCells, std::string> reachedCells(zigzag::CellRef entry);
+
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
   ScalarCompilerLimits limits_;
   std::vector<zigzag::CellRef> programOps_;
+  std::optional<zigzag::vortex::ShapeFrames> shapeFrames_;
   std::size_t imageFloor_{0};
   bool imageFloorSet_{false};
 };

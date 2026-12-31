@@ -49,7 +49,9 @@
 
 #include "common/ui/tui/vagent/agent_tui.hpp"
 #include "common/ui/tui/vagent/ncurses_actor.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/adapter.hpp"
@@ -58,6 +60,7 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
+#include "common/xanadu/vagent/local_run.hpp"
 #include "common/xanadu/vagent/percept_codec.hpp"
 #include "common/xanadu/vagent/runtime/checker.hpp"
 #include "common/xanadu/vagent/runtime/parser.hpp"
@@ -65,6 +68,7 @@
 #include "common/xanadu/vagent/runtime/upgrade_schema.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vortex/mesh_cli.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -109,14 +113,23 @@ bool readSource(std::string_view path, std::string &source) {
   return true;
 }
 
-bool checkFile(std::string_view path) {
+/// Builds the modules @p source imports, or says why one cannot be.
+bool provideModules(const xanadu::ProgramModules &modules,
+                    std::string_view path, const std::string &source) {
+  const auto provided = modules.provide(xanadu::ModuleLanguage::Vagent, source);
+  if (!provided) std::cerr << path << ": " << provided.error() << '\n';
+  return provided.has_value();
+}
+
+bool checkFile(std::string_view path, const xanadu::ProgramModules &modules) {
   std::string source;
-  if (!readSource(path, source)) return false;
+  if (!readSource(path, source) || !provideModules(modules, path, source))
+    return false;
 
   // The staged frontend pipeline — parse → resolve → expand → check — owns
-  // invocation order and supports metaprogramming constructs (`cells"..."`,
-  // `code"..."`, `splice`, `static`).
-  auto program = xanadu::vagent::compile(source);
+  // invocation order; expand is the seam later phases fill.
+  const auto imports = xanadu::vagent::moduleImports(modules.vm());
+  auto program       = xanadu::vagent::compile(source, {}, &imports);
   if (!program) {
     for (const auto &diagnostic : program.error()) {
       std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
@@ -133,286 +146,80 @@ bool checkFile(std::string_view path) {
 using SendSpec = xanadu::vagent::PerceptSpec;
 using xanadu::vagent::parsePercept;
 
-// The deadline sweep keys contexts by pid; MeshActorRuntime::pidKey is
-// private, so the runner renders its own (the four fields are the
-// identity, never a member index).
-std::string pidKey(const ActorPid &pid) {
-  return pid.node + ':' + pid.cursor + ':' + std::to_string(pid.epoch) + ':' +
-         std::to_string(pid.spawnSequence);
+/// The VM setup of every context the runner builds: the effective limits,
+/// then the VQL contract executor a program may need.
+std::vector<zigzag::vortex::abi::ProvidedService>
+setUpVm(const xanadu::EngineLimits &limits, zigzag::vortex::VortexVM &vm) {
+  limits.apply(vm);
+  return xanadu::vql::installContractExecutor(vm);
 }
 
 bool runLineageFile(std::string_view path, const std::vector<SendSpec> &sends,
                     std::size_t maxTurns, const xanadu::EngineLimits &limits,
-                    const std::vector<std::string> &scriptArgs) {
+                    const std::vector<std::string> &scriptArgs,
+                    const xanadu::ProgramModules &modules) {
   std::string source;
-  if (!readSource(path, source)) return false;
-
-  // compileArtifacts — not plain compile — because a code"…" literal
-  // inside a body emits through the expansion's fragment table, and
-  // runLineageFile lowers what check only reads.
-  auto artifacts = xanadu::vagent::compileArtifacts(source);
-  if (!artifacts) {
-    for (const auto &diagnostic : artifacts.error()) {
-      std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
+  if (!readSource(path, source) || !provideModules(modules, path, source))
+    return false;
+  auto run = xanadu::vagent::runLocally(
+      source,
+      {.vmSetup =
+           [&limits](zigzag::vortex::VortexVM &vm) {
+             return setUpVm(limits, vm);
+           },
+       .compileSetup =
+           [&limits, &scriptArgs](WorkerContext &compile) {
+             limits.apply(compile);
+             compile.stdlib.setArgs(scriptArgs);
+           },
+       .contextSetup =
+           [&limits, &scriptArgs](WorkerContext &context) {
+             limits.apply(context);
+             context.stdlib.setArgs(scriptArgs);
+           },
+       .imports = modules.handOut(xanadu::ModuleLanguage::Vagent, source),
+       // The adapter reads its `vagent.*` rows through the executor's
+       // setting channel; the runner's channel is the effective limits.
+       .setting = [&limits](std::string_view key) { return limits.value(key); },
+       .sends   = sends,
+       .maxTurns = maxTurns,
+       .readyPerMessage =
+           static_cast<std::size_t>(limits.vagent.readyPerMessage),
+       .turnFailed =
+           [path](const std::string_view why) {
+             std::cerr << path << ": turn failed (actor down)"
+                       << (why.empty() ? "" : ": ") << why << '\n';
+           },
+       .bodyFailed =
+           [path](const std::string_view what) {
+             std::cerr << path << ": " << what << '\n';
+           },
+       .output = [](const std::string_view text) { std::cout << text; }});
+  if (!run) {
+    for (const auto &error : run.error())
+      std::cerr << path << (error.diagnostic ? ":" : ": ") << error.detail
                 << '\n';
-    }
     return false;
   }
-
-  // mint/file → fold → pin/inject → first-resolution: the program lowers
-  // into a context over the filed vocabulary so dimension names resolve to
-  // filed cells, then the whole image promotes into the lineage.
-  xanadu::Store lineage;
-  zigzag::ArenaManifold stage;
-  auto filed = xanadu::vagent::fileDimensionVocabulary(lineage, stage, {});
-  if (!filed) {
-    std::cerr << path << ": " << filed.error() << '\n';
-    return false;
-  }
-  WorkerContext compile{&filed->fold, &lineage};
-  limits.apply(compile);
-  compile.stdlib.setArgs(scriptArgs);
-  (void)xanadu::vql::installContractExecutor(compile.vm);
-  auto image = xanadu::vagent::lowerProgram(
-      artifacts->program, compile.core, compile.vm, {}, &artifacts->expansion,
-      &artifacts->fragmentInfo);
-  if (!image) {
-    for (const auto &diagnostic : image.error()) {
-      std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
-                << '\n';
+  for (const auto &event : run->seen)
+    std::cout << path << ": saw " << event << '\n';
+  for (const auto &[key, value] : run->vars) {
+    std::cout << path << ": var " << key << " = ";
+    if (!value) {
+      std::cout << "(unset)\n";
+    } else if (const auto *b = std::get_if<bool>(&*value)) {
+      std::cout << (*b ? "true" : "false") << '\n';
+    } else if (const auto *n = std::get_if<std::int64_t>(&*value)) {
+      std::cout << *n << '\n';
+    } else if (const auto *d = std::get_if<double>(&*value)) {
+      std::cout << *d << '\n';
+    } else if (const auto *text = std::get_if<std::string>(&*value)) {
+      std::cout << '"' << *text << "\"\n";
+    } else {
+      std::cout << "(cell)\n";
     }
-    return false;
   }
-  auto seeded = xanadu::vagent::seedProgramImage(lineage, compile.arena,
-                                                 image->programRoot);
-  if (!seeded) {
-    std::cerr << path << ": " << seeded.error() << '\n';
-    return false;
-  }
-  auto fold = std::make_unique<zigzag::Manifold>(
-      lineage.rebuildManifold(seeded->version));
-
-  // A single-node runtime with a deterministic all-zero owner: everything
-  // the runner signs (spawn, loopback deliveries) carries the same
-  // fingerprint, which is what receive()'s owner check demands.
-  const std::string node{"vagent-local"};
-  zigzag::vortex::mesh::ActorOptions runtimeOptions;
-  runtimeOptions.readyPerMessage =
-      static_cast<std::size_t>(limits.vagent.readyPerMessage);
-  runtimeOptions.vmSetup = [&limits](zigzag::vortex::VortexVM &vm) {
-    limits.apply(vm);
-    return xanadu::vql::installContractExecutor(vm);
-  };
-  MeshActorRuntime runtime{node, 1, std::move(runtimeOptions)};
-  VagentAdapter adapter{xanadu::vagent::VagentExecutor{
-      [&limits](const std::string_view key) { return limits.value(key); }}};
-  const Fingerprint identity{};
-  const ActorPid client{node, "runner", 1, 1};
-
-  // The runner is the bridge between the runtime's hooks and the adapter:
-  // contexts seen in executor turns feed the deadline sweep, spawn-request
-  // outcomes queue until the requester's next turn can drain them.
-  std::map<std::string, std::pair<ActorPid, WorkerContext *>> actors;
-  std::map<
-      std::string,
-      std::vector<std::pair<ActorMessage, std::expected<ActorPid, ActorError>>>>
-      outcomes;
-
-  runtime.setAuthorizer([](const Fingerprint &, const ActorMessage &request)
-                            -> std::expected<ActorGrant, ActorError> {
-    ActorGrant grant;
-    grant.programRef      = request.programRef;
-    grant.baseRef         = "local-lineage";
-    grant.maxInstructions = 1'000'000;
-    grant.maxCells        = 1'000'000;
-    grant.maxOutputBytes  = 32'768;
-    grant.maxSolutions    = 64;
-    grant.maxMailboxBytes = 1u << 20;
-    grant.expiresAt = std::chrono::system_clock::now() + std::chrono::hours{1};
-    grant.immutable = true;
-    return grant;
-  });
-  runtime.setExecutor(
-      [&](const ActorExecution &exec,
-          WorkerContext &ctx) -> std::expected<std::string, ActorError> {
-        actors[pidKey(exec.pid)] = {exec.pid, &ctx};
-        if (auto pending = outcomes.find(pidKey(exec.pid));
-            pending != outcomes.end()) {
-          for (const auto &[request, result] : pending->second)
-            adapter.spawnOutcome(ctx, request, result);
-          outcomes.erase(pending);
-        }
-        auto result = adapter(exec, ctx);
-        if (!result) std::cerr << path << ": turn failed (actor down)\n";
-        return result;
-      });
-  runtime.setGenesisHook(
-      [&](const ActorGenesis &genesis,
-          WorkerContext &ctx) -> std::expected<void, ActorError> {
-        limits.apply(ctx);
-        ctx.stdlib.setArgs(scriptArgs);
-        if (const auto outcome = adapter.genesis(genesis, ctx); !outcome)
-          return outcome;
-        // The host's sends land once the member exists: each stages a
-        // fielded percept on +d.pending, which the pump's pendingWork
-        // sweep turns into a dispatch on a later turn. Only the root
-        // incarnation earns them — a spawned child's genesis carries the
-        // asking member's source, not the synthetic client's.
-        if (const auto member = adapter.memberForPid(ctx, genesis.pid);
-            member && genesis.request && genesis.request->source &&
-            *genesis.request->source == client)
-          for (std::size_t i = 0; i < sends.size(); ++i)
-            adapter.sendPercept(ctx, *member, sends[i].name, sends[i].fields,
-                                std::format("runner-send-{}", i));
-        return {};
-      });
-  // Member-addressed sends ride the same runtime.send the spawn arm
-  // uses — on a single node the sender loopback below turns them
-  // into real mailbox deliveries, so Moved/stop/fielded percepts
-  // exercise the full wire path.
-  adapter.setSendSender([&runtime](WorkerContext &, const ActorMessage &message)
-                            -> std::expected<void, ActorError> {
-    if (!message.target) return std::unexpected(ActorError::InvalidMessage);
-    return runtime.send(message.target->node, message);
-  });
-  runtime.setSpawnResultHook(
-      [&outcomes](const ActorMessage &request,
-                  const std::expected<ActorPid, ActorError> &result) {
-        if (request.source)
-          outcomes[pidKey(*request.source)].emplace_back(request, result);
-      });
-  runtime.setSender(
-      [&](std::string_view destination, const ActorMessage &message) -> bool {
-        if (destination != node) return false;
-        return runtime
-            .receive(identity, message,
-                     xanadu::vagent::runtime::AgentClock::system().steady(),
-                     std::chrono::system_clock::now())
-            .has_value();
-      });
-  runtime.trustNode(node, identity);
-
-  const auto wallNow = std::chrono::system_clock::now();
-  ActorMessage spawnRequest;
-  spawnRequest.type          = MessageType::ActorSpawn;
-  spawnRequest.requestId     = "spawn-1";
-  spawnRequest.source        = client;
-  spawnRequest.programRef    = "vagent:" + std::string{path};
-  spawnRequest.hashcashStamp = "local";
-  spawnRequest.capability    = "local";
-  auto pid                   = runtime.spawn(identity, spawnRequest, wallNow,
-                                             ActorLineage{fold.get(), &lineage});
-  if (!pid) {
-    std::cerr << path << ": spawn failed\n";
-    return false;
-  }
-
-  // §5.1's remote spawn: a staged `spawn` entry becomes a real
-  // ActorSpawn — the requesting member's pid as source, the same
-  // programRef/capability the runner itself was granted (one agent
-  // declaration per program means every spawn lowers this image).
-  // The direct spawn call, not a loopback send: the child gets the
-  // lineage fold as its base — a real incarnation in the same
-  // runtime, executor turns and all — where receive() could only
-  // hand it an empty arena. The grant resolves synchronously into
-  // the member's `pid` record through spawnOutcome, the same path
-  // an ActorSpawnAck would take.
-  adapter.setSpawnSender(
-      [&](WorkerContext &ctx, zigzag::CellRef /*member*/,
-          std::string_view requestId) -> std::expected<void, ActorError> {
-        const auto directory = adapter.members(ctx);
-        if (directory.empty())
-          return std::unexpected(ActorError::InvalidMessage);
-        const auto self = adapter.memberPid(ctx, directory.front());
-        if (!self) return std::unexpected(ActorError::InvalidMessage);
-        ActorMessage request;
-        request.type          = MessageType::ActorSpawn;
-        request.requestId     = std::string{requestId};
-        request.source        = *self;
-        request.programRef    = spawnRequest.programRef;
-        request.hashcashStamp = "local";
-        request.capability    = "local";
-        auto result           = runtime.spawn(identity, request, wallNow,
-                                              ActorLineage{fold.get(), &lineage});
-        if (!result) return std::unexpected(result.error());
-        adapter.spawnOutcome(ctx, request, result);
-        return {};
-      });
-
-  // `on Initialize` runs on the first exec turn whatever it carries, so a
-  // P4 wake is the honest boot — no percept needs to be fabricated.
-  if (!runtime.wake(*pid)) {
-    std::cerr << path << ": could not queue the actor's first turn\n";
-    return false;
-  }
-
-  // Quiescence is a mailbox scan that finds nothing — except the two
-  // backlogs only the adapter can see: parked deadlines, whose clock
-  // advances through P4 wakes, and drained percepts waiting in the
-  // member's own +d.pending/+d.inbox ranks.
-  std::size_t turns = 0;
-  for (;;) {
-    auto pumped = runtime.pumpOne(wallNow);
-    if (!pumped) {
-      std::cerr << path << ": turn failed\n";
-      return false;
-    }
-    if (*pumped) {
-      if (++turns >= maxTurns) {
-        std::cerr << path << ": did not quiesce within " << maxTurns
-                  << " turns\n";
-        return false;
-      }
-      continue;
-    }
-    bool woke = false;
-    for (const auto &[key, actor] : actors) {
-      auto member = adapter.memberForPid(*actor.second, actor.first);
-      if (!member) continue;
-      if (adapter.nextDeadline(*actor.second, *member) ||
-          adapter.pendingWork(*actor.second, *member)) {
-        if (auto woken = runtime.wake(actor.first); !woken) continue;
-        woke = true;
-      }
-    }
-    if (!woke) break;
-  }
-
-  if (auto it = actors.find(pidKey(*pid)); it != actors.end())
-    if (const auto member = adapter.memberForPid(*it->second.second, *pid)) {
-      auto &arena     = it->second.second->arena;
-      auto &core      = it->second.second->core;
-      const auto seen = core.findOrMintDimension("d.seen");
-      for (const auto event : zigzag::rankAfter(arena, *member, seen))
-        std::cout << path << ": saw " << arena.textOf(event) << '\n';
-      // The member's +d.vars is a shared rank — a record belongs to
-      // this agent only while its +d.owner scalar names it. `$` keys
-      // are executor internals ($turn/$stats), not program state.
-      const auto of = core.findOrMintDimension("d.owner");
-      for (const auto rec :
-           zigzag::rankAfter(arena, *member, core.dims().vars)) {
-        const auto key = arena.textOf(rec);
-        if (key.empty() || key[0] == '$') continue;
-        if (const auto scope = arena.linked(rec, of))
-          if (arena.asInt64(*scope).value_or(-1) !=
-              static_cast<std::int64_t>(*member))
-            continue;
-        const auto value = arena.linked(rec, core.dims().values);
-        std::cout << path << ": var " << key << " = ";
-        if (!value) {
-          std::cout << "(unset)\n";
-        } else if (const auto b = arena.asBool(*value)) {
-          std::cout << (*b ? "true" : "false") << '\n';
-        } else if (const auto n = arena.asInt64(*value)) {
-          std::cout << *n << '\n';
-        } else if (const auto d = arena.asDouble(*value)) {
-          std::cout << *d << '\n';
-        } else {
-          std::cout << '"' << arena.textOf(*value) << "\"\n";
-        }
-      }
-    }
-  std::cout << path << ": ran " << turns << " turns\n";
+  std::cout << path << ": ran " << run->turns << " turns\n";
   return true;
 }
 
@@ -1306,9 +1113,20 @@ int runPackageInspect(int argc, char **argv) {
 
 int runRun(const argparse::ArgumentParser &command,
            const xanadu::EngineLimits &limits,
-           const std::vector<std::string> &scriptArgs) {
-  const auto path   = command.get<std::string>("file");
-  const auto engine = command.get<std::string>("--engine");
+           const std::vector<std::string> &scriptArgs,
+           const xanadu::ModuleOptions &moduleOptions) {
+  const auto path = command.get<std::string>("file");
+  // Only the lineage runner loads the modules that these options name.
+  const bool usesModules = !moduleOptions.files.empty() ||
+                           !moduleOptions.libraries.empty() ||
+                           !moduleOptions.grants.empty();
+  const auto engine = command.present<std::string>("--engine")
+                          .value_or(usesModules ? "lineage" : "runtime");
+  if (usesModules && engine != "lineage") {
+    std::cerr << "vagent: --with, --library and --grant need "
+                 "--engine=lineage\n";
+    return exitUsage;
+  }
   if (engine == "lineage") {
     std::vector<SendSpec> sends;
     for (const auto &send : command.get<std::vector<std::string>>("--send")) {
@@ -1320,10 +1138,16 @@ int runRun(const argparse::ArgumentParser &command,
       }
       sends.push_back(*spec);
     }
-    const auto turns = static_cast<std::size_t>(command.get<long>("--turns"));
+    const auto turns   = static_cast<std::size_t>(command.get<long>("--turns"));
+    const auto modules = xanadu::ProgramModules::open(moduleOptions, limits);
+    if (!modules) {
+      std::cerr << "vagent: " << modules.error() << '\n';
+      return exitError;
+    }
     try {
-      return runLineageFile(path, sends, turns, limits, scriptArgs) ? exitOk
-                                                                    : exitError;
+      return runLineageFile(path, sends, turns, limits, scriptArgs, *modules)
+                 ? exitOk
+                 : exitError;
     } catch (const std::exception &error) {
       std::cerr << "vagent: " << error.what() << '\n';
       return exitError;
@@ -1902,7 +1726,12 @@ int runNode(const argparse::ArgumentParser &command) {
 
 } // namespace
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char **argv) {
+  if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
+          zigzag::vortex::mesh::Frontend::Vagent,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
+    return *mesh;
   std::vector<std::string> arguments(argv + 1, argv + argc);
   std::vector<std::string> scriptArgs;
   if (const auto separator = std::ranges::find(arguments, std::string{"--"});
@@ -1914,6 +1743,11 @@ int main(int argc, char **argv) {
   if (!limitOptions) {
     std::cerr << "vagent: " << limitOptions.error() << '\n';
     return xanadu::kLimitsRefusedExit;
+  }
+  const auto moduleOptions = xanadu::takeModuleOptions(arguments);
+  if (!moduleOptions) {
+    std::cerr << "vagent: " << moduleOptions.error() << '\n';
+    return exitError;
   }
   auto started =
       xanadu::startLimits("vagent", *limitOptions, std::cout, std::cerr);
@@ -1933,10 +1767,15 @@ int main(int argc, char **argv) {
       std::cerr << "Usage: vagent check FILE... (use - for standard input)\n";
       return exitUsage;
     }
+    const auto modules = xanadu::ProgramModules::open(*moduleOptions, limits);
+    if (!modules) {
+      std::cerr << "vagent: " << modules.error() << '\n';
+      return exitError;
+    }
     try {
       bool valid = true;
       for (int index = 2; index < argc; ++index) {
-        valid = checkFile(std::string_view(argv[index])) && valid;
+        valid = checkFile(std::string_view(argv[index]), *modules) && valid;
       }
       return valid ? exitOk : exitError;
     } catch (const std::exception &error) {
@@ -2099,7 +1938,13 @@ int main(int argc, char **argv) {
       "check-runtime checks the runner dialect. run defaults to "
       "--engine=runtime and supports --engine=lineage for the single-node "
       "lineage/metaprogramming runner. Global limit options are --settings, "
-      "--no-settings, repeatable --limit KEY=VALUE, and --show-limits.");
+      "--no-settings, repeatable --limit KEY=VALUE, and --show-limits. "
+      "Module options, for check and the lineage runner: --with PATH=FILE "
+      "(repeatable), such as lib:geo=geo.vql, lets a program import the "
+      "module at PATH from a source file in any of the languages; --library "
+      "DIR (repeatable) finds lib:geo as geo with a language's extension in "
+      "DIR; --grant PATH=SERVICE (repeatable) grants a module a service it "
+      "asks for. vagent mesh ... runs the mesh commands.");
 
   argparse::ArgumentParser checkCommand("check-runtime");
   checkCommand.add_description(
@@ -2119,8 +1964,8 @@ int main(int argc, char **argv) {
       "runner (--engine=lineage)");
   runCommand.add_argument("file").help("vagent source file");
   runCommand.add_argument("--engine")
-      .help("execution engine: runtime (default) or lineage")
-      .default_value(std::string("runtime"));
+      .help("execution engine: runtime (default) or lineage, which is the "
+            "default with --with, --library or --grant");
   runCommand.add_argument("--agent")
       .help("agent type to start")
       .default_value(std::string{});
@@ -2220,7 +2065,7 @@ int main(int argc, char **argv) {
     return runCheck(checkCommand);
   }
   if (program.is_subcommand_used(runCommand)) {
-    return runRun(runCommand, limits, scriptArgs);
+    return runRun(runCommand, limits, scriptArgs, *moduleOptions);
   }
   if (program.is_subcommand_used(tuiCommand)) {
     return runTui(tuiCommand);

@@ -1242,7 +1242,7 @@ void Gen::storeInto(const Expr &target, CellRef valueReg, const Ty &valueTy,
       unsupported("assignment to a composite list element", loc);
     }
     const CellRef loop = newLabel(), found = newLabel();
-    movC(cnt, zero_);
+    movC(cnt, one_);
     mov(S(el), S(rd(D(base), core_.dims().grab)));
     place(loop);
     branchIfZero(el, failStep_);
@@ -1977,6 +1977,23 @@ std::optional<Ty> Gen::capacityCall(const ECall &c, CellRef out,
   return std::nullopt;
 }
 
+/// Wraps a negative 1-based position from the end of a sequence of length
+/// `len`: -1 names the last element, so `v` becomes `v + len + 1`.
+void Gen::wrapFromEnd(CellRef v, CellRef len) {
+  const CellRef neg  = reg();
+  const CellRef skip = newLabel();
+  emit(OpcodeKind::Lt, "pos<0", {S(v), S(zero_)}, {neg});
+  branchIfZero(neg, skip);
+  emit(OpcodeKind::Add, "pos+len", {S(v), S(len)}, {v});
+  emit(OpcodeKind::Add, "pos+1", {S(v), S(one_)}, {v});
+  place(skip);
+}
+
+// VAgent positions of a string or list count from 1. A string position (and a
+// slice bound) wraps from the end when negative; a list position does not. A
+// position outside the sequence fails. A string is read through StrSlice's
+// closed 1-based interval once the bounds are checked here, so the op never
+// faults; the list walk counts its 0-based steps from 1.
 Ty Gen::index(const EIndex &i, CellRef out) {
   const CellRef base = reg();
   const Ty bt        = expr(*i.base, base);
@@ -1989,39 +2006,45 @@ Ty Gen::index(const EIndex &i, CellRef out) {
       expr(*r->lo, lo);
       expr(*r->hi, hi);
       callStrLen(base, slen);
-      emit(OpcodeKind::Lt, "lo<0", {S(lo), S(zero_)}, {bad});
+      wrapFromEnd(lo, slen);
+      wrapFromEnd(hi, slen);
+      // The interval is inclusive: lo >= 1, hi <= len, hi >= lo - 1.
+      emit(OpcodeKind::Lt, "lo<1", {S(lo), S(one_)}, {bad});
       branchIfZero(bad, ok1);
       jump(failStep_);
       place(ok1);
-      emit(OpcodeKind::Gt, "lo>hi", {S(lo), S(hi)}, {bad});
+      emit(OpcodeKind::Gt, "hi>len", {S(hi), S(slen)}, {bad});
       branchIfZero(bad, ok2);
       jump(failStep_);
       place(ok2);
-      emit(OpcodeKind::Gt, "hi>len", {S(hi), S(slen)}, {bad});
+      emit(OpcodeKind::Sub, "hi-lo", {S(hi), S(lo)}, {len});
+      emit(OpcodeKind::Add, "count", {S(len), S(one_)}, {len});
+      emit(OpcodeKind::Lt, "count<0", {S(len), S(zero_)}, {bad});
       branchIfZero(bad, ok3);
       jump(failStep_);
       place(ok3);
-      emit(OpcodeKind::Sub, "len", {S(hi), S(lo)}, {len});
       branchIfZero(len, emptySlice);
-      emit(OpcodeKind::Value, "slice", {S(base), S(lo), S(len)}, {out});
+      emit(OpcodeKind::StrSlice, "slice", {S(base), S(lo), S(hi)}, {out});
       jump(done);
       place(emptySlice);
       movC(out, cStr(""));
       place(done);
       return tyOf(Ty::K::Str);
     }
-    const CellRef idx = reg(), bad = reg();
+    const CellRef idx = reg(), slen = reg(), bad = reg();
     const CellRef ok1 = newLabel(), ok2 = newLabel();
     expr(*i.index, idx);
-    emit(OpcodeKind::Lt, "idx<0", {S(idx), S(zero_)}, {bad});
+    callStrLen(base, slen);
+    wrapFromEnd(idx, slen);
+    emit(OpcodeKind::Lt, "idx<1", {S(idx), S(one_)}, {bad});
     branchIfZero(bad, ok1);
     jump(failStep_);
     place(ok1);
-    emit(OpcodeKind::Value, "ch", {S(base), S(idx), S(one_)}, {out});
-    emit(OpcodeKind::Eq, "oob?", {S(out), S(cStr(""))}, {bad});
+    emit(OpcodeKind::Gt, "idx>len", {S(idx), S(slen)}, {bad});
     branchIfZero(bad, ok2);
     jump(failStep_);
     place(ok2);
+    emit(OpcodeKind::StrSlice, "ch", {S(base), S(idx), S(idx)}, {out});
     return tyOf(Ty::K::Str);
   }
   const CellRef idx = reg(), cnt = reg(), el = reg(), eq = reg();
@@ -2029,7 +2052,7 @@ Ty Gen::index(const EIndex &i, CellRef out) {
   if (bt.k != Ty::K::List) unsupported("indexing a non-list", i.base->loc);
   const Ty et        = bt.args.empty() ? tyOf(Ty::K::Unit) : bt.args[0];
   const CellRef loop = newLabel(), found = newLabel();
-  movC(cnt, zero_);
+  movC(cnt, one_);
   mov(S(el), S(rd(D(base), core_.dims().grab)));
   place(loop);
   branchIfZero(el, failStep_);

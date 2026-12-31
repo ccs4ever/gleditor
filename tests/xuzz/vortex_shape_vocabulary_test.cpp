@@ -29,29 +29,35 @@ using namespace zigzag::vortex;
 using zigzag::CellRef;
 using zigzag::DimVector;
 
-// The AST's clamp is the shared one, not a VQL copy.
-static_assert(std::is_same_v<xanadu::vql::RangeClamp, RangeClamp>);
+// The AST's clamp counts from 1 and the path cells' from 0; the conversion is
+// the one place the base changes.
+static_assert(xanadu::vql::toCellClamp({.start = 1, .end = 3}).start == 0);
+static_assert(xanadu::vql::toCellClamp({.start = 1, .end = 3}).end == 2);
+static_assert(xanadu::vql::toCellClamp({.start = -1}).start == -1);
+static_assert(xanadu::vql::fromCellClamp({.start = 0, .end = 2}).end == 3);
 
 TEST(VortexShapeVocabularyTest, TheCanonicalDimensionNamesLiveInVortex) {
-  EXPECT_EQ(viewMarkerDimension, "d.vql.view");
-  EXPECT_EQ(shapeMarkerDimension, "d.vql.shape");
-  EXPECT_EQ(viewRuleDimension, "d.vql.rule");
-  EXPECT_EQ(viewKindDimension, "d.vql.kind");
-  EXPECT_EQ(viewToDimension, "d.vql.to");
-  EXPECT_EQ(viewNegDimension, "d.vql.neg");
-  EXPECT_EQ(viewBidirDimension, "d.vql.bidir");
-  EXPECT_EQ(viewDirDimension, "d.vql.dir");
-  EXPECT_EQ(viewEpochDimension, "d.vql.epoch");
-  EXPECT_EQ(dimensionEdgeDimension, "d.vql.dim");
-  EXPECT_EQ(pathMarkerDimension, "d.vql.path");
-  EXPECT_EQ(pathStepDimension, "d.vql.step");
-  EXPECT_EQ(pathClampDimension, "d.vql.clamp");
-  EXPECT_EQ(shapeTargetDimension, "d.vql.target");
-  EXPECT_EQ(shapeVoidDimension, "d.vql.void");
-  EXPECT_EQ(shapeNestedDimension, "d.vql.nested");
-  EXPECT_EQ(shapeLateDimension, "d.vql.late");
-  EXPECT_EQ(shapeViaDimension, "d.vql.via");
+  EXPECT_EQ(viewMarkerDimension, "d.vortex.view");
+  EXPECT_EQ(shapeMarkerDimension, "d.vortex.shape");
+  EXPECT_EQ(viewRuleDimension, "d.vortex.rule");
+  EXPECT_EQ(viewKindDimension, "d.vortex.kind");
+  EXPECT_EQ(viewToDimension, "d.vortex.to");
+  EXPECT_EQ(viewNegDimension, "d.vortex.neg");
+  EXPECT_EQ(viewBidirDimension, "d.vortex.bidir");
+  EXPECT_EQ(viewDirDimension, "d.vortex.dir");
+  EXPECT_EQ(viewEpochDimension, "d.vortex.epoch");
+  EXPECT_EQ(dimensionEdgeDimension, "d.vortex.dim");
+  EXPECT_EQ(pathMarkerDimension, "d.vortex.path");
+  EXPECT_EQ(pathStepDimension, "d.vortex.step");
+  EXPECT_EQ(pathClampDimension, "d.vortex.clamp");
+  EXPECT_EQ(shapeTargetDimension, "d.vortex.target");
+  EXPECT_EQ(shapeVoidDimension, "d.vortex.void");
+  EXPECT_EQ(shapeNestedDimension, "d.vortex.nested");
+  EXPECT_EQ(shapeLateDimension, "d.vortex.late");
+  EXPECT_EQ(shapeViaDimension, "d.vortex.via");
+  EXPECT_EQ(shapeFunctionDimension, "d.vortex.fn");
   EXPECT_EQ(shapeKindDefault, "default");
+  EXPECT_EQ(viewOfDimension, "d.vortex.of");
 
   const ShapeLimits defaults;
   EXPECT_EQ(defaults.maxRules, defaultShapeMaxRules);
@@ -75,7 +81,7 @@ TEST(VortexShapeVocabularyTest, EnsureAndFindNameOneSetOfCells) {
   ASSERT_TRUE(foundShape);
   ASSERT_TRUE(foundPath);
   EXPECT_EQ(foundView->marker, view.marker);
-  EXPECT_EQ(foundView->rule, view.rule);
+  EXPECT_EQ(foundView->of, view.of);
   EXPECT_EQ(foundShape->marker, shape.marker);
   EXPECT_EQ(foundShape->rule, shape.rule);
   EXPECT_EQ(foundShape->epoch, shape.epoch);
@@ -83,11 +89,10 @@ TEST(VortexShapeVocabularyTest, EnsureAndFindNameOneSetOfCells) {
   EXPECT_EQ(foundPath->step, path.step);
   EXPECT_EQ(foundPath->dim, path.dim);
   // The shared dimensions are the same cell in every vocabulary.
-  EXPECT_EQ(shape.rule, view.rule);
-  EXPECT_EQ(shape.kind, view.kind);
   EXPECT_EQ(shape.epoch, view.epoch);
-  EXPECT_EQ(path.dir, view.dir);
-  EXPECT_EQ(path.bidir, view.bidir);
+  EXPECT_EQ(shape.epoch, path.epoch);
+  EXPECT_EQ(path.dir, shape.dir);
+  EXPECT_EQ(path.bidir, shape.bidir);
   EXPECT_EQ(path.dim, shape.dim);
 }
 

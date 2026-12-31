@@ -169,26 +169,31 @@ EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
   const CellRef memFound = e.allocTemp("Bool");
   const CellRef fldFound = e.allocTemp("Bool");
 
+  // A temporary only the guard's ops read, so unset without the guard. Not an
+  // optional, whose unset value GCC takes for one that is read.
+  const auto guardTemp = [&] {
+    return computeGuard ? e.allocTemp("Float") : CellRef{};
+  };
   const CellRef sAcc       = e.allocTemp("Float");
   const CellRef sComp      = e.allocTemp("Float");
-  const CellRef aAcc       = computeGuard ? e.allocTemp("Float") : noCell;
-  const CellRef nEffAcc    = computeGuard ? e.allocTemp("Float") : noCell;
+  const CellRef aAcc       = guardTemp();
+  const CellRef nEffAcc    = guardTemp();
   const CellRef rho        = e.allocTemp("Float");
   const CellRef ellSum     = e.allocTemp("Float");
   const CellRef ellComp    = e.allocTemp("Float");
-  const CellRef absEllSum  = computeGuard ? e.allocTemp("Float") : noCell;
+  const CellRef absEllSum  = guardTemp();
   const CellRef g          = e.allocTemp("Float");
   const CellRef w          = e.allocTemp("Float");
   const CellRef wc         = e.allocTemp("Float");
   const CellRef ell        = e.allocTemp("Float");
-  const CellRef absEll     = computeGuard ? e.allocTemp("Float") : noCell;
+  const CellRef absEll     = guardTemp();
   const CellRef ellTotal   = e.allocTemp("Float");
   const CellRef mean       = e.allocTemp("Float");
   const CellRef ne         = e.allocTemp("Float");
   const CellRef term       = e.allocTemp("Float");
-  const CellRef meanAbs    = computeGuard ? e.allocTemp("Float") : noCell;
-  const CellRef onePlusAbs = computeGuard ? e.allocTemp("Float") : noCell;
-  const CellRef aTerm      = computeGuard ? e.allocTemp("Float") : noCell;
+  const CellRef meanAbs    = guardTemp();
+  const CellRef onePlusAbs = guardTemp();
+  const CellRef aTerm      = guardTemp();
 
   EpistemicSeq memSeq(e);
   memSeq.add(e.op(OpcodeKind::Link, {memCur, navW}, {fldCur, fldFound}));

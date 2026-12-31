@@ -7,7 +7,8 @@
 namespace xanadu::vagent {
 
 std::expected<CompileArtifacts, std::vector<Diagnostic>>
-compileArtifacts(std::string_view source, FrontendLimits limits) {
+compileArtifacts(std::string_view source, FrontendLimits limits,
+                 const ImportResolver *imports) {
   // Stage 1 — parse the whole unit.
   Parser parser(source, limits.parse);
   auto program = parser.parseProgram();
@@ -38,15 +39,17 @@ compileArtifacts(std::string_view source, FrontendLimits limits) {
   // `info` collects the per-fragment result/purity/closed/arity table
   // phase 3's descriptors carry.
   FragmentInfoMap info;
-  auto checked = check(*program, expanded->fragments, limits.check, &info);
+  auto checked =
+      check(*program, expanded->fragments, limits.check, &info, imports);
   if (!checked) return std::unexpected(std::move(checked.error()));
   return CompileArtifacts{std::move(*program), std::move(*expanded),
                           std::move(info)};
 }
 
-std::expected<Program, std::vector<Diagnostic>> compile(std::string_view source,
-                                                        FrontendLimits limits) {
-  auto artifacts = compileArtifacts(source, limits);
+std::expected<Program, std::vector<Diagnostic>>
+compile(std::string_view source, FrontendLimits limits,
+        const ImportResolver *imports) {
+  auto artifacts = compileArtifacts(source, limits, imports);
   if (!artifacts) return std::unexpected(std::move(artifacts.error()));
   return std::move(artifacts->program);
 }

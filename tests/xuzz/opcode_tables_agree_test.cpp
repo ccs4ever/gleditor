@@ -161,6 +161,9 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::CellOfInt:
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
+  case OpcodeKind::LinkedValue:
+  case OpcodeKind::HostRequest:
+  case OpcodeKind::Delay:
   case OpcodeKind::ScanPush:
     return OutputPublication::Reference;
   case OpcodeKind::BoxScalar:
@@ -173,6 +176,8 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::ProbeNamedLink:
   case OpcodeKind::MaskLinks:
   case OpcodeKind::RelationNext:
+  case OpcodeKind::Collect:
+  case OpcodeKind::Keep:
   case OpcodeKind::Point:
   case OpcodeKind::ScopedEvaluate:
     return OutputPublication::Executor;
@@ -191,6 +196,7 @@ constexpr bool expectedTypedRegisterCarrier(const OpcodeKind kind) {
   case OpcodeKind::ClearCellRefs:
   case OpcodeKind::MatchContract:
   case OpcodeKind::RequireContract:
+  case OpcodeKind::Keep:
     return true;
   default:
     return false;
@@ -209,6 +215,9 @@ constexpr bool expectedRawOperandSnapshot(const OpcodeKind kind) {
   case OpcodeKind::FreshnessOfCell:
   case OpcodeKind::ScopedChoice:
   case OpcodeKind::RelationNext:
+  case OpcodeKind::Keep:
+  case OpcodeKind::HostRequest:
+  case OpcodeKind::Delay:
     return true;
   default:
     return false;
@@ -222,6 +231,11 @@ constexpr bool expectedFrameCondition(const OpcodeKind kind) {
   case OpcodeKind::TailInvokeFrame:
   case OpcodeKind::GroupBegin:
   case OpcodeKind::GroupNext:
+  case OpcodeKind::LinkedCall:
+  case OpcodeKind::LinkedCallEach:
+  case OpcodeKind::Force:
+  case OpcodeKind::ForceDeep:
+  case OpcodeKind::UnifyLazy:
   case OpcodeKind::ScopedEvaluate:
     return true;
   default:
@@ -275,19 +289,19 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
   }
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
-      14U);
+      17U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::AtomicReference)],
             2U);
   EXPECT_EQ(
       publicationCounts[static_cast<std::size_t>(OutputPublication::Executor)],
-      9U);
+      11U);
   EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
                 OutputPublication::Structural)],
             3U);
-  EXPECT_EQ(typedCarriers, 4U);
-  EXPECT_EQ(rawSnapshots, 10U);
-  EXPECT_EQ(frameRows, 6U);
+  EXPECT_EQ(typedCarriers, 5U);
+  EXPECT_EQ(rawSnapshots, 13U);
+  EXPECT_EQ(frameRows, 11U);
   EXPECT_EQ(probeRows, 2U);
 }
 
@@ -334,9 +348,11 @@ void expectConditionPolicyRefusal(const OpcodeKind kind, const bool post,
 }
 
 TEST(OpcodeTablesAgreeTest, FrameGroupAndGuardConditionsUseDescriptorPolicies) {
-  for (const auto kind : {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
-                          OpcodeKind::TailInvokeFrame, OpcodeKind::GroupBegin,
-                          OpcodeKind::GroupNext}) {
+  for (const auto kind :
+       {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
+        OpcodeKind::TailInvokeFrame, OpcodeKind::LinkedCall,
+        OpcodeKind::LinkedCallEach, OpcodeKind::Force, OpcodeKind::ForceDeep,
+        OpcodeKind::UnifyLazy, OpcodeKind::GroupBegin, OpcodeKind::GroupNext}) {
     for (const bool post : {false, true})
       expectConditionPolicyRefusal(kind, post, "activation-frame opcodes");
   }

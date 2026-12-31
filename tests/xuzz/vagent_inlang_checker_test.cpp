@@ -376,11 +376,13 @@ TEST(VAgentInlangCheckerTest, ControlFlowWhileMatchAndAggregates) {
 
   // Indexing on Str, List<Int>, Map<Str, Int>
   EXPECT_EQ(h.checkExpr("s[1]", {{"s", "Str"}}).resultType, "Str");
-  EXPECT_EQ(h.checkExpr("xs[2]", {{"xs", "List<Int>"}}).resultType, "Int");
+  EXPECT_EQ(h.checkExpr("xs[1]", {{"xs", "List<Int>"}}).resultType, "Int");
   EXPECT_EQ(h.checkExpr("m[\"k\"]", {{"m", "Map<Str, Int>"}}).resultType,
             "Int");
-  // 1-based indexing rejects index 0
+  // Str and list positions count from 1; map indices are keys.
   h.expectRefused("xs[0]", {{"xs", "List<Int>"}});
+  h.expectRefused("s[0]", {{"s", "Str"}});
+  EXPECT_EQ(h.checkExpr("m[0]", {{"m", "Map<Int, Int>"}}).resultType, "Int");
 
   // Map field access & list/map/range literals
   EXPECT_EQ(h.checkExpr("m.len", {{"m", "Map<Str, Int>"}}).resultType, "Int");
@@ -698,8 +700,8 @@ TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {
   EXPECT_TRUE(tupleLet.ok) << tupleLet.error;
   EXPECT_EQ(tupleLet.resultType, "Tuple<List<Int>, Str>");
 
-  // Deep nesting: Map<Str, [[Int]]>
-  const auto deepParam = h.checkExpr("d", {{"d", "Map<Str, [[Int]]>"}});
+  // Deep nesting: Map<Str, [[Int]]>. (`d` is reserved for d.NAME.)
+  const auto deepParam = h.checkExpr("dm", {{"dm", "Map<Str, [[Int]]>"}});
   EXPECT_TRUE(deepParam.ok) << deepParam.error;
   EXPECT_EQ(deepParam.resultType, "Map<Str, List<List<Int>>>");
 }

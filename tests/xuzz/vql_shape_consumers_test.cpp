@@ -1,11 +1,11 @@
 // The static shape consumers and the shapes the run-time reader owns: a held
-// shape whose rule targets a path (d.vql.via) is assigned by apply_shape, and a
-// held shape that shares another by a d.vql.nested box is tested by ShapeHolds
-// where the static lowering would need the inner handle's name in scope
-// (design/projects/vql-shape-dispatch-design.md section 11.6). What is pinned:
-// apply_shape and ShapeHolds agree on a path target, what neither can do is
-// refused by name, a deep composed predicate answers as its literal nest does,
-// and the cycles the reader charges are still charged.
+// shape whose rule targets a path (d.vortex.via) is assigned by apply_shape,
+// and a held shape that shares another by a d.vortex.nested box is tested by
+// ShapeHolds where the static lowering would need the inner handle's name in
+// scope (design/projects/vql-shape-dispatch-design.md section 11.6). What is
+// pinned: apply_shape and ShapeHolds agree on a path target, what neither can
+// do is refused by name, a deep composed predicate answers as its literal nest
+// does, and the cycles the reader charges are still charged.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -108,7 +108,7 @@ struct VQLShapeConsumersTest : testing::Test {
       last = head;
       chains.push_back(head);
     }
-    // The first shape of a session names the d.vql.* dimensions, which keeps
+    // The first shape of a session names the shape dimensions, which keeps
     // that query's program and pins the arena below it.
     (void)engine.execute("let $warm := { +d.warm } return $warm");
   }

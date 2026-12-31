@@ -36,6 +36,14 @@ struct ExecutionResult {
 /// agree on one name.
 inline constexpr std::string_view enclosureDimensionName = "d.enclosure";
 
+/// The term another language answered that @p cell of an array stands for
+/// (graph_emit.hpp), or nothing for a cell with a value.
+[[nodiscard]] std::optional<zigzag::CellRef>
+heldTermOf(zigzag::vortex::VortexCore &core, zigzag::CellRef cell);
+/// heldTermOf() as text.
+[[nodiscard]] std::optional<std::string>
+heldTermText(zigzag::vortex::VortexCore &core, zigzag::CellRef cell);
+
 /// Checks an assembled instruction chain for a branch whose target is not an
 /// instruction of the chain, which the VM would follow into the end of the
 /// program without complaint. Returns a message naming the first offender.

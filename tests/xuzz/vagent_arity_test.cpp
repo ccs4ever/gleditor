@@ -243,9 +243,9 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       values.push_back(h.arena.asInt64(cell).value_or(-1));
     return values;
   };
-  // 112 before the self-hosted compiler and the epistemic runtime appended
-  // their kinds.
-  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{133});
+  // 112 before the self-hosted compiler, the epistemic runtime and OAF-23
+  // appended their kinds.
+  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{143});
   EXPECT_EQ(ints(binds.arityTable), flatten(kArity));
   EXPECT_EQ(ints(binds.variadicKinds), flatten(kVariadic));
   EXPECT_EQ(ints(binds.impureKinds), impure);

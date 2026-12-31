@@ -63,8 +63,8 @@ std::map<std::string, CellRef> readRecordFields(const VortexCore &core,
 
 struct ScopePinGuard {
   VortexCore &core;
-  CellRef pinArgs{noCell};
-  CellRef pinRoot{noCell};
+  CellRef pinArgs;
+  CellRef pinRoot;
   bool hasRoot{false};
   bool armed{false};
 

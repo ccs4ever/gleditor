@@ -28,6 +28,7 @@ using xanadu::identity::ActorPid;
 using xanadu::identity::MessageType;
 using zigzag::CellRef;
 using zigzag::DimVector;
+using zigzag::vortex::CellReference;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::WorkerContext;
@@ -117,8 +118,8 @@ MetaBindSet turnBinds(WorkerContext &ctx, CellRef agent) {
 
 // The first step of OAF-16 asked which module a bare graft name binds. Before
 // the card the executor took the first +d.stdlib member of home, and the
-// context's stdlib publishes std:memoize before lowering appended the agent's
-// module, so a bare `Feed` resolved on std:memoize, where it is not. The
+// context's stdlib publishes std:contract before lowering appended the agent's
+// module, so a bare `Feed` resolved on std:contract, where it is not. The
 // own table is the one the ownModule record names now.
 TEST(VagentModuleTest, ABareGraftNameBindsTheAgentsOwnTable) {
   WorkerContext ctx;
@@ -131,7 +132,7 @@ TEST(VagentModuleTest, ABareGraftNameBindsTheAgentsOwnTable) {
   const auto first =
       zigzag::rankAfter(ctx.arena, ctx.core.home(), ctx.core.dims().stdlib)
           .front();
-  EXPECT_EQ(ctx.arena.textOf(first), "std:memoize");
+  EXPECT_EQ(ctx.arena.textOf(first), "std:contract");
   auto binds = turnBinds(ctx, image->agentCell);
   EXPECT_EQ(binds.ownModule, image->declarations);
   const MetaRuntime meta(ctx.core, ctx.vm, binds);
@@ -361,10 +362,11 @@ TEST(VagentModuleTest, AContextOverAnInstallerGenerationRunsItsRoutines) {
   const auto abs = f.call("std:math", "abs", {CellValue{std::int64_t{-5}}});
   ASSERT_EQ(abs.size(), 1u);
   EXPECT_EQ(std::get<std::int64_t>(abs.front()), 5);
-  const auto tally = f.call("sys:array", "tally",
-                            {CellValue{false}, CellValue{std::int64_t{0}}});
+  const auto tally = f.call("sys:array", "tally", {CellValue{false}});
   ASSERT_EQ(tally.size(), 1u);
-  EXPECT_EQ(std::get<std::int64_t>(tally.front()), 0);
+  const auto *count = std::get_if<CellReference>(&tally.front());
+  ASSERT_NE(count, nullptr);
+  EXPECT_EQ(f.core.render(count->cell), CellValue{std::int64_t{1}});
 }
 
 // The lineage promotes vouch what the promote's own walk meets, by the

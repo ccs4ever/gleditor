@@ -18,11 +18,28 @@
 
 namespace xanadu::vpl {
 
+/// The names of a function's arguments, as APL writes them.
+inline constexpr std::string_view kLeftArgument{"⍺"};
+inline constexpr std::string_view kRightArgument{"⍵"};
+/// The names of the functions it is given, which come before its arguments.
+inline constexpr std::string_view kLeftOperand{"⍺⍺"};
+inline constexpr std::string_view kRightOperand{"⍵⍵"};
+/// Whether @p name is that of a function the program is given.
+[[nodiscard]] constexpr bool isOperandName(const std::string_view name) {
+  return name == kLeftOperand || name == kRightOperand;
+}
+/// What the name of a function the program writes in braces starts with, before
+/// the place it stands at: no name a program can write.
+inline constexpr std::string_view kWrittenFunction{"{⍵}"};
+[[nodiscard]] constexpr bool isWrittenFunction(const std::string_view name) {
+  return name.starts_with(kWrittenFunction);
+}
+
 enum class TokenKind : std::uint16_t {
   // Literals & Names
   Number,     ///< Numeric scalar (e.g. 42, 3.14, _5, ¯5)
   String,     ///< Quoted string scalar ('...' or "...")
-  Dimension,  ///< Dimension reference (e.g. d.1, d.2, d.doc)
+  Dimension,  ///< Dimension reference (e.g. d.1, d.doc, -d.doc, ~d.doc)
   Identifier, ///< Variable or function name (e.g. A, W, myView, H)
 
   // Structural Verbs / Primitives
@@ -83,12 +100,20 @@ enum class TokenKind : std::uint16_t {
   QuadRead,  ///< ⎕READ or read. (read xanadoc into doc rank)
   QuadSplit, ///< ⎕SPLIT or split. (split text span into word rank)
 
+  // Declarations
+  Import, ///< import (another module's export bound as a verb, OAF-23)
+
   // Delimiters & Punctuation
   Assign,    ///< ← or =. or := or <- (name binding / weave write)
   LParen,    ///< (
   RParen,    ///< )
   LBracket,  ///< [
   RBracket,  ///< ]
+  LBrace,    ///< { (opens a shape literal, shape_literal.hpp)
+  RBrace,    ///< }
+  Bang,      ///< ! (no link, in a shape rule)
+  Colon,     ///< : (the value a shape rule links)
+  Default,   ///< ?: (the value a shape rule links where there is none)
   Semicolon, ///< ;
   Newline,   ///< \n
   EndOfFile, ///< EOF
@@ -208,6 +233,8 @@ tokenKindToString(TokenKind kind) noexcept {
     return "QuadRead (⎕READ / read.)";
   case TokenKind::QuadSplit:
     return "QuadSplit (⎕SPLIT / split.)";
+  case TokenKind::Import:
+    return "Import (import)";
   case TokenKind::Assign:
     return "Assign (← / =.)";
   case TokenKind::LParen:
@@ -218,6 +245,16 @@ tokenKindToString(TokenKind kind) noexcept {
     return "LBracket ('[')";
   case TokenKind::RBracket:
     return "RBracket (']')";
+  case TokenKind::LBrace:
+    return "LBrace";
+  case TokenKind::RBrace:
+    return "RBrace";
+  case TokenKind::Bang:
+    return "Bang";
+  case TokenKind::Colon:
+    return "Colon";
+  case TokenKind::Default:
+    return "Default";
   case TokenKind::Semicolon:
     return "Semicolon (';')";
   case TokenKind::Newline:

@@ -39,7 +39,8 @@ using namespace zigzag::vortex::logic;
 struct PrologHarness {
   ArenaManifold arena;
   VortexCore core{arena};
-  xanadu::vprolog::Compiler compiler{core};
+  zigzag::vortex::VortexVM vm{core};
+  xanadu::vprolog::Compiler compiler{core, vm};
 
   void consult(const std::string &source) {
     xanadu::vprolog::Parser parser(source);
@@ -391,10 +392,10 @@ TEST(LogicCompileCoreTest, UnloweredBuiltinsRefuseByNameButUnknownNamesFail) {
     }
   }
   try {
-    (void)h.all("known(X), atom(X).", "X");
+    (void)h.all("known(X), writeq(X).", "X");
     ADD_FAILURE() << "a conjunction through a refused goal did not refuse";
   } catch (const logic::LogicRefusal &refusal) {
-    EXPECT_NE(std::string(refusal.what()).find("atom/1 is not lowered"),
+    EXPECT_NE(std::string(refusal.what()).find("writeq/1 is not lowered"),
               std::string::npos);
   }
   // The goals P2, P3 and P4 lowered must stay out of the refusal table: an

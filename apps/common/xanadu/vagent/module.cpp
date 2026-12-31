@@ -79,10 +79,12 @@ abi::Result<abi::ModuleBuilder> agentModule(VortexCore &core,
   for (const auto &[name, head] : image.methods) {
     auto def = builder.addDefinition(head);
     if (!def) return std::unexpected(std::move(def.error()));
-    if (auto added = builder.addExport({.key        = name,
-                                        .kind       = abi::SymbolKind::Fragment,
-                                        .definition = *def});
-        !added)
+    abi::Export method{
+        .key = name, .kind = abi::SymbolKind::Fragment, .definition = *def};
+    if (const auto signature = image.signatures.find(name);
+        signature != image.signatures.end())
+      method.payloads.push_back(abi::signaturePayload(core, signature->second));
+    if (auto added = builder.addExport(method); !added)
       return std::unexpected(std::move(added.error()));
     methods.insert(name);
   }
@@ -99,13 +101,35 @@ abi::Result<abi::ModuleBuilder> agentModule(VortexCore &core,
 
   // An import that names a module of the core's rank is a dependency on its
   // exact generation. std:agent and std:meta are the checker's catalogs and
-  // the executor's verbs, not modules, so they add none.
-  if (const auto dims = abi::findModuleDimensions(core))
+  // the executor's verbs, not modules, so they add none. A dependency binds
+  // each export the bodies call (OAF-23), and each such call's holder is a
+  // link site on that binding.
+  if (const auto dims = abi::findModuleDimensions(core)) {
+    std::vector<abi::ModuleId> ids;
     for (const auto &path : image.imports)
       if (const auto module = abi::findModuleByPath(core, path))
         if (const auto id = abi::recordedModuleId(core, *dims, *module))
-          if (auto added = builder.addDependency(*id, {}); !added)
-            return std::unexpected(std::move(added.error()));
+          if (std::ranges::find(ids, *id) == ids.end()) ids.push_back(*id);
+    for (const auto &site : image.linkSites)
+      if (std::ranges::find(ids, site.id) == ids.end()) ids.push_back(site.id);
+    for (const auto &id : ids) {
+      std::vector<abi::ImportBinding> bindings;
+      for (const auto &site : image.linkSites)
+        if (site.id == id &&
+            std::ranges::none_of(bindings, [&](const abi::ImportBinding &b) {
+              return b.remote == site.key;
+            }))
+          bindings.push_back(
+              {.remote = abi::ExportKey{site.key}, .localAlias = {}});
+      if (auto added = builder.addDependency(id, bindings); !added)
+        return std::unexpected(std::move(added.error()));
+    }
+    for (const auto &site : image.linkSites)
+      if (auto added = builder.addLinkSite(site.holder, site.id,
+                                           abi::ExportKey{site.key});
+          !added)
+        return std::unexpected(std::move(added.error()));
+  }
   return made;
 }
 
@@ -210,7 +234,6 @@ registerAgentImage(zigzag::ArenaManifold &arena, VortexCore &core,
 
   AgentRegistration out{.module          = module,
                         .agent           = *agent,
-                        .directory       = noCell,
                         .mintedDirectory = false,
                         .imageRecord     = *opsRecord,
                         .imageExtent     = 0};
@@ -307,7 +330,7 @@ registerInPlace(VortexCore &core, const LoweredImage &image) {
 std::expected<AgentHost, std::string>
 loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
                VortexCore &compile, const LoweredImage &image,
-               abi::VmSetup setup) {
+               abi::VmSetup setup, const ImportedModules &imports) {
   const auto describe = [](const std::string_view step,
                            const abi::Fault &fault) {
     return std::format("{}: {}", step, fault.message);
@@ -316,6 +339,10 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   if (!runtime) return std::unexpected(describe("runtime", runtime.error()));
   (*runtime)->registerPayloadSchema(std::string{kDeclarationsPayload},
                                     kDeclarationsPayloadVersion);
+  // A list is read with the opcodes of lazy values, in a program that imports
+  // nothing too.
+  (*runtime)->enableExtension(std::string{zigzag::vortex::kLazyExtension});
+  if (imports.enable) imports.enable(**runtime);
   // The hook stays in the base after this call, so it writes through a slot
   // it shares rather than a local.
   auto vmSlot  = std::make_shared<VortexVM *>(nullptr);
@@ -329,7 +356,10 @@ loadAgentImage(const zigzag::Manifold *fold, const xanadu::SpanReader *reader,
   auto context = (*runtime)->createContext({.base = base.get()});
   if (!context) return std::unexpected(describe("context", context.error()));
   auto *const vm = *vmSlot;
-  auto builder   = agentModule(compile, image);
+  if (imports.provide)
+    if (auto provided = imports.provide(vm->core()); !provided)
+      return std::unexpected("imports: " + provided.error());
+  auto builder = agentModule(compile, image);
   if (!builder) return std::unexpected(describe("module", builder.error()));
   auto module = builder->finish(**context, {});
   if (!module) return std::unexpected(describe("finish", module.error()));

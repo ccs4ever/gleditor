@@ -278,8 +278,6 @@ inline constexpr std::string_view kPagePaperColour = "page.paperColour";
 inline constexpr std::string_view kPageInkColour   = "page.inkColour";
 inline constexpr std::string_view kVortexWorkerThreads =
     "vortex.worker_threads";
-inline constexpr std::string_view kVortexParallelThreshold =
-    "vortex.parallel_threshold";
 inline constexpr std::string_view kVortexOrParallelSearch =
     "vortex.or_parallel_search";
 inline constexpr std::string_view kVortexStdlibSource = "vortex.stdlib_source";
@@ -309,8 +307,6 @@ inline constexpr std::string_view kVortexCallMaxScratchBytes =
 inline constexpr std::string_view kVortexCallMaxDepth = "vortex.call.max_depth";
 inline constexpr std::string_view kVortexCallMaxCycles =
     "vortex.call.max_cycles";
-inline constexpr std::string_view kVortexGoalMaxIterations =
-    "vortex.goal.max_iterations";
 inline constexpr std::string_view kVortexMeshMaxArtifactNodes =
     "vortex.mesh.max_artifact_nodes";
 
@@ -1104,15 +1100,14 @@ struct SettingEntry {
   std::string notes;
   SettingSchema schema;
   SettingValue value;
-  zigzag::CellRef nameCell{zigzag::noCell};
-  zigzag::CellRef cloneCell{zigzag::noCell};
+  zigzag::CellRef nameCell;
   bool isValid{true};
   std::string validationError;
 };
 
 struct SettingGroup {
   std::string name;
-  zigzag::CellRef groupCell{zigzag::noCell};
+  zigzag::CellRef groupCell;
   std::vector<std::string> memberSettingNames;
   std::vector<SettingGroup> childSubgroups;
 };
