@@ -88,6 +88,11 @@ std::span<const FoundFault> viconFound() {
       FoundFault{"return gives every result of its value",
                  "`return` ends the call with one result; here it generates.",
                  "procedure p() return 1 to 3 end\np()\n", gives("1")},
+      FoundFault{"&, to and \\ bind otherwise than in Icon",
+                 "Section 8.2 goes by Icon's table, where `&` binds loosest: "
+                 "this is (1 | 2) & 3. The parser says that it puts `&` above "
+                 "`?` on purpose, so the design or the code is wrong.",
+                 "1 | 2 & 3\n", gives("3\n3")},
       FoundFault{
           "dividing by zero gives 0",
           "`/` and `%` by zero, of whole numbers and fractions, answer 0 "
@@ -280,8 +285,8 @@ std::span<const FoundFault> vlaceFound() {
                  "foldl (fn a b => a + b) 0 [1, 2]\n",
                  gives("3")},
       FoundFault{"a negative number does not parse",
-                 "`-7` is a literal (section 4.6), but only what follows an "
-                 "operand may begin with a minus.",
+                 "A minus is taken between two values only, so no number can "
+                 "begin with one, as `-7` does in section 4.6.",
                  "let x = -1 in x\n", gives("-1")},
       FoundFault{"let sees itself",
                  "Section 5.2 keeps that for letrec: the new x is 1 + 1. It is "
@@ -483,9 +488,10 @@ std::span<const FoundFault> vqlFound() {
       FoundFault{"a bare number after % is a text",
                  "`%3` compares as a number, but adding to it does not work.",
                  "##/+d.i%3;\nfor $x in ##/+d.i return ($x + 1)\n", gives("4")},
-      FoundFault{
-          "two bare numbers are joined", "As above, in silence: 3 + 3 is 33.",
-          "##/+d.i%3;\nfor $x in ##/+d.i return ($x + $x)\n", gives("6")},
+      FoundFault{"two bare numbers are joined",
+                 "`%3` makes a text, so 3 and 3 give 33 and no error.",
+                 "##/+d.i%3;\nfor $x in ##/+d.i return ($x + $x)\n",
+                 gives("6")},
       FoundFault{"a name that nothing sets is empty",
                  "A misspelt name gives no answer and no error.",
                  "return $nope\n", fails("unknown name")},
