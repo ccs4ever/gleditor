@@ -472,11 +472,10 @@ TEST(VlogTruthTest, aBooleanIsTheAtomNamingItAndNoOtherText) {
   const auto yes = e.arena.makeScalarCell(true);
   EXPECT_TRUE(e.v.unify(yes, atom(e, "true")));
   EXPECT_FALSE(e.v.unify(yes, atom(e, "false")));
-  EXPECT_TRUE(e.v.unify(stored("true", true), yes));
-  EXPECT_TRUE(e.v.unify(stored("on", true), atom(e, "on")));
-  EXPECT_FALSE(e.v.unify(stored("on", true), stored("yes", true)));
-  EXPECT_FALSE(e.v.unify(stored("off", false), stored("no", false)));
-  EXPECT_FALSE(e.v.unify(stored("on", true), yes));
+  EXPECT_TRUE(e.v.unify(stored("true", true), atom(e, "true")));
+  EXPECT_FALSE(e.v.unify(stored("on", true), atom(e, "true")));
+  EXPECT_FALSE(e.v.unify(atom(e, "true"), stored("yes", true)));
+  EXPECT_FALSE(e.v.unify(stored("off", false), atom(e, "false")));
 }
 
 TEST(VlogVariablesTest, aBoundVariableIsFollowedNotReported) {
