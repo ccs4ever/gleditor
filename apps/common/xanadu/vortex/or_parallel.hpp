@@ -39,7 +39,7 @@ struct OrParallelSpark {
   std::vector<std::uint16_t> deweyPath{};
   std::string deweyKey{};
   std::uint64_t cyclesSinceRoot{0};
-  CellRef entryOpcode{noCell};
+  std::optional<CellRef> entryOpcode;
   std::optional<CellRef> cursor;
   std::optional<CellRef> stackFrame;
   std::optional<ArenaManifold::PrefixSnapshot> prefixSnapshot{};
@@ -57,7 +57,7 @@ struct OrParallelSolution {
   std::vector<std::uint16_t> deweyPath{};
   std::string deweyKey{};
   std::string value{};
-  CellRef submissionCell{noCell};
+  CellRef submissionCell;
 };
 
 class OrParallelCoordinator {
@@ -141,11 +141,11 @@ private:
   std::uint64_t cycleThreshold_{kRecomputeCycleThreshold};
   ArenaManifold arena_;
   VortexCore core_;
-  DimRef dimOr_{noCell};
-  DimRef dimBranch_{noCell};
-  DimRef dimFrontier_{noCell};
-  DimRef dimSubmission_{noCell};
-  CellRef goalRoot_{noCell};
+  DimRef dimOr_;
+  DimRef dimBranch_;
+  DimRef dimFrontier_;
+  DimRef dimSubmission_;
+  CellRef goalRoot_;
 
   mutable std::mutex mu_;
   std::vector<OrParallelSpark> frontierQueue_;

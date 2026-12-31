@@ -130,7 +130,7 @@ void VortexStdLib::buildContractFunctions(abi::ModuleInstaller &mod) {
 void VortexStdLib::buildPipelineFunctions(abi::ModuleInstaller &mod) {
   const CellRef applyList = applyToList(mod.path());
   // before: position, stage, function -> the function, its argument at that
-  // position (from 1) passed through the stage first
+  // position (from 0) passed through the stage first
   {
     RoutineAssembler as(core_, vm_, "std:pipeline before");
     const CellRef position = as.capture();
@@ -141,7 +141,8 @@ void VortexStdLib::buildPipelineFunctions(abi::ModuleInstaller &mod) {
     const CellRef changed  = as.emptyList();
     const CellRef place    = as.local();
     const CellRef here     = as.local();
-    as.op(OpcodeKind::Add, {as.zero(), as.zero()}, {place});
+    // The place of the argument the loop is at, from 0.
+    as.op(OpcodeKind::Sub, {as.zero(), as.one()}, {place});
     as.forEachIn(args, [&](const CellRef item) {
       const auto other = as.label();
       const auto next  = as.label();
@@ -153,8 +154,11 @@ void VortexStdLib::buildPipelineFunctions(abi::ModuleInstaller &mod) {
       as.append(changed, item);
       as.placeLabel(next);
     });
-    const CellRef given = as.local();
+    const CellRef given   = as.local();
+    const CellRef inRange = as.local();
     as.op(OpcodeKind::Lte, {position, place}, {given});
+    as.op(OpcodeKind::Gte, {position, as.zero()}, {inRange});
+    as.op(OpcodeKind::And, {given, inRange}, {given});
     as.require(given, "the call has no argument at that position");
     as.copyRef(applied(as, applyList, fn, changed), out);
     exportWrapper(mod, "before", as.finish(), 3);

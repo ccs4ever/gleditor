@@ -10,8 +10,8 @@ using namespace xanadu::vagent;
 
 TEST(VAgentCodePathTest, ParsesLabelHeaderAndBodyLikeParseCodeBody) {
   const SourceLocation literal{.line = 12, .column = 4, .offset = 200};
-  auto parsed =
-      parseCodePath("#inc n: Int, b: Bool | if b then n + 1 else n", literal);
+  auto parsed = parseCodePath(
+      "#inc n: Int, b: Int | if b > 0 then n + 1 else n", literal);
   ASSERT_TRUE(parsed) << formatDiagnostic(parsed.error());
   ASSERT_TRUE(parsed->label);
   EXPECT_EQ(*parsed->label, "inc");

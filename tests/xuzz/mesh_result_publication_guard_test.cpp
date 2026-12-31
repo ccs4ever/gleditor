@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -12,6 +13,8 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
+#include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace zigzag::vortex::mesh {
 namespace {
@@ -214,6 +217,116 @@ TEST(MeshResultPublicationGuardTest,
   const auto published = publishValue(store, base.version, arena, root, keys,
                                       identity, provenance, temporary.path());
   ASSERT_TRUE(published) << published.error();
+}
+
+// An agent's state links along dimensions of the program store it runs over;
+// a checkpoint publishes that state into a store of its own. A dimension names
+// an edge, so it travels by name and the publication goes through.
+struct BaseDimension {
+  xanadu::MicroversionId version;
+  DimRef dim;
+  Manifold manifold;
+};
+
+BaseDimension makeBaseDimension(xanadu::Store &store) {
+  const auto genesis = store.sliceGenesis({});
+  const auto padded  = store.makeCell(genesis, "base padding");
+  const auto minted  = store.makeDimension(padded, "d.payload");
+  return {.version  = minted.version,
+          .dim      = minted.dim,
+          .manifold = store.rebuildManifold(minted.version)};
+}
+
+TEST(MeshResultPublicationGuardTest, CrossStoreBaseDimensionTravelsByName) {
+  xanadu::Store source;
+  const auto base = makeBaseDimension(source);
+  ArenaManifold arena(&base.manifold);
+  const CellRef root  = arena.makeCell("state");
+  const CellRef field = arena.makeCell("field value");
+  ASSERT_TRUE(arena.link(root, base.dim, DimVector::POS, field));
+
+  xanadu::Store destination;
+  auto occupied = destination.sliceGenesis({});
+  // The base dimension's CellRef names an unrelated cell of the destination.
+  while (destination.getCompactOp(base.dim) == nullptr)
+    occupied = destination.makeCell(occupied, "unrelated");
+  const auto promoted = promote(destination, occupied, arena, root);
+  ASSERT_TRUE(promoted);
+  const auto realDim = promoted->mapping.at(base.dim);
+  EXPECT_NE(realDim, base.dim);
+  const auto after = destination.rebuildManifold(promoted->version);
+  EXPECT_EQ(after.textOf(realDim, destination), "d.payload");
+  EXPECT_EQ(after.linked(promoted->mapping.at(root), realDim, DimVector::POS),
+            promoted->mapping.at(field));
+  // Filed on the destination's own d.dims rank, so a by-name lookup finds it.
+  const auto filed =
+      zigzag::firstOf(zigzag::rank(after, *destination.homeCell(),
+                                   *destination.dimsDimension()) |
+                      std::views::filter([&](const CellRef dim) {
+                        return after.textOf(dim, destination) == "d.payload";
+                      }));
+  ASSERT_TRUE(filed);
+  EXPECT_EQ(*filed, realDim);
+}
+
+TEST(MeshResultPublicationGuardTest,
+     CrossStoreBaseDimensionIsReFoundOnTheDestinationRank) {
+  xanadu::Store source;
+  const auto base = makeBaseDimension(source);
+  ArenaManifold arena(&base.manifold);
+  const CellRef root  = arena.makeCell("state");
+  const CellRef field = arena.makeCell("field value");
+  ASSERT_TRUE(arena.link(root, base.dim, DimVector::POS, field));
+
+  xanadu::Store destination;
+  const auto genesis  = destination.sliceGenesis({});
+  const auto own      = destination.makeDimension(genesis, "d.payload");
+  const auto promoted = promote(destination, own.version, arena, root);
+  ASSERT_TRUE(promoted);
+  EXPECT_EQ(promoted->mapping.at(base.dim), own.dim);
+}
+
+TEST(MeshResultPublicationGuardTest,
+     CrossStoreValueLinkedAlongABaseDimensionPublishes) {
+  xanadu::Store source;
+  const auto base = makeBaseDimension(source);
+  ArenaManifold arena(&base.manifold);
+  const CellRef root  = arena.makeCell("state");
+  const CellRef field = arena.makeCell("field value");
+  ASSERT_TRUE(arena.link(root, base.dim, DimVector::POS, field));
+
+  xanadu::Store publisher;
+  auto keys = xanadu::createMutableKeys();
+  NodeId identity{"mesh-result-guard", keys.publicKey.hex(), 1};
+  const xanadu::SignedProvenance provenance{"fixture authorship",
+                                            "fixture signature"};
+  TemporaryDirectory temporary;
+  const auto published = publishValue(publisher, {}, arena, root, keys,
+                                      identity, provenance, temporary.path());
+  ASSERT_TRUE(published) << published.error();
+}
+
+TEST(MeshResultPublicationGuardTest,
+     CrossStoreBaseDimensionReachedAsACellStillRefuses) {
+  xanadu::Store source;
+  const auto base = makeBaseDimension(source);
+  ArenaManifold arena(&base.manifold);
+  const CellRef root = arena.makeCell("state");
+  const DimRef along = arena.makeCell("d.local");
+  ASSERT_TRUE(arena.link(root, base.dim, DimVector::POS, root));
+  ASSERT_TRUE(arena.link(root, along, DimVector::POS, base.dim));
+
+  xanadu::Store publisher;
+  auto keys = xanadu::createMutableKeys();
+  NodeId identity{"mesh-result-guard", keys.publicKey.hex(), 1};
+  const xanadu::SignedProvenance provenance{"fixture authorship",
+                                            "fixture signature"};
+  TemporaryDirectory temporary;
+  const auto published = publishValue(publisher, {}, arena, root, keys,
+                                      identity, provenance, temporary.path());
+  ASSERT_FALSE(published);
+  EXPECT_NE(published.error().find("persistent base-cell identity"),
+            std::string::npos);
 }
 
 } // namespace

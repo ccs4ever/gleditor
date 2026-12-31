@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/meta.hpp"
 
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/opcode_policy.hpp"
@@ -16,6 +17,7 @@
 #include <map>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,6 +38,10 @@ constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.ref", &MetaDimensions::ref},
     {"d.recipe", &MetaDimensions::recipe},
     {"d.refFor", &MetaDimensions::refFor},
+    {"d.lineage", &MetaDimensions::lineage},
+    {"d.kind-registered", &MetaDimensions::kindRegistered},
+    {"d.pending-reg", &MetaDimensions::pendingReg},
+    {"d.ast.kinds", &MetaDimensions::astKinds},
     {"d.patch-clause", &MetaDimensions::patchClause},
     {"d.patch-symbol", &MetaDimensions::patchSymbol},
     {"d.patch-target", &MetaDimensions::patchTarget},
@@ -97,14 +103,14 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   binds.agentCell   = agentCell;
   for (const auto &[name, member] : kDimNames) {
     const auto dim = core.findOrMintDimension(name);
-    if (dim == noCell)
+    if (!zigzag::present(dim))
       return std::unexpected(std::format(
           "meta bind mint: dimension '{}' could not be filed", name));
     binds.dims.*member = dim;
   }
   for (std::size_t verb = 0; verb < kPatchVerbDimNames.size(); ++verb) {
     const auto dim = core.findOrMintDimension(kPatchVerbDimNames[verb]);
-    if (dim == noCell)
+    if (!zigzag::present(dim))
       return std::unexpected(
           std::format("meta bind mint: dimension '{}' could not be filed",
                       kPatchVerbDimNames[verb]));
@@ -156,6 +162,13 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
              static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in)));
     }
     if (vagentImpure(row.kind)) append(impureTail, ordinal);
+    // Host-call Nops: one (Nop, in, 1) row per admitted input count.
+    if (row.kind == OpcodeKind::Nop)
+      for (std::size_t inputs = 0; inputs <= kHostCallMaxInputs; ++inputs) {
+        append(tableTail, ordinal);
+        append(tableTail, static_cast<std::int64_t>(inputs));
+        append(tableTail, 1);
+      }
   }
 
   // The durable lineage record lowerProgram filed beside the image —
@@ -180,7 +193,7 @@ std::optional<CellRef> MetaRuntime::moduleNamed(std::string_view path) const {
   // The own path names the agent's own table, the instance image's: the
   // published generation at the same path is the template, which no verb
   // reads or writes.
-  if (binds_.ownModule != noCell && arena().contains(binds_.ownModule) &&
+  if (zigzag::present(binds_.ownModule) && arena().contains(binds_.ownModule) &&
       arena().textOf(binds_.ownModule) == path)
     return binds_.ownModule;
   for (const auto candidate :
@@ -241,12 +254,13 @@ MetaRuntime::planNamed(std::string_view label,
   };
   if (module) return match(*module);
   // No first match across modules: a bare label is the agent's own.
-  if (binds_.ownModule == noCell || !arena().contains(binds_.ownModule))
+  if (!zigzag::present(binds_.ownModule) || !arena().contains(binds_.ownModule))
     return std::nullopt;
   return match(binds_.ownModule);
 }
 
 std::optional<CellRef> MetaRuntime::codeNamed(std::string_view label) const {
+  if (label.starts_with("boot:")) return std::nullopt;
   // The agent's registered `d.code` heads first — no first-`:` split;
   // `demo:Forager.f` is an opaque label, never `code_named("f")` on a
   // `demo` module arm.
@@ -269,7 +283,7 @@ std::optional<CellRef> MetaRuntime::codeNamed(std::string_view label) const {
   // through the ownModule record's reference, which no link walk follows.
   std::set<CellRef> seen{binds_.programRoot};
   std::deque<CellRef> frontier{binds_.programRoot};
-  if (binds_.ownModule != noCell && arena().contains(binds_.ownModule) &&
+  if (zigzag::present(binds_.ownModule) && arena().contains(binds_.ownModule) &&
       seen.insert(binds_.ownModule).second)
     frontier.push_back(binds_.ownModule);
   std::size_t steps = 0;
@@ -396,6 +410,19 @@ bool MetaRuntime::patchConcerns(CellRef patch, CellRef cell) const {
   if (const auto over = referenceOf(arena(), patch, binds_.dims.patchOver))
     return patchClause(arena(), *over, binds_.dims.patchClause) == cell;
   return referenceOf(arena(), patch, binds_.dims.patchTarget) == cell;
+}
+
+void MetaRuntime::stampClauseOwner(CellRef clause) const {
+  if (!zigzag::present(binds_.agentCell)) return;
+  auto &arena = core_.arena();
+  // A reference cell, never a direct cell edge — the same channel
+  // Lowerer::mintClause and mintHolder write, so dispatchEvent's
+  // clauseOwnerCell reads learned/grafted clauses identically to declared
+  // `on` clauses, and promote relocates it by what it names. The dim
+  // mints on demand like holderDim() does.
+  const auto holder = core_.findOrMintDimension("d.holder");
+  zigzag::expectWritten(arena.link(clause, holder, Posward,
+                                   refCell(arena, core_, binds_.agentCell)));
 }
 
 std::expected<std::int64_t, std::string> MetaRuntime::nextSerial() const {
@@ -531,6 +558,17 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   auto &arena      = core_.arena();
   const auto &dims = core_.dims();
 
+  const auto bad = [&](std::string_view why) -> MetaValidateReport {
+    if (arena.contains(graphRootCell) && !imageRef(graphRootCell)) {
+      if (const auto rec =
+              varsRecord(graphRootCell, "$validate_error", /*mint=*/true)) {
+        zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
+                                         arena.makeCell(why)));
+      }
+    }
+    return {false, std::string{why}};
+  };
+
   // A head operand resolves through the `+d.entry` chain — transitive
   // because a wrapper head delegates to its attach (see `graphRoot`);
   // an op operand stands.
@@ -543,20 +581,21 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   if (!isOpCell(root)) return {false, "validate: root is not an op cell"};
 
   // Decode the bound arity table: `(op, in, out)` triples on `+d.step`.
-  std::map<std::int64_t, std::pair<std::size_t, std::size_t>> arity;
+  std::map<std::int64_t, std::vector<std::pair<std::size_t, std::size_t>>>
+      arity;
   {
     const auto fields = collect(
         zigzag::rankAfter(arena, binds_.validate.arityTable, dims.step));
     if (fields.size() % 3 != 0)
-      return {false, "validate: arity table is not a triple chain"};
+      return bad("validate: arity table is not a triple chain");
     for (std::size_t i = 0; i + 2 < fields.size(); i += 3) {
       const auto op  = arena.asInt64(fields[i]);
       const auto in  = arena.asInt64(fields[i + 1]);
       const auto out = arena.asInt64(fields[i + 2]);
       if (!op || !in || !out || *in < 0 || *out < 0)
-        return {false, "validate: arity table field is not an int64 triple"};
-      arity[*op] = {static_cast<std::size_t>(*in),
-                    static_cast<std::size_t>(*out)};
+        return bad("validate: arity table field is not an int64 triple");
+      arity[*op].emplace_back(static_cast<std::size_t>(*in),
+                              static_cast<std::size_t>(*out));
     }
   }
   struct VariadicShape {
@@ -585,17 +624,20 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
        zigzag::rankAfter(arena, binds_.validate.impureKinds, dims.step))
     if (const auto kind = arena.asInt64(cell)) impure.insert(*kind);
 
-  const auto serial = nextSerial();
-  if (!serial) return {false, serial.error()};
-  const auto tagged = [&](CellRef cell) {
-    for (const auto tag : zigzag::rankAfter(arena, cell, binds_.dims.validate))
-      if (arena.asInt64(tag) == *serial) return true;
-    return false;
-  };
-  const auto tag = [&](CellRef cell) {
-    zigzag::expectWritten(arena.link(cell, binds_.dims.validate, Posward,
-                                     arena.makeScalarCell(*serial)));
-  };
+  CellRef recipeHead = graphRootCell;
+  if (recipeHead == root && zigzag::present(binds_.dims.entry)) {
+    if (const auto back = arena.linked(root, binds_.dims.entry, Negward)) {
+      recipeHead = *back;
+    }
+  }
+  std::set<CellRef> internalCells;
+  if (recipeHead != root && zigzag::present(binds_.dims.recipe)) {
+    for (const auto member :
+         stepChain(arena, recipeHead, binds_.dims.recipe, dims.step)) {
+      if (const auto named = arena.handleTarget(member))
+        internalCells.insert(*named);
+    }
+  }
 
   // Op-graph reachability, bounded. Wing slots are walked for target
   // referents (control ops carry op refs as int64 slots); slots are
@@ -611,10 +653,11 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   while (!frontier.empty()) {
     const auto op = frontier.front();
     frontier.pop_front();
-    if (visited++ > bound)
-      return {false, "validate: op graph exceeds the arena bound"};
-    if (tagged(op)) continue;
-    tag(op);
+    core_.arena().consumeWork();
+    if (++visited > binds_.limits.maxRegisterOps)
+      return bad("validate: op count exceeds max_register_ops");
+    if (visited > bound)
+      return bad("validate: op graph exceeds the arena bound");
 
     const auto ordinal = arena.asInt64(op);
     if (!ordinal || *ordinal < 0 || *ordinal > ceiling)
@@ -627,17 +670,22 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
       return {false, std::format("validate: op kind {} absent from the arity "
                                  "table",
                                  *ordinal)};
-    const auto inCells          = core_.inputsOf(op);
-    const auto outCells         = core_.outputsOf(op);
-    const auto [minIn, wantOut] = shape->second;
-    const auto variadic         = variadicShape.find(*ordinal);
-    const bool inputsFit =
-        variadic == variadicShape.end()
-            ? inCells.size() == minIn
-            : inCells.size() >= minIn &&
-                  inCells.size() <= variadic->second.maxInputs &&
-                  (inCells.size() - minIn) % variadic->second.stride == 0;
-    if (!inputsFit || outCells.size() != wantOut)
+    const auto opKind     = static_cast<OpcodeKind>(*ordinal);
+    const auto inCells    = core_.inputsOf(op);
+    const auto outCells   = core_.outputsOf(op);
+    const auto variadic   = variadicShape.find(*ordinal);
+    const bool arityMatch = std::ranges::any_of(
+        shape->second, [&](const std::pair<std::size_t, std::size_t> &p) {
+          const auto [minIn, wantOut] = p;
+          const bool inputsFit =
+              variadic == variadicShape.end()
+                  ? inCells.size() == minIn
+                  : inCells.size() >= minIn &&
+                        inCells.size() <= variadic->second.maxInputs &&
+                        (inCells.size() - minIn) % variadic->second.stride == 0;
+          return inputsFit && outCells.size() == wantOut;
+        });
+    if (!arityMatch)
       return {false, std::format("validate: op kind {} wing arity differs "
                                  "from the table",
                                  *ordinal)};
@@ -647,16 +695,20 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                 .computedOperand;
         at && *at < inCells.size())
       mustBeComputed.emplace_back(inCells[*at], *ordinal);
-    if (options.runReachable &&
-        static_cast<OpcodeKind>(*ordinal) == OpcodeKind::New &&
-        !outCells.empty())
-      return {false, "validate: bound-output New in a run-reachable graph"};
-    if (options.expectPure && impure.contains(*ordinal))
+    // A New with a bound output is accepted, as metacircular's validator
+    // does: the compilers emit that shape for cell creation, and the VM
+    // itself refuses the one unsafe re-run (an append whose output is
+    // already linked) with "Compiled creation output was already used".
+    // A Value op that copies into a cell the fragment's own recipe covers
+    // writes nothing outside the fragment: the self-hosted emitter publishes
+    // its result that way, so a pure fragment may still carry one.
+    const bool internalValueCopy =
+        opKind == OpcodeKind::Value &&
+        (inCells.size() == 1 ||
+         (inCells.size() == 4 && internalCells.contains(inCells[0])));
+    if (options.expectPure && impure.contains(*ordinal) && !internalValueCopy)
       return {false, "validate: impure op in a pure-flagged fragment"};
 
-    const auto bad = [&](std::string_view why) {
-      return MetaValidateReport{false, std::string{why}};
-    };
     const auto enqueue =
         [&](CellRef target) -> std::optional<MetaValidateReport> {
       if (!arena.contains(target) || !isOpCell(target))
@@ -665,11 +717,13 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
       return std::nullopt;
     };
 
-    // `+d.spin` continuation; a run-reachable chain must tail Return.
+    // `+d.spin` continuation; a run-reachable chain must tail Return
+    // (or transfer via Jump / unwind via Fail to a Choice arm that tails
+    // Return).
     if (const auto next = arena.linked(op, dims.spin, Posward)) {
       if (const auto fail = enqueue(*next)) return *fail;
-    } else if (options.runReachable &&
-               static_cast<OpcodeKind>(*ordinal) != OpcodeKind::Return) {
+    } else if (options.runReachable && opKind != OpcodeKind::Return &&
+               opKind != OpcodeKind::Jump && opKind != OpcodeKind::Fail) {
       return bad("validate: run-reachable op chain ends without "
                  "Return");
     }
@@ -685,6 +739,13 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                                "slot {}",
                                target->operand));
       if (const auto fail = enqueue(inCells[target->operand])) return *fail;
+    }
+    // ScanPos binds `pos()` or `pos(n)`, so its failure target is whichever
+    // operand comes last, which a fixed controlTarget index cannot name.
+    if (opKind == OpcodeKind::ScanPos) {
+      if (inCells.empty())
+        return bad("validate: ScanPos is missing its failure target");
+      if (const auto fail = enqueue(inCells.back())) return *fail;
     }
   }
   for (const auto &[operand, ordinal] : mustBeComputed)
@@ -746,6 +807,12 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
                                         const std::vector<CellValue> &args,
                                         std::optional<CellRef> cursor,
                                         std::size_t maxCycles) {
+  if (registration(head) == "pending") {
+    return MetaRunOutcome{.refusal  = MetaRunOutcome::Refusal::VmFault,
+                          .produced = false,
+                          .result   = std::nullopt,
+                          .detail   = "pending_registration"};
+  }
   auto &arena      = core_.arena();
   const auto &dims = core_.dims();
 
@@ -763,7 +830,14 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   if (!entry)
     return {MetaRunOutcome::Refusal::NotAHead, false, std::nullopt,
             "run operand's +d.entry chain reaches no opcode"};
-  const auto descriptor = arena.linked(head, dims.values, Posward);
+  auto descriptor = arena.linked(head, dims.values, Posward);
+  if (!descriptor || !arena.contains(*descriptor)) {
+    if (const auto direct = arena.linked(head, binds_.dims.entry, Posward)) {
+      if (!isOpCell(*direct)) {
+        descriptor = arena.linked(*direct, dims.values, Posward);
+      }
+    }
+  }
   if (!descriptor || !arena.contains(*descriptor))
     return {MetaRunOutcome::Refusal::NoDescriptor, false, std::nullopt,
             "fragment head carries no +d.values descriptor"};
@@ -800,7 +874,8 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   const auto spillResult   = core_.render(*resultCell);
   const auto spillProduced = core_.render(*producedCell);
 
-  const auto cur = cursor.value_or(vm_.spawnCursor(*entry));
+  const bool spawned = !cursor.has_value();
+  const auto cur     = cursor.value_or(vm_.spawnCursor(*entry));
   // The pre-run rank heads: a faulted run never reaches the Return that
   // would pop the frame, and the bound args outlive their use — both are
   // restored below so a caller-supplied cursor survives `run` unchanged.
@@ -869,19 +944,35 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
   vm_.setCursorOpcode(cur, *entry);
   zigzag::vortex::ExecutionResult outcome;
+  // Choicepoints a fragment leaves open (a goal-directed `|` or scan that
+  // succeeded keeps its alternative) belong to this run, not the shared
+  // VM: cut back to the entry depth so their arena marks release.
+  const auto choiceBarrier = vm_.choiceDepth();
   try {
     outcome = vm_.run(cur, maxCycles);
   } catch (...) {
     // A thrown fault (budget exhaustion, an arena invariant) must not
     // strand the pushed frame and bound args on a caller's cursor.
+    vm_.cut(choiceBarrier);
     restore();
     releaseStreams();
+    if (spawned) vm_.disposeCursor(cur);
     throw;
   }
+  vm_.cut(choiceBarrier);
   restore();
   releaseStreams();
+  // An internally spawned cursor is anonymous — nothing can name it
+  // after return, so leaving it on home+d.cursors would grow a dead
+  // twin per kernel-side run (guards, conditions, arm speculation).
+  if (spawned) vm_.disposeCursor(cur);
 
-  const auto produced = arena.asBool(*producedCell).value_or(false);
+  // The produced flag is a truthiness flag: a comparison op's own bool
+  // output, or an Int 1/0 the self-hosted emitter mints (vagent has no
+  // Bool literal).
+  const auto produced =
+      arena.asBool(*producedCell)
+          .value_or(arena.asInt64(*producedCell).value_or(0) != 0);
   MetaRunOutcome report;
   report.produced = produced;
   if (!outcome.success) {
@@ -904,7 +995,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
 std::optional<CellRef> MetaRuntime::beliefBank(std::string_view predicate,
                                                bool mint) {
-  if (binds_.agentCell == noCell) return std::nullopt;
+  if (!zigzag::present(binds_.agentCell)) return std::nullopt;
   auto &arena    = core_.arena();
   const auto dim = core_.findOrMintDimension("d.belief");
   for (const auto bank : zigzag::rankAfter(arena, binds_.agentCell, dim))
@@ -1157,7 +1248,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
                                       std::string_view sign,
                                       CellRef factClause) {
   auto &arena = core_.arena();
-  if (binds_.agentCell == noCell) return;
+  if (!zigzag::present(binds_.agentCell)) return;
   const auto factHead = arena.linked(factClause, core_.dims().grab, Posward);
   if (!factHead) return;
   const auto key = std::string{sign} + std::string{predicate};
@@ -1166,8 +1257,8 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
   // then each mounted behavior descriptor's in mount order — the
   // owner rides the pending record so a behavior clause binds its
   // instance, not the agent.
-  std::vector<std::pair<CellRef, CellRef>> tables;
-  const auto collect = [&](CellRef host, CellRef owner) {
+  std::vector<std::pair<CellRef, std::optional<CellRef>>> tables;
+  const auto collect = [&](CellRef host, std::optional<CellRef> owner) {
     const auto rec = varsRecord(host, "beliefHandlers", /*mint=*/false);
     if (!rec) return;
     const auto term = arena.linked(*rec, core_.dims().values, Posward);
@@ -1176,7 +1267,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
          zigzag::rankAfter(arena, *term, core_.dims().step))
       if (arena.textOf(child) == key) tables.emplace_back(child, owner);
   };
-  collect(binds_.agentCell, noCell);
+  collect(binds_.agentCell, std::nullopt);
   for (const CellRef inst : zigzag::rankAfter(
            arena, binds_.agentCell, core_.findOrMintDimension("d.behavior"))) {
     const auto rec = varsRecord(inst, "behavior", /*mint=*/false);
@@ -1221,18 +1312,18 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
   };
   struct Match {
     CellRef clause;
-    CellRef owner;
+    std::optional<CellRef> owner;
     std::vector<CellValue> bindings;
   };
   std::vector<Match> matched;
   for (const auto &[table, owner] : tables)
     for (const CellRef clause : clausesOf(table)) {
-      CellRef pattern = noCell;
+      std::optional<CellRef> pattern;
       if (const auto rec = varsRecord(clause, "pattern", /*mint=*/false))
         if (const auto v = arena.linked(*rec, core_.dims().values, Posward))
           if (const auto ref = referentOf(arena, *v)) pattern = *ref;
-      if (pattern == noCell) continue;
-      const auto captured = match(pattern, *factHead);
+      if (!pattern) continue;
+      const auto captured = match(*pattern, *factHead);
       if (!captured) continue;
       Match m{.clause = clause, .owner = owner};
       for (const auto &[name, value] : *captured) m.bindings.push_back(value);
@@ -1259,7 +1350,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
     };
     ref("beliefClause", m.clause);
     ref("grab", factClause);
-    if (m.owner != noCell) ref("owner", m.owner);
+    if (m.owner) ref("owner", *m.owner);
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, binds_.agentCell, pending), pending,
                    Posward, pend));
@@ -1270,7 +1361,19 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
 // Selection — §6.3-amended virtual weight-order (actor-executor §3.4)
 // ---------------------------------------------------------------------------
 
-std::expected<std::optional<std::pair<CellRef, CellRef>>, std::string>
+std::optional<CellRef> MetaRuntime::agentTypeCell() const {
+  if (!zigzag::present(binds_.agentCell)) return std::nullopt;
+  // Resolve-only: the dims are filed by lowering and the executor's
+  // pre-mark block — a mint here could land under a live turn mark,
+  // the P17 desync findOrMintDimension warns about.
+  const auto dirs   = core_.findDimension("d.dirs");
+  const auto agents = core_.findDimension("d.agents");
+  if (!dirs || !agents) return std::nullopt;
+  return agentTypeCellOf(arena(), core_, *dirs, *agents, binds_.agentCell);
+}
+
+std::expected<std::optional<std::pair<CellRef, std::optional<CellRef>>>,
+              std::string>
 MetaRuntime::selectClause(CellRef host,
                           const std::unordered_set<CellRef> &tried,
                           std::size_t whereFuel,
@@ -1285,13 +1388,32 @@ MetaRuntime::selectClause(CellRef host,
   // tie-break, which is exactly the stable_sort.
   struct Candidate {
     CellRef clause;
-    CellRef owner;
+    std::optional<CellRef> owner;
     double weight;
   };
+  // +d.holder names a clause's owning agent — the mark mintClause
+  // stamps per clause, read through the same scalar-int64 channel
+  // mintHolder writes (records.hpp's clauseOwnerCell, the read
+  // dispatchEvent shares). The host symbol's first-writer-wins mark is
+  // the fallback for clauses minted before the per-clause stamp
+  // existed; a clause with neither mark keeps the legacy broadcast and
+  // selects for any bound agent.
+  const auto holderDim    = core_.findDimension("d.holder");
+  const auto receiverType = agentTypeCell();
   std::vector<Candidate> candidates;
-  for (const CellRef clause : clausesOf(host))
+  for (const CellRef clause : clausesOf(host)) {
+    // Isolate each declarer: a clause owned by a different agent type
+    // never selects for this agent — same-module multi-agent goals
+    // depend on it, while a spawned member still selects its own
+    // type's clauses.
+    if (holderDim)
+      if (const auto owner = clauseOwnerCell(arena, *holderDim, clause, host);
+          owner && *owner != binds_.agentCell &&
+          (!receiverType || *owner != *receiverType))
+        continue;
     candidates.push_back(
-        Candidate{clause, noCell, weightOf(clause).value_or(0.0)});
+        Candidate{clause, std::nullopt, weightOf(clause).value_or(0.0)});
+  }
   // §5.7's plan list is the agent's plans, then each mounted
   // behavior's in +d.behavior order — the descriptor's "plans" table
   // keys per-goal clause ranks, so a mounted behavior contributes
@@ -1299,7 +1421,7 @@ MetaRuntime::selectClause(CellRef host,
   // The instance rides the candidate: two mounts of one behavior
   // share the clause cell, so a clause-keyed owner map would bind
   // the first mount's fields to every copy's `where` guard.
-  if (binds_.agentCell != noCell) {
+  if (zigzag::present(binds_.agentCell)) {
     const auto bDim = core_.findOrMintDimension("d.behavior");
     for (const CellRef inst :
          zigzag::rankAfter(arena, binds_.agentCell, bDim)) {
@@ -1337,15 +1459,16 @@ MetaRuntime::selectClause(CellRef host,
     // `a == b` is produced even when it is `0` or `false`, so the
     // produced value itself never discriminates.
     auto callArgs = args;
-    if (candidate.owner != noCell)
-      callArgs.push_back(CellValue{CellReference{candidate.owner}});
+    if (candidate.owner)
+      callArgs.push_back(CellValue{CellReference{*candidate.owner}});
     const auto outcome = runFragment(*guard, callArgs, std::nullopt, whereFuel);
     if (outcome.refusal != MetaRunOutcome::Refusal::None) continue;
     if (outcome.produced)
-      return std::optional<std::pair<CellRef, CellRef>>{
+      return std::optional<std::pair<CellRef, std::optional<CellRef>>>{
           std::pair{clause, candidate.owner}};
   }
-  return std::optional<std::pair<CellRef, CellRef>>{std::nullopt};
+  return std::optional<std::pair<CellRef, std::optional<CellRef>>>{
+      std::nullopt};
 }
 
 // ---------------------------------------------------------------------------
@@ -1388,14 +1511,17 @@ void MetaRuntime::setIntentionField(CellRef intention, std::string_view field,
 }
 
 void MetaRuntime::setIntentionRef(CellRef intention, std::string_view field,
-                                  CellRef referent) {
+                                  std::optional<CellRef> referent) {
   auto &arena    = core_.arena();
   const auto rec = varsRecord(intention, field, /*mint=*/true);
   if (!rec) return;
   if (const auto old = arena.linked(*rec, core_.dims().values, Posward))
     zigzag::expectWritten(arena.unlink(*rec, core_.dims().values, Posward));
-  zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
-                                   refCell(arena, core_, referent)));
+  // A missing referent (an intention with no owner) leaves the field
+  // absent, as optionalRefCell's readers expect.
+  if (const auto ref = referent.and_then(
+          [&](CellRef r) { return optionalRefCell(arena, r); }))
+    zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward, *ref));
 }
 
 std::expected<CellRef, std::string>
@@ -1403,7 +1529,7 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
                        const std::vector<CellValue> &args,
                        std::span<const CellRef> argRefs) {
   auto &arena = core_.arena();
-  if (binds_.agentCell == noCell)
+  if (!zigzag::present(binds_.agentCell))
     return std::unexpected("adopt: no agent cell bound");
 
   const auto picked = selectClause(goal, {}, whereFuel, args);
@@ -1449,7 +1575,8 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
   // §3.5 form of that survival: a session-minted owner is an ephemeral
   // position that must restate at its twin, and a stable image cell
   // reads through the mark untouched.
-  if (const auto ownerRef = optionalRefCell(arena, owner))
+  if (const auto ownerRef =
+          owner.and_then([&](CellRef o) { return optionalRefCell(arena, o); }))
     field("owner", *ownerRef);
   // goal/plan are shared program-image cells: an edge here is the
   // single inbound +d.values slot a second adoption of the same goal
@@ -1478,7 +1605,7 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
       // A ref arg stores the marked position of its source cell — a
       // bare Int64 dead-reads across the fold. argRefs shorter than
       // args means the tail args are plain values.
-      if (i < argRefs.size() && argRefs[i] != noCell)
+      if (i < argRefs.size() && zigzag::present(argRefs[i]))
         cells.push_back(refCell(arena, core_, argRefs[i]));
       else
         cells.push_back(zigzag::vortex::makeValueCell(arena, args[i]));
@@ -1532,8 +1659,10 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
   // links.
   std::vector<CellRef> members;
   for (auto cell = recipe; cell && arena.contains(*cell);
-       cell      = arena.linked(*cell, dims.step, Posward))
+       cell      = arena.linked(*cell, dims.step, Posward)) {
+    arena.consumeWork();
     members.push_back(*cell);
+  }
 
   // Pass 1 — classify. A member bearing `+d.refFor` is a ref-capture
   // record; a member bearing `+d.name` is a tuple's dim-name field;
@@ -1685,6 +1814,7 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     return out;
   };
   for (const auto rec : refChain(arena, head, binds_.dims.refs, dims.step)) {
+    arena.consumeWork();
     const auto target = arena.linked(rec, binds_.dims.ref, Posward);
     const auto name   = arena.linked(rec, dims.name, Posward);
     if (!target)
@@ -1729,7 +1859,7 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
   std::optional<CellRef> recipeTail;
   for (std::size_t i = 0; i < members.size(); ++i) {
     const auto m = members[i];
-    CellRef c    = zigzag::noCell;
+    CellRef c{};
     switch (kinds[i]) {
     case Kind::DimAnchor: {
       const auto nameCell = arena.linked(m, dims.name, Posward);
@@ -1776,6 +1906,13 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
       arena.makeCell(std::format("reify:{}:{}", sourceLabel, *serial));
   zigzag::expectWritten(arena.link(newHead, dims.name, Posward, reifyLabel));
   markApparatus(reifyLabel);
+
+  if (zigzag::present(binds_.dims.lineage)) {
+    const auto tail =
+        zigzag::rankTail(arena, head, binds_.dims.lineage, Negward);
+    zigzag::expectWritten(
+        arena.link(newHead, binds_.dims.lineage, Posward, tail));
+  }
   return newHead;
 }
 
@@ -1807,7 +1944,7 @@ programVocabulary(const xanadu::vagent::MetaBindSet &binds,
                             dims.grab,        dims.spin,        dims.step,
                             dims.contract,    binds.dims.entry, binds.dims.refs,
                             binds.dims.recipe};
-  if (binds.dims.declarations != noCell)
+  if (zigzag::present(binds.dims.declarations))
     vocab.push_back(binds.dims.declarations);
   else if (const auto decl = core.findDimension(declarationDimensionName))
     vocab.push_back(*decl);
@@ -1850,6 +1987,21 @@ std::optional<std::string> MetaRuntime::resultTypeOf(CellRef head) const {
   return sig.resultType;
 }
 
+bool MetaRuntime::resultIsRefTyped(CellRef head) const {
+  const auto type = resultTypeOf(head);
+  if (!type) return false;
+  std::string_view inner{*type};
+  // `<any>` is the lowering's stamp for a thunk whose real type the
+  // checker did not thread through — unclassifiable Int64s take the
+  // scalar path, the same default as a descriptor-less head.
+  if (inner.empty() || inner == "<any>") return false;
+  if (inner.starts_with("Opt<") && inner.ends_with('>'))
+    inner = inner.substr(4, inner.size() - 5);
+  return inner != "Int" && inner != "Float" && inner != "Str" &&
+         inner != "Bool" && inner != "()" && inner != "Duration" &&
+         inner != "Time";
+}
+
 std::expected<CellRef, std::string>
 MetaRuntime::moduleOf(const SymbolTarget &target) const {
   if (target.module) {
@@ -1857,7 +2009,7 @@ MetaRuntime::moduleOf(const SymbolTarget &target) const {
     return std::unexpected(
         std::format("module '{}' does not resolve", *target.module));
   }
-  if (binds_.ownModule == noCell || !arena().contains(binds_.ownModule))
+  if (!zigzag::present(binds_.ownModule) || !arena().contains(binds_.ownModule))
     return std::unexpected(
         std::format("'{}': no own module bound for a bare name", target.name));
   return binds_.ownModule;
@@ -1948,16 +2100,25 @@ MetaRuntime::MetaMutation MetaRuntime::graftable(CellRef head,
 MetaRuntime::MetaMutation MetaRuntime::learnGate(CellRef head,
                                                  bool pureRequired,
                                                  std::string_view role) const {
-  // No validate arm: the durable twin's gate is closedness, and a
-  // run-role record this session cannot resolve is §6.6's
-  // fail-until-resume class — admitted here, judged at genesis.
   if (const auto ok = headShape(head, pureRequired, role); !ok) return ok;
   if (installed(head))
     return std::unexpected(std::format(
         "learn {}: head is already installed — an installed head is "
         "consumed (M14)",
         role));
-  return learnable(head);
+  if (const auto ok = learnable(head); !ok) return ok;
+  // Structural validate arm (P8): rejects malformed op graphs, bad wing
+  // arities, bogus control targets, contract graphs, and impure ops smuggled
+  // behind a pure=1 descriptor. `runReachable` stays false so minimal
+  // non-Return store-fixture heads remain admissible; `validate` never
+  // inspects +d.refs run-role records, so §6.6 fail-until-resume graphs stay
+  // admitted here and judged at genesis.
+  const auto report =
+      validate(head, MetaValidateOptions{.runReachable = false,
+                                         .expectPure   = pureRequired});
+  if (!report.ok)
+    return std::unexpected(std::format("learn {}: {}", role, report.detail));
+  return {};
 }
 
 MetaRuntime::MetaSignature MetaRuntime::clauseFormals(CellRef host) const {
@@ -1986,14 +2147,18 @@ MetaRuntime::matchAttach(CellRef clause, DimRef dim, CellRef head,
   if (!attach) return {}; // a clause with no current attach has no formals
   const auto canonical = signatureOf(*attach);
   if (!canonical.descriptor) return {};
-  if (sig.params != canonical.params || sig.resultType != canonical.resultType)
+  // A test is a goal: success is its verdict and its value is never read,
+  // so only the formals have to agree. A body's result shape still does.
+  if (sig.params != canonical.params ||
+      (bodyArm && sig.resultType != canonical.resultType))
     return std::unexpected(std::format(
         "graft {}: signature does not match the clause's formals", role));
   return {};
 }
 
 DimRef MetaRuntime::declDim() const {
-  if (binds_.dims.declarations != noCell) return binds_.dims.declarations;
+  if (zigzag::present(binds_.dims.declarations))
+    return binds_.dims.declarations;
   return declarationDim(core_);
 }
 
@@ -2053,8 +2218,9 @@ MetaRuntime::graftPlan(const SymbolTarget &goal, std::string_view name,
           std::format("graft_plan: {} must be Code<()>-shaped (result '{}')",
                        role, sig.resultType));
     if (!canonical.descriptor) return {};
-    if (sig.params != canonical.params ||
-        (testArm && sig.resultType != canonical.resultType))
+    // A test arm's value is never read (success is the verdict), so only
+    // its formals must match the goal's.
+    if (sig.params != canonical.params)
       return std::unexpected(std::format(
           "graft_plan: {} signature does not match the goal's clause "
            "formals",
@@ -2079,6 +2245,7 @@ MetaRuntime::graftPlan(const SymbolTarget &goal, std::string_view name,
       arena.link(clause, core_.dims().grab, Posward, *testHead));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, *bodyHead));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2131,6 +2298,7 @@ MetaRuntime::graftHandler(const SymbolTarget &event, std::string_view name,
   if (rec)
     zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
                                      arena.makeScalarCell(priority)));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2208,7 +2376,7 @@ bool MetaRuntime::hasProgramLineage() const {
   // at all.
   if (!binds_.lineage) return false;
   const auto ref = binds_.lineage->programRef;
-  if (ref == noCell || !arena().contains(ref)) return false;
+  if (!zigzag::present(ref) || !arena().contains(ref)) return false;
   return imageRef(ref);
 }
 
@@ -2221,24 +2389,42 @@ std::set<CellRef> MetaRuntime::programCells() const {
   std::set<CellRef> program{binds_.programRoot};
   std::deque<CellRef> frontier{binds_.programRoot};
   // The own table roots the image, which home reaches only by reference.
-  if (binds_.ownModule != noCell && arena().contains(binds_.ownModule) &&
+  if (zigzag::present(binds_.ownModule) && arena().contains(binds_.ownModule) &&
       program.insert(binds_.ownModule).second)
     frontier.push_back(binds_.ownModule);
   const auto vocab  = programVocabulary(binds_, core_);
   std::size_t steps = 0;
   const auto bound  = arena().traversalBound();
+  // Only the immediate neighbour per dim: the BFS reaches the rest of a
+  // rank transitively, while expanding each cell to its whole rankAfter
+  // rescans every long chain (vars records, d.refs lists) from every cell
+  // on it — quadratic, and it ran on every verifyClosed.
   while (!frontier.empty() && steps++ < bound) {
     const auto cell = frontier.front();
     frontier.pop_front();
     for (const auto dim : vocab)
-      for (const auto next : zigzag::rankAfter(arena(), cell, dim))
-        if (program.insert(next).second) frontier.push_back(next);
+      if (const auto next = arena().linked(cell, dim, Posward))
+        if (program.insert(*next).second) frontier.push_back(*next);
   }
   return program;
 }
 
 MetaRuntime::MetaMutation MetaRuntime::learnable(CellRef head) const {
-  if (!hasProgramLineage())
+  bool hasLineage = hasProgramLineage() || kindRegistered(head);
+  if (!hasLineage && zigzag::present(binds_.dims.lineage)) {
+    auto current = head;
+    std::set<CellRef> seen{head};
+    while (const auto next =
+               arena().linked(current, binds_.dims.lineage, Posward)) {
+      if (!arena().contains(*next) || !seen.insert(*next).second) break;
+      if (imageRef(*next) || kindRegistered(*next)) {
+        hasLineage = true;
+        break;
+      }
+      current = *next;
+    }
+  }
+  if (!hasLineage)
     return std::unexpected(
         "learn refuses: no program lineage — the bind set carries no "
         "image-bound program() record (§6.6)");
@@ -2271,7 +2457,7 @@ MetaRuntime::MetaMutation MetaRuntime::registerHead(CellRef head) const {
   const auto label = labelOf(head).value_or("");
   for (const auto member :
        zigzag::rankAfter(arena, binds_.agentCell, binds_.dims.code))
-    if (labelOf(member).value_or("") == label)
+    if (member != head && labelOf(member).value_or("") == label)
       return std::unexpected(std::format(
           "d.code registration refuses a second head carrying label "
           "'{}'",
@@ -2440,6 +2626,7 @@ MetaRuntime::learnPlan(const SymbolTarget &goal, std::string_view alias,
       arena.link(clause, core_.dims().grab, Posward, testCopies->installed));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, bodyCopies->installed));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2492,6 +2679,7 @@ MetaRuntime::learnHandler(const SymbolTarget &event, std::string_view alias,
   if (const auto rec = varsRecord(clause, "priority", /*mint=*/true))
     zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
                                      arena.makeScalarCell(priority)));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2750,6 +2938,21 @@ MetaRuntime::sproutSynapse(std::string_view from, std::string_view to,
   return junction;
 }
 
+namespace {
+
+thread_local const std::set<std::string, std::less<>> *g_batchLabels = nullptr;
+
+struct ScopedBatchLabels {
+  const std::set<std::string, std::less<>> *prev;
+  explicit ScopedBatchLabels(const std::set<std::string, std::less<>> *labels)
+      : prev(g_batchLabels) {
+    g_batchLabels = labels;
+  }
+  ~ScopedBatchLabels() { g_batchLabels = prev; }
+};
+
+} // namespace
+
 MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
   auto &arena = core_.arena();
   MetaClosedReport report;
@@ -2769,6 +2972,7 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
   std::map<CellRef, CellRef> captureFor;
   for (const auto member :
        stepChain(arena, head, binds_.dims.recipe, core_.dims().step)) {
+    core_.arena().consumeWork();
     if (const auto slot = arena.linked(member, binds_.dims.refFor, Posward))
       captureFor[*slot] = member;
     // Every member value is a covered position — persistent or ephemeral
@@ -2799,14 +3003,19 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
       if (const auto symbol = symbolNamed(*module, name))
         target = arena.linked(*symbol, core_.dims().values, Posward);
     if (target && arena.contains(*target)) {
-      const bool head =
+      const bool isHead =
           arena.linked(*target, binds_.dims.entry, Posward).has_value();
-      if (role == "run" && !head)
+      if (role == "run" && !isHead)
         return std::format(
             "run-role record '{}' resolves head-less — fail-forever", name);
       return {};
     }
+    for (const auto h : zigzag::rankAfter(arena, binds_.agentCell,
+                                          binds_.dims.kindRegistered)) {
+      if (labelOf(h).value_or("") == name) return {};
+    }
     if (codeNamed(name).has_value()) return {};
+    if (g_batchLabels && g_batchLabels->contains(name)) return {};
     return std::format("{}-role record '{}' unresolved — "
                        "fail-until-resume",
                        role, name);
@@ -2814,6 +3023,7 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
 
   for (const auto record :
        stepChain(arena, head, binds_.dims.refs, core_.dims().step)) {
+    core_.arena().consumeWork();
     const auto marked   = arena.linked(record, binds_.dims.ref, Posward);
     const auto nameCell = arena.linked(record, core_.dims().name, Posward);
     if (nameCell) {
@@ -2879,6 +3089,947 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
   }
   report.closed = true;
   return report;
+}
+
+bool MetaRuntime::kindRegistered(CellRef head) const {
+  if (!zigzag::present(head) || !zigzag::present(binds_.dims.kindRegistered))
+    return false;
+  for (const auto cell : zigzag::rankAfter(arena(), binds_.agentCell,
+                                           binds_.dims.kindRegistered)) {
+    if (cell == head) return true;
+  }
+  return false;
+}
+
+std::string_view MetaRuntime::registration(CellRef head) const {
+  if (kindRegistered(head)) return "committed";
+  if (arena().contains(head) &&
+      arena().linked(head, binds_.dims.entry, Posward).has_value() &&
+      imageRef(head)) {
+    return "committed";
+  }
+  if (zigzag::present(binds_.dims.pendingReg)) {
+    for (const auto req :
+         zigzag::rankAfter(arena(), binds_.agentCell, binds_.dims.pendingReg)) {
+      if (arena().asInt64(req) == static_cast<std::int64_t>(head)) {
+        return "pending";
+      }
+    }
+  }
+  return "absent";
+}
+
+std::optional<CellRef> MetaRuntime::dimNamed(std::string_view name) const {
+  return core_.findDimension(name);
+}
+
+std::optional<CellRef> MetaRuntime::asBody(CellRef head) const {
+  if (const auto shape = headShape(head, /*pureRequired=*/false, "as_body");
+      !shape) {
+    return std::nullopt;
+  }
+  const auto sig = signatureOf(head);
+  if (!sig.descriptor || !sig.params.empty() || sig.resultType != "()") {
+    return std::nullopt;
+  }
+  return head;
+}
+
+std::optional<CellRef> MetaRuntime::varOf(CellRef owner,
+                                          std::string_view key) const {
+  if (!arena().contains(owner)) return std::nullopt;
+  const auto rec = varsRecord(owner, key, /*mint=*/false);
+  if (!rec) return std::nullopt;
+  return arena().linked(*rec, core_.dims().values, Posward);
+}
+
+std::optional<CellRef> MetaRuntime::grabOf(CellRef cell) const {
+  if (!arena().contains(cell)) return std::nullopt;
+  return arena().linked(cell, core_.dims().grab, Posward);
+}
+
+std::optional<CellRef> MetaRuntime::stepOf(CellRef cell) const {
+  if (!arena().contains(cell)) return std::nullopt;
+  return arena().linked(cell, core_.dims().step, Posward);
+}
+
+std::optional<CellRef> MetaRuntime::valuesOf(CellRef cell) const {
+  if (!arena().contains(cell)) return std::nullopt;
+  return arena().linked(cell, core_.dims().values, Posward);
+}
+
+bool MetaRuntime::setValues(CellRef cell, CellRef val) {
+  if (!arena().contains(cell) || !arena().contains(val)) return false;
+  if (const auto oldVal = arena().linked(cell, core_.dims().values, Posward)) {
+    zigzag::expectWritten(arena().unlink(cell, core_.dims().values, Posward));
+  }
+  return arena().link(cell, core_.dims().values, Posward, val).has_value();
+}
+
+bool MetaRuntime::setVar(CellRef owner, std::string_view key, CellRef val) {
+  if (!arena().contains(owner) || !arena().contains(val)) return false;
+  const auto rec = varsRecord(owner, key, /*mint=*/true);
+  if (!rec) return false;
+  if (const auto oldVal = arena().linked(*rec, core_.dims().values, Posward)) {
+    zigzag::expectWritten(arena().unlink(*rec, core_.dims().values, Posward));
+  }
+  return arena().link(*rec, core_.dims().values, Posward, val).has_value();
+}
+
+std::optional<CellRef> MetaRuntime::linkOf(CellRef cell,
+                                           std::string_view dim) const {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell)) return std::nullopt;
+  return arena().linked(cell, *d, Posward);
+}
+
+std::vector<CellRef> MetaRuntime::linksOf(CellRef cell,
+                                          std::string_view dim) const {
+  std::vector<CellRef> out;
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell)) return out;
+  for (const auto member : zigzag::rankAfter(arena(), cell, *d))
+    out.push_back(member);
+  return out;
+}
+
+CellRef MetaRuntime::linkOr(CellRef cell, std::string_view dim,
+                            CellRef fallback) const {
+  if (const auto l = linkOf(cell, dim)) return *l;
+  return arena().contains(fallback) ? fallback : core_.noneCell();
+}
+
+bool MetaRuntime::setLink(CellRef cell, std::string_view dim, CellRef val) {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell) || !arena().contains(val)) return false;
+  return arena().link(cell, *d, Posward, val).has_value();
+}
+
+bool MetaRuntime::appendLink(CellRef cell, std::string_view dim, CellRef val) {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell) || !arena().contains(val)) return false;
+  return arena()
+      .link(zigzag::rankTail(arena(), cell, *d), *d, Posward, val)
+      .has_value();
+}
+
+std::optional<CellRef> MetaRuntime::mintOpKind(const std::int64_t kind,
+                                               const std::string_view label) {
+  // isRegistrableOpcode bounds the persisted kind int; mintOpcode then
+  // registers the cell in this VM's opcodeMap_ — required for kinds
+  // above the content-decodable ceiling (the scan ops), which a bare
+  // scalar cell could never decode back.
+  if (!zigzag::vortex::opcodeKindAt(kind).has_value()) return std::nullopt;
+  return vm_.mintOpcode(static_cast<OpcodeKind>(kind), label);
+}
+
+std::optional<CellRef> MetaRuntime::mintOpNamed(const std::string_view name,
+                                                const std::string_view label) {
+  // A `#`-prefixed name is a stdlib host call, not an ABI opcode: the
+  // VM's Nop arm dispatches `#`-labels to the registered host-op
+  // handler, so mint Nop carrying the name as its dispatch label. This
+  // lets a single mint_op(name) cover both scalar opcodes and host
+  // calls; an explicit label arg keeps its own meaning and is not
+  // overridden by the `#` convention.
+  if (name.starts_with("#") && label.empty())
+    return mintOpKind(static_cast<std::int64_t>(OpcodeKind::Nop), name);
+  for (const auto &row : zigzag::vortex::opcodeTable)
+    if (row.identifier == name)
+      return mintOpKind(static_cast<std::int64_t>(row.kind), label);
+  return std::nullopt;
+}
+
+bool MetaRuntime::bindOpInput(const CellRef op, const CellRef operand) {
+  if (!arena().contains(op) || !arena().contains(operand)) return false;
+  // A control op's target is the instruction itself. A program that made
+  // a cell from the instruction hands in a reference cell, so the target
+  // binds what it names (Scan ops end on their failure target too).
+  const auto kind = arena().asInt64(op).and_then(
+      [](std::int64_t k) { return zigzag::vortex::opcodeKindAt(k); });
+  if (kind) {
+    const auto target = zigzag::vortex::controlTargetOf(*kind);
+    const bool scan =
+        zigzag::vortex::opcodeInfo(*kind).identifier.starts_with("Scan");
+    if ((target && !target->viaReference) || scan) {
+      if (const auto named = arena().handleTarget(operand);
+          named && arena().contains(*named) && vm_.hasOpcodeKind(*named)) {
+        core_.bindInput(op, *named);
+        return true;
+      }
+    }
+    // The VM reads a dimension, the head a run goes to, a shape handle and
+    // RunCall's argument rank as cells, never through a value: a program
+    // that made a cell from one hands in a reference cell, so the slot
+    // binds what it names, as a control target does.
+    const auto slot     = core_.inputsOf(op).size();
+    const auto &info    = zigzag::vortex::opcodeInfo(*kind);
+    const bool cellSlot = std::ranges::contains(info.dimensionOperands, slot) ||
+                          info.headOperand == slot ||
+                          info.handleOperand == slot ||
+                          (*kind == OpcodeKind::RunCall && slot == 3);
+    if (cellSlot)
+      if (const auto named = arena().handleTarget(operand);
+          named && arena().contains(*named)) {
+        core_.bindInput(op, *named);
+        return true;
+      }
+  }
+  core_.bindInput(op, operand);
+  return true;
+}
+
+bool MetaRuntime::bindOpOutput(const CellRef op, const CellRef target) {
+  if (!arena().contains(op) || !arena().contains(target)) return false;
+  core_.bindOutput(op, target);
+  return true;
+}
+
+std::expected<std::vector<CellRef>, std::string>
+MetaRuntime::collectCoveredOps(CellRef head) const {
+  auto &arena      = core_.arena();
+  const auto &dims = core_.dims();
+
+  if (const auto descriptor = arena.linked(head, dims.values, Posward);
+      descriptor && arena.contains(*descriptor)) {
+    for (const auto param : parameterCells(*descriptor)) {
+      if (core_.hasPipeline(param))
+        return std::unexpected(
+            "collectCoveredOps: parameter pipelines are out of v1 scope");
+    }
+  }
+
+  const auto entry = arena.linked(head, binds_.dims.entry, Posward);
+  if (!entry || !arena.contains(*entry))
+    return std::unexpected("collectCoveredOps: head carries no entry");
+
+  std::set<CellRef> coveredCells{head};
+  for (const auto member :
+       stepChain(arena, head, binds_.dims.recipe, dims.step)) {
+    // A member naming a cell is a reference cell, or a bare position as the
+    // image-resident recipes carry; the lone ±1 is a tuple's direction.
+    std::optional<CellRef> named = arena.handleTarget(member);
+    if (!named)
+      if (const auto pos = arena.asInt64(member);
+          pos && *pos != 1 && *pos != -1)
+        named = static_cast<CellRef>(*pos);
+    if (named) {
+      const auto cell = *named;
+      {
+        coveredCells.insert(cell);
+        if (arena.contains(cell) && isOpCell(cell)) {
+          if (const auto opOrd = arena.asInt64(cell)) {
+            if (!zigzag::vortex::opcodeKindAt(*opOrd).has_value()) {
+              return std::unexpected(std::format(
+                  "collectCoveredOps: invalid registrable opcode {}", *opOrd));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const auto record :
+       stepChain(arena, head, binds_.dims.refs, dims.step)) {
+    if (const auto marked = arena.linked(record, binds_.dims.ref, Posward)) {
+      coveredCells.insert(*marked);
+      if (const auto named = arena.handleTarget(*marked))
+        coveredCells.insert(*named);
+    }
+  }
+
+  std::set<CellRef> reachableOps;
+  std::deque<CellRef> frontier;
+
+  const auto enqueue = [&](CellRef op) {
+    if (arena.contains(op) && isOpCell(op)) {
+      if (reachableOps.insert(op).second) {
+        frontier.push_back(op);
+      }
+    }
+  };
+
+  enqueue(*entry);
+
+  while (!frontier.empty()) {
+    const auto op = frontier.front();
+    frontier.pop_front();
+
+    if (reachableOps.size() > binds_.limits.maxRegisterOps) {
+      return std::unexpected(
+          "collectCoveredOps: op count exceeds max_register_ops");
+    }
+
+    if (const auto next = arena.linked(op, dims.spin, Posward)) {
+      enqueue(*next);
+    }
+
+    const auto ordinal = arena.asInt64(op);
+    if (!ordinal) continue;
+
+    const auto inCells = core_.inputsOf(op);
+    const auto target  = [&](std::size_t index) -> std::optional<CellRef> {
+      if (index >= inCells.size()) return std::nullopt;
+      const CellRef firstHop = inCells[index];
+      if (vm_.hasOpcodeKind(firstHop) ||
+          arena.linked(firstHop, dims.spin, Posward).has_value() ||
+          arena.linked(firstHop, dims.grab, Posward).has_value()) {
+        return firstHop;
+      }
+      if (const auto val = arena.asInt64(firstHop)) {
+        const CellRef twoHop = static_cast<CellRef>(*val);
+        if (arena.contains(twoHop) &&
+            !arena.linked(firstHop, dims.spin, Posward).has_value()) {
+          if (isOpCell(twoHop)) return twoHop;
+          if (const auto val2 = arena.asInt64(twoHop)) {
+            const CellRef threeHop = static_cast<CellRef>(*val2);
+            if (arena.contains(threeHop) && isOpCell(threeHop) &&
+                !arena.linked(twoHop, dims.spin, Posward).has_value()) {
+              return threeHop;
+            }
+          }
+        }
+      }
+      return firstHop;
+    };
+
+    switch (static_cast<OpcodeKind>(*ordinal)) {
+    case OpcodeKind::Jump:
+    case OpcodeKind::Choice:
+      if (const auto t = target(0)) enqueue(*t);
+      break;
+    case OpcodeKind::Call:
+      if (const auto t = target(0)) {
+        if (coveredCells.contains(*t)) enqueue(*t);
+      }
+      break;
+    case OpcodeKind::Branch:
+      if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::RunCall:
+      if (const auto t = target(2)) enqueue(*t);
+      break;
+    case OpcodeKind::RunResume:
+      if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanTab:
+    case OpcodeKind::ScanMove:
+    case OpcodeKind::ScanMatch:
+    case OpcodeKind::ScanMany:
+    case OpcodeKind::ScanUpto:
+    case OpcodeKind::ScanAny:
+    case OpcodeKind::ScanFind:
+      if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanPos:
+      if (const auto t = target(inCells.size() - 1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanSubject:
+      if (const auto t = target(0)) enqueue(*t);
+      break;
+    default:
+      break;
+    }
+  }
+
+  for (const auto op : reachableOps) {
+    if (!coveredCells.contains(op)) {
+      return std::unexpected(std::format(
+          "collectCoveredOps: reachable op {} not covered in recipe/refs",
+          static_cast<std::uint64_t>(op)));
+    }
+  }
+
+  return std::vector<CellRef>(reachableOps.begin(), reachableOps.end());
+}
+
+std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
+  const auto reg = registration(head);
+  if (reg == "committed" || reg == "pending") {
+    return head;
+  }
+
+  if (const auto shape = headShape(head, /*pureRequired=*/false, "register");
+      !shape) {
+    if (arena().contains(head) && !imageRef(head)) {
+      if (const auto rec = varsRecord(head, "$validate_error", /*mint=*/true)) {
+        zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                           arena().makeCell(shape.error())));
+      }
+    }
+    return std::unexpected(shape.error());
+  }
+
+  const auto entry = arena().linked(head, binds_.dims.entry, Posward);
+  if (!entry) return std::unexpected("register: missing entry");
+  const auto sig = signatureOf(head);
+  const auto val =
+      validate(head, {.runReachable = true, .expectPure = sig.pure});
+  if (!val.ok) {
+    if (arena().contains(head) && !imageRef(head)) {
+      if (const auto rec = varsRecord(head, "$validate_error", /*mint=*/true)) {
+        zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                           arena().makeCell(val.detail)));
+      }
+    }
+    return std::unexpected(val.detail);
+  }
+
+  const auto ops = collectCoveredOps(head);
+  if (!ops) {
+    if (arena().contains(head) && !imageRef(head)) {
+      if (const auto rec = varsRecord(head, "$validate_error", /*mint=*/true)) {
+        zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                           arena().makeCell(ops.error())));
+      }
+    }
+    return std::unexpected(ops.error());
+  }
+
+  const auto closed = verifyClosed(head);
+  if (!closed.closed) {
+    if (arena().contains(head) && !imageRef(head)) {
+      if (const auto rec = varsRecord(head, "$validate_error", /*mint=*/true)) {
+        zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                           arena().makeCell(closed.detail)));
+      }
+    }
+    return std::unexpected(closed.detail);
+  }
+
+  if (arena().outstandingMarks() > 0 || vm_.scopedDepth() > 0) {
+    std::size_t pendingCount = 0;
+    if (zigzag::present(binds_.dims.pendingReg)) {
+      for (const auto _ : zigzag::rankAfter(arena(), binds_.agentCell,
+                                            binds_.dims.pendingReg)) {
+        (void)_;
+        ++pendingCount;
+      }
+    }
+    if (pendingCount >= binds_.limits.maxPendingRegisters) {
+      return std::unexpected("register: pending register queue exceeds limit");
+    }
+    const auto req = arena().makeScalarCell(static_cast<std::int64_t>(head));
+    zigzag::expectWritten(arena().link(
+        zigzag::rankTail(arena(), binds_.agentCell, binds_.dims.pendingReg),
+        binds_.dims.pendingReg, Posward, req));
+    return head;
+  }
+
+  std::size_t committedCount = 0;
+  if (zigzag::present(binds_.dims.kindRegistered)) {
+    for (const auto _ : zigzag::rankAfter(arena(), binds_.agentCell,
+                                          binds_.dims.kindRegistered)) {
+      (void)_;
+      ++committedCount;
+    }
+  }
+  if (committedCount >= binds_.limits.maxRegisteredHeads) {
+    return std::unexpected("register: registered heads count exceeds limit");
+  }
+
+  for (const auto op : *ops) {
+    if (const auto ord = arena().asInt64(op)) {
+      vm_.setOpcodeKind(op, static_cast<OpcodeKind>(*ord));
+    }
+  }
+
+  if (zigzag::present(binds_.dims.kindRegistered) && !kindRegistered(head)) {
+    zigzag::expectWritten(arena().link(
+        zigzag::rankTail(arena(), binds_.agentCell, binds_.dims.kindRegistered),
+        binds_.dims.kindRegistered, Posward, head));
+  }
+  if (!codeRegistered(head)) {
+    (void)registerHead(head);
+  }
+
+  return head;
+}
+
+std::expected<std::vector<CellRef>, std::string>
+MetaRuntime::registerAll(std::span<const CellRef> heads) {
+  if (heads.empty()) return std::vector<CellRef>{};
+
+  std::set<std::string, std::less<>> batchLabels;
+  for (const auto h : heads) {
+    if (const auto l = labelOf(h)) {
+      batchLabels.insert(*l);
+    }
+  }
+
+  ScopedBatchLabels scopedLabels(&batchLabels);
+
+  std::vector<std::vector<CellRef>> allCoveredOps;
+  allCoveredOps.reserve(heads.size());
+
+  for (const auto h : heads) {
+    const auto reg = registration(h);
+    if (reg == "committed" || reg == "pending") {
+      allCoveredOps.push_back({});
+      continue;
+    }
+
+    if (const auto shape = headShape(h, /*pureRequired=*/false, "register");
+        !shape) {
+      if (arena().contains(h) && !imageRef(h)) {
+        if (const auto rec = varsRecord(h, "$validate_error", /*mint=*/true)) {
+          zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                             arena().makeCell(shape.error())));
+        }
+      }
+      return std::unexpected(shape.error());
+    }
+
+    const auto entry = arena().linked(h, binds_.dims.entry, Posward);
+    if (!entry) return std::unexpected("register_all: missing entry");
+    const auto sig = signatureOf(h);
+    const auto val =
+        validate(*entry, {.runReachable = true, .expectPure = sig.pure});
+    if (!val.ok) {
+      if (arena().contains(h) && !imageRef(h)) {
+        if (const auto rec = varsRecord(h, "$validate_error", /*mint=*/true)) {
+          zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                             arena().makeCell(val.detail)));
+        }
+      }
+      return std::unexpected(val.detail);
+    }
+
+    const auto ops = collectCoveredOps(h);
+    if (!ops) {
+      if (arena().contains(h) && !imageRef(h)) {
+        if (const auto rec = varsRecord(h, "$validate_error", /*mint=*/true)) {
+          zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                             arena().makeCell(ops.error())));
+        }
+      }
+      return std::unexpected(ops.error());
+    }
+
+    const auto closed = verifyClosed(h);
+    if (!closed.closed) {
+      if (arena().contains(h) && !imageRef(h)) {
+        if (const auto rec = varsRecord(h, "$validate_error", /*mint=*/true)) {
+          zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                             arena().makeCell(closed.detail)));
+        }
+      }
+      return std::unexpected(closed.detail);
+    }
+
+    allCoveredOps.push_back(*ops);
+  }
+
+  const bool deferred = arena().outstandingMarks() > 0 || vm_.scopedDepth() > 0;
+  if (deferred) {
+    std::size_t pendingCount = 0;
+    if (zigzag::present(binds_.dims.pendingReg)) {
+      for (const auto _ : zigzag::rankAfter(arena(), binds_.agentCell,
+                                            binds_.dims.pendingReg)) {
+        (void)_;
+        ++pendingCount;
+      }
+    }
+    if (pendingCount + heads.size() > binds_.limits.maxPendingRegisters) {
+      return std::unexpected(
+          "register_all: pending register queue exceeds limit");
+    }
+    for (const auto h : heads) {
+      if (registration(h) == "pending" || registration(h) == "committed")
+        continue;
+      const auto req = arena().makeScalarCell(static_cast<std::int64_t>(h));
+      zigzag::expectWritten(arena().link(
+          zigzag::rankTail(arena(), binds_.agentCell, binds_.dims.pendingReg),
+          binds_.dims.pendingReg, Posward, req));
+    }
+  } else {
+    std::size_t committedCount = 0;
+    if (zigzag::present(binds_.dims.kindRegistered)) {
+      for (const auto _ : zigzag::rankAfter(arena(), binds_.agentCell,
+                                            binds_.dims.kindRegistered)) {
+        (void)_;
+        ++committedCount;
+      }
+    }
+    if (committedCount + heads.size() > binds_.limits.maxRegisteredHeads) {
+      return std::unexpected(
+          "register_all: registered heads count exceeds limit");
+    }
+    for (std::size_t i = 0; i < heads.size(); ++i) {
+      const auto h = heads[i];
+      if (registration(h) == "committed") continue;
+      for (const auto op : allCoveredOps[i]) {
+        if (const auto ord = arena().asInt64(op)) {
+          vm_.setOpcodeKind(op, static_cast<OpcodeKind>(*ord));
+        }
+      }
+      if (zigzag::present(binds_.dims.kindRegistered) && !kindRegistered(h)) {
+        zigzag::expectWritten(
+            arena().link(zigzag::rankTail(arena(), binds_.agentCell,
+                                          binds_.dims.kindRegistered),
+                         binds_.dims.kindRegistered, Posward, h));
+      }
+      if (!codeRegistered(h)) {
+        (void)registerHead(h);
+      }
+    }
+  }
+
+  return std::vector<CellRef>(heads.begin(), heads.end());
+}
+
+std::size_t MetaRuntime::drainPendingRegisters() {
+  if (arena().outstandingMarks() != 0 || vm_.scopedDepth() != 0) return 0;
+  if (!zigzag::present(binds_.dims.pendingReg)) return 0;
+
+  const auto reqs = collect(
+      zigzag::rankAfter(arena(), binds_.agentCell, binds_.dims.pendingReg));
+  if (reqs.empty()) return 0;
+
+  std::vector<CellRef> candidates;
+  for (const auto req : reqs) {
+    if (const auto hPos = arena().asInt64(req)) {
+      candidates.push_back(static_cast<CellRef>(*hPos));
+    }
+    unlinkRank(req, binds_.dims.pendingReg);
+  }
+
+  std::set<std::string, std::less<>> batchLabels;
+  for (const auto h : candidates) {
+    if (const auto l = labelOf(h)) {
+      batchLabels.insert(*l);
+    }
+  }
+
+  ScopedBatchLabels scopedLabels(&batchLabels);
+
+  std::vector<std::pair<CellRef, std::vector<CellRef>>> validCandidates;
+  for (const auto h : candidates) {
+    const auto label = labelOf(h).value_or("");
+    const auto fail  = [&](std::string_view reason) {
+      if (const auto rec =
+              varsRecord(binds_.agentCell, std::format("fault:{}", label),
+                          /*mint=*/true)) {
+        zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
+                                            arena().makeCell(reason)));
+      }
+    };
+
+    if (const auto shape = headShape(h, /*pureRequired=*/false, "register");
+        !shape) {
+      fail(shape.error());
+      continue;
+    }
+    const auto entry = arena().linked(h, binds_.dims.entry, Posward);
+    if (!entry) {
+      fail("drain: missing entry");
+      continue;
+    }
+    const auto sig = signatureOf(h);
+    const auto val =
+        validate(*entry, {.runReachable = true, .expectPure = sig.pure});
+    if (!val.ok) {
+      fail(val.detail);
+      continue;
+    }
+    const auto ops = collectCoveredOps(h);
+    if (!ops) {
+      fail(ops.error());
+      continue;
+    }
+    const auto closed = verifyClosed(h);
+    if (!closed.closed) {
+      fail(closed.detail);
+      continue;
+    }
+
+    validCandidates.emplace_back(h, *ops);
+  }
+
+  std::size_t committed = 0;
+  for (const auto &[h, ops] : validCandidates) {
+    for (const auto op : ops) {
+      if (const auto ord = arena().asInt64(op)) {
+        vm_.setOpcodeKind(op, static_cast<OpcodeKind>(*ord));
+      }
+    }
+    if (zigzag::present(binds_.dims.kindRegistered) && !kindRegistered(h)) {
+      zigzag::expectWritten(
+          arena().link(zigzag::rankTail(arena(), binds_.agentCell,
+                                        binds_.dims.kindRegistered),
+                       binds_.dims.kindRegistered, Posward, h));
+    }
+    if (!codeRegistered(h)) {
+      (void)registerHead(h);
+    }
+    ++committed;
+  }
+
+  return committed;
+}
+
+bool MetaRuntime::joinBatch(CellRef batch) {
+  auto &arena      = core_.arena();
+  const auto &dims = core_.dims();
+  if (!arena.contains(batch)) return false;
+
+  const auto firstTuple = arena.linked(batch, dims.grab, Posward);
+  if (!firstTuple) return true;
+
+  std::vector<CellRef> tuples = zigzag::rank(arena, *firstTuple, dims.step) |
+                                std::ranges::to<std::vector>();
+
+  for (const auto tuple : tuples) {
+    core_.arena().consumeWork();
+    const auto tupleText = arena.textOf(tuple);
+    const auto firstArg  = arena.linked(tuple, dims.grab, Posward);
+    if (!firstArg) return false;
+    std::vector<CellRef> args = zigzag::rank(arena, *firstArg, dims.step) |
+                                std::ranges::to<std::vector>();
+
+    if (tupleText == "write") {
+      if (args.size() != 2) return false;
+      const auto targetRef = arena.asInt64(args[0]);
+      if (!targetRef) return false;
+      const CellRef target = static_cast<CellRef>(*targetRef);
+      if (!arena.contains(target)) return false;
+      if (imageRef(target) || vm_.hasOpcodeKind(target)) return false;
+
+      const auto val = core_.render(args[1]);
+      if (!val) return false;
+      core_.writeValue(target, 0, std::nullopt, *val);
+    } else if (tupleText == "link") {
+      if (args.size() != 4) return false;
+      const auto fromRef = arena.asInt64(args[0]);
+      const auto dimRef  = arena.asInt64(args[1]);
+      const auto dirVal  = arena.asInt64(args[2]);
+      const auto toRef   = arena.asInt64(args[3]);
+      if (!fromRef || !dimRef || !dirVal || !toRef) return false;
+
+      const CellRef from = static_cast<CellRef>(*fromRef);
+      const DimRef dim   = static_cast<DimRef>(*dimRef);
+      const CellRef to   = static_cast<CellRef>(*toRef);
+      if (!arena.contains(from) || !arena.contains(dim) || !arena.contains(to))
+        return false;
+      if (imageRef(from) || imageRef(to)) return false;
+
+      const auto dir = *dirVal < 0 ? Negward : Posward;
+      zigzag::expectWritten(arena.link(from, dim, dir, to));
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
+  auto &arena      = core_.arena();
+  const auto &dims = core_.dims();
+  if (!arena.contains(spec)) return std::nullopt;
+
+  const auto head  = arena.makeCell();
+  const auto label = arena.textOf(spec);
+  if (!label.empty()) {
+    zigzag::expectWritten(
+        arena.link(head, dims.name, Posward, arena.makeCell(label)));
+  }
+
+  // The spec names its cells by reference cells: an integer is never a
+  // cell, so a number in a cell field names nothing.
+  const auto referent = [&](CellRef value) -> std::optional<CellRef> {
+    const auto target = arena.handleTarget(value);
+    if (!target || !arena.contains(*target)) return std::nullopt;
+    return target;
+  };
+  const auto entryVal = varOf(spec, "entry");
+  if (!entryVal) return std::nullopt;
+  const auto entryRef = referent(*entryVal);
+  if (!entryRef) return std::nullopt;
+  const CellRef entryOp = *entryRef;
+  zigzag::expectWritten(arena.link(head, binds_.dims.entry, Posward, entryOp));
+
+  std::vector<CellRef> specParams;
+  if (const auto pFirst = arena.linked(spec, dims.grab, Posward)) {
+    for (const auto p : zigzag::rank(arena, *pFirst, dims.step)) {
+      specParams.push_back(p);
+    }
+  }
+
+  CellRef resultSlot = entryOp;
+  if (const auto r = varOf(spec, "result_slot"))
+    if (const auto slot = referent(*r)) resultSlot = *slot;
+  CellRef producedSlot = entryOp;
+  if (const auto p = varOf(spec, "produced_slot"))
+    if (const auto slot = referent(*p)) producedSlot = *slot;
+  std::string resultType = "()";
+  if (const auto rt = varOf(spec, "result_type")) {
+    resultType = arena.textOf(*rt);
+  }
+  std::int64_t pureVal = 0;
+  if (const auto pu = varOf(spec, "pure")) {
+    pureVal = arena.asInt64(*pu).value_or(0);
+  }
+  std::int64_t closedVal = 1;
+  if (const auto cl = varOf(spec, "closed")) {
+    closedVal = arena.asInt64(*cl).value_or(1);
+  }
+
+  // The descriptor follows the fragment schema (fragment.hpp): every field
+  // record hangs on its own dimension, and the caller-bindable signature is
+  // the +d.grab chain.
+  const auto fdims      = fragmentRecordDims(core_);
+  const auto descriptor = arena.makeCell();
+  zigzag::expectWritten(arena.link(head, dims.values, Posward, descriptor));
+
+  struct AppLink {
+    CellRef from;
+    DimRef dim;
+    bool neg;
+    CellRef to;
+    std::string dimName;
+  };
+  std::vector<CellRef> apparatusCells{descriptor};
+  std::vector<AppLink> appLinks{
+      {head, dims.values, false, descriptor, "d.values"}};
+  const auto aCell = [&](CellRef cell) {
+    apparatusCells.push_back(cell);
+    return cell;
+  };
+  const auto aLink = [&](CellRef from, DimRef dim, CellRef to,
+                         std::string_view dimName) {
+    zigzag::expectWritten(arena.link(from, dim, Posward, to));
+    appLinks.push_back({from, dim, false, to, std::string(dimName)});
+  };
+  const auto field = [&](DimRef fieldDim, CellRef value,
+                         std::string_view dimName) {
+    const auto rec = aCell(arena.makeCell());
+    aLink(rec, dims.values, value, "d.values");
+    aLink(zigzag::rankTail(arena, descriptor, fieldDim), fieldDim, rec,
+          dimName);
+    return rec;
+  };
+
+  const auto resRec =
+      field(dims.fragmentResult, resultSlot, "d.fragment-result");
+  aLink(resRec, dims.name, aCell(arena.makeCell(resultType)), "d.name");
+  field(dims.fragmentProduced, producedSlot, "d.fragment-produced");
+  field(fdims.pure, aCell(arena.makeScalarCell(pureVal != 0)),
+        fragmentPureDimensionName);
+  field(fdims.closed, aCell(arena.makeScalarCell(closedVal != 0)),
+        fragmentClosedDimensionName);
+  field(
+      fdims.arity,
+      aCell(arena.makeScalarCell(static_cast<std::int64_t>(specParams.size()))),
+      fragmentArityDimensionName);
+
+  struct SpecParam {
+    std::string name;
+    std::string type;
+  };
+  std::vector<SpecParam> params;
+  for (const auto p : specParams) {
+    std::string pType = "Any";
+    if (const auto tCell = arena.linked(p, dims.values, Posward))
+      pType = arena.textOf(*tCell);
+    params.push_back({std::string(arena.textOf(p)), pType});
+  }
+  for (const auto &param : params) {
+    const auto rec = field(fdims.param, aCell(arena.makeCell(param.type)),
+                           fragmentParamDimensionName);
+    aLink(rec, dims.name, aCell(arena.makeCell(param.name)), "d.name");
+  }
+  // A member's trailing `$owner` is the executor's to supply, so it stays
+  // off the caller-bindable chain.
+  const auto bindable = std::span{params}.first(
+      params.size() -
+      (!params.empty() && params.back().name == "$owner" ? 1 : 0));
+  std::optional<CellRef> paramTail;
+  for (const auto &param : bindable) {
+    const auto cell = aCell(arena.makeCell());
+    aLink(cell, dims.name, aCell(arena.makeCell(param.name)), "d.name");
+    aLink(cell, dims.values, aCell(arena.makeCell(param.type)), "d.values");
+    if (!paramTail)
+      aLink(descriptor, dims.grab, cell, "d.grab");
+    else
+      aLink(*paramTail, dims.step, cell, "d.step");
+    paramTail = cell;
+  }
+
+  struct RefItem {
+    CellRef cell;
+    std::optional<std::string> name;
+    std::optional<std::string> role;
+  };
+  std::vector<RefItem> refItems;
+  if (const auto rFirst = arena.linked(spec, binds_.dims.refs, Posward)) {
+    for (const auto r : zigzag::rank(arena, *rFirst, dims.step)) {
+      // A spec's ref entry names its cell by reference.
+      if (const auto cell = referent(r)) {
+        std::optional<std::string> rName;
+        if (const auto nCell = arena.linked(r, dims.name, Posward))
+          rName = arena.textOf(*nCell);
+        std::optional<std::string> rRole;
+        if (const auto gCell = arena.linked(r, dims.grab, Posward))
+          rRole = arena.textOf(*gCell);
+        refItems.push_back({*cell, rName, rRole});
+      }
+    }
+  }
+
+  // Recipe members: a member naming a cell is a reference cell, which promote
+  // relocates by what it names; a tuple's direction is a number, and its
+  // dimension anchor names the dimension with its name beside it.
+  std::vector<CellRef> recipeMembers;
+  const auto member = [&](CellRef target) {
+    const auto m = zigzag::vortex::makeSlot(arena, target);
+    recipeMembers.push_back(m);
+    return m;
+  };
+  for (const auto &item : refItems) member(item.cell);
+  for (const auto c : apparatusCells) member(c);
+  const auto addTuple = [&](CellRef from, DimRef dim, bool neg, CellRef to,
+                            std::string_view dimName) {
+    member(from);
+    const auto anchor = member(dim);
+    zigzag::expectWritten(
+        arena.link(anchor, dims.name, Posward, arena.makeCell(dimName)));
+    recipeMembers.push_back(arena.makeScalarCell(std::int64_t{neg ? -1 : 1}));
+    member(to);
+  };
+  addTuple(head, binds_.dims.entry, false, entryOp, "d.entry");
+  for (const auto &al : appLinks)
+    addTuple(al.from, al.dim, al.neg, al.to, al.dimName);
+
+  if (!recipeMembers.empty()) {
+    zigzag::expectWritten(
+        arena.link(head, binds_.dims.recipe, Posward, recipeMembers.front()));
+    for (std::size_t i = 1; i < recipeMembers.size(); ++i)
+      zigzag::expectWritten(arena.link(recipeMembers[i - 1], dims.step, Posward,
+                                       recipeMembers[i]));
+  }
+
+  // The refs inventory holds name-records only (label/call/run/dim). A
+  // nameless ref is a reference cell and needs no record.
+  std::vector<CellRef> refRecords;
+  for (const auto &item : refItems) {
+    if (!item.name) continue;
+    const auto rec = arena.makeCell();
+    zigzag::expectWritten(arena.link(rec, binds_.dims.ref, Posward, item.cell));
+    zigzag::expectWritten(
+        arena.link(rec, dims.name, Posward, arena.makeCell(*item.name)));
+    if (item.role)
+      zigzag::expectWritten(
+          arena.link(rec, dims.grab, Posward, arena.makeCell(*item.role)));
+    refRecords.push_back(rec);
+  }
+  if (!refRecords.empty()) {
+    zigzag::expectWritten(
+        arena.link(head, binds_.dims.refs, Posward, refRecords.front()));
+    for (std::size_t i = 1; i < refRecords.size(); ++i)
+      zigzag::expectWritten(
+          arena.link(refRecords[i - 1], dims.step, Posward, refRecords[i]));
+  }
+
+  return head;
 }
 
 } // namespace xanadu::vagent

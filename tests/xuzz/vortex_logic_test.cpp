@@ -346,6 +346,52 @@ TEST(VortexLogicTest, BacktrackStopsAtForeignCursorChoicePoint) {
   EXPECT_EQ(h.arena.outstandingMarks(), 0U);
 }
 
+TEST(VortexLogicTest, DetachedChoicePointsStayIsolatedBothDirections) {
+  LogicHarness h;
+  const auto altOp = h.vm.mintOpcode(OpcodeKind::Halt);
+  const auto cur   = h.vm.spawnCursor(altOp, "run");
+
+  // A cursor-owned point below, a detached point on top: the cursor's
+  // backtrack must not consume the detached point — its mark sits
+  // under allocations the run may already have minted.
+  h.vm.pushChoicePoint(cur, altOp);
+  h.vm.pushChoicePoint(std::nullopt, altOp);
+  ASSERT_EQ(h.vm.choiceDepth(), 2U);
+  EXPECT_FALSE(h.vm.backtrack(cur));
+  EXPECT_EQ(h.vm.choiceDepth(), 2U);
+
+  // The detached point unwinds itself, then the cursor's own is
+  // reachable again.
+  EXPECT_TRUE(h.vm.backtrack(std::nullopt));
+  EXPECT_TRUE(h.vm.backtrack(cur));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+
+  // The mirror: a detached backtrack must not eat a cursor-owned top.
+  h.vm.pushChoicePoint(cur, altOp);
+  EXPECT_FALSE(h.vm.backtrack(std::nullopt));
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+  EXPECT_TRUE(h.vm.backtrack(cur));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+TEST(VortexLogicTest, DisposeCursorUnlinksTheRankAndForgetsThePc) {
+  LogicHarness h;
+  const auto altOp = h.vm.mintOpcode(OpcodeKind::Halt);
+  const auto keep  = h.vm.spawnCursor(altOp, "keep");
+  const auto spec  = h.vm.spawnCursor(altOp, "speculative");
+  ASSERT_EQ(h.vm.activeCursors().size(), 2U);
+
+  h.vm.disposeCursor(spec);
+  const auto live = h.vm.activeCursors();
+  ASSERT_EQ(live.size(), 1U);
+  EXPECT_EQ(live.front(), keep);
+  EXPECT_FALSE(h.vm.getCursorOpcode(spec).has_value());
+  // The surviving cursor is untouched.
+  EXPECT_TRUE(h.vm.getCursorOpcode(keep).has_value());
+}
+
 TEST(VortexLogicTest, MemoKeyLookupDistinguishesEmptyKeyFromMiss) {
   LogicHarness h;
   const auto unregistered = h.vm.mintOpcode(OpcodeKind::Add);

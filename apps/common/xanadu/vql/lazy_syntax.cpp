@@ -19,7 +19,13 @@
 namespace xanadu::vql {
 namespace {
 
-constexpr std::size_t maxDepth = 256;
+/// Levels the marker spends on each term of an expression chain (measured:
+/// three, the binary node, its operand and the value that holds it; four
+/// allowed), and the levels the program itself adds around the chain (the
+/// query, a def or block, a statement and its value). Together they bound
+/// `vql.expression.max_depth` terms.
+constexpr std::size_t levelsPerTerm = 4;
+constexpr std::size_t programLevels = 16;
 
 /// The one call @p value is, whichever way it was parsed: `f(x)` in a value
 /// and `f(x)` as a path whose only step is the call.
@@ -73,7 +79,8 @@ ValueExpr valueOf(FunctionInvocation call) {
 /// the same walk with `findingEffects_` set, over a copy that is dropped.
 class LazyMarker {
 public:
-  explicit LazyMarker(const QueryExpression &query) {
+  explicit LazyMarker(const QueryExpression &query, const std::size_t maxTerms)
+      : maxDepth_(maxTerms * levelsPerTerm + programLevels) {
     for (const auto &definition : query.defs)
       definitions_.emplace(definition.name, &definition);
   }
@@ -100,11 +107,13 @@ private:
 
   struct Deeper {
     explicit Deeper(LazyMarker &marker) : marker(marker) {
-      if (++marker.depth_ > maxDepth) {
+      if (++marker.depth_ > marker.maxDepth_) {
         --marker.depth_;
         throw QueryRefusal(QueryErrorCategory::Budget,
-                           "a VQL program is nested more than 256 "
-                           "expressions deep");
+                           "a VQL program is nested more than " +
+                               std::to_string(marker.maxDepth_) +
+                               " levels deep, past the vql.expression."
+                               "max_depth terms of one expression");
       }
     }
     ~Deeper() { --marker.depth_; }
@@ -176,7 +185,9 @@ private:
   }
 
   [[nodiscard]] FunctionInvocation look(const std::string &name) const {
-    std::vector<ValueExpr> arguments{ValueExpr{.kind = name}};
+    std::vector<ValueExpr> arguments;
+    arguments.reserve(2);
+    arguments.push_back(ValueExpr{.kind = name});
     if (const auto &type = names_.at(name).type)
       arguments.push_back(ValueExpr{
           .kind = std::make_shared<PathLambda>(PathLambda{
@@ -685,6 +696,7 @@ private:
   std::unordered_set<std::string> entered_;
   std::string effect_;
   std::size_t depth_{0};
+  std::size_t maxDepth_;
   bool findingEffects_{false};
   bool found_{false};
   bool lazyToClosure_{false};
@@ -699,14 +711,15 @@ bool isLazyFunction(const std::string_view name) noexcept {
          name == kPassLazyCall || name == kLookCall;
 }
 
-std::optional<QueryExpression> markLazyValues(const QueryExpression &query) {
+std::optional<QueryExpression> markLazyValues(const QueryExpression &query,
+                                              const std::size_t maxTerms) {
   QueryExpression marked = query;
-  LazyMarker first{query};
+  LazyMarker first{query, maxTerms};
   first.query(marked);
   if (!first.found()) return std::nullopt;
   if (!first.lazyToClosure()) return marked;
   marked = query;
-  LazyMarker second{query};
+  LazyMarker second{query, maxTerms};
   second.lambdasMayReceive();
   second.query(marked);
   return marked;

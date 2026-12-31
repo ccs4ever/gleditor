@@ -107,7 +107,7 @@ TEST_F(GraphStopTest, WalkRankEndsAfterTheStopCellInclusive) {
     CellRef sum;
   };
   std::vector<Case> cases;
-  for (const auto [anchor, stop] :
+  for (const auto &[anchor, stop] :
        {std::pair{0U, 2U}, {0U, 4U}, {1U, 1U}, {3U, 4U}, {0U, 0U}}) {
     const auto reg  = stopAt(cells[stop]);
     const auto hits = counter();

@@ -199,7 +199,7 @@ TEST(VlaceImportTest, AModuleBuildCallsItsImportThroughALinkedCall) {
   Imports f;
   const auto geo = f.geo();
   Parser parser("import \"lib:geo\" (add, inc);\n"
-                "sum3 a b c = add a (inc b + c);\n"
+                "sum3 a b c = add a (head (inc b) + c);\n"
                 "next x = inc x;\n");
   const auto prog = parser.parseProgram();
   ASSERT_TRUE(prog) << prog.error().detail;

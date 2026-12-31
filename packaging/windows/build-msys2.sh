@@ -34,7 +34,11 @@ stage=$outdir/gleditor
 
 echo "==> building gleditor $version for $MSYSTEM"
 make clean >/dev/null 2>&1 || true
+# -g1 keeps function names and line numbers for a backtrace. Full debug
+# information takes xuzz.exe to about 2 GB, and Windows loads no executable
+# image over that size: it refuses one with "Exec format error".
 make -j"$(nproc)" \
+  DEBUG_OPTS="-O3 -g1" \
   GLEDITOR_SDL=3 \
   GLEDITOR_ENABLE_VULKAN=1 \
   GLEDITOR_VERSION="$version" \
@@ -45,6 +49,9 @@ rm -rf "$stage"
 mkdir -p "$stage/assets/shaders/vulkan"
 cp build/gleditor.exe "$stage/gleditor.exe" 2>/dev/null || cp build/gleditor "$stage/gleditor.exe"
 cp build/xuzz.exe "$stage/xuzz.exe" 2>/dev/null || cp build/xuzz "$stage/xuzz.exe"
+# xudu is xuzz started under another name: it opens straight into the
+# document view. Elsewhere that is a symlink; a copy is the Windows spelling.
+cp "$stage/xuzz.exe" "$stage/xudu.exe"
 # The library both programs are linked against. The loader looks in the
 # executable's own directory first, so it belongs beside them and needs no
 # further arrangement -- but nothing runs without it.

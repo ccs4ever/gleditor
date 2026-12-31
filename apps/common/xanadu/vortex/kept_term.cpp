@@ -79,7 +79,7 @@ public:
     bool any = false;
     for (const auto &link : core_.arena().dimensionsOf(cell)) {
       if (isStructural(link.dim)) continue;
-      if (link.pos == noCell && link.neg == noCell) continue;
+      if (!present(link.pos) && !present(link.neg)) continue;
       if (link.dim == core_.dims().step && !inRank && isArgument(cell))
         continue;
       any = true;
@@ -144,8 +144,8 @@ public:
     if (madeSince(since_, cell)) return true;
     bool whole     = true;
     const bool any = links_.of(cell, false, [&](const zigzag::DimLink &link) {
-      for (const CellRef to : {link.pos, link.neg})
-        whole = whole && (to == noCell || goes(to));
+      for (const auto to : {present(link.pos), present(link.neg)})
+        whole = whole && (!to || goes(*to));
       return whole;
     });
     return any && whole;
@@ -659,7 +659,7 @@ CellRef mintHandle(VortexVM &vm, VortexCore &core, const KeptHandle &kept,
     arena.consumeWork();
     made.push_back(arena.makeCell());
     const bool names = cell.names || cell.linked || cell.dimension ||
-                       cell.function || cell.outside != noCell;
+                       cell.function || cell.outside.has_value();
     if (!names) core.writeValue(made.back(), 0, std::nullopt, cell.value);
   }
   for (std::size_t at = 0; at < made.size(); ++at) {
@@ -672,8 +672,8 @@ CellRef mintHandle(VortexVM &vm, VortexCore &core, const KeptHandle &kept,
       core.setReference(made[at], core.findOrMintDimension(*cell.dimension));
     else if (cell.function)
       core.setReference(made[at], mintTerm(vm, core, *cell.function, cellAt));
-    else if (cell.outside != noCell)
-      core.setReference(made[at], cell.outside);
+    else if (cell.outside)
+      core.setReference(made[at], *cell.outside);
     for (const auto &[dim, to] : cell.links)
       zigzag::expectWritten(
           arena.link(made[at], dims.links[dim], DimVector::POS, made[to]));
@@ -695,7 +695,7 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
                  const CellAt cellAt) {
   auto &arena = core.arena();
   auto vlog   = core.vlog();
-  std::vector<CellRef> made(kept.nodes.size(), noCell);
+  std::vector<std::optional<CellRef>> made(kept.nodes.size());
   std::unordered_map<CellRef, CellRef> variables;
   // What a function captured may lead back to it through a value not evaluated
   // yet, so those are there before anything that names one.
@@ -705,11 +705,11 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
   // in one term.
   const auto position = [&](const std::size_t part) {
     const auto &node = kept.nodes[part];
-    if (node.standing == noCell && !node.linked && !node.descriptor &&
-        !node.handle && !node.lazy)
-      return made[part];
+    if (!node.standing && !node.linked && !node.descriptor && !node.handle &&
+        !node.lazy)
+      return made[part].value();
     const CellRef variable = vlog.makeVar();
-    vlog.bind(variable, made[part]);
+    vlog.bind(variable, made[part].value());
     return variable;
   };
   // Every other part stands after the value it belongs to, so from the last to
@@ -718,8 +718,8 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
     arena.consumeWork();
     const auto &node = kept.nodes[at];
     if (node.lazy) continue;
-    if (node.standing != noCell &&
-        (!node.value || core.render(node.standing) == node.value)) {
+    if (node.standing &&
+        (!node.value || core.render(*node.standing) == node.value)) {
       made[at] = node.standing;
     } else if (node.linked) {
       made[at] = cellAt(*node.linked);
@@ -730,7 +730,8 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
       auto part = node.args.begin();
       for (const std::size_t count : node.streams) {
         auto &stream = captures.emplace_back();
-        for (std::size_t i = 0; i < count; ++i) stream.push_back(made[*part++]);
+        for (std::size_t i = 0; i < count; ++i)
+          stream.push_back(made[*part++].value());
       }
       const auto closure = vm.makeClosureValue(*node.descriptor, captures);
       if (!closure)
@@ -739,14 +740,15 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
       made[at] = *closure;
     } else if (node.reference) {
       made[at] = arena.makeCell();
-      core.setReference(made[at], made[node.args.front()]);
+      core.setReference(*made[at], made[node.args.front()].value());
     } else if (!node.value) {
-      const auto [known, fresh] = variables.try_emplace(node.variable, noCell);
-      if (fresh) known->second = vlog.makeVar();
+      auto known = variables.find(node.variable.value());
+      if (known == variables.end())
+        known = variables.emplace(*node.variable, vlog.makeVar()).first;
       made[at] = known->second;
     } else if (node.args.empty()) {
       made[at] = arena.makeCell();
-      core.writeValue(made[at], 0, std::nullopt, *node.value);
+      core.writeValue(*made[at], 0, std::nullopt, *node.value);
     } else {
       std::vector<zigzag::Argument> args;
       args.reserve(node.args.size());
@@ -763,13 +765,14 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
       if (!record) throw std::runtime_error("a kept term cannot be made again");
       made[at] = *record;
       if (functor == nullptr)
-        core.writeValue(made[at], 0, std::nullopt, *node.value);
+        core.writeValue(*made[at], 0, std::nullopt, *node.value);
     }
   }
   for (std::size_t at = 0; at < kept.nodes.size(); ++at)
     if (kept.nodes[at].lazy)
-      vm.linkLazyCode(made[at], made[kept.nodes[at].args.front()]);
-  return made.front();
+      vm.linkLazyCode(made[at].value(),
+                      made[kept.nodes[at].args.front()].value());
+  return made.front().value();
 }
 
 } // namespace
@@ -777,7 +780,7 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
 std::vector<CellRef> mintCells(VortexVM &vm, VortexCore &core,
                                const KeptCells &kept) {
   auto &arena = core.arena();
-  std::vector<CellRef> made(kept.cells.size(), noCell);
+  std::vector<std::optional<CellRef>> made(kept.cells.size());
   for (std::size_t at = 0; at < made.size(); ++at) {
     arena.consumeWork();
     const auto &cell = kept.cells[at];
@@ -785,31 +788,36 @@ std::vector<CellRef> mintCells(VortexVM &vm, VortexCore &core,
       made[at] = core.findOrMintDimension(*cell.dimension);
     } else if (!cell.term) {
       made[at] = arena.makeCell();
-      if (cell.value) core.writeValue(made[at], 0, std::nullopt, *cell.value);
+      if (cell.value) core.writeValue(*made[at], 0, std::nullopt, *cell.value);
     }
   }
   // The cell a view is over may be a term as well, which is then made first.
   std::vector<bool> begun(made.size());
-  const auto cellAt = [&](this const auto &self, const std::size_t at) {
-    if (made[at] != noCell) return made[at];
+  const auto cellAt = [&](this const auto &self,
+                          const std::size_t at) -> CellRef {
+    if (made[at]) return *made[at];
     if (begun[at])
       throw std::runtime_error("a kept view that is part of the term it is "
                                "over cannot be made again");
-    begun[at]       = true;
-    return made[at] = mintTerm(vm, core, *kept.cells[at].term, self);
+    begun[at]            = true;
+    const CellRef minted = mintTerm(vm, core, *kept.cells[at].term, self);
+    made[at]             = minted;
+    return minted;
   };
-  for (std::size_t at = 0; at < made.size(); ++at) (void)cellAt(at);
+  std::vector<CellRef> placed;
+  placed.reserve(made.size());
+  for (std::size_t at = 0; at < made.size(); ++at) placed.push_back(cellAt(at));
   for (std::size_t at = 0; at < made.size(); ++at) {
     arena.consumeWork();
     const auto &cell = kept.cells[at];
-    if (cell.names) core.setReference(made[at], made[*cell.names]);
+    if (cell.names) core.setReference(placed[at], placed[*cell.names]);
     for (const auto &link : cell.links) {
       const auto dim =
           link.name.empty() ? link.dim : core.findOrMintDimension(link.name);
       if (link.place) {
         if (link.dir == DimVector::POS)
           zigzag::expectWritten(
-              arena.link(made[at], dim, DimVector::POS, made[*link.place]));
+              arena.link(placed[at], dim, DimVector::POS, placed[*link.place]));
         continue;
       }
       // The call's change to a cell that stands is undone, so its end is free
@@ -818,16 +826,16 @@ std::vector<CellRef> mintCells(VortexVM &vm, VortexCore &core,
       const auto back =
           link.dir == DimVector::POS ? DimVector::NEG : DimVector::POS;
       if (arena.contains(link.to) && !arena.linked(link.to, dim, back))
-        zigzag::expectWritten(arena.link(made[at], dim, link.dir, link.to));
+        zigzag::expectWritten(arena.link(placed[at], dim, link.dir, link.to));
     }
   }
-  return made;
+  return placed;
 }
 
 CellRef mintAnswer(VortexVM &vm, VortexCore &core, const KeptAnswer &kept,
                    const std::span<const CellRef> cells) {
   if (kept.linked) return cells[*kept.linked];
-  if (kept.standing != noCell) return kept.standing;
+  if (kept.standing) return *kept.standing;
   return mintTerm(vm, core, *kept.term,
                   [cells](const std::size_t at) { return cells[at]; });
 }

@@ -123,7 +123,7 @@ Result<void> declareTargets(ModuleBuilder &builder, VortexCore &source,
     return std::unexpected(std::move(*refusal));
   auto &arena = source.arena();
   std::optional<CellRef> previous;
-  CellRef root{noCell};
+  std::optional<CellRef> root;
   for (const std::string &id : ids) {
     const CellRef record = arena.makeCell(id);
     if (previous)
@@ -136,7 +136,7 @@ Result<void> declareTargets(ModuleBuilder &builder, VortexCore &source,
   return builder.addPayload({.namespaceId = std::string{kTargetsExtension},
                              .version     = kTargetsPayloadVersion,
                              .required    = true,
-                             .root        = root,
+                             .root        = *root,
                              .opaque      = std::nullopt});
 }
 

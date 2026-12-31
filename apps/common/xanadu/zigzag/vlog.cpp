@@ -16,7 +16,8 @@ Vlog Vlog::over(ArenaManifold &arena) {
   const DimRef name    = arena.makeCell("d.name");
   const DimRef open    = arena.makeCell("d.open");
   const DimRef varName = arena.makeCell("d.var-name");
-  return Vlog{arena, clone, grab, step, vars, name, open, varName};
+  const DimRef nilDim  = arena.ensureDimension(kNilDimension);
+  return Vlog{arena, clone, grab, step, vars, name, open, varName, nilDim};
 }
 
 CellRef Vlog::endOfRank(const CellRef from, const DimRef dim,
@@ -37,7 +38,7 @@ CellRef Vlog::makeVar() {
 std::vector<CellRef> Vlog::chainArguments(const CellRef term,
                                           const std::span<const CellRef> args,
                                           const bool aliasLabelled) {
-  CellRef previous = noCell;
+  std::optional<CellRef> previous;
   std::vector<CellRef> seen;
   for (const CellRef arg : args) {
     CellRef actualArg = arg;
@@ -57,10 +58,10 @@ std::vector<CellRef> Vlog::chainArguments(const CellRef term,
                                    DimVector::POS, actualArg));
     }
     seen.push_back(actualArg);
-    if (noCell == previous) {
+    if (!previous) {
       zigzag::expectWritten(m.link(term, grab, DimVector::POS, actualArg));
     } else {
-      zigzag::expectWritten(m.link(previous, step, DimVector::POS, actualArg));
+      zigzag::expectWritten(m.link(*previous, step, DimVector::POS, actualArg));
     }
     previous = actualArg;
   }
@@ -69,9 +70,32 @@ std::vector<CellRef> Vlog::chainArguments(const CellRef term,
 
 CellRef Vlog::makeTerm(const std::string_view functor,
                        const std::span<const CellRef> args) {
+  if (functor == "[]" && args.empty()) return makeNil();
   const auto term = m.makeCell(functor);
   chainArguments(term, args, false);
   return term;
+}
+
+CellRef Vlog::makeNil() {
+  const auto term = m.makeCell("[]");
+  zigzag::expectWritten(m.link(term, nilDim, DimVector::POS, term));
+  return term;
+}
+
+bool Vlog::isNil(const CellRef ref) const noexcept {
+  const CellRef cell = deref(ref);
+  if (!m.contains(cell)) return false;
+  const auto linked = m.linked(cell, nilDim, DimVector::POS);
+  if (linked && *linked == cell) return true;
+  // A nil can cross an arena/store boundary. The destination may name its
+  // nil dimension by a different cell, but the structural marker is the
+  // same: a self-link on the dimension named `d.nil`. Match by that
+  // structural name, never by the ordinary `d.role` classification rank, so
+  // an arbitrary cell with only a role self-link is not nil.
+  for (const auto &edge : m.dimensionsOf(cell)) {
+    if (edge.pos == cell && m.textOf(edge.dim) == kNilDimension) return true;
+  }
+  return false;
 }
 
 std::expected<CellRef, TermRefusal>
@@ -268,13 +292,16 @@ std::vector<CellRef> Vlog::variablesOf(const CellRef term) const {
 }
 
 std::optional<bool> Vlog::truthOf(const CellRef cell) const {
-  if (xanadu::ValueKind::Bool == m.valueKindOf(cell)) return m.asBool(cell);
-  if (xanadu::ValueKind::None != m.valueKindOf(cell) ||
-      !argumentsOf(cell).empty())
+  const auto kind = m.valueKindOf(cell);
+  if (xanadu::ValueKind::Bool != kind &&
+      (xanadu::ValueKind::None != kind || !argumentsOf(cell).empty()))
     return std::nullopt;
   const auto name = m.textOf(cell);
   if ("true" == name) return true;
   if ("false" == name) return false;
+  // A store gives a cell it reads back the kind its text looks like, so "on"
+  // and "yes" are of the Boolean kind too, and are still two atoms.
+  if (xanadu::ValueKind::Bool == kind && name.empty()) return m.asBool(cell);
   return std::nullopt;
 }
 

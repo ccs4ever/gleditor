@@ -322,7 +322,11 @@ QueryExecutor::execute(const QueryExpression &query,
     }
   }
   try {
-    const auto eligibility = analyzeFrameEligibility(effectiveQuery);
+    const auto eligibility = analyzeFrameEligibility(
+        effectiveQuery,
+        {.maxDepth = frameDepthForTerms(
+             (session_ ? session_->shapeLimits() : options_.shape)
+                 .maxExprDepth)});
     if (!eligibility)
       return std::unexpected(QueryExecutionError{
           .category = QueryExecutionError::Category::Compile,
@@ -372,6 +376,8 @@ QueryExecutor::executeVortex(const QueryExpression &query,
     compilation.contextCells = contextCells;
     compilation.limits.shape =
         session_ ? session_->shapeLimits() : options_.shape;
+    compilation.maxContractEmissions =
+        compilation.limits.shape.maxContractEmissions;
     // Before anything is minted for this query: what the arena holds that this
     // session did not settle is not the next collection's to renumber.
     if (session_) session_->beginQuery(contextCells);

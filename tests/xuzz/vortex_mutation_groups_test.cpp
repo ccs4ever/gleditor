@@ -498,5 +498,63 @@ TEST(VortexMutationGroupsTest,
   EXPECT_EQ(h.arena.outstandingMarks(), 0U);
 }
 
+/// A caller's group holds a call whose frame pushes a guard and then writes
+/// under it, so the guard joins the caller's group: the frame's ReturnFrame
+/// validates it, though a ReturnFrame has no next op on d.spin.
+struct GuardedCallee {
+  Harness h;
+  CellRef subject = h.arena.makeCell("guarded subject");
+  CellRef target  = h.arena.makeCell("link target");
+  CellRef cursor{};
+
+  explicit GuardedCallee(const bool holds) {
+    const CellRef validator = h.booleanValidator();
+    const CellRef push =
+        h.pushGuard(validator, subject, h.arena.makeScalarCell(holds));
+    const CellRef link = h.op(OpcodeKind::Link);
+    h.core.bindInput(link, subject);
+    h.core.bindInput(link, h.core.dims().role);
+    h.core.bindInput(link, h.arena.makeScalarCell(std::int64_t{1}));
+    h.core.bindInput(link, target);
+    const CellRef ret = h.op(OpcodeKind::ReturnFrame);
+    h.next(push, link);
+    h.next(link, ret);
+    const auto callee = h.vm.makeFrameDescriptor(FrameDescriptorSpec{
+        .entry = push, .locals = {h.core.outputsOf(push).front()}});
+    EXPECT_TRUE(callee) << callee.error().message;
+    h.core.bindInput(ret, *callee);
+
+    const CellRef begin = h.op(OpcodeKind::BeginMutationGroup);
+    const CellRef token = h.arena.makeCell("group token slot");
+    h.core.bindOutput(begin, token);
+    const CellRef invoke = h.op(OpcodeKind::InvokeFrame);
+    h.core.bindInput(invoke, *callee);
+    const CellRef end = h.op(OpcodeKind::EndMutationGroup);
+    h.core.bindInput(end, token);
+    h.next(begin, invoke);
+    h.next(invoke, end);
+    h.next(end, h.op(OpcodeKind::Halt));
+    cursor = h.cursorAt(begin);
+  }
+};
+
+TEST(VortexMutationGroupsTest,
+     AFramesGuardInACallersGroupIsValidatedAtItsReturn) {
+  GuardedCallee held(true);
+  const auto passed = held.h.vm.run(held.cursor, 1000);
+  ASSERT_TRUE(passed.success) << passed.errorMessage;
+  EXPECT_EQ(held.h.core.readLink(held.subject, held.h.core.dims().role,
+                                 DimVector::POS),
+            std::optional{held.target});
+  EXPECT_FALSE(held.h.vm.hasActiveGuards());
+  EXPECT_FALSE(held.h.vm.hasActiveFrames());
+
+  GuardedCallee broken(false);
+  const auto refused = broken.h.vm.run(broken.cursor, 1000);
+  EXPECT_FALSE(refused.success);
+  EXPECT_NE(refused.errorMessage.find("cross-cursor guard"), std::string::npos)
+      << refused.errorMessage;
+}
+
 } // namespace
 } // namespace zigzag::vortex

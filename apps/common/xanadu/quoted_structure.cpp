@@ -148,7 +148,7 @@ void InMemoryForeignSource::requestDocument(
 std::optional<Quotation> readQuotation(const zigzag::Manifold &manifold,
                                        const Store &store,
                                        const zigzag::CellRef qCell) {
-  if (qCell == zigzag::noCell || !manifold.contains(qCell)) {
+  if (!manifold.contains(qCell)) {
     return std::nullopt;
   }
 

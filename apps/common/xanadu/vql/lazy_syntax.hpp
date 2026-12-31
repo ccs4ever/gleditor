@@ -12,8 +12,10 @@
 #ifndef COMMON_XANADU_VQL_LAZY_SYNTAX_HPP
 #define COMMON_XANADU_VQL_LAZY_SYNTAX_HPP
 
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vql/ast.hpp"
 
+#include <cstddef>
 #include <optional>
 #include <string_view>
 
@@ -33,8 +35,9 @@ inline constexpr std::string_view kLookCall = "#look";
 /// @p query with its lazy values marked, or nothing when it has none.
 /// @throws QueryRefusal for a delayed expression that has an effect, and for
 /// one nested too deeply.
-[[nodiscard]] std::optional<QueryExpression>
-markLazyValues(const QueryExpression &query);
+[[nodiscard]] std::optional<QueryExpression> markLazyValues(
+    const QueryExpression &query,
+    std::size_t maxTerms = zigzag::vortex::defaultExpressionMaxDepth);
 
 } // namespace xanadu::vql
 

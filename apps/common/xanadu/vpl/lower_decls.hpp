@@ -483,7 +483,7 @@ private:
   bool called_;
   CellRef answers_;
   CellRef yield_;
-  CellRef next_;
+  std::optional<CellRef> next_;
 };
 Maybe lowerOuterProductMonadic(LowerContext &ctx, const MonadicExpr &expr,
                                const ConjunctionExpr &conjunction); // V9

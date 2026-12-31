@@ -34,7 +34,7 @@ namespace zigzag::vortex::abi {
 
 /// What a binding row says: who links, to which module id, for which key.
 struct LinkSite {
-  CellRef caller{noCell};
+  CellRef caller;
   ModulePath callerPath;
   ModuleId target;
   ExportKey key;
@@ -57,10 +57,10 @@ enum class CallForm : std::uint8_t { Frame, Closure };
 
 /// The callee a link resolved to.
 struct ResolvedLink {
-  CellRef module{noCell};
-  CellRef symbol{noCell};
+  CellRef module;
+  CellRef symbol;
   /// The frame or closure descriptor the call enters.
-  CellRef descriptor{noCell};
+  CellRef descriptor;
   SymbolKind kind{SymbolKind::Routine};
   CallForm form{CallForm::Frame};
   /// The actuals a call may pass: the argument ports of a frame, or the
@@ -145,7 +145,7 @@ resolveLink(const VortexVM &vm, const ModuleDimensions &dims, CellRef binding,
 /// same rules each time its code is about to run (ext.lazy).
 [[nodiscard]] std::optional<Fault>
 versionRefusal(const VortexCore &core, const ModuleDimensions &dims,
-               CellRef module, const SymbolRef &target,
+               std::optional<CellRef> module, const SymbolRef &target,
                const std::string &subject,
                const RevocationList::Snapshot *revocations);
 
@@ -223,9 +223,9 @@ resolveValueLink(const VortexCore &core, const ModuleDimensions &dims,
 /// One LinkedValue op of a module: its flags, the cell its operand 1 names
 /// (a binding row when the flags say linked) and its payload namespace.
 struct ValueSite {
-  CellRef op{noCell};
+  CellRef op;
   std::int64_t flags{0};
-  CellRef target{noCell};
+  CellRef target;
   std::string payload;
 };
 

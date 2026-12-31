@@ -182,10 +182,14 @@ exportFunctionValue(LowerContext &ctx, std::string_view name,
 /// call, through the host's services, and what it answers is the answer.
 /// Each argument arrives through fromForeign and each answer leaves through
 /// toForeign's shape.
+/// With @p scalarAnswer the checker has typed the answer as a scalar (Int,
+/// Float or Bool): it is never a list, so the callable leaves out the walk
+/// over a list's elements and the conversion of a non-scalar, which is most of
+/// its cells.
 [[nodiscard]] Lowered<zigzag::CellRef>
 exportCallable(LowerContext &ctx, std::string_view name,
                std::span<const zigzag::vortex::abi::SignatureType> parameters,
-               bool performs, SourceLocation loc);
+               bool performs, SourceLocation loc, bool scalarAnswer = false);
 /// @p function, a function another language hands over (function_value.hpp),
 /// as a curried VLACE function of @p type: a call of it converts each argument
 /// as toForeign does and the answer as fromForeign does.

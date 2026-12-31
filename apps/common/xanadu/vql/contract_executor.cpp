@@ -14,6 +14,7 @@
 #include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vql {
 namespace {
@@ -147,10 +148,11 @@ ExecutionResult VqlContractExecutor::execute(ContractContext &context) const {
     std::vector<CellValue> values;
     for (const auto &name : names) {
       const auto found = captures.find(name);
-      const auto cell  = found != captures.end() && !found->second.empty()
-                             ? found->second.front()
-                             : zigzag::noCell;
-      values.emplace_back(static_cast<std::int64_t>(cell));
+      const std::optional<zigzag::CellRef> cell =
+          found != captures.end() && !found->second.empty()
+              ? std::optional{found->second.front()}
+              : std::nullopt;
+      values.emplace_back(static_cast<std::int64_t>(zigzag::toWire(cell)));
     }
     context.writeCaptures(slots.subspan(1), values);
     context.emit(true);

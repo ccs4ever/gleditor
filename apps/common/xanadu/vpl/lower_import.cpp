@@ -368,10 +368,23 @@ std::pair<CellRef, CellRef> firstOf(LowerContext &ctx, CellRef stream) {
   return {item, held};
 }
 
+/// True when `cell` is structural nil: a `[]` term whose d.nil link names
+/// itself, or the VM's canonical empty-list cell. A user string "[]" is not.
+/// The operand is wrapped as a reference: a host op receives rendered input,
+/// so a bare text cell reading "[]" would otherwise arrive as a string.
+CellRef structuralNil(LowerContext &ctx, const CellRef cell,
+                      const std::string_view label) {
+  const auto refer = computed(ctx, OpcodeKind::MakeReference, label, {cell});
+  return computed(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer});
+}
+
 /// The items of `stream` as one list term.
 CellRef listOf(LowerContext &ctx, CellRef stream) {
   const auto list = ctx.core().arena().makeCell();
-  copyRegister(ctx, textConstant(ctx, kEmptyList), list, "#IMPORT_LIST_END");
+  copyRegister(ctx,
+               computed(ctx, OpcodeKind::MakeTerm, "#IMPORT_LIST_NIL",
+                        {textConstant(ctx, "[]")}),
+               list, "#IMPORT_LIST_END");
   forEachIn(
       ctx, stream,
       [&](CellRef item) {
@@ -385,11 +398,18 @@ CellRef listOf(LowerContext &ctx, CellRef stream) {
 }
 
 /// Calls `body` for each element of the list term `term`, dereferenced, and
-/// goes on after it; what is no list goes to `otherwise`.
+/// goes on after it; what is no list goes to `otherwise`. A non-empty
+/// `brokenTail` stops the run with that message instead when the list ends in
+/// no list after an element: only the initial term may stand for itself.
 void forEachElement(LowerContext &ctx, CellRef term, CellRef otherwise,
-                    gleditor::cpp26::function_ref<void(CellRef item)> body) {
+                    gleditor::cpp26::function_ref<void(CellRef item)> body,
+                    const std::string_view brokenTail = {}) {
   const auto &dims = ctx.core().dims();
-  const auto at    = emit::aliasRegister(
+  const auto taken = ctx.core().arena().makeCell();
+  if (!brokenTail.empty())
+    copyRegister(ctx, ctx.emitConstant(false), taken, "#IMPORT_LIST_FRESH");
+  const auto refuse = emit::mintLabel(ctx, "#IMPORT_LIST_OPEN");
+  const auto at     = emit::aliasRegister(
       ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_LIST", {term}));
   const auto top  = emit::mintLabel(ctx, "#IMPORT_LIST_NEXT");
   const auto pair = emit::mintLabel(ctx, "#IMPORT_LIST_PAIR");
@@ -400,30 +420,36 @@ void forEachElement(LowerContext &ctx, CellRef term, CellRef otherwise,
                       computed(ctx, OpcodeKind::Not, "#IMPORT_LIST_ENDS",
                                {emit::namesCell(ctx, fields)}),
                       pair, "#IMPORT_LIST_IF_END");
-  emit::branchIfFalse(ctx,
-                      computed(ctx, OpcodeKind::Eq, "#IMPORT_LIST_IS_EMPTY",
-                               {at, textConstant(ctx, kEmptyList)}),
-                      otherwise, "#IMPORT_LIST_IF_EMPTY");
+  const auto bad = brokenTail.empty() ? otherwise : refuse;
+  emit::branchIfFalse(ctx, structuralNil(ctx, at, "#IMPORT_LIST_IS_EMPTY"), bad,
+                      "#IMPORT_LIST_IF_EMPTY");
   emit::branchAlways(ctx, done, "#IMPORT_LIST_FINISHED");
   emit::placeLabel(ctx, pair);
   emit::branchIfFalse(ctx,
                       computed(ctx, OpcodeKind::Eq, "#IMPORT_LIST_IS_PAIR",
                                {at, textConstant(ctx, kPair)}),
-                      otherwise, "#IMPORT_LIST_IF_PAIR");
+                      bad, "#IMPORT_LIST_IF_PAIR");
   // A pair has two fields: its element and the rest of the list.
   const auto tail = linked(ctx, fields, dims.step);
-  emit::branchIfFalse(ctx, emit::namesCell(ctx, tail), otherwise,
+  emit::branchIfFalse(ctx, emit::namesCell(ctx, tail), bad,
                       "#IMPORT_LIST_IF_TAIL");
   emit::branchIfFalse(
       ctx,
       computed(ctx, OpcodeKind::Not, "#IMPORT_LIST_IS_TWO",
                {emit::namesCell(ctx, linked(ctx, tail, dims.step))}),
-      otherwise, "#IMPORT_LIST_IF_TWO");
+      bad, "#IMPORT_LIST_IF_TWO");
   const auto next = emit::aliasRegister(ctx, tail);
   body(computed(ctx, OpcodeKind::Deref, "#IMPORT_ELEMENT", {fields}));
+  if (!brokenTail.empty())
+    copyRegister(ctx, ctx.emitConstant(true), taken, "#IMPORT_LIST_TOOK");
   copyRegister(ctx, computed(ctx, OpcodeKind::Deref, "#IMPORT_TAIL", {next}),
                at, "#IMPORT_LIST_STEP");
   emit::branchAlways(ctx, top, "#IMPORT_LIST_AGAIN");
+  if (!brokenTail.empty()) {
+    emit::placeLabel(ctx, refuse);
+    emit::branchIfFalse(ctx, taken, otherwise, "#IMPORT_LIST_IF_TOOK");
+    stopRun(ctx, std::string{brokenTail});
+  }
   emit::placeLabel(ctx, done);
 }
 
@@ -463,12 +489,16 @@ void mintAnswer(LowerContext &ctx, const std::string &name,
                 const Minting &result, CellRef item) {
   const auto single = emit::mintLabel(ctx, "#IMPORT_SINGLE");
   const auto done   = emit::mintLabel(ctx, "#IMPORT_ANSWERED");
-  // A list that turns out to have no end after some elements is a term of its
-  // own; no language makes one, so its elements stand before it.
-  forEachElement(ctx, item, single, [&](CellRef element) {
-    std::ignore =
-        mintValue(ctx, result, heldAs(ctx, name, element), CopyOrigin::Name);
-  });
+  // What is no list is one value. A list that ends in no list after some
+  // elements has no values: its elements are not emitted before it is refused.
+  forEachElement(
+      ctx, item, single,
+      [&](CellRef element) {
+        std::ignore = mintValue(ctx, result, heldAs(ctx, name, element),
+                                CopyOrigin::Name);
+      },
+      "VPL: the " + verbText(name) +
+          " answered a list that does not end in []");
   emit::branchAlways(ctx, done, "#IMPORT_LIST_SPREAD");
   emit::placeLabel(ctx, single);
   std::ignore =
@@ -727,7 +757,7 @@ AnswerShape shapeOf(LowerContext &ctx, const abi::ImportTarget &target) {
 /// program holds in a cell.
 struct Verb {
   const abi::ImportTarget *target{nullptr};
-  CellRef function{zigzag::noCell};
+  std::optional<CellRef> function;
   /// What a function in braces answers.
   const WrittenAnswers *written{nullptr};
 };
@@ -783,7 +813,7 @@ Verb callee(LowerContext &ctx, const std::string &name,
   if (link.resultPorts != 1)
     refuseImport(name, "returns " + std::to_string(link.resultPorts) +
                            " results; a verb returns one");
-  return {.target = &target, .function = zigzag::noCell, .written = nullptr};
+  return {.target = &target, .function = std::nullopt, .written = nullptr};
 }
 
 /// The answers of the function @p function for a stream for each argument, in
@@ -855,7 +885,7 @@ CellRef answersOf(LowerContext &ctx, const std::string &name,
   // scratch instance made for the run.
   const bool plainImage = link.image && !ctx.buildingModule();
   const bool isLinked   = (ctx.buildingModule() && !target.local) || plainImage;
-  CellRef holder        = zigzag::noCell;
+  CellRef holder;
   if (plainImage) {
     auto site = abi::plainImageLink(ctx.vm(), target);
     if (!site) refuseImport(name, site.error().message);
@@ -970,7 +1000,7 @@ CellRef elementAnswer(LowerContext &ctx, const std::string &name,
   std::vector<CellRef> actuals;
   for (const CellRef item : items) actuals.push_back(streamOfOne(ctx, item));
   if (verb.target == nullptr) {
-    const auto answers = answersOf(ctx, name, verb.function, actuals);
+    const auto answers = answersOf(ctx, name, *verb.function, actuals);
     const auto held    = ctx.core().arena().makeCell();
     const auto several = emit::mintLabel(ctx, "#FUNCTION_SEVERAL");
     const auto done    = emit::mintLabel(ctx, "#FUNCTION_ANSWERED");
@@ -1008,7 +1038,7 @@ CellRef foldAnswer(LowerContext &ctx, const std::string &name, const Verb &verb,
   const auto answers =
       verb.target != nullptr
           ? answersOf(ctx, name, *verb.target, actuals, kOneAndASecond)
-          : answersOf(ctx, name, verb.function, actuals);
+          : answersOf(ctx, name, *verb.function, actuals);
   const auto count  = ctx.core().arena().makeCell();
   const auto result = ctx.core().arena().makeCell();
   zero(ctx, count, "#IMPORT_FOLD_COUNT");
@@ -1147,8 +1177,13 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
   const auto top     = emit::mintLabel(ctx, "#LAZY_LIST_NEXT");
   const auto scalar  = emit::mintLabel(ctx, "#LAZY_LIST_SCALAR");
   const auto single  = emit::mintLabel(ctx, "#LAZY_LIST_SINGLE");
+  const auto other   = emit::mintLabel(ctx, "#LAZY_LIST_OTHER");
   const auto end     = emit::mintLabel(ctx, "#LAZY_LIST_END");
   const auto element = arena.makeCell();
+  // Only the initial value may stand for itself. Once an element is taken the
+  // list must end in structural nil.
+  const auto taken = arena.makeCell();
+  copyRegister(ctx, ctx.emitConstant(false), taken, "#LAZY_LIST_FRESH");
   emit::placeLabel(ctx, top);
   if (left)
     emit::branchIfFalse(ctx,
@@ -1163,12 +1198,13 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
   emit::branchIfFalse(ctx,
                       emitBinaryOp(ctx, OpcodeKind::Eq, "#LAZY_LIST_IS_LIST",
                                    current, ctx.emitConstant(std::string{"."})),
-                      single, "#LAZY_LIST_IF_LIST");
+                      other, "#LAZY_LIST_IF_LIST");
   // An array holds what an element is, so all of it is evaluated.
   force(OpcodeKind::ForceDeep, "#LAZY_LIST_ELEMENT", head, element);
   std::ignore =
       mintValue(ctx, result, heldAs(ctx, verb, element), CopyOrigin::Name);
   took();
+  copyRegister(ctx, ctx.emitConstant(true), taken, "#LAZY_LIST_TOOK_ANY");
   // The tail is evaluated only for another element.
   if (left)
     emit::branchIfFalse(ctx,
@@ -1179,12 +1215,13 @@ CellRef readLazyList(LowerContext &ctx, const CellRef list,
   emit::branchAlways(ctx, top, "#LAZY_LIST_LOOP");
   // The end of a list, or an answer that is no list: one element, itself.
   emit::placeLabel(ctx, scalar);
-  emit::branchIfFalse(ctx,
-                      emitBinaryOp(ctx, OpcodeKind::Eq, "#LAZY_LIST_IS_NIL",
-                                   current,
-                                   ctx.emitConstant(std::string{"[]"})),
-                      single, "#LAZY_LIST_IF_NIL");
+  emit::branchIfFalse(ctx, structuralNil(ctx, current, "#LAZY_LIST_NIL"), other,
+                      "#LAZY_LIST_IF_NIL");
   emit::branchAlways(ctx, end, "#LAZY_LIST_NIL");
+  emit::placeLabel(ctx, other);
+  emit::branchIfFalse(ctx, taken, single, "#LAZY_LIST_IF_TOOK");
+  stopRun(ctx, "VPL: the " + verbText(verb) +
+                   " answered a list that does not end in []");
   emit::placeLabel(ctx, single);
   std::ignore =
       mintValue(ctx, result, heldAs(ctx, verb, current), CopyOrigin::Name);
@@ -1248,7 +1285,7 @@ Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
                         const std::int64_t limit, const bool handOver) {
   const auto verb = callee(ctx, name, operands.size());
   if (verb.target == nullptr)
-    return lowerFunctionCall(ctx, name, verb.function, operands, verb.written);
+    return lowerFunctionCall(ctx, name, *verb.function, operands, verb.written);
   const auto &target = *verb.target;
   const auto &link   = target.link;
   const auto isOne   = [&](const CellRef operand) {
@@ -1374,8 +1411,7 @@ constexpr std::int64_t kListWanted    = 2;
 void answerCall(LowerContext &ctx, const CellRef result, const CellRef wanted,
                 const CellRef answers) {
   const std::string name{"main"};
-  const auto cells = argumentStream(ctx, name, result);
-  // A matrix or an enclosed value passes as a list already.
+  const auto cells  = argumentStream(ctx, name, result);
   const bool isList = ctx.isEnclosed(result) || ctx.valenceOf(result) > 1;
   const auto single = emit::mintLabel(ctx, "#VIEW_ONE_BY_ONE");
   const auto done   = emit::mintLabel(ctx, "#VIEW_ANSWERED");
@@ -1405,9 +1441,14 @@ CellRef yieldedAs(LowerContext &ctx, const CellRef item) {
   const auto cell  = computed(ctx, OpcodeKind::Deref, "#VIEW_ITEM", {item});
   const auto plain = emit::mintLabel(ctx, "#VIEW_ITEM_PLAIN");
   const auto done  = emit::mintLabel(ctx, "#VIEW_ITEM_HELD");
-  emit::branchIfFalse(
-      ctx, emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
-      plain, "#VIEW_IF_TERM");
+  // A term names its arguments, and structural nil names itself on d.nil.
+  // Both have to travel as the cell they are: copying only the "[]" text
+  // would turn the empty list into a user string.
+  const auto isTerm =
+      computed(ctx, OpcodeKind::Or, "#VIEW_ITEM_IS_TERM",
+               {emit::namesCell(ctx, linked(ctx, cell, ctx.core().dims().grab)),
+                structuralNil(ctx, cell, "#VIEW_ITEM_IS_NIL")});
+  emit::branchIfFalse(ctx, isTerm, plain, "#VIEW_IF_TERM");
   copyRegister(ctx,
                computed(ctx, OpcodeKind::MakeReference, "#VIEW_TERM", {cell}),
                held, "#VIEW_TERM_HELD");
@@ -1430,17 +1471,14 @@ ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
   const auto iterator = arena.makeCell();
   ctx.emitInput(begin, answers);
   ctx.emitOutput(begin, iterator);
-  ViewCells cells{.entry     = zigzag::noCell,
-                  .listEntry = zigzag::noCell,
-                  .halt      = zigzag::noCell,
-                  .out       = out,
-                  .ops       = {}};
+  std::optional<CellRef> halt;
+  std::vector<CellRef> ops;
   emit::iteratorLoop(ctx, iterator, [&](CellRef item) {
     const auto next   = emit::mintLabel(ctx, "#VIEW_CELLS_NEXT");
     const auto choice = ctx.emitOp(OpcodeKind::Choice, "#VIEW_CELLS_CHOICE");
     ctx.emitInput(choice, next);
     emit::copyValue(ctx, yieldedAs(ctx, item), out);
-    cells.halt = ctx.emitOp(OpcodeKind::Halt, "#VIEW_CELLS_YIELD");
+    halt = ctx.emitOp(OpcodeKind::Halt, "#VIEW_CELLS_YIELD");
     emit::placeLabel(ctx, next);
   });
   ctx.emitOp(OpcodeKind::Fail, "#VIEW_CELLS_DONE");
@@ -1455,19 +1493,23 @@ ViewCells yieldAnswers(LowerContext &ctx, const CellRef wanted,
     ctx.emitOutput(want, wanted);
     const auto start = ctx.mintOpcode(OpcodeKind::Jump, "#VIEW_CELLS_START");
     ctx.emitInput(start, ctx.entryOpcode());
-    CellRef before = zigzag::noCell;
+    std::optional<CellRef> before;
     for (const CellRef op : {entry, want, start}) {
-      if (before != zigzag::noCell)
+      if (before)
         zigzag::expectWritten(
-            arena.link(before, ctx.core().dims().spin, DimVector::POS, op));
-      cells.ops.push_back(op);
+            arena.link(*before, ctx.core().dims().spin, DimVector::POS, op));
+      ops.push_back(op);
       before = op;
     }
     return entry;
   };
-  cells.entry     = entryFor(kCellsWanted);
-  cells.listEntry = entryFor(kListWanted);
-  return cells;
+  const auto entry     = entryFor(kCellsWanted);
+  const auto listEntry = entryFor(kListWanted);
+  return {.entry     = entry,
+          .listEntry = listEntry,
+          .halt      = *halt,
+          .out       = out,
+          .ops       = std::move(ops)};
 }
 
 /// Goes to @p otherwise unless @p cell holds a list, or, with @p list unset,
@@ -1479,8 +1521,10 @@ void requireShape(LowerContext &ctx, const CellRef cell, const bool list,
   const auto fits   = emit::mintLabel(ctx, "#ARGUMENT_FITS");
   const auto fields = linked(ctx, at, ctx.core().dims().grab);
   const auto check  = [&](const std::string_view functor) {
-    const auto same = computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
-                                {at, textConstant(ctx, functor)});
+    const auto same = functor == kEmptyList
+                           ? structuralNil(ctx, at, "#ARGUMENT_IS_LIST")
+                           : computed(ctx, OpcodeKind::Eq, "#ARGUMENT_IS_LIST",
+                                      {at, textConstant(ctx, functor)});
     emit::branchIfFalse(
         ctx,
         list ? same
@@ -1521,7 +1565,7 @@ FunctionBody::FunctionBody(LowerContext &ctx, const std::size_t arguments,
     : ctx_(ctx), wanted_(ctx.core().arena().makeScalarCell(
                      called ? kCellsWanted : kNothingWanted)),
       called_(called), answers_(freshStream(ctx, "#VIEW_CELLS")),
-      yield_(emit::mintLabel(ctx, "#FUNCTION_ANSWERS")), next_(zigzag::noCell) {
+      yield_(emit::mintLabel(ctx, "#FUNCTION_ANSWERS")) {
   for (std::size_t index = 0; index < arguments; ++index)
     arguments_.push_back(ctx.core().arena().makeCell());
 }
@@ -1532,7 +1576,7 @@ std::vector<CellRef> FunctionBody::begin(const std::vector<std::string> &names,
   // A call of a function given says when it is none.
   for (std::size_t index = 0; index < arguments_.size(); ++index)
     if (!isOperandName(names[index]))
-      requireShape(ctx_, arguments_[index], ranks[index], next_);
+      requireShape(ctx_, arguments_[index], ranks[index], *next_);
   std::vector<CellRef> values;
   for (std::size_t index = 0; index < arguments_.size(); ++index)
     values.push_back(
@@ -1550,7 +1594,7 @@ void FunctionBody::end(const CellRef result) {
                           : wanted_;
   answerCall(ctx_, result, wanted, answers_);
   emit::branchAlways(ctx_, yield_, "#FUNCTION_ANSWERED");
-  emit::placeLabel(ctx_, next_);
+  emit::placeLabel(ctx_, *next_);
 }
 
 ViewCells FunctionBody::finish() {

@@ -1593,8 +1593,8 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       }))
     return fail(who + " output cannot target a private Groups port");
 
-  const CellRef contextSlot = application.context;
-  if (iteratorSlots_.contains(contextSlot))
+  const std::optional<CellRef> contextSlot = application.context;
+  if (contextSlot && iteratorSlots_.contains(*contextSlot))
     return fail(who + " hidden context iterator is unsupported");
   std::array<std::size_t, closureStreamCapacity> sourceCounts{};
   std::size_t contextCount = 0;
@@ -1608,7 +1608,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
     });
   };
   try {
-    countStream(contextSlot, contextCount);
+    if (contextSlot) countStream(*contextSlot, contextCount);
     if (!addWithin(sourceRefs, contextCount, closureLimits_.maxInvocationRefs))
       return fail(who + " invocation-reference limit exceeded");
     for (std::size_t index = 0; index < rawArgumentCount; ++index) {
@@ -1720,10 +1720,11 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
 
   std::vector<CellRef> context;
   context.reserve(contextCount);
-  forEachResultCell(contextSlot, [&](const CellRef cell) {
-    arena.consumeWork();
-    context.push_back(cell);
-  });
+  if (contextSlot)
+    forEachResultCell(*contextSlot, [&](const CellRef cell) {
+      arena.consumeWork();
+      context.push_back(cell);
+    });
   // A caller that holds lazy values may keep one, or a term, as a reference in
   // a cell of its own; the callee gets the value. A lazy value kept so is
   // never read as the reference, whoever calls.

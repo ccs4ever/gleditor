@@ -119,7 +119,7 @@ TEST(VlaceVlogBridgeTest, AVlogTermIsAVlaceValue) {
   Bridge f;
   auto vlog            = f.core.vlog();
   const std::array one = {f.arena.makeScalarCell(std::int64_t{1})};
-  const CellRef nil    = f.arena.makeCell("[]");
+  const CellRef nil    = vlog.makeNil();
   const CellRef list   = vlog.makeTerm(
       ".",
       {f.arena.makeScalarCell(std::int64_t{1}),

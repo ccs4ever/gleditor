@@ -29,7 +29,7 @@ constexpr std::string_view kEmptyList = "[]";
 /// One list term of the values of @p stream, in order.
 CellRef listOf(RoutineAssembler &as, const CellRef stream) {
   const CellRef out = as.local();
-  as.op(OpcodeKind::BoxScalar, {as.constant(kEmptyList)}, {out});
+  as.op(OpcodeKind::MakeTerm, {as.constant(kEmptyList)}, {out});
   as.forEachIn(
       stream,
       [&](const CellRef item) {
@@ -49,7 +49,7 @@ struct AnswerForm {
 };
 
 struct SignedCall {
-  CellRef descriptor{noCell};
+  CellRef descriptor;
   std::vector<CellRef> instructions;
 };
 
@@ -93,8 +93,8 @@ public:
     out_   = cellAnswer_ ? as_.result() : as_.listResult();
     opens_ = link.predicate();
     for (std::size_t i = 0; i < count; ++i) ports[i] = gathered(i, ports[i]);
-    actuals_.resize(count);
-    if (answers) actuals_.push_back(noCell);
+    // The answer's slot, past the arguments, is filled per combination.
+    actuals_.resize(count + (answers ? 1 : 0));
     eachCombination(ports, 0);
     const CellRef descriptor = as_.finish();
     return SignedCall{.descriptor   = descriptor,
@@ -141,15 +141,14 @@ private:
     as_.op(OpcodeKind::Link, {cell, dimension, as_.one()}, {out});
     return out;
   }
-  /// Goes to @p otherwise unless @p cell is a list: `[]`, or a pair, which has
-  /// two fields.
+  /// Goes to @p otherwise unless @p cell is a list: structural nil, or a pair,
+  /// which has two fields.
   void requireList(const CellRef cell, const Label otherwise) {
     const Label pair   = as_.label();
     const Label known  = as_.label();
     const CellRef some = as_.present(fieldsOf(cell));
     as_.branchUnless(negated(some), pair);
-    as_.branchUnless(test(OpcodeKind::Eq, cell, as_.constant(kEmptyList)),
-                     otherwise);
+    as_.branchUnless(as_.structuralNil(cell, core_.dims().role), otherwise);
     as_.jump(known).placeLabel(pair);
     as_.branchUnless(test(OpcodeKind::Eq, cell, as_.constant(kPair)),
                      otherwise);
@@ -522,9 +521,9 @@ private:
   /// Gives @p value as the call's answer, or the next of them.
   void give(const CellRef value) {
     if (cellAnswer_)
-      as_.copyRef(value, out_);
+      as_.copyRef(value, *out_);
     else
-      as_.append(out_, value);
+      as_.append(*out_, value);
   }
 
   /// Hands the answers in @p got on as the signature has them.
@@ -591,7 +590,8 @@ private:
   std::vector<CellRef> actuals_;
   /// Whether a value under check may be an open variable.
   bool opens_{false};
-  CellRef out_{noCell};
+  /// The answer cell, set once the call's frame is prepared.
+  std::optional<CellRef> out_;
 };
 
 } // namespace
@@ -687,11 +687,17 @@ Result<ImportTarget> findSignedTarget(const VortexVM &vm,
                                       const std::string &name,
                                       const Signature &signature,
                                       const std::string &caller) {
+  // A view answers its cells one by one, or the one list they make. A call
+  // that takes one answer, a list or of any type, takes the list: its first
+  // cell, or none for an empty list, would answer another value. A call that
+  // takes every answer takes the cells.
   if (signature.count != AnswerCount::Any &&
-      signature.answer.kind == Kind::List)
-    if (auto listed =
-            findImportTarget(vm, path, ExportKey{viewListKey(name)}, caller))
-      return listed;
+      (signature.answer.kind == Kind::List ||
+       signature.answer.kind == Kind::Any)) {
+    auto listed =
+        findImportTarget(vm, path, ExportKey{viewListKey(name)}, caller);
+    if (listed) return listed;
+  }
   auto found = findImportTarget(vm, path, ExportKey{name}, caller);
   if (!found) return found;
   // Only its arguments pick a predicate among those of one name: all of them,

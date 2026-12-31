@@ -1,5 +1,8 @@
 #include "common/xanadu/vagent/compiler.hpp"
 
+#include "common/xanadu/foreign_op_handle.hpp"
+#include "common/xanadu/microversion.hpp"
+#include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/foreign_types.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
@@ -43,14 +46,22 @@ enum class Scalar : std::uint8_t {
   Int,
   Float,
   Str,
-  Bool,
   Unit,
   Cell,
   CellList,
-  /// A list of scalars, written here or given by another module: a reference to
-  /// its term, whose parts are evaluated as they are read (ext.lazy). Locals,
-  /// parameters and results hold one; nothing stored does.
+  // Track 4C/4E's richer value kinds. They are not arithmetic operands —
+  // each maps to a `Type` on the resultTypes_ channel and lowers through
+  // the module host-call form or a materialized graph shape, never through
+  // the scalar opcode arms.
+  // Absent is the `none` literal: only a place that may be empty takes
+  // it, and reading that place while it holds it fails.
+  Absent,
+  Map,
+  Tuple,
   List,
+  MicroVersion,
+  Range,
+  Any,
   Bottom
 };
 
@@ -62,29 +73,51 @@ bool isLazy(const Type &type) {
 constexpr std::int64_t kHeld =
     zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyHeldResult;
 
+std::string canonicalMicroVersion(const std::string &literal) {
+  std::string_view bare = literal;
+  bare.remove_prefix(1);
+  if (bare == "HEAD" || bare == "head") return literal;
+  try {
+    return MicroversionId::parse(bare).str();
+  } catch (...) {
+    return literal;
+  }
+}
+
+// The type of what a place holds: a place that may be empty holds its
+// element type, or nothing.
+Type placeValue(const Type &type) {
+  return isEmptiable(type) ? type.arguments.front() : type;
+}
+
 std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "List" && type.arguments.size() == 1 &&
       type.arguments.front() == Type{"Cell", {}})
     return Scalar::CellList;
-  if (type.name == "List" && type.arguments.size() == 1) {
-    if (type.arguments.front() == Type{"<any>", {}}) return Scalar::List;
-    const auto element = scalarType(type.arguments.front());
-    if (element == Scalar::Int || element == Scalar::Float ||
-        element == Scalar::Str || element == Scalar::Bool ||
-        element == Scalar::List)
-      return Scalar::List;
-  }
   // A lazy value is a value of its type to whatever looks at it.
   if (isLazy(type)) return scalarType(type.arguments.front());
   // A function is held as a Cell holds any other language's value.
   if (isFunctionType(type)) return Scalar::Cell;
-  if (!type.arguments.empty()) return std::nullopt;
+  if (!type.arguments.empty()) {
+    // Parameterized rich types carry their arguments on resultTypes_;
+    // the Scalar arm only needs the constructor to route emission.
+    if (type.name == "Map" && type.arguments.size() == 2) return Scalar::Map;
+    if (type.name == "Tuple") return Scalar::Tuple;
+    if (type.name == "List" && type.arguments.size() == 1) return Scalar::List;
+    // A Code<T> value is a head-valued ref-box, so a binding of that type
+    // (a spine `let` over register, say) lowers as the Cell it boxes; the
+    // T rides resultTypes_ for a `run` of it.
+    if (type.name == "Code" && type.arguments.size() == 1) return Scalar::Cell;
+    return std::nullopt;
+  }
   if (type.name == "Int") return Scalar::Int;
   if (type.name == "Float") return Scalar::Float;
   if (type.name == "Str") return Scalar::Str;
-  if (type.name == "Bool") return Scalar::Bool;
   if (type.name == "()") return Scalar::Unit;
   if (type.name == "Cell") return Scalar::Cell;
+  if (type.name == "MicroVersion") return Scalar::MicroVersion;
+  if (type.name == "<range>") return Scalar::Range;
+  if (type.name == "<any>") return Scalar::Any;
   return std::nullopt;
 }
 
@@ -110,16 +143,16 @@ std::optional<Type> commonType(const Type &left, const Type &right) {
   return Type{"List", {*element}};
 }
 
-/// The scalar type of a list's element. A list that is always empty has none,
-/// which any use of an element agrees with.
+/// The scalar type of a list's element. A list that is always empty, or one
+/// whose element has no scalar type of its own, holds Any: any use of an
+/// element agrees with it.
 Scalar elementType(const Type &element) {
-  return element == kAnyElement ? Scalar::Bottom : scalarType(element).value();
+  return scalarType(element).value_or(Scalar::Any);
 }
 
 /// The scalar type of a place that outlives the call: a field or a binding.
 std::optional<Scalar> storedType(const Type &type) {
-  const auto scalar = scalarType(type);
-  return scalar == Scalar::List || isFunctionType(type) ? std::nullopt : scalar;
+  return isFunctionType(type) ? std::nullopt : scalarType(type);
 }
 
 std::optional<Type> resultType(Scalar type) {
@@ -130,15 +163,26 @@ std::optional<Type> resultType(Scalar type) {
     return Type{"Float", {}};
   case Scalar::Str:
     return Type{"Str", {}};
-  case Scalar::Bool:
-    return Type{"Bool", {}};
   case Scalar::Unit:
     return Type{"()", {}};
   case Scalar::Cell:
     return Type{"Cell", {}};
   case Scalar::CellList:
     return Type{"List", {Type{"Cell", {}}}};
+  case Scalar::Absent:
+    return Type{"none", {}};
+  case Scalar::Map:
+    return Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}};
+  case Scalar::Tuple:
+    return Type{"Tuple", {}};
   case Scalar::List:
+    return Type{"List", {Type{"<any>", {}}}};
+  case Scalar::MicroVersion:
+    return Type{"MicroVersion", {}};
+  case Scalar::Range:
+    return Type{"<range>", {}};
+  case Scalar::Any:
+    return Type{"<any>", {}};
   case Scalar::Bottom:
     return std::nullopt;
   }
@@ -208,15 +252,25 @@ public:
       const Expr &body, const std::vector<Parameter> &parameters, ResultUse use,
       const OwnerFields *ownerFields = nullptr,
       const std::map<std::string, std::string, std::less<>> *capFieldNames =
-          nullptr) {
+          nullptr,
+      bool condition = false, const SpineFrame *spine = nullptr) {
     try {
       if (&vm_.core() != &core_)
         refuse(body, DiagnosticCode::InvalidDeclaration,
                "compiler core and VM do not share an arena");
-      if (vm_.choiceDepth() != 0 || core_.arena().outstandingMarks() != 0)
-        refuse(body, DiagnosticCode::InvalidPosition,
-               "assemble a fragment before opening turn marks or choices");
+      spine_            = spine;
+      spineExportArmed_ = spine && spine->exportLets && spine->bindings &&
+                          body.kind == ExprKind::Block;
+      // Spine-let cells are foreign to this segment's temporary() stream —
+      // register them so spillSet still saves/restores them across RunCall.
+      if (spine && spine->bindings)
+        for (const auto &[name, binding] : *spine->bindings)
+          temps_.push_back(binding.cell);
       scopes_.emplace_back();
+      // The body Block pushes exactly one scope over the params scope, so
+      // its direct `let` children bind while scopes_.size() is this depth
+      // — nested/branch lets sit deeper and stay segment-private.
+      spineExportDepth_ = scopes_.size() + 1;
       paramNames_.reserve(parameters.size());
       for (const auto &parameter : parameters) {
         const auto scalar = scalarType(parameter.type);
@@ -252,7 +306,7 @@ public:
                  "parameter");
       }
       const auto type = preflight(body, true, 0, false, false, use);
-      auto fragment   = emitFragmentBody(body, type);
+      auto fragment   = emitFragmentBody(body, type, condition);
       finishOwnDelays();
       return fragment;
     } catch (const Diagnostic &diagnostic) {
@@ -322,16 +376,13 @@ public:
         value &&
         (!expected ? (std::holds_alternative<std::int64_t>(*value) ||
                       std::holds_alternative<double>(*value) ||
-                      std::holds_alternative<std::string>(*value) ||
-                      std::holds_alternative<bool>(*value))
+                      std::holds_alternative<std::string>(*value))
                    : (*expected == Scalar::Int &&
                       std::holds_alternative<std::int64_t>(*value)) ||
                          (*expected == Scalar::Float &&
                           std::holds_alternative<double>(*value)) ||
                          (*expected == Scalar::Str &&
                           std::holds_alternative<std::string>(*value)) ||
-                         (*expected == Scalar::Bool &&
-                          std::holds_alternative<bool>(*value)) ||
                          (*expected == Scalar::Unit &&
                           std::holds_alternative<std::string>(*value) &&
                           std::get<std::string>(*value).empty()));
@@ -345,6 +396,259 @@ private:
   [[noreturn]] static void refuse(const Expr &expression, DiagnosticCode code,
                                   std::string detail) {
     throw Diagnostic{code, std::move(detail), expression.loc};
+  }
+
+  static bool isBuiltinCall(std::string_view name) {
+    static const std::unordered_set<std::string_view> kBuiltins{
+        "str_len",    "byte_at",     "str_slice",   "int_to_str", "str_to_int",
+        "abs",        "min",         "max",         "clamp",      "trim",
+        "to_lower",   "to_upper",    "head_of",     "make_cell",  "program",
+        "agent_cell", "boot_writer", "boot_linker", "tab",        "move",
+        "match",      "many",        "upto",        "any",        "find",
+        "pos",        "subject",
+    };
+    return kBuiltins.contains(name);
+  }
+
+  // Track 4C/4E's module-call table: a `std:<module>.<export>` callee
+  // lowers to the `#`-dispatch Nop VortexStdLib::serviceHostOp services.
+  // `label` is the op text; `result` the semantic Type the callsite reports;
+  // `arity` the fixed argument count (-1 = variadic, refused for now).
+  struct ModuleCall {
+    std::string_view label;
+    Type result;
+    int arity;
+  };
+  // The host ABI still answers some probes with a truth word (`has`,
+  // `is_ancestor_of`, `link`, …) or an empty-or-value term (`get`,
+  // `parent`, `follow`, …); the tables below name those answers "Bool"
+  // and "Opt<T>". The language has neither: a truth probe succeeds with
+  // () or fails, and an empty-or-value probe yields the value or fails.
+  enum class HostAnswer { Plain, Truth, Maybe };
+  static HostAnswer hostAnswer(const Type &abi) {
+    if (abi.name == "Bool" && abi.arguments.empty()) return HostAnswer::Truth;
+    if (abi.name == "Opt" && abi.arguments.size() == 1)
+      return HostAnswer::Maybe;
+    return HostAnswer::Plain;
+  }
+  static Type surfaceType(const Type &abi) {
+    switch (hostAnswer(abi)) {
+    case HostAnswer::Truth:
+      return Type{"()", {}};
+    case HostAnswer::Maybe:
+      return abi.arguments.front();
+    case HostAnswer::Plain:
+      break;
+    }
+    return abi;
+  }
+  // The host ops that only read: they may stand in a condition.
+  static bool readsOnly(std::string_view label) {
+    static const std::unordered_set<std::string_view> kReads{
+        "#MAP_GET",
+        "#MAP_HAS",
+        "#MAP_KEYS",
+        "#MAP_LEN",
+        "#ZZ_TEXT_OF",
+        "#ZZ_FOLLOW",
+        "#ZZ_INT_OF",
+        "#ZZ_STEP",
+        "#HYPER_LCA",
+        "#HYPER_PATH",
+        "#HYPER_IS_ANCESTOR_OF",
+        "#HYPER_DEPTH",
+        "#HYPER_JUMP_ANCESTOR",
+        "#HYPER_PARENT",
+        "#HYPER_NEXT",
+        "#HYPER_CHILDREN",
+        "#HYPER_TO_STR",
+        "#HYPER_BRANCH_LETTERS",
+    };
+    return kReads.contains(label);
+  }
+  static const ModuleCall *moduleCall(std::string_view module,
+                                      std::string_view symbol) {
+    static const std::unordered_map<std::string, ModuleCall> kCalls{
+        // std:map — the P37/P39 tree map. get→Opt<V>, set mutates and
+        // returns the root, has/keys/len are the read probes.
+        {"std:map/create",
+         {"#MAP_CREATE", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}},
+          0}},
+        {"std:map/get", {"#MAP_GET", Type{"Opt", {Type{"<any>", {}}}}, 2}},
+        {"std:map/set",
+         {"#MAP_SET", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 3}},
+        {"std:map/has", {"#MAP_HAS", Type{"Bool", {}}, 2}},
+        {"std:map/keys", {"#MAP_KEYS", Type{"List", {Type{"<any>", {}}}}, 1}},
+        {"std:map/len", {"#MAP_LEN", Type{"Int", {}}, 1}},
+        // std:zigzag — the cell-space primitives.
+        {"std:zigzag/make_cell", {"#ZZ_MAKE_CELL", Type{"Cell", {}}, 1}},
+        {"std:zigzag/text_of", {"#ZZ_TEXT_OF", Type{"Str", {}}, 1}},
+        {"std:zigzag/set_text", {"#ZZ_SET_TEXT", Type{"()", {}}, 2}},
+        {"std:zigzag/set_value", {"#ZZ_SET_VALUE", Type{"()", {}}, 2}},
+        {"std:zigzag/resolve_dim", {"#ZZ_RESOLVE_DIM", Type{"Cell", {}}, 1}},
+        {"std:zigzag/promote",
+         {"#ZZ_PROMOTE", Type{"Opt", {Type{"MicroVersion", {}}}}, 2}},
+        {"std:zigzag/follow",
+         {"#ZZ_FOLLOW", Type{"Opt", {Type{"Cell", {}}}}, 2}},
+        {"std:zigzag/set_link", {"#ZZ_SET_LINK", Type{"Bool", {}}, 3}},
+        {"std:zigzag/int_of",
+         {"#ZZ_INT_OF", Type{"Opt", {Type{"Int", {}}}}, 1}},
+        {"std:zigzag/step", {"#ZZ_STEP", Type{"Cell", {}}, 2}},
+        {"std:zigzag/insert", {"#ZZ_INSERT", Type{"Cell", {}}, 3}},
+        {"std:zigzag/unlink", {"#ZZ_UNLINK", Type{"Bool", {}}, 3}},
+        {"std:zigzag/link", {"#ZZ_LINK", Type{"Bool", {}}, 3}},
+        {"std:zigzag/delete", {"#ZZ_DELETE", Type{"Bool", {}}, 1}},
+        {"std:zigzag/clone_chain", {"#ZZ_CLONE_CHAIN", Type{"Cell", {}}, 1}},
+        {"std:zigzag/duplicate", {"#ZZ_DUPLICATE", Type{"Cell", {}}, 1}},
+        // std:hypertime — the MicroVersion algebra (Track 4E).
+        {"std:hypertime/lca", {"#HYPER_LCA", Type{"MicroVersion", {}}, 2}},
+        {"std:hypertime/path",
+         {"#HYPER_PATH", Type{"List", {Type{"MicroVersion", {}}}}, 2}},
+        {"std:hypertime/is_ancestor_of",
+         {"#HYPER_IS_ANCESTOR_OF", Type{"Bool", {}}, 2}},
+        {"std:hypertime/depth", {"#HYPER_DEPTH", Type{"Int", {}}, 1}},
+        {"std:hypertime/jump_ancestor",
+         {"#HYPER_JUMP_ANCESTOR", Type{"Opt", {Type{"MicroVersion", {}}}}, 2}},
+        {"std:hypertime/parent",
+         {"#HYPER_PARENT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"std:hypertime/next",
+         {"#HYPER_NEXT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"std:hypertime/children",
+         {"#HYPER_CHILDREN", Type{"List", {Type{"MicroVersion", {}}}}, 1}},
+        {"std:hypertime/branch",
+         {"#HYPER_BRANCH", Type{"MicroVersion", {}}, 3}},
+        {"std:hypertime/branch_letters",
+         {"#HYPER_BRANCH_LETTERS", Type{"Str", {}}, 1}},
+        {"std:hypertime/latest",
+         {"#HYPER_LATEST", Type{"MicroVersion", {}}, 1}},
+        {"std:hypertime/head", {"#HYPER_HEAD", Type{"MicroVersion", {}}, 1}},
+        {"std:hypertime/heads",
+         {"#HYPER_HEADS", Type{"List", {Type{"MicroVersion", {}}}}, 0}},
+        {"std:hypertime/repoint_head",
+         {"#HYPER_REPOINT_HEAD", Type{"()", {}}, 2}},
+        {"std:hypertime/to_str", {"#HYPER_TO_STR", Type{"Str", {}}, 1}},
+        {"std:hypertime/parse", {"#HYPER_PARSE", Type{"MicroVersion", {}}, 1}},
+    };
+    const auto key = std::string(module) + "/" + std::string(symbol);
+    const auto it  = kCalls.find(key);
+    return it != kCalls.end() ? &it->second : nullptr;
+  }
+  // A `std:<module>.<export>` callee is a Field whose base is a
+  // module-qualified Identifier (text contains ':') — or an import
+  // alias the context's moduleAliases map resolves to one (`zz` →
+  // `std:zigzag` for `import std:zigzag as zz`). Without the alias arm
+  // a qualified call through `as` type-checks but lowers to emitRun,
+  // never reaching its `#` host op. Returns the split when the callee
+  // has that shape.
+  bool moduleCallee(const Expr &callee, std::string &module,
+                    std::string &symbol) const {
+    if (callee.kind != ExprKind::Field || callee.children.empty()) return false;
+    const auto &base = *callee.children.front();
+    if (base.kind != ExprKind::Identifier) return false;
+    std::string qualifier = base.text;
+    if (qualifier.find(':') == std::string::npos) {
+      if (!fragments_ || !fragments_->moduleAliases) return false;
+      const auto alias = fragments_->moduleAliases->find(qualifier);
+      if (alias == fragments_->moduleAliases->end()) return false;
+      qualifier = alias->second;
+    }
+    module = qualifier;
+    symbol = callee.text;
+    return true;
+  }
+  // The import form brings exports in unqualified — `import std:map
+  // (has, keys)` then `has(m, k)`. A bare Identifier callee naming a
+  // stdlib export lowers to the same host-call form, checked only after
+  // builtins and member `def`s so a user definition always wins. Names
+  // that are already builtins (make_cell, head_of, …) stay builtins.
+  static const ModuleCall *bareStdlibCall(std::string_view name) {
+    static const std::unordered_map<std::string_view, ModuleCall> kBare{
+        {"get", {"#MAP_GET", Type{"Opt", {Type{"<any>", {}}}}, 2}},
+        {"set",
+         {"#MAP_SET", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 3}},
+        {"has", {"#MAP_HAS", Type{"Bool", {}}, 2}},
+        {"keys", {"#MAP_KEYS", Type{"List", {Type{"<any>", {}}}}, 1}},
+        {"len", {"#MAP_LEN", Type{"Int", {}}, 1}},
+        {"create",
+         {"#MAP_CREATE", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}},
+          0}},
+        {"text_of", {"#ZZ_TEXT_OF", Type{"Str", {}}, 1}},
+        {"set_text", {"#ZZ_SET_TEXT", Type{"()", {}}, 2}},
+        {"set_value", {"#ZZ_SET_VALUE", Type{"()", {}}, 2}},
+        {"resolve_dim", {"#ZZ_RESOLVE_DIM", Type{"Cell", {}}, 1}},
+        {"promote",
+         {"#ZZ_PROMOTE", Type{"Opt", {Type{"MicroVersion", {}}}}, 2}},
+        {"lca", {"#HYPER_LCA", Type{"MicroVersion", {}}, 2}},
+        {"path", {"#HYPER_PATH", Type{"List", {Type{"MicroVersion", {}}}}, 2}},
+        {"is_ancestor_of", {"#HYPER_IS_ANCESTOR_OF", Type{"Bool", {}}, 2}},
+        {"depth", {"#HYPER_DEPTH", Type{"Int", {}}, 1}},
+        {"jump_ancestor",
+         {"#HYPER_JUMP_ANCESTOR", Type{"Opt", {Type{"MicroVersion", {}}}}, 2}},
+        {"parent",
+         {"#HYPER_PARENT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"next", {"#HYPER_NEXT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"children",
+         {"#HYPER_CHILDREN", Type{"List", {Type{"MicroVersion", {}}}}, 1}},
+        {"branch", {"#HYPER_BRANCH", Type{"MicroVersion", {}}, 3}},
+        {"branch_letters", {"#HYPER_BRANCH_LETTERS", Type{"Str", {}}, 1}},
+        {"latest", {"#HYPER_LATEST", Type{"MicroVersion", {}}, 1}},
+        {"head", {"#HYPER_HEAD", Type{"MicroVersion", {}}, 1}},
+        {"heads",
+         {"#HYPER_HEADS", Type{"List", {Type{"MicroVersion", {}}}}, 0}},
+        {"repoint_head", {"#HYPER_REPOINT_HEAD", Type{"()", {}}, 2}},
+        {"to_str", {"#HYPER_TO_STR", Type{"Str", {}}, 1}},
+        {"parse", {"#HYPER_PARSE", Type{"MicroVersion", {}}, 1}},
+    };
+    const auto it = kBare.find(name);
+    return it != kBare.end() ? &it->second : nullptr;
+  }
+  // `m.get(k)` / `m.set(k,v)` / `m.has(k)` / `m.keys()` / `m.len()` — a
+  // Field callee on a *value* (not a module path) naming a map method.
+  // `userArity` counts the method's own arguments (the receiver `m` is
+  // prepended as the host call's first operand).
+  struct MapMethod {
+    std::string_view label;
+    Type result;
+    int userArity;
+  };
+  static const MapMethod *mapMethod(std::string_view method) {
+    static const std::unordered_map<std::string_view, MapMethod> kMethods{
+        {"get", {"#MAP_GET", Type{"Opt", {Type{"<any>", {}}}}, 1}},
+        {"set",
+         {"#MAP_SET", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 2}},
+        {"has", {"#MAP_HAS", Type{"Bool", {}}, 1}},
+        {"keys", {"#MAP_KEYS", Type{"List", {Type{"<any>", {}}}}, 0}},
+        {"len", {"#MAP_LEN", Type{"Int", {}}, 0}},
+    };
+    const auto it = kMethods.find(method);
+    return it != kMethods.end() ? &it->second : nullptr;
+  }
+
+  static bool literalZero(const Expr &expression) {
+    if (expression.kind == ExprKind::Unary && expression.text == "-" &&
+        !expression.children.empty())
+      return literalZero(*expression.children.front());
+    if (expression.kind != ExprKind::Integer) return false;
+    auto spelling = expression.text;
+    std::erase(spelling, '_');
+    std::string_view digits = spelling;
+    int radix               = 10;
+    if (digits.starts_with("0x") || digits.starts_with("0X")) {
+      digits.remove_prefix(2);
+      radix = 16;
+    }
+    std::uint64_t value{};
+    const auto parsed = std::from_chars(
+        digits.data(), digits.data() + digits.size(), value, radix);
+    return parsed.ec == std::errc{} &&
+           parsed.ptr == digits.data() + digits.size() && value == 0;
+  }
+  static bool negativeIntegerLiteral(const Expr &expression) {
+    if (expression.kind != ExprKind::Unary || expression.text != "-" ||
+        expression.children.empty())
+      return false;
+    const auto &operand = *expression.children.front();
+    return operand.kind == ExprKind::Integer && !literalZero(operand);
   }
 
   static std::uint64_t magnitude(const Expr &expression) {
@@ -375,7 +679,14 @@ private:
         if (local->second.init != nullptr &&
             local->second.init->kind == ExprKind::Cells)
           pathLocals_.insert(&expression);
-        if (local->second.rich) resultTypes_[&expression] = *local->second.rich;
+        if (local->second.rich) {
+          if (isEmptiable(*local->second.rich)) {
+            emptiableReads_.insert(&expression);
+            resultTypes_[&expression] = local->second.rich->arguments.front();
+          } else {
+            resultTypes_[&expression] = *local->second.rich;
+          }
+        }
         return local->second.type;
       }
     }
@@ -390,7 +701,7 @@ private:
           refuse(expression, DiagnosticCode::UnknownName,
                  "owner field '" + field->second + "' captured by " +
                      expression.text + " is not declared");
-        const auto type = storedType(found->second);
+        const auto type = storedType(placeValue(found->second));
         if (!type)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "owner field '" + field->second +
@@ -398,6 +709,7 @@ private:
                      typeName(found->second));
         ownerRefs_.insert(&expression);
         capFieldRefs_[&expression] = field->second;
+        if (isEmptiable(found->second)) emptiableReads_.insert(&expression);
         return *type;
       }
     }
@@ -409,13 +721,14 @@ private:
     if (ownerFields_) {
       if (const auto field = ownerFields_->find(expression.text);
           field != ownerFields_->end()) {
-        const auto type = storedType(field->second);
+        const auto type = storedType(placeValue(field->second));
         if (!type)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "owner field '" + expression.text +
                      "' has a type outside the scalar lowering subset: " +
                      typeName(field->second));
         ownerRefs_.insert(&expression);
+        if (isEmptiable(field->second)) emptiableReads_.insert(&expression);
         return *type;
       }
     }
@@ -430,11 +743,17 @@ private:
       refuse(expression, DiagnosticCode::UnknownName,
              "unbound scalar name '" + expression.text + "'");
     }
-    const auto type = storedType(found->second.type);
+    const auto type = storedType(placeValue(found->second.type));
     if (!type)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar lowering does not yet support binding type " +
                  typeName(found->second.type));
+    if (isEmptiable(found->second.type)) emptiableReads_.insert(&expression);
+    // External bindings carry their declared Type just like locals —
+    // without this an `m: Map<K,V>` identifier loses its arguments and
+    // `m[k]` loses its value type (Track 4A's pattern payload types
+    // read the same channel).
+    resultTypes_[&expression] = placeValue(found->second.type);
     if (!core_.arena().contains(found->second.cell))
       refuse(expression, DiagnosticCode::UnknownName,
              "binding cell is not present in this arena");
@@ -447,15 +766,17 @@ private:
     // `var`'s record exists before any body writes it, so the render
     // check's value contract would refuse legitimate write-before-
     // read state. The fragment reads/writes the record's +d.values at
-    // run time; the checker already proved the declared type.
-    if (!capName(expression.text) && !found->second.stateSide) {
+    // run time; the checker already proved the declared type. A spine-let
+    // cell is likewise compile-time-unvalued — its sibling segment writes
+    // it at run time — so it skips the same contract.
+    if (!capName(expression.text) && !found->second.stateSide &&
+        !found->second.spineLocal) {
       const auto rendered = core_.render(found->second.cell);
       const auto value    = rendered.value_or(CellValue{});
       const bool matches =
           (*type == Scalar::Int &&
            std::holds_alternative<std::int64_t>(value)) ||
           (*type == Scalar::Float && std::holds_alternative<double>(value)) ||
-          (*type == Scalar::Bool && std::holds_alternative<bool>(value)) ||
           (*type == Scalar::Str &&
            std::holds_alternative<std::string>(value)) ||
           (*type == Scalar::Unit &&
@@ -464,6 +785,12 @@ private:
           // A list head carries no value contract; the rank under +d.grab
           // is what the type describes.
           *type == Scalar::CellList ||
+          // Track 4C/4E's rich values are graph structures — a map root,
+          // a tuple/list rank, a MicroVersion descriptor — not scalar
+          // payloads, so they carry no render contract here.
+          *type == Scalar::Map || *type == Scalar::Tuple ||
+          *type == Scalar::List || *type == Scalar::MicroVersion ||
+          *type == Scalar::Range || *type == Scalar::Any ||
           // A Cell binding is a ref-box: the int content must name a live
           // cell.
           (*type == Scalar::Cell &&
@@ -546,16 +873,6 @@ private:
     return lazy;
   }
 
-  static bool numeric(Scalar type) {
-    return type == Scalar::Int || type == Scalar::Float;
-  }
-
-  static void requireSame(const Expr &expression, Scalar left, Scalar right) {
-    if (left != Scalar::Bottom && right != Scalar::Bottom && left != right)
-      refuse(expression, DiagnosticCode::TypeMismatch,
-             "scalar operands require the same static type");
-  }
-
   /// The type of an element of @p list, whose scalar type is @p held; none if
   /// it is no list. A [Cell] is a rank under the cell a path wrote it to, which
   /// a copy of that cell's content does not have: only the path, or the name it
@@ -571,16 +888,218 @@ private:
                "from the name it is bound to");
       return Type{"Cell", {}};
     }
+    if (held != Scalar::List) return std::nullopt;
     const auto rich = resultTypes_.find(&list);
-    if (held != Scalar::List || rich == resultTypes_.end()) return std::nullopt;
+    if (rich == resultTypes_.end() || rich->second.name != "List" ||
+        rich->second.arguments.size() != 1)
+      return kAnyElement;
     return rich->second.arguments.front();
   }
 
-  static void conditionValue(const Expr &expression, Scalar type) {
-    if (type == Scalar::Bool &&
-        !(expression.kind == ExprKind::Binary && comparison(expression.text)))
+  static bool numeric(Scalar type) {
+    return type == Scalar::Int || type == Scalar::Float;
+  }
+
+  static void requireSame(const Expr &expression, Scalar left, Scalar right) {
+    if (left != Scalar::Bottom && right != Scalar::Bottom && left != right)
       refuse(expression, DiagnosticCode::TypeMismatch,
-             "a Bool search operand must be compared explicitly");
+             "scalar operands require the same static type");
+  }
+
+  // The record/event declaration a positional constructor pattern
+  // names — absent for host compiles (no declaration table) and for
+  // names that are not record/event constructors.
+  const std::vector<Parameter> *ctorParamsFor(const Expr &pattern) const {
+    if (!fragments_ || !fragments_->ctorParams) return nullptr;
+    const auto &table = *fragments_->ctorParams;
+    if (const auto it = table.find(pattern.text); it != table.end())
+      return &it->second;
+    return nullptr;
+  }
+
+  // Whether a record-field sub-pattern stays testable on #FIND's
+  // rendered output: scalars and variables are; a nested record is not,
+  // because the field member's rendered content is its head-name text,
+  // not a cell ref a record pattern could walk. Positional constructors
+  // lower through the same #FIND chain, so they are unsafe here too.
+  static bool fieldPatternSafe(const Expr &pattern) {
+    switch (pattern.kind) {
+    case ExprKind::RecordPattern:
+    case ExprKind::TuplePattern:
+    case ExprKind::ListPattern:
+    case ExprKind::CtorPattern:
+      return false;
+    default:
+      return true;
+    }
+  }
+
+  // Recursive pattern preflight for `match` arms (Track 4A): literals
+  // compare against the subject scalar, `?v` binds a local for the arm
+  // body, `S{f: p}` and
+  // positional `S(p1,…,pn)` destructure record/event fields, and
+  // tuple/list patterns read positions through the rank ops. Record-
+  // field bindings still type as Any — #FIND yields rendered content,
+  // not a typed cell — so downstream scalar checks refuse rather than
+  // miscompile.
+  void preflightPattern(const Expr &pattern, Scalar subject,
+                        const std::optional<Type> &rich, std::size_t depth) {
+    if (depth >= limits_.maxDepth)
+      refuse(pattern, DiagnosticCode::InvalidDeclaration,
+             "match pattern nesting exceeds the syntax budget");
+    switch (pattern.kind) {
+    case ExprKind::WildcardPattern:
+      return;
+    case ExprKind::LogicVariable: {
+      const auto index = localCount_++;
+      // `rich` is the position's checker Type when the caller knows it
+      // (List<T> element, the spread tail's List<T>) —
+      // recording it lets arm bodies index and re-match the binding.
+      scopes_.back().emplace(pattern.text, Local{index, subject, rich});
+      localReferences_[&pattern] = index;
+      return;
+    }
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::MicroVersionLiteral: {
+      const auto patternType = preflight(pattern, false, depth + 1, true);
+      // Any marks a position whose type the compiler cannot see (a
+      // record field) — the literal's check
+      // defers to run time rather than refusing statically.
+      if (subject != Scalar::Any) requireSame(pattern, subject, patternType);
+      return;
+    }
+    case ExprKind::None:
+      refuse(pattern, DiagnosticCode::TypeMismatch,
+             "'none' is not a pattern: a value is never empty");
+      return;
+    case ExprKind::CtorPattern: {
+      // Positional `S(p1,…,pn)` — the record/event declaration's
+      // parameter list supplies each position's name and type; the
+      // checker's arity rule already ran against the same table.
+      const auto *params = ctorParamsFor(pattern);
+      if (!params) {
+        refuse(pattern, DiagnosticCode::InvalidDeclaration,
+               "positional constructor pattern names no record or event "
+               "declaration");
+        return;
+      }
+      if (subject != Scalar::Cell && subject != Scalar::Any &&
+          subject != Scalar::Bottom)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "constructor pattern requires a record subject");
+      if (pattern.children.size() != params->size())
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "constructor pattern arity does not match the "
+               "declaration");
+      for (std::size_t i = 0; i < pattern.children.size() && i < params->size();
+           ++i) {
+        const auto &child = pattern.children[i];
+        if (!child || child->kind == ExprKind::WildcardPattern) continue;
+        const auto &ptype = (*params)[i].type;
+        preflightPattern(*child, scalarType(ptype).value_or(Scalar::Any), ptype,
+                         depth + 1);
+      }
+      return;
+    }
+    case ExprKind::RecordPattern: {
+      if (subject != Scalar::Cell && subject != Scalar::Any &&
+          subject != Scalar::Bottom)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "record pattern requires a record subject");
+      for (std::size_t i = 0; i < pattern.names.size(); ++i)
+        if (i < pattern.children.size() && pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern) {
+          // #FIND yields the member's *rendered* content: a compound
+          // field member renders as its head-name text, not a cell ref
+          // the nested pattern could walk — the same boundary that
+          // keeps `term.inner.field` chains from lowering. Field
+          // sub-patterns must therefore stay scalar-testable; a nested
+          // record (or Some of one) would silently bind `false`.
+          if (!fieldPatternSafe(*pattern.children[i]))
+            refuse(*pattern.children[i], DiagnosticCode::InvalidDeclaration,
+                   "nested record patterns await cell-ref field "
+                   "extraction — #FIND renders member content");
+          preflightPattern(*pattern.children[i], Scalar::Any, std::nullopt,
+                           depth + 1);
+        }
+      return;
+    }
+    case ExprKind::TuplePattern: {
+      // `(p0, …, pn)` — exact-arity positional destructuring. The
+      // checker's Tuple<T…> arity rule already ran; element types flow
+      // from the rich type when present, else Any.
+      if (subject != Scalar::Tuple && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Cell)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "tuple pattern requires a tuple subject");
+      const bool arityOk = !rich || rich->name != "Tuple" ||
+                           rich->arguments.size() == pattern.children.size();
+      if (!arityOk)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "tuple pattern arity does not match the subject type");
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        if (!pattern.children[i] ||
+            pattern.children[i]->kind == ExprKind::WildcardPattern)
+          continue;
+        Scalar elem = Scalar::Any;
+        std::optional<Type> elemRich;
+        if (rich && rich->name == "Tuple" && i < rich->arguments.size()) {
+          elemRich = rich->arguments[i];
+          elem     = scalarType(*elemRich).value_or(Scalar::Any);
+        }
+        preflightPattern(*pattern.children[i], elem, elemRich, depth + 1);
+      }
+      return;
+    }
+    case ExprKind::ListPattern: {
+      // `[p0, …, pn]` — positional destructuring, the list analogue of
+      // the tuple pattern. A trailing `...rest` binds the remaining
+      // tail as a `List<T>` through #RANK_TAIL; without one the length
+      // is exact (#RANK_SIZE gates it). Element types flow from List<T>.
+      if (subject != Scalar::List && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Cell)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "list pattern requires a list subject");
+      Scalar elem = Scalar::Any;
+      std::optional<Type> elemRich;
+      if (rich && rich->name == "List" && rich->arguments.size() == 1) {
+        elemRich = rich->arguments.front();
+        elem     = scalarType(*elemRich).value_or(Scalar::Any);
+      }
+      std::size_t spread = pattern.children.size();
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const auto &child = pattern.children[i];
+        if (!child || child->kind != ExprKind::Unary || child->text != "...")
+          continue;
+        if (spread != pattern.children.size())
+          refuse(*child, DiagnosticCode::InvalidDeclaration,
+                 "a list pattern takes at most one '...' spread");
+        if (i + 1 != pattern.children.size())
+          refuse(*child, DiagnosticCode::InvalidDeclaration,
+                 "the '...' spread must be the last list-pattern element");
+        spread = i;
+      }
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const auto &child = pattern.children[i];
+        if (!child || child->kind == ExprKind::WildcardPattern) continue;
+        if (child->kind == ExprKind::Unary && child->text == "...") {
+          // The tail is itself a List<T> — the subject's own rich type.
+          if (!child->children.empty() && child->children[0])
+            preflightPattern(*child->children[0], Scalar::List, rich,
+                             depth + 1);
+          continue;
+        }
+        preflightPattern(*child, elem, elemRich, depth + 1);
+      }
+      return;
+    }
+    default:
+      refuse(pattern, DiagnosticCode::InvalidDeclaration,
+             "match lowering supports literal, wildcard, variable, 'none', "
+             "'Some(p)', 'S{f: p}', '(p, …)' and '[p, …]' patterns");
+    }
   }
 
   /// The default of `f(x) else y`, which has the type of the call unless the
@@ -599,13 +1118,22 @@ private:
     if (depth >= limits_.maxDepth || ++nodeCount_ > limits_.maxNodes)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar compiler syntax budget exceeded");
+    // `let Pattern := expr else …` stores its else-block in `recovery`;
+    // every other expression metadata form stays refused here.
+    const bool patternLet =
+        expression.kind == ExprKind::Let && expression.text.empty();
+    // `for x in …` / `for (k, v) in …` carry their loop binds in
+    // `binding`/`names` — the For arm consumes them, so they are not the
+    // refused metadata forms here.
+    const bool forLoop = expression.kind == ExprKind::For;
     if (expression.scope || expression.recipients || expression.deadline ||
         expression.guard ||
-        (expression.recovery && !isImportedCall(expression) &&
+        (expression.recovery && !patternLet && !isImportedCall(expression) &&
          !heldFunction(expression)) ||
-        (expression.binding && expression.kind != ExprKind::For) ||
+        (expression.binding && !forLoop) ||
         (expression.annotation && expression.kind != ExprKind::Let) ||
-        (!expression.names.empty() && expression.kind != ExprKind::Record))
+        (!expression.names.empty() && expression.kind != ExprKind::Record &&
+         !forLoop))
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar lowering does not yet support expression metadata");
     for (const auto &child : expression.children)
@@ -651,14 +1179,6 @@ private:
       literals_[&expression] = expression.text;
       type                   = Scalar::Str;
       break;
-    case ExprKind::Boolean:
-      arity(0);
-      if (expression.text != "true" && expression.text != "false")
-        refuse(expression, DiagnosticCode::TypeMismatch,
-               "invalid Bool literal");
-      literals_[&expression] = expression.text == "true";
-      type                   = Scalar::Bool;
-      break;
     case ExprKind::Unit:
       arity(0);
       type = Scalar::Unit;
@@ -698,7 +1218,6 @@ private:
                  "unary '-' requires a number");
         type = value;
       } else if (expression.text == "not") {
-        conditionValue(operand, value);
         type = Scalar::Unit;
       } else if (expression.text == "lazy" || expression.text == "force") {
         if (const auto rich = resultTypes_.find(&operand);
@@ -721,16 +1240,44 @@ private:
       if (assignment && pure)
         refuse(expression, DiagnosticCode::InvalidPosition,
                "conditions cannot contain assignments");
-      if (assignment && left.kind != ExprKind::Identifier)
+      if (assignment && left.kind != ExprKind::Identifier &&
+          left.kind != ExprKind::Index)
         refuse(left, DiagnosticCode::InvalidDeclaration,
-               "scalar assignment requires an identifier binding");
+               "scalar assignment requires an identifier binding or a "
+               "map subscript");
       if (op == ":=" && !bounded)
         refuse(expression, DiagnosticCode::InvalidPosition,
                "':=' requires a bounded statement position");
       const auto leftType  = preflight(left, false, depth + 1, pure);
       const auto rightType = preflight(right, false, depth + 1, pure);
       if (assignment) {
-        requireSame(expression, leftType, rightType);
+        if (left.kind == ExprKind::Index) {
+          // `map[k] := v` — the Index's own preflight typed it Opt<V>
+          // (a read); the write lowers to #MAP_SET with the marks
+          // operand. The base child's Scalar proves it's a map, not a
+          // list-of-Opt positional write.
+          const auto baseT = left.children.size() >= 1 && left.children[0]
+                                 ? types_.at(left.children[0].get())
+                                 : Scalar::Bottom;
+          const auto baseR = resultTypes_.find(left.children[0].get());
+          const bool isMap =
+              baseT == Scalar::Map ||
+              (baseR != resultTypes_.end() && baseR->second.name == "Map");
+          if (!isMap)
+            refuse(left, DiagnosticCode::TypeMismatch,
+                   "subscript assignment requires a map");
+          type = Scalar::Unit;
+          break;
+        }
+        // none only empties a place that may be empty.
+        if (rightType == Scalar::Absent) {
+          if (!emptiableReads_.contains(&left))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   "none can only be assigned to a var or let initialised "
+                   "to none");
+        } else {
+          requireSame(expression, leftType, rightType);
+        }
         // Only a cells literal can write a list head under the binding; a
         // generic CellList value would copy content and drop the rank.
         if (rightType == Scalar::CellList && right.kind != ExprKind::Cells)
@@ -738,13 +1285,16 @@ private:
                  "cell lists assign only from a cells path, which writes the "
                  "rank under the binding cell");
         type = rightType == Scalar::Bottom ? Scalar::Bottom : Scalar::Unit;
+      } else if (op == "?") {
+        if (leftType != Scalar::Bottom && leftType != Scalar::Str)
+          refuse(left, DiagnosticCode::TypeMismatch,
+                 "'?' requires a string subject on the left");
+        type = rightType;
+        if (const auto it = resultTypes_.find(&right); it != resultTypes_.end())
+          resultTypes_[&expression] = it->second;
       } else if (op == "&") {
-        conditionValue(left, leftType);
-        conditionValue(right, rightType);
         type = leftType == Scalar::Bottom ? Scalar::Bottom : rightType;
       } else if (op == "|") {
-        conditionValue(left, leftType);
-        conditionValue(right, rightType);
         requireSame(expression, leftType, rightType);
         type = leftType == Scalar::Bottom ? rightType : leftType;
       } else {
@@ -755,14 +1305,21 @@ private:
           if (effective == Scalar::CellList || effective == Scalar::List)
             refuse(expression, DiagnosticCode::TypeMismatch,
                    "lists do not support comparison; compare elements");
-          if (op != "==" && op != "!=" && effective != Scalar::Bottom &&
-              effective != Scalar::Int && effective != Scalar::Float &&
-              effective != Scalar::Str)
-            refuse(expression, DiagnosticCode::TypeMismatch,
-                   "ordered comparison requires numbers or strings");
-          type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
-                     ? Scalar::Bottom
-                     : rightType;
+          if (effective == Scalar::MicroVersion) {
+            // Ordering goes through MicroversionId::operator<=> via
+            // #HYPER_CMP — the "@…" str() cells are NOT order-preserving —
+            // and, like every comparison, it yields its right operand.
+            type = Scalar::MicroVersion;
+          } else {
+            if (op != "==" && op != "!=" && effective != Scalar::Bottom &&
+                effective != Scalar::Int && effective != Scalar::Float &&
+                effective != Scalar::Str)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "ordered comparison requires numbers or strings");
+            type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
+                       ? Scalar::Bottom
+                       : rightType;
+          }
         } else if (op == "++") {
           if (effective != Scalar::Str && effective != Scalar::Bottom)
             refuse(expression, DiagnosticCode::TypeMismatch,
@@ -813,6 +1370,27 @@ private:
       break;
     }
     case ExprKind::Let: {
+      if (expression.text.empty()) {
+        // `let Pattern := expr [else block]`: children are
+        // [pattern, initializer]; pattern variables bind into the
+        // enclosing block scope exactly like name-let locals.
+        arity(2);
+        if (!declaration || scopes_.empty())
+          refuse(expression, DiagnosticCode::InvalidPosition,
+                 "scalar locals must be direct block statements");
+        const auto rhs =
+            preflight(*expression.children[1], false, depth + 1, pure);
+        std::optional<Type> rich;
+        if (const auto found = resultTypes_.find(expression.children[1].get());
+            found != resultTypes_.end())
+          rich = found->second;
+        preflightPattern(*expression.children[0], rhs, rich, depth + 1);
+        if (expression.recovery)
+          preflight(*expression.recovery, bounded, depth + 1, pure, true,
+                    ResultUse::Discard);
+        type = Scalar::Unit;
+        break;
+      }
       arity(1);
       if (!declaration || scopes_.empty())
         refuse(expression, DiagnosticCode::InvalidPosition,
@@ -831,14 +1409,21 @@ private:
                "scalar local names must be snake_case and cannot be '_'");
       auto value =
           preflight(*expression.children.front(), false, depth + 1, pure);
+      // `let x: T := none` declares a place that may be empty: it holds
+      // T values, and reading it while it holds none fails.
+      bool emptiablePlace = false;
       if (expression.annotation) {
         const auto annotated = scalarType(*expression.annotation);
         if (!annotated)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "scalar local annotation is unsupported");
-        requireSame(expression, value, *annotated);
+        emptiablePlace = value == Scalar::Absent;
+        if (!emptiablePlace) requireSame(expression, value, *annotated);
         value = *annotated;
         expectFunction(*expression.children.front(), *expression.annotation);
+      } else if (value == Scalar::Absent) {
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "a local initialised to none needs a type annotation");
       }
       if (scopes_.back().contains(expression.text))
         refuse(expression, DiagnosticCode::DuplicateName,
@@ -862,7 +1447,14 @@ private:
           local.rich = isLazy(*expression.annotation)
                            ? expression.annotation->arguments.front()
                            : *expression.annotation;
+        if (emptiablePlace) local.rich = emptiable(*expression.annotation);
         scopes_.back().emplace(expression.text, local);
+        // A spine segment's top-level `let` exports name→{cell,type} so
+        // later segments resolve it through the accumulated bindings —
+        // the cell is this fragment's own localCells_ slot, already a
+        // spill-covered temporary(). Nested lets stay segment-private.
+        if (spineExportArmed_ && scopes_.size() == spineExportDepth_)
+          pendingSpineExports_.emplace(expression.text, local);
       }
       localReferences_[&expression] = index;
       type = types_.at(expression.children.front().get()) == Scalar::Bottom
@@ -874,9 +1466,8 @@ private:
       if (expression.children.size() != 2 && expression.children.size() != 3)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "invalid scalar conditional arity");
-      const auto test =
-          preflight(*expression.children[0], false, depth + 1, true);
-      conditionValue(*expression.children[0], test);
+      // The test's value is never inspected: only its success matters.
+      (void)preflight(*expression.children[0], false, depth + 1, true);
       const auto thenType =
           preflight(*expression.children[1], bounded, depth + 1, pure, false,
                     expression.children.size() == 2 ? ResultUse::Value : use);
@@ -914,80 +1505,63 @@ private:
       }
       break;
     }
-    case ExprKind::List: {
-      Type element = kAnyElement;
-      for (const auto &item : expression.children) {
-        const auto held = preflight(*item, false, depth + 1, pure);
-        if (held == Scalar::Bottom) continue;
-        const auto rich = resultTypes_.find(item.get());
-        const auto own  = held == Scalar::List && rich != resultTypes_.end()
-                              ? std::optional{rich->second}
-                              : resultType(held);
-        if (!own || !scalarType(Type{"List", {*own}}) || held == Scalar::Cell)
-          refuse(*item, DiagnosticCode::InvalidDeclaration,
-                 "a list written here holds numbers, strings, Bools or lists "
-                 "of them");
-        const auto common = commonType(element, *own);
-        if (!common)
-          refuse(*item, DiagnosticCode::TypeMismatch,
-                 "the elements of a list require a common type");
-        element = *common;
-      }
-      type                      = Scalar::List;
-      resultTypes_[&expression] = Type{"List", {element}};
-      break;
-    }
-    case ExprKind::Index: {
-      arity(2);
-      const auto &list = *expression.children[0];
-      const auto held  = preflight(list, false, depth + 1, pure);
-      const auto index =
-          preflight(*expression.children[1], false, depth + 1, pure);
-      const auto element = elementOf(list, held);
-      if (!element)
+    case ExprKind::Match: {
+      // Scalar `match`: literal, wildcard and `?name` patterns over an
+      // Int/Float/Str/Bool scrutinee. Lowered to an Eq/Branch decision
+      // chain — no Choice or Fail is minted for pattern tests, so an
+      // arm's side effects cannot be undone by a later rollback.
+      if (expression.children.size() < 2)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "only a list can be indexed here");
-      requireSame(*expression.children[1], index, Scalar::Int);
-      if (*element != kAnyElement) resultTypes_[&expression] = *element;
-      type = elementType(*element);
-      break;
-    }
-    case ExprKind::While: {
-      arity(2);
-      const auto &test = *expression.children[0];
-      conditionValue(test, preflight(test, false, depth + 1, true));
-      preflight(*expression.children[1], bounded, depth + 1, pure, false,
-                ResultUse::Discard);
-      type = Scalar::Unit;
-      break;
-    }
-    case ExprKind::For: {
-      arity(2);
-      const auto &over = *expression.children[0];
-      std::optional<Type> element;
-      if (over.kind == ExprKind::Range && over.children.size() == 2) {
-        for (const auto &bound : over.children)
-          requireSame(*bound, preflight(*bound, false, depth + 2, pure),
-                      Scalar::Int);
-        element = Type{"Int", {}};
-      } else {
-        element = elementOf(over, preflight(over, false, depth + 1, pure));
-        if (!element)
-          refuse(expression, DiagnosticCode::InvalidDeclaration,
-                 "'for' loops only over a range or a list here");
+               "a match needs a scrutinee and at least one arm");
+      const auto subject =
+          preflight(*expression.children[0], false, depth + 1, pure);
+      if (subject == Scalar::Bottom || subject == Scalar::Unit ||
+          subject == Scalar::CellList)
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "match lowering supports Int, Float, Str, Bool, Opt, Cell, "
+               "Tuple and Any scrutinees");
+      std::optional<Type> scrutRich;
+      if (const auto found = resultTypes_.find(expression.children[0].get());
+          found != resultTypes_.end())
+        scrutRich = found->second;
+      Scalar result  = Scalar::Bottom;
+      bool sawResult = false;
+      for (std::size_t i = 1; i < expression.children.size(); ++i) {
+        const auto &arm = *expression.children[i];
+        if (arm.kind != ExprKind::MatchArm || arm.children.size() != 2 ||
+            !arm.children[0] || !arm.children[1])
+          refuse(arm, DiagnosticCode::InvalidDeclaration,
+                 "malformed match arm");
+        scopes_.emplace_back();
+        preflightPattern(*arm.children[0], subject, scrutRich, depth + 1);
+        if (arm.guard) {
+          const auto &guard = *arm.guard;
+          if (guard.kind != ExprKind::Binary || !comparison(guard.text) ||
+              guard.children.size() != 2)
+            refuse(guard, DiagnosticCode::TypeMismatch,
+                   "a match guard must be an explicit comparison");
+          // The guard is a pure test: the Binary arm's own preflight would
+          // refuse its metadata-free node only through its children, so the
+          // operands are checked directly and the node typed as Bool.
+          const auto left =
+              preflight(*guard.children[0], false, depth + 1, true);
+          const auto right =
+              preflight(*guard.children[1], false, depth + 1, true);
+          requireSame(guard, left, right);
+          types_[&guard] = right;
+        }
+        const auto bodyType =
+            preflight(*arm.children[1], bounded, depth + 1, pure, false, use);
+        if (bodyType != Scalar::Bottom) {
+          if (sawResult && bodyType != result)
+            refuse(arm, DiagnosticCode::TypeMismatch,
+                   "match arms require a common result type");
+          result    = bodyType;
+          sawResult = true;
+        }
+        scopes_.pop_back();
       }
-      // Every loop has a cell for its element, named or not.
-      const auto index = localCount_++;
-      Local local{index, elementType(*element)};
-      if (local.type == Scalar::List) local.rich = *element;
-      localReferences_[&expression] = index;
-      scopes_.emplace_back();
-      if (expression.binding && *expression.binding != "_")
-        scopes_.back().emplace(*expression.binding, std::move(local));
-      preflight(*expression.children[1], bounded, depth + 1, pure, false,
-                ResultUse::Discard);
-      scopes_.pop_back();
-      type = Scalar::Unit;
+      type = result;
       break;
     }
     case ExprKind::Cells: {
@@ -1069,11 +1643,10 @@ private:
       const auto value =
           preflight(*expression.children.front(), false, depth + 1, pure);
       if (value != Scalar::Int && value != Scalar::Float &&
-          value != Scalar::Str && value != Scalar::Bool &&
-          value != Scalar::Unit)
+          value != Scalar::Str && value != Scalar::Unit)
         refuse(expression, DiagnosticCode::TypeMismatch,
                "'static' operand must have a literal-expressible scalar "
-               "type (Int, Float, Str, Bool or ())");
+               "type (Int, Float, Str or ())");
       // §5.5 inside a fragment: a `static` is judged in the context the
       // parameter lands in, and a parameter is unvalued there — the
       // run/graft emission has no activation to evaluate against, so
@@ -1204,16 +1777,19 @@ private:
                 argument,
                 signatureType(target.signature->parameters[i - 1].type));
         }
-        // With no argument left open a predicate answers whether it holds,
-        // and with several a tuple of them.
-        const auto result = predicate && open == 0 ? Type{"Bool", {}}
+        // With no argument left open a predicate succeeds when it holds and
+        // fails when it does not, and with several open it answers a tuple of
+        // them.
+        const auto result = predicate && open == 0 ? Type{"()", {}}
                             : target.signature
                                 ? signatureType(target.signature->answer)
                             : open > 1       ? Type{"Cell", {}}
                             : foreign.sameAs ? given.at(*foreign.sameAs)
                                              : foreign.result;
-        // An agent holds any other value in a Cell and passes it on.
+        // An agent holds any other value in a Cell and passes it on, one whose
+        // type nothing says included.
         type = scalarType(result).value_or(Scalar::Cell);
+        if (type == Scalar::Any) type = Scalar::Cell;
         resultTypes_[&expression] =
             type == Scalar::List || isFunctionType(result) ? result
                                                            : *resultType(type);
@@ -1221,17 +1797,230 @@ private:
         break;
       }
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
+        if (isBuiltinCall(callee.text)) {
+          const std::size_t arity = expression.children.size() - 1;
+          if (callee.text == "str_len") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'str_len' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Int;
+            resultTypes_[&expression] = Type{"Int"};
+            break;
+          }
+          if (callee.text == "byte_at") {
+            if (arity != 2)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'byte_at' takes 2 arguments");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            preflight(*expression.children[2], false, depth + 1, pure);
+            type                      = Scalar::Int;
+            resultTypes_[&expression] = Type{"Int"};
+            break;
+          }
+          if (callee.text == "str_slice") {
+            if (arity != 3)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'str_slice' takes 3 arguments");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            preflight(*expression.children[2], false, depth + 1, pure);
+            preflight(*expression.children[3], false, depth + 1, pure);
+            type                      = Scalar::Str;
+            resultTypes_[&expression] = Type{"Str"};
+            break;
+          }
+          if (callee.text == "int_to_str") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'int_to_str' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Str;
+            resultTypes_[&expression] = Type{"Str"};
+            break;
+          }
+          if (callee.text == "str_to_int") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'str_to_int' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            // StrToInt fails on text that is not an integer.
+            type                      = Scalar::Int;
+            resultTypes_[&expression] = Type{"Int", {}};
+            break;
+          }
+          if (callee.text == "abs") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'abs' takes 1 argument");
+            const auto argType =
+                preflight(*expression.children[1], false, depth + 1, pure);
+            type = (argType == Scalar::Float ? Scalar::Float : Scalar::Int);
+            resultTypes_[&expression] =
+                (type == Scalar::Float ? Type{"Float"} : Type{"Int"});
+            break;
+          }
+          if (callee.text == "min" || callee.text == "max") {
+            if (arity != 2)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes 2 arguments");
+            const auto leftType =
+                preflight(*expression.children[1], false, depth + 1, pure);
+            const auto rightType =
+                preflight(*expression.children[2], false, depth + 1, pure);
+            type = (leftType == Scalar::Float || rightType == Scalar::Float
+                        ? Scalar::Float
+                        : Scalar::Int);
+            resultTypes_[&expression] =
+                (type == Scalar::Float ? Type{"Float"} : Type{"Int"});
+            break;
+          }
+          if (callee.text == "clamp") {
+            if (arity != 3)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'clamp' takes 3 arguments");
+            const auto valType =
+                preflight(*expression.children[1], false, depth + 1, pure);
+            (void)preflight(*expression.children[2], false, depth + 1, pure);
+            (void)preflight(*expression.children[3], false, depth + 1, pure);
+            type = (valType == Scalar::Float ? Scalar::Float : Scalar::Int);
+            resultTypes_[&expression] =
+                (type == Scalar::Float ? Type{"Float"} : Type{"Int"});
+            break;
+          }
+          if (callee.text == "trim" || callee.text == "to_lower" ||
+              callee.text == "to_upper") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Str;
+            resultTypes_[&expression] = Type{"Str"};
+            break;
+          }
+          if (callee.text == "head_of") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'head_of' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Cell;
+            resultTypes_[&expression] = Type{"Cell"};
+            break;
+          }
+          if (callee.text == "make_cell") {
+            if (pure)
+              refuse(expression, DiagnosticCode::InvalidPosition,
+                     "'make_cell()' is opaque-impure — it cannot appear in a "
+                     "condition");
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'make_cell' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Cell;
+            resultTypes_[&expression] = Type{"Cell"};
+            break;
+          }
+          if (callee.text == "program" || callee.text == "agent_cell") {
+            if (arity != 0)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes 0 arguments");
+            type                      = Scalar::Cell;
+            resultTypes_[&expression] = Type{"Cell"};
+            break;
+          }
+          if (callee.text == "boot_writer" || callee.text == "boot_linker") {
+            if (arity != 0)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes 0 arguments");
+            type                      = Scalar::Cell;
+            resultTypes_[&expression] = Type{"Code", {Type{"Cell"}}};
+            break;
+          }
+          if (callee.text == "tab" || callee.text == "move") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Str;
+            resultTypes_[&expression] = Type{"Str"};
+            break;
+          }
+          if (callee.text == "match" || callee.text == "many" ||
+              callee.text == "upto" || callee.text == "any" ||
+              callee.text == "find") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes 1 argument");
+            preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Int;
+            resultTypes_[&expression] = Type{"Int"};
+            break;
+          }
+          if (callee.text == "pos") {
+            if (arity > 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'pos' takes at most 1 argument");
+            if (arity == 1)
+              preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Int;
+            resultTypes_[&expression] = Type{"Int"};
+            break;
+          }
+          if (callee.text == "subject") {
+            if (arity != 0)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'subject' takes 0 arguments");
+            type                      = Scalar::Str;
+            resultTypes_[&expression] = Type{"Str"};
+            break;
+          }
+        }
         const MethodTarget *target = nullptr;
         if (fragments_ && fragments_->methods)
           if (const auto it = fragments_->methods->find(callee.text);
               it != fragments_->methods->end())
             target = &it->second;
-        if (!target)
+        if (!target) {
+          // Not a member `def` — an imported stdlib export called
+          // unqualified (`import std:map (has)` then `has(m, k)`). The
+          // bare-name table lowers it to the same `#` host-call form;
+          // member defs and builtins always win, so a user `def get`
+          // shadows the import.
+          if (const auto *call = bareStdlibCall(callee.text)) {
+            if (pure && !readsOnly(call->label))
+              refuse(expression, DiagnosticCode::InvalidPosition,
+                     "'" + std::string(callee.text) +
+                         "' changes cells — it cannot appear in a "
+                         "condition");
+            const auto argc = expression.children.size() - 1;
+            if (call->arity >= 0 &&
+                argc != static_cast<std::size_t>(call->arity))
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes " +
+                         std::to_string(call->arity) + " argument(s)");
+            for (std::size_t i = 1; i < expression.children.size(); ++i)
+              preflight(*expression.children[i], false, depth + 1, pure);
+            resultTypes_[&expression] = surfaceType(call->result);
+            if (const auto scalar = scalarType(surfaceType(call->result)))
+              type = *scalar;
+            else
+              type = Scalar::Any;
+            break;
+          }
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  std::format("'{0}' is no 'def' of this agent and no import; "
                              "a skill's method is called as "
                              "Capacity.{0}(...), in a statement of its own",
                              callee.text));
+        }
+        // Member `def` calls are admitted in condition position: the
+        // checker is the semantic purity gate (ImpureCondition refuses
+        // an impure callee before lowering ever runs), and RunCall /
+        // RunResume compose under If/While's Choice+cut exactly as they
+        // do in goal positions — guards and `?` operands never carried
+        // this refuse. A call that runs code whose changes are not known
+        // here is undone once it answers (emitTestedMemberCall). Host ops
+        // and `run` stay refused: they are opaque to the arena's
+        // choice-point rollback.
         if (pure && target->callsOut) testedCalls_.insert(&expression);
         for (std::size_t i = 1; i < expression.children.size(); ++i) {
           preflight(*expression.children[i], false, depth + 1, pure);
@@ -1258,10 +2047,77 @@ private:
         }
         break;
       }
+      // Track 4C/4E's module calls — `std:map.get`, `std:zigzag.*`,
+      // `std:hypertime.*`. The callee is a Field on a module-qualified
+      // base; the table names the `#`-dispatch label and result Type.
+      {
+        std::string module, symbol;
+        if (moduleCallee(callee, module, symbol)) {
+          const auto *call = moduleCall(module, symbol);
+          if (!call)
+            refuse(expression, DiagnosticCode::InvalidDeclaration,
+                   "unknown " + module + " export '" + symbol + "'");
+          // A condition is a goal, so a probe that only reads — a link
+          // followed, a cell's text, a map lookup — belongs there. Host
+          // ops that change cells stay refused: the arena's choice-point
+          // rollback cannot undo them.
+          if (pure && !readsOnly(call->label))
+            refuse(expression, DiagnosticCode::InvalidPosition,
+                   module + "." + symbol +
+                       "() changes cells — it cannot appear in a "
+                       "condition");
+          const auto argc = expression.children.size() - 1;
+          if (call->arity >= 0 && argc != static_cast<std::size_t>(call->arity))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   module + "." + symbol + " takes " +
+                       std::to_string(call->arity) + " argument(s)");
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            preflight(*expression.children[i], false, depth + 1, pure);
+          resultTypes_[&expression] = surfaceType(call->result);
+          if (const auto scalar = scalarType(surfaceType(call->result)))
+            type = *scalar;
+          else
+            type = Scalar::Any;
+          break;
+        }
+      }
+      // `m.get(k)` / `m.set(k,v)` / `m.has(k)` / `m.keys()` / `m.len()` —
+      // a Field callee on a map *value* (unlike moduleCallee's `std:*`
+      // base). The receiver is the host call's first operand.
+      if (callee.kind == ExprKind::Field && !callee.children.empty() &&
+          mapMethod(callee.text)) {
+        const auto *method      = mapMethod(callee.text);
+        const auto &receiver    = *callee.children.front();
+        const auto receiverType = preflight(receiver, false, depth + 1, pure);
+        const auto receiverRich = resultTypes_.find(&receiver);
+        const bool isMap        = receiverType == Scalar::Map ||
+                           (receiverRich != resultTypes_.end() &&
+                            receiverRich->second.name == "Map");
+        if (isMap) {
+          if (pure && !readsOnly(method->label))
+            refuse(expression, DiagnosticCode::InvalidPosition,
+                   "map method '" + std::string(callee.text) +
+                       "' changes cells — it cannot appear in a "
+                       "condition");
+          const auto argc = expression.children.size() - 1;
+          if (argc != static_cast<std::size_t>(method->userArity))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   "map." + std::string(callee.text) + " takes " +
+                       std::to_string(method->userArity) + " argument(s)");
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            preflight(*expression.children[i], false, depth + 1, pure);
+          resultTypes_[&expression] = surfaceType(method->result);
+          if (const auto scalar = scalarType(surfaceType(method->result)))
+            type = *scalar;
+          else
+            type = Scalar::Any;
+          break;
+        }
+      }
       if (callee.kind != ExprKind::Identifier || callee.text != "run")
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "scalar lowering does not yet support calls — only the "
-               "'run' special form");
+               "'run' special form, std:* module calls and map methods");
       if (pure)
         refuse(expression, DiagnosticCode::InvalidPosition,
                "'run' is opaque-impure — it cannot appear in a "
@@ -1353,6 +2209,366 @@ private:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
              "substitutes every splice before compile");
+    case ExprKind::Index: {
+      // `base[i]`: every positional collection counts from 1 and fails for a
+      // negative index or one past the end; a literal 0 is a static error,
+      // never a run-time fault. A Map is read by key, Opt<V> by the checker.
+      arity(2);
+      const auto &base  = *expression.children[0];
+      const auto &index = *expression.children[1];
+      // `coll[start..end]` — a two-child Range index is a slice: preflight
+      // the bounds as Int and keep the container's type (Str→Str,
+      // List<T>→the same List<T>, [Cell]→List<Cell>); the Range node is
+      // consumed as bounds, never emitted as a value. emitIndex lowers Str to
+      // StrSlice and a list or [Cell] rank to #RANK_SLICE. Both VAgent
+      // intervals are 1-based inclusive with from-end wrap, translated to the
+      // VM's 0-based operands. Map/tuple slicing still refuse, matching the
+      // checker.
+      if (index.kind == ExprKind::Range && index.children.size() == 2) {
+        const auto baseType = preflight(base, false, depth + 1, pure);
+        if (baseType != Scalar::Str && baseType != Scalar::List &&
+            baseType != Scalar::CellList)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "range indexing (slicing) supports Str, List and [Cell] "
+                 "only");
+        for (const auto &bound : index.children) {
+          const auto bt = preflight(*bound, false, depth + 1, pure);
+          if (bt != Scalar::Int && bt != Scalar::Bottom)
+            refuse(*bound, DiagnosticCode::TypeMismatch,
+                   "slice bounds must be Int");
+        }
+        if (baseType == Scalar::Str) {
+          resultTypes_[&expression] = Type{"Str", {}};
+        } else {
+          const auto element = elementOf(base, baseType);
+          resultTypes_[&expression] =
+              Type{"List", {element.value_or(kAnyElement)}};
+        }
+        // A slice of a [Cell] rank is a term list of its cell references,
+        // not a rank, so it is held as a List.
+        type = baseType == Scalar::CellList ? Scalar::List : baseType;
+        break;
+      }
+      const auto baseType  = preflight(base, false, depth + 1, pure);
+      const auto indexType = preflight(index, false, depth + 1, pure);
+      const auto baseRich  = resultTypes_.find(&base);
+      const Type baseTypeName =
+          baseRich != resultTypes_.end() ? baseRich->second : Type{};
+      if (baseTypeName.name == "Map" && baseTypeName.arguments.size() == 2) {
+        if (indexType != Scalar::Bottom &&
+            scalarType(baseTypeName.arguments[0]) &&
+            scalarType(baseTypeName.arguments[0]) != indexType &&
+            scalarType(baseTypeName.arguments[0]) != Scalar::Any)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "map index key type does not match the declared key type");
+        // A key with no entry fails the read (emitIndex gates #MAP_GET).
+        resultTypes_[&expression] = baseTypeName.arguments[1];
+        type = scalarType(baseTypeName.arguments[1]).value_or(Scalar::Any);
+      } else if (baseType == Scalar::CellList || baseType == Scalar::List) {
+        if (literalZero(index))
+          refuse(index, DiagnosticCode::InvalidPosition,
+                 "Index 0 is invalid in 1-based indexing; indices start at 1");
+        if (negativeIntegerLiteral(index))
+          refuse(index, DiagnosticCode::InvalidPosition,
+                 "negative list indices do not wrap; indices start at 1");
+        if (indexType != Scalar::Int && indexType != Scalar::Bottom)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "list index requires an Int");
+        const auto element = elementOf(base, baseType);
+        if (!element)
+          refuse(expression, DiagnosticCode::InvalidDeclaration,
+                 "only a list can be indexed here");
+        if (*element != kAnyElement) resultTypes_[&expression] = *element;
+        type = elementType(*element);
+      } else if (baseType == Scalar::Str) {
+        if (literalZero(index))
+          refuse(index, DiagnosticCode::InvalidPosition,
+                 "Index 0 is invalid in 1-based indexing; indices start at 1");
+        if (indexType != Scalar::Int && indexType != Scalar::Bottom)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "string index requires an Int");
+        resultTypes_[&expression] = Type{"Str", {}};
+        type                      = Scalar::Str;
+      } else if (baseType == Scalar::Map) {
+        resultTypes_[&expression] = Type{"<any>", {}};
+        type                      = Scalar::Any;
+      } else {
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "indexing requires a list, string or map");
+      }
+      break;
+    }
+    case ExprKind::Map: {
+      // `Map{k: v, …}` — children alternate key,value. Keys are scalar or
+      // Cell; the literal lowers through std:map:set calls at emit.
+      if (expression.children.size() % 2 != 0)
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "map literal entries must be key/value pairs");
+      Type keyType{"<any>", {}};
+      Type valType{"<any>", {}};
+      for (std::size_t i = 0; i + 1 < expression.children.size(); i += 2) {
+        const auto k =
+            preflight(*expression.children[i], false, depth + 1, pure);
+        const auto v =
+            preflight(*expression.children[i + 1], false, depth + 1, pure);
+        // The first entry types the literal; a scalar entry types it by its
+        // scalar type, so `m[k]` on a literal map has the value type.
+        if (keyType.name == "<any>") {
+          if (const auto kt = resultTypes_.find(expression.children[i].get());
+              kt != resultTypes_.end())
+            keyType = kt->second;
+          else if (const auto rt = resultType(k))
+            keyType = *rt;
+        }
+        if (valType.name == "<any>") {
+          if (const auto vt =
+                  resultTypes_.find(expression.children[i + 1].get());
+              vt != resultTypes_.end())
+            valType = vt->second;
+          else if (const auto rt = resultType(v))
+            valType = *rt;
+        }
+      }
+      resultTypes_[&expression] = Type{"Map", {keyType, valType}};
+      type                      = Scalar::Map;
+      break;
+    }
+    case ExprKind::Tuple: {
+      std::vector<Type> elements;
+      for (const auto &child : expression.children) {
+        preflight(*child, false, depth + 1, pure);
+        if (const auto found = resultTypes_.find(child.get());
+            found != resultTypes_.end())
+          elements.push_back(found->second);
+        else if (const auto rt = resultType(types_.at(child.get())))
+          elements.push_back(*rt);
+      }
+      resultTypes_[&expression] = Type{"Tuple", std::move(elements)};
+      type                      = Scalar::Tuple;
+      break;
+    }
+    case ExprKind::List: {
+      // A `[…]` literal. Cells make a [Cell]: a materialized rank of them,
+      // which only a cells path or the name it is bound to is read from.
+      // Anything else is a list term (a Vlog cons term), whose elements are
+      // evaluated where the list is written.
+      Type element = kAnyElement;
+      bool cells   = false;
+      for (const auto &item : expression.children) {
+        const auto held = preflight(*item, false, depth + 1, pure);
+        if (held == Scalar::Bottom) continue;
+        if (held == Scalar::Cell) {
+          cells = true;
+          continue;
+        }
+        const auto rich = resultTypes_.find(item.get());
+        const auto own  = rich != resultTypes_.end()
+                              ? std::optional{rich->second}
+                              : resultType(held);
+        if (!own || held == Scalar::Absent || held == Scalar::Unit ||
+            held == Scalar::CellList || held == Scalar::Range)
+          refuse(*item, DiagnosticCode::InvalidDeclaration,
+                 "a list written here holds numbers, strings, maps, tuples or "
+                 "lists of them");
+        auto common = commonType(element, *own);
+        // Maps, tuples and lists of one kind but different arguments have the
+        // kind's own type in common.
+        if (!common && held != Scalar::Int && held != Scalar::Float &&
+            held != Scalar::Str && scalarType(element) == held)
+          common = resultType(held);
+        if (!common)
+          refuse(*item, DiagnosticCode::TypeMismatch,
+                 "the elements of a list require a common type");
+        element = *common;
+      }
+      if (cells && element != kAnyElement)
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "list literal elements require a common type");
+      if (cells) {
+        type                      = Scalar::CellList;
+        resultTypes_[&expression] = Type{"List", {Type{"Cell", {}}}};
+      } else {
+        type                      = Scalar::List;
+        resultTypes_[&expression] = Type{"List", {element}};
+      }
+      break;
+    }
+    case ExprKind::None: {
+      // Only a place that may be empty takes none; the assignment and
+      // let arms check that.
+      arity(0);
+      resultTypes_[&expression] = Type{"none", {}};
+      type                      = Scalar::Absent;
+      break;
+    }
+    case ExprKind::MicroVersionLiteral: {
+      arity(0);
+      // The canonical "@…" text is the value's surface form; the
+      // hypertime module parses/validates it at run time.
+      if (!expression.text.starts_with('@'))
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "MicroVersion literal must be a canonical '@…' path");
+      // Every #HYPER_* op yields the bare MicroversionId::str(), so a
+      // static version's cell holds that canonical form — a pattern's
+      // scalar Eq then meets what the ops produce. The '@' is source
+      // sigil only; @HEAD/@head are dynamic and keep their text for
+      // resolveMvArg to resolve at run time.
+      literals_[&expression]    = canonicalMicroVersion(expression.text);
+      resultTypes_[&expression] = Type{"MicroVersion", {}};
+      type                      = Scalar::MicroVersion;
+      break;
+    }
+    case ExprKind::While: {
+      // `while cond do body` — a bounded loop yielding Unit. The condition
+      // is pure; the body runs in the enclosing bounded/pure context with
+      // its value discarded (the loop's result is Unit, written only on
+      // exit). For/ForBelieves/Range stay refused below.
+      arity(2);
+      preflight(*expression.children[0], false, depth + 1, true);
+      preflight(*expression.children[1], bounded, depth + 1, pure, false,
+                ResultUse::Discard);
+      resultTypes_[&expression] = Type{"()", {}};
+      type                      = Scalar::Unit;
+      break;
+    }
+    case ExprKind::Range: {
+      // `a..b` / `a to b [by c]` as a value — the inclusive Int sequence
+      // materialized to List<Int> through #RANGE_LIST (emitValue). The
+      // `for`-collection form is intercepted in the For case before this
+      // runs, so reaching here means value position; the checker already
+      // typed the node List<Int>.
+      const auto arity = expression.children.size();
+      if (arity != 2 && arity != 3)
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "range literal is a..b / a to b [by c]");
+      for (const auto &bound : expression.children) {
+        const auto bt = preflight(*bound, false, depth + 1, pure);
+        if (bt != Scalar::Int && bt != Scalar::Bottom)
+          refuse(*bound, DiagnosticCode::TypeMismatch,
+                 "range bounds and step must be Int");
+      }
+      resultTypes_[&expression] = Type{"List", {Type{"Int", {}}}};
+      type                      = Scalar::List;
+      break;
+    }
+    case ExprKind::For: {
+      // `for x in list do body` and `for (k, v) in map do body` —
+      // List/CellList single-binding and Map key/value destructuring.
+      // The collection evaluates once; a list's term is walked cell by
+      // cell and a [Cell]'s rank link by link (emitFor), a Map first
+      // makes the list of its keys with #MAP_KEYS and binds values
+      // through #MAP_GET. A range is walked arithmetically. ForBelieves
+      // stays refused pending its protocol; for yields Unit.
+      arity(2);
+      const bool destructure = expression.names.size() == 2;
+      const bool singleBind  = expression.binding.has_value();
+      if (destructure == singleBind || expression.names.size() > 2 ||
+          (!destructure && !expression.names.empty()))
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "for-in binds one name or a (k, v) pair");
+      const auto &collection = *expression.children[0];
+      const auto &body       = *expression.children[1];
+      // `for i in a..b` / `a to b [by c]` — an inclusive Int range iterates
+      // arithmetically, never materializing a rank. The continue condition
+      // `(hi - cur) * step >= 0 && step != 0` is direction-agnostic, so
+      // ascending, descending and `by`-stepped forms share one loop; the
+      // collection node itself is consumed here, not emitted.
+      if (collection.kind == ExprKind::Range) {
+        const auto arity = collection.children.size();
+        if (destructure || (arity != 2 && arity != 3) || !expression.binding)
+          refuse(collection, DiagnosticCode::TypeMismatch,
+                 "for-in range iteration supports a..b / a to b [by c]");
+        const auto lo =
+            preflight(*collection.children[0], false, depth + 1, pure);
+        const auto hi =
+            preflight(*collection.children[1], false, depth + 1, pure);
+        const auto st = arity == 3 ? preflight(*collection.children[2], false,
+                                               depth + 1, pure)
+                                   : Scalar::Int;
+        if (lo != Scalar::Int || hi != Scalar::Int || st != Scalar::Int)
+          refuse(collection, DiagnosticCode::TypeMismatch,
+                 "for-in range bounds and step must be Int");
+        const auto index = localCount_++;
+        scopes_.emplace_back();
+        if (*expression.binding != "_")
+          scopes_.back().emplace(*expression.binding,
+                                 Local{index, Scalar::Int});
+        preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
+        scopes_.pop_back();
+        forBindings_[&expression] = {index, index, false, true};
+        resultTypes_[&expression] = Type{"()", {}};
+        type                      = Scalar::Unit;
+        break;
+      }
+      const auto collScalar = preflight(collection, false, depth + 1, pure);
+      const auto rich       = resultTypes_.find(&collection);
+      const bool richMap    = rich != resultTypes_.end() &&
+                           rich->second.name == "Map" &&
+                           rich->second.arguments.size() == 2;
+      const bool isMap = collScalar == Scalar::Map || richMap;
+      if (destructure && !isMap)
+        refuse(collection, DiagnosticCode::TypeMismatch,
+               "for (k, v) destructuring requires a map iterable");
+      if (!destructure && collScalar != Scalar::List &&
+          collScalar != Scalar::CellList && !isMap)
+        refuse(collection, DiagnosticCode::TypeMismatch,
+               "for-in lowering currently supports list and map iterables");
+      // The item a single binding receives: List<T>→T, Map<K,V>→K (the
+      // keys). A (k, v) pair binds K into names[0] and V into names[1]. A
+      // name holds the richer type of an element that has one, a list's say.
+      Scalar item = Scalar::Any, value = Scalar::Any;
+      std::optional<Type> itemRich, valueRich;
+      if (richMap) {
+        const auto &key = rich->second.arguments[0];
+        item            = elementType(key);
+        value           = elementType(rich->second.arguments[1]);
+        if (!key.arguments.empty()) itemRich = key;
+        if (!rich->second.arguments[1].arguments.empty())
+          valueRich = rich->second.arguments[1];
+      } else if (!isMap) {
+        const auto element = elementOf(collection, collScalar);
+        if (!element)
+          refuse(expression, DiagnosticCode::InvalidDeclaration,
+                 "'for' loops only over a range or a list here");
+        item = elementType(*element);
+        if (!element->arguments.empty()) itemRich = *element;
+      }
+      const auto local = [&](const std::size_t index, const Scalar scalar,
+                             const std::optional<Type> &richer) {
+        Local made{index, scalar};
+        made.rich = richer;
+        return made;
+      };
+      scopes_.emplace_back();
+      if (destructure) {
+        const auto ki = localCount_++;
+        const auto vi = localCount_++;
+        if (expression.names[0] != "_")
+          scopes_.back().emplace(expression.names[0],
+                                 local(ki, item, itemRich));
+        if (expression.names[1] != "_")
+          scopes_.back().emplace(expression.names[1],
+                                 local(vi, value, valueRich));
+        preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
+        scopes_.pop_back();
+        forBindings_[&expression] = {ki, vi, isMap};
+      } else {
+        const auto index = localCount_++;
+        if (*expression.binding != "_")
+          scopes_.back().emplace(*expression.binding,
+                                 local(index, item, itemRich));
+        preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
+        scopes_.pop_back();
+        forBindings_[&expression] = {index, index, isMap};
+      }
+      resultTypes_[&expression] = Type{"()", {}};
+      type                      = Scalar::Unit;
+      break;
+    }
+    case ExprKind::ForBelieves:
+      refuse(expression, DiagnosticCode::InvalidDeclaration,
+             "loop constructs are not supported by the scalar lowering "
+             "iteration");
     default:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "this construct has no compiled form");
@@ -1438,10 +2654,22 @@ private:
     wing(op, slot, false);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand),
            dimNameOf(operand), true);
+    // The slot names its operand directly (a reference cell): an op
+    // operand is a control edge, anything else a value read or write.
+    if (const auto target = refTargets_.find(operand);
+        target != refTargets_.end() && ops_.contains(target->second))
+      opEdges_[op].push_back(target->second);
+    else if (ops_.contains(operand))
+      opEdges_[op].push_back(operand);
+    else if (valueOps_.contains(op) && !opWrites_.contains(op))
+      opWrites_[op].push_back(operand);
+    else
+      opReads_[op].push_back(operand);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
     const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
+    opWrites_[op].push_back(operand);
     wing(op, slot, true);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand), {},
            true);
@@ -1461,6 +2689,7 @@ private:
     zigzag::expectWritten(core_.arena().link(tail, core_.dims().clone,
                                              zigzag::DimVector::POS, slot));
     wing(op, slot, false);
+    opReads_[op].push_back(binding);
     if (body_) body_->captures.push_back({slot, binding});
     return slot;
   }
@@ -1493,6 +2722,20 @@ private:
     const auto op = own(vm_.mintOpcode(kind, "vagent.scalar"));
     recLiteral(op, static_cast<std::int64_t>(kind));
     if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
+    ops_.insert(op);
+    if (kind == OpcodeKind::Value) valueOps_.insert(op);
+    if (kind == OpcodeKind::Return || kind == OpcodeKind::Halt ||
+        kind == OpcodeKind::Fail)
+      terminalOps_.insert(op);
+    return op;
+  }
+  // mint() with a caller-chosen content label — the `#`-dispatch name a
+  // host-call Nop carries so VortexStdLib::serviceHostOp keys on it.
+  CellRef mintNamed(OpcodeKind kind, std::string_view label) {
+    const auto op = own(vm_.mintOpcode(kind, label));
+    ops_.insert(op);
+    recLiteral(op, static_cast<std::int64_t>(kind));
+    if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
     return op;
   }
   CellRef temporary() {
@@ -1500,6 +2743,17 @@ private:
     // An unvalued literal record — every own_-minted cell must reach
     // the recipe or a ref-capture so reify twins it; a slot would
     // otherwise rebind to the *original* temp.
+    if (body_) body_->literals.push_back({cell, std::nullopt});
+    temps_.push_back(cell);
+    return cell;
+  }
+  // A write-only cell: an op's output nothing reads. Recorded like a
+  // temporary so reify twins it, but kept out of temps_ so no caller-save
+  // spill carries it. A spill's own #BIND result minted through
+  // temporary() joined the live set of every earlier callsite, doubling
+  // the spill code per call in a loop body.
+  CellRef sink() {
+    const auto cell = own(core_.arena().makeCell());
     if (body_) body_->literals.push_back({cell, std::nullopt});
     return cell;
   }
@@ -1527,6 +2781,7 @@ private:
     const auto cell = own(zigzag::vortex::makeReferenceCell(
         core_.arena(), zigzag::vortex::CellReference{target}));
     recRef(cell, classify(target), static_cast<std::int64_t>(target), {}, true);
+    refTargets_[cell] = target;
     return cell;
   }
   // A head-valued convention cell — the operand slot that stays
@@ -1548,6 +2803,7 @@ private:
     return dim;
   }
   void spin(CellRef from, CellRef to) {
+    opSucc_[from] = to;
     recLink(from, core_.dims().spin, false, to);
     zigzag::expectWritten(core_.arena().link(from, core_.dims().spin,
                                              zigzag::DimVector::POS, to));
@@ -1590,6 +2846,38 @@ private:
     spin(op, jump(continuation));
     return op;
   }
+  /// A foreign Bool is an Int here, 1 for true and 0 for false. Add reads a
+  /// Bool as its number, so adding integer 0 converts the cell's kind.
+  CellRef foreignBoolAsInt(const CellRef value, const CellRef output,
+                           const CellRef continuation) {
+    return arithmetic(OpcodeKind::Add, value, cells_->zero, output,
+                      continuation);
+  }
+  /// An Int 0/1 an agent passes where the ABI takes a Bool. Neq yields the
+  /// Bool scalar the signature check admits.
+  CellRef intAsForeignBool(const CellRef value, const CellRef output,
+                           const CellRef continuation) {
+    return arithmetic(OpcodeKind::Neq, value, cells_->zero, output,
+                      continuation);
+  }
+  CellRef unaryOp(OpcodeKind kind, CellRef input, CellRef output,
+                  CellRef continuation) {
+    const auto op = mint(kind);
+    bindIn(op, input);
+    bindOut(op, output);
+    spin(op, jump(continuation));
+    return op;
+  }
+  CellRef ternaryOp(OpcodeKind kind, CellRef in0, CellRef in1, CellRef in2,
+                    CellRef output, CellRef continuation) {
+    const auto op = mint(kind);
+    bindIn(op, in0);
+    bindIn(op, in1);
+    bindIn(op, in2);
+    bindOut(op, output);
+    spin(op, jump(continuation));
+    return op;
+  }
   CellRef gate(CellRef condition, CellRef onTrue, CellRef onFalse) {
     const auto branch = mint(OpcodeKind::Branch);
     bindIn(branch, condition);
@@ -1610,7 +2898,7 @@ private:
     const auto op = mint(OpcodeKind::Bind);
     bindIn(op, textCell(name));
     bindIn(op, value);
-    bindOut(op, temporary());
+    bindOut(op, sink());
     spin(op, jump(continuation));
     return op;
   }
@@ -1622,6 +2910,84 @@ private:
     bindOut(op, output);
     spin(op, jump(continuation));
     return op;
+  }
+  // §5.2 caller-save spill names — `#f<site>.<index>` carries characters
+  // no surface identifier admits, so a spill can never alias a declared
+  // local or an earlier callsite's spill on the same vars chain.
+  static std::string spillName(std::size_t site, std::size_t index) {
+    return "#f" + std::to_string(site) + "." + std::to_string(index);
+  }
+  // The live working set a RunCall must preserve: every temporary() cell
+  // minted so far (locals mint through temporary() too), minus `output`
+  // — the cell the call's result lands in, which a restore must not
+  // overwrite. Snapshotted at the callsite's entry so the call's own
+  // arg/result temps, minted afterward, stay out of the spill.
+  //
+  // Only cells the code after the call can still read need saving: the
+  // continuation chain is already built (emission is continuation-first),
+  // so a forward walk over it yields its read set. Pinned cells — locals,
+  // spine lets and the fragment result, which callers read from outside
+  // the chain — always stay. A chain still holding an unlinked forward
+  // edge (a loop head linked after its body) falls back to the full set.
+  std::vector<CellRef> spillSet(CellRef output, CellRef continuation) const {
+    const auto *reads = liveInto(continuation);
+    std::vector<CellRef> live;
+    for (const auto cell : temps_)
+      if (cell != output &&
+          (!reads || pinned_.contains(cell) || reads->contains(cell)))
+        live.push_back(cell);
+    return live;
+  }
+  // Backward liveness over the recorded chain: a cell is live into an op
+  // if the op reads it, or a successor does and the op does not rewrite it
+  // first. Memoised per op — an op's successors never change once linked.
+  // Nullopt when the walk meets an op whose successor is not linked yet
+  // or a cycle, so the caller falls back to spilling everything.
+  const std::unordered_set<CellRef> *liveInto(CellRef op) const {
+    if (const auto done = liveInto_.find(op); done != liveInto_.end())
+      return &done->second;
+    if (!visiting_.insert(op).second) return nullptr;
+    std::unordered_set<CellRef> live;
+    bool complete    = true;
+    const auto merge = [&](CellRef next) {
+      if (const auto *in = liveInto(next))
+        live.insert(in->begin(), in->end());
+      else
+        complete = false;
+    };
+    const auto edges = opEdges_.find(op);
+    const auto succ  = opSucc_.find(op);
+    if (edges != opEdges_.end())
+      for (const auto next : edges->second) merge(next);
+    if (succ != opSucc_.end())
+      merge(succ->second);
+    else if (edges == opEdges_.end() && !terminalOps_.contains(op))
+      complete = false;
+    visiting_.erase(op);
+    if (!complete) return nullptr;
+    if (const auto out = opWrites_.find(op); out != opWrites_.end())
+      for (const auto cell : out->second) live.erase(cell);
+    if (const auto in = opReads_.find(op); in != opReads_.end())
+      live.insert(in->second.begin(), in->second.end());
+    return &liveInto_.emplace(op, std::move(live)).first->second;
+  }
+  // #BIND each live cell's current value under its spill name, chained
+  // to fall into `tail` (the RunCall). Built in reverse so execution
+  // walks the cells in mint order.
+  CellRef spillSaves(const std::vector<CellRef> &live, std::size_t site,
+                     CellRef tail) {
+    for (std::size_t i = live.size(); i-- > 0;)
+      tail = bindOp(spillName(site, i), live[i], tail);
+    return tail;
+  }
+  // #RESOLVE each spill name back into its cell — RunResume's
+  // continuation. Restores the caller's operand/local values the nested
+  // invocation overwrote on the shared compile-time cells.
+  CellRef spillRestores(const std::vector<CellRef> &live, std::size_t site,
+                        CellRef tail) {
+    for (std::size_t i = live.size(); i-- > 0;)
+      tail = resolveOp(spillName(site, i), live[i], tail);
+    return tail;
   }
   // #FIND subject name → member's rendered value — the name-keyed
   // child hop `term.field` lowers to.
@@ -1648,7 +3014,111 @@ private:
     spin(op, jump(continuation));
     return op;
   }
+  // Track 4C/4E's module host-call form. `std:map`/`std:zigzag`/
+  // `std:hypertime` ops are `#`-named Nop cells dispatched host-side by
+  // VortexStdLib::serviceHostOp — inert inside vm.run. The lowering emits a
+  // per-callsite Nop whose text is the dispatch label, whose +d.grab
+  // input wing carries the argument cells in order, whose +d.grab NEG
+  // output wing names the result cell, and whose +d.spin continues the
+  // statement — the inputsOf/outputsOf convention VortexStdLib::serviceHostOp's
+  // binding path already reads. A host driver intercepts the `#` op,
+  // renders each input to a CellValue, invokes serviceHostOp(op, args), and
+  // writes the result into the bound output cell; until that runtime
+  // interception lands the op is a named no-op marker, never a raw
+  // opcode the VM would mis-execute.
+  CellRef hostCall(std::string_view label, const std::vector<CellRef> &args,
+                   CellRef output, CellRef continuation) {
+    // The op cell's content is the `#`-dispatch label
+    // VortexStdLib::serviceHostOp keys on; its int64 kind slot stays Nop so the
+    // VM treats it as a marker until the runtime's host-op interception
+    // services it.
+    const auto op = mintNamed(OpcodeKind::Nop, label);
+    for (const CellRef arg : args) bindIn(op, arg);
+    bindOut(op, output);
+    spin(op, jump(continuation));
+    return op;
+  }
+  // Whether `expr`'s lowered payload stores a cell index in its int64
+  // channel — the #MAP_SET marks bits license relocation marking only
+  // for those. Scalar::Cell-only marking under-marked Map/Opt/List/
+  // Tuple/CellList/Any payloads, leaving ephemeral refs stale across
+  // promote (r2 vortex/codebase). The converse is also unsafe: a marked
+  // scalar int64 can alias an ephemeral index, so definite scalars stay
+  // unmarked. `any` marks because its payload is unknown — a missed
+  // cell ref is certain corruption, a coincidental alias is not.
+  bool payloadMayBeCellRef(const Expr *expr) const {
+    const auto scalarIt = types_.find(expr);
+    const auto scalar =
+        scalarIt != types_.end() ? scalarIt->second : Scalar::Any;
+    switch (scalar) {
+    case Scalar::Cell:
+    case Scalar::CellList:
+    case Scalar::Map:
+    case Scalar::Tuple:
+    case Scalar::List:
+    case Scalar::Any:
+    case Scalar::Bottom:
+      return true;
+    default:
+      return false;
+    }
+  }
+  // Emit a `#`-labelled host call over the operand expressions. Each
+  // operand lands in a temporary, evaluated left-to-right, then the
+  // Nop host op consumes them on its inputsOf wing. `#MAP_SET` gets the
+  // P39 channel bitmask appended automatically — it is compiler state,
+  // never a user operand.
+  CellRef emitHostCall(std::string_view label,
+                       const std::vector<const Expr *> &operands,
+                       CellRef output, CellRef continuation,
+                       const Type &abi = Type{}) {
+    // A truth answer gates to () or fail; an empty-or-value answer gates
+    // on #OPT_IS_SOME and yields the payload or fails (see hostAnswer).
+    switch (hostAnswer(abi)) {
+    case HostAnswer::Truth: {
+      const auto answer = temporary();
+      continuation =
+          gate(answer, copy(output, cells_->unit, continuation), cells_->fail);
+      output = answer;
+      break;
+    }
+    case HostAnswer::Maybe: {
+      const auto answer = temporary();
+      const auto isSome = temporary();
+      const auto unwrap =
+          hostCall("#OPT_UNWRAP", {answer}, output, continuation);
+      continuation = hostCall("#OPT_IS_SOME", {answer}, isSome,
+                              gate(isSome, unwrap, cells_->fail));
+      output       = answer;
+      break;
+    }
+    case HostAnswer::Plain:
+      break;
+    }
+    std::vector<CellRef> argTemps(operands.size());
+    for (auto &t : argTemps) t = temporary();
+    std::vector<CellRef> args = argTemps;
+    // `#MAP_SET`'s P39 channel bitmask is compiler-computed, never a user
+    // operand — bit0 key-payload-may-be-cell, bit1 value ditto, off the
+    // {map,key,val} operand order every set form shares.
+    if (label == "#MAP_SET" && operands.size() >= 3) {
+      args.push_back(scalar(std::int64_t{
+          (payloadMayBeCellRef(operands[1]) ? xanadu::mapSetMarkKey : 0) |
+          (payloadMayBeCellRef(operands[2]) ? xanadu::mapSetMarkValue : 0)}));
+    }
+    CellRef entry = hostCall(label, args, output, continuation);
+    for (std::size_t i = argTemps.size(); i-- > 0;)
+      entry = emit(*operands[i], argTemps[i], entry);
+    return entry;
+  }
   CellRef literal(const CellValue &value) {
+    // No cell is minted to hold absence, so the `none` literal is a plain
+    // cell that takes the absence marker.
+    if (std::holds_alternative<zigzag::vortex::Absent>(value)) {
+      const auto cell = own(core_.arena().makeCell());
+      zigzag::expectWritten(core_.arena().setAbsent(cell));
+      return cell;
+    }
     return own(zigzag::vortex::makeValueCell(core_.arena(), value));
   }
   // `literal` without the recipe literal record — for cells whose
@@ -1717,6 +3187,149 @@ private:
     return readDepth;
   }
 
+  // The named-field test chain `S{f: p}` and positional `S(p1,…,pn)`
+  // share: every field #FINDs into a temp ahead of the recursive
+  // sub-pattern tests, which chain in reverse so all reads run before
+  // the first test gates the arm.
+  CellRef emitFieldPatternTests(
+      CellRef subject,
+      const std::vector<std::pair<std::string_view, const Expr *>> &fields,
+      CellRef entry, CellRef next) {
+    if (fields.empty()) return entry;
+    std::vector<CellRef> temps(fields.size());
+    for (auto &t : temps) t = temporary();
+    CellRef tests = entry;
+    for (std::size_t i = fields.size(); i-- > 0;)
+      tests = emitPatternTest(*fields[i].second, temps[i], tests, next);
+    CellRef cursor = tests;
+    for (std::size_t i = fields.size(); i-- > 0;)
+      cursor = findOp(subject, fields[i].first, temps[i], cursor);
+    return cursor;
+  }
+
+  // Track 4A's recursive pattern emit: builds the test-and-bind chain
+  // for one match-arm pattern against the cell `subject` already holds.
+  // `entry` runs when the whole pattern matches with its bindings
+  // filled; `next` is the fallthrough when it fails — the same contract
+  // the scalar arm chain used, so no #Choice is minted for tests.
+  CellRef emitPatternTest(const Expr &pattern, CellRef subject, CellRef entry,
+                          CellRef next) {
+    switch (pattern.kind) {
+    case ExprKind::WildcardPattern:
+      return entry;
+    case ExprKind::LogicVariable:
+      return copy(resolved(pattern), subject, entry);
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::MicroVersionLiteral: {
+      const auto matches = temporary();
+      return arithmetic(OpcodeKind::Eq, subject,
+                        literalCell(literals_.at(&pattern)), matches,
+                        gate(matches, entry, next));
+    }
+    case ExprKind::CtorPattern: {
+      // Positional `S(p1,…,pn)` resolves each position to its
+      // parameter's field name, then emits the named-field chain —
+      // identical to what `S{f: p}` produces for the same record.
+      const auto *params = ctorParamsFor(pattern);
+      if (!params || params->size() != pattern.children.size()) return next;
+      std::vector<std::pair<std::string_view, const Expr *>> fields;
+      for (std::size_t i = 0; i < params->size(); ++i)
+        if (pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          fields.emplace_back((*params)[i].name, pattern.children[i].get());
+      return emitFieldPatternTests(subject, fields, entry, next);
+    }
+    case ExprKind::RecordPattern: {
+      // `S{f: p, …}` destructures by +d.name: each non-wildcard field
+      // is #FIND-ed into a temp, then the sub-patterns test in order —
+      // all must pass for the arm to match.
+      std::vector<std::pair<std::string_view, const Expr *>> fields;
+      for (std::size_t i = 0; i < pattern.names.size(); ++i)
+        if (i < pattern.children.size() && pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          fields.emplace_back(pattern.names[i], pattern.children[i].get());
+      return emitFieldPatternTests(subject, fields, entry, next);
+    }
+    case ExprKind::TuplePattern: {
+      // `(p0, …, pn)` — surface position i + 1 reads through #RANK_AT's
+      // 0-based positional access on the sequence's rank; the reads chain
+      // ahead of the test chain exactly like the record fields do.
+      const std::size_t n = pattern.children.size();
+      if (n == 0) return entry;
+      std::vector<CellRef> temps(n);
+      for (auto &t : temps) t = temporary();
+      CellRef tests = entry;
+      for (std::size_t i = n; i-- > 0;)
+        if (pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          tests = emitPatternTest(*pattern.children[i], temps[i], tests, next);
+      CellRef cursor = tests;
+      for (std::size_t i = n; i-- > 0;)
+        cursor = hostCall("#RANK_AT",
+                          {subject, scalar(static_cast<std::int64_t>(i))},
+                          temps[i], cursor);
+      return cursor;
+    }
+    case ExprKind::ListPattern: {
+      // `[p0, …, pn]` needs #RANK_SIZE == n; `[p0, …, pn, ...rest]`
+      // relaxes the gate to >= n and binds the tail through #RANK_TAIL
+      // as a fresh List<T>. The surface positions are 1-based; #RANK_AT takes
+      // the 0-based slot i and #RANK_TAIL drops the 0-based count `fixed`.
+      // A short list falls through to `next` without binding partial
+      // variables.
+      std::size_t fixed       = pattern.children.size();
+      bool hasSpread          = false;
+      const Expr *spreadInner = nullptr;
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const auto &child = pattern.children[i];
+        if (child && child->kind == ExprKind::Unary && child->text == "...") {
+          hasSpread = true;
+          fixed     = i;
+          spreadInner =
+              child->children.empty() ? nullptr : child->children[0].get();
+          break;
+        }
+      }
+      std::vector<CellRef> temps(fixed);
+      for (auto &t : temps) t = temporary();
+      // Value-initialized: `if (tailTemp)` below is the spread gate, so
+      // an indeterminate CellRef would mint a #RANK_TAIL against a
+      // garbage output cell on every non-spread pattern.
+      CellRef tailTemp{};
+      CellRef tests = entry;
+      if (spreadInner && spreadInner->kind != ExprKind::WildcardPattern) {
+        tailTemp = temporary();
+        tests    = emitPatternTest(*spreadInner, tailTemp, tests, next);
+      }
+      for (std::size_t i = fixed; i-- > 0;)
+        if (pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          tests = emitPatternTest(*pattern.children[i], temps[i], tests, next);
+      CellRef cursor = tests;
+      if (tailTemp)
+        cursor = hostCall("#RANK_TAIL",
+                          {subject, scalar(static_cast<std::int64_t>(fixed))},
+                          tailTemp, cursor);
+      for (std::size_t i = fixed; i-- > 0;)
+        cursor = hostCall("#RANK_AT",
+                          {subject, scalar(static_cast<std::int64_t>(i))},
+                          temps[i], cursor);
+      const auto size   = temporary();
+      const auto sizeOk = temporary();
+      const auto sizeN  = scalar(static_cast<std::int64_t>(fixed));
+      return hostCall("#RANK_SIZE", {subject}, size,
+                      arithmetic(hasSpread ? OpcodeKind::Gte : OpcodeKind::Eq,
+                                 size, sizeN, sizeOk,
+                                 gate(sizeOk, cursor, next)));
+    }
+    default:
+      refuse(pattern, DiagnosticCode::InvalidDeclaration,
+             "unsupported match pattern in lowering");
+    }
+  }
+
   CellRef emit(const Expr &expression, CellRef output, CellRef continuation) {
     if (discarded_.contains(&expression))
       return emitValue(expression, temporary(),
@@ -1752,6 +3365,13 @@ private:
       // #FIND walks for the +d.name-matched field holder. A cap$N
       // capture of a field finds it by the field's own name — the
       // alias's text is never the +d.name.
+      // A place that may be empty reads through presentOrFail, so a read
+      // while it holds none fails.
+      if (emptiableReads_.contains(&expression)) {
+        const auto raw = temporary();
+        continuation   = presentOrFail(raw, output, continuation);
+        output         = raw;
+      }
       if (ownerRefs_.contains(&expression)) {
         const auto field = capFieldRefs_.find(&expression);
         const std::string name =
@@ -1818,6 +3438,35 @@ private:
         spin(choice, emit(left, output, continuation));
         return choice;
       }
+      if (op == "?") {
+        const auto subjTemp   = temporary();
+        const auto cursorTemp = temporary();
+        const auto pushOp     = mint(OpcodeKind::ScanPush);
+        bindIn(pushOp, subjTemp);
+        bindOut(pushOp, cursorTemp);
+
+        const auto depth     = scalar(std::int64_t{0});
+        const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+        bindOut(readDepth, depth);
+
+        const auto popSuccess = mint(OpcodeKind::ScanPop);
+        bindIn(popSuccess, cursorTemp);
+        spin(popSuccess, cut(depth, continuation));
+
+        const auto popFail = mint(OpcodeKind::ScanPop);
+        bindIn(popFail, cursorTemp);
+        spin(popFail, jump(cells_->fail));
+
+        const auto choice = mint(OpcodeKind::Choice);
+        bindIn(choice, popFail);
+
+        const auto rightEntry = emit(right, output, popSuccess);
+        spin(choice, rightEntry);
+        spin(readDepth, choice);
+        spin(pushOp, readDepth);
+
+        return emit(left, subjTemp, pushOp);
+      }
       const auto leftValue = temporary();
       if (op == "&")
         return emit(left, leftValue, emit(right, output, continuation));
@@ -1835,10 +3484,38 @@ private:
           bindIn(set, ownerCell());
           bindIn(set, textCell(left.text));
           bindIn(set, rightValue);
+          // P39: the fourth input is #SET's marks license — bit0 when
+          // the written payload may be a cell index, computed from the
+          // expression's type exactly like #MAP_SET's value bit. The
+          // member's payload slot is runtime-resolved, so the mark
+          // must ride the opcode, not a follow-up op.
+          bindIn(set, scalar(std::int64_t{payloadMayBeCellRef(&right)
+                                              ? xanadu::fieldSetMarkValue
+                                              : 0}));
           bindOut(set, wrote);
           spin(set, jump(gate(wrote, copy(output, cells_->unit, continuation),
                               cells_->fail)));
           return emit(right, rightValue, set);
+        }
+        if (left.kind == ExprKind::Index) {
+          // `map[k] := v` — #MAP_SET mutates the tree in place and
+          // returns the root; the statement discards it (Unit). The
+          // marks operand is the P39 channel bitmask over the emitted
+          // operand payloads: bit0 key-may-carry-cell, bit1 value ditto.
+          const auto &mapExpr  = *left.children[0];
+          const auto &keyExpr  = *left.children[1];
+          const auto mapCell   = temporary();
+          const auto keyCell   = temporary();
+          const auto valCell   = temporary();
+          const auto marksCell = scalar(std::int64_t{
+              (payloadMayBeCellRef(&keyExpr) ? xanadu::mapSetMarkKey : 0) |
+              (payloadMayBeCellRef(&right) ? xanadu::mapSetMarkValue : 0)});
+          const auto setResult = temporary();
+          const auto setOp =
+              hostCall("#MAP_SET", {mapCell, keyCell, valCell, marksCell},
+                       setResult, copy(output, cells_->unit, continuation));
+          return emit(mapExpr, mapCell,
+                      emit(keyExpr, keyCell, emit(right, valCell, setOp)));
         }
         // A cells path materializes its rank under the bound head itself, so
         // assigning one runs it with the binding cell as the head instead of
@@ -1852,11 +3529,30 @@ private:
       }
       CellRef operationEntry = cells_->fail;
       if (comparison(op)) {
-        const auto matches = temporary();
-        operationEntry =
-            arithmetic(operation(op), leftValue, rightValue, matches,
-                       gate(matches, copy(output, rightValue, continuation),
-                            cells_->fail));
+        const auto cmpEffective = types_.at(&left) == Scalar::Bottom
+                                      ? types_.at(&right)
+                                      : types_.at(&left);
+        if (cmpEffective == Scalar::MicroVersion) {
+          // A MicroVersion comparison: #HYPER_CMP yields the
+          // MicroversionId::operator<=> sign as an Int, and comparing that
+          // sign against 0 with the surface op decides success. The "@…"
+          // str() cells are not order-preserving, so the scalar string
+          // compare can't be used. Like every comparison it succeeds with
+          // its right operand or fails.
+          const auto sign    = temporary();
+          const auto matches = temporary();
+          operationEntry     = hostCall(
+              "#HYPER_CMP", {leftValue, rightValue}, sign,
+              arithmetic(operation(op), sign, cells_->zero, matches,
+                             gate(matches, copy(output, rightValue, continuation),
+                                  cells_->fail)));
+        } else {
+          const auto matches = temporary();
+          operationEntry =
+              arithmetic(operation(op), leftValue, rightValue, matches,
+                         gate(matches, copy(output, rightValue, continuation),
+                              cells_->fail));
+        }
       } else {
         operationEntry = arithmetic(operation(op), leftValue, rightValue,
                                     output, continuation);
@@ -1918,6 +3614,20 @@ private:
     case ExprKind::Cells:
       return emitCells(expression, output, continuation);
     case ExprKind::Let: {
+      if (expression.text.empty()) {
+        // On a match the pattern's bindings hold and the let yields
+        // Unit; on failure the else-block runs — the checker requires
+        // it to diverge for refutable patterns, so `fail` is the safe
+        // continuation when no else was written.
+        const auto subject = temporary();
+        CellRef next       = cells_->fail;
+        if (expression.recovery)
+          next = emit(*expression.recovery, temporary(), cells_->fail);
+        const auto entry = copy(output, cells_->unit, continuation);
+        return emitSubject(
+            *expression.children[1], subject,
+            emitPatternTest(*expression.children[0], subject, entry, next));
+      }
       const auto &init = *expression.children.front();
       const auto slot  = resolved(expression);
       const auto tail  = copy(output, cells_->unit, continuation);
@@ -1944,14 +3654,110 @@ private:
       spin(readDepth, choice);
       return readDepth;
     }
-    case ExprKind::List:
-      return emitListLiteral(expression, output, continuation);
-    case ExprKind::Index:
-      return emitIndex(expression, output, continuation);
     case ExprKind::While:
       return emitWhile(expression, output, continuation);
-    case ExprKind::For:
-      return emitFor(expression, output, continuation);
+    case ExprKind::For: {
+      // `for x in list` / `for (k, v) in map` / `for i in a..b`; see emitFor.
+      const auto &collection = *expression.children[0];
+      const auto &body       = *expression.children[1];
+      const auto slots       = forBindings_.at(&expression);
+      if (slots.overRange) {
+        // `for i in a..b` / `a to b [by c]` — inclusive Int range, no rank
+        // and no `#` host op. lo/hi/step evaluate once; curCell runs the
+        // sequence binding x each iteration and advances by stepCell. The
+        // continue condition `(hi - cur) * step >= 0 && step != 0` is
+        // direction-agnostic — it admits ascending, descending and stepped
+        // forms on the one bounded ChoiceDepth-head loop, is inclusive of
+        // the endpoint, and yields zero iterations when the step cannot
+        // reach hi or is zero. for yields Unit.
+        const auto &loExpr   = *collection.children[0];
+        const auto &hiExpr   = *collection.children[1];
+        const bool hasStep   = collection.children.size() == 3;
+        const Expr *stepExpr = hasStep ? collection.children[2].get() : nullptr;
+        const auto loCell    = temporary();
+        const auto hiCell    = temporary();
+        const auto stepCell  = hasStep ? temporary() : scalar(std::int64_t{1});
+        const auto curCell   = temporary();
+        const auto curNext   = temporary();
+        const auto diffCell  = temporary();
+        const auto prodCell  = temporary();
+        const auto geCell    = temporary();
+        const auto neCell    = temporary();
+        const auto condVal   = temporary();
+        const auto zeroCell  = scalar(std::int64_t{0});
+        const auto depth     = scalar(std::int64_t{0});
+        const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+        const auto choice    = mint(OpcodeKind::Choice);
+        const auto onExit    = copy(output, cells_->unit, continuation);
+        bindIn(choice, onExit);
+        const auto curTail = copy(curCell, curNext, readDepth);
+        const auto curInc =
+            arithmetic(OpcodeKind::Add, curCell, stepCell, curNext, curTail);
+        const auto bodyEntry = bounded(body, temporary(), curInc);
+        const auto bindKey =
+            copy(localCells_.at(slots.key), curCell, bodyEntry);
+        const auto gateOp = gate(condVal, cut(depth, bindKey), cells_->fail);
+        const auto andOp =
+            arithmetic(OpcodeKind::And, geCell, neCell, condVal, gateOp);
+        const auto neOp =
+            arithmetic(OpcodeKind::Neq, stepCell, zeroCell, neCell, andOp);
+        const auto geOp =
+            arithmetic(OpcodeKind::Gte, prodCell, zeroCell, geCell, neOp);
+        const auto mulOp =
+            arithmetic(OpcodeKind::Mul, diffCell, stepCell, prodCell, geOp);
+        const auto subOp =
+            arithmetic(OpcodeKind::Sub, hiCell, curCell, diffCell, mulOp);
+        spin(readDepth, choice);
+        spin(choice, subOp);
+        bindOut(readDepth, depth);
+        const auto initCur = copy(curCell, loCell, readDepth);
+        const auto afterHi =
+            hasStep ? emit(*stepExpr, stepCell, initCur) : initCur;
+        return emit(loExpr, loCell, emit(hiExpr, hiCell, afterHi));
+      }
+      return emitFor(expression, slots, output, continuation);
+    }
+    case ExprKind::Match: {
+      const auto subject = temporary();
+      // An exhausted chain falls to #Fail: the checker proves exhaustive
+      // matches, so this is reached only when every arm's guard refuses.
+      auto next = cells_->fail;
+      for (std::size_t i = expression.children.size(); i-- > 1;) {
+        const auto &arm     = *expression.children[i];
+        const auto &pattern = *arm.children[0];
+        auto entry          = emit(*arm.children[1], output, continuation);
+        if (arm.guard) {
+          const auto &guard = *arm.guard;
+          const auto left   = temporary();
+          const auto right  = temporary();
+          const auto holds  = temporary();
+          // MicroVersion strings are not order-preserving, so a guard over
+          // them compares #HYPER_CMP's sign against 0 like a condition.
+          const auto isMv = [&](const Expr &operand) {
+            const auto found = types_.find(&operand);
+            return found != types_.end() &&
+                   found->second == Scalar::MicroVersion;
+          };
+          if (isMv(*guard.children[0]) || isMv(*guard.children[1])) {
+            const auto sign = temporary();
+            entry           = emit(*guard.children[0], left,
+                                   emit(*guard.children[1], right,
+                                        hostCall("#HYPER_CMP", {left, right}, sign,
+                                                 arithmetic(operation(guard.text), sign,
+                                                            cells_->zero, holds,
+                                                            gate(holds, entry, next)))));
+          } else {
+            entry = emit(*guard.children[0], left,
+                         emit(*guard.children[1], right,
+                              arithmetic(operation(guard.text), left, right,
+                                         holds, gate(holds, entry, next))));
+          }
+        }
+        entry = emitPatternTest(pattern, subject, entry, next);
+        next  = entry;
+      }
+      return emitSubject(*expression.children[0], subject, next);
+    }
     case ExprKind::Static:
       return copy(output, emitStaticCell(expression), continuation);
     case ExprKind::Code: {
@@ -1984,16 +3790,101 @@ private:
         spin(readDepth, choice);
         return readDepth;
       }
-      if (callee.kind == ExprKind::Identifier && callee.text != "run")
-        return testedCalls_.contains(&expression)
-                   ? emitTestedMemberCall(expression, output, continuation)
-                   : emitMemberCall(expression, output, continuation);
+      if (callee.kind == ExprKind::Identifier) {
+        if (isBuiltinCall(callee.text))
+          return emitBuiltinCall(expression, output, continuation);
+        if (callee.text == "run")
+          return emitRun(expression, output, continuation);
+        // Member `def` wins over an imported stdlib export of the same
+        // name; a bare stdlib name lowers to the `#` host-call form.
+        if (fragments_ && fragments_->methods &&
+            fragments_->methods->contains(callee.text))
+          return testedCalls_.contains(&expression)
+                     ? emitTestedMemberCall(expression, output, continuation)
+                     : emitMemberCall(expression, output, continuation);
+        if (const auto *call = bareStdlibCall(callee.text)) {
+          std::vector<const Expr *> operands;
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            operands.push_back(expression.children[i].get());
+          return emitHostCall(call->label, operands, output, continuation,
+                              call->result);
+        }
+        return emitRun(expression, output, continuation);
+      }
+      // Field callees: `std:<module>.<export>` module calls and
+      // `m.<method>` map methods both lower to the host-call form.
+      {
+        std::string module, symbol;
+        if (moduleCallee(callee, module, symbol)) {
+          const auto *call = moduleCall(module, symbol);
+          if (!call)
+            refuse(expression, DiagnosticCode::InvalidDeclaration,
+                   "unknown " + module + " export '" + symbol + "'");
+          std::vector<const Expr *> operands;
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            operands.push_back(expression.children[i].get());
+          return emitHostCall(call->label, operands, output, continuation,
+                              call->result);
+        }
+        if (!callee.children.empty() && mapMethod(callee.text)) {
+          const auto *method      = mapMethod(callee.text);
+          const auto &receiver    = *callee.children.front();
+          const auto receiverType = types_.at(&receiver);
+          const auto receiverRich = resultTypes_.find(&receiver);
+          const bool isMap        = receiverType == Scalar::Map ||
+                             (receiverRich != resultTypes_.end() &&
+                              receiverRich->second.name == "Map");
+          if (isMap) {
+            std::vector<const Expr *> operands{&receiver};
+            for (std::size_t i = 1; i < expression.children.size(); ++i)
+              operands.push_back(expression.children[i].get());
+            return emitHostCall(method->label, operands, output, continuation,
+                                method->result);
+          }
+        }
+      }
       return emitRun(expression, output, continuation);
     }
+    case ExprKind::MicroVersionLiteral:
+      // literals_ already holds the canonical "@…" text — the value's
+      // surface form the hypertime module parses at run time.
+      return copy(output, literalCell(literals_.at(&expression)), continuation);
+    case ExprKind::None:
+      // `none` empties the place it is assigned to: the place then holds
+      // the absence marker, which a read tells with IsAbsent.
+      return copy(output, absentCell(), continuation);
+    case ExprKind::Index:
+      return emitIndex(expression, output, continuation);
+    case ExprKind::Map:
+      return emitMapLiteral(expression, output, continuation);
+    case ExprKind::Tuple:
+      return emitSequence(expression, output, continuation);
+    case ExprKind::List:
+      // A [Cell] is a rank of the cells; any other list is a term.
+      return types_.at(&expression) == Scalar::CellList
+                 ? emitSequence(expression, output, continuation)
+                 : emitListLiteral(expression, output, continuation);
     case ExprKind::Splice:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
              "substitutes every splice before compile");
+    case ExprKind::Range: {
+      // `a..b` / `a to b [by c]` materialized to List<Int> — #RANGE_LIST
+      // walks the same inclusive predicate the for-loop uses, so a range
+      // value and `for i in range` agree on the sequence. Bounds evaluate
+      // left-to-right; `by c` supplies the step, else a literal 1.
+      const auto loCell = temporary();
+      const auto hiCell = temporary();
+      CellRef stepArg   = scalar(std::int64_t{1});
+      if (expression.children.size() == 3) stepArg = temporary();
+      const auto op = hostCall("#RANGE_LIST", {loCell, hiCell, stepArg}, output,
+                               continuation);
+      CellRef tail  = op;
+      if (expression.children.size() == 3)
+        tail = emit(*expression.children[2], stepArg, op);
+      return emit(*expression.children[0], loCell,
+                  emit(*expression.children[1], hiCell, tail));
+    }
     default:
       // Preflight has already refused every non-scalar constructor.
       return jump(cells_->fail);
@@ -2297,7 +4188,8 @@ private:
   // the fragment parameter resolves; identity for a statement.
   template <typename MakeTail, typename MakePrologue>
   CellRef emitWrapped(const Expr &expression, CellRef output, CellRef produced,
-                      MakeTail &&emitTail, MakePrologue &&prologue) {
+                      MakeTail &&emitTail, MakePrologue &&prologue,
+                      bool condition = false) {
     const auto falseValue = scalar(false);
     const auto trueValue  = scalar(true);
     const auto depth      = scalar(std::int64_t{0});
@@ -2306,7 +4198,9 @@ private:
     const auto onSuccess  = cut(depth, copy(produced, trueValue, tail));
     const auto choice     = mint(OpcodeKind::Choice);
     bindIn(choice, onFailure);
-    spin(choice, emit(expression, output, onSuccess));
+    (void)condition;
+    const CellRef bodyEntry = emit(expression, output, onSuccess);
+    spin(choice, bodyEntry);
     const auto readDepth = mint(OpcodeKind::ChoiceDepth);
     bindOut(readDepth, depth);
     spin(readDepth, choice);
@@ -2319,7 +4213,8 @@ private:
     localCells_.reserve(localCount_);
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
-    const auto output   = temporary();
+    const auto output = temporary();
+    pinned_.insert(temps_.begin(), temps_.end());
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         expression, output, produced, [&] { return mint(OpcodeKind::Halt); },
@@ -2342,7 +4237,8 @@ private:
   // descriptor-published result/produced cells — the descriptor's
   // "result"/"produced" fields point at them, so no epilogue copy is
   // needed.
-  FragmentBody emitFragmentBody(const Expr &body, Scalar type) {
+  FragmentBody emitFragmentBody(const Expr &body, Scalar type,
+                                bool condition = false) {
     FragmentBody fragment;
     body_  = &fragment;
     cells_ = EmissionCells{scalar(std::int64_t{0}), scalar(std::int64_t{-1}),
@@ -2350,7 +4246,15 @@ private:
     localCells_.reserve(localCount_);
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
-    const auto output   = temporary();
+    const auto output = temporary();
+    // Locals are read from outside the chain only when a spine exports
+    // them to the next segment; a plain def's are dead once the code
+    // after a call stops reading them, which is what makes a tail call
+    // spill nothing.
+    if (spine_)
+      pinned_.insert(temps_.begin(), temps_.end());
+    else
+      pinned_.insert(output);
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         body, output, produced, [&] { return mint(OpcodeKind::Return); },
@@ -2359,7 +4263,8 @@ private:
           for (std::size_t i = paramCount_; i-- > 0;)
             next = resolveOp(paramNames_[i], localCells_[i], next);
           return next;
-        });
+        },
+        condition);
     fragment.entry      = entry;
     fragment.result     = output;
     fragment.produced   = produced;
@@ -2368,6 +4273,19 @@ private:
                               ? std::optional{rich->second}
                               : resultType(type);
     body_               = nullptr;
+    // §5.2: publish this segment's top-level `let`s into the spine frame —
+    // name → {this fragment's localCells_ slot, declared Type} — so the
+    // next segment's bindings table resolves the shared cell. The slot is
+    // already a spill-covered temporary(); exportLets already gated the
+    // record to unguarded segments only.
+    if (spine_ && spine_->exportLets && spine_->bindings)
+      for (const auto &[name, local] : pendingSpineExports_) {
+        const auto type = local.rich.value_or(
+            resultType(local.type).value_or(Type{"<any>", {}}));
+        (*spine_->bindings)[name] =
+            CompilerBinding{localCells_.at(local.index), type,
+                            /*stateSide=*/false, /*spineLocal=*/true};
+      }
     return fragment;
   }
 
@@ -2400,65 +4318,70 @@ private:
     return object->head;
   }
 
-  // §6.2's `run` callsite on the caller's own cursor: evaluate each
-  // argument left-to-right into a temp, #BIND each declared parameter
-  // name to its argument value, #CALL the fragment's entry op, and —
-  // the VM lands Return on the Call's +d.spin target — gate on the
-  // descriptor-published produced flag, then copy the published result
-  // out. Convention/name cells pair the callsite into +d.refs: the
-  // Call operand slot carries a "call"-role name record whose referent
-  // is the entry op; a head-valued convention cell carries the
-  // "run"-role record whose referent is the head.
+  // §6.2's `run` callsite on a statically-known code"…" literal: the
+  // head is compile-time, so the box is a head-valued convention cell
+  // rather than a runtime-produced Code value. It rides the same
+  // RunCall/RunResume pair the dynamic and member arms use — RunCall
+  // resolves head → entry, descriptor-checks the staged rank's arity,
+  // and binds each argument by the parameter's +d.name label *inside*
+  // its activation frame, which is the only point the callee's
+  // #RESOLVE prologue can read them: a separate #BIND opcode chain
+  // ahead of a plain #CALL would leave the bindings on the caller's
+  // vars rank, which #CALL's frame push then severs. RunResume is the
+  // produced/result gate — §6.2's post-Return half.
   CellRef emitRun(const Expr &expression, CellRef output,
                   CellRef continuation) {
     const auto &operandExpr = *expression.children[1];
     if (operandExpr.kind != ExprKind::Code)
       return emitRunDynamic(expression, operandExpr, output, continuation);
-    const auto *record = fragmentRecord(operandExpr);
-    const auto frame   = frameBindings(operandExpr);
-    auto object        = xanadu::vagent::compileFragment(
+    const auto frame = frameBindings(operandExpr);
+    auto object      = xanadu::vagent::compileFragment(
         operandExpr, *fragments_, *compiler_, &frame, ownerFields_);
     if (!object) refuse(expression, object.error().code, object.error().detail);
 
-    // The entry/result/produced cells live in the callee's own graph;
-    // from this emission's perspective they are external referents.
-    const auto producedCell = object->produced;
-    const auto resultCell   = object->result;
-    const auto entryOp      = object->entry;
-    const auto head         = object->head;
+    // Same §5.2 caller-save as emitRunDynamic — a `run` fragment can
+    // call back into this one, so spill the live working set onto the
+    // per-invocation vars chain around RunCall.
+    const auto site = saveSite_++;
+    const auto live = spillSet(output, continuation);
 
-    // Continuation the #CALL's frame lands on (the VM lands Return on
-    // the Call's +d.spin target): produced? copy the published result
-    // to this expression's output : fail.
-    const auto afterCall = gate(
-        producedCell, copy(output, resultCell, continuation), cells_->fail);
+    // RunCall and RunResume take the head itself, as the member arm does:
+    // a reference cell in the slot would name the box, not the head. The
+    // RunCall slot carries the "run"-role name record genesis re-resolves.
+    const auto head      = object->head;
+    const auto label     = fragmentLabel(operandExpr);
+    const auto runResume = mint(OpcodeKind::RunResume);
+    bindIn(runResume, head);
+    bindIn(runResume, cells_->fail);
+    bindOut(runResume, output);
+    spin(runResume, spillRestores(live, site, jump(continuation)));
 
-    const auto callOp = mint(OpcodeKind::Call);
-    const auto label  = fragmentLabel(operandExpr);
-    // The Call operand is the entry op cell itself, as Jump and Branch
-    // targets are: export relocates it with the graph. The slot gets
-    // the "call"-role name record; the head-valued
-    // convention cell rides the Call op's +d.values edge and gets the
-    // "run"-role record. Together they are the §6.2 callsite pair.
-    bindInNamed(callOp, entryOp, label, "call", entryOp);
-    const auto convention = namedRef(head, label, "run");
-    link(callOp, core_.dims().values, false, convention);
-    spin(callOp, afterCall);
+    const auto runCall = mint(OpcodeKind::RunCall);
+    bindInNamed(runCall, head, label, "run", head);
+    bindIn(runCall,
+           dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall, cells_->fail);
+    spin(runCall, runResume);
 
-    // #BIND pname argN in declaration order before the call — the
-    // callee's #RESOLVE prologue reads them off the cursor's +d.vars
-    // (the VM's one vars channel). Arguments evaluate left-to-right.
-    const std::size_t arity = record->body.parameters.size();
-    std::vector<CellRef> argTemps(arity);
-    for (auto &temp : argTemps) temp = temporary();
-    CellRef tail = callOp;
-    for (std::size_t i = arity; i-- > 0;)
-      tail = bindOp(record->body.parameters[i].name, argTemps[i], tail);
-    if (arity != 0) {
-      const auto &argsExpr = *expression.children[2];
-      for (std::size_t i = arity; i-- > 0;)
-        tail = emit(*argsExpr.children[i], argTemps[i], tail);
+    // Caller-staged arguments on +d.grab/+d.step — parameterCells'
+    // convention — evaluated left-to-right so RunCall walks the values
+    // beside the descriptor's parameter rank.
+    std::vector<CellRef> argTemps;
+    if (expression.children.size() == 3)
+      for (std::size_t i = 0; i < expression.children[2]->children.size(); ++i)
+        argTemps.push_back(temporary());
+    const auto argsRank = own(core_.arena().makeCell());
+    if (!argTemps.empty()) {
+      link(argsRank, core_.dims().grab, false, argTemps.front());
+      for (std::size_t i = 1; i < argTemps.size(); ++i)
+        link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
+    bindIn(runCall, argsRank);
+
+    CellRef tail = spillSaves(live, site, runCall);
+    if (expression.children.size() == 3)
+      for (std::size_t i = argTemps.size(); i-- > 0;)
+        tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
     return tail;
   }
 
@@ -2472,6 +4395,11 @@ private:
   // post-Return half. Fail target and args rank are the cells themselves.
   CellRef emitRunDynamic(const Expr &expression, const Expr &operandExpr,
                          CellRef output, CellRef continuation) {
+    // Same §5.2 caller-save as emitMemberCall — a `run` operand can name
+    // a fragment that calls back into this one, so the live working set
+    // spills onto the per-invocation vars chain around RunCall.
+    const auto site = saveSite_++;
+    const auto live = spillSet(output, continuation);
     const auto box  = temporary();
     const auto head = temporary();
 
@@ -2479,7 +4407,7 @@ private:
     bindIn(runResume, head);
     bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
-    spin(runResume, jump(continuation));
+    spin(runResume, spillRestores(live, site, jump(continuation)));
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindIn(runCall, head);
@@ -2503,7 +4431,7 @@ private:
     }
     bindIn(runCall, argsRank);
 
-    CellRef tail = runCall;
+    CellRef tail = spillSaves(live, site, runCall);
     if (expression.children.size() == 3)
       for (std::size_t i = argTemps.size(); i-- > 0;)
         tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
@@ -2525,6 +4453,14 @@ private:
     const auto &callee = *expression.children.front();
     const auto &target = fragments_->methods->at(callee.text);
 
+    // §5.2 caller-save: snapshot the live working set before this
+    // callsite mints its arg/result temps, then spill it onto the
+    // per-invocation vars chain around the RunCall/RunResume pair so a
+    // recursive (or mutually recursive) callee can't clobber the
+    // caller's operand and local cells.
+    const auto site = saveSite_++;
+    const auto live = spillSet(output, continuation);
+
     const auto runResume = mint(OpcodeKind::RunResume);
     bindIn(runResume, target.head);
     bindIn(runResume, cells_->fail);
@@ -2533,10 +4469,11 @@ private:
     if (types_.at(&expression) == Scalar::Cell) {
       const auto named = temporary();
       bindOut(runResume, named);
-      spin(runResume, copy(output, named, continuation));
+      spin(runResume,
+           spillRestores(live, site, copy(output, named, continuation)));
     } else {
       bindOut(runResume, output);
-      spin(runResume, jump(continuation));
+      spin(runResume, spillRestores(live, site, jump(continuation)));
     }
 
     const auto runCall = mint(OpcodeKind::RunCall);
@@ -2557,7 +4494,7 @@ private:
     }
     bindIn(runCall, argsRank);
 
-    CellRef tail = runCall;
+    CellRef tail = spillSaves(live, site, runCall);
     for (std::size_t i = argTemps.size(); i-- > 0;)
       tail = emit(*expression.children[i + 1], argTemps[i], tail);
     return tail;
@@ -2959,11 +4896,13 @@ private:
                                           : literalValue(*item).has_value();
     });
   }
-  /// The term of a list of literals, which every run of the code reads.
+  /// The term of a list of literals, which every run of the code reads. Its
+  /// tail is structural nil, never a bare `[]` string: the list ops tell the
+  /// empty list structurally, so a user string "[]" stays an element.
   CellRef literalList(const Expr &expression) {
     auto &arena  = core_.arena();
     auto vlog    = core_.vlog();
-    CellRef list = arena.makeCell("[]");
+    CellRef list = vlog.makeNil();
     for (const auto &item : std::views::reverse(expression.children)) {
       const auto element =
           item->kind == ExprKind::List
@@ -2974,8 +4913,49 @@ private:
     return list;
   }
 
+  // The cell the rank of the [Cell] @p list hangs under: the one its name is
+  // bound to, or @p held, where emitRank() writes a path's.
+  CellRef rankHead(const Expr &list, const CellRef held) const {
+    return list.kind == ExprKind::Identifier ? resolved(list) : held;
+  }
+  CellRef emitRank(const Expr &list, const CellRef held, const CellRef next) {
+    return list.kind == ExprKind::Identifier ? jump(next)
+                                             : emit(list, held, next);
+  }
+
+  // On from one element of a [Cell], in @p item, to the next: they are one rank
+  // under the head, where a list of scalars is a term in its rest.
+  CellRef nextCell(CellRef item, CellRef onSome, CellRef onNone) {
+    return follow(item, core_.dims().step, "d.step", item, onSome, onNone);
+  }
+
+  /// Evaluates every part of the list in @p source, on to @p next.
+  CellRef forceDeep(const CellRef source, const CellRef target,
+                    const std::int64_t mode, const CellRef next) {
+    const auto op = mint(OpcodeKind::ForceDeep);
+    bindIn(op, source);
+    bindIn(op, scalar(mode));
+    bindOut(op, target);
+    spin(op, jump(next));
+    return op;
+  }
+
+  /// The value a pattern is tested against, in @p subject: a list as a whole,
+  /// all its parts evaluated, since the list ops the patterns read it with
+  /// take values.
+  CellRef emitSubject(const Expr &expression, const CellRef subject,
+                      const CellRef next) {
+    if (types_.at(&expression) != Scalar::List)
+      return emit(expression, subject, next);
+    const auto held = temporary();
+    return emit(expression, held, forceDeep(held, subject, kHeld, next));
+  }
+
   /// `[a, b]`: each element, left to right, into a cell of its own, and one
-  /// list of them, which @p output holds as a reference.
+  /// list of them, which @p output holds as a reference. A list of literals is
+  /// one term that every run of the code reads. `[]` is structural nil, which
+  /// every list op tells apart from a user string "[]" as it does
+  /// core_.emptyListCell(): a sentinel minted under a mark may not outlive it.
   CellRef emitListLiteral(const Expr &expression, const CellRef output,
                           const CellRef continuation) {
     using zigzag::vortex::lazyHeldOperand;
@@ -3002,24 +4982,251 @@ private:
     return clear;
   }
 
-  // The cell the rank of the [Cell] @p list hangs under: the one its name is
-  // bound to, or @p held, where emitRank() writes a path's.
-  CellRef rankHead(const Expr &list, const CellRef held) const {
-    return list.kind == ExprKind::Identifier ? resolved(list) : held;
-  }
-  CellRef emitRank(const Expr &list, const CellRef held, const CellRef next) {
-    return list.kind == ExprKind::Identifier ? jump(next)
-                                             : emit(list, held, next);
-  }
-
-  // On from one element of a [Cell], in @p item, to the next: they are one rank
-  // under the head, where a list of scalars is a term in its rest.
-  CellRef nextCell(CellRef item, CellRef onSome, CellRef onNone) {
-    return follow(item, core_.dims().step, "d.step", item, onSome, onNone);
+  /// The value @p answer holds, or failure where it holds the canonical none
+  /// cell: how a read of a host answer that may be empty (#MAP_GET, #RANK_AT)
+  /// lowers.
+  CellRef answerOrFail(CellRef answer, CellRef output, CellRef continuation) {
+    const auto isSome = temporary();
+    const auto unwrap = hostCall("#OPT_UNWRAP", {answer}, output, continuation);
+    return hostCall("#OPT_IS_SOME", {answer}, isSome,
+                    gate(isSome, unwrap, cells_->fail));
   }
 
-  // `xs[i]`, counted from 0: only the list's spine up to the element is
-  // evaluated, and then the element. The expression fails past the end.
+  // `base[i]`: a Map is read by key through std:map's d.left/d.right descent
+  // (#MAP_GET, never #FIND, which is named-member lookup); a Str through
+  // StrSlice's closed [k,k] interval; every sequence through #RANK_AT. VAgent
+  // counts positions from 1, so a sequence operand is translated to the VM's
+  // 0-based position. A sequence index fails for a negative index and past
+  // the end.
+  CellRef emitIndex(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyHeldResult;
+    const auto &base  = *expression.children[0];
+    const auto &index = *expression.children[1];
+    const auto baseT  = types_.at(&base);
+    const auto baseR  = resultTypes_.find(&base);
+    const bool isMap  = baseT == Scalar::Map || (baseR != resultTypes_.end() &&
+                                                baseR->second.name == "Map");
+    if (isMap) {
+      const auto mapCell = temporary();
+      const auto keyCell = temporary();
+      // A map key is used verbatim. A key with no entry fails the read.
+      const auto answer = temporary();
+      const auto op     = hostCall("#MAP_GET", {mapCell, keyCell}, answer,
+                                   answerOrFail(answer, output, continuation));
+      // Evaluate base then index, then the host call.
+      return emit(base, mapCell, emit(index, keyCell, op));
+    }
+    if (baseT == Scalar::Str) {
+      const auto strCell = temporary();
+      // `str[start..end]` — a two-child Range index is a slice: emit the
+      // bounds separately into StrSlice's 1-based inclusive interval
+      // rather than collapsing to the single-position [k,k] a scalar
+      // index uses. The op's own negative wrap and empty/fail edges
+      // cover the whole slice domain.
+      if (index.kind == ExprKind::Range && index.children.size() == 2) {
+        const auto loCell = temporary();
+        const auto hiCell = temporary();
+        const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, loCell, hiCell,
+                                  output, continuation);
+        return emit(base, strCell,
+                    emit(*index.children[0], loCell,
+                         emit(*index.children[1], hiCell, op)));
+      }
+      const auto idxCell = temporary();
+      // `s[k]` is the spec's 1-based element subscript yielding a
+      // character: the closed interval [k,k] through StrSlice produces
+      // the single-char Str directly, and the op's own negative
+      // from-end wrap (N+1+k) plus bounds failure covers the whole
+      // index domain — ByteAt is a byte-valued op, not the character
+      // surface, and its 1-based domain must not be shifted again.
+      const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, idxCell, idxCell,
+                                output, continuation);
+      return emit(base, strCell, emit(index, idxCell, op));
+    }
+    const auto held = temporary();
+    // VAgent's surface positions are 1-based; the VM's #RANK_AT/#RANK_SLICE
+    // operands are 0-based. `normalizeBound` applies the frontend's from-end
+    // wrap first: a negative 1-based bound k names N+1+k, which is N+k as a
+    // 0-based slot; a positive bound k names slot k-1. A bound outside the
+    // list fails in the host op, and `hi == lo-1` yields the empty list.
+    const auto one            = scalar(std::int64_t{1});
+    const auto zero           = scalar(std::int64_t{0});
+    const auto normalizeBound = [&](const CellRef raw, const CellRef size,
+                                    const CellRef out, const CellRef next) {
+      const auto negative = temporary();
+      const auto normal   = temporary();
+      const auto span     = temporary();
+      const auto scaled   = temporary();
+      CellRef step = arithmetic(OpcodeKind::Add, normal, scaled, out, next);
+      step         = arithmetic(OpcodeKind::Mul, negative, span, scaled, step);
+      step         = arithmetic(OpcodeKind::Add, size, one, span, step);
+      step         = arithmetic(OpcodeKind::Sub, raw, one, normal, step);
+      return arithmetic(OpcodeKind::Lt, raw, zero, negative, step);
+    };
+    // `list[start..end]`: a two-child Range index is a slice. No scalar
+    // opcode walks a subrange, so it lowers to the #RANK_SLICE host op with
+    // both bounds translated to the VM's 0-based inclusive interval.
+    if (index.kind == ExprKind::Range && index.children.size() == 2) {
+      const auto listCell = temporary();
+      const auto rawLo    = temporary();
+      const auto rawHi    = temporary();
+      const auto size     = temporary();
+      const auto loCell   = temporary();
+      const auto hiCell   = temporary();
+      const auto answer   = temporary();
+      const auto op =
+          hostCall("#RANK_SLICE", {listCell, loCell, hiCell}, answer,
+                   answerOrFail(answer, output, continuation));
+      const auto normalizeHi = normalizeBound(rawHi, size, hiCell, op);
+      const auto normalizeLo = normalizeBound(rawLo, size, loCell, normalizeHi);
+      const auto measure =
+          hostCall("#RANK_SIZE", {listCell}, size, normalizeLo);
+      if (baseT == Scalar::CellList) {
+        // A [Cell] rank is named by its head cell, which the host ops read
+        // through a reference cell, as #RANK_AT does. Its elements are cells,
+        // so there is nothing to force.
+        const auto bounds = emit(*index.children[0], rawLo,
+                                 emit(*index.children[1], rawHi, measure));
+        return emitRank(base, held,
+                        emitReference(rankHead(base, held), listCell, bounds));
+      }
+      return emit(base, held,
+                  forceDeep(held, listCell, kHeld,
+                            emit(*index.children[0], rawLo,
+                                 emit(*index.children[1], rawHi, measure))));
+    }
+    const auto idx       = temporary();
+    const auto zeroBased = temporary();
+    const auto answer    = temporary();
+    // The host op operand is the resolved cell head for a [Cell] rank and the
+    // forced list cell for a cons-term list. The former is read without
+    // ForceDeep: its elements are cells, not lazy values.
+    if (baseT == Scalar::CellList) {
+      // A [Cell] rank's head is a cell, not a value held in one. The host op
+      // receives rendered operands, so pass it through a reference cell;
+      // otherwise its text would arrive and name no cell.
+      const auto listRef = temporary();
+      const auto at      = hostCall("#RANK_AT", {listRef, zeroBased}, answer,
+                                    answerOrFail(answer, output, continuation));
+      const auto position =
+          arithmetic(OpcodeKind::Sub, idx, one, zeroBased, at);
+      return emitRank(base, held,
+                      emitReference(rankHead(base, held), listRef,
+                                    emit(index, idx, position)));
+    }
+    // A cons-term list may be lazy and may have no end, so only the spine up
+    // to the wanted element is forced, one layer at a time. #RANK_AT would
+    // take the whole list first, which an endless one never finishes.
+    const auto left  = temporary();
+    const auto list  = temporary();
+    const auto item  = temporary();
+    const auto rest  = temporary();
+    const auto atEnd = temporary();
+    const auto below = temporary();
+    const auto fewer = temporary();
+    const auto take =
+        force(item, output, lazyHeldOperand | lazyHeldResult, continuation);
+    const auto head   = mint(OpcodeKind::Nop);
+    const auto onward = arithmetic(
+        OpcodeKind::Sub, left, one, fewer,
+        copy(left, fewer,
+             follow(item, core_.dims().step, "d.step", rest,
+                    force(rest, list, lazyHeldOperand, head), cells_->fail)));
+    spin(head, firstOf(list, item,
+                       arithmetic(OpcodeKind::Eq, left, zero, atEnd,
+                                  gate(atEnd, take, onward)),
+                       cells_->fail));
+    const auto start = arithmetic(
+        OpcodeKind::Lt, zeroBased, zero, below,
+        gate(below, cells_->fail,
+             copy(left, zeroBased, force(held, list, lazyHeldOperand, head))));
+    const auto position =
+        arithmetic(OpcodeKind::Sub, idx, one, zeroBased, start);
+    return emit(base, held, emit(index, idx, position));
+  }
+
+  // The loop bindings of a `for`: see forBindings_.
+  struct ForSlots {
+    std::size_t key;
+    std::size_t value;
+    bool overMap;
+    bool overRange;
+  };
+
+  // `while c do body`: what the body did in one round stands in the next, and a
+  // body that fails fails the loop.
+  CellRef emitWhile(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    const auto head   = mint(OpcodeKind::Nop);
+    const auto depth  = scalar(std::int64_t{0});
+    const auto choice = mint(OpcodeKind::Choice);
+    bindIn(choice, copy(output, cells_->unit, continuation));
+    spin(choice,
+         emit(*expression.children[0], temporary(),
+              cut(depth, bounded(*expression.children[1], temporary(), head))));
+    const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+    bindOut(readDepth, depth);
+    spin(readDepth, choice);
+    spin(head, readDepth);
+    return jump(head);
+  }
+
+  // `for x in e do body` over a list, the cells of a path or a Map's keys (and
+  // `for (k, v) in map`): the body runs once per element, each time bounded, so
+  // nothing backtracks into an earlier turn and what the body did stands. An
+  // element, and the spine up to it, is evaluated when its turn comes. A map's
+  // keys are the list #MAP_KEYS makes of them, and each key's value is read
+  // when its turn comes.
+  CellRef emitFor(const Expr &expression, const ForSlots &slots, CellRef output,
+                  CellRef continuation) {
+    using zigzag::vortex::lazyHeldOperand;
+    using zigzag::vortex::lazyHeldResult;
+    using zigzag::vortex::lazyKeep;
+    const auto &over   = *expression.children[0];
+    const auto &body   = *expression.children[1];
+    const auto element = localCells_.at(slots.key);
+    const auto done    = copy(output, cells_->unit, continuation);
+    const auto head    = mint(OpcodeKind::Nop);
+    const auto held    = temporary();
+    const auto item    = temporary();
+    if (types_.at(&over) == Scalar::CellList) {
+      spin(head, copy(element, item,
+                      bounded(body, temporary(), nextCell(item, head, done))));
+      return emitRank(over, held,
+                      firstOf(rankHead(over, held), item, head, done));
+    }
+    const auto list = temporary();
+    const auto rest = temporary();
+    const auto onward =
+        follow(item, core_.dims().step, "d.step", rest,
+               force(rest, list, lazyHeldOperand, head), cells_->fail);
+    const auto turn    = bounded(body, temporary(), onward);
+    const auto mapCell = temporary();
+    // The value of a (k, v) pair's key, into its own name.
+    const auto read = expression.names.size() == 2
+                          ? hostCall("#MAP_GET", {mapCell, element},
+                                     localCells_.at(slots.value), turn)
+                          : turn;
+    // An element still to be evaluated answers into the Force's own result,
+    // which a frame refuses when it holds an Int (it reads as an opcode): the
+    // element's name does from the second turn on. So it is evaluated into a
+    // register that holds a reference, and its value goes on to the name.
+    const auto value = temporary();
+    spin(head, firstOf(list, item,
+                       force(item, value, lazyHeldOperand,
+                             force(value, element,
+                                   lazyHeldOperand | lazyHeldResult | lazyKeep,
+                                   read)),
+                       done));
+    if (slots.overMap)
+      return emit(over, mapCell,
+                  hostCall("#MAP_KEYS", {mapCell}, held,
+                           force(held, list, lazyHeldOperand, head)));
+    return emit(over, held, force(held, list, lazyHeldOperand, head));
+  }
+
   /// What an identifier names outside the lazy body it stands in, as the key
   /// of the value captured for it.
   std::string captureKey(const Expr &identifier) const {
@@ -3149,133 +5356,6 @@ private:
       throw std::move(finished.error());
   }
 
-  CellRef emitIndex(const Expr &expression, CellRef output,
-                    CellRef continuation) {
-    using zigzag::vortex::lazyHeldOperand;
-    using zigzag::vortex::lazyHeldResult;
-    const auto held  = temporary();
-    const auto index = temporary();
-    const auto left  = temporary();
-    if (types_.at(expression.children[0].get()) == Scalar::CellList) {
-      const auto item  = temporary();
-      const auto atEnd = temporary();
-      const auto below = temporary();
-      const auto fewer = temporary();
-      const auto head  = mint(OpcodeKind::Nop);
-      spin(head,
-           arithmetic(
-               OpcodeKind::Eq, left, cells_->zero, atEnd,
-               gate(atEnd, copy(output, item, continuation),
-                    arithmetic(OpcodeKind::Sub, left, scalar(std::int64_t{1}),
-                               fewer,
-                               copy(left, fewer,
-                                    nextCell(item, head, cells_->fail))))));
-      const auto &over = *expression.children[0];
-      const auto start = arithmetic(
-          OpcodeKind::Lt, index, cells_->zero, below,
-          gate(below, cells_->fail,
-               copy(left, index,
-                    firstOf(rankHead(over, held), item, head, cells_->fail))));
-      return emitRank(over, held, emit(*expression.children[1], index, start));
-    }
-    const auto list  = temporary();
-    const auto item  = temporary();
-    const auto rest  = temporary();
-    const auto atEnd = temporary();
-    const auto below = temporary();
-    const auto fewer = temporary();
-    const auto take =
-        force(item, output, lazyHeldOperand | lazyHeldResult, continuation);
-    const auto head   = mint(OpcodeKind::Nop);
-    const auto onward = arithmetic(
-        OpcodeKind::Sub, left, scalar(std::int64_t{1}), fewer,
-        copy(left, fewer,
-             follow(item, core_.dims().step, "d.step", rest,
-                    force(rest, list, lazyHeldOperand, head), cells_->fail)));
-    spin(head, firstOf(list, item,
-                       arithmetic(OpcodeKind::Eq, left, cells_->zero, atEnd,
-                                  gate(atEnd, take, onward)),
-                       cells_->fail));
-    const auto start = arithmetic(
-        OpcodeKind::Lt, index, cells_->zero, below,
-        gate(below, cells_->fail,
-             copy(left, index, force(held, list, lazyHeldOperand, head))));
-    return emit(*expression.children[0], held,
-                emit(*expression.children[1], index, start));
-  }
-
-  // `while c do body`: what the body did in one round stands in the next, and a
-  // body that fails fails the loop.
-  CellRef emitWhile(const Expr &expression, CellRef output,
-                    CellRef continuation) {
-    const auto head   = mint(OpcodeKind::Nop);
-    const auto depth  = scalar(std::int64_t{0});
-    const auto choice = mint(OpcodeKind::Choice);
-    bindIn(choice, copy(output, cells_->unit, continuation));
-    spin(choice,
-         emit(*expression.children[0], temporary(),
-              cut(depth, bounded(*expression.children[1], temporary(), head))));
-    const auto readDepth = mint(OpcodeKind::ChoiceDepth);
-    bindOut(readDepth, depth);
-    spin(readDepth, choice);
-    spin(head, readDepth);
-    return jump(head);
-  }
-
-  // `for x in e do body`: the body runs once per element, each time bounded,
-  // so nothing backtracks into an earlier turn and what the body did stands.
-  // An element, and the spine up to it, is evaluated when its turn comes.
-  CellRef emitFor(const Expr &expression, CellRef output,
-                  CellRef continuation) {
-    using zigzag::vortex::lazyHeldOperand;
-    using zigzag::vortex::lazyHeldResult;
-    const auto &over   = *expression.children[0];
-    const auto element = resolved(expression);
-    const auto done    = copy(output, cells_->unit, continuation);
-    const auto head    = mint(OpcodeKind::Nop);
-    if (over.kind == ExprKind::Range) {
-      const auto low  = temporary();
-      const auto high = temporary();
-      const auto at   = temporary();
-      const auto next = temporary();
-      const auto past = temporary();
-      const auto last = temporary();
-      // The step is taken only below the end, so a range up to the largest
-      // Int ends.
-      const auto onward = arithmetic(
-          OpcodeKind::Eq, at, high, last,
-          gate(last, done,
-               arithmetic(OpcodeKind::Add, at, scalar(std::int64_t{1}), next,
-                          copy(at, next, head))));
-      spin(head, copy(element, at,
-                      bounded(*expression.children[1], temporary(), onward)));
-      return emit(*over.children[0], low,
-                  emit(*over.children[1], high,
-                       arithmetic(OpcodeKind::Lt, high, low, past,
-                                  gate(past, done, copy(at, low, head)))));
-    }
-    const auto held = temporary();
-    const auto item = temporary();
-    if (types_.at(&over) == Scalar::CellList) {
-      spin(head, copy(element, item,
-                      bounded(*expression.children[1], temporary(),
-                              nextCell(item, head, done))));
-      return emitRank(over, held,
-                      firstOf(rankHead(over, held), item, head, done));
-    }
-    const auto list = temporary();
-    const auto rest = temporary();
-    const auto onward =
-        follow(item, core_.dims().step, "d.step", rest,
-               force(rest, list, lazyHeldOperand, head), cells_->fail);
-    spin(head,
-         firstOf(list, item,
-                 force(item, element, lazyHeldOperand | lazyHeldResult,
-                       bounded(*expression.children[1], temporary(), onward)),
-                 done));
-    return emit(over, held, force(held, list, lazyHeldOperand, head));
-  }
-
   // A call of a module import's export (OAF-23): a LinkedCall whose holder
   // agentModule links to the binding of the export under the module's
   // dependency, so the call reaches the callee's instance and obeys
@@ -3294,6 +5374,23 @@ private:
     // passes every argument, so the call's own count picks it.
     const auto &target = importOf(callee.text)->forArguments(argCount);
     const auto &link   = target.link;
+    // The ABI may call a value Bool. VAgent has no Bool: a direct one is an
+    // Int 0/1 at this boundary, converted on the way in and on the way out.
+    const auto foreign = foreignSignature(core_, target);
+    std::vector<bool> boolArgument(argCount, false);
+    for (std::size_t i = 0; i < argCount; ++i) {
+      if (target.signature && i < target.signature->parameters.size())
+        boolArgument[i] = target.signature->parameters[i].type.kind ==
+                          abi::SignatureType::Kind::Bool;
+      else if (i < foreign.boolParameters.size())
+        boolArgument[i] = foreign.boolParameters[i];
+    }
+    const bool boolAnswer =
+        target.signature
+            ? target.signature->answer.kind == abi::SignatureType::Kind::Bool
+            : foreign.boolResult;
+    const bool answerAsInt =
+        boolAnswer && types_.at(&expression) == Scalar::Int;
     if (!fragments_->linkSites)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a call of the import '" + std::string(callee.text) +
@@ -3349,6 +5446,15 @@ private:
         });
     const auto received = [&](const CellRef value, const CellRef next) {
       const bool cell = types_.at(&expression) == Scalar::Cell;
+      // A direct foreign Bool answer is an Int here. Force a lazy answer
+      // first, then convert its truth to 1/0.
+      if (answerAsInt) {
+        const auto raw       = lazy && !cell ? temporary() : value;
+        const auto converted = foreignBoolAsInt(raw, output, next);
+        if (raw == value) return converted;
+        return takesFunction ? forceWhole(value, raw, kHeld, converted)
+                             : force(value, raw, kHeld, converted);
+      }
       if (whole || (lazy && !cell))
         return takesFunction ? forceWhole(value, output, kHeld, next)
                              : force(value, output, kHeld, next);
@@ -3371,14 +5477,14 @@ private:
       const auto iterator = temporary();
       const auto item     = temporary();
       const auto present  = temporary();
-      const bool holds =
-          types_.at(&expression) == Scalar::Bool && link.predicate();
+      // A predicate with no argument left open answers once if it holds and
+      // not at all if it does not, so the call fails then: there is no truth
+      // value to hand back (vagent has no Bool).
       const auto next = mint(OpcodeKind::IteratorNext);
       bindIn(next, iterator);
       bindOut(next, item);
       bindOut(next, present);
-      spin(next, holds ? copy(output, present, onward)
-                       : gate(present, received(item, onward), cells_->fail));
+      spin(next, gate(present, received(item, onward), cells_->fail));
       const auto begin = mint(OpcodeKind::StreamBegin);
       bindIn(begin, kept);
       bindOut(begin, iterator);
@@ -3402,11 +5508,30 @@ private:
       bindOut(after, iterator);
       spin(after, next);
     }
+    // A lazy answer may keep an argument after the call, when the cell it was
+    // evaluated into may hold another. A predicate keeps terms, so only one
+    // passed unevaluated needs a cell of its own. A Cell names one already.
+    const auto ownsCell = [&](const std::size_t i) {
+      const Expr *const argument = expression.children[i + 1].get();
+      if (cellPorts[i] || (link.predicate() && isOpenArgument(*argument)) ||
+          passedImports_.contains(argument) ||
+          types_.at(argument) == Scalar::Cell)
+        return false;
+      return lazy || (link.takesLazy(i) &&
+                      (!link.predicate() || passed_.contains(argument)));
+    };
     std::vector<CellRef> argTemps;
+    // The value actually passed: a Bool argument's converted cell, a lazy
+    // argument's owned cell, or the argument's own temporary.
+    std::vector<CellRef> given;
     std::vector<CellRef> actuals;
     for (std::size_t i = 0; i < argCount; ++i) {
       argTemps.push_back(temporary());
-      actuals.push_back(cellPorts[i] ? argTemps.back() : temporary());
+      const auto raw = argTemps.back();
+      const auto value =
+          boolArgument[i] || (!cellPorts[i] && ownsCell(i)) ? temporary() : raw;
+      given.push_back(value);
+      actuals.push_back(cellPorts[i] ? value : temporary());
     }
     const auto call = mint(target.local ? OpcodeKind::InvokeFrame
                                         : OpcodeKind::LinkedCallEach);
@@ -3446,30 +5571,29 @@ private:
     };
     if (streamAnswer) clear(answer);
     if (context) clear(*context);
-    // A lazy answer may keep an argument after the call, when the cell it was
-    // evaluated into may hold another. A predicate keeps terms, so only one
-    // passed unevaluated needs a cell of its own. A Cell names one already.
-    const auto ownsCell = [&](const std::size_t i) {
-      const Expr *const argument = expression.children[i + 1].get();
-      if (cellPorts[i] || (link.predicate() && isOpenArgument(*argument)) ||
-          passedImports_.contains(argument) ||
-          types_.at(argument) == Scalar::Cell)
-        return false;
-      return lazy || (link.takesLazy(i) &&
-                      (!link.predicate() || passed_.contains(argument)));
-    };
     for (std::size_t i = argCount; i-- > 0;) {
       if (cellPorts[i]) continue;
-      const auto kept   = ownsCell(i) ? temporary() : argTemps[i];
       const auto append = mint(OpcodeKind::StreamAppend);
-      bindIn(append, kept);
+      bindIn(append, given[i]);
       bindOut(append, actuals[i]);
       spin(append, tail);
       tail = append;
-      if (kept != argTemps[i])
-        tail = force(argTemps[i], kept,
+      if (boolArgument[i]) {
+        if (ownsCell(i)) {
+          // Evaluate a lazy argument, then convert it before the append.
+          const auto raw = temporary();
+          tail           = intAsForeignBool(raw, given[i], tail);
+          tail           = force(
+              argTemps[i], raw,
+              zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep, tail);
+        } else {
+          tail = intAsForeignBool(argTemps[i], given[i], tail);
+        }
+      } else if (given[i] != argTemps[i]) {
+        tail = force(argTemps[i], given[i],
                      zigzag::vortex::lazyHeldOperand | zigzag::vortex::lazyKeep,
                      tail);
+      }
       clear(actuals[i]);
     }
     if (undone) tail = collect(undone->first, 1, undone->second, tail);
@@ -3482,9 +5606,13 @@ private:
         continue;
       }
       if (!link.predicate() || !isOpenArgument(argument)) {
-        // A list in a cell of its own goes on as it is.
-        tail = ownsCell(i) ? emit(argument, argTemps[i], tail)
-                           : emitActual(argument, argTemps[i], tail);
+        // A list in a cell of its own goes on as it is. A Bool argument goes
+        // through its Int-to-Bool conversion before the call.
+        CellRef next = tail;
+        if (boolArgument[i] && cellPorts[i])
+          next = intAsForeignBool(argTemps[i], given[i], next);
+        tail = ownsCell(i) ? emit(argument, argTemps[i], next)
+                           : emitActual(argument, argTemps[i], next);
         continue;
       }
       const auto open = mint(OpcodeKind::MakeVar);
@@ -3493,6 +5621,312 @@ private:
       tail = open;
     }
     return tail;
+  }
+
+  CellRef emitBuiltinCall(const Expr &expression, CellRef output,
+                          CellRef continuation) {
+    const auto &callee = *expression.children.front();
+    const auto name    = callee.text;
+
+    if (name == "head_of") {
+      return emit(*expression.children[1], output, continuation);
+    }
+
+    if (name == "program") {
+      std::optional<CellRef> rootCell;
+      if (const auto found = bindings_.find("program");
+          found != bindings_.end()) {
+        rootCell = zigzag::present(found->second.cell);
+      } else if (fragments_ && fragments_->bindings) {
+        if (const auto it = fragments_->bindings->find("program");
+            it != fragments_->bindings->end()) {
+          rootCell = zigzag::present(it->second.cell);
+        }
+      }
+      if (!rootCell) rootCell = reference(core_.home());
+      return copy(output, *rootCell, continuation);
+    }
+
+    if (name == "agent_cell") {
+      std::optional<CellRef> agCell;
+      if (const auto found = bindings_.find("agent_cell");
+          found != bindings_.end()) {
+        agCell = zigzag::present(found->second.cell);
+      } else if (const auto found = bindings_.find("$agent");
+                 found != bindings_.end()) {
+        agCell = zigzag::present(found->second.cell);
+      } else if (fragments_ && fragments_->bindings) {
+        if (const auto it = fragments_->bindings->find("agent_cell");
+            it != fragments_->bindings->end()) {
+          agCell = zigzag::present(it->second.cell);
+        } else if (const auto it = fragments_->bindings->find("$agent");
+                   it != fragments_->bindings->end()) {
+          agCell = zigzag::present(it->second.cell);
+        }
+      }
+      if (!agCell) agCell = reference(core_.home());
+      return copy(output, *agCell, continuation);
+    }
+
+    if (name == "boot_writer" || name == "boot_linker") {
+      auto boot = ensureBootstrapPair(core_, vm_, core_.home());
+      if (!boot)
+        refuse(expression, DiagnosticCode::InvalidDeclaration, boot.error());
+      const CellRef head = name == "boot_writer" ? boot->writer : boot->linker;
+      return copy(output, reference(head), continuation);
+    }
+
+    if (name == "make_cell") {
+      const auto valSlot = temporary();
+      const auto fresh   = temporary();
+      const auto newOp   = mint(OpcodeKind::New);
+      bindIn(newOp, core_.home());
+      bindIn(newOp, dimOperand(core_.dims().step, "d.step"));
+      bindIn(newOp, cells_->zero);
+      bindIn(newOp, literalCell(true));
+      bindOut(newOp, fresh);
+
+      const auto writeOp = mint(OpcodeKind::Value);
+      bindIn(writeOp, fresh);
+      bindIn(writeOp, cells_->zero);
+      bindIn(writeOp, cells_->minusOne);
+      bindIn(writeOp, valSlot);
+      bindOut(writeOp, temporary());
+
+      spin(newOp, writeOp);
+      spin(writeOp, jump(copy(output, reference(fresh), continuation)));
+      return emit(*expression.children[1], valSlot, newOp);
+    }
+
+    // 1-in / 1-out builtins
+    if (name == "str_len" || name == "int_to_str" || name == "str_to_int" ||
+        name == "abs" || name == "trim" || name == "to_lower" ||
+        name == "to_upper") {
+      OpcodeKind kind = OpcodeKind::StrLen;
+      if (name == "str_len")
+        kind = OpcodeKind::StrLen;
+      else if (name == "int_to_str")
+        kind = OpcodeKind::IntToStr;
+      else if (name == "str_to_int")
+        kind = OpcodeKind::StrToInt;
+      else if (name == "abs")
+        kind = OpcodeKind::Abs;
+      else if (name == "trim")
+        kind = OpcodeKind::Trim;
+      else if (name == "to_lower")
+        kind = OpcodeKind::ToLower;
+      else if (name == "to_upper")
+        kind = OpcodeKind::ToUpper;
+
+      const auto arg0 = temporary();
+      const auto op   = unaryOp(kind, arg0, output, continuation);
+      return emit(*expression.children[1], arg0, op);
+    }
+
+    // `byte_at(s, i)` is the P12 0-based primitive — `none` outside
+    // [0, size) — while the VM's ByteAt op is 1-based and reads negative
+    // indices from the end. The lowering bridges: the index is clamped
+    // below at -1 so every negative lands on the op's own bounds failure
+    // (the scalar subset's `none`), then shifted +1 into the op's
+    // 1-based domain.
+    if (name == "byte_at") {
+      const auto strCell = temporary();
+      const auto idxCell = temporary();
+      const auto floor   = temporary();
+      const auto adjCell = temporary();
+      const auto op  = arithmetic(OpcodeKind::ByteAt, strCell, adjCell, output,
+                                  continuation);
+      const auto inc = arithmetic(OpcodeKind::Add, floor,
+                                  scalar(std::int64_t{1}), adjCell, op);
+      const auto clamped = arithmetic(OpcodeKind::Max, idxCell,
+                                      scalar(std::int64_t{-1}), floor, inc);
+      return emit(*expression.children[1], strCell,
+                  emit(*expression.children[2], idxCell, clamped));
+    }
+
+    // 2-in / 1-out builtins
+    if (name == "min" || name == "max") {
+      OpcodeKind kind = OpcodeKind::Min;
+      if (name == "min")
+        kind = OpcodeKind::Min;
+      else if (name == "max")
+        kind = OpcodeKind::Max;
+
+      const auto arg0 = temporary();
+      const auto arg1 = temporary();
+      const auto op   = arithmetic(kind, arg0, arg1, output, continuation);
+      return emit(*expression.children[1], arg0,
+                  emit(*expression.children[2], arg1, op));
+    }
+
+    // `str_slice(s, start, end)` is the 0-based end-exclusive slice the
+    // stdlib lexer/parser are written against (`str_slice(src, p, len)`
+    // is the tail, `str_slice(rest, 0, 1)` the head); the VM's StrSlice
+    // is a 1-based closed interval, so `start` shifts +1 while `end`
+    // passes through — [s,e) ≡ [s+1,e]. Negative endpoints keep the op's
+    // from-end convention; the spec's "clamped" edge behavior is a
+    // subset gap.
+    if (name == "str_slice") {
+      const auto strCell   = temporary();
+      const auto startCell = temporary();
+      const auto endCell   = temporary();
+      const auto adjStart  = temporary();
+      const auto op        = ternaryOp(OpcodeKind::StrSlice, strCell, adjStart,
+                                       endCell, output, continuation);
+      const auto inc       = arithmetic(OpcodeKind::Add, startCell,
+                                        scalar(std::int64_t{1}), adjStart, op);
+      return emit(*expression.children[1], strCell,
+                  emit(*expression.children[2], startCell,
+                       emit(*expression.children[3], endCell, inc)));
+    }
+
+    // 3-in / 1-out builtins
+    if (name == "clamp") {
+      const auto arg0 = temporary();
+      const auto arg1 = temporary();
+      const auto arg2 = temporary();
+      const auto op =
+          ternaryOp(OpcodeKind::Clamp, arg0, arg1, arg2, output, continuation);
+      return emit(*expression.children[1], arg0,
+                  emit(*expression.children[2], arg1,
+                       emit(*expression.children[3], arg2, op)));
+    }
+
+    if (name == "tab" || name == "move") {
+      const auto arg0 = temporary();
+      const auto op =
+          mint(name == "tab" ? OpcodeKind::ScanTab : OpcodeKind::ScanMove);
+      bindIn(op, arg0);
+      bindIn(op, cells_->fail);
+      bindOut(op, output);
+      spin(op, jump(continuation));
+      return emit(*expression.children[1], arg0, op);
+    }
+
+    if (name == "match" || name == "many" || name == "upto" || name == "any" ||
+        name == "find") {
+      OpcodeKind kind = OpcodeKind::ScanMatch;
+      if (name == "match")
+        kind = OpcodeKind::ScanMatch;
+      else if (name == "many")
+        kind = OpcodeKind::ScanMany;
+      else if (name == "upto")
+        kind = OpcodeKind::ScanUpto;
+      else if (name == "any")
+        kind = OpcodeKind::ScanAny;
+      else if (name == "find")
+        kind = OpcodeKind::ScanFind;
+
+      const auto arg0 = temporary();
+      const auto op   = mint(kind);
+      bindIn(op, arg0);
+      bindIn(op, cells_->fail);
+      bindOut(op, output);
+      spin(op, jump(continuation));
+      return emit(*expression.children[1], arg0, op);
+    }
+
+    if (name == "pos") {
+      const auto op = mint(OpcodeKind::ScanPos);
+      if (expression.children.size() > 1) {
+        const auto arg0 = temporary();
+        bindIn(op, arg0);
+        bindIn(op, cells_->fail);
+        bindOut(op, output);
+        spin(op, jump(continuation));
+        return emit(*expression.children[1], arg0, op);
+      }
+      bindIn(op, cells_->fail);
+      bindOut(op, output);
+      spin(op, jump(continuation));
+      return op;
+    }
+
+    if (name == "subject") {
+      const auto op = mint(OpcodeKind::ScanSubject);
+      bindIn(op, cells_->fail);
+      bindOut(op, output);
+      spin(op, jump(continuation));
+      return op;
+    }
+
+    return jump(cells_->fail);
+  }
+
+  // The absence marker a `none` assignment stores. Cached per emitter so
+  // every `none` literal shares the one cell.
+  CellRef absentCell() {
+    if (!absent_) absent_ = literalCell(CellValue{zigzag::vortex::Absent{}});
+    return *absent_;
+  }
+
+  // Copy `value` to `output` and go on, or fail when it holds the absence
+  // marker: how a read of a place that may be empty lowers.
+  CellRef presentOrFail(CellRef value, CellRef output, CellRef continuation) {
+    const auto empty = temporary();
+    return unaryOp(
+        OpcodeKind::IsAbsent, value, empty,
+        gate(empty, cells_->fail, copy(output, value, continuation)));
+  }
+
+  // `Map{k: v, …}` — build through std:map:create then one #MAP_SET per
+  // pair, threading the root cell. The marks operand (P39) is a bitmask
+  // over the *emitted* channel: bit 0 set when the key operand is a Cell
+  // ref, bit 1 when the value operand is — computed from each child's
+  // Scalar, never the declared source type.
+  CellRef emitMapLiteral(const Expr &expression, CellRef output,
+                         CellRef continuation) {
+    const std::size_t pairs = expression.children.size() / 2;
+    // One temp per child, in source order (key0,val0,key1,val1,…); the
+    // operand emits fill them left-to-right before the create/set chain.
+    std::vector<CellRef> temps(expression.children.size());
+    for (auto &t : temps) t = temporary();
+    const auto root = temporary();
+    // Build the tail first (continuation-passing): copy the root's rendered
+    // int64(mapRoot) ref out — `root` is a temp *holding* the ref, so the
+    // source is `root` itself, never `reference(root)` (which would point
+    // at the temp, not the map). Then the set chain in reverse so set_0
+    // is the chain head.
+    CellRef tail = copy(output, root, continuation);
+    for (std::size_t i = pairs; i-- > 0;) {
+      const auto marks = scalar(std::int64_t{
+          (payloadMayBeCellRef(expression.children[i * 2].get())
+               ? xanadu::mapSetMarkKey
+               : 0) |
+          (payloadMayBeCellRef(expression.children[i * 2 + 1].get())
+               ? xanadu::mapSetMarkValue
+               : 0)});
+      tail = hostCall("#MAP_SET", {root, temps[i * 2], temps[i * 2 + 1], marks},
+                      root, tail);
+    }
+    // `tail` is now set_0 (the chain head); #MAP_CREATE feeds it.
+    const auto create = hostCall("#MAP_CREATE", {}, root, tail);
+    // Emit the operands left-to-right into their temps, ending at create.
+    CellRef entry = create;
+    for (std::size_t i = temps.size(); i-- > 0;)
+      entry = emit(*expression.children[i], temps[i], entry);
+    return entry;
+  }
+
+  // `(a, b, …)` and a `[Cell]` literal: materialize the elements as a
+  // +d.grab/+d.step rank under a fresh head cell; the value is the head
+  // ref. Element temps hold the values at run time. A list of anything else is
+  // a term (emitListLiteral).
+  CellRef emitSequence(const Expr &expression, CellRef output,
+                       CellRef continuation) {
+    const std::size_t n = expression.children.size();
+    std::vector<CellRef> temps(n);
+    for (auto &t : temps) t = temporary();
+    const auto head = own(core_.arena().makeCell());
+    // Link head → temp0 (+d.grab) → temp1… (+d.step) statically; the
+    // temps are filled by the operand emits before the copy runs.
+    std::vector<CellRef> elements(temps.begin(), temps.end());
+    materialize(head, elements);
+    const auto tail = copy(output, reference(head), continuation);
+    CellRef entry   = tail;
+    for (std::size_t i = n; i-- > 0;)
+      entry = emit(*expression.children[i], temps[i], entry);
+    return entry;
   }
 
   // The callsite label for +d.refs name-records — the fragment's own
@@ -3572,6 +6006,13 @@ private:
   std::vector<PendingFunction> ownFunctions_;
   std::vector<CellRef> localCells_;
   std::unordered_map<const Expr *, std::size_t> localReferences_;
+  // `for x in list` / `for (k, v) in map` — the For node → its loop
+  // bindings' localCells_ indices plus whether the iterable is a Map
+  // (keys via #MAP_KEYS, values via #MAP_GET) rather than a bare rank.
+  // Recorded in preflight once the element/key/value types are known so
+  // emit can write each fetched item into the same slots the body's
+  // names resolve to.
+  std::unordered_map<const Expr *, ForSlots> forBindings_;
   // §5.3's per-literal in-scope local snapshot — preflight's scopes_
   // is popped by emit, so each code"…" records its visible locals for
   // frameBindings to materialize into the env-join overlay.
@@ -3582,6 +6023,15 @@ private:
   // manifest-carrying entries at emit time.
   std::unordered_map<const Expr *, std::map<std::string, Local, std::less<>>>
       staticCaptures_;
+  // §5.2's spine-let frame state — set only when this body is one +d.step
+  // scalar segment. `spineExportDepth_` is the scopes_.size() a top-level
+  // `let` binds at (params scope + body-Block scope); lets recorded in
+  // pendingSpineExports_ export name→{cell,type} into spine_->bindings at
+  // emitFragmentBody's end so later segments resolve them.
+  const SpineFrame *spine_{nullptr};
+  bool spineExportArmed_{false};
+  std::size_t spineExportDepth_{0};
+  std::map<std::string, Local, std::less<>> pendingSpineExports_;
   std::unordered_map<const Expr *, CellRef> externalReferences_;
   std::size_t nodeCount_{0};
   std::unordered_set<const Expr *> discarded_;
@@ -3606,6 +6056,22 @@ private:
   // Every cell this Emitter minted — the internal/external referent
   // discriminator (map membership) the recipe replay keys on.
   std::unordered_set<CellRef> own_;
+  // Every temporary() cell this fragment emission has minted so far, in
+  // mint order. localCells_ entries mint through temporary() too, so the
+  // vector is the fragment's whole mutable working set — the caller-save
+  // set §5.2's RunCall sites spill onto the per-invocation vars chain.
+  std::vector<CellRef> temps_;
+  // Per-op operand reads and control edges, recorded as the chain is built
+  // so spillSet can ask what the code after a call still reads.
+  std::unordered_map<CellRef, std::vector<CellRef>> opReads_, opEdges_;
+  std::unordered_map<CellRef, CellRef> opSucc_, refTargets_;
+  std::unordered_map<CellRef, std::vector<CellRef>> opWrites_;
+  std::unordered_set<CellRef> ops_, valueOps_, terminalOps_, pinned_;
+  mutable std::unordered_map<CellRef, std::unordered_set<CellRef>> liveInto_;
+  mutable std::unordered_set<CellRef> visiting_;
+  // Monotonic callsite id for caller-save binding names — keeps sibling
+  // and nested calls' spills from aliasing on the vars chain.
+  std::size_t saveSite_{0};
   // The live bookkeeping accumulator while a fragment body emits; null
   // on a statement image — statements record no recipe.
   FragmentBody *body_{nullptr};
@@ -3640,6 +6106,11 @@ private:
   // scalar arm keeps Cell while the descriptor and callsite types
   // carry Code<T>/T.
   std::unordered_map<const Expr *, Type> resultTypes_;
+  // Identifier reads of a place that may be empty (a `var` or `let`
+  // initialised to none): emit gates each on IsAbsent.
+  std::unordered_set<const Expr *> emptiableReads_;
+  // The cached absence marker cell (absentCell).
+  std::optional<CellRef> absent_;
 };
 
 } // namespace
@@ -3668,7 +6139,8 @@ Compiler::compileFragmentBody(const FragmentBodyRequest &request) {
                   limits_, request.fragments, this,
                   /*recordOps=*/true);
   return emitter.compileFragment(*request.body, request.parameters, request.use,
-                                 request.ownerFields, request.capFieldNames);
+                                 request.ownerFields, request.capFieldNames,
+                                 request.condition, request.spine);
 }
 
 std::expected<Compiler::ReachedCells, std::string>
@@ -3877,7 +6349,10 @@ Compiler::drainStatics(FragmentContext &context) {
   const auto manifest = [&](const CellValue &value) {
     return zigzag::vortex::makeValueCell(core_.arena(), value);
   };
-  const auto drain = [&](this auto &&self, std::size_t i) -> void {
+  // Recursion through a self parameter rather than C++23's `this auto`:
+  // GCC 15 rejects `this` inside an explicit-object lambda, and crashes
+  // (internal compiler error) when it is routed around that.
+  const auto drain = [&](const auto &self, std::size_t i) -> void {
     if (folded[i] || draining[i]) return;
     draining[i]        = true; // before resolving — guards init cycles
     const auto &record = pending[i];
@@ -3891,7 +6366,7 @@ Compiler::drainStatics(FragmentContext &context) {
       } else {
         const auto *init = std::get<const Expr *>(entry.manifest);
         if (const auto dep = indexOf.find(init); dep != indexOf.end()) {
-          self(dep->second);
+          self(self, dep->second);
           cell = folded[dep->second];
         }
         // The init has no pending record when its eval refused — the
@@ -3923,7 +6398,7 @@ Compiler::drainStatics(FragmentContext &context) {
     }
     folded[i] = *value;
   };
-  for (std::size_t i = 0; i < pending.size(); ++i) drain(i);
+  for (std::size_t i = 0; i < pending.size(); ++i) drain(drain, i);
   if (!errors.empty()) return std::unexpected(std::move(errors));
   return {};
 }

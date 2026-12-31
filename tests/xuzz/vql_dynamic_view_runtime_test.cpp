@@ -272,7 +272,8 @@ TEST_F(VQLDynamicViewRuntimeTest, AViewOverAnOlderSourceReleasesTheProgram) {
   engine.setVariable("v", *first);
   const auto read = executor.execute("$v/+d.1/value()");
   ASSERT_TRUE(read) << read.error().message;
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   ASSERT_EQ(read->size(), 2u);
   EXPECT_EQ(arena.textOf(read->front()), "high");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -298,7 +299,8 @@ TEST_F(VQLDynamicViewRuntimeTest,
       executor.execute("##/+d.priority/count(){ d.1 <=> d.priority }");
   ASSERT_TRUE(made) << made.error().message;
   ASSERT_EQ(made->size(), 1u);
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   engine.setVariable("v", *made);
   EXPECT_TRUE(arena.contains(made->front()));
   EXPECT_TRUE(engine.execute("$v/+d.1/value()").empty());
@@ -314,7 +316,8 @@ TEST_F(VQLDynamicViewRuntimeTest, SteppingAStoredViewWritesNoOlderCell) {
   ASSERT_TRUE(read) << read.error().message;
   // An older-cell write retains the program with this reason; there is none,
   // so the source gained no handles rank, no marker and no link of any kind.
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   EXPECT_EQ(footprint(), before);
   EXPECT_FALSE(arena.linkedMinting(source,
                                    engine.resolveDimension("d.vortex.view"),
@@ -385,7 +388,8 @@ TEST_F(VQLDynamicViewRuntimeTest, ManyHandlesOverAProgramMintedViewSettle) {
   const auto handles = executor.execute("##{ d.1 <=> d.many }/+d.1");
   ASSERT_TRUE(handles) << handles.error().message;
   ASSERT_EQ(handles->size(), static_cast<std::size_t>(reached));
-  EXPECT_FALSE(executor.programRetainedBecause());
+  EXPECT_FALSE(executor.programRetainedBecause())
+      << executor.programRetainedBecause().value_or("");
   engine.setVariable("h", *handles);
   // Each handle kept its view: the second step reads one cell further on.
   EXPECT_EQ(engine.execute("$h/+d.1/value()").size(),

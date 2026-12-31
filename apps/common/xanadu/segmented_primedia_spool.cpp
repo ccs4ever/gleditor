@@ -1,6 +1,7 @@
 #include "segmented_primedia_spool.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <stdexcept>
@@ -9,12 +10,64 @@
 #include <utility>
 
 #ifdef _WIN32
-#include <io.h> // _commit
+#include <io.h> // _commit, _get_osfhandle
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 
 namespace xanadu {
 
 namespace {
+
+// pread and pwrite: reads and writes at a stated offset, which leave the
+// descriptor's own offset alone for anybody else using it. MinGW has
+// neither; ReadFile and WriteFile given the offset in an OVERLAPPED do the
+// same thing on Windows.
+std::ptrdiff_t readAt(int fd, void *buffer, std::size_t size,
+                      std::uint64_t offset) {
+#ifdef _WIN32
+  OVERLAPPED at{};
+  at.Offset     = static_cast<DWORD>(offset);
+  at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+  DWORD done{};
+  const auto chunk = static_cast<DWORD>(
+      std::min<std::size_t>(size, std::numeric_limits<DWORD>::max()));
+  if (!::ReadFile(reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), buffer, chunk,
+                  &done, &at))
+    return ::GetLastError() == ERROR_HANDLE_EOF ? 0 : -1;
+  return static_cast<std::ptrdiff_t>(done);
+#else
+  return ::pread(fd, buffer, size, static_cast<off_t>(offset));
+#endif
+}
+
+std::ptrdiff_t writeAt(int fd, const void *buffer, std::size_t size,
+                       std::uint64_t offset) {
+#ifdef _WIN32
+  OVERLAPPED at{};
+  at.Offset     = static_cast<DWORD>(offset);
+  at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+  DWORD done{};
+  const auto chunk = static_cast<DWORD>(
+      std::min<std::size_t>(size, std::numeric_limits<DWORD>::max()));
+  if (!::WriteFile(reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), buffer,
+                   chunk, &done, &at))
+    return -1;
+  return static_cast<std::ptrdiff_t>(done);
+#else
+  return ::pwrite(fd, buffer, size, static_cast<off_t>(offset));
+#endif
+}
+
 constexpr std::size_t defaultPrimediaReservation =
     512UZ * 1024 * 1024; // 512 MB
 
@@ -32,7 +85,7 @@ SegmentedPrimediaSpool::SegmentedPrimediaSpool() {
   arena.reserve(defaultPrimediaReservation);
 }
 
-SegmentedPrimediaSpool::~SegmentedPrimediaSpool() { clear(); }
+SegmentedPrimediaSpool::~SegmentedPrimediaSpool() { reset(); }
 
 SegmentedPrimediaSpool::SegmentedPrimediaSpool(
     SegmentedPrimediaSpool &&other) noexcept
@@ -47,14 +100,16 @@ SegmentedPrimediaSpool::SegmentedPrimediaSpool(
   other.totalBytes.store(0, std::memory_order_relaxed);
   other.committedBytes = 0;
   other.activeFd.reset();
+  other.activePath.clear();
   other.activeStart  = 0;
   other.flushedBytes = 0;
+  other.readOnly     = false;
 }
 
 SegmentedPrimediaSpool &
 SegmentedPrimediaSpool::operator=(SegmentedPrimediaSpool &&other) noexcept {
   if (this != &other) {
-    clear();
+    reset();
     arena       = std::move(other.arena);
     segmentList = std::move(other.segmentList);
     totalBytes.store(other.totalBytes.load(std::memory_order_relaxed),
@@ -68,8 +123,10 @@ SegmentedPrimediaSpool::operator=(SegmentedPrimediaSpool &&other) noexcept {
     other.totalBytes.store(0, std::memory_order_relaxed);
     other.committedBytes = 0;
     other.activeFd.reset();
+    other.activePath.clear();
     other.activeStart  = 0;
     other.flushedBytes = 0;
+    other.readOnly     = false;
   }
   return *this;
 }
@@ -95,7 +152,11 @@ bool SegmentedPrimediaSpool::ensureCommitted(const std::size_t requiredBytes) {
   return true;
 }
 
-PrimediaSpan SegmentedPrimediaSpool::append(const std::string_view bytes) {
+SpoolResult<PrimediaSpan>
+SegmentedPrimediaSpool::append(const std::string_view bytes) {
+  if (readOnly) {
+    return std::unexpected(SpoolRefusal::ReadOnly);
+  }
   // Relaxed: an appender is the only writer, so it is reading back what it
   // itself published and needs no ordering to see it.
   const auto start = totalBytes.load(std::memory_order_relaxed);
@@ -158,9 +219,17 @@ std::string_view SegmentedPrimediaSpool::bytes() const {
           static_cast<std::size_t>(published)};
 }
 
-void SegmentedPrimediaSpool::adopt(const std::string_view data) {
-  clear();
-  append(data);
+SpoolResult<SegmentedPrimediaSpool *>
+SegmentedPrimediaSpool::adopt(const std::string_view data) {
+  if (readOnly) {
+    return std::unexpected(SpoolRefusal::ReadOnly);
+  }
+  reset();
+  auto appended = append(data);
+  if (!appended) {
+    return std::unexpected(appended.error());
+  }
+  return this;
 }
 
 bool SegmentedPrimediaSpool::addSealedSegment(
@@ -218,26 +287,26 @@ bool SegmentedPrimediaSpool::addSealedSegment(
 }
 
 bool SegmentedPrimediaSpool::openActiveSegment(
-    const std::filesystem::path &path) {
+    const std::filesystem::path &path, const bool requestedReadOnly) {
   if (activeFd.has_value()) {
     ::close(*activeFd);
     activeFd.reset();
   }
+  readOnly   = false;
   activePath = path.string();
-  activeFd   = openDescriptor(activePath.c_str(), O_RDWR | O_CREAT, 0644);
-  if (!activeFd) {
-    // A permascroll that can be read but not appended to: a checked-in fixture
-    // in a read-only checkout, or another user's scroll. Reading one is a
-    // reasonable thing to want -- it is what makes the document open at all --
-    // so this opens it rather than refusing, and flush() below writes nothing
-    // because nothing can be appended without a writable arena either.
+  readOnly   = false;
+  if (requestedReadOnly) {
     activeFd = openDescriptor(activePath.c_str(), O_RDONLY);
     readOnly = activeFd.has_value();
-    if (!activeFd) {
-      return false;
-    }
   } else {
-    readOnly = false;
+    activeFd = openDescriptor(activePath.c_str(), O_RDWR | O_CREAT, 0644);
+    if (!activeFd && (errno == EACCES || errno == EROFS || errno == EPERM)) {
+      activeFd = openDescriptor(activePath.c_str(), O_RDONLY);
+      readOnly = activeFd.has_value();
+    }
+  }
+  if (!activeFd) {
+    return false;
   }
 
   // Whatever the file already holds is primedia this spool has recorded
@@ -251,6 +320,7 @@ bool SegmentedPrimediaSpool::openActiveSegment(
   if (::fstat(*activeFd, &st) < 0) {
     ::close(*activeFd);
     activeFd.reset();
+    readOnly = false;
     return false;
   }
   if (st.st_size > 0) {
@@ -258,15 +328,17 @@ bool SegmentedPrimediaSpool::openActiveSegment(
     if (!ensureCommitted(activeStart + have)) {
       ::close(*activeFd);
       activeFd.reset();
+      readOnly = false;
       return false;
     }
     std::size_t got = 0;
     while (got < have) {
-      const auto n = ::pread(*activeFd, arena.base() + activeStart + got,
-                             have - got, static_cast<off_t>(got));
+      const auto n =
+          readAt(*activeFd, arena.base() + activeStart + got, have - got, got);
       if (n <= 0) {
         ::close(*activeFd);
         activeFd.reset();
+        readOnly = false;
         return false;
       }
       got += static_cast<std::size_t>(n);
@@ -299,8 +371,8 @@ bool SegmentedPrimediaSpool::refreshActiveSegment() {
   std::size_t got = 0;
   while (got < newBytes) {
     const auto n =
-        ::pread(*activeFd, arena.base() + activeStart + currentLoaded + got,
-                newBytes - got, static_cast<off_t>(currentLoaded + got));
+        readAt(*activeFd, arena.base() + activeStart + currentLoaded + got,
+               newBytes - got, currentLoaded + got);
     if (n <= 0) {
       break;
     }
@@ -314,7 +386,9 @@ bool SegmentedPrimediaSpool::refreshActiveSegment() {
 
 bool SegmentedPrimediaSpool::sealActive(
     const std::filesystem::path &newActivePath) {
-  flush();
+  if (readOnly || !flush()) {
+    return false;
+  }
   if (activeFd.has_value()) {
     ::close(*activeFd);
     activeFd.reset();
@@ -338,6 +412,9 @@ bool SegmentedPrimediaSpool::sealActive(
 }
 
 bool SegmentedPrimediaSpool::flush() {
+  if (readOnly) {
+    return false;
+  }
   // Acquire, so that a flush from a thread other than the appender writes out
   // every byte that appender had published rather than a prefix of them.
   const auto published = totalBytes.load(std::memory_order_acquire);
@@ -349,13 +426,13 @@ bool SegmentedPrimediaSpool::flush() {
     // that followed it synced a file no byte had ever been written to.
     arena.flush(arena.base(), static_cast<std::size_t>(published));
   }
-  if (!activeFd || activePath.empty() || readOnly) {
+  if (!activeFd || activePath.empty()) {
     return true;
   }
   while (flushedBytes < published) {
     const auto pending = static_cast<std::size_t>(published - flushedBytes);
-    const auto n = ::pwrite(*activeFd, arena.base() + flushedBytes, pending,
-                            static_cast<off_t>(flushedBytes - activeStart));
+    const auto n = writeAt(*activeFd, arena.base() + flushedBytes, pending,
+                           flushedBytes - activeStart);
     if (n <= 0) {
       return false;
     }
@@ -371,7 +448,15 @@ bool SegmentedPrimediaSpool::flush() {
   return true;
 }
 
-void SegmentedPrimediaSpool::clear() {
+SpoolResult<SegmentedPrimediaSpool *> SegmentedPrimediaSpool::clear() {
+  if (readOnly) {
+    return std::unexpected(SpoolRefusal::ReadOnly);
+  }
+  reset();
+  return this;
+}
+
+void SegmentedPrimediaSpool::reset() {
   if (activeFd.has_value()) {
     ::close(*activeFd);
     activeFd.reset();

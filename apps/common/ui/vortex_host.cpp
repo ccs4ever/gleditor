@@ -26,6 +26,7 @@
 
 #include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/session_container.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -276,14 +277,12 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   if (macroIt != macroRegistry_.end()) {
     auto target = navigatePath(macroIt->second, focusCell);
     if (target.has_value()) {
-      if (const auto cell = gleditor::fromSentinel<zigzag::noCell>(*target)) {
-        newFocusOut = *cell;
-        return true;
-      }
+      newFocusOut = target;
+      return true;
     }
     auto res = executeScript(macroIt->second, focusCell);
     if (res.success && !res.affectedCells.empty()) {
-      newFocusOut = gleditor::fromSentinel<noCell>(res.affectedCells.back());
+      newFocusOut = zigzag::present(res.affectedCells.back());
     }
     return res.success;
   }
@@ -293,8 +292,7 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     customIt = customActionRoutines_.find(std::string(canonical));
   }
   if (customIt != customActionRoutines_.end()) {
-    if (const auto routineCell =
-            gleditor::fromSentinel<zigzag::noCell>(customIt->second)) {
+    if (const auto routineCell = zigzag::present(customIt->second)) {
       CellRef cursor = primary_.vm.spawnCursor(*routineCell, actionName);
       if (const auto ran = primary_.vm.run(cursor, 1000); !ran.success) {
         GLEDITOR_LOG_WARN("vortex.host", "action {} failed: {}", actionName,
@@ -310,7 +308,7 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   }
 
   if (actionName == "jump-home" || canonical == "std:nav/jump_home") {
-    newFocusOut = gleditor::fromSentinel<noCell>(primary_.core.home());
+    newFocusOut = zigzag::present(primary_.core.home());
     return true;
   }
 
@@ -415,9 +413,15 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     newFocusOut = runCellEdit("duplicate", {focusedCell});
     if (boundStore_ && newFocusOut && zigzag::isEphemeral(*newFocusOut)) {
       zigzag::PromotionBudget budget{.maxOps = 1000};
+      // P39: marked Int64 payloads name cells only the relocation
+      // manifest reaches — harvest their referents as roots and restate
+      // each payload at its persistent twin, as every other promote
+      // boundary does.
+      const auto extraRoots =
+          xanadu::harvestRelocationTargetsFor(primary_.arena, *newFocusOut);
       auto promoted =
           zigzag::promote(*boundStore_, boundStore_->primaryCurrentVersion(),
-                          primary_.arena, *newFocusOut, budget);
+                          primary_.arena, *newFocusOut, budget, extraRoots);
       if (!promoted || promoted->cells.empty()) {
         GLEDITOR_LOG_WARN("vortex.edit",
                           "duplicate promotion refused for arena cell {}: {}",
@@ -427,6 +431,8 @@ bool VortexHost::dispatchAction(std::string_view actionName,
         newFocusOut = std::nullopt;
         return false;
       }
+      promoted->version = xanadu::restateMarkedSlots(
+          *boundStore_, promoted->version, primary_.arena, *promoted);
       boundStore_->repointCurrentVersion(promoted->version);
       // promote() lists newly minted cells in discovery order, root first.
       newFocusOut = promoted->cells.front();
@@ -527,7 +533,7 @@ VortexHost::callRoutine(const std::string_view action,
   // reports it instead.
   std::expected<std::vector<CellValue>, HostRoutineRefusal> ran;
   try {
-    ran = primary_.stdlib.runHostRoutine(*entry);
+    ran = primary_.stdlib.runHostRoutine(*entry, args);
   } catch (const std::exception &error) {
     return std::unexpected(std::string{action} + ": " + error.what());
   }
@@ -851,7 +857,7 @@ VortexHost::cloneSymbolToChain(std::string_view symbolPath,
   // spelled like one never was.
   if (const auto row = opcodeInfoLabelled(symbolPath)) {
     const CellRef op = primary_.vm.mintOpcode(row->kind, symbolPath);
-    if (targetCell != noCell && primary_.arena.contains(targetCell)) {
+    if (primary_.arena.contains(targetCell)) {
       primary_.core.setLink(targetCell, primary_.core.dims().step,
                             DimVector::POS, op);
     }
@@ -871,7 +877,7 @@ xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
     return result;
   }
 
-  if (targetCell != noCell && primary_.arena.contains(targetCell)) {
+  if (primary_.arena.contains(targetCell)) {
     const DimRef dim = resolveDimRef(attachDimension);
     primary_.core.setLink(targetCell, dim, dir, *result.entryOpcode);
   }
@@ -910,10 +916,9 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
                                     std::string_view attachDimension,
                                     DimVector dir, xanadu::Store &store,
                                     const xanadu::MicroversionId &parent) {
-  if (entryOpcode == noCell || !primary_.arena.contains(entryOpcode)) {
-    return std::unexpected(MissingEntryOpcode{
-        .entry = entryOpcode == noCell ? std::nullopt
-                                       : std::optional<CellRef>{entryOpcode}});
+  if (!primary_.arena.contains(entryOpcode)) {
+    return std::unexpected(
+        MissingEntryOpcode{.entry = zigzag::present(entryOpcode)});
   }
 
   // An operand slot is a reference cell naming its operand, which no link
@@ -956,7 +961,7 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
     return std::unexpected(promoted.error());
   }
   if (promoted->cells.empty()) return std::unexpected(NothingPromoted{});
-  if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {
+  if (zigzag::present(persistentTarget)) {
     auto manifold     = store.rebuildManifold(promoted->version);
     const auto attach = zigzag::DimensionRegistry::instance().getOrCreate(
         store, promoted->version, manifold, attachDimension);
@@ -1091,8 +1096,10 @@ VortexHost::navigatePath(std::string_view pathExpr,
       return std::nullopt;
     }
     const auto &results = *execution;
-    if (!results.empty() && results.front() != noCell) {
-      return results.front();
+    if (!results.empty()) {
+      if (const auto first = zigzag::present(results.front())) {
+        return first;
+      }
     }
   } catch (const std::exception &err) {
     std::cerr << "VortexHost::navigatePath error: " << err.what() << "\n";

@@ -84,6 +84,22 @@ inline constexpr std::array kValidatableKinds{
     OpcodeKind::ShapeHolds,
     OpcodeKind::ApplyShape,
     OpcodeKind::ShapeProject,
+    OpcodeKind::StrLen,
+    OpcodeKind::ByteAt,
+    OpcodeKind::StrSlice,
+    OpcodeKind::IntToStr,
+    OpcodeKind::StrToInt,
+    OpcodeKind::ScanPush,
+    OpcodeKind::ScanPop,
+    OpcodeKind::ScanTab,
+    OpcodeKind::ScanMove,
+    OpcodeKind::ScanMatch,
+    OpcodeKind::ScanMany,
+    OpcodeKind::ScanUpto,
+    OpcodeKind::ScanAny,
+    OpcodeKind::ScanFind,
+    OpcodeKind::ScanPos,
+    OpcodeKind::ScanSubject,
 };
 
 /// The structural writes a pure-flagged fragment refuses. Clone also carries
@@ -99,8 +115,18 @@ inline constexpr std::array kImpureKinds{
   return std::ranges::find(kValidatableKinds, kind) != kValidatableKinds.end();
 }
 
+/// The scan ops that move the ambient scan cursor: ScanPush/ScanPop link and
+/// unlink the scan rank, ScanTab/ScanMove write the cursor cell. They write
+/// host state rather than the source graph, so they carry no
+/// `sourceMutatingFrom`, but a pure-flagged fragment still refuses them.
+inline constexpr std::array kCursorImpureKinds{
+    OpcodeKind::ScanPush, OpcodeKind::ScanPop, OpcodeKind::ScanTab,
+    OpcodeKind::ScanMove};
+
 [[nodiscard]] constexpr bool vagentImpure(const OpcodeKind kind) {
-  return std::ranges::find(kImpureKinds, kind) != kImpureKinds.end();
+  return std::ranges::find(kImpureKinds, kind) != kImpureKinds.end() ||
+         std::ranges::find(kCursorImpureKinds, kind) !=
+             kCursorImpureKinds.end();
 }
 
 // An impure kind the arity table did not hold could never be refused as
@@ -122,11 +148,23 @@ vagentInputShape(const OpcodeKind kind) {
 vagentOutputShape(const OpcodeKind kind) {
   return zigzag::vortex::opcodeInfo(kind).out;
 }
+/// A `#`-labelled Nop is a host call (#OPT_COALESCE, #BOOL_NOT, …): the VM's
+/// Nop arm hands its rendered inputs to the host-op handler and lands one
+/// result. Beside the row's bare (0, 0) shape VAgent admits these wings, up
+/// to the most inputs VortexStdLib::serviceHostOp reads.
+inline constexpr std::size_t kHostCallMaxInputs = 4;
+[[nodiscard]] constexpr bool vagentHostCallShape(const OpcodeKind kind,
+                                                 const std::size_t inputs,
+                                                 const std::size_t outputs) {
+  return kind == OpcodeKind::Nop && outputs == 1 &&
+         inputs <= kHostCallMaxInputs;
+}
 [[nodiscard]] constexpr bool vagentAcceptsOperands(const OpcodeKind kind,
                                                    const std::size_t inputs,
                                                    const std::size_t outputs) {
-  return vagentValidates(kind) && vagentInputShape(kind).accepts(inputs) &&
-         vagentOutputShape(kind).accepts(outputs);
+  return vagentValidates(kind) && ((vagentInputShape(kind).accepts(inputs) &&
+                                    vagentOutputShape(kind).accepts(outputs)) ||
+                                   vagentHostCallShape(kind, inputs, outputs));
 }
 
 } // namespace xanadu::vagent

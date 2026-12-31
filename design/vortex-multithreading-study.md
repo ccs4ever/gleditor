@@ -594,10 +594,11 @@ VPL's array operations are the most natural fit: an operation over disjoint inde
 embarrassingly parallel with no cross-element arena writes. VPL (`vpl/compiler.cpp:1121` spawns
 `"main"`) exposes parallelism *implicitly* through its existing array verbs — `map`/`filter`/`fold`
 over a lattice grid simply fan disjoint chunks across workers when the array exceeds a configured
-threshold, each chunk on a worker arena over the shared base. The language gains no new surface syntax in the first instance; the array verbs it
-already has become parallel. This is the right default for an APL/J-style language where the
-programmer thinks in whole-array operations and expects the runtime to find the parallelism. An
-explicit opt-out (force-serial) is the only new knob a VPL author needs, for debugging determinism.
+threshold, each chunk on a worker arena over the shared base. The language gains no new surface
+syntax in the first instance; the array verbs it already has become parallel. This is the right
+default for an APL/J-style language where the programmer thinks in whole-array operations and
+expects the runtime to find the parallelism. An explicit opt-out (force-serial) is the only new knob
+a VPL author needs, for debugging determinism.
 
 ### 6.3 VQL — query parallelism
 

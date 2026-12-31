@@ -32,6 +32,7 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/vortex/logic_clause_index.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -233,7 +234,7 @@ clausesOf(const CompileContext &ctx, const std::span<const CellRef> predicates,
   auto &arena = arenaOf(ctx);
   std::vector<CellRef> clauses;
   for (const CellRef pred : predicates) {
-    if (pred == noCell || !arena.contains(pred)) continue;
+    if (!arena.contains(pred)) continue;
     if (arena.textOf(pred) != key.name) continue;
     auto clause = arena.linked(pred, ctx.core.dims().clause, DimVector::POS);
     std::size_t limit = arena.cellCount() + 1;
@@ -415,6 +416,11 @@ CellRef emitTermTracked(CompileContext &ctx, FrameScope &scope, Chain &chain,
       if (!copy) throw LogicRefusal("logic term names a cell the arena lost");
       return *copy;
     }
+    // Structural nil is a term, not the text "[]": a fresh structural nil
+    // keeps the clause's own cell clean, where a textual copy would read as
+    // an ordinary atom and turn a list's terminator into a one-element list.
+    if (ctx.core.vlog().isNil(*actual) || *actual == ctx.core.emptyListCell())
+      return ctx.core.vlog().makeNil();
     switch (arena.valueKindOf(*actual)) {
     case xanadu::ValueKind::Int64:
       if (const auto v = arena.asInt64(*actual))
@@ -593,8 +599,7 @@ std::optional<PredicateOrigin> predicateOrigin(const CompileContext &ctx,
   if (isOwnedGoal(key) || isControlBuiltin(key) || isLibraryGoal(key) ||
       ctx.relations.find(key) != nullptr)
     return std::nullopt;
-  const bool program =
-      !clausesOf(ctx, ctx.candidatePredicates, key, true).empty();
+  const bool program = !programClauses(ctx, key).empty();
   const bool library =
       !clausesOf(ctx, ctx.libraryPredicates, key, true).empty();
   if (program && !(fromLibrary && library)) return PredicateOrigin::Program;
@@ -603,8 +608,7 @@ std::optional<PredicateOrigin> predicateOrigin(const CompileContext &ctx,
   // name: the goal simply has no solutions.
   auto &arena      = arenaOf(ctx);
   const auto named = [&](const CellRef pred) {
-    return pred != noCell && arena.contains(pred) &&
-           arena.textOf(pred) == key.name &&
+    return arena.contains(pred) && arena.textOf(pred) == key.name &&
            arena.linked(pred, ctx.core.dims().clause, DimVector::POS)
                .has_value();
   };
@@ -654,6 +658,17 @@ void appendGoals(const CompileContext &ctx, const CellRef clause,
 }
 
 } // namespace
+
+const std::vector<CellRef> &programClauses(const CompileContext &ctx,
+                                           const PredicateKey &key) {
+  if (!ctx.clauseCache) ctx.clauseCache = std::make_shared<ClauseIndexCache>();
+  auto &entries = ctx.clauseCache->entries;
+  if (const auto found = entries.find(key); found != entries.end())
+    return found->second.clauses;
+  auto &entry   = entries[key];
+  entry.clauses = clausesOf(ctx, ctx.candidatePredicates, key, false);
+  return entry.clauses;
+}
 
 std::vector<CellRef> goalsOfClauses(const CompileContext &ctx,
                                     const PredicateKey &key,
@@ -801,10 +816,12 @@ CellRef compilePredicateFrame(CompileContext &ctx, const PredicateKey &key,
   return buildFrame(
       ctx, library ? ctx.libraryFrames : ctx.frames, key, library,
       [&](FrameScope &scope, Chain &chain) {
-        const auto clauses = clausesOf(
-            ctx, library ? ctx.libraryPredicates : ctx.candidatePredicates, key,
-            library);
+        std::vector<CellRef> own;
+        if (library) own = clausesOf(ctx, ctx.libraryPredicates, key, true);
+        const auto &clauses = library ? own : programClauses(ctx, key);
         if (clauses.empty()) emitJumpToOp(ctx, chain, scope.failOp);
+        if (!library && emitIndexedClauses(ctx, scope, chain, key, clauses))
+          return;
         for (std::size_t i = 0; i < clauses.size(); ++i)
           emitClause(ctx, scope, chain, clauses[i], i + 1 == clauses.size());
       });
@@ -1080,6 +1097,9 @@ bool compileAndRunQuery(
   if (ctx.relations.size() != 0) installRelationProvider(ctx);
 
   const LoweredQuery query = lowerQuery(ctx, goals);
+  // The relations were installed before the lowering, which is when the
+  // indexes of the predicates it reached were made.
+  installClauseIndexes(ctx);
   SolutionDriver driver(ctx, query);
   std::size_t reported = 0;
   for (;;) {

@@ -342,7 +342,7 @@ TEST(VortexClosureTest, RuntimeObjectsAreNotPlainClosureNameStrings) {
     const auto structuralName =
         h.vm.makeClosureValue(*descriptor, std::vector<std::vector<CellRef>>{});
     ASSERT_TRUE(structuralName);
-    const auto output = h.arena.makeScalarCell(std::int64_t{123});
+    const auto output = h.arena.makeScalarCell(std::int64_t{-123});
     const auto check  = h.op(OpcodeKind::CheckClosureCall);
     h.core.bindInput(check, handle);
     h.core.bindInput(check, h.arena.makeScalarCell(static_cast<std::int64_t>(
@@ -357,9 +357,10 @@ TEST(VortexClosureTest, RuntimeObjectsAreNotPlainClosureNameStrings) {
     const auto execution = h.vm.step(cursor);
     EXPECT_FALSE(execution.success);
     EXPECT_NE(execution.errorMessage.find("unclaimed plain String"),
-              std::string::npos);
+              std::string::npos)
+        << execution.errorMessage;
     EXPECT_EQ(h.vm.getCursorOpcode(cursor), check);
-    EXPECT_EQ(h.arena.asInt64(output), std::optional{std::int64_t{123}});
+    EXPECT_EQ(h.arena.asInt64(output), std::optional{std::int64_t{-123}});
     EXPECT_FALSE(h.vm.cellReferenceOf(output));
   }
 
@@ -442,7 +443,8 @@ TEST(VortexClosureTest, RuntimeObjectsAreNotPlainClosureNameStrings) {
     const auto execution = h.vm.step(cursor);
     EXPECT_FALSE(execution.success);
     EXPECT_NE(execution.errorMessage.find("unclaimed plain String"),
-              std::string::npos);
+              std::string::npos)
+        << execution.errorMessage;
     EXPECT_EQ(h.vm.getCursorOpcode(cursor), apply);
     EXPECT_EQ(h.arena.textOf(marker), "frame body untouched");
     EXPECT_EQ(h.arena.asInt64(applyOutput), std::optional{std::int64_t{789}});
@@ -485,7 +487,7 @@ TEST(VortexClosureTest,
     const auto create = h.op(OpcodeKind::CreateClosure);
     h.core.bindInput(create, *descriptor);
     h.core.bindOutput(create, handle);
-    const auto output = h.arena.makeScalarCell(std::int64_t{123});
+    const auto output = h.arena.makeScalarCell(std::int64_t{-123});
     const auto check  = h.op(OpcodeKind::CheckClosureCall);
     h.core.bindInput(check, handle);
     h.core.bindInput(check, h.arena.makeScalarCell(static_cast<std::int64_t>(
@@ -502,9 +504,10 @@ TEST(VortexClosureTest,
     const auto execution = h.vm.step(cursor);
     EXPECT_FALSE(execution.success);
     EXPECT_NE(execution.errorMessage.find("aggregate byte limit"),
-              std::string::npos);
+              std::string::npos)
+        << execution.errorMessage;
     EXPECT_EQ(h.vm.getCursorOpcode(cursor), check);
-    EXPECT_EQ(h.arena.asInt64(output), std::optional{std::int64_t{123}});
+    EXPECT_EQ(h.arena.asInt64(output), std::optional{std::int64_t{-123}});
     EXPECT_FALSE(h.vm.cellReferenceOf(output));
     EXPECT_EQ(h.arena.cellCount(), before);
   }
@@ -596,7 +599,8 @@ TEST(VortexClosureTest,
     const auto execution = h.vm.step(cursor);
     EXPECT_FALSE(execution.success);
     EXPECT_NE(execution.errorMessage.find("aggregate byte limit"),
-              std::string::npos);
+              std::string::npos)
+        << execution.errorMessage;
     EXPECT_EQ(h.vm.getCursorOpcode(cursor), apply);
     EXPECT_EQ(h.arena.textOf(marker), "frame body untouched");
     EXPECT_EQ(h.arena.asInt64(applyOutput), std::optional{std::int64_t{789}});
@@ -829,7 +833,7 @@ TEST(VortexClosureTest, CheckClosureCallRejectsInvalidModeAndInvalidHandle) {
     const auto count  = invalidCase == 2
                             ? h.arena.makeScalarCell(0.0)
                             : h.arena.makeScalarCell(std::int64_t{0});
-    const auto output = h.arena.makeScalarCell(std::int64_t{123});
+    const auto output = h.arena.makeScalarCell(std::int64_t{-123});
     const auto check  = h.op(OpcodeKind::CheckClosureCall);
     h.core.bindInput(check, invalidCase == 3 ? malformed : handle);
     h.core.bindInput(check, mode);
@@ -841,7 +845,7 @@ TEST(VortexClosureTest, CheckClosureCallRejectsInvalidModeAndInvalidHandle) {
     const auto refused = h.vm.step(cursor);
     EXPECT_FALSE(refused.success);
     EXPECT_EQ(h.vm.getCursorOpcode(cursor), check);
-    EXPECT_EQ(h.arena.asInt64(output), 123);
+    EXPECT_EQ(h.arena.asInt64(output), -123);
     EXPECT_FALSE(h.vm.cellReferenceOf(output));
   };
   runInvalid(0);

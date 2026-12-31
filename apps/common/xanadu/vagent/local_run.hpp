@@ -19,6 +19,7 @@
 
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/percept_codec.hpp"
+#include "common/xanadu/vortex/actor_scheduler.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
@@ -30,6 +31,8 @@ struct LocalRunOptions {
   zigzag::vortex::abi::VmSetup vmSetup;
   /// Applied to the scratch context the program lowers in.
   std::function<void(zigzag::vortex::WorkerContext &)> compileSetup;
+  /// Applied to each incarnation's context before its genesis.
+  std::function<void(zigzag::vortex::WorkerContext &)> contextSetup;
   /// The modules the program imports; without them it can import only the
   /// std: catalogs.
   ImportedModules imports;
@@ -44,6 +47,9 @@ struct LocalRunOptions {
   std::uint64_t maxSolutions{64};
   /// Turns pumped before the run is refused as not quiescent.
   std::size_t maxTurns{100'000};
+  /// Consecutive mailbox services before one queued local wake is forced
+  /// (ActorOptions::readyPerMessage).
+  std::size_t readyPerMessage{zigzag::vortex::mesh::kDefaultReadyPerMessage};
   /// Told of each turn whose executor failed, and why; the actor is then down,
   /// but the run goes on with the rest. @p why is empty for a cause nothing
   /// names.

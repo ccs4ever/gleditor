@@ -351,9 +351,9 @@ VPLCompiler::compileWritten(const std::string &name,
   // value of the run, so it stays the name's.
   struct Captured {
     std::string name;
-    CellRef stream{zigzag::noCell};
+    CellRef stream;
     std::size_t valence{0};
-    CellRef cell{zigzag::noCell};
+    CellRef cell;
     /// What it answers, where it is such a function itself.
     std::optional<WrittenAnswers> written;
   };

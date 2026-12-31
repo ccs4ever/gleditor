@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
@@ -84,11 +86,18 @@ std::string encodeSqlValues(std::span<const SqlValue> values) {
 }
 
 std::string dbidForPath(std::string_view path) {
-  char resolved[PATH_MAX];
-  if (::realpath(std::string(path).c_str(), resolved) != nullptr) {
-    return "f:" + sqlHashHex(std::string_view(resolved));
+  // std::filesystem::canonical is realpath on POSIX, and exists on Windows,
+  // which has no realpath.
+  std::error_code error;
+  const auto resolved = std::filesystem::canonical(
+      std::filesystem::path(std::string(path)), error);
+  if (!error) {
+    const auto spelled = resolved.u8string();
+    return "f:" +
+           sqlHashHex(std::string_view(
+               reinterpret_cast<const char *>(spelled.data()), spelled.size()));
   }
-  // realpath failed (ENOENT): hash the spelling -- the key is still stable
+  // canonical failed (ENOENT): hash the spelling -- the key is still stable
   // per-path, just not symlink-fused.
   return "f:" + sqlHashHex(path);
 }

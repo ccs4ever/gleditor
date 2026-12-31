@@ -146,7 +146,9 @@ TEST_F(ModuleHostTest, EveryProgramReachesTheStandardLibraryUnasked) {
                             "    let shape := { +d.step: 2, !d.tag }\n"
                             "    seen := 42\n  }\n}\n";
   EXPECT_THAT(run("vagent", "check", agent).output, HasSubstr(": checked"));
-  EXPECT_THAT(run("vagent", "run", agent).output, HasSubstr("var seen = 42"));
+  // The default engine's own parser has no shape literals.
+  EXPECT_THAT(run("vagent", "run --engine=lineage", agent).output,
+              HasSubstr("var seen = 42"));
 }
 
 TEST_F(ModuleHostTest, WhatAModuleWritesIsPrintedByEveryProgram) {

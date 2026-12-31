@@ -160,6 +160,10 @@ Compiler::lowerTerm(const Term &term,
 
   if (const auto *atom = term.asAtom()) {
     usesLibrary_ = usesLibrary_ || isLibraryPredicate(atom->name);
+    // `[]` is Prolog's empty list. Lower it to Vlog's structural nil so a
+    // user string "[]" stays an ordinary atom and every frontend reads the
+    // same list terminator.
+    if (atom->name == "[]") return vlog_.makeNil();
     return core_.arena().makeCell(atom->name);
   }
 
@@ -248,14 +252,14 @@ std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
   zigzag::expectWritten(
       core_.arena().link(clauseCell, core_.dims().grab, false, headCell));
 
-  zigzag::CellRef prevGoal = zigzag::noCell;
+  std::optional<zigzag::CellRef> prevGoal;
   for (zigzag::CellRef goal : bodyGoals) {
-    if (prevGoal == zigzag::noCell) {
+    if (!prevGoal) {
       zigzag::expectWritten(
           core_.arena().link(clauseCell, core_.dims().spin, false, goal));
     } else {
       zigzag::expectWritten(
-          core_.arena().link(prevGoal, core_.dims().spin, false, goal));
+          core_.arena().link(*prevGoal, core_.dims().spin, false, goal));
     }
     prevGoal = goal;
   }

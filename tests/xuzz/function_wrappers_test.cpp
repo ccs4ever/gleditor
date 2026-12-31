@@ -243,22 +243,28 @@ TEST(FunctionWrappersTest, AStageRunsBeforeAnArgumentOrAfterTheAnswer) {
   const auto plusOne = w.counting(OpcodeKind::Add, 1);
   const auto twice   = w.counting(OpcodeKind::Mul, 2);
   EXPECT_THAT(
-      *w.each(w.made("std:pipeline", "before", {num(1), plusOne, twice}),
+      *w.each(w.made("std:pipeline", "before", {num(0), plusOne, twice}),
               {num(3)}),
       ElementsAre(num(8)));
   EXPECT_THAT(
       *w.each(w.made("std:pipeline", "after", {plusOne, twice}), {num(3)}),
       ElementsAre(num(7)));
-  EXPECT_THAT(w.each(w.made("std:pipeline", "before", {num(2), plusOne, twice}),
+  EXPECT_THAT(w.each(w.made("std:pipeline", "before", {num(1), plusOne, twice}),
                      {num(3)})
                   .error(),
-              HasSubstr("no argument at that position"));
+              HasSubstr("no argument at that position"))
+      << "a position counts from 0, so 1 is past the only argument";
+  EXPECT_THAT(
+      w.each(w.made("std:pipeline", "before", {num(-1), plusOne, twice}),
+             {num(3)})
+          .error(),
+      HasSubstr("no argument at that position"));
   // One wrapper is a function, so another goes around it.
   const auto both = w.made(
       "std:pipeline", "after",
       {plusOne,
        w.made("std:memoize", "memoize",
-              {w.made("std:pipeline", "before", {num(1), plusOne, twice})})});
+              {w.made("std:pipeline", "before", {num(0), plusOne, twice})})});
   EXPECT_THAT(*w.each(both, {num(3), num(3)}), ElementsAre(num(9), num(9)));
 }
 

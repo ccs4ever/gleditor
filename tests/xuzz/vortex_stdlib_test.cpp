@@ -92,7 +92,7 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
     const CellRef produce = h.vm.mintOpcode(kind, "#TEST_PRODUCE");
     const CellRef suspend =
         h.vm.mintOpcode(OpcodeKind::JumpIndirect, "#TEST_SUSPEND");
-    const CellRef target = h.core.makeReference(h.stdlib.goalHaltOp()).value();
+    const CellRef target = h.core.makeReference(*h.stdlib.goalHaltOp()).value();
     for (const auto input : inputs) h.core.bindInput(produce, input);
     h.core.bindOutput(produce, output);
     h.core.bindInput(suspend, target);
@@ -118,7 +118,7 @@ TEST(VortexStdLibTest, GoalHelpersReleasePrivateResumeStateOnClose) {
   const auto init   = h.vm.mintOpcode(OpcodeKind::ResumeInit);
   const auto read   = h.vm.mintOpcode(OpcodeKind::Add);
   const auto jump   = h.vm.mintOpcode(OpcodeKind::JumpIndirect);
-  const auto target = h.core.makeReference(h.stdlib.goalHaltOp()).value();
+  const auto target = h.core.makeReference(*h.stdlib.goalHaltOp()).value();
   ASSERT_TRUE(
       h.arena.link(init, h.core.dims().spin, zigzag::DimVector::POS, read));
   ASSERT_TRUE(

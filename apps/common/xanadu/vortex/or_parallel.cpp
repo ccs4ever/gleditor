@@ -109,9 +109,9 @@ std::string encodeOrParallelSpark(const OrParallelSpark &spark) {
   }
   writeStr(out, spark.deweyKey);
   writeU64(out, spark.cyclesSinceRoot);
-  writeU32(out, spark.entryOpcode);
-  writeU32(out, spark.cursor.value_or(noCell));
-  writeU32(out, spark.stackFrame.value_or(noCell));
+  writeU32(out, zigzag::toWire(spark.entryOpcode));
+  writeU32(out, zigzag::toWire(spark.cursor));
+  writeU32(out, zigzag::toWire(spark.stackFrame));
   if (spark.prefixSnapshot.has_value()) {
     writeU8(out, 1);
     writeStr(out, encodeArenaPrefix(*spark.prefixSnapshot));
@@ -143,15 +143,17 @@ std::optional<OrParallelSpark> decodeOrParallelSpark(std::string_view bytes) {
       return std::nullopt;
     }
   }
-  std::uint32_t stackFrame = noCell;
-  std::uint32_t cursor     = noCell;
+  std::uint32_t stackFrame{};
+  std::uint32_t cursor{};
+  std::uint32_t entry{};
   if (!readStr(bytes, out.deweyKey) || !readU64(bytes, out.cyclesSinceRoot) ||
-      !readU32(bytes, out.entryOpcode) || !readU32(bytes, cursor) ||
+      !readU32(bytes, entry) || !readU32(bytes, cursor) ||
       !readU32(bytes, stackFrame)) {
     return std::nullopt;
   }
-  out.cursor             = gleditor::fromSentinel<noCell>(cursor);
-  out.stackFrame         = gleditor::fromSentinel<noCell>(stackFrame);
+  out.entryOpcode        = zigzag::present(entry);
+  out.cursor             = zigzag::present(cursor);
+  out.stackFrame         = zigzag::present(stackFrame);
   std::uint8_t hasPrefix = 0;
   if (!readU8(bytes, hasPrefix) || hasPrefix > 1 ||
       (hasPrefix == 1) != (out.model == SparkModelKind::ShadowDeltaPrefix)) {
@@ -418,6 +420,19 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     // scanning arbitrary values.
     bindProgramOpcodes(workerCore, workerVm);
   }
+  // Safety guard (P6 / ARCHITECT-5): When backed by a base manifold, ensure any
+  // entry opcode to be scheduled on workerVm is contained in workerArena and
+  // not an ephemeral cell that does not exist in base.
+  if (!spark.entryOpcode ||
+      (base != nullptr && (!workerArena.contains(*spark.entryOpcode) ||
+                           (spark.model == SparkModelKind::OracleRecompute &&
+                            zigzag::isEphemeral(*spark.entryOpcode))))) {
+    return ExecutionResult{
+        .success           = false,
+        .contractViolation = ContractViolationKind::None,
+        .failingClause     = std::nullopt,
+        .errorMessage      = "Entry opcode is unbound or ephemeral on worker"};
+  }
   workerVm.setCutCallback([&coordinator](std::string_view prefix) {
     coordinator.prunePrefix(prefix);
   });
@@ -426,16 +441,16 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
   if (spark.model == SparkModelKind::OracleRecompute) {
     workerVm.setOraclePath(spark.deweyPath);
     if (!cursor || !workerArena.contains(*cursor)) {
-      cursor = workerVm.spawnCursor(spark.entryOpcode, "oracle_worker");
+      cursor = workerVm.spawnCursor(*spark.entryOpcode, "oracle_worker");
     } else {
-      workerVm.setCursorOpcode(*cursor, spark.entryOpcode);
+      workerVm.setCursorOpcode(*cursor, *spark.entryOpcode);
     }
   } else {
     workerVm.setCurrentDeweyPath(spark.deweyPath);
     if (!cursor || !workerArena.contains(*cursor)) {
-      cursor = workerVm.spawnCursor(spark.entryOpcode, "shadow_worker");
+      cursor = workerVm.spawnCursor(*spark.entryOpcode, "shadow_worker");
     } else {
-      workerVm.setCursorOpcode(*cursor, spark.entryOpcode);
+      workerVm.setCursorOpcode(*cursor, *spark.entryOpcode);
       if (spark.stackFrame && workerArena.contains(*spark.stackFrame)) {
         zigzag::expectWritten(workerArena.link(*cursor, workerCore.dims().stack,
                                                false, *spark.stackFrame));

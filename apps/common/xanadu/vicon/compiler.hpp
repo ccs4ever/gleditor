@@ -192,7 +192,7 @@ private:
     /// The opcode of the call, and what names its callee: a descriptor, a link
     /// or, for a function the program holds, the closure.
     zigzag::vortex::OpcodeKind op{zigzag::vortex::OpcodeKind::ApplyClosure};
-    zigzag::CellRef target{zigzag::noCell};
+    std::optional<zigzag::CellRef> target;
     std::string label;
     /// The call takes a frame's operands, and which ports take a cell; or it
     /// takes a closure's.
@@ -381,7 +381,7 @@ private:
   /// Where a bounded expression begins, when the program has imports: the op to
   /// enter by, and the cell with the depth of the choice stack there.
   struct Barrier {
-    zigzag::CellRef entry{zigzag::noCell};
+    zigzag::CellRef entry;
     std::optional<zigzag::CellRef> depth;
   };
   Barrier openBarrier(zigzag::CellRef next);
@@ -444,9 +444,9 @@ private:
     zigzag::CellRef out;
     /// The CreateClosure whose operands finishDelays() binds: the closure's
     /// descriptor, then the streams in `held`.
-    zigzag::CellRef create{zigzag::noCell};
+    zigzag::CellRef create;
     /// The op that gives the body cells to write, which finishDelays() names.
-    zigzag::CellRef open{zigzag::noCell};
+    zigzag::CellRef open;
     std::vector<zigzag::CellRef> held;
     std::vector<zigzag::CellRef> captures;
     /// The names in the expression, each in a cell of the frame.
@@ -462,7 +462,7 @@ private:
   /// its descriptor, once every procedure is emitted.
   struct Function {
     std::string procedure;
-    zigzag::CellRef create{zigzag::noCell};
+    zigzag::CellRef create;
     SourceLocation loc;
   };
   std::vector<Function> functions_;

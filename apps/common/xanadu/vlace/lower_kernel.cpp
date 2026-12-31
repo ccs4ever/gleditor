@@ -28,6 +28,7 @@
 #include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -153,6 +154,20 @@ Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_link_read",
        {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
+  return out;
+}
+
+/// Whether @p value is the structural empty list: its own nil-dimension
+/// self-link, or the VM's canonical empty cell, never the text "[]". A user
+/// string "[]" is an ordinary value. The runtime predicate resolves the nil
+/// dimension structurally, so a module instantiated beside another core's
+/// dimension still recognizes its nil; a local link test does not.
+Operand emitIsStructuralNil(LowerContext &ctx, const CellRef value) {
+  const auto refer = ctx.newRegister();
+  emit(ctx, OpcodeKind::MakeReference, "#vlace_structural_nil_ref", {value},
+       {refer.cell});
+  const auto out = ctx.newRegister();
+  emit(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer.cell}, {out.cell});
   return out;
 }
 
@@ -310,7 +325,7 @@ struct FrameBuild {
 enum class Phase : std::uint8_t { Declared, Lowering, Ready, Failed };
 
 struct TopLevel {
-  CellRef cell; ///< the global thunk cell
+  std::optional<CellRef> cell; ///< the global thunk cell; none when linked
   Phase phase{Phase::Declared};
   std::shared_ptr<DeclCopy> decl;
   std::optional<EvalError> failure;
@@ -682,8 +697,15 @@ Lowered<LayerFrame> lazyTermFrame(LowerContext &ctx) {
         ctx.jumpTo(named);
         ctx.placeLabel(notCons);
         ctx.branchIfFalse(is(nilName, header.cell, 1), notNil);
-        emitScalarCopy(ctx, textConstant(ctx, termNilName), name);
-        ctx.jumpTo(named);
+        // A VLACE Nil is a constructor, but the shared logic term is
+        // structural nil: a bare text "[]" would be a user string.
+        {
+          const auto nil = ctx.newRegister();
+          emit(ctx, OpcodeKind::MakeTerm, "#vlace_lazy_term_nil",
+               {textConstant(ctx, termNilName)}, {nil.cell});
+          emitCopyReference(ctx, nil, result);
+          ctx.jumpTo(ret);
+        }
         ctx.placeLabel(notNil);
         emitScalarCopy(ctx, value.cell, name);
 
@@ -776,7 +798,12 @@ Lowered<LayerFrame> lazyValueFrame(LowerContext &ctx) {
         emitScalarCopy(ctx, textConstant(ctx, consName), made);
         ctx.jumpTo(headed);
         ctx.placeLabel(notCons);
-        ctx.branchIfFalse(is(termNilName, 0), notNil);
+        const auto structuralNil = emitIsStructuralNil(ctx, value.cell);
+        ctx.branchIfFalse(emitTest(ctx, OpcodeKind::And, structuralNil.cell,
+                                   emitTest(ctx, OpcodeKind::Eq, count.cell,
+                                            intConstant(ctx, 0))
+                                       .cell),
+                          notNil);
         emitScalarCopy(ctx, textConstant(ctx, nilName), made);
         ctx.jumpTo(headed);
         ctx.placeLabel(notNil);
@@ -833,11 +860,12 @@ Lowered<LayerFrame> lazyListFrame(LowerContext &ctx) {
             single);
         ctx.jumpTo(ret);
         ctx.placeLabel(notCons);
-        ctx.branchIfFalse(is(termNilName), single);
+        ctx.branchIfFalse(emitIsStructuralNil(ctx, value.cell), single);
         ctx.jumpTo(ret);
         ctx.placeLabel(single);
         const auto nil = ctx.newRegister();
-        emitScalarCopy(ctx, textConstant(ctx, termNilName), nil);
+        emit(ctx, OpcodeKind::MakeTerm, "#vlace_lazy_list_nil",
+             {textConstant(ctx, termNilName)}, {nil.cell});
         const auto list = ctx.newRegister();
         emit(ctx, OpcodeKind::MakeTerm, "#vlace_lazy_list_cons",
              {textConstant(ctx, termConsName), value.cell, nil.cell},
@@ -974,7 +1002,10 @@ Lowered<CellRef> toTermFrameDescriptor(LowerContext &ctx) {
                          test(OpcodeKind::Eq, value.cell, text(nilName)).cell,
                          test(OpcodeKind::Eq, arity.cell, zero).cell),
                     notNil);
-  emitScalarCopy(ctx, text(termNilName), made);
+  // `[]` as a Vlog term is structural nil, not a bare text cell: a user
+  // string "[]" must stay an ordinary VLACE string.
+  emit(ctx, OpcodeKind::MakeTerm, "#vlace_to_term_nil", {text(termNilName)},
+       {made.cell});
   ctx.jumpTo(attach);
   ctx.placeLabel(notNil);
   ctx.placeLabel(scalar);
@@ -1143,11 +1174,10 @@ Lowered<CellRef> fromTermFrameDescriptor(LowerContext &ctx) {
   emitScalarCopy(ctx, text(consName), made);
   ctx.jumpTo(headed);
   ctx.placeLabel(notCons);
-  ctx.branchIfFalse(
-      test(OpcodeKind::And,
-           test(OpcodeKind::Eq, value.cell, text(termNilName)).cell,
-           test(OpcodeKind::Eq, count.cell, zero).cell),
-      notNil);
+  const auto structuralNil = emitIsStructuralNil(ctx, value.cell);
+  ctx.branchIfFalse(test(OpcodeKind::And, structuralNil.cell,
+                         test(OpcodeKind::Eq, count.cell, zero).cell),
+                    notNil);
   emitScalarCopy(ctx, text(nilName), made);
   ctx.jumpTo(headed);
   ctx.placeLabel(notNil);
@@ -1748,7 +1778,7 @@ Lowered<void> materialize(LowerContext &ctx, TopLevel &entry) {
       return internalError("a top-level value captured a local", decl.loc);
     const auto code = sub.vm().makeClosureValue(built->descriptor, noCaptures);
     if (!code) return internalError("closure: " + code.error().message);
-    return linkThunkTo(sub, entry.cell, *code);
+    return linkThunkTo(sub, *entry.cell, *code);
   }
   auto built = buildLambdaClosure(sub, decl.params, 0, *decl.body, decl.loc);
   if (!built) return std::unexpected(built.error());
@@ -1762,9 +1792,9 @@ Lowered<void> materialize(LowerContext &ctx, TopLevel &entry) {
   const std::vector<std::vector<CellRef>> boxed{{*function}};
   const auto memo = sub.vm().makeClosureValue(*box, boxed);
   if (!memo) return internalError("closure: " + memo.error().message);
-  sub.core().writeValue(entry.cell, 0, std::nullopt, CellValue{thunkDone});
+  sub.core().writeValue(*entry.cell, 0, std::nullopt, CellValue{thunkDone});
   entry.function = *function;
-  return linkThunkTo(sub, entry.cell, *memo);
+  return linkThunkTo(sub, *entry.cell, *memo);
 }
 
 } // namespace
@@ -1818,7 +1848,7 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     // A module's value is a thunk its first force writes, so a module build
     // reads the instance's own copy of it, never the published template.
     if (use && entry.constant && buildingModule(ctx)) {
-      const CellRef value = entry.cell;
+      const CellRef value = *entry.cell;
       const auto ref      = ctx.core().makeReference(value);
       if (!ref)
         return Lowered<Operand>(internalError("a value has no reference"));
@@ -1831,7 +1861,7 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
         return Lowered<Operand>(Operand(value, Evaluation::Unknown));
       });
     }
-    return Operand(entry.cell, Evaluation::Unknown);
+    return Operand(*entry.cell, Evaluation::Unknown);
   }
 }
 
@@ -1888,7 +1918,10 @@ Lowered<CellRef> exportValueTemplate(LowerContext &ctx,
   if (entry.function)
     return fail(CompileError::NotExportable,
                 "'" + std::string(name) + "' is a function", loc);
-  return entry.cell;
+  if (!entry.cell)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) + "' is a linked import", loc);
+  return *entry.cell;
 }
 
 Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
@@ -1910,7 +1943,7 @@ Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
                 loc);
   if (auto built = topLevelOperand(ctx, name, false); built && !*built)
     return std::unexpected(built->error());
-  return top.at(std::string(name)).cell;
+  return *top.at(std::string(name)).cell;
 }
 
 Lowered<CellRef> exportFunctionValue(LowerContext &ctx,
@@ -2062,7 +2095,7 @@ Lowered<Operand> listArgument(LowerContext &ctx, const CellRef port) {
   ctx.branchIfFalse(test(OpcodeKind::SameCell, fields.cell, fields.cell), pack);
   ctx.jumpTo(whole);
   ctx.placeLabel(notCons);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, value.cell, text(termNilName)), pack);
+  ctx.branchIfFalse(emitIsStructuralNil(ctx, value.cell), pack);
   ctx.placeLabel(whole);
   emit(ctx, OpcodeKind::StreamBegin, "#vlace_list_argument_lists", {port},
        {values.cell});
@@ -2071,7 +2104,8 @@ Lowered<Operand> listArgument(LowerContext &ctx, const CellRef port) {
   // Walked from the end, each item consed onto the list built so far, in the
   // form every other language writes a list.
   ctx.placeLabel(pack);
-  emitScalarCopy(ctx, text(termNilName), list);
+  emit(ctx, OpcodeKind::MakeTerm, "#vlace_list_argument_nil",
+       {text(termNilName)}, {list.cell});
   const auto items = ctx.newRegister();
   emit(ctx, OpcodeKind::StreamReverseBegin, "#vlace_list_argument_items",
        {port}, {items.cell});
@@ -2331,6 +2365,10 @@ struct CallableSpec {
   bool performs{false};
   /// A list is one answer, not its elements.
   bool wholeList{false};
+  /// The checker typed the answer as a scalar (Int, Float or Bool), so it is
+  /// never a list and goes as the plain cell it is: the walk over a list's
+  /// elements, and the term conversion of a non-scalar, are left out.
+  bool scalarAnswer{false};
   /// The type of a function it answers, or of each of several, which goes to
   /// the caller as passFunction() makes one; null where it answers no function.
   const SignatureType *answersFunction{nullptr};
@@ -2420,20 +2458,26 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   }
   auto result = toWhnf(ctx, callee, loc);
   if (!result) return std::unexpected(result.error());
-  auto passed = Lowered<CellRef>(zigzag::noCell);
-  if (spec.answersFunction != nullptr)
-    passed = passedCallable(ctx, *spec.answersFunction, loc);
-  if (!passed) return std::unexpected(passed.error());
+  std::optional<CellRef> passed;
+  if (spec.answersFunction != nullptr) {
+    const auto made = passedCallable(ctx, *spec.answersFunction, loc);
+    if (!made) return std::unexpected(made.error());
+    passed = *made;
+  }
 
   // The answer, as the call's mode operand asks for it (ext.lazy). A caller
   // that says nothing of it gets a value evaluated fully first, up to the
   // setting vortex.lazy.max_deep_nodes, as a list's elements in order or as
   // the one item. A caller that can hold lazy values gets the value as it is
   // (callAnswerLazy), or a list's elements one at a time (callAnswerEach).
-  const auto grab   = ctx.core().dims().grab;
-  const auto step   = ctx.core().dims().step;
-  const auto toTerm = toTermFrameDescriptor(ctx);
-  if (!toTerm) return std::unexpected(toTerm.error());
+  const auto grab = ctx.core().dims().grab;
+  const auto step = ctx.core().dims().step;
+  std::optional<CellRef> toTerm;
+  if (!spec.scalarAnswer) {
+    const auto made = toTermFrameDescriptor(ctx);
+    if (!made) return std::unexpected(made.error());
+    toTerm = *made;
+  }
   const auto equals = [&](const CellRef cell, const CellValue &value) {
     const auto test = ctx.newRegister();
     emit(ctx, OpcodeKind::Eq, "#vlace_callable_test",
@@ -2453,6 +2497,10 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   // says where the walk goes on; @p nil and @p other are the two ends.
   const auto walk = [&](const auto &item, const auto &nil,
                         const auto &other) -> std::expected<void, EvalError> {
+    if (spec.scalarAnswer) {
+      other();
+      return {};
+    }
     const CellRef top    = ctx.mintLabel("#vlace_callable_list");
     const CellRef notRow = ctx.mintLabel("#vlace_callable_nil");
     const CellRef one    = ctx.mintLabel("#vlace_callable_one");
@@ -2550,6 +2598,7 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
   const auto give = [&](const CellRef cell) {
     if (spec.answersFunction != nullptr)
       return append(passedClosure(ctx, *passed, cell).cell);
+    if (spec.scalarAnswer) return append(emitOriginal(ctx, cell).cell);
     const CellRef plain = ctx.mintLabel("#vlace_callable_plain");
     const CellRef given = ctx.mintLabel("#vlace_callable_given");
     ctx.branchIfFalse(emitLinkRead(ctx, cell, grab), plain);
@@ -2599,7 +2648,8 @@ Lowered<CellRef> buildCallable(LowerContext &ctx, const CallableSpec &spec,
 
 Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
                                 const std::span<const SignatureType> parameters,
-                                const bool performs, const SourceLocation loc) {
+                                const bool performs, const SourceLocation loc,
+                                const bool scalarAnswer) {
   const auto function = topLevelOperand(ctx, name);
   if (!function)
     return fail(CompileError::UnboundIdentifier,
@@ -2614,8 +2664,9 @@ Lowered<CellRef> exportCallable(LowerContext &ctx, const std::string_view name,
          // instance.
          return parameters.empty() ? *topLevelOperand(inner, name) : *function;
        },
-       .performs  = performs,
-       .wholeList = false},
+       .performs     = performs,
+       .wholeList    = false,
+       .scalarAnswer = scalarAnswer},
       loc);
 }
 
@@ -2743,7 +2794,7 @@ void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
 
 void bindLinkedTopLevel(LowerContext &ctx, std::string name, LinkedUse use) {
   kernel(ctx).top.insert_or_assign(std::move(name),
-                                   TopLevel{.cell     = zigzag::noCell,
+                                   TopLevel{.cell     = std::nullopt,
                                             .phase    = Phase::Ready,
                                             .decl     = nullptr,
                                             .failure  = std::nullopt,

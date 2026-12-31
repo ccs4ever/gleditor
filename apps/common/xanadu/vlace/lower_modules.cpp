@@ -199,30 +199,57 @@ lower::Operand listItems(lower::LowerContext &ctx, const lower::Operand value) {
            {out.cell});
     return out;
   };
+  const auto structuralNil = [&](const CellRef cell) {
+    // The runtime predicate resolves the nil dimension structurally: a module
+    // instantiated beside another core's dimension still recognizes nil.
+    const auto refer = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::MakeReference, "#vlace_foreign_list_nil_ref",
+           {cell}, {refer.cell});
+    const auto marked = ctx.newRegister();
+    emitOp(ctx, OpcodeKind::Nop, "#IS_EMPTY_LIST", {refer.cell}, {marked.cell});
+    return marked;
+  };
   const auto append = [&](const CellRef item) {
     emitOp(ctx, OpcodeKind::StreamAppend, "#vlace_foreign_list_item", {item},
            {stream.cell});
   };
   const CellRef again    = ctx.mintLabel("#vlace_foreign_list_loop");
   const CellRef noFields = ctx.mintLabel("#vlace_foreign_list_atom");
+  const CellRef other    = ctx.mintLabel("#vlace_foreign_list_other");
   const CellRef single   = ctx.mintLabel("#vlace_foreign_list_single");
   const CellRef done     = ctx.mintLabel("#vlace_foreign_list_done");
+  // Only the initial value may stand for itself. Once a cons is consumed the
+  // list must end in structural nil, so a bad tail is refused.
+  const auto taken = ctx.newRegister();
+  lower::emitCopyReference(ctx, ctx.emitConstant(CellValue{false}), taken);
   lower::emitCopyReference(ctx, value, at);
   ctx.placeLabel(again);
   emitOp(ctx, OpcodeKind::Deref, "#vlace_foreign_list_value", {at.cell},
          {cell.cell});
   const auto head = next(cell.cell, grab);
   ctx.branchIfFalse(test(OpcodeKind::SameCell, head.cell, head.cell), noFields);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text(".")), single);
+  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text(".")), other);
   const auto item = ctx.newRegister();
   emitOp(ctx, OpcodeKind::Deref, "#vlace_foreign_list_value", {head.cell},
          {item.cell});
   append(item.cell);
+  lower::emitCopyReference(ctx, ctx.emitConstant(CellValue{true}), taken);
   lower::emitCopyReference(ctx, next(head.cell, step), at);
   ctx.jumpTo(again);
   ctx.placeLabel(noFields);
-  ctx.branchIfFalse(test(OpcodeKind::Eq, cell.cell, text("[]")), single);
+  ctx.branchIfFalse(structuralNil(cell.cell), other);
   ctx.jumpTo(done);
+  ctx.placeLabel(other);
+  ctx.branchIfFalse(taken, single);
+  const auto refuse =
+      ctx.emitOp(OpcodeKind::Assert, "#vlace_foreign_list_open");
+  ctx.emitInput(refuse, ctx.emitConstant(CellValue{false}).cell);
+  ctx.emitInput(
+      refuse,
+      ctx
+          .emitConstant(CellValue{std::string{
+              "VLACE: a list handed to a foreign routine does not end in []"}})
+          .cell);
   ctx.placeLabel(single);
   append(cell.cell);
   ctx.placeLabel(done);
@@ -442,7 +469,7 @@ emitForeignCall(lower::LowerContext &ctx, const std::string &name,
   const bool linked = (state.building && !foreign.target.local) || plainImage;
   const auto linkedKind =
       each ? OpcodeKind::LinkedCallEach : OpcodeKind::LinkedCall;
-  CellRef holder = zigzag::noCell;
+  CellRef holder;
   if (plainImage) {
     auto site = abi::plainImageLink(ctx.vm(), foreign.target);
     if (!site)
@@ -1172,7 +1199,30 @@ Compiler::lowerModule(const Program &prog, std::string path,
   bool typed = false;
   if (auto declared = declareImportTypes(checker, prog); !declared)
     return std::unexpected(declared.error());
-  typed              = checker.checkProgram(prog).has_value();
+  const auto checked = checker.checkProgram(prog);
+  typed              = checked.has_value();
+  // A program the checker refuses only because it takes a list of another
+  // language's answers for one answer fails when it runs, where the list's
+  // cell reads as a string to the arithmetic: refused here, by name.
+  if (!typed) {
+    TypeChecker relaxed;
+    std::vector<std::string> listed;
+    if (declareImportTypes(relaxed, prog, &listed) && !listed.empty() &&
+        relaxed.checkProgram(prog)) {
+      std::string names;
+      for (const auto &name : listed)
+        names += (names.empty() ? "'" : ", '") + name + "'";
+      return std::unexpected(EvalError{
+          .code   = checked.error().code,
+          .detail = checked.error().detail +
+                    "; an import without a "
+                    "signature of another language's " +
+                    names +
+                    " answers the list of its answers: take one with head, "
+                    "or import it with a signature such as \"Int -> Int\"",
+          .loc = checked.error().loc});
+    }
+  }
   const auto typesOf = [&](const std::string &name) -> std::optional<CellRef> {
     if (!typed) return std::nullopt;
     const auto text = checker.schemeText(name);
@@ -1236,12 +1286,23 @@ Compiler::lowerModule(const Program &prog, std::string path,
       if (const auto arity = arities.find(name);
           arity != arities.end() && arity->second > 0) {
         std::vector<abi::SignatureType> parameters(arity->second);
+        // An answer the checker typed as a scalar is never a list, which
+        // spares its callable the code that walks one.
+        bool scalarAnswer = false;
         if (const auto signature =
-                typed ? checker.signatureOf(name, arity->second) : std::nullopt)
+                typed ? checker.signatureOf(name, arity->second)
+                      : std::nullopt) {
           std::ranges::transform(signature->parameters, parameters.begin(),
                                  &abi::SignatureParameter::type);
-        auto callable = lower::exportCallable(
-            ctx, name, parameters, !typed || checker.answersAction(name), {});
+          using Kind   = abi::SignatureType::Kind;
+          scalarAnswer = signature->count == abi::AnswerCount::One &&
+                         (signature->answer.kind == Kind::Int ||
+                          signature->answer.kind == Kind::Float ||
+                          signature->answer.kind == Kind::Bool);
+        }
+        const bool performs = !typed || checker.answersAction(name);
+        auto callable = lower::exportCallable(ctx, name, parameters, performs,
+                                              {}, scalarAnswer && !performs);
         if (!callable) return std::unexpected(callable.error());
         callables.emplace(name, *callable);
         auto function = lower::exportFunctionValue(ctx, name, {});
@@ -1357,7 +1418,8 @@ Compiler::publishModule(const Program &prog, std::string path,
 }
 
 std::expected<void, EvalError>
-Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
+Compiler::declareImportTypes(TypeChecker &checker, const Program &prog,
+                             std::vector<std::string> *listedAsOne) {
   const auto typeError = [](const TypeError &e) {
     return EvalError{.code = e.code, .detail = e.detail, .loc = e.loc};
   };
@@ -1423,8 +1485,12 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
               checker.declarePredicate(bound, overload.link.maxFormals);
             continue;
           }
+          const bool listed = answersWithStream(vm_, target->link);
+          if (listed && listedAsOne != nullptr &&
+              !std::ranges::contains(*listedAsOne, bound))
+            listedAsOne->push_back(bound);
           checker.declareForeign(bound, target->link.minFormals,
-                                 answersWithStream(vm_, target->link));
+                                 listed && listedAsOne == nullptr);
           continue;
         }
         if (exported.kind != abi::SymbolKind::Data && !value) continue;

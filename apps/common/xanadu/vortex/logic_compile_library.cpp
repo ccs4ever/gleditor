@@ -416,7 +416,7 @@ std::vector<CellRef> clauseTerms(const CompileContext &ctx,
   const auto &dims = ctx.core.dims();
   std::vector<CellRef> terms;
   for (const CellRef predicate : predicates) {
-    if (predicate == noCell || !arena.contains(predicate)) continue;
+    if (!arena.contains(predicate)) continue;
     for (auto clause    = arena.linked(predicate, dims.clause, DimVector::POS);
          clause; clause = arena.linked(*clause, dims.clause, DimVector::POS)) {
       arena.consumeWork();
