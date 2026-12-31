@@ -535,13 +535,13 @@ TEST(VAgentInlangCheckerTest, BuiltinsScanMetaAndZigZagPurity) {
 
   // Pure vs mutating cells"..." paths
   const auto pureCells =
-      h.checkExpr("cells\"$root+d.step\"", {{"root", "Cell"}});
+      h.checkExpr("cells\"$root/+d.step\"", {{"root", "Cell"}});
   EXPECT_TRUE(pureCells.ok) << pureCells.error;
   EXPECT_EQ(pureCells.resultType, "List<Cell>");
   EXPECT_TRUE(pureCells.pure);
 
   const auto mutCells =
-      h.checkExpr("cells\"$root+d.step:'x'\"", {{"root", "Cell"}});
+      h.checkExpr("cells\"$root/+d.step%x\"", {{"root", "Cell"}});
   EXPECT_TRUE(mutCells.ok) << mutCells.error;
   EXPECT_EQ(mutCells.resultType, "List<Cell>");
   EXPECT_FALSE(mutCells.pure);
