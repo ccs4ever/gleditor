@@ -1358,6 +1358,38 @@ TEST(VAgentEmitterTest, EmitsComparisonsAsGoals) {
   }
 }
 
+// Each of these once became other code: an unknown call `Add`, an unknown
+// prefix `Sub`, an unknown node `()`, a hex or grouped literal 0.
+TEST(VAgentEmitterTest, RefusesByNameWhatItHasNoCodeFor) {
+  EmitterHarness h;
+  const auto expectRefusal = [&](const std::string &source,
+                                 const std::string &what) {
+    SCOPED_TRACE(source);
+    auto root = parseSourceToR1(h.arena, h.core, source);
+    ASSERT_TRUE(root) << root.error();
+    const auto out =
+        runInlangEmitter(h.arena, h.core, h.vm, h.rt(), "refuse", *root);
+    EXPECT_FALSE(out.ok);
+    EXPECT_TRUE(out.error.ends_with("has no lowering for " + what))
+        << out.error;
+  };
+  expectRefusal("foo(3, 4)", "call to 'foo'");
+  expectRefusal("1 + foo(3)", "call to 'foo'");
+  expectRefusal("zz.text_of(1)", "call to '.text_of'");
+  expectRefusal("if 1 > 5 then 1 else fail", "'fail'");
+  expectRefusal("!1", "prefix operator '!'");
+  expectRefusal("0x1f", "Int literal '0x1f'");
+  expectRefusal("match 1 with { 1_000 => 1\n _ => 2 }", "Int literal '1_000'");
+  expectRefusal("{ for x in [1, 2] do { x }\n 1 }", "'for'");
+
+  // A refusal leaves the next tree alone.
+  auto root = parseSourceToR1(h.arena, h.core, "1 + 2");
+  ASSERT_TRUE(root) << root.error();
+  const auto out =
+      runInlangEmitter(h.arena, h.core, h.vm, h.rt(), "after", *root);
+  EXPECT_TRUE(out.ok) << out.error;
+}
+
 TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
   const auto readStdlibSource = [](std::string_view stem) -> std::string {
     const std::string rel =
