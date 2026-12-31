@@ -313,9 +313,12 @@ struct Lowerer {
     // A pure body that refused emission is a gap, not the designed
     // spine-shadow — host-verb bodies stub by design (+d.step carries
     // them), so only the gap case joins the image's degraded audit.
-    if (!bodyHasHostVerb(body)) image.stubbed.push_back(decl.name);
+    // A step inside an `if` or a `match` of a whole body is on its spine too.
+    const bool onSpine = bodyHasHostVerb(body) ||
+                         (&body == decl.body.get() && bodyNeedsSpine(body));
+    if (!onSpine) image.stubbed.push_back(decl.name);
     // Only a clause has a spine to carry them.
-    if (!bodyHasHostVerb(body) || decl.kind == DeclKind::Method ||
+    if (!onSpine || decl.kind == DeclKind::Method ||
         decl.kind == DeclKind::Answer)
       image.unlowered.push_back(
           {.in    = decl.kind,
@@ -1171,8 +1174,7 @@ struct Lowerer {
                                         Type{"<any>"});
           context.spineFrame = prevFrame;
           if (head) {
-            const auto headCell =
-                arena.makeScalarCell(static_cast<std::int64_t>(*head));
+            const auto headCell = refCell(arena, core, *head);
             if (const auto rec =
                     varsRecord(arena, core, headCell, "kind", true))
               zigzag::expectWritten(arena.link(*rec, dims().values,
@@ -2080,15 +2082,15 @@ struct Lowerer {
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, value));
     };
-    // The symbol's cell ref rides as scalar payload, not a +d.values link:
-    // link() keeps a single -d.values neighbor per cell, so two member:call
-    // steps targeting the same method would displace and clear each other's
-    // forward edge. The argument heads below marshal CellRefs the same way.
+    // A reference cell names the symbol, not a +d.values link: link() keeps a
+    // single -d.values neighbor per cell, so two member:call steps targeting
+    // the same method would displace and clear each other's forward edge. The
+    // argument heads below are references for the same reason.
     const auto symName =
         memberPrefix_.empty() ? callee.text : memberPrefix_ + "." + callee.text;
     const auto symbol =
         symbols.contains(symName) ? symbols.at(symName) : mintSymbol(symName);
-    const auto symRef = arena.makeScalarCell(static_cast<std::int64_t>(symbol));
+    const auto symRef = refCell(arena, core, symbol);
     field("target", symRef);
     if (behaviorDesc_)
       zigzag::expectWritten(arena.link(step,
@@ -2112,8 +2114,7 @@ struct Lowerer {
         else if (const auto it = bindings.find(arg.text); it != bindings.end())
           slot = zigzag::present(it->second.cell);
         if (slot) {
-          const auto argCell =
-              arena.makeScalarCell(static_cast<std::int64_t>(*slot));
+          const auto argCell = refCell(arena, core, *slot);
           if (const auto rec = varsRecord(arena, core, argCell, "kind", true))
             zigzag::expectWritten(arena.link(
                 *rec, dims().values, DimVector::POS, arena.makeCell("slot")));
@@ -2134,8 +2135,7 @@ struct Lowerer {
                                     Type{"<any>"});
       context.spineFrame = prevFrame;
       if (head) {
-        const auto headCell =
-            arena.makeScalarCell(static_cast<std::int64_t>(*head));
+        const auto headCell = refCell(arena, core, *head);
         if (const auto rec = varsRecord(arena, core, headCell, "kind", true))
           zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
                                            arena.makeCell("subfrag")));
@@ -2189,9 +2189,8 @@ struct Lowerer {
     std::vector<CellRef> runGuards;
     // A `guard` vars record on a spine member names a chain of head
     // refs — one per enclosing `if` — each of which runSpine evaluates
-    // as a test and skips the member on any failure. Heads ride as Int64
-    // cell refs, the same CellRef-as-int64 convention args and
-    // member:call targets already use.
+    // as a test and skips the member on any failure. Each is a reference
+    // cell, as args and member:call targets are.
     const auto attachGuard = [&](CellRef cell, CellRef head) {
       const auto rec = varsRecord(arena, core, cell, "guard", true);
       if (!rec) return;
@@ -2201,7 +2200,7 @@ struct Lowerer {
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, *chain));
       }
-      const auto hv = arena.makeScalarCell(static_cast<std::int64_t>(head));
+      const auto hv = refCell(arena, core, head);
       zigzag::expectWritten(
           arena.link(zigzag::rankTail(arena, *chain, dims().step), dims().step,
                      DimVector::POS, hv));
@@ -2886,9 +2885,9 @@ struct Lowerer {
     // §5.2 caller-save registry: a recursive spine def shares this one
     // spineBindings map across activations, so its let cells would
     // clobber — publish each exported spine-let cell so runSpine can
-    // snapshot/restore them around a member:call. Cells ride as Int64
-    // refs in a +d.values chain on the clause, the guard-head
-    // convention, under a field name +d.step never ranks.
+    // snapshot/restore them around a member:call. Reference cells name them
+    // in a +d.values chain on the clause, as guard heads are, under a
+    // field name +d.step never ranks.
     if (!spineBindings.empty()) {
       if (const auto rec = varsRecord(arena, core, clause, "lets", true)) {
         auto chain = arena.linked(*rec, dims().values, DimVector::POS);
@@ -2899,8 +2898,7 @@ struct Lowerer {
         }
         for (const auto &[name, binding] : spineBindings) {
           if (!binding.spineLocal) continue;
-          const auto cv =
-              arena.makeScalarCell(static_cast<std::int64_t>(binding.cell));
+          const auto cv = refCell(arena, core, binding.cell);
           zigzag::expectWritten(
               arena.link(zigzag::rankTail(arena, *chain, dims().step),
                          dims().step, DimVector::POS, cv));
@@ -3478,15 +3476,26 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // A name an earlier agent already exports stays that agent's.
     for (const auto &[name, target] : methods)
       if (!target.frame && target.effectOf.empty() && !name.starts_with('$') &&
+          !target.spine &&
           std::ranges::none_of(exportedMethods, [&](const auto &have) {
             return have.first == name;
           }))
         exportedMethods.emplace_back(name, target.head);
+    // A body that is a spine of steps has no head to call.
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method && !member.name.starts_with('$'))
+        if (const auto own = methods.find(member.name);
+            own != methods.end() && own->second.spine)
+          image.needAgent.push_back(
+              {.name = member.name,
+               .why = "it takes steps that only a turn of its agent can take"});
     // The fields have their values before any member form runs (§8.3).
     if (decl.initializer) {
+      const auto name = std::format("{}:fields", label(decl.name));
       if (const auto head =
-              emitHead(decl, *decl.initializer, {},
-                       std::format("{}:fields", label(decl.name)), Type{"()"}))
+              spineCallOf(*decl.initializer)
+                  ? mintMemberCallStep(*decl.initializer, decl, {}, name)
+                  : emitHead(decl, *decl.initializer, {}, name, Type{"()"}))
         creationSteps_.insert(creationSteps_.begin(), *head);
       else
         errors.push_back(head.error());
@@ -4247,6 +4256,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         core.writeValue(holder, 0, std::nullopt,
                         CellValue{zigzag::vortex::Absent{}});
         break;
+      case ExprKind::Call:
+        // agent_cell(), the one call that desugar leaves here.
+        if (const auto agent = memberAgent())
+          core.writeValue(holder, 0, std::nullopt,
+                          CellValue{zigzag::vortex::CellReference{*agent}});
+        break;
       case ExprKind::Static:
         // §5.5's staged seed: the operand defers to the member-walk
         // drain, so `var v := static(helper())` sees every `def`
@@ -4577,7 +4592,7 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
   // registration's home record links the image record directly, and a
   // cell has one -d.values end.
   image.imageRecord =
-      writeProgramImage(core, image.ops, lowerer.compiler.imageFloor());
+      writeProgramImage(core, image.ops);
   if (const auto rec = varsRecord(core.arena(), core, image.declarations,
                                   "imageRecord", true))
     zigzag::expectWritten(

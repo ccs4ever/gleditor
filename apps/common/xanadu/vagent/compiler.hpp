@@ -264,12 +264,10 @@ public:
 
   // The program-image bookkeeping §6.6's programRef record reads: ops
   // minted in mint order (the canonical post-fold positions for a
-  // linearly-appended session image) plus the emission floor — the arena
-  // cell count before this compiler's first emission.
+  // linearly-appended session image).
   [[nodiscard]] const std::vector<zigzag::CellRef> &programOps() const {
     return programOps_;
   }
-  [[nodiscard]] std::size_t imageFloor() const { return imageFloor_; }
   [[nodiscard]] zigzag::vortex::VortexCore &core() const { return core_; }
 
   // Emission bookkeeping the compiler.cpp Emitter and fragment.cpp
@@ -280,12 +278,6 @@ public:
   /// the program first needs them.
   std::optional<zigzag::vortex::ShapeFrames> &shapeFrames() {
     return shapeFrames_;
-  }
-  void noteEmissionStart() {
-    if (!imageFloorSet_) {
-      imageFloor_    = core_.arena().cellCount();
-      imageFloorSet_ = true;
-    }
   }
 
 private:
@@ -305,8 +297,6 @@ private:
   ScalarCompilerLimits limits_;
   std::vector<zigzag::CellRef> programOps_;
   std::optional<zigzag::vortex::ShapeFrames> shapeFrames_;
-  std::size_t imageFloor_{0};
-  bool imageFloorSet_{false};
 };
 
 } // namespace xanadu::vagent

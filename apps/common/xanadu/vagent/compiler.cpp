@@ -4272,7 +4272,8 @@ private:
       while (!pending.empty()) {
         const auto op = pending.back();
         pending.pop_back();
-        if (!vm_.getOpcodeKind(op) || !seen.insert(op).second) continue;
+        // An op by registration: a number that is data reads as a kind too.
+        if (!vm_.hasOpcodeKind(op) || !seen.insert(op).second) continue;
         out.push_back(op);
         if (const auto next =
                 arena.linked(op, dims.spin, zigzag::DimVector::POS))
@@ -6157,7 +6158,6 @@ std::expected<CompiledStatement, Diagnostic>
 Compiler::compileStatement(const Expr &statement,
                            const CompilerBindings &bindings, ResultUse use,
                            const FragmentContext *fragments) {
-  noteEmissionStart();
   return Emitter(core_, vm_, bindings, limits_, fragments, this,
                  /*recordOps=*/true)
       .compile(statement, use);
@@ -6170,7 +6170,6 @@ Compiler::compileFragmentBody(const FragmentBodyRequest &request) {
         Diagnostic{DiagnosticCode::InvalidDeclaration,
                    "compileFragmentBody called without a body",
                    {}});
-  noteEmissionStart();
   static const CompilerBindings kEmptyBindings;
   Emitter emitter(core_, vm_,
                   request.bindings ? *request.bindings : kEmptyBindings,
@@ -6190,7 +6189,8 @@ Compiler::reachedCells(const CellRef entry) {
   std::vector<CellRef> pending{entry};
   std::unordered_set<CellRef> reached{entry};
   const auto reach = [&](const std::optional<CellRef> op) {
-    if (op && vm_.getOpcodeKind(*op) && reached.insert(*op).second)
+    // By registration: a number that is data reads as a kind too.
+    if (op && vm_.hasOpcodeKind(*op) && reached.insert(*op).second)
       pending.push_back(*op);
   };
   while (!pending.empty()) {

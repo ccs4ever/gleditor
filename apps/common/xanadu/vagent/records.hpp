@@ -56,14 +56,12 @@ inline constexpr std::string_view fragmentArityDimensionName =
     "d.fragment-arity";
 inline constexpr std::string_view fragmentParamDimensionName =
     "d.fragment-param";
-inline constexpr std::string_view imageFloorDimensionName = "d.image-floor";
 inline constexpr std::string_view imageOpsDimensionName   = "d.image-ops";
 inline constexpr std::array kFragmentRecordDimensionNames{
     fragmentPureDimensionName,
     fragmentClosedDimensionName,
     fragmentArityDimensionName,
     fragmentParamDimensionName,
-    imageFloorDimensionName,
     imageOpsDimensionName,
     zigzag::vortex::bodyLocalsDimensionName,
 };
@@ -98,7 +96,6 @@ struct FragmentRecordDims {
   DimRef arity;      ///< descriptor → arity record
   DimRef param;      ///< descriptor → parameter-type records
   DimRef locals;     ///< descriptor → the body's kept registers
-  DimRef imageFloor; ///< image record → floor record
   DimRef imageOps;   ///< image record → ops-rank record
 };
 
@@ -112,7 +109,6 @@ struct FragmentRecordDims {
       .param  = core.findOrMintDimension(fragmentParamDimensionName),
       .locals =
           core.findOrMintDimension(zigzag::vortex::bodyLocalsDimensionName),
-      .imageFloor = core.findOrMintDimension(imageFloorDimensionName),
       .imageOps   = core.findOrMintDimension(imageOpsDimensionName),
   };
 }

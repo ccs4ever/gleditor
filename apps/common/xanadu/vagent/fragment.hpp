@@ -354,21 +354,20 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 [[nodiscard]] FragmentDims mintFragmentDims(zigzag::vortex::VortexCore &core);
 
 // The program-image record §6.6's programRef bind record carries: a
-// cell whose +d.image-floor record holds int64(imageFloor) and whose
-// +d.image-ops record holds a +d.step-chained rank of reference cells
-// naming the ops in mint order (the post-fold enumeration genesis'
-// setOpcodeKind pass replays). Both fields are dimensions; the records
-// carry no key text and are not on d.vars.
+// cell whose +d.image-ops record holds a +d.step-chained rank of
+// reference cells naming the ops in mint order (the post-fold enumeration
+// genesis' setOpcodeKind pass replays). The field is a dimension; the
+// record carries no key text and is not on d.vars.
 // Returns absent when nothing was emitted.
 [[nodiscard]] std::optional<zigzag::CellRef>
 finalizeProgramImage(const Compiler &compiler);
 
-// The same record over any op list: @p ops named in order, @p floor the
-// image's first dense cell. The registration of an instance image writes
-// one over the image's own ops (module.hpp).
+// The same record over any op list: @p ops named in order. The
+// registration of an instance image writes one over the image's own ops
+// (module.hpp).
 [[nodiscard]] zigzag::CellRef
 writeProgramImage(zigzag::vortex::VortexCore &core,
-                  std::span<const zigzag::CellRef> ops, std::size_t floor);
+                  std::span<const zigzag::CellRef> ops);
 
 } // namespace xanadu::vagent
 

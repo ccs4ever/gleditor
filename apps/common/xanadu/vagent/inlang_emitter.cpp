@@ -272,6 +272,11 @@ ensureExprEmitter(zigzag::ArenaManifold &arena, VortexCore &core,
     return std::unexpected(
         std::format("expr_emitter.vagent lower failed: {}", detail));
   }
+  // A step that did not lower would leave its code out without a word.
+  if (!image->unlowered.empty())
+    return std::unexpected(
+        std::format("expr_emitter.vagent has no code for a step: {}",
+                    formatDiagnostic(image->unlowered.front().why)));
 
   const auto mod   = image->declarations;
   const auto agent = zigzag::present(image->agentCell).or_else([&] {
@@ -448,10 +453,9 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
           if (const auto v = arena.linked(*rec, dims.values, Posward)) {
             const auto kindStr = arena.textOf(*v);
             if (kindStr == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
-                const auto outcome =
-                    meta.runFragment(static_cast<CellRef>(*headRef), spineArgs,
-                                     cursor, kEmitCycleBudget);
+              if (const auto headRef = referentOf(arena, argCell)) {
+                const auto outcome = meta.runFragment(*headRef, spineArgs,
+                                                      cursor, kEmitCycleBudget);
                 if (outcome.refusal == MetaRunOutcome::Refusal::None &&
                     outcome.produced && outcome.result) {
                   return *outcome.result;
@@ -702,10 +706,10 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
 
     if (verb == HostVerb::MemberCall) {
       const auto targetCell = field("target");
-      const auto symNum     = targetCell ? arena.asInt64(*targetCell)
-                                         : std::optional<std::int64_t>{};
-      if (!symNum) return false;
-      const auto symCell    = static_cast<CellRef>(*symNum);
+      const auto symbolRef  = targetCell ? referentOf(arena, *targetCell)
+                                         : std::optional<CellRef>{};
+      if (!symbolRef) return false;
+      const auto symCell    = *symbolRef;
       const auto methodCell = arena.linked(symCell, dims.values, Posward);
       if (!methodCell || !arena.contains(*methodCell)) return false;
 
@@ -715,14 +719,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
           if (const auto v = arena.linked(*rec, dims.values, Posward)) {
             const auto kind = arena.textOf(*v);
             if (kind == "slot") {
-              if (const auto slotRef = arena.asInt64(argCell)) {
-                return meta.factValue(static_cast<CellRef>(*slotRef));
+              if (const auto slotRef = referentOf(arena, argCell)) {
+                return meta.factValue(*slotRef);
               }
             } else if (kind == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
-                const auto outcome =
-                    meta.runFragment(static_cast<CellRef>(*headRef), spineArgs,
-                                     cursor, kEmitCycleBudget);
+              if (const auto headRef = referentOf(arena, argCell)) {
+                const auto outcome = meta.runFragment(*headRef, spineArgs,
+                                                      cursor, kEmitCycleBudget);
                 if (outcome.refusal == MetaRunOutcome::Refusal::None &&
                     outcome.produced && outcome.result) {
                   return *outcome.result;
@@ -770,8 +773,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     if (const auto lrec = varsRecord(arena, core, clause, "lets", false)) {
       if (const auto lchain = arena.linked(*lrec, dims.values, Posward)) {
         for (const CellRef lv : zigzag::rankAfter(arena, *lchain, dims.step)) {
-          if (const auto idx = arena.asInt64(lv)) {
-            letCells.push_back(static_cast<CellRef>(*idx));
+          if (const auto idx = referentOf(arena, lv)) {
+            letCells.push_back(*idx);
           }
         }
       }
@@ -783,14 +786,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
           bool skip = false;
           for (const CellRef gv :
                zigzag::rankAfter(arena, *gchain, dims.step)) {
-            const auto head = arena.asInt64(gv);
+            const auto head = referentOf(arena, gv);
             if (!head) continue;
-            const auto outcome = meta.runFragment(
-                static_cast<CellRef>(*head), args, cursor, kEmitCycleBudget);
+            const auto outcome =
+                meta.runFragment(*head, args, cursor, kEmitCycleBudget);
             if (outcome.refusal != MetaRunOutcome::Refusal::None) {
               spineError = std::format(
-                  "guard [{}]: {}",
-                  meta.labelOf(static_cast<CellRef>(*head)).value_or("?"),
+                  "guard [{}]: {}", meta.labelOf(*head).value_or("?"),
                   outcome.detail.empty() ? "guard fragment refused"
                                          : outcome.detail);
               return false;

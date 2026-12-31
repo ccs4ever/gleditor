@@ -948,9 +948,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   arena.linked(*rec, core.dims().values, DimVector::POS)) {
             const auto kindStr = arena.textOf(*v);
             if (kindStr == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
+              if (const auto headRef = referentOf(arena, argCell)) {
                 const auto outcome = meta.runFragment(
-                    static_cast<CellRef>(*headRef),
+                    *headRef,
                     intentionOpt
                         ? withOwner(intentionArgs(*intentionOpt), *intentionOpt)
                         : spineArgs,
@@ -1493,15 +1493,15 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // since host steps need runHostStep's context. `target` carries the
     // symbol cell ref so forward references resolve at run.
     if (verb == HostVerb::MemberCall) {
-      // `target` carries the callee symbol's cell ref as scalar payload —
-      // the same marshaling the argument heads use below — so two
+      // `target` is a reference to the callee symbol's cell, as the
+      // argument heads below are references, so two
       // member:call steps can name the same method without contending for
       // the symbol's single -d.values reciprocal slot.
       const auto targetCell = field("target");
-      const auto symNum     = targetCell ? arena.asInt64(*targetCell)
-                                         : std::optional<std::int64_t>{};
-      if (!symNum) return false;
-      const auto symCell = static_cast<CellRef>(*symNum);
+      const auto symbolRef  = targetCell ? referentOf(arena, *targetCell)
+                                         : std::optional<CellRef>{};
+      if (!symbolRef) return false;
+      const auto symCell = *symbolRef;
       const auto methodCell =
           arena.linked(symCell, core.dims().values, DimVector::POS);
       if (!methodCell || !arena.contains(*methodCell)) return false;
@@ -1514,12 +1514,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               // A state-side/spine-frame name marshaled as its stable
               // slot cell — factValue reads the name's current value,
               // the same live-value channel event fields use.
-              if (const auto slotRef = arena.asInt64(argCell))
-                return meta.factValue(static_cast<CellRef>(*slotRef));
+              if (const auto slotRef = referentOf(arena, argCell))
+                return meta.factValue(*slotRef);
             } else if (kind == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
+              if (const auto headRef = referentOf(arena, argCell)) {
                 const auto outcome = meta.runFragment(
-                    static_cast<CellRef>(*headRef),
+                    *headRef,
                     intentionOpt
                         ? withOwner(intentionArgs(*intentionOpt), *intentionOpt)
                         : spineArgs,
@@ -2434,11 +2434,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (!chain) return Ran::Through;
     for (const CellRef guard :
          zigzag::rankAfter(arena, *chain, core.dims().step)) {
-      const auto head = arena.asInt64(guard);
+      const auto head = referentOf(arena, guard);
       if (!head) continue;
-      const auto held =
-          ranFragment(clause, meta.runFragment(static_cast<CellRef>(*head),
-                                               args, exec.cursor, maxCycles));
+      const auto held = ranFragment(
+          clause, meta.runFragment(*head, args, exec.cursor, maxCycles));
       if (held != Ran::Through) return held;
     }
     return Ran::Through;
@@ -2455,8 +2454,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (!chain) return out;
     for (const CellRef cell :
          zigzag::rankAfter(arena, *chain, core.dims().step))
-      if (const auto index = arena.asInt64(cell))
-        out.push_back(static_cast<CellRef>(*index));
+      if (const auto index = referentOf(arena, cell)) out.push_back(*index);
     return out;
   };
   // The body of a clause, whole or not at all (§6.6): the segment spine of a

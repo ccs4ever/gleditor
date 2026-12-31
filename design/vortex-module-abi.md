@@ -3280,7 +3280,7 @@ linked to `home` (`X/vagent/decls.cpp:1194-1211`), and every symbol reaches the 
    resolves to the first directory with enough members (`X/vagent/executor.cpp:52-55`).
 1. It files three records on `home +d.vars`, as lowering filed `imageRecord` and `imageExtent`
    before OAF-16. `imageRecord` is the image's op record: a `d.image-ops` chain that names the
-   image's op enumeration and a `d.image-floor` scalar, in the shape of `finalizeProgramImage`. As
+   image's op enumeration, in the shape of `finalizeProgramImage`. As
    landed it is a module cell that lowering writes and files on the declaration table by reference
    (the home record links it directly, and a cell has one `-d.values` end), so the image carries its
    own copy naming the image's ops; the runner has no cell map from `instantiate` to build one from.
@@ -3787,7 +3787,7 @@ shape is unchanged, there is no bump.
 
 As landed, the shape is unchanged and the format stays at 8. Core genesis no longer mints `d.scan`
 (now `VortexStdLib`'s `scanDim_`), `d.fragment-pure`, `d.fragment-closed`, `d.fragment-arity`,
-`d.fragment-param`, `d.image-floor`, or `d.image-ops` (VAgent's `FragmentRecordDims`,
+`d.fragment-param`, or `d.image-ops` (VAgent's `FragmentRecordDims`,
 `X/vagent/records.hpp`), and `registerProgramImage` moved from the VM to `X/vagent/genesis.cpp`. No
 VQL-, VLACE-, or Vicon-only dimension was left in genesis besides `d.scan`. None of this reaches a
 store: `promote` never follows `d.dims` and files each promoted dimension by name at the

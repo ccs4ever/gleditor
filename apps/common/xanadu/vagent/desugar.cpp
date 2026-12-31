@@ -179,6 +179,11 @@ private:
     case ExprKind::None:
     case ExprKind::Static:
       return true;
+    case ExprKind::Call:
+      // The agent's own cell is there before anything runs.
+      return value.children.size() == 1 &&
+             value.children.front()->kind == ExprKind::Identifier &&
+             value.children.front()->text == "agent_cell";
     default:
       return literalNumber(value).has_value();
     }

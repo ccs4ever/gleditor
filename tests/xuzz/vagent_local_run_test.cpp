@@ -327,8 +327,32 @@ TEST(VagentLocalRunTest, ABodyThatCannotRunIsRefusedWithItsPlace) {
   EXPECT_THAT(ran.errors,
               ElementsAre(testing::AllOf(HasSubstr("4:"), HasSubstr("'time'"),
                                          HasSubstr("cannot be run yet"))));
-  EXPECT_THAT(run("agent A { var xs: List<Int> := [1] }").errors,
-              ElementsAre(HasSubstr("the field 'xs'")));
+  EXPECT_THAT(run("agent A { var at: Duration := 2s }").errors,
+              ElementsAre(HasSubstr("the field 'at'")));
+}
+
+TEST(VagentLocalRunTest, AFieldMayStartWithAListOrTheAgentsOwnCell) {
+  expectGot("agent A {\n  var xs: List<Int> := [1, 5]\n"
+            "  var got: Int := 0\n"
+            "  on Initialize { got := xs[2] }\n}\n",
+            5);
+  expectGot("import std:meta\nimport std:zigzag as zz\nagent A {\n"
+            "  var at: Cell := agent_cell()\n  var got: Int := 0\n"
+            "  def fresh(): () { at := make_cell(\"mine\") }\n"
+            "  on Initialize {\n    fresh()\n"
+            "    if zz.text_of(at) == \"mine\" then got := 5\n  }\n}\n",
+            5);
+}
+
+TEST(VagentLocalRunTest, AStepUnderAnIfRunsInALaterTurnToo) {
+  // The `if` is a guard of the step, and the second turn runs over the image
+  // the first one left.
+  expectGot("event Go {}\nevent Seen { n: Int }\nagent A {\n"
+            "  var got: Int := 1\n"
+            "  on Initialize { emit Go {} }\n"
+            "  on Go { if got > 0 then { emit Seen { n: got + 4 } } }\n"
+            "  on Seen as seen { got := seen.n }\n}\n",
+            5);
 }
 
 TEST(VagentLocalRunTest, AStepThatCannotRunIsRefusedWithItsPlace) {

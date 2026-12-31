@@ -81,7 +81,7 @@ TEST(VortexCoreTest, GenesisMintsNoFrontendOwnedDimension) {
   TestHarness h;
   for (const std::string_view name :
        {"d.scan", "d.fragment-pure", "d.fragment-closed", "d.fragment-arity",
-        "d.fragment-param", "d.image-floor", "d.image-ops"})
+        "d.fragment-param", "d.image-ops"})
     EXPECT_FALSE(h.core.findDimension(name).has_value()) << name;
 }
 

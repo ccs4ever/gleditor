@@ -186,6 +186,61 @@ TEST(VagentModuleTest, TheModuleExportsDeclarationsFragmentsAndAnInitializer) {
   EXPECT_TRUE(info->dependencies.empty());
 }
 
+// A module's id covers what its cells hold. A number that stood for a cell of
+// the arena would put the arena's layout in it.
+TEST(VagentModuleTest, IdDoesNotDependOnArenaLayout) {
+  constexpr std::string_view source = R"vagent(module layout
+event Boot
+event Seen { n: Int }
+
+agent Watcher {
+  var count: Int := 1
+  def twice(n: Int): Int { n * 2 }
+  def note(n: Int): () {
+    let more := n + count
+    if more > 1 then {
+      emit Seen { n: more }
+    }
+    if more > 3 then note(n - 1)
+  }
+  on Boot {
+    let first := twice(count)
+    if first > 1 then {
+      emit Seen { n: first }
+      note(first)
+    }
+  }
+}
+)vagent";
+  const auto idAfter =
+      [&](const int cellsBefore) -> std::optional<abi::ModuleId> {
+    WorkerContext ctx;
+    for (int made = 0; made < cellsBefore; ++made)
+      ctx.arena.makeCell("unrelated");
+    auto artifacts = compileArtifacts(source);
+    EXPECT_TRUE(artifacts);
+    if (!artifacts) return std::nullopt;
+    const auto image =
+        lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+                     &artifacts->expansion, &artifacts->fragmentInfo);
+    EXPECT_TRUE(image);
+    if (!image) return std::nullopt;
+    EXPECT_THAT(image->unlowered, testing::IsEmpty());
+    EXPECT_THAT(image->stubbed, testing::IsEmpty());
+    auto builder = agentModule(ctx.core, *image);
+    EXPECT_TRUE(builder);
+    if (!builder) return std::nullopt;
+    const auto built = builder->build();
+    EXPECT_TRUE(built);
+    if (!built) return std::nullopt;
+    const auto dims = abi::findModuleDimensions(ctx.core);
+    return abi::recordedModuleId(ctx.core, *dims, built->module);
+  };
+  const auto fresh = idAfter(0);
+  EXPECT_TRUE(fresh);
+  EXPECT_EQ(fresh, idAfter(1000));
+}
+
 TEST(VagentModuleTest, AnImportedModuleIsAnExactDependency) {
   WorkerContext ctx;
   auto artifacts = compileArtifacts(
