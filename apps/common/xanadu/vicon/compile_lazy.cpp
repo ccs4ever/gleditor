@@ -284,14 +284,14 @@ Compiler::emitDelay(const Expr &e, const SourceLocation loc) {
     const CellRef clear  = mintOp(OpcodeKind::StreamClear, "VICON_DELAY_IN");
     const CellRef append = mintOp(OpcodeKind::StreamAppend, "VICON_DELAY_ADD");
     CellRef start        = keep;
-    if (const auto inner = delayedName(name)) {
-      now = *inner;
+    if (const auto held = heldName(name)) {
+      now   = *held;
+      start = emitEnsured(name, keep);
     } else {
       start = mintOp(OpcodeKind::Resolve, "VICON_IDENT");
       core_.bindInput(start, arena.makeCell(variableName(name)));
       core_.bindOutput(start, now);
       spin(start, keep);
-      start = emitEnsured(name, start);
     }
     core_.bindInput(keep, now);
     core_.bindInput(keep, mintScalar(zigzag::vortex::lazyHeldOperand |
@@ -330,6 +330,12 @@ Compiler::cellsWritten(const std::pair<std::size_t, std::size_t> ops) const {
     const auto inputs = core_.inputsOf(op);
     std::ranges::copy(core_.outputsOf(op), std::back_inserter(out.all));
     if (vm_.getOpcodeKind(op) != OpcodeKind::Value || inputs.size() < 4)
+      continue;
+    // A global is the module's, not the call's.
+    if (std::ranges::any_of(globalCells_, [&](const auto &global) {
+          return inputs.front() == global.second.value ||
+                 inputs.front() == global.second.given;
+        }))
       continue;
     out.all.push_back(inputs.front());
     out.content.push_back(inputs.front());

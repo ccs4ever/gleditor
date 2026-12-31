@@ -312,13 +312,14 @@ std::expected<CellRef, CompileFailure> Compiler::emitExpr(const Expr &e) {
           if (namesFunction(n.name))
             return emitFunctionValue(n.name, nullptr, e.loc);
           // Resolve the newest binding of the name in the cursor's scope.
-          if (const auto held = delayedName(n.name)) return emitDeliver(*held);
+          if (const auto held = heldName(n.name))
+            return emitEnsured(n.name, emitDeliver(*held));
           CellRef tmp = core_.arena().makeCell();
           CellRef res = mintOp(OpcodeKind::Resolve, "VICON_IDENT");
           core_.bindInput(res, core_.arena().makeCell(variableName(n.name)));
           core_.bindOutput(res, tmp);
           spin(res, emitDeliver(tmp));
-          return emitEnsured(n.name, res);
+          return res;
         } else if constexpr (std::is_same_v<T, EKeyword>) {
           if (n.name == "null") {
             return emitProduce(plumbing().nullCell);
@@ -504,19 +505,14 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
                   "assignment target must be an identifier", b.left->loc);
     }
     // Inside a delayed expression a name is that expression's own.
-    if (const auto held = delayedName(id->name)) {
-      const CellRef set = mintOp(OpcodeKind::Value, "VICON_DELAY_SET");
-      core_.bindInput(set, *held);
-      core_.bindInput(set, plumbing().zero);
-      core_.bindInput(set, plumbing().negOne);
-      core_.bindInput(set, res);
-      spin(set, emitDeliver(res));
-      return emitBounded(*b.right, res, set);
-    }
+    if (const auto held = heldName(id->name))
+      return emitBounded(
+          *b.right, res,
+          emitHeldSet(*held, res, emitSettled(id->name, emitDeliver(res))));
     CellRef bind = mintOp(OpcodeKind::Bind, "VICON_ASSIGN");
     core_.bindInput(bind, core_.arena().makeCell(variableName(id->name)));
     core_.bindInput(bind, res);
-    spin(bind, emitSettled(id->name, emitDeliver(res)));
+    spin(bind, emitDeliver(res));
     return emitBounded(*b.right, res, bind);
   }
   case EBinary::Op::Pow:
@@ -1147,14 +1143,14 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
   // itself where the variable holds a reference to one.
   const auto read = [&](const std::string &name) {
     const CellRef value = core_.arena().makeCell();
-    if (const auto held = delayedName(name)) {
+    if (const auto held = heldName(name)) {
+      if (const auto ready = ensuringCall(name)) chain.push_back(*ready);
       emit(OpcodeKind::Force, "VICON_CALL_VALUE",
            {*held, mintScalar(zigzag::vortex::lazyHeldOperand |
                               zigzag::vortex::lazyKeep)},
            {value});
       return value;
     }
-    if (const auto ready = ensuringCall(name)) chain.push_back(*ready);
     emit(OpcodeKind::Resolve, "VICON_CALL_VALUE",
          {core_.arena().makeCell(variableName(name))}, {value});
     return value;
@@ -1562,11 +1558,15 @@ Compiler::compile(const Program &program) {
   importRequests_.clear();
   variables_.clear();
   globals_.clear();
+  globalCells_.clear();
   parametersOf_.reset();
   if (auto checked = checkGlobals(program); !checked)
     return std::unexpected(checked.error());
   for (const auto &decl : program.globals) {
     globals_.emplace(decl.name, &decl);
+    globalCells_.emplace(
+        decl.name, GlobalCells{.value = core_.arena().makeScalarCell(false),
+                               .given = core_.arena().makeScalarCell(false)});
     variables_.insert(decl.name);
   }
   walksStreams_ = !program.imports.empty();
