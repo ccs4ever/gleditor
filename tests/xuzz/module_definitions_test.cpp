@@ -271,7 +271,7 @@ TEST_F(ModuleDefinitionsTest, ADefStandsOutsideAnAgent) {
 }
 
 TEST_F(ModuleDefinitionsTest, EveryDeclarationOfAFileCallsItsOutsideDefs) {
-  const auto ran = run("vagent", "run",
+  const auto ran = run("vagent", "run --engine=lineage",
                        "module app:ask\n"
                        "def triple(n: Int): Int { n * 3 }\n"
                        "def big(n: Int): Int { n > 3 }\n"
@@ -296,7 +296,7 @@ TEST_F(ModuleDefinitionsTest, EveryDeclarationOfAFileCallsItsOutsideDefs) {
 
 TEST_F(ModuleDefinitionsTest, AnOutsideDefNamesNothingOfAnAgent) {
   const auto told = [&](const std::string &source) {
-    return run("vagent", "run", source).output;
+    return run("vagent", "run --engine=lineage", source).output;
   };
   EXPECT_THAT(told("def f(n: Int): Int { n + base }\n"
                    "agent A { var base: Int := 1 }\n"),
@@ -318,7 +318,7 @@ TEST_F(ModuleDefinitionsTest, AFieldStartsWithAComputedValue) {
                              "  def bump(n: Int): Int { base := base + n\n"
                              "    base }\n}\n"
                              "def twice(n: Int): Int { n * 2 }\n";
-  EXPECT_THAT(run("vagent", "run", source).output,
+  EXPECT_THAT(run("vagent", "run --engine=lineage", source).output,
               AllOf(HasSubstr("var base = 42"), HasSubstr("var more = 86"),
                     Not(HasSubstr("$"))));
   // No agent runs in an importer, and the values are there all the same.
