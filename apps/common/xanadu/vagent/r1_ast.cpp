@@ -751,6 +751,20 @@ marshalProgramToR1(zigzag::ArenaManifold &arena,
     zigzag::expectWritten(arena.link(impCell, core.dims().name, Posward,
                                      arena.makeCell(imp.path)));
     setPlace(arena, core, impCell, imp.loc);
+    const auto put = [&](const std::string &key, const std::string_view text) {
+      if (const auto r = varsRecord(arena, core, impCell, key, true))
+        zigzag::expectWritten(
+            arena.link(*r, core.dims().values, Posward, arena.makeCell(text)));
+    };
+    if (imp.alias) put("alias", *imp.alias);
+    for (std::size_t i = 0; i < imp.symbols.size(); ++i) {
+      const auto &symbol = imp.symbols[i];
+      put(std::format("name.{}", i), symbol.name);
+      if (symbol.local != symbol.name)
+        put(std::format("local.{}", i), symbol.local);
+      if (!symbol.signature.empty())
+        put(std::format("signature.{}", i), symbol.signature);
+    }
     attachChild(impCell);
   }
 
@@ -986,6 +1000,25 @@ unmarshalR1ToProgram(const zigzag::ArenaManifold &arena,
                 arena.linked(childCell, core.dims().name, Posward)) {
           imp.path = arena.textOf(*in);
         }
+        if (const auto recordDim = core.findDimension(kRecordKeyDimName))
+          for (const auto rec :
+               zigzag::rankAfter(arena, childCell, *recordDim)) {
+            const auto key  = arena.textOf(rec);
+            const auto held = arena.linked(rec, core.dims().values, Posward);
+            const std::string text{held ? arena.textOf(*held)
+                                        : std::string_view{}};
+            // A name's own records come after it.
+            if (key == "alias")
+              imp.alias = text;
+            else if (key.starts_with("name."))
+              imp.symbols.emplace_back(text);
+            else if (imp.symbols.empty())
+              continue;
+            else if (key.starts_with("local."))
+              imp.symbols.back().local = text;
+            else if (key.starts_with("signature."))
+              imp.symbols.back().signature = text;
+          }
         program.imports.push_back(std::move(imp));
       } else if (tag.starts_with("decl.")) {
         auto dRes = unmarshalR1ToDecl(arena, core, childCell);

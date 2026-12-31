@@ -1358,7 +1358,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
       {
           .moduleFile            = "expr_emitter",
           .modulePath            = "std:compiler:expr_emitter",
-          .defName               = "cells_is_space",
+          .defName               = "is_blank",
           .verifyAgainstDriverI1 = false,
           .vectors =
               {

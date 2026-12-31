@@ -162,6 +162,12 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
              static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in)));
     }
     if (vagentImpure(row.kind)) append(impureTail, ordinal);
+    // A read of a link takes one operand less than a write of it.
+    if (vagentReadsLink(row.kind, kLinkReadInputs)) {
+      append(tableTail, ordinal);
+      append(tableTail, static_cast<std::int64_t>(kLinkReadInputs));
+      append(tableTail, out.fixed);
+    }
     // Host-call Nops: one (Nop, in, 1) row per admitted input count.
     if (row.kind == OpcodeKind::Nop)
       for (std::size_t inputs = 0; inputs <= kHostCallMaxInputs; ++inputs) {
@@ -715,7 +721,8 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
         opKind == OpcodeKind::Value &&
         (inCells.size() == 1 ||
          (inCells.size() == 4 && internalCells.contains(inCells[0])));
-    if (options.expectPure && impure.contains(*ordinal) && !internalValueCopy)
+    if (options.expectPure && impure.contains(*ordinal) && !internalValueCopy &&
+        !vagentReadsLink(opKind, inCells.size()))
       return {false,
               std::format("validate: impure op in a pure-flagged fragment ({})",
                           zigzag::vortex::opcodeInfo(opKind).identifier)};

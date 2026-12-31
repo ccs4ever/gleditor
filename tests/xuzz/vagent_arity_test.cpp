@@ -98,6 +98,12 @@ TEST(VagentArityTest, TheBoundTablesCarryTheRowsArityStrideAndImpurity) {
     const auto in  = xanadu::vagent::vagentInputShape(row.kind);
     const auto out = xanadu::vagent::vagentOutputShape(row.kind);
     arity.insert(arity.end(), {ordinal, in.fixed, out.fixed});
+    // A read of a link has a row of its own after the write's.
+    if (row.kind == OpcodeKind::Link)
+      arity.insert(arity.end(),
+                   {ordinal,
+                    static_cast<std::int64_t>(xanadu::vagent::kLinkReadInputs),
+                    1});
     // A `#`-labelled Nop is a host call: one (Nop, n, 1) row per admitted
     // input count follows the bare row.
     if (row.kind == OpcodeKind::Nop)
@@ -145,6 +151,8 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::Or, 2, 1},
       Triple{OpcodeKind::Not, 1, 1},
       Triple{OpcodeKind::Link, 4, 1},
+      // The read of a link, which a loop along a list takes.
+      Triple{OpcodeKind::Link, 3, 1},
       Triple{OpcodeKind::Break, 3, 1},
       Triple{OpcodeKind::New, 4, 1},
       Triple{OpcodeKind::Value, 4, 1},
@@ -195,6 +203,8 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::ShapeHolds, 5, 1},
       Triple{OpcodeKind::ApplyShape, 5, 1},
       Triple{OpcodeKind::ShapeProject, 5, 1},
+      // Whether a name that may hold none does.
+      Triple{OpcodeKind::IsAbsent, 1, 1},
       // Appended by the self-hosted compiler's string and scanning kinds.
       Triple{OpcodeKind::StrLen, 1, 1},
       Triple{OpcodeKind::ByteAt, 2, 1},
@@ -322,7 +332,6 @@ TEST(VagentArityTest, VagentCanonicalShapesAreNotTheVmsLegacyAcceptedForms) {
   for (const auto &[kind, canonical, legacy] : {
            Case{OpcodeKind::Add, 2, 1},
            Case{OpcodeKind::Sub, 2, 1},
-           Case{OpcodeKind::Link, 4, 3},
            Case{OpcodeKind::New, 4, 3},
            Case{OpcodeKind::Value, 4, 1},
            Case{OpcodeKind::Assert, 1, 2},

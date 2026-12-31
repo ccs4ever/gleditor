@@ -3444,7 +3444,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
 
   // 5. `cells` literal path anchored at home (`List<Cell>` indexed from 1).
   {
-    auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[1]");
+    auto r1 = parseSourceToR1(arena, core, "(cells\"##/+d.stdlib\")[1]");
     ASSERT_TRUE(r1.has_value()) << r1.error();
     auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
     ASSERT_TRUE(chk.ok) << chk.error;

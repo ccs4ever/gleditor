@@ -74,6 +74,7 @@ inline constexpr std::array kValidatableKinds{
     OpcodeKind::ChoiceDepth,
     OpcodeKind::Linked,
     OpcodeKind::SameCell, // whether a record has a field
+    OpcodeKind::IsAbsent, // whether a place holds none
     OpcodeKind::Find,
     OpcodeKind::FieldSet,
     OpcodeKind::RunCall,
@@ -160,10 +161,20 @@ inline constexpr std::size_t kHostCallMaxInputs = 4;
   return kind == OpcodeKind::Nop && outputs == 1 &&
          inputs <= kHostCallMaxInputs;
 }
+/// A Link with no cell to put there reads the neighbor instead, which writes
+/// nothing: VAgent admits that shape beside the write's (4, 1), for a loop to
+/// go along a list.
+inline constexpr std::size_t kLinkReadInputs = 3;
+[[nodiscard]] constexpr bool vagentReadsLink(const OpcodeKind kind,
+                                             const std::size_t inputs) {
+  return kind == OpcodeKind::Link && inputs == kLinkReadInputs;
+}
 [[nodiscard]] constexpr bool vagentAcceptsOperands(const OpcodeKind kind,
                                                    const std::size_t inputs,
                                                    const std::size_t outputs) {
   return vagentValidates(kind) && ((vagentInputShape(kind).accepts(inputs) &&
+                                    vagentOutputShape(kind).accepts(outputs)) ||
+                                   (vagentReadsLink(kind, inputs) &&
                                     vagentOutputShape(kind).accepts(outputs)) ||
                                    vagentHostCallShape(kind, inputs, outputs));
 }

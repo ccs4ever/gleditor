@@ -1286,9 +1286,9 @@ TEST(VAgentEmitterTest, EmitsCellListSlices) {
 
   // The first and (for positive bounds) last cell of `f[lo..hi]`.
   const auto first =
-      emit("cells:slice_first", "{ let f := cells\"$r +d.sl\"; f[lo..hi][1] }");
+      emit("cells:slice_first", "{ let f := cells\"$r/+d.sl\"; f[lo..hi][1] }");
   const auto last = emit("cells:slice_last",
-                         "{ let f := cells\"$r +d.sl\"; let s := f[lo..hi]; "
+                         "{ let f := cells\"$r/+d.sl\"; let s := f[lo..hi]; "
                          "s[hi - lo + 1] }");
   ASSERT_TRUE(first.has_value() && last.has_value());
   EXPECT_EQ(run(*first, 2, 3), rank[1]);
@@ -1378,9 +1378,11 @@ TEST(VAgentEmitterTest, RefusesByNameWhatItHasNoCodeFor) {
   expectRefusal("1 + foo(3)", "call to 'foo'");
   expectRefusal("zz.rotate(1)", "call to '.rotate'");
   expectRefusal("!1", "prefix operator '!'");
-  expectRefusal("0x1f", "Int literal '0x1f'");
-  expectRefusal("match 1 with { 1_000 => 1\n _ => 2 }", "Int literal '1_000'");
-  expectRefusal("{ for x in [1, 2] do { x }\n 1 }", "'for'");
+  expectRefusal("lazy 1", "prefix operator 'lazy'");
+  expectRefusal("0x8000000000000000", "Int literal '0x8000000000000000'");
+  expectRefusal("match 1 with { 9_223_372_036_854_775_808 => 1\n _ => 2 }",
+                "Int literal '9_223_372_036_854_775_808'");
+  expectRefusal("cells\"home/+d.a\"", "the path 'home/+d.a'");
 
   // A refusal leaves the next tree alone.
   auto root = parseSourceToR1(h.arena, h.core, "1 + 2");

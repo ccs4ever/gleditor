@@ -148,13 +148,21 @@ InlangEmitResult runInlangEmitter(
        {dims.grab, dims.step, dims.name, dims.spin, dims.values, dims.vars})
     unlinkBoth(arena, context, dim, Posward);
   const auto ops = reachableOps(core, vm, {entry});
+  // Code that nothing leads to may go on to code that is reached: what follows
+  // a loop's body that always fails, say. It is no part of the fragment.
+  const std::set reached(ops.begin(), ops.end());
+  for (const auto op : ops)
+    if (const auto from = arena.linked(op, dims.spin, Negward);
+        from && !reached.contains(*from) && vm.hasOpcodeKind(*from))
+      zigzag::expectWritten(arena.unlink(*from, dims.spin, Posward));
   // A body that writes is not pure, whatever its tree was marked. A Value of
   // one input copies, and one of four fills a cell: the body's own is no write.
   const bool writes = std::ranges::any_of(ops, [&](const CellRef op) {
     const auto kind = vm.getOpcodeKind(op);
     if (!kind || !vagentImpure(*kind)) return false;
-    if (kind != OpcodeKind::Value) return true;
     const auto inputs = core.inputsOf(op);
+    if (vagentReadsLink(*kind, inputs.size())) return false;
+    if (kind != OpcodeKind::Value) return true;
     return inputs.size() != 1 && (inputs.size() != 4 || inputs[0] <= before);
   });
   for (const auto op : ops)

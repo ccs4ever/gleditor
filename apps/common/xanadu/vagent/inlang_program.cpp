@@ -7,6 +7,7 @@
 #include "common/xanadu/vagent/body_graph.hpp"
 #include "common/xanadu/vagent/inlang_checker.hpp"
 #include "common/xanadu/vagent/inlang_stage.hpp"
+#include "common/xanadu/vagent/interface.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -122,6 +123,8 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
 
   const auto table = inlangDefTable(arena, core, made.defs);
   made.table       = table;
+  // The bodies are checked against the records and imports around them.
+  zigzag::expectWritten(arena.link(table, dims.grab, Posward, program));
   std::vector<CellRef> entries;
   for (const auto entry : zigzag::rankAfter(arena, table, dims.step))
     entries.push_back(entry);
@@ -204,8 +207,7 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
   if (!table) return std::unexpected(std::vector{table.error()});
   if (const auto why = arena.textOf(*table); !why.empty())
     return std::unexpected(
-        std::vector{std::format("{}: program.vagent has no lowering for {}",
-                                placeOf(arena, core, *table), why)});
+        std::vector{std::format("{}: {}", placeOf(arena, core, *table), why)});
   const auto named = arena.linked(*table, dims.grab, Posward);
   const auto made  = named ? arena.handleTarget(*named) : std::nullopt;
   const auto owner = made ? arena.linked(*made, holder, Posward) : std::nullopt;
@@ -224,8 +226,15 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
   image.agentCell                      = *agent;
   image.agents                         = {*agent};
   for (const auto top : childrenOf(arena, core, program))
-    if (arena.textOf(top) == "import")
+    if (arena.textOf(top) == "import") {
       image.imports.push_back(textAlong(arena, top, dims.name));
+    } else if (arena.textOf(top) == "decl.record") {
+      // What a program that imports the record declares it by.
+      const auto record = unmarshalR1ToDecl(arena, core, top);
+      if (!record) return std::unexpected(std::vector{record.error()});
+      if (const auto shared = declarationCells(core, *record))
+        image.shared.emplace(record->name, *shared);
+    }
   for (const auto symbol : zigzag::rankAfter(arena, *made, decl))
     image.symbols.push_back(symbol);
   std::vector<CellRef> entries;

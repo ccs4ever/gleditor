@@ -289,7 +289,6 @@ after the merges, rather than in each one. That pass:
 
 Gaps found along the way:
 
-- The self-hosted emitter does not yet fail on reading an empty place.
 - The eager emitter's bare top-level comparison yields the VM's boolean, not the right operand.
 - In spine-bodied self-hosted code a meta verb under `|` or `not` inside a `let` or guard is refused
   by lowering and the segment is stubbed without an error; `var` initialisers that are not literals

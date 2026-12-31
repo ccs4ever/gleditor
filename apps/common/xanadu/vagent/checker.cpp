@@ -1408,7 +1408,8 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "input" || name == "output" || name == "next")
       return builtin({named("Cell"), named("Cell")}, unit, false);
     if (name == "float_of") return builtin({named("Str")}, named("Float"));
-    if (name == "home") return builtin({}, named("Cell"));
+    if (name == "dim") return builtin({named("Str")}, named("Cell"), false);
+    if (name == "empty") return builtin({}, named("Cell"), false);
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.

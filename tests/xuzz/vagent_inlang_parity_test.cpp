@@ -29,9 +29,8 @@ using namespace xanadu::vagent;
 using zigzag::CellRef;
 using zigzag::Posward;
 
-/// Who gives an answer: both, only the C++ compiler (the VAgent one refuses
-/// it by name, a gap to close), or neither.
-enum class Covered { Both, OnlyCpp, Neither };
+/// Who gives an answer: both compilers, or neither.
+enum class Covered { Both, Neither };
 
 struct Argument {
   std::string name, type;
@@ -255,7 +254,7 @@ TEST_F(VAgentInlangParityTest, AListOrTupleIsAValueOfItsOwn) {
   });
 }
 
-TEST_F(VAgentInlangParityTest, WhatOneCompilerLacksItRefuses) {
+TEST_F(VAgentInlangParityTest, WhatNeitherCompilesBothRefuse) {
   expectSame({
       {"foo(3, 4)", "Int", {}, Covered::Neither},
       {"y", "Str", {}, Covered::Neither},
@@ -267,14 +266,121 @@ TEST_F(VAgentInlangParityTest, WhatOneCompilerLacksItRefuses) {
        {},
        Covered::Neither},
       {"2s", "Duration", {}, Covered::Neither},
-      {"static (1 + 2)", "Int", {}, Covered::OnlyCpp},
-      {"0x1f", "Int", {}, Covered::OnlyCpp},
-      {"1_000", "Int", {}, Covered::OnlyCpp},
-      {"{ let s := 0\n for x in [1, 2] do { s := s + x }\n s }",
-       "Int",
-       {},
-       Covered::OnlyCpp},
+      {"0x8000000000000000", "Int", {}, Covered::Neither},
   });
+}
+
+TEST_F(VAgentInlangParityTest, IntLiteralsInAnyForm) {
+  expectSame({
+      {"0x1f + 0XFF", "Int", {}},
+      {"1_000 + 0xff_ff", "Int", {}},
+      {"0x7fffffffffffffff", "Int", {}},
+      {"-0x8000000000000000", "Int", {}},
+      {"-9223372036854775808", "Int", {}},
+      {"0x0000000000000000001", "Int", {}},
+      {"match 16 with { 0x10 => 1\n _ => 0 }", "Int", {}},
+      {"[10, 20, 30][0x2]", "Int", {}},
+      {"a / 0x2 + 1_000 % a", "Int", {{"a", "Int", seven}}},
+  });
+}
+
+TEST_F(VAgentInlangParityTest, ForLoops) {
+  const std::string sum = "{ let s := 0\n for x in ";
+  const std::string add = " do { s := s * 10 + x }\n s }";
+  std::vector<Row> rows;
+  for (const std::string over :
+       {"[1, 2, 3]", "1..4", "1 to 9 by 3", "9 to 1 by -4", "3..1",
+        "1 to 3 by 0", "[1, 2, 3][2..3]"})
+    rows.push_back({.source = sum + over + add, .result = "Int"});
+  for (const std::string source :
+       {"{ let s := 0\n let xs := [1, 2, 3]\n for x in xs do { for y in xs do "
+        "{ s := s + x * y } }\n s }",
+        "{ let s := 0\n let xs := [1, 2, 3]\n for x in xs do { xs := [9]\n "
+        "s := s + x }\n s }",
+        "{ let s := 0\n for xs in [[1, 2], [3]] do { s := s + xs[1] }\n s }",
+        "{ let s := 0\n for i in 1..200 do { s := s + i }\n s }",
+        "{ let x := 7\n for x in 1..3 do { x }\n x }",
+        "{ for x in [1, 2, 3] do { if x > 5 then 1 else fail }\n 1 }",
+        "{ for x in [] do { fail }\n 1 }",
+        "{ for _ in 1..2 do { fail\n 1 }\n 1 }"})
+    rows.push_back({.source = source, .result = "Int"});
+  for (const std::string source :
+       {"{ let s := \"\"\n for (k, v) in Map{\"b\": 1, \"a\": 2} do { s := s "
+        "++ k ++ int_to_str(v) }\n s }",
+        "{ let s := \"\"\n for k in Map{\"b\": 1, \"a\": 2} do { s := s ++ k "
+        "}\n s }",
+        "{ let s := \"\"\n for (_, v) in Map{\"b\": \"x\"} do { s := s ++ v "
+        "}\n s }"})
+    rows.push_back({.source = source, .result = "Str"});
+  expectSame(rows);
+}
+
+TEST_F(VAgentInlangParityTest, StaticNoneAndLetElse) {
+  expectSame({
+      {"static (1 + 2)", "Int", {}},
+      {"static (\"a\" ++ \"b\")", "Str", {}},
+      {"{ let x := static (2 + 3)\n x * x }", "Int", {}},
+      {"{ let x: Int := none\n x := 5\n x }", "Int", {}},
+      {"{ let x: Int := none\n x | 7 }", "Int", {}},
+      {"{ let x: Int := none\n x + 1 }", "Int", {}},
+      {"{ let x: Int := none\n x := 5\n x := none\n x | 7 }", "Int", {}},
+      {"{ let x: Int := none\n for i in 1..3 do { x := (x | 0) + i }\n x }",
+       "Int",
+       {}},
+      {"{ let [a, ...r] := [1, 2, 3] else { fail }\n a + r[1] }", "Int", {}},
+      {"{ let [a] := [1, 2] else { fail }\n a }", "Int", {}},
+      {"{ let (1, b) := (a, 5) else { fail }\n b }",
+       "Int",
+       {{"a", "Int", one}}},
+      {"{ let (1, b) := (a, 5) else { fail }\n b }",
+       "Int",
+       {{"a", "Int", seven}}},
+      {"match (1, 2) with { (a, b) => b\n _ => 0 }", "Int", {}},
+  });
+}
+
+TEST_F(VAgentInlangParityTest, MicroVersions) {
+  expectSame({
+      {"@a1b2", "MicroVersion", {}},
+      {"if @a1 == @a1 & @a1 < @a2 then 1 else 0", "Int", {}},
+      {"match @a1 with { @a1 => 1\n _ => 0 }", "Int", {}},
+  });
+}
+
+TEST_F(VAgentInlangParityTest, CellsPaths) {
+  const auto texts = [](const std::string &path) {
+    return "{ let s := \"\"\n for c in cells\"" + path +
+           "\" do { s := s ++ zz.text_of(c) ++ \";\" }\n s }";
+  };
+  // Each makes its cells along dimensions of its own, as both compilers' code
+  // runs on the one home cell.
+  std::vector<Row> rows;
+  for (const std::string path : {"##", "##/+d.none", "## / -d.none",
+                                 "##/d.none", "##/+d.none[ { +d.step } ]"})
+    rows.push_back({.source = texts(path), .result = "Str"});
+  for (const std::string path :
+       {"##+d.none", "home/+d.none", "", "##/+d.a/+d.b", "##/-d.a%\\\"x\\\"",
+        "##/+d.a/+d.b%\\\"x\\\"", "##/+d.a%x%y/+d.b", "##/+d.a[1]",
+        "##/+d.a[{+d.b}][{+d.c}]", "##/+d.a x", "$nope/+d.a"})
+    rows.push_back({.source    = texts(path),
+                    .result    = "Str",
+                    .arguments = {},
+                    .covered   = Covered::Neither});
+  expectSame(rows);
+  for (const auto &[path, want] : {std::pair{"%x", "x;"},
+                                   {"%\\\"a b\\\"", "a b;"},
+                                   {"%", ";"},
+                                   {"%x%\\\"y\\\"%", "x;y;;"},
+                                   {"%5", "5;"},
+                                   {"%x/+d.other%y", "y;"},
+                                   {"%x/+d.other", ""}}) {
+    SCOPED_TRACE(path);
+    const auto dim = std::format("##/+d.made-{}", ++made);
+    const Row row{.source = texts(dim + path), .result = "Str"};
+    const Row other{.source = texts(dim + "-2" + path), .result = "Str"};
+    EXPECT_EQ(throughCpp(row).value, CellValue{std::string{want}});
+    EXPECT_EQ(throughVAgent(other, true).value, CellValue{std::string{want}});
+  }
 }
 
 const std::vector<Argument> kNumbers8{{"x", "Int", std::int64_t{5}},

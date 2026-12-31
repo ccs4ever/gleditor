@@ -255,6 +255,19 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
   // std:opcode: what a compiler written in a language of the VM makes code
   // with. The cells it names are bound as they are.
   if (opName.starts_with("#OP_")) {
+    if (opName == "#OP_EMPTY") {
+      // A cell that holds nothing: what `none` puts in a place.
+      const auto cell = core_.arena().makeCell();
+      zigzag::expectWritten(core_.arena().setAbsent(cell));
+      return {cellOut(cell)};
+    }
+    if (opName == "#OP_DIM") {
+      // The dimension of a name, made where there is none.
+      const auto *const name =
+          args.empty() ? nullptr : std::get_if<std::string>(args.data());
+      if (!name || name->empty()) return {noneValue()};
+      return {cellOut(zigzag::toWire(core_.findOrMintDimension(*name)))};
+    }
     if (opName == "#OP_HOME") return {cellOut(zigzag::present(core_.home()))};
     if (opName == "#OP_MINT") {
       // `mint("Add")` an opcode by its name, `mint("#MAP_GET")` a call of the

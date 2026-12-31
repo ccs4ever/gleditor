@@ -2374,18 +2374,23 @@ its own `let` first.
     through agent variables, which the emitter itself had no code for. It is now one def per node
     kind, written backwards from what follows: `lower(n, cx, env, f, out, k)` gives the entry of the
     code that puts `n`'s value in `out` and goes on to `k`, with `f` as the place a failure goes. It
-    makes instructions with `std:opcode` (`mint`, `input`, `output`, `next`, `cell`, `home`,
-    `float_of`), qualified functions of the host. A condition that only reads branches directly and
+    makes instructions with `std:opcode` (`mint`, `input`, `output`, `next`, `cell`, `empty`,
+    `dim`, `float_of`), qualified functions of the host. A condition that only reads branches directly and
     opens no alternative. `compileInlangProgram` compiles every def of a `programCells` tree, its
     calls between defs included, and `installInlangStage` puts what came of it in the place of the
     stage C++ compiled. The emitter compiled by itself compiles itself to the same code
     (`tests/xuzz/vagent_inlang_program_test.cpp`).
   - **Whole modules:** `stdlib/program.vagent` makes the declaration table, the agent and a symbol
-    for each def, and `compileInlangModule` (`inlang_program.hpp`) gives the `LoweredImage` that
-    `lowerProgram` gives for the same source. Its agents hold defs only; anything else is refused by
-    name. The heads leave the ranks of the agent that compiled them (`MetaRuntime::giveToModule`),
+    for each record and def, and `compileInlangModule` (`inlang_program.hpp`) gives the
+    `LoweredImage` that `lowerProgram` gives for the same source. Its agents hold defs only; anything
+    else is refused by name. The heads leave the ranks of the agent that compiled them (`MetaRuntime::giveToModule`),
     since those links would join modules that have nothing to do with each other and put the
     registration order in their ids.
+  - **Expressions:** the stages take what the C++ compiler takes in a def but for `code"…"`, `run` of
+    a literal, splices, function values and `lazy`. `static` is lowered as its operand, so one that
+    fails does so when the def runs, where C++ refuses it. `for` copies a list into a term and goes
+    along it with `Link`'s read form, which validation admits beside the write. A `cells"…"` value is
+    a list like any other, and `##` is looked up when the code runs, so such a module can be stored.
   - **Bootstrap subset:** the five modules this route runs use only what `subset.hpp` lists, and the
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
     `vagent check --subset`).

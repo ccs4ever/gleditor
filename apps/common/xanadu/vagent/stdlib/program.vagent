@@ -1,5 +1,6 @@
 module std:compiler:program
 
+import std:goal (upto, many)
 import std:zigzag as zz
 import std:opcode as vx
 
@@ -8,8 +9,8 @@ import std:opcode as vx
 // `lower_program` takes the program tree, which std:compiler:exprparse read,
 // and the table of its defs, each with the head the host has registered for
 // it. It makes the module's declaration table, which holds a symbol for every
-// def, and the agent that owns them. The host reads the table and builds the
-// module from it.
+// record and def in the order they are written, and the agent that owns them.
+// The host reads the table and builds the module from it.
 //
 // A cell is named from another by a reference, not a link, wherever several
 // name it. What a program may not hold here is refused by name before anything
@@ -38,18 +39,28 @@ agent ProgramLowerer {
     if zz.text_of(n) == "decl.agent" then n else agent_from(sib(n))
   }
 
-  // --- What there is no lowering for -----------------------------------------
+  // --- What is refused -------------------------------------------------------
 
   // Why the program is refused, with the place on +d.at; fails when it is not.
   def refused(first: Cell): Cell {
     refused_from(first) |
       (if agent_from(first) then fail
-       else zz.make_cell("a module without an agent")) |
+       else zz.make_cell(no_agent())) |
       refusal(agent_from(sib(agent_from(first))), "a second agent, '" ++
-              name_of(agent_from(sib(agent_from(first)))) ++ "'")
+              name_of(agent_from(sib(agent_from(first)))) ++ "'") |
+      wrong_from(first, first)
   }
 
-  def refusal(n: Cell, why: Str): Cell {
+  def no_lowering(what: Str): Str {
+    "program.vagent has no lowering for " ++ what
+  }
+
+  def no_agent(): Str { no_lowering("a module without an agent") }
+
+  // What there is no lowering for, at n.
+  def refusal(n: Cell, what: Str): Cell { fault(n, no_lowering(what)) }
+
+  def fault(n: Cell, why: Str): Cell {
     let c := zz.make_cell(why)
     zz.set_link(c, "d.at", zz.make_cell(zz.text_of(zz.follow(n, "d.at")) | ""))
     c
@@ -64,6 +75,7 @@ agent ProgramLowerer {
       "import" => fail
       "decl.agent" => refused_from(kid(n))
       "decl.fn" => refusal(n, refused_def(n))
+      "decl.record" => refusal(n, refused_record(n, sib(n)))
       _ => refusal(n, shown(n))
     }
   }
@@ -71,6 +83,80 @@ agent ProgramLowerer {
   def refused_def(n: Cell): Str {
     if record_of(n, "effect") then "effect def '" ++ name_of(n) ++ "'"
     else refused_part(kid(n), name_of(n))
+  }
+
+  // A record may have no other's name, nor a def's: `other` is the first
+  // declaration after it. One before it with its name is refused itself.
+  def refused_record(n: Cell, other: Cell): Str {
+    let name := name_of(n)
+    if zz.text_of(other) == "decl.record" & name_of(other) == name then
+      "a second record '" ++ name ++ "'"
+    else if zz.text_of(other) == "decl.agent" & def_named(kid(other), name) then
+      "a def with the name of record '" ++ name ++ "'"
+    else refused_record(n, sib(other))
+  }
+
+  def def_named(n: Cell, name: Str): Cell {
+    if name_of(n) == name then n else def_named(sib(n), name)
+  }
+
+  // What is wrong in the names and types of the declarations from n on.
+  def wrong_from(n: Cell, first: Cell): Cell {
+    wrong_here(n, first) | wrong_from(sib(n), first)
+  }
+
+  def wrong_here(n: Cell, first: Cell): Cell {
+    match zz.text_of(n) with {
+      "decl.agent" => wrong_from(kid(n), first)
+      "decl.record" => wrong_part(kid(n), first)
+      "decl.fn" => wrong_type(n, first) | wrong_part(kid(n), first)
+      _ => fail
+    }
+  }
+
+  // The same for the parameters or fields from n on.
+  def wrong_part(n: Cell, first: Cell): Cell {
+    zz.text_of(n) == "param"
+    (if named_again(sib(n), name_of(n)) then
+       fault(n, "duplicate parameter/field '" ++ name_of(n) ++ "'")
+     else fail) | wrong_type(n, first) | wrong_part(sib(n), first)
+  }
+
+  def named_again(n: Cell, name: Str): Cell {
+    zz.text_of(n) == "param"
+    if name_of(n) == name then n else named_again(sib(n), name)
+  }
+
+  def wrong_type(n: Cell, first: Cell): Cell {
+    fault(n, "unknown type '" ++
+             unknown_type(zz.text_of(zz.follow(n, "d.values")), first) ++ "'")
+  }
+
+  // The first name in the type t that is not a type's; fails when all are.
+  def unknown_type(t: Str, first: Cell): Str {
+    let letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let rest := str_slice(t, (t ? upto(letters)) - 1, str_len(t))
+    let n := (rest ? many(letters ++ "_0123456789")) - 1
+    let name := str_slice(rest, 0, n)
+    if is_type(name, first) then
+      unknown_type(str_slice(rest, n, str_len(rest)), first)
+    else name
+  }
+
+  def is_type(name: Str, first: Cell): () {
+    if name == ("Int" | "Float" | "Str" | "Cell" | "List" | "Map" | "Tuple" |
+                "Lazy" | "Code" | "Result" | "MicroVersion" | "CellValue" |
+                "ZigzagError" | "Duration" | "Time" | "Agent" | "Space" |
+                "Intention" | "Timer" | "Event") then ()
+    else {
+      let decl := record_named(first, name)
+      ()
+    }
+  }
+
+  def record_named(n: Cell, name: Str): Cell {
+    if zz.text_of(n) == "decl.record" & name_of(n) == name then n
+    else record_named(sib(n), name)
   }
 
   // A def is its parameters and then its body.
@@ -121,26 +207,40 @@ agent ProgramLowerer {
     made
   }
 
-  // A symbol for each def from `def_` on, after `last` in the table, which holds
-  // its head.
-  def add_symbols(def_: Cell, last: Cell): () {
+  // The symbols of the declarations from n on, after `last` in the table. A
+  // record's holds nothing: it is a shape that the compiler reads.
+  def add_symbols(n: Cell, defs: Cell, last: Cell): () {
+    let end := match zz.text_of(n) with {
+      "decl.record" => {
+        let sym := zz.make_cell(name_of(n))
+        zz.set_link(last, "d.decl", sym)
+        sym
+      }
+      "decl.agent" => if sib(defs) then add_defs(sib(defs), last) else last
+      _ => last
+    }
+    if sib(n) then add_symbols(sib(n), defs, end)
+  }
+
+  // A symbol for each def from `def_` on, which holds its head: the last.
+  def add_defs(def_: Cell, last: Cell): Cell {
     let sym := zz.make_cell(zz.text_of(def_))
     zz.set_link(last, "d.decl", sym)
     zz.set_link(sym, "d.values", zz.follow(def_, "d.vars"))
-    if sib(def_) then add_symbols(sib(def_), sym)
+    if sib(def_) then add_defs(sib(def_), sym) else sym
   }
 
   // The stage's entry: a cell that names the declaration table on +d.grab, or
   // one whose text is why the program was refused.
   def lower_program(program: Cell, defs: Cell): Cell {
     let why := if kid(program) then refused(kid(program)) | zz.make_cell("")
-               else zz.make_cell("a module without an agent")
+               else zz.make_cell(no_agent())
     if zz.text_of(why) != "" then why else {
       let name := name_of(program)
       let table := zz.make_cell(if name == "" then "vagent:main" else name)
       let owner := make_agent(name_of(agent_from(kid(program))))
       zz.set_link(table, "d.holder", vx.cell(owner))
-      if sib(defs) then add_symbols(sib(defs), table)
+      add_symbols(kid(program), defs, table)
       let made := zz.make_cell("")
       zz.set_link(made, "d.grab", vx.cell(table))
       made

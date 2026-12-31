@@ -750,6 +750,109 @@ TEST_F(VagentDeclsBothCompilersTest, TheStageItCompiledDoesTheSame) {
   EXPECT_EQ(ids[2], ids[1]);
 }
 
+// A record is a symbol of its module that holds nothing, where it is written.
+TEST_F(VagentDeclsBothCompilersTest, RecordsAreSymbols) {
+  constexpr std::string_view source = R"(module shapes
+record Point { x: Int, y: Int }
+agent A {
+  def swapped(n: Int): Int {
+    match Point{y: n, x: 2} with { Point(a, b) => a * 10 + b }
+  }
+  def strict(n: Int): Int {
+    let Point(a, 3) := Point{x: n, y: 4} else { fail }
+    a
+  }
+}
+record Named { name: Str, at: Point }
+)";
+  std::vector<std::string> shapes;
+  for (const bool cpp : {true, false}) {
+    const auto image = cpp ? inCpp(source) : inVAgent(source);
+    const auto other = cpp ? inCpp(source) : inVAgent(source);
+    ASSERT_TRUE(image) << testing::PrintToString(image.error());
+    ASSERT_TRUE(other);
+    shapes.push_back(shapeOf(*image));
+    // A loaded module that C++ compiled reads no field of a record.
+    if (!cpp)
+      EXPECT_EQ(callLoaded(*other, "swapped", {std::int64_t{7}}),
+                CellValue{std::int64_t{27}});
+  }
+  EXPECT_EQ(shapes[1], shapes[0]);
+}
+
+TEST_F(VagentDeclsBothCompilersTest, CallsOfAnotherModuleUnderAName) {
+  constexpr std::string_view source = R"(module versions
+import std:hypertime as h
+import std:zigzag as cells
+agent A {
+  def main(): Str {
+    let s := h.to_str(h.parent(@a1b2)) ++ h.to_str(h.branch(@a1b2, 2))
+    for v in h.path(@a1b2) do { s := s ++ ";" ++ h.to_str(v) }
+    if h.is_ancestor_of(@a1, @a1b2) then s := s ++ "!" else s := ""
+    cells.text_of(cells.make_cell(s))
+  }
+}
+)";
+  for (const bool cpp : {true, false}) {
+    const auto image = cpp ? inCpp(source) : inVAgent(source);
+    ASSERT_TRUE(image) << testing::PrintToString(image.error());
+    EXPECT_EQ(callLoaded(*image, "main", {}),
+              CellValue{std::string{"a1b1a1b2b1;a1;a1b1;a1b2!"}})
+        << (cpp ? "C++" : "VAgent");
+  }
+}
+
+// What the types of a body rule out, both compilers refuse.
+TEST_F(VagentDeclsBothCompilersTest, RefuseTheSameBodies) {
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {"let [a] := [1, 2]\na",
+       "Refutable pattern in let binding requires else"},
+      {"let [a] := [1, 2] else 7\na", "else clause in refutable let must"},
+      {"let a := 5\nstatic (a + n)", "'static' operand reads 'n'"},
+      {"for x in 5 do { x }\n1", "for-in requires a list, map or range"},
+      {"for (k, v) in [1] do { k }\n1", "destructuring loop variables"},
+      {"let x := none\n1", "none and an empty list require a local type"},
+      {"for x in 1..2 do { x }\nx", "'x' is neither its own nor a def"},
+      {"h.depth(5)", "std:hypertime.depth expects (MicroVersion)"},
+  };
+  for (const auto &[body, why] : cases) {
+    const auto source = std::format(
+        "module m\nimport std:hypertime as h\nagent A {{\ndef f(n: Int): "
+        "Int {{\n{}\n}} }}",
+        body);
+    const auto cpp    = inCpp(source);
+    const auto vagent = inVAgent(source);
+    ASSERT_FALSE(cpp) << source;
+    ASSERT_FALSE(vagent) << source;
+    EXPECT_THAT(testing::PrintToString(vagent.error()), testing::HasSubstr(why))
+        << source;
+  }
+}
+
+// C++ takes a record no further than the def that makes it.
+TEST_F(VagentDeclsBothCompilersTest, RecordsGoBetweenDefs) {
+  const auto image = inVAgent(R"(module shapes
+import std:hypertime as h
+import std:zigzag as z
+record Point { x: Int, y: Int }
+record Line { from: Point, until: Point }
+agent A {
+  def point(n: Int): Point { Point{x: n, y: n + 1} }
+  def sum(p: Point): Int { p.x + p.y }
+  def main(n: Int): Str {
+    let s := 0
+    for p in [point(n), Point{x: 5, y: 6}] do { s := s + sum(p) }
+    let Line(Point(a, _), end) := Line{from: point(1), until: point(8)} else { fail }
+    let c := z.make_cell(h.to_str(@a1b2))
+    int_to_str(s) ++ "," ++ int_to_str(a + end.y) ++ "," ++ z.text_of(c)
+  }
+}
+)");
+  ASSERT_TRUE(image) << testing::PrintToString(image.error());
+  EXPECT_EQ(callLoaded(*image, "main", {std::int64_t{1}}),
+            CellValue{std::string{"14,10,a1b2"}});
+}
+
 // What it has no lowering for it refuses by name, and never leaves out.
 TEST_F(VagentDeclsBothCompilersTest, RefusesOtherDeclarationsByName) {
   const std::pair<std::string_view, std::string_view> cases[] = {
@@ -768,6 +871,27 @@ TEST_F(VagentDeclsBothCompilersTest, RefusesOtherDeclarationsByName) {
        "2:11: program.vagent has no lowering for a contract on 'f'"},
       {"module m\nagent A { effect def f(): () { () } }",
        "2:11: program.vagent has no lowering for effect def 'f'"},
+      {"module m\nrecord P { x: Int }\nrecord P { y: Int }\nagent A { }",
+       "2:1: program.vagent has no lowering for a second record 'P'"},
+      {"module m\nrecord P { x: Int, x: Int }\nagent A { }",
+       "2:12: duplicate parameter/field 'x'"},
+      {"module m\nrecord P { x: [Nope] }\nagent A { }",
+       "2:12: unknown type 'Nope'"},
+      {"module m\nagent A { def f(n: P): Int { 1 } }",
+       "2:17: unknown type 'P'"},
+      {"module m\nagent A { def f(n: Int, n: Int): Int { 1 } }",
+       "2:17: duplicate parameter/field 'n'"},
+      {"module m\nagent A { def f(): Nope { fail } }",
+       "2:11: unknown type 'Nope'"},
+      {"module m\nrecord P { x: Int }\nagent A { def f(): Int { P{}.x } }",
+       "3:26: f: missing record field 'x'"},
+      {"module m\nrecord P { x: Int }\nagent A { def f(): Int { P{x: \"a\"}.x "
+       "} }",
+       "record field 'x' expects Int, got Str"},
+      {"module m\nrecord P { x: Int }\nagent A { def f(): Int { P{x: 1}.y } }",
+       "unknown field 'y'"},
+      {"module m\nagent A { def g(): Int { 1 }\n def f(): Int { g() else 2 } }",
+       "effect recovery belongs only to a plan effect suspension statement"},
   };
   for (const auto &[source, why] : cases) {
     const auto image = inVAgent(source);

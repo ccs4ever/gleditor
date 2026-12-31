@@ -1,5 +1,6 @@
 module std:compiler:expr_emitter
 
+import std:goal (upto, many)
 import std:zigzag as zz
 import std:opcode as vx
 
@@ -75,13 +76,14 @@ agent ExprEmitter {
     let k := zz.text_of(n)
     let name := name_of(n)
     let binds := if k == "match.arm" | k == "let" & name == "" then 1 else 0
-    refusal(n, unlowered_node(n, k, name, defs) |
-                 (record_of(n, "recovery") & "an 'else' after a statement")) |
+    refusal(n, unlowered_node(n, k, name, defs)) |
       (if k == ("cells" | "ident") then fail
+       else if k == "unary" & is_literal(n) == 1 then unlowered_negative(n)
        else if binds == 1 then
          unlowered_pattern(kid(n)) | unlowered_from(sib(kid(n)), defs)
        else unlowered_from(kid(n), defs)) |
-      unlowered(record_of(n, "guard"), defs)
+      unlowered(record_of(n, "guard"), defs) |
+      unlowered(record_of(n, "recovery"), defs)
   }
 
   // Why `n` is refused, with its place on +d.at.
@@ -100,25 +102,87 @@ agent ExprEmitter {
   def unlowered_node(n: Cell, k: Str, name: Str, defs: Cell): Str {
     match k with {
       "lit.int" => unlowered_int(name)
-      "lit.unit" => if name == "none" then "'none'" else fail
       "binary" => if op_kind(name) != "" | name == ("|" | "&" | "?") then fail
                   else "operator '" ++ name ++ "'"
       "unary" => if name == ("-" | "not") then fail
                  else "prefix operator '" ++ name ++ "'"
-      "call" => unlowered_call(kid(n), defs)
+      "call" => (record_of(n, "recovery") & "an 'else' after a call") |
+                  unlowered_call(kid(n), defs)
       "index" => unlowered_index(n)
       "assign" => unlowered_target(kid(n))
       "cells" => unlowered_path(name)
-      _ => if k == ("lit.float" | "lit.str" | "ident" | "field" | "if" |
-                    "block" | "list" | "record" | "map" | "tuple" | "range" |
-                    "match" | "match.arm" | "let" | "while" | "static" | "fail")
+      _ => if k == ("lit.float" | "lit.str" | "lit.unit" | "lit.microversion" |
+                    "ident" | "field" | "if" | "block" | "list" | "record" |
+                    "map" | "tuple" | "range" | "match" | "match.arm" | "let" |
+                    "while" | "for" | "static" | "fail")
            then fail else "'" ++ k ++ "'"
     }
   }
 
-  // str_to_int reads plain decimal digits that fit an Int.
   def unlowered_int(name: Str): Str {
-    if str_to_int(name) >= 0 then fail else "Int literal '" ++ name ++ "'"
+    if int_value(name) >= 0 then fail else "Int literal '" ++ name ++ "'"
+  }
+
+  // The same for the `-` before one.
+  def unlowered_negative(n: Cell): Cell {
+    let name := name_of(kid(n))
+    refusal(n, if is_least(name) then fail else unlowered_int(name))
+  }
+
+  // The value of an Int literal, `1_000` or `0x1f`; fails when it is too large.
+  def int_value(name: Str): Int {
+    let s := without_bars(name)
+    if is_hex(s) == 1 then {
+      let digits := without_zeros(str_slice(s, 2, str_len(s)))
+      let n := str_len(digits)
+      n < 16 | n == 16 & digit_value(str_slice(digits, 0, 1)) < 8
+      hex_value(digits, 0, n, 0)
+    } else str_to_int(s)
+  }
+
+  // Whether the literal is one more than the largest Int, which only a `-`
+  // before it makes one.
+  def is_least(name: Str): Int {
+    let s := without_bars(name)
+    if is_hex(s) == 1 then
+      without_zeros(str_slice(s, 2, str_len(s))) == "8000000000000000"
+    else without_zeros(s) == "9223372036854775808"
+    1
+  }
+
+  def least_int(): Int { -9223372036854775807 - 1 }
+
+  def is_hex(s: Str): Int {
+    if str_len(s) > 2 & str_slice(s, 0, 2) == ("0x" | "0X") then 1 else 0
+  }
+
+  def without_bars(s: Str): Str {
+    let bar := (s ? upto("_")) - 1 | -1
+    if bar < 0 then s
+    else str_slice(s, 0, bar) ++
+         without_bars(str_slice(s, bar + 1, str_len(s)))
+  }
+
+  def without_zeros(s: Str): Str {
+    str_slice(s, (s ? many("0")) - 1 | 0, str_len(s))
+  }
+
+  // The value of the hex digits of s from i on, after those of `acc`.
+  def hex_value(s: Str, i: Int, n: Int, acc: Int): Int {
+    if i >= n then acc
+    else {
+      let two := acc + acc
+      let four := two + two
+      let eight := four + four
+      hex_value(s, i + 1, n,
+                eight + eight + digit_value(str_slice(s, i, i + 1)))
+    }
+  }
+
+  // What a digit stands for: 0-9, a-f and A-F.
+  def digit_value(digit: Str): Int {
+    let at := ("0123456789abcdefABCDEF" ? upto(digit)) - 1
+    if at > 15 then at - 6 else at
   }
 
   def unlowered_index(n: Cell): Str {
@@ -139,20 +203,22 @@ agent ExprEmitter {
   }
 
   def unlowered_path(path: Str): Str {
-    let len := str_len(path)
-    let word := cells_read_word(path, cells_skip_ws(path, 0, len), len, "")
-    if word == "home" | str_slice(word, 0, 1) == "$" then fail
-    else "a path from '" ++ word ++ "'"
+    let anchor := zz.text_of(path_at(path)) | ""
+    if anchor != "" then fail else "the path '" ++ path ++ "'"
   }
 
   def unlowered_pattern(p: Cell): Cell {
     let k := zz.text_of(p)
-    if k == ("ident" | "lit.str" | "lit.float" | "pattern.wildcard") then fail
+    if k == ("ident" | "lit.str" | "lit.float" | "lit.microversion" |
+             "pattern.wildcard") then fail
     else if k == "lit.int" then refusal(p, unlowered_int(name_of(p)))
     else if k == ("pattern.tuple" | "pattern.list" | "pattern.record") then
       unlowered_patterns(kid(p))
+    else if k == "pattern.ctor" &
+            ((record_of(p, "name.0") & ()) | not kid(p)) then
+      unlowered_patterns(kid(p))
     else if is_spread(p) == 1 then unlowered_patterns(kid(p))
-    else if is_literal(p) == 1 & k == "unary" then fail
+    else if k == "unary" & is_literal(p) == 1 then unlowered_negative(p)
     else refusal(p, "the pattern '" ++ k ++ "'")
   }
 
@@ -164,15 +230,15 @@ agent ExprEmitter {
     let name := name_of(callee)
     let k := zz.text_of(callee)
     if k == "ident" then {
-      if name == ("pos" | "subject" | "str_slice" | "byte_at" | "boot_writer" |
+      if named(defs, name) then fail
+      else if name == ("pos" | "subject" | "str_slice" | "byte_at" | "boot_writer" |
                   "boot_linker") | builtin_kind(name) != "" | scan_kind(name) != "" then
         fail
       else if name == "run" then {
         if zz.text_of(sib(sib(callee))) != "list" &
            zz.text_of(sib(sib(callee))) != "tuple"
         then "a 'run' without a list of its arguments" else fail
-      } else if named(defs, name) then fail
-      else if host_kind("std:map", name) != "" then fail
+      } else if host_kind("std:map", name) != "" then fail
       else "call to '" ++ name ++ "'"
     } else if k == "field" then {
       if host_kind(module_of(callee), name) != "" then fail
@@ -264,7 +330,27 @@ agent ExprEmitter {
         "mint" => "?#OP_MINT"
         "cell" => "=#OP_CELL"
         "float_of" => "?#OP_FLOAT"
-        "home" => "=#OP_HOME"
+        "dim" => "=#OP_DIM"
+        "empty" => "=#OP_EMPTY"
+        _ => ""
+      }
+      "std:hypertime" => match name with {
+        "lca" => "=#HYPER_LCA"
+        "path" => "=#HYPER_PATH"
+        "is_ancestor_of" => "!#HYPER_IS_ANCESTOR_OF"
+        "depth" => "=#HYPER_DEPTH"
+        "jump_ancestor" => "?#HYPER_JUMP_ANCESTOR"
+        "parent" => "?#HYPER_PARENT"
+        "next" => "?#HYPER_NEXT"
+        "children" => "?#HYPER_CHILDREN"
+        "branch" => "=#HYPER_BRANCH"
+        "branch_letters" => "=#HYPER_BRANCH_LETTERS"
+        "latest" => "=#HYPER_LATEST"
+        "head" => "=#HYPER_HEAD"
+        "heads" => "=#HYPER_HEADS"
+        "repoint_head" => ".#HYPER_REPOINT_HEAD"
+        "to_str" => "=#HYPER_TO_STR"
+        "parse" => "=#HYPER_PARSE"
         _ => ""
       }
       "std:map" => match name with {
@@ -287,7 +373,7 @@ agent ExprEmitter {
     let q := if zz.text_of(base) == "ident" then name_of(base) else ""
     if q == ("zz" | "std:zigzag") then "std:zigzag"
     else if q == ("vx" | "std:opcode") then "std:opcode"
-    else if q == "std:map" then q else ""
+    else if starts_with(q, "std:") == 1 then q else ""
   }
 
   // Every method there is is a map's.
@@ -411,6 +497,17 @@ agent ExprEmitter {
     e
   }
 
+  // `name` for a new cell that may hold none.
+  def bind_maybe(env: Cell, name: Str): Cell {
+    let e := bind(env, name, fresh())
+    zz.set_link(e, "d.vars", zz.make_cell("maybe"))
+    e
+  }
+
+  def is_none(n: Cell): Int {
+    if zz.text_of(n) == "lit.unit" & name_of(n) == "none" then 1 else 0
+  }
+
   def slot(env: Cell, name: Str): Cell {
     zz.follow(named(env, name), "d.values")
   }
@@ -444,7 +541,8 @@ agent ExprEmitter {
   // Whether n is written as its value.
   def is_literal(n: Cell): Int {
     let k := zz.text_of(n)
-    if k == ("lit.str" | "lit.int" | "lit.float" | "lit.unit") then 1
+    if k == ("lit.str" | "lit.int" | "lit.float" | "lit.unit" |
+             "lit.microversion") then 1
     else if k == "unary" & name_of(n) == "-" &
             zz.text_of(kid(n)) == "lit.int" then 1
     else 0
@@ -459,11 +557,18 @@ agent ExprEmitter {
   def literal(n: Cell): Cell {
     match zz.text_of(n) with {
       "lit.str" => zz.make_cell(name_of(n))
-      "lit.int" => vx.cell(str_to_int(name_of(n)))
+      "lit.int" => vx.cell(int_value(name_of(n)))
       "lit.float" => vx.cell(vx.float_of(name_of(n)))
-      "unary" => vx.cell(0 - str_to_int(name_of(kid(n))))
-      _ => fresh()
+      "lit.microversion" => zz.make_cell(version_of(name_of(n)))
+      "unary" => vx.cell((0 - int_value(name_of(kid(n)))) | least_int())
+      _ => if name_of(n) == "none" then vx.empty() else fresh()
     }
+  }
+
+  // The text a MicroVersion is held as: without its `@`, but where that names
+  // the newest one, which is looked up when it is used.
+  def version_of(s: Str): Str {
+    if s == ("@HEAD" | "@head") then s else str_slice(s, 1, str_len(s))
   }
 
   // Whether n's value is in a cell already: a literal's own, or a name's in a
@@ -488,7 +593,7 @@ agent ExprEmitter {
 
   def lower(n: Cell, cx: Cell, env: Cell, f: Cell, out: Cell, k: Cell): Cell {
     match zz.text_of(n) with {
-      "ident" => copy(cx, out, cell_of(n, cx, env), k)
+      "ident" => lower_name(n, cx, env, f, out, k)
       "call" => lower_call(n, cx, env, f, out, k)
       "binary" => lower_binary(n, cx, env, f, out, k)
       "if" => lower_if(n, cx, env, f, out, k)
@@ -503,6 +608,7 @@ agent ExprEmitter {
       "static" => lower(kid(n), cx, env, f, out, k)
       "assign" => lower_assign(n, cx, env, f, out, k)
       "while" => lower_while(n, cx, env, f, out, k)
+      "for" => lower_for(n, cx, env, f, out, k)
       "tuple" => lower_tuple(n, cx, env, f, out, k)
       "list" => lower_list(n, cx, env, f, out, k)
       "record" => lower_record(n, cx, env, f, out, k)
@@ -511,6 +617,17 @@ agent ExprEmitter {
       "cells" => lower_cells(n, cx, env, out, k)
       _ => copy(cx, out, literal(n), k)
     }
+  }
+
+  // A name. The read of one that may hold none fails while it does.
+  def lower_name(n: Cell, cx: Cell, env: Cell, f: Cell, out: Cell,
+                 k: Cell): Cell {
+    let at := cell_of(n, cx, env)
+    let go := copy(cx, out, at, k)
+    if zz.text_of(zz.follow(named(env, name_of(n)), "d.vars")) == "maybe" then {
+      let empty := fresh()
+      op1("IsAbsent", at, empty, gate(empty, f, go))
+    } else go
   }
 
   // The instruction `kind` over the operands from `a` on, left to right.
@@ -586,7 +703,7 @@ agent ExprEmitter {
     let a := place(l, cx, env)
     let b := place(r, cx, env)
     let go := op2(kind, a, b, out, k)
-    let safe := if zz.text_of(r) == "lit.int" & str_to_int(name_of(r)) > 0
+    let safe := if zz.text_of(r) == "lit.int" & int_value(name_of(r)) > 0
                 then go
                 else if type_of(l) == "Float" then
                   unless_equal(b, vx.cell(vx.float_of("0")), f, go)
@@ -601,7 +718,7 @@ agent ExprEmitter {
 
   def in_range(a: Cell, b: Cell, cx: Cell, f: Cell, k: Cell): Cell {
     let negates := fresh()
-    let least := vx.cell(-9223372036854775807 - 1)
+    let least := vx.cell(least_int())
     op2("Eq", b, minus_one(cx), negates,
         gate(negates, unless_equal(a, least, f, k), k))
   }
@@ -743,6 +860,95 @@ agent ExprEmitter {
     jump(head)
   }
 
+  // `for x in e do body` and `for (k, v) in m do body`. Each round stands when
+  // the next starts, as in `while`.
+  def lower_for(n: Cell, cx: Cell, env: Cell, f: Cell, out: Cell,
+                k: Cell): Cell {
+    let over := kid(n)
+    let done := copy(cx, out, unit(cx), k)
+    let item := fresh()
+    let first := zz.text_of(record_of(n, "binding") | record_of(n, "name.0"))
+    let own := if first == "_" then env else bind(env, first, item)
+    if zz.text_of(over) == "range" then
+      lower_count(over, item, cx, env, own, f, done)
+    else lower_each(n, item, cx, env, own, f, done)
+  }
+
+  // The numbers from the first of a range to its last, by its step or 1.
+  def lower_count(over: Cell, item: Cell, cx: Cell, env: Cell, own: Cell,
+                  f: Cell, done: Cell): Cell {
+    let lo := kid(over)
+    let hi := sib(lo)
+    let body := sib(over)
+    let now := fresh()
+    let till := place(hi, cx, env)
+    let stride := if sib(hi) then place(sib(hi), cx, env) else vx.cell(1)
+    let head := vx.mint("Nop")
+    let onward := op2("Add", now, stride, now, head)
+    let round := write(cx, item, now, once(body, cx, own, f, nowhere(cx), onward))
+    let held := fresh()
+    vx.next(head, if sib(hi) then in_reach(now, till, stride, cx, round, done)
+                  else op2("Lte", now, till, held, gate(held, round, done)))
+    lower(lo, cx, env, f, now,
+          fill(hi, cx, env, f, till,
+               if sib(hi) then fill(sib(hi), cx, env, f, stride, head) else head))
+  }
+
+  // On to `yes` if steps of `stride` lead from `now` to `till` or past it, else to
+  // `no`: (till - now) * stride >= 0, and stride
+  // is not 0.
+  def in_reach(now: Cell, till: Cell, stride: Cell, cx: Cell, yes: Cell,
+               no: Cell): Cell {
+    let left := fresh()
+    let ahead := fresh()
+    let moves := fresh()
+    let held := fresh()
+    op2("Neq", stride, zero(cx), moves,
+        gate(moves, op2("Sub", till, now, left,
+                        op2("Mul", left, stride, ahead,
+                            op2("Gte", ahead, zero(cx), held,
+                                gate(held, yes, no)))), no))
+  }
+
+  // The elements of a list, or the keys of a map, each with its value where the
+  // loop names two. The list is copied into a term, whose `.` cells each grab
+  // an element with the rest a step after it.
+  def lower_each(n: Cell, item: Cell, cx: Cell, env: Cell, own: Cell, f: Cell,
+                 done: Cell): Cell {
+    let over := kid(n)
+    let at := place(over, cx, env)
+    let list := fresh()
+    let here := fresh()
+    let there := fresh()
+    let head := vx.mint("Nop")
+    let onward := step_along(here, "d.step", list, head)
+    let value := fresh()
+    let second := zz.text_of(record_of(n, "name.1")) | "_"
+    let names := if second == "_" then own else bind(own, second, value)
+    let body := once(sib(over), cx, names, f, nowhere(cx), onward)
+    let round := if second == "_" then body else {
+                   let got := fresh()
+                   op2("#MAP_GET", at, item, got, some(got, f, value, body))
+                 }
+    vx.next(head, step_along(list, "d.grab", here,
+                             op2("SameCell", here, here, there,
+                                 gate(there, write(cx, item, here, round),
+                                      done))))
+    let copied := fresh()
+    let keyed := if zz.text_of(over) == "map" then 1 else is_map(type_of(over))
+    fill(over, cx, env, f, at,
+         if keyed == 1 then
+           op1("#MAP_KEYS", at, copied,
+               op2("#RANK_TAIL", copied, zero(cx), list, head))
+         else op2("#RANK_TAIL", at, zero(cx), list, head))
+  }
+
+  // The cell next to the one `from` stands for along `dim`, for `there` to stand
+  // for, or none.
+  def step_along(from: Cell, dim: Str, there: Cell, k: Cell): Cell {
+    op3("Link", from, zz.resolve_dim(dim), vx.cell(1), there, k)
+  }
+
   // --- Blocks and names ------------------------------------------------------
 
   // The statements from `s` on. Each is done with when the next starts: none
@@ -766,6 +972,8 @@ agent ExprEmitter {
     let constant := if name != "" & is_literal(value) == 1 &
                        zz.text_of(cx) == "steady" then 1 else 0
     let own := if constant == 1 then bind(env, name, literal(value))
+               else if name != "" & is_none(value) == 1 then
+                 bind_maybe(env, name)
                else if name != "" then bind(env, name, fresh())
                else pattern_names(kid(s), env)
     let rest := if more == 1 then lower_block(sib(s), cx, own, f, out, k)
@@ -775,7 +983,10 @@ agent ExprEmitter {
       once(value, cx, env, f, zz.follow(own, "d.values"), rest)
     else {
       let at := place(value, cx, env)
-      let bound := match_pattern(kid(s), cx, own, at, rest, f)
+      let other := if record_of(s, "recovery") then
+                     lower(record_of(s, "recovery"), cx, env, f, nowhere(cx), f)
+                   else f
+      let bound := match_pattern(kid(s), cx, own, at, rest, other)
       if is_settled(value, cx) == 1 then bound
       else once(value, cx, env, f, at, bound)
     }
@@ -792,7 +1003,7 @@ agent ExprEmitter {
   def leaves_open(n: Cell): Int {
     let k := zz.text_of(n)
     let name := name_of(n)
-    if k == ("ident" | "block" | "while" | "fail" | "cells") then 0
+    if k == ("ident" | "block" | "while" | "for" | "fail" | "cells") then 0
     else if k == "binary" & name == "|" then 1
     else if k == "binary" & name == "?" then leaves_open(kid(n))
     else if k == "unary" & name == "not" then 0
@@ -832,6 +1043,19 @@ agent ExprEmitter {
     else if k == "ident" & name_of(p) == ("_" | "") then 1 else 0
   }
 
+  // Whether there may be a value of p's type that p does not take.
+  def may_refuse(p: Cell): Int {
+    let k := zz.text_of(p)
+    if k == ("pattern.tuple" | "pattern.record" | "pattern.ctor") then {
+      if kid(p) then any_may_refuse(kid(p)) else 0
+    } else if k == ("ident" | "pattern.wildcard") then 0 else 1
+  }
+
+  def any_may_refuse(p: Cell): Int {
+    if may_refuse(p) == 1 then 1
+    else if sib(p) then any_may_refuse(sib(p)) else 0
+  }
+
   // `env` with a cell for each name the pattern p binds.
   def pattern_names(p: Cell, env: Cell): Cell {
     if takes_all(p) == 1 then env
@@ -857,7 +1081,7 @@ agent ExprEmitter {
       op2("Eq", at, literal(p), held, gate(held, yes, no))
     } else {
       let parts := if not kid(p) then yes
-                   else if k == "pattern.record" then
+                   else if k == ("pattern.record" | "pattern.ctor") then
                      match_fields(p, kid(p), 0, cx, env, at, yes, no)
                    else match_items(kid(p), 0, cx, env, at, yes, no)
       if k == "pattern.list" then match_length(p, at, parts, no) else parts
@@ -934,12 +1158,15 @@ agent ExprEmitter {
     } else lower(value, cx, env, f, nowhere(cx), copy(cx, out, unit(cx), k))
   }
 
-  // The arms from `a` on. A value that none takes fails.
+  // The arms from `a` on, to the first that takes every value. A value that
+  // none takes fails.
   def lower_arms(a: Cell, cx: Cell, env: Cell, f: Cell, at: Cell, out: Cell,
                  k: Cell): Cell {
-    let next := if sib(a) then lower_arms(sib(a), cx, env, f, at, out, k)
-                else f
     let p := kid(a)
+    let last := if sib(a) & (if record_of(a, "guard") then 1
+                             else may_refuse(p)) == 1 then 0 else 1
+    let next := if last == 1 then f
+                else lower_arms(sib(a), cx, env, f, at, out, k)
     let own := pattern_names(p, env)
     let body := if sib(p) then lower(sib(p), cx, own, f, out, k)
                 else copy(cx, out, unit(cx), k)
@@ -1176,6 +1403,9 @@ agent ExprEmitter {
       lower_host(host_kind(module_of(callee), name),
                  if qualifier(callee) == "" then 1 else 0, callee, cx, env, f,
                  out, k)
+    else if named(zz.follow(cx, "d.vars"), name) then
+      lower_def_call(named(zz.follow(cx, "d.vars"), name), callee, cx, env, f,
+                     out, k)
     else if builtin_kind(name) != "" then
       apply(builtin_kind(name), sib(callee), cx, env, f, out, k)
     else if scan_kind(name) != "" then
@@ -1186,10 +1416,7 @@ agent ExprEmitter {
       "pos" => lower_scan_call("ScanPos", callee, cx, env, f, out, k)
       "subject" => lower_scan_call("ScanSubject", callee, cx, env, f, out, k)
       "run" => lower_run(sib(callee), cx, env, f, out, k)
-      _ => if named(zz.follow(cx, "d.vars"), name) then
-             lower_def_call(named(zz.follow(cx, "d.vars"), name), callee, cx,
-                            env, f, out, k)
-           else lower_host(host_kind("std:map", name), 0, callee, cx, env, f, out, k)
+      _ => lower_host(host_kind("std:map", name), 0, callee, cx, env, f, out, k)
     }
   }
 
@@ -1212,7 +1439,7 @@ agent ExprEmitter {
     let fc := place(from, cx, env)
     let tc := place(till, cx, env)
     let known := if zz.text_of(from) == "lit.int" then 1 else 0
-    let start := if known == 1 then vx.cell(str_to_int(name_of(from)) + 1)
+    let start := if known == 1 then vx.cell(int_value(name_of(from)) + 1)
                  else fresh()
     let cut_ := op3("StrSlice", sc, start, tc, out, k)
     let go := if known == 1 then cut_
@@ -1385,69 +1612,243 @@ agent ExprEmitter {
   }
 
   // --- cells"…" --------------------------------------------------------------
+  //
+  // A path starts at a cell, `##` for the home cell or `$x` for the one that x
+  // names, and takes steps, each after a `/`. `+d.a` goes to the cells along a
+  // dimension, `-d.a` the other way, and `+d.a[{+d.b}]` to those of them that
+  // have one along another. `+d.a%"t"%` makes cells there, with the text t or
+  // none. A path makes cells before it goes to others, and goes once.
 
-  def cells_is_space(ch: Str): Int {
+  def is_blank(ch: Str): Int {
     if ch == (" " | "\t" | "\n" | "\u{000d}") then 1 else 0
   }
 
-  def cells_skip_ws(s: Str, pos_: Int, len_: Int): Int {
-    if pos_ >= len_ then pos_
-    else if cells_is_space(str_slice(s, pos_, pos_ + 1)) == 1 then
-      cells_skip_ws(s, pos_ + 1, len_)
-    else pos_
+  def past_blanks(s: Str, i: Int): Int {
+    if i < str_len(s) & is_blank(str_slice(s, i, i + 1)) == 1 then
+      past_blanks(s, i + 1)
+    else i
   }
 
-  def cells_read_word(s: Str, pos_: Int, len_: Int, acc: Str): Str {
-    if pos_ >= len_ then acc
+  // The character after any blanks from i on, or "".
+  def char_at(s: Str, i: Int): Str {
+    let at := past_blanks(s, i)
+    if at < str_len(s) then str_slice(s, at, at + 1) else ""
+  }
+
+  // The end of the name that starts at i: words of letters, digits and `_`,
+  // with a `.` or a `-` between two.
+  def name_end(s: Str, i: Int): Int {
+    let word := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ++
+                "_0123456789"
+    let e := i + ((str_slice(s, i, str_len(s)) ? many(word)) - 1 | 0)
+    if e > i & (str_slice(s, e, e + 1) | "") == ("." | "-") then {
+      let more := name_end(s, e + 1)
+      if more > e + 1 then more else e
+    } else e
+  }
+
+  // The path s as a rank of cells: the anchor's text, then one for each step
+  // along +d.step: its sign and its dimension, with the filter's on +d.values
+  // and the texts of the cells it makes along +d.grab. Fails for any other.
+  def path_at(s: Str): Cell {
+    let i := past_blanks(s, 0)
+    let sign := str_slice(s, i, i + 1)
+    let till := if sign == "#" then {
+                  str_slice(s, i, i + 2) == "##"
+                  i + 2
+                } else {
+                  sign == "$"
+                  let e := name_end(s, i + 1)
+                  e > i + 1
+                  e
+                }
+    let anchor := zz.make_cell(str_slice(s, i, till))
+    let rest := path_steps(s, till, if sign == "#" then 1 else 0)
+    if zz.text_of(rest) != "" then zz.set_link(anchor, "d.step", rest)
+    anchor
+  }
+
+  // The steps from i on, or a cell without text when there are none. `makes`
+  // is 1 while a step may make cells.
+  def path_steps(s: Str, i: Int, makes: Int): Cell {
+    let a := past_blanks(s, i)
+    if a >= str_len(s) then fresh()
     else {
-      let ch := str_slice(s, pos_, pos_ + 1)
-      if cells_is_space(ch) == 1 then acc
-      else if ch == (":" | "[" | "]" | "+" | "-") then acc
-      else cells_read_word(s, pos_ + 1, len_, acc ++ ch)
+      str_slice(s, a, a + 1) == "/"
+      let from := past_blanks(s, a + 1)
+      let step := signed_name(s, from)
+      let next := past_blanks(s, from + str_len(char_at_sign(s, from)) +
+                                 str_len(zz.text_of(step)) - 1)
+      if char_at(s, next) == "%" then {
+        makes == 1
+        str_slice(zz.text_of(step), 0, 1) == "+"
+        let after := path_makes(s, next, step, step)
+        let rest := path_steps(s, after, if sib(kid(step)) then 2 else 1)
+        // Nothing goes on from several new cells at once.
+        if zz.text_of(rest) != "" then {
+          not sib(kid(step))
+          zz.set_link(step, "d.step", rest)
+        }
+        step
+      } else {
+        let after := if char_at(s, next) == "[" then path_filter(s, next, step)
+                     else next
+        past_blanks(s, after) == str_len(s)
+        step
+      }
     }
   }
 
-  // The path starts at a cell and takes one step after another, each written
-  // to `rank` as a rank that the next starts from. `$x` names a cell by the
-  // value of x, which the first step reads.
+  // The sign that is written at i, or "" where a name is.
+  def char_at_sign(s: Str, i: Int): Str {
+    let ch := str_slice(s, i, i + 1)
+    if ch == ("+" | "-") then ch else ""
+  }
+
+  // `+d.a`, `-d.a` or `d.a` at i, as its sign and name.
+  def signed_name(s: Str, i: Int): Cell {
+    let sign := char_at_sign(s, i)
+    let from := i + str_len(sign)
+    let till := name_end(s, from)
+    till > from
+    zz.make_cell((if sign == "" then "+" else sign) ++ str_slice(s, from, till))
+  }
+
+  // `[{+d.b}]` at i, onto `step`: the position after it.
+  def path_filter(s: Str, i: Int, step: Cell): Int {
+    let brace := past_blanks(s, i + 1)
+    str_slice(s, brace, brace + 1) == "{"
+    let from := past_blanks(s, brace + 1)
+    let filter := signed_name(s, from)
+    let after := past_blanks(s, from + str_len(char_at_sign(s, from)) +
+                                str_len(zz.text_of(filter)) - 1)
+    str_slice(s, after, after + 1) == "}"
+    let close := past_blanks(s, after + 1)
+    str_slice(s, close, close + 1) == "]"
+    zz.set_link(step, "d.values", filter)
+    close + 1
+  }
+
+  // `%"t"`, `%t` or `%`, one or more from i on, each a cell after `last` under
+  // `step`: the position after them.
+  def path_makes(s: Str, i: Int, step: Cell, last: Cell): Int {
+    let a := past_blanks(s, i + 1)
+    let quoted := if char_at(s, a) == "\"" then 1 else 0
+    let from := a + quoted
+    let till := if quoted == 1 then quote_after(s, from) else name_end(s, from)
+    let made := zz.make_cell(if quoted == 1 then unescaped(s, from, till)
+                             else str_slice(s, from, till))
+    zz.set_link(last, if last == step then "d.grab" else "d.step", made)
+    let after := past_blanks(s, till + quoted)
+    if char_at(s, after) == "%" then path_makes(s, after, step, made) else after
+  }
+
+  // Where the text that starts at i ends.
+  def quote_after(s: Str, i: Int): Int {
+    let ch := str_slice(s, i, i + 1)
+    if ch == "\"" then i
+    else quote_after(s, if ch == "\\" then i + 2 else i + 1)
+  }
+
+  // The text from i to `till` with what its escapes stand for. One with another
+  // escape is not read.
+  def unescaped(s: Str, i: Int, till: Int): Str {
+    if i >= till then ""
+    else if str_slice(s, i, i + 1) == "\\" then {
+      let ch := match str_slice(s, i + 1, i + 2) with {
+        "n" => "\n"
+        "t" => "\t"
+        "\"" => "\""
+        "\\" => "\\"
+        _ => fail
+      }
+      ch ++ unescaped(s, i + 2, till)
+    } else str_slice(s, i, i + 1) ++ unescaped(s, i + 1, till)
+  }
+
+  // The value is the rank of the cells that the path ends at. The first step
+  // reads the cell that it starts from.
   def lower_cells(n: Cell, cx: Cell, env: Cell, out: Cell, k: Cell): Cell {
-    let path := name_of(n)
-    let size := str_len(path)
-    let at := cells_skip_ws(path, 0, size)
-    let word := cells_read_word(path, at, size, "")
+    let path := path_at(name_of(n))
+    let word := zz.text_of(path)
     let by_name := starts_with(word, "$")
     let from := if by_name == 1 then
                   scope_cell(n, str_slice(word, 1, str_len(word)), cx, env)
-                else vx.home()
-    let next := cells_skip_ws(path, at + str_len(word), size)
+                else fresh()
     let rank := fresh()
-    let done := copy(cx, out, vx.cell(rank), k)
-    if next < size then
-      lower_steps(path, next, size, from, by_name, rank, cx, done)
+    // The rank is of this body's own cells, which its next run writes again, so
+    // the value is a copy. A rank without a first box is no list.
+    let first := fresh()
+    let there := fresh()
+    let some_ := op2("#RANK_TAIL", vx.cell(rank), zero(cx), out, k)
+    let none_ := copy(cx, out, vx.cell(empty_list()), k)
+    let done := step_along(rank, "d.grab", first,
+                           op2("SameCell", first, first, there,
+                               gate(there, some_, none_)))
+    let go := if sib(path) then
+                lower_path(sib(path), from, by_name, rank, cx, done)
+              else {
+                // No step: a rank of the one cell.
+                let box := fresh()
+                zz.set_link(rank, "d.grab", box)
+                write(cx, box, from, done)
+              }
+    if by_name == 1 then go
     else {
-      // No step: a rank of the one cell.
-      let box := fresh()
-      zz.set_link(rank, "d.grab", box)
-      write(cx, box, if by_name == 1 then from else vx.cell(from), done)
+      // The home cell is that of wherever the code runs.
+      let o := vx.mint("#OP_HOME")
+      vx.output(o, from)
+      vx.next(o, go)
+      o
     }
   }
 
-  def lower_steps(path: Str, at: Int, size: Int, from: Cell, by_name: Int,
-                  rank: Cell, cx: Cell, k: Cell): Cell {
-    let sign := str_slice(path, at, at + 1)
-    let start := if sign == ("+" | "-") then at + 1 else at
-    let dim := cells_read_word(path, start, size, "")
-    let next := cells_skip_ws(path, start + str_len(dim), size)
-    let o := vx.mint("Linked")
+  // The steps from `s` on, from the cell `from`, or the one it names.
+  def lower_path(s: Cell, from: Cell, by_name: Int, rank: Cell, cx: Cell,
+                 k: Cell): Cell {
+    if kid(s) then lower_makes(kid(s), s, from, rank, rank, cx, k)
+    else {
+      let o := vx.mint("Linked")
+      vx.input(o, from)
+      along(o, zz.text_of(s), cx)
+      vx.input(o, vx.cell(by_name))
+      if zz.follow(s, "d.values") then
+        along(o, zz.text_of(zz.follow(s, "d.values")), cx)
+      vx.output(o, rank)
+      vx.next(o, k)
+      o
+    }
+  }
+
+  // The dimension and the way that `step` names, as two operands of o.
+  def along(o: Cell, step: Str, cx: Cell): () {
+    vx.input(o, vx.dim(str_slice(step, 1, str_len(step))))
+    vx.input(o, if str_slice(step, 0, 1) == "-" then minus_one(cx)
+                else zero(cx))
+  }
+
+  // Makes the cells from `m` on at the end of the rank from `from` along the
+  // step's dimension. The last step's are the path's, each in a box after
+  // `last` in its rank.
+  def lower_makes(m: Cell, s: Cell, from: Cell, rank: Cell, last: Cell,
+                  cx: Cell, k: Cell): Cell {
+    let made := fresh()
+    let box := vx.cell(made)
+    if not sib(s) then
+      zz.set_link(last, if last == rank then "d.grab" else "d.step", box)
+    let rest := if sib(m) then lower_makes(sib(m), s, from, rank, box, cx, k)
+                else if sib(s) then lower_path(sib(s), made, 0, rank, cx, k)
+                else k
+    let o := vx.mint("New")
+    let at_end := fresh()
     vx.input(o, from)
-    vx.input(o, zz.resolve_dim(dim))
-    vx.input(o, if sign == "-" then minus_one(cx) else zero(cx))
-    vx.input(o, vx.cell(by_name))
-    vx.output(o, rank)
-    vx.next(o, if next < size then
-                 lower_steps(path, next, size, rank, 0, rank, cx, k)
-               else k)
-    o
+    along(o, zz.text_of(s), cx)
+    vx.input(o, at_end)
+    vx.output(o, made)
+    vx.next(o, if zz.text_of(m) == "" then rest
+               else write(cx, made, zz.make_cell(zz.text_of(m)), rest))
+    // It takes no number for a truth, and only a comparison makes one.
+    op2("Eq", zero(cx), zero(cx), at_end, o)
   }
 
   // --- The whole body --------------------------------------------------------
@@ -1465,10 +1866,14 @@ agent ExprEmitter {
     op1("Resolve", zz.make_cell(name), slot(env, name), rest)
   }
 
+  // Whether a name's cell may get another value, or none, after its first.
   def has_assignment(n: Cell): Int {
     let k := zz.text_of(n)
     if k == "assign" then 1
+    else if is_none(n) == 1 then 1
     else if k == ("ident" | "cells") then 0
+    else if record_of(n, "recovery") & has_assignment(record_of(n, "recovery"))
+            == 1 then 1
     else if kid(n) then any_assignment(kid(n)) else 0
   }
 

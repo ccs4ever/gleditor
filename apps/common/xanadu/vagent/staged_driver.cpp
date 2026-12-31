@@ -575,10 +575,17 @@ StagedDriver::runExprParseStage(std::string_view def,
       invoke("std:compiler:exprparse", def, std::move(more), maxCycles);
   const auto places = StreamPlaces{tokens, end};
   const auto failed = [&](const std::int64_t position, std::string detail) {
-    return std::unexpected(Diagnostic{.code   = DiagnosticCode::Syntax,
-                                      .detail = std::move(detail),
-                                      .loc    = places.of(position),
-                                      .inner  = {}});
+    // The one other code that the stage names.
+    const auto named = std::format(
+        "{}: ", diagnosticCodeName(DiagnosticCode::InvalidIdentifier));
+    const bool other = detail.starts_with(named);
+    if (other) detail.erase(0, named.size());
+    return std::unexpected(
+        Diagnostic{.code   = other ? DiagnosticCode::InvalidIdentifier
+                                   : DiagnosticCode::Syntax,
+                   .detail = std::move(detail),
+                   .loc    = places.of(position),
+                   .inner  = {}});
   };
   if (run.refusal != StageInvoke::Refusal::None)
     return failed(0, std::format("{} refused ({}): {}", def,
