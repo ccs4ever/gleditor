@@ -12,6 +12,7 @@
 #include "common/xanadu/vagent/body_graph.hpp"
 #include "common/xanadu/vagent/inlang_stage.hpp"
 #include "common/xanadu/vagent/opcode_policy.hpp"
+#include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
@@ -127,6 +128,7 @@ InlangEmitResult runInlangEmitter(
   if (const auto why = arena.textOf(*made); !why.empty()) {
     result.error =
         std::format("expr_emitter.vagent has no lowering for {}", why);
+    result.place = placeOf(arena, core, *made);
     return result;
   }
   std::vector<CellRef> cells;

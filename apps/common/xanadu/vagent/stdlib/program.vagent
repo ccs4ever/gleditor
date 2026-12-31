@@ -40,23 +40,31 @@ agent ProgramLowerer {
 
   // --- What there is no lowering for -----------------------------------------
 
-  // Why the program is refused; fails when it is not.
-  def refused(first: Cell): Str {
+  // Why the program is refused, with the place on +d.at; fails when it is not.
+  def refused(first: Cell): Cell {
     refused_from(first) |
-      (if agent_from(first) then fail else "a module without an agent") |
-      "a second agent, '" ++ name_of(agent_from(sib(agent_from(first)))) ++ "'"
+      (if agent_from(first) then fail
+       else zz.make_cell("a module without an agent")) |
+      refusal(agent_from(sib(agent_from(first))), "a second agent, '" ++
+              name_of(agent_from(sib(agent_from(first)))) ++ "'")
   }
 
-  def refused_from(n: Cell): Str {
+  def refusal(n: Cell, why: Str): Cell {
+    let c := zz.make_cell(why)
+    zz.set_link(c, "d.at", zz.make_cell(zz.text_of(zz.follow(n, "d.at")) | ""))
+    c
+  }
+
+  def refused_from(n: Cell): Cell {
     refused_here(n) | refused_from(sib(n))
   }
 
-  def refused_here(n: Cell): Str {
+  def refused_here(n: Cell): Cell {
     match zz.text_of(n) with {
       "import" => fail
       "decl.agent" => refused_from(kid(n))
-      "decl.fn" => refused_def(n)
-      _ => shown(n)
+      "decl.fn" => refusal(n, refused_def(n))
+      _ => refusal(n, shown(n))
     }
   }
 
@@ -125,9 +133,9 @@ agent ProgramLowerer {
   // The stage's entry: a cell that names the declaration table on +d.grab, or
   // one whose text is why the program was refused.
   def lower_program(program: Cell, defs: Cell): Cell {
-    let why := if kid(program) then refused(kid(program)) | ""
-               else "a module without an agent"
-    if why != "" then zz.make_cell(why) else {
+    let why := if kid(program) then refused(kid(program)) | zz.make_cell("")
+               else zz.make_cell("a module without an agent")
+    if zz.text_of(why) != "" then why else {
       let name := name_of(program)
       let table := zz.make_cell(if name == "" then "vagent:main" else name)
       let owner := make_agent(name_of(agent_from(kid(program))))

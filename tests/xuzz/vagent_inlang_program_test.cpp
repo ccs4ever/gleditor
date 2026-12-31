@@ -224,13 +224,37 @@ agent A {
   const auto program = compile(*tree);
   EXPECT_EQ(program.errors,
             (std::vector<std::string>{
-                "few: 'one' takes another number of arguments",
-                "many: 'one' takes another number of arguments",
-                "wrong: 'one' expects Int, got Str",
-                "unknown: unknown method/function 'nowhere'",
-                "outside: 'seen' is neither its own nor a def",
-                "other: the body gives Str where Int is declared"}));
+                "5:20: few: 'one' takes another number of arguments",
+                "6:21: many: 'one' takes another number of arguments",
+                "7:22: wrong: 'one' expects Int, got Str",
+                "8:24: unknown: unknown method/function 'nowhere'",
+                "9:24: outside: 'seen' is neither its own nor a def",
+                "10:22: other: the body gives Str where Int is declared"}));
   EXPECT_EQ(run(program, "fine", {}), CellValue{std::int64_t{2}});
+}
+
+// An error of the checker or of the emitter has the place of the node that it
+// is about.
+TEST_F(VAgentInlangProgramTest, AnErrorSaysWhereItIs) {
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {"    x + \"a\"",
+       "4:5: f: arithmetic requires numeric operands, got Int and Str"},
+      {"    let y := x\n    y + z", "5:9: f: 'z' is neither its own nor a def"},
+      {"    match x with {\n      1 => 2\n      _ => 1 + str_len(x)\n    }",
+       "6:16: f: str_len expects (Str)"},
+      {"    let m := Map{\"a\": 1}\n    let l := [1]\n    l[1] := 2\n    x",
+       "6:5: f: expr_emitter.vagent has no lowering for an assignment to an "
+       "element of a 'List<Int>'"},
+      {"    (x + 1) + (\"b\" - 2)",
+       "4:16: f: arithmetic requires numeric operands, got Str and Int"},
+  };
+  for (const auto &[body, why] : cases) {
+    const auto tree = treeOf(std::format(
+        "module t:places\nagent A {{\n  def f(x: Int): Int {{\n{}\n  }}\n}}\n",
+        body));
+    ASSERT_TRUE(tree);
+    EXPECT_EQ(compile(*tree).errors, std::vector{std::string{why}}) << body;
+  }
 }
 
 class VAgentInlangModuleTest

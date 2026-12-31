@@ -30,6 +30,7 @@ constexpr InlangStage kProgram{.module    = "std:compiler:program",
                                .maxCycles = 10'000'000};
 
 struct DefTree {
+  std::string place; ///< where the def is
   std::optional<CellRef> body;
   std::optional<CellRef> params; ///< the parameter rank the stages read
   bool declared{false};          ///< the def names its result type
@@ -53,13 +54,12 @@ std::vector<CellRef> childrenOf(const ArenaManifold &arena,
 }
 
 /// The first name under @p node that the checker marked as taken from outside.
-std::string outsideName(ArenaManifold &arena, VortexCore &core,
-                        const CellRef node) {
-  if (varsRecord(arena, core, node, "capture", false))
-    return textAlong(arena, node, core.dims().name);
+std::optional<CellRef> outsideName(ArenaManifold &arena, VortexCore &core,
+                                   const CellRef node) {
+  if (varsRecord(arena, core, node, "capture", false)) return node;
   for (const auto child : childrenOf(arena, core, node))
-    if (auto name = outsideName(arena, core, child); !name.empty()) return name;
-  return {};
+    if (const auto name = outsideName(arena, core, child)) return name;
+  return std::nullopt;
 }
 
 } // namespace
@@ -80,7 +80,9 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
     if (kind != "decl.agent") continue;
     for (const auto member : childrenOf(arena, core, top)) {
       if (arena.textOf(member) != "decl.fn") continue;
-      DefTree tree;
+      DefTree tree{.place  = placeOf(arena, core, member),
+                   .body   = std::nullopt,
+                   .params = std::nullopt};
       InlangDef def{.name       = textAlong(arena, member, dims.name),
                     .parameters = {},
                     .result     = textAlong(arena, member, dims.values),
@@ -109,7 +111,8 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
       }
       if (!tree.body) continue; // a native signature
       if (std::ranges::contains(made.defs, def.name, &InlangDef::name)) {
-        made.errors.push_back(std::format("{}: defined twice", def.name));
+        made.errors.push_back(
+            std::format("{}: {}: defined twice", tree.place, def.name));
         continue;
       }
       made.defs.push_back(std::move(def));
@@ -122,9 +125,12 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
   std::vector<CellRef> entries;
   for (const auto entry : zigzag::rankAfter(arena, table, dims.step))
     entries.push_back(entry);
-  const auto refuse = [&](const std::size_t i, const std::string &why) {
+  const auto refuse = [&](const std::size_t i, const std::string &place,
+                          const std::string &why) {
     trees[i].refused = true;
-    made.errors.push_back(std::format("{}: {}", made.defs[i].name, why));
+    made.errors.push_back(std::format("{}: {}: {}",
+                                      place.empty() ? trees[i].place : place,
+                                      made.defs[i].name, why));
   };
   const auto check = [&](const std::size_t i) {
     auto &def       = made.defs[i];
@@ -139,10 +145,12 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
                                            arena.makeCell(def.result)));
       const auto checked = runInlangChecker(arena, core, vm, meta, body,
                                             trees[i].params, importsMeta);
-      if (!checked.ok) return refuse(i, checked.error);
+      if (!checked.ok) return refuse(i, checked.place, checked.error);
     }
-    if (const auto name = outsideName(arena, core, body); !name.empty())
-      return refuse(i, std::format("'{}' is neither its own nor a def", name));
+    if (const auto name = outsideName(arena, core, body))
+      return refuse(i, placeOf(arena, core, *name),
+                    std::format("'{}' is neither its own nor a def",
+                                textAlong(arena, *name, dims.name)));
     if (trees[i].declared) return;
     const auto found = varsRecord(arena, core, body, "result_type", false);
     const auto gives = found ? textAlong(arena, *found, dims.values) : "";
@@ -166,7 +174,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
     const auto emitted = runInlangEmitter(
         arena, core, vm, meta, std::format("{}:{}", label, def.name),
         *trees[i].body, trees[i].params, def.head);
-    if (!emitted.ok) refuse(i, emitted.error);
+    if (!emitted.ok) refuse(i, emitted.place, emitted.error);
   }
   return made;
 }
@@ -196,7 +204,8 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
   if (!table) return std::unexpected(std::vector{table.error()});
   if (const auto why = arena.textOf(*table); !why.empty())
     return std::unexpected(
-        std::vector{std::format("program.vagent has no lowering for {}", why)});
+        std::vector{std::format("{}: program.vagent has no lowering for {}",
+                                placeOf(arena, core, *table), why)});
   const auto named = arena.linked(*table, dims.grab, Posward);
   const auto made  = named ? arena.handleTarget(*named) : std::nullopt;
   const auto owner = made ? arena.linked(*made, holder, Posward) : std::nullopt;

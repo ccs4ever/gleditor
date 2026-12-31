@@ -1,15 +1,18 @@
 #include "common/xanadu/vagent/staged_driver.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <format>
 #include <functional>
 #include <limits>
+#include <ranges>
 #include <unordered_set>
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/genesis.hpp"
 #include "common/xanadu/vagent/inlang_program.hpp"
 #include "common/xanadu/vagent/module.hpp"
+#include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_promotion.hpp"
@@ -35,6 +38,11 @@ StagedDriver::addModule(std::string_view source) {
   auto image = lowerProgram(artifacts->program, ctx_->core, ctx_->vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return std::unexpected(std::move(image.error()));
+  // A def whose body has no lowering answers nothing, and nothing would say so.
+  if (!image->unlowered.empty())
+    return std::unexpected(image->unlowered |
+                           std::views::transform(&LoweredImage::Gap::why) |
+                           std::ranges::to<std::vector>());
   // The module path is the ownModule cell's content — the same text
   // moduleNamed matches on the home+stdlib rank.
   const auto path = ctx_->arena.textOf(image->ownModule);
@@ -241,110 +249,88 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
   return out;
 }
 
-StageInvoke StagedDriver::invokeScoped(std::string_view module,
-                                       std::string_view def,
-                                       std::vector<CellValue> args,
-                                       std::uint64_t maxCycles) {
-  // The bind set refuses to mint under outstanding marks, so make sure the
-  // module's runtime exists before the scope opens.
-  if (const auto index = moduleIndex(module); index != modules_.size())
-    (void)metaFor(index);
-  // A host loop drives thousands of pure scalar defs and keeps only the
-  // rendered result; rolling the arena back per call returns the args,
-  // frame and temporaries instead of growing toward the cell limit.
-  const zigzag::ArenaSavepoint scope{ctx_->arena};
-  return invoke(module, def, std::move(args), maxCycles);
-}
-
 namespace {
 
-std::optional<std::int64_t> asInt64(const CellValue &value) {
-  if (const auto *i = std::get_if<std::int64_t>(&value)) return *i;
-  if (const auto *d = std::get_if<double>(&value))
-    return static_cast<std::int64_t>(*d);
-  return std::nullopt;
-}
-
-std::optional<std::string> asString(const CellValue &value) {
-  if (const auto *s = std::get_if<std::string>(&value)) return *s;
-  return std::nullopt;
+/// Moves @p place, which is one in @p source, on to @p offset.
+SourceLocation movedTo(SourceLocation place, const std::string_view source,
+                       const std::size_t offset) {
+  for (; place.offset < offset; ++place.offset) {
+    const char c = source[place.offset];
+    if (c == '\n' || (c == '\r' && (place.offset + 1 == source.size() ||
+                                    source[place.offset + 1] != '\n'))) {
+      ++place.line;
+      place.column = 1;
+    } else {
+      ++place.column;
+    }
+  }
+  return place;
 }
 
 } // namespace
 
-std::expected<std::vector<LexToken>, StageInvoke>
+std::expected<std::vector<LexToken>, Diagnostic>
 StagedDriver::lexAll(std::string_view source) {
   constexpr std::string_view kModule = "std:compiler:lexer";
-  // The defs take the text by value and slice what is left of it, so each
-  // call gets a window at the cursor instead of the whole source. Handing
-  // over the source made lexing quadratic in its length.
+  // The stage slices what is left of the text it is given, so it gets a window
+  // at the cursor and not the whole source.
   constexpr std::size_t kWindow = 256;
-  // The furthest a def looks past what it returns (`...`, `1.5e+3`).
+  // The furthest it looks past what it returns (`...`, `1.5e+3`).
   constexpr std::size_t kLookahead = 8;
-  // Runs @p def on the text at @p at, with a larger window until its answer,
-  // which ends @p end bytes in, no longer depends on where the window stops.
-  const auto windowed = [&](std::string_view def, std::size_t at, auto end) {
-    for (std::size_t size = kWindow;; size *= 4) {
-      const auto text = source.substr(at, size);
-      auto out        = invokeScoped(
-          kModule, def,
-          {CellValue{std::string{text}}, CellValue{std::int64_t{0}},
-                  CellValue{static_cast<std::int64_t>(text.size())}});
-      const bool whole = at + text.size() == source.size();
-      if (whole || (out.refusal == StageInvoke::Refusal::None &&
-                    end(out) + kLookahead <= text.size()))
-        return out;
-      // A def may fail for want of the text past the window, but not for want
-      // of more than the budget reaches.
-      if (out.refusal == StageInvoke::Refusal::VmFault) return out;
-    }
-  };
-  const auto textEnd = [](const StageInvoke &out) {
-    const auto text = out.result ? asString(*out.result) : std::nullopt;
-    return text ? text->size() : std::size_t{0};
-  };
-  const auto refused = [](std::string detail) {
-    return std::unexpected(
-        StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
-                    .detail  = std::move(detail)});
-  };
+  if (const auto index = moduleIndex(kModule); index != modules_.size())
+    (void)metaFor(index);
+
+  const auto &arena = ctx_->arena;
   std::vector<LexToken> tokens;
-  std::size_t pos = 0;
-  while (pos < source.size()) {
-    auto skip = windowed(
-        "skip_whitespace_and_comments", pos, [](const StageInvoke &out) {
-          const auto at = out.result ? asInt64(*out.result) : std::nullopt;
-          return static_cast<std::size_t>(at.value_or(0));
-        });
-    if (skip.refusal != StageInvoke::Refusal::None)
-      return std::unexpected(std::move(skip));
-    const auto skipped = skip.result ? asInt64(*skip.result) : std::nullopt;
-    if (!skipped || *skipped < 0)
-      return refused("skip_whitespace_and_comments: non-int result");
-    pos += static_cast<std::size_t>(*skipped);
-    if (pos >= source.size()) break;
-
-    auto text = windowed("next_token_text", pos, textEnd);
-    if (text.refusal != StageInvoke::Refusal::None)
-      return std::unexpected(std::move(text));
-    const auto tokenText = text.result ? asString(*text.result) : std::nullopt;
-    if (!tokenText) return refused("next_token_text: non-str result");
-    if (tokenText->empty())
-      return refused("next_token_text: empty token cannot advance");
-
-    // The kind reads no further than the text did.
-    const auto length = tokenText->size();
-    auto kind         = windowed("next_token_kind", pos,
-                                 [&](const StageInvoke &) { return length; });
-    if (kind.refusal != StageInvoke::Refusal::None)
-      return std::unexpected(std::move(kind));
-    const auto kindText = kind.result ? asString(*kind.result) : std::nullopt;
-    if (!kindText) return refused("next_token_kind: non-str result");
-
-    tokens.push_back(LexToken{.kind = *kindText, .text = *tokenText});
-    pos += length;
+  SourceLocation place;
+  const auto placed = [&](const std::size_t offset) {
+    return place = movedTo(place, source, offset);
+  };
+  const auto failed = [&](const std::size_t offset, std::string detail) {
+    return std::unexpected(Diagnostic{.code   = DiagnosticCode::Lexical,
+                                      .detail = std::move(detail),
+                                      .loc    = placed(offset),
+                                      .inner  = {}});
+  };
+  for (std::size_t at = 0, window = kWindow;;) {
+    const auto text = source.substr(at, window);
+    std::string kind, spelled;
+    std::size_t end{};
+    {
+      // What a call leaves in the arena is not wanted past its answer.
+      const zigzag::ArenaSavepoint scope{ctx_->arena};
+      const auto run =
+          invoke(kModule, "next_token",
+                 {CellValue{std::string{text}},
+                  CellValue{tokens.empty() ? "" : tokens.back().kind}});
+      if (run.refusal != StageInvoke::Refusal::None)
+        return failed(at, std::format("next_token: {}", run.detail));
+      const auto parts = sequenceElements(run.resultCell);
+      const auto stop  = parts.size() == 3 ? arena.asInt64(parts[1])
+                                           : std::optional<std::int64_t>{};
+      if (!stop || *stop < 0) return failed(at, "next_token: no token");
+      kind    = arena.textOf(parts[0]);
+      end     = static_cast<std::size_t>(*stop);
+      spelled = arena.textOf(parts[2]);
+    }
+    // An answer that depends on where the window stops is none yet.
+    if (at + text.size() < source.size() &&
+        (kind == "Error" || end + kLookahead > text.size())) {
+      window *= 4;
+      continue;
+    }
+    window = kWindow;
+    if (kind == "Error") return failed(at + end, std::move(spelled));
+    if (kind == "EOF") return tokens;
+    if (end == 0) return failed(at, "next_token: an empty token");
+    // A version's text is its name, which may be shorter than what spells it.
+    std::size_t start = at + end - std::min(end, spelled.size());
+    if (kind == "MicroVersion") start = source.rfind('@', at + end - 1);
+    tokens.push_back({.kind = std::move(kind),
+                      .text = std::move(spelled),
+                      .loc  = placed(start)});
+    at += end;
   }
-  return tokens;
 }
 
 namespace {
@@ -358,18 +344,49 @@ std::string serializeTokens(std::span<const LexToken> tokens) {
   return stream;
 }
 
-std::size_t tokensForBytes(std::span<const LexToken> tokens,
-                           std::int64_t bytes) {
-  std::int64_t acc = 0;
-  std::size_t idx  = 0;
-  while (idx < tokens.size() && acc < bytes) {
-    const auto &tok    = tokens[idx++];
-    const bool newline = tok.kind == "Newline";
-    acc += static_cast<std::int64_t>(tok.kind.size() + 1 +
-                                     (newline ? 0 : tok.text.size()) + 1);
-  }
-  return idx;
+/// What serializeTokens() makes of one token.
+std::size_t serializedSize(const LexToken &token) {
+  return token.kind.size() + 2 +
+         (token.kind == "Newline" ? 0 : token.text.size());
 }
+
+std::size_t tokensForBytes(const std::span<const LexToken> tokens,
+                           const std::int64_t bytes) {
+  std::size_t index = 0;
+  for (std::size_t sum = 0;
+       index < tokens.size() && sum < static_cast<std::size_t>(bytes);)
+    sum += serializedSize(tokens[index++]);
+  return index;
+}
+
+/// The places of the positions in the stream that serializeTokens() makes.
+class StreamPlaces {
+public:
+  /// @p end is where what follows the last token is.
+  StreamPlaces(const std::span<const LexToken> tokens, const SourceLocation end)
+      : tokens_(tokens), end_(end) {
+    starts_.reserve(tokens.size());
+    for (std::size_t at = 0; const auto &token : tokens) {
+      starts_.push_back(at);
+      at += serializedSize(token);
+    }
+  }
+  [[nodiscard]] SourceLocation of(const std::int64_t position) const {
+    const auto after =
+        std::ranges::upper_bound(starts_, static_cast<std::size_t>(position));
+    const auto index = static_cast<std::size_t>(after - starts_.begin());
+    if (index == 0) return end_;
+    const bool past = index == starts_.size() &&
+                      static_cast<std::size_t>(position) >=
+                          starts_.back() + serializedSize(tokens_.back());
+    return past ? end_ : tokens_[index - 1].loc;
+  }
+
+private:
+  std::span<const LexToken> tokens_;
+  std::vector<std::size_t> starts_;
+  SourceLocation end_;
+};
 
 /// How many of a program's tokens its next piece is read from. The stage says
 /// where a piece ends, and what it is given costs time, so it gets the first of
@@ -425,6 +442,7 @@ struct R1NodeSnapshot {
   std::string text;
   std::optional<std::string> name;
   std::optional<std::string> values;
+  std::optional<SourceLocation> place;
   struct VarEntry {
     std::string key;
     std::optional<std::string> scalarText;
@@ -434,12 +452,27 @@ struct R1NodeSnapshot {
   std::vector<R1NodeSnapshot> children;
 };
 
+/// The position in the stream that the parser wrote on @p node.
+std::optional<std::int64_t> streamPosition(const zigzag::ArenaManifold &arena,
+                                           const zigzag::DimRef along,
+                                           const CellRef node) {
+  const auto held = arena.linked(node, along, DimVector::POS);
+  if (!held) return std::nullopt;
+  const auto text = arena.textOf(*held);
+  std::int64_t position{};
+  std::from_chars(text.data(), text.data() + text.size(), position);
+  return position;
+}
+
 R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
                           const zigzag::vortex::VortexCore &core,
-                          CellRef root) {
+                          const zigzag::DimRef along,
+                          const StreamPlaces &places, CellRef root) {
   const auto &dims = core.dims();
   R1NodeSnapshot out;
   out.text = arena.textOf(root);
+  if (const auto position = streamPosition(arena, along, root))
+    out.place = places.of(*position);
   if (const auto n = arena.linked(root, dims.name, DimVector::POS))
     out.name = arena.textOf(*n);
   if (const auto v = arena.linked(root, dims.values, DimVector::POS))
@@ -453,8 +486,8 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
     entry.key = arena.textOf(*rec);
     if (const auto rv = arena.linked(*rec, dims.values, DimVector::POS)) {
       if (isAstVarsSlot(entry.key))
-        entry.subtree =
-            std::make_unique<R1NodeSnapshot>(snapshotR1(arena, core, *rv));
+        entry.subtree = std::make_unique<R1NodeSnapshot>(
+            snapshotR1(arena, core, along, places, *rv));
       else
         entry.scalarText = arena.textOf(*rv);
     }
@@ -462,12 +495,15 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
   }
   for (auto kid = arena.linked(root, dims.grab, DimVector::POS); kid;
        kid      = arena.linked(*kid, dims.step, DimVector::POS))
-    out.children.push_back(snapshotR1(arena, core, *kid));
+    out.children.push_back(snapshotR1(arena, core, along, places, *kid));
+  // `a + b` starts where `a` does.
+  if (!out.place && !out.children.empty())
+    out.place = out.children.front().place;
   return out;
 }
 
 CellRef materializeR1(zigzag::ArenaManifold &arena,
-                      const zigzag::vortex::VortexCore &core,
+                      zigzag::vortex::VortexCore &core,
                       const R1NodeSnapshot &snap) {
   const auto &dims   = core.dims();
   const CellRef node = arena.makeCell(snap.text);
@@ -477,6 +513,7 @@ CellRef materializeR1(zigzag::ArenaManifold &arena,
   if (snap.values)
     zigzag::expectWritten(arena.link(node, dims.values, DimVector::POS,
                                      arena.makeCell(*snap.values)));
+  if (snap.place) setPlace(arena, core, node, *snap.place);
   CellRef varTail = node;
   for (const auto &entry : snap.vars) {
     const CellRef rec = arena.makeCell(entry.key);
@@ -506,15 +543,16 @@ CellRef materializeR1(zigzag::ArenaManifold &arena,
 
 } // namespace
 
-std::expected<std::pair<std::int64_t, CellRef>, std::string>
+std::expected<std::pair<std::int64_t, CellRef>, Diagnostic>
 StagedDriver::runExprParseStage(std::string_view def,
                                 std::span<const LexToken> tokens,
+                                const SourceLocation end,
                                 std::uint64_t maxCycles,
-                                bool requireFullConsume,
-                                std::string_view contextLabel,
                                 std::vector<CellValue> more) {
   auto &arena      = ctx_->arena;
   const auto &dims = ctx_->core.dims();
+  // The stage finds a dimension by its name and makes none.
+  const auto along = ctx_->core.findOrMintDimension("d.at");
 
   // Ensure exprparse's MetaRuntime is minted before opening an arena mark.
   if (const auto index = moduleIndex("std:compiler:exprparse");
@@ -535,51 +573,38 @@ StagedDriver::runExprParseStage(std::string_view def,
   more.insert(more.begin(), CellValue{stream});
   const auto run =
       invoke("std:compiler:exprparse", def, std::move(more), maxCycles);
+  const auto places = StreamPlaces{tokens, end};
+  const auto failed = [&](const std::int64_t position, std::string detail) {
+    return std::unexpected(Diagnostic{.code   = DiagnosticCode::Syntax,
+                                      .detail = std::move(detail),
+                                      .loc    = places.of(position),
+                                      .inner  = {}});
+  };
   if (run.refusal != StageInvoke::Refusal::None)
-    return std::unexpected(std::format("{}: {} refused ({}): {}", contextLabel,
-                                       def, static_cast<int>(run.refusal),
-                                       run.detail));
-  if (!run.resultCell)
-    return std::unexpected(
-        std::format("{}: {}: no result cell", contextLabel, def));
+    return failed(0, std::format("{} refused ({}): {}", def,
+                                 static_cast<int>(run.refusal), run.detail));
 
   // (next position, subtree root): a Tuple's elements hold the position
   // as an int64 and the root as a cell reference.
   const auto elements = sequenceElements(run.resultCell);
-  if (elements.size() != 2)
-    return std::unexpected(
-        std::format("{}: {} result is not a pair", contextLabel, def));
-  const auto pos = arena.asInt64(elements[0]);
-  // The root is a typed reference to the subtree; a position int64 is the
-  // older encoding.
-  std::optional<std::int64_t> root;
-  if (const auto ref = arena.handleTarget(elements[1]))
-    root = static_cast<std::int64_t>(*ref);
-  else
-    root = arena.asInt64(elements[1]);
-  if (!pos || !root || *root == 0)
-    return std::unexpected(
-        std::format("{}: {} pair is malformed", contextLabel, def));
-  if (requireFullConsume && *pos != static_cast<std::int64_t>(stream.size()))
-    return std::unexpected(
-        std::format("{}: {} stopped at {} of {} stream bytes", contextLabel,
-                    def, *pos, stream.size()));
-  const auto rootCell = static_cast<CellRef>(*root);
-  if (!arena.contains(rootCell))
-    return std::unexpected(
-        std::format("{}: {} root is not a cell", contextLabel, def));
+  const auto pos      = elements.size() == 2 ? arena.asInt64(elements[0])
+                                             : std::optional<std::int64_t>{};
+  const auto root     = elements.size() == 2 ? arena.handleTarget(elements[1])
+                                             : std::optional<CellRef>{};
+  if (!pos || !root || !arena.contains(*root))
+    return failed(0, std::format("{} gave no position and tree", def));
 
   // The stage reports a malformed construct as an "error" node instead of
   // backtracking; surface the first one in preorder (including AST subtrees
   // hanging off +d.vars records such as field initializers and match guards).
-  std::vector<CellRef> pending{rootCell};
+  std::vector<CellRef> pending{*root};
   while (!pending.empty()) {
     const auto node = pending.back();
     pending.pop_back();
     if (arena.textOf(node) == "error") {
       const auto what = arena.linked(node, dims.name, zigzag::DimVector::POS);
       const auto msg  = what ? arena.textOf(*what) : std::string{};
-      return std::unexpected(std::format("{}: {}", contextLabel, msg));
+      return failed(streamPosition(arena, along, node).value_or(0), msg);
     }
     const auto recordDim = ctx_->core.findDimension(kRecordKeyDimName);
     for (auto rec = recordDim
@@ -600,7 +625,7 @@ StagedDriver::runExprParseStage(std::string_view def,
   }
 
   const auto consumed = *pos;
-  auto snapshot       = snapshotR1(arena, ctx_->core, rootCell);
+  auto snapshot       = snapshotR1(arena, ctx_->core, along, places, *root);
   scope.rollback();
   const CellRef liveRoot = materializeR1(arena, ctx_->core, snapshot);
   return std::pair<std::int64_t, CellRef>{consumed, liveRoot};
@@ -609,9 +634,16 @@ StagedDriver::runExprParseStage(std::string_view def,
 std::expected<CellRef, std::string>
 StagedDriver::exprCells(std::span<const LexToken> tokens,
                         std::uint64_t maxCycles) {
-  auto res =
-      runExprParseStage("parse_stage", tokens, maxCycles, true, "exprCells");
-  if (!res) return std::unexpected(std::move(res.error()));
+  const auto end = tokens.empty() ? SourceLocation{} : tokens.back().loc;
+  const auto res = runExprParseStage("parse_stage", tokens, end, maxCycles);
+  if (!res) return std::unexpected(formatDiagnostic(res.error()));
+  const auto taken = tokensForBytes(tokens, res->first);
+  if (taken < tokens.size())
+    return std::unexpected(
+        formatDiagnostic({.code   = DiagnosticCode::Syntax,
+                          .detail = "unexpected input after an expression",
+                          .loc    = tokens[taken].loc,
+                          .inner  = {}}));
   return res->second;
 }
 
@@ -619,11 +651,9 @@ std::expected<CellRef, std::string>
 StagedDriver::programCells(std::string_view source,
                            std::uint64_t exprMaxCycles) {
   const auto lexed = lexAll(source);
-  if (!lexed)
-    return std::unexpected(std::format("programCells: lexAll failed ({}): {}",
-                                       static_cast<int>(lexed.error().refusal),
-                                       lexed.error().detail));
+  if (!lexed) return std::unexpected(formatDiagnostic(lexed.error()));
   const std::span<const LexToken> tokens{*lexed};
+  const auto end = movedTo({}, source, source.size());
 
   auto &arena      = ctx_->arena;
   const auto &dims = ctx_->core.dims();
@@ -642,12 +672,14 @@ StagedDriver::programCells(std::string_view source,
     auto window     = PieceWindow{rest};
     for (bool done = false; !done;) {
       const auto text = rest.first(window.size());
-      auto piece = runExprParseStage("parse_piece", text, exprMaxCycles, false,
-                                     "programCells", {open.back().kind});
+      const auto next =
+          window.size() < rest.size() ? rest[window.size()].loc : end;
+      auto piece = runExprParseStage("parse_piece", text, next, exprMaxCycles,
+                                     {open.back().kind});
       // A piece that failed, or took all it was given, may go on past that.
       const auto taken = piece ? tokensForBytes(text, piece->first) : 0;
       if ((!piece || taken == text.size()) && window.widen()) continue;
-      if (!piece) return std::unexpected(std::move(piece.error()));
+      if (!piece) return std::unexpected(formatDiagnostic(piece.error()));
       done            = true;
       const auto node = piece->second;
       const auto kind = arena.textOf(node);
@@ -657,7 +689,11 @@ StagedDriver::programCells(std::string_view source,
         if (std::ranges::any_of(tokens.first(at), [](const auto &t) {
               return t.kind != "Newline";
             }))
-          return std::unexpected("programCells: 'module' comes first");
+          return std::unexpected(formatDiagnostic(
+              {.code   = DiagnosticCode::Syntax,
+               .detail = "'module' comes before everything else",
+               .loc    = tokens[at].loc,
+               .inner  = {}}));
         if (const auto name = arena.linked(node, dims.name, DimVector::POS))
           zigzag::expectWritten(
               arena.link(open.back().node, dims.name, DimVector::POS, *name));
@@ -680,8 +716,11 @@ StagedDriver::programCells(std::string_view source,
     }
   }
   if (open.size() > 1)
-    return std::unexpected(
-        std::format("programCells: no '}}' ends {}", open.back().kind));
+    return std::unexpected(formatDiagnostic(
+        {.code   = DiagnosticCode::Syntax,
+         .detail = std::format("no '}}' ends {}", open.back().kind),
+         .loc    = end,
+         .inner  = {}}));
   return open.front().node;
 }
 

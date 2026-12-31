@@ -461,6 +461,7 @@ private:
         "#HYPER_CHILDREN",
         "#HYPER_TO_STR",
         "#HYPER_BRANCH_LETTERS",
+        "#OP_FLOAT",
     };
     return kReads.contains(label);
   }

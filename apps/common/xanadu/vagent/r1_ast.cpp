@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/r1_ast.hpp"
 
+#include <charconv>
 #include <cstdint>
 #include <format>
 #include <memory>
@@ -15,10 +16,36 @@
 
 namespace xanadu::vagent {
 
+void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+              const zigzag::CellRef node, const SourceLocation place) {
+  zigzag::expectWritten(arena.link(
+      node, core.findOrMintDimension("d.at"), zigzag::Posward,
+      arena.makeCell(std::format("{}:{}", place.line, place.column))));
+}
+
+std::string placeOf(const zigzag::ArenaManifold &arena,
+                    const zigzag::vortex::VortexCore &core,
+                    const zigzag::CellRef node) {
+  const auto dim  = core.findDimension("d.at");
+  const auto held = dim ? arena.linked(node, *dim, zigzag::Posward)
+                        : std::optional<zigzag::CellRef>{};
+  return held ? std::string{arena.textOf(*held)} : std::string{};
+}
+
 namespace {
 
 using zigzag::CellRef;
 using zigzag::Posward;
+
+/// Takes what setPlace() wrote on @p node, if anything, into @p place.
+void readPlace(const zigzag::ArenaManifold &arena,
+               const zigzag::vortex::VortexCore &core,
+               const zigzag::CellRef node, SourceLocation &place) {
+  const auto text = placeOf(arena, core, node);
+  const auto end  = text.data() + text.size();
+  const auto line = std::from_chars(text.data(), end, place.line);
+  if (line.ptr != end) std::from_chars(line.ptr + 1, end, place.column);
+}
 
 } // namespace
 
@@ -264,20 +291,7 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                    arena.makeCell(typeName(*expr.annotation))));
   }
 
-  if (expr.loc.line > 0) {
-    if (const auto r = varsRecord(arena, core, node, "line", true)) {
-      zigzag::expectWritten(arena.link(
-          *r, core.dims().values, Posward,
-          arena.makeScalarCell(static_cast<std::int64_t>(expr.loc.line))));
-    }
-  }
-  if (expr.loc.column > 0) {
-    if (const auto r = varsRecord(arena, core, node, "col", true)) {
-      zigzag::expectWritten(arena.link(
-          *r, core.dims().values, Posward,
-          arena.makeScalarCell(static_cast<std::int64_t>(expr.loc.column))));
-    }
-  }
+  setPlace(arena, core, node, expr.loc);
 
   // ExprPtr-valued optional fields ride vars records — guard/recovery plus
   // scope (believes-from), recipients and deadline (action forms) — so the
@@ -489,25 +503,15 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     }
   }
 
+  readPlace(arena, core, root, expr->loc);
+
   // The records ride vagent's record-key rank (varsRecord), not d.vars.
   const auto recordDim = core.findDimension(kRecordKeyDimName);
   if (recordDim)
     for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
       const auto k = arena.textOf(rec);
-      if (k == "line") {
-        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-          if (const auto lineVal = arena.asInt64(*v)) {
-            expr->loc.line = static_cast<std::uint32_t>(*lineVal);
-          }
-        }
-      } else if (k == "col") {
-        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-          if (const auto colVal = arena.asInt64(*v)) {
-            expr->loc.column = static_cast<std::uint32_t>(*colVal);
-          }
-        }
-      } else if (k == "guard" || k == "recovery" || k == "scope" ||
-                 k == "recipients" || k == "deadline") {
+      if (k == "guard" || k == "recovery" || k == "scope" ||
+          k == "recipients" || k == "deadline") {
         // The ExprPtr-valued optional fields marshalAstToR1 writes as vars
         // records — restore whichever slot the key names.
         ExprPtr *slot = k == "guard"        ? &expr->guard
@@ -563,20 +567,7 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                                      arena.makeCell(typeName(*decl.result))));
   }
 
-  if (decl.loc.line > 0) {
-    if (const auto r = varsRecord(arena, core, node, "line", true)) {
-      zigzag::expectWritten(arena.link(
-          *r, core.dims().values, Posward,
-          arena.makeScalarCell(static_cast<std::int64_t>(decl.loc.line))));
-    }
-  }
-  if (decl.loc.column > 0) {
-    if (const auto r = varsRecord(arena, core, node, "col", true)) {
-      zigzag::expectWritten(arena.link(
-          *r, core.dims().values, Posward,
-          arena.makeScalarCell(static_cast<std::int64_t>(decl.loc.column))));
-    }
-  }
+  setPlace(arena, core, node, decl.loc);
 
   // The plan's structural GoalPattern rides a vars record like an
   // expression's guard/recovery — it is a CtorPattern AST cell, not a
@@ -656,6 +647,7 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                                      arena.makeCell(param.name)));
     zigzag::expectWritten(arena.link(pCell, core.dims().values, Posward,
                                      arena.makeCell(typeName(param.type))));
+    setPlace(arena, core, pCell, param.loc);
     attachChild(pCell);
   }
 
@@ -699,6 +691,7 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
     zigzag::expectWritten(arena.link(
         cCell, core.dims().values, Posward,
         arena.makeCell(contract.postcondition ? "ensures" : "requires")));
+    setPlace(arena, core, cCell, contract.loc);
     if (contract.condition) {
       auto cRes = marshalAstToR1(arena, core, *contract.condition);
       if (!cRes) return cRes;
@@ -757,6 +750,7 @@ marshalProgramToR1(zigzag::ArenaManifold &arena,
     const auto impCell = arena.makeCell("import");
     zigzag::expectWritten(arena.link(impCell, core.dims().name, Posward,
                                      arena.makeCell(imp.path)));
+    setPlace(arena, core, impCell, imp.loc);
     attachChild(impCell);
   }
 
@@ -830,6 +824,7 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
   std::vector<std::string> planBindings;
   bool planBindingsSeen = false;
   // The records ride vagent's record-key rank (varsRecord), not d.vars.
+  readPlace(arena, core, root, decl.loc);
   const auto recordDim = core.findDimension(kRecordKeyDimName);
   if (recordDim)
     for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
@@ -880,15 +875,6 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
             *slot = std::move(*sub);
           }
         }
-      } else if (k == "line" || k == "col") {
-        if (v) {
-          if (const auto n = arena.asInt64(*v)) {
-            if (k == "line")
-              decl.loc.line = static_cast<std::uint32_t>(*n);
-            else
-              decl.loc.column = static_cast<std::uint32_t>(*n);
-          }
-        }
       }
     }
   if (planBindingsSeen) decl.planBindings = std::move(planBindings);
@@ -899,6 +885,7 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
       const auto tag = arena.textOf(childCell);
       if (tag == "param") {
         Parameter param;
+        readPlace(arena, core, childCell, param.loc);
         if (const auto pn =
                 arena.linked(childCell, core.dims().name, Posward)) {
           param.name = arena.textOf(*pn);
@@ -932,6 +919,7 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
         decl.planArms.push_back(std::move(arm));
       } else if (tag == "contract") {
         Contract contract;
+        readPlace(arena, core, childCell, contract.loc);
         if (const auto gv =
                 arena.linked(childCell, core.dims().values, Posward)) {
           contract.postcondition = arena.textOf(*gv) == "ensures";
@@ -993,6 +981,7 @@ unmarshalR1ToProgram(const zigzag::ArenaManifold &arena,
       const auto tag = arena.textOf(childCell);
       if (tag == "import") {
         Import imp;
+        readPlace(arena, core, childCell, imp.loc);
         if (const auto in =
                 arena.linked(childCell, core.dims().name, Posward)) {
           imp.path = arena.textOf(*in);

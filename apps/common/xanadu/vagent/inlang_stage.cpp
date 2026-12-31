@@ -277,7 +277,9 @@ std::expected<CellRef, std::string>
 runInlangStage(ArenaManifold &arena, VortexCore &core, VortexVM &vm,
                MetaRuntime &meta, const InlangStage &stage,
                const std::vector<CellValue> &args) {
+  // The dimensions of the trees, which a stage finds by name and does not make.
   std::ignore = core.findOrMintDimension("d.owner");
+  std::ignore = core.findOrMintDimension("d.at");
   const ScopedHostOp hostOps(arena, core, vm);
   const ScopedCursors cursors(arena, core, vm);
   ScopedBodies bodies(arena, core, stage);

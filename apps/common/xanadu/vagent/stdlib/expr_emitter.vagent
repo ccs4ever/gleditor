@@ -69,14 +69,14 @@ agent ExprEmitter {
 
   // --- What there is no code for ---------------------------------------------
 
-  // The first node under `n`, itself included, that has no code, as the reason
-  // to refuse it; fails when there is none.
-  def unlowered(n: Cell, defs: Cell): Str {
+  // The first node under `n`, itself included, that has no code, as a refusal;
+  // fails when there is none.
+  def unlowered(n: Cell, defs: Cell): Cell {
     let k := zz.text_of(n)
     let name := name_of(n)
     let binds := if k == "match.arm" | k == "let" & name == "" then 1 else 0
-    unlowered_node(n, k, name, defs) |
-      (record_of(n, "recovery") & "an 'else' after a statement") |
+    refusal(n, unlowered_node(n, k, name, defs) |
+                 (record_of(n, "recovery") & "an 'else' after a statement")) |
       (if k == ("cells" | "ident") then fail
        else if binds == 1 then
          unlowered_pattern(kid(n)) | unlowered_from(sib(kid(n)), defs)
@@ -84,7 +84,16 @@ agent ExprEmitter {
       unlowered(record_of(n, "guard"), defs)
   }
 
-  def unlowered_from(n: Cell, defs: Cell): Str {
+  // Why `n` is refused, with its place on +d.at.
+  def refusal(n: Cell, why: Str): Cell {
+    let c := zz.make_cell(why)
+    zz.set_link(c, "d.at", zz.make_cell(place_of(n)))
+    c
+  }
+
+  def place_of(n: Cell): Str { zz.text_of(zz.follow(n, "d.at")) | "" }
+
+  def unlowered_from(n: Cell, defs: Cell): Cell {
     unlowered(n, defs) | unlowered_from(sib(n), defs)
   }
 
@@ -136,18 +145,18 @@ agent ExprEmitter {
     else "a path from '" ++ word ++ "'"
   }
 
-  def unlowered_pattern(p: Cell): Str {
+  def unlowered_pattern(p: Cell): Cell {
     let k := zz.text_of(p)
     if k == ("ident" | "lit.str" | "lit.float" | "pattern.wildcard") then fail
-    else if k == "lit.int" then unlowered_int(name_of(p))
+    else if k == "lit.int" then refusal(p, unlowered_int(name_of(p)))
     else if k == ("pattern.tuple" | "pattern.list" | "pattern.record") then
       unlowered_patterns(kid(p))
     else if is_spread(p) == 1 then unlowered_patterns(kid(p))
     else if is_literal(p) == 1 & k == "unary" then fail
-    else "the pattern '" ++ k ++ "'"
+    else refusal(p, "the pattern '" ++ k ++ "'")
   }
 
-  def unlowered_patterns(p: Cell): Str {
+  def unlowered_patterns(p: Cell): Cell {
     unlowered_pattern(p) | unlowered_patterns(sib(p))
   }
 
@@ -418,15 +427,18 @@ agent ExprEmitter {
     if slot(env, name) then slot(env, name)
     else {
       if not record_of(n, "capture") then
-        refuse(cx, "'" ++ name ++ "', which nothing here binds")
+        refuse(cx, n, "'" ++ name ++ "', which nothing here binds")
       zz.make_cell(name)
     }
   }
 
   // The first reason to refuse the body stands.
-  def refuse(cx: Cell, why: Str): () {
+  def refuse(cx: Cell, n: Cell, why: Str): () {
     let said := zz.follow(cx, "d.values")
-    if zz.text_of(said) == "" then zz.set_text(said, why)
+    if zz.text_of(said) == "" then {
+      zz.set_text(said, why)
+      zz.set_link(said, "d.at", zz.make_cell(place_of(n)))
+    }
   }
 
   // Whether n is written as its value.
@@ -1480,11 +1492,11 @@ agent ExprEmitter {
   // The code of the body `root` with the parameters `params`, where it has
   // any. The answer's text is empty, and its +d.grab rank refers to the entry,
   // the result cell, the cell that is 1 when the run gave a value, and cx; or
-  // its text is why there is no code.
+  // its text is why there is no code, with the place on +d.at.
   def emit_fragment(root: Cell, params: Cell, has_params: Int): Cell {
     let defs := record_of(root, "defs") | fresh()
-    let why := unlowered(root, defs) | ""
-    if why != "" then zz.make_cell(why)
+    let why := unlowered(root, defs) | fresh()
+    if zz.text_of(why) != "" then why
     else {
       let cx := context(root, defs)
       let out := fresh()
@@ -1495,7 +1507,10 @@ agent ExprEmitter {
       let body := whole_body(root, cx, env, out, gave)
       let entry := if has_params == 1 then resolve_params(first, env, body)
                    else body
-      let made := zz.make_cell(zz.text_of(zz.follow(cx, "d.values")))
+      let said := zz.follow(cx, "d.values")
+      let made := zz.make_cell(zz.text_of(said))
+      if zz.follow(said, "d.at") then
+        zz.set_link(made, "d.at", zz.make_cell(place_of(said)))
       wing(made, vx.cell(entry), vx.cell(out), vx.cell(gave), vx.cell(cx))
       made
     }

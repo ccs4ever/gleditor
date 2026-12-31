@@ -1289,14 +1289,14 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
       {
           .moduleFile            = "exprparse",
           .modulePath            = "std:compiler:exprparse",
-          .defName               = "decode_escape",
+          .defName               = "high_two",
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
-                  {{std::string{"n"}}, true, CellValue{std::string{"\n"}}},
-                  {{std::string{"t"}}, true, CellValue{std::string{"\t"}}},
-                  {{std::string{"\""}}, true, CellValue{std::string{"\""}}},
-                  {{std::string{"x"}}, false, std::nullopt},
+                  {{std::int64_t{3}}, true, CellValue{std::int64_t{0}}},
+                  {{std::int64_t{4}}, true, CellValue{std::int64_t{1}}},
+                  {{std::int64_t{11}}, true, CellValue{std::int64_t{2}}},
+                  {{std::int64_t{15}}, true, CellValue{std::int64_t{3}}},
               },
       },
       {
@@ -1748,11 +1748,11 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
       {
           .moduleFile = "exprparse",
           .modulePath = "std:compiler:exprparse",
-          .defName    = "decode_escape",
+          .defName    = "high_two",
           .vectors =
               {
-                  {{std::string{"t"}}, true, CellValue{std::string{"\t"}}},
-                  {{std::string{"z"}}, false, std::nullopt},
+                  {{std::int64_t{6}}, true, CellValue{std::int64_t{1}}},
+                  {{std::int64_t{12}}, true, CellValue{std::int64_t{3}}},
               },
       },
       {
@@ -2209,33 +2209,58 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
                 true,
                 CellValue{std::int64_t{-1}}},
            }},
-          {"std:compiler:lexer:is_duration_suffix",
+          {"std:compiler:lexer:at",
            {
-               {{std::string{"ms"}}, true, CellValue{std::string{"ms"}}},
-               {{std::string{"s"}}, true, CellValue{std::string{"s"}}},
-               {{std::string{"min"}}, true, CellValue{std::string{"min"}}},
-               {{std::string{"hr"}}, false, std::nullopt},
-           }},
-          {"std:compiler:lexer:number_kind",
-           {
-               {{std::string{"0xFF"}}, true, CellValue{std::string{"Integer"}}},
-               {{std::string{"500ms"}},
+               {{std::string{"ab"}, std::int64_t{1}},
                 true,
-                CellValue{std::string{"Duration"}}},
-               {{std::string{"2min"}},
+                CellValue{std::string{"b"}}},
+               {{std::string{"ab"}, std::int64_t{2}},
                 true,
-                CellValue{std::string{"Duration"}}},
-               {{std::string{"3.14"}}, true, CellValue{std::string{"Float"}}},
-               {{std::string{"1e5"}}, true, CellValue{std::string{"Float"}}},
-               {{std::string{"42"}}, true, CellValue{std::string{"Integer"}}},
+                CellValue{std::string{""}}},
            }},
-          {"std:compiler:lexer:is_keyword",
+          {"std:compiler:lexer:from",
            {
-               {{std::string{"agent"}}, true, CellValue{std::string{"agent"}}},
-               {{std::string{"match"}}, true, CellValue{std::string{"match"}}},
-               // true and false are names now, not literals or keywords.
-               {{std::string{"false"}}, false, std::nullopt},
-               {{std::string{"foo_bar"}}, false, std::nullopt},
+               {{std::string{"abc"}, std::int64_t{1}},
+                true,
+                CellValue{std::string{"bc"}}},
+               {{std::string{"abc"}, std::int64_t{4}},
+                true,
+                CellValue{std::string{""}}},
+           }},
+          {"std:compiler:lexer:run_of",
+           {
+               {{std::string{"aab"}, std::string{"a"}},
+                true,
+                CellValue{std::int64_t{2}}},
+               {{std::string{"b"}, std::string{"a"}},
+                true,
+                CellValue{std::int64_t{0}}},
+           }},
+          {"std:compiler:lexer:run_to",
+           {
+               {{std::string{"ab_"}, std::string{"_"}},
+                true,
+                CellValue{std::int64_t{2}}},
+               {{std::string{"ab"}, std::string{"_"}},
+                true,
+                CellValue{std::int64_t{2}}},
+           }},
+          {"std:compiler:lexer:one_of",
+           {
+               {{std::string{"b"}, std::string{"abc"}},
+                true,
+                CellValue{std::int64_t{2}}},
+               {{std::string{"z"}, std::string{"abc"}}, false, std::nullopt},
+               {{std::string{""}, std::string{"abc"}}, false, std::nullopt},
+           }},
+          {"std:compiler:lexer:no_mark",
+           {
+               {{std::string{"="}},
+                true,
+                CellValue{std::string{"equality is spelled '=='"}}},
+               {{std::string{"^"}},
+                true,
+                CellValue{std::string{"unexpected character in source"}}},
            }},
       };
 
@@ -2387,7 +2412,7 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   ASSERT_EQ(gen2.heads.size(), gen2.defs.size());
   ASSERT_EQ(gen2.snapshots.size(), gen2.defs.size());
   EXPECT_GT(gen2.totalAstNodes, 500u);
-  EXPECT_GT(gen2.totalEmittedOps, 1000u);
+  EXPECT_GT(gen2.totalEmittedOps, 900u);
   EXPECT_GT(gen2.cellsSpent, 0u);
   EXPECT_LT(gen2.cellsSpent, kD6FullModuleTurnGrant);
 
@@ -2396,9 +2421,9 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   for (const char *mustParse : {
            "std:compiler:ast:kind_tag_id",
            "std:compiler:ast:is_expr",
-           "std:compiler:lexer:number_kind",
-           "std:compiler:lexer:punct_kind",
-           "std:compiler:lexer:scan_number",
+           "std:compiler:lexer:next_token",
+           "std:compiler:lexer:punct",
+           "std:compiler:lexer:number",
            "std:compiler:lexer:is_keyword",
        }) {
     EXPECT_TRUE(gen2.allParsedFnKeys.contains(mustParse))
@@ -2417,14 +2442,17 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       "std:compiler:ast:is_meta_expr",
       "std:compiler:ast:is_stmt",
       "std:compiler:ast:kind_tag_id",
-      "std:compiler:lexer:is_duration_suffix",
-      "std:compiler:lexer:is_keyword",
-      "std:compiler:lexer:number_kind",
+      "std:compiler:lexer:at",
+      "std:compiler:lexer:from",
+      "std:compiler:lexer:no_mark",
+      "std:compiler:lexer:one_of",
+      "std:compiler:lexer:run_of",
+      "std:compiler:lexer:run_to",
   };
   std::set<std::string> discoveredKeys;
   for (const auto &def : gen2.defs) discoveredKeys.insert(def.qualifiedKey());
-  ASSERT_EQ(gen2.defs.size(), expectedDiscoveredDefs.size());
   EXPECT_EQ(discoveredKeys, expectedDiscoveredDefs);
+  ASSERT_EQ(gen2.defs.size(), expectedDiscoveredDefs.size());
 
   // -------------------------------------------------------------------------
   // Step 3: Self-Compile 2 -> Image I_3 via StagedDriver::programCells
@@ -2487,10 +2515,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       }
     }
   }
-  EXPECT_EQ(totalVectorsChecked, 40u);
+  EXPECT_EQ(totalVectorsChecked, 39u);
   // The vectors above that expect no result: classifiers given a kind they
   // do not match.
-  EXPECT_EQ(failingChecks, 10u);
+  EXPECT_EQ(failingChecks, 9u);
 }
 
 } // namespace

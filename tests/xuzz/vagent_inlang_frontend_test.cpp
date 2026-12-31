@@ -6,6 +6,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/inlang_parser.hpp"
+#include "common/xanadu/vagent/lexer.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/staged_driver.hpp"
@@ -139,6 +141,7 @@ TEST(VAgentInlangFrontendTest,
                            ctx.arena.textOf(node) + " " +
                            (name ? ctx.arena.textOf(*name) : std::string{});
         if (type) line += " :" + ctx.arena.textOf(*type);
+        line += " @" + placeOf(ctx.arena, ctx.core, node);
         out.push_back(std::move(line));
         for (auto child = ctx.arena.linked(node, dims.grab, zigzag::Posward);
              child;
@@ -240,6 +243,11 @@ TEST(VAgentInlangFrontendTest,
       "while i < n do { i := i + 1 }",
       "for x in xs do { total := total + x }",
       "for (k, v) in m do { acc := acc + v }",
+      "cells\"home/d.vars\"",
+      "\"\\u{0}\\u{1f}\\u{7F}\\u{80}\\u{e9}\\u{7ff}|\\u{800}\\u{20ac}\\u{ffFF}"
+      "\\n\"",
+      "\"\\u{10000}\\u{1f600}\\u{10ffff}\\u{000041}\\\"\\\\\\t\"",
+      "((a) | b) + -(c - 1)",
   };
 
   for (const char *source : kCorpus) {
@@ -283,6 +291,322 @@ TEST(VAgentInlangFrontendTest,
   }
 }
 
+// next_token gives the tokens of the C++ lexer, at the same places, and refuses
+// what it refuses in the same words.
+TEST(VAgentInlangFrontendTest, LexerReadsWhatTheCppLexerReads) {
+  StagedDriver driver;
+  const auto read = [](const std::string_view name) {
+    std::ifstream file{
+        std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+    return std::string{std::istreambuf_iterator<char>{file}, {}};
+  };
+  ASSERT_TRUE(driver.addModule(read("lexer")));
+
+  using enum TokenKind;
+  const std::map<TokenKind, std::string_view> names{
+      {Identifier, "Identifier"},
+      {Keyword, "Keyword"},
+      {KwMap, "Keyword"},
+      {KwMatch, "Keyword"},
+      {KwWith, "Keyword"},
+      {KwDefault, "Keyword"},
+      {KwCase, "Keyword"},
+      {IntegerLiteral, "Integer"},
+      {FloatLiteral, "Float"},
+      {StringLiteral, "String"},
+      {PrefixedStringLiteral, "PrefixedString"},
+      {DurationLiteral, "Duration"},
+      {Dimension, "Dimension"},
+      {Newline, "Newline"},
+      {OpenParen, "OpenParen"},
+      {CloseParen, "CloseParen"},
+      {OpenBracket, "OpenBracket"},
+      {CloseBracket, "CloseBracket"},
+      {OpenBrace, "OpenBrace"},
+      {CloseBrace, "CloseBrace"},
+      {Comma, "Comma"},
+      {Semicolon, "Semicolon"},
+      {Colon, "Colon"},
+      {Dot, "Dot"},
+      {DotDot, "DotDot"},
+      {Ellipsis, "Ellipsis"},
+      {Assign, "Assign"},
+      {RevAssign, "RevAssign"},
+      {Alternation, "Alternation"},
+      {Concat, "Concat"},
+      {Bang, "Bang"},
+      {Plus, "Plus"},
+      {Minus, "Minus"},
+      {Star, "Star"},
+      {Slash, "Slash"},
+      {Percent, "Percent"},
+      {Equal, "Equal"},
+      {NotEqual, "NotEqual"},
+      {Less, "Less"},
+      {LessEqual, "LessEqual"},
+      {Greater, "Greater"},
+      {GreaterEqual, "GreaterEqual"},
+      {Ampersand, "Ampersand"},
+      {FatArrow, "FatArrow"},
+      {QuestionDot, "QuestionDot"},
+      {DoubleQuestion, "DoubleQuestion"},
+      {At, "At"},
+      {MicroVersionLiteral, "MicroVersion"},
+      {LogicVariable, "LogicVariable"},
+      {Question, "Scan"},
+  };
+  const auto shown = [](const std::string_view kind, const std::string &text,
+                        const SourceLocation &loc) {
+    return std::format("{} {} {}:{}/{}", kind, kind == "Newline" ? "" : text,
+                       loc.line, loc.column, loc.offset);
+  };
+  const auto same = [&](const std::string &source) {
+    std::vector<std::string> want, got;
+    if (const auto tokens = Lexer{source}.tokenize()) {
+      for (const auto &token : *tokens) {
+        // A run of line ends is one Newline of the stage, and no token of it
+        // stands for the end.
+        if (token.kind == EndOfFile ||
+            (token.kind == Newline && !want.empty() &&
+             want.back().starts_with("Newline")))
+          continue;
+        want.push_back(shown(names.at(token.kind), token.text, token.loc));
+      }
+    } else {
+      want.push_back(formatDiagnostic(tokens.error()));
+    }
+    if (const auto tokens = driver.lexAll(source))
+      for (const auto &token : *tokens)
+        got.push_back(shown(token.kind, token.text, token.loc));
+    else
+      got.push_back(formatDiagnostic(tokens.error()));
+    EXPECT_EQ(got, want) << source;
+  };
+
+  for (const char *const source :
+       {"",
+        "   ",
+        "\n",
+        "\r\n x\r y\n\n z",
+        " \t\v\f a",
+        "// c",
+        "// c\nx",
+        "# x",
+        "a // b\r\nc",
+        "/* a */b",
+        "/* a\n b */ c",
+        "/* a",
+        "x /* a\n",
+        "/* a * / */ 1",
+        "/**/x",
+        "/***/x",
+        "a/b",
+        "a / *b",
+        "x.d.y",
+        "d.step",
+        "-d.step",
+        "+d.a.b.c",
+        "~d.x",
+        "~x",
+        "~",
+        "- d.x",
+        "a.d.b",
+        "a. d.b",
+        "a.\nd.b",
+        "d . x",
+        "d.",
+        "d.+",
+        "-d",
+        "ad.x",
+        "d.1",
+        "d.a. b",
+        "x-d.y",
+        "d..e",
+        "0",
+        "42",
+        "1_000",
+        "1__0",
+        "1_",
+        "1_ 0",
+        "_1",
+        "1_a",
+        "0x1F",
+        "0X_1",
+        "0x",
+        "0xg",
+        "0x1g",
+        "0x1_f",
+        "0x1_",
+        "0x1ms",
+        "1.5",
+        "1.",
+        "1..2",
+        "1...2",
+        "1.5.2",
+        "1.e3",
+        "1e3",
+        "1e",
+        "1e+",
+        "1e+5",
+        "1E-5",
+        "1.5e+3x",
+        "1e3ms",
+        "5s",
+        "5ms",
+        "5min",
+        "5m",
+        "5sec",
+        "1_0s",
+        "1.5s",
+        "1s_foo",
+        "1.5_0",
+        "1.5_",
+        "1.a",
+        "007",
+        "9223372036854775807",
+        "9223372036854775808",
+        "9223372036854775809",
+        "0009223372036854775808",
+        "18446744073709551616",
+        "99999999999999999999999",
+        "0x7fffffffffffffff",
+        "0x8000000000000000",
+        "0x8000000000000001",
+        "0x00008000000000000000",
+        "0xffffffffffffffff",
+        "0x10000000000000000",
+        "1e308",
+        "1e309",
+        "1e-400",
+        "1.7976931348623157e308",
+        "123456789012345678",
+        "1234567890123456789",
+        "1234567890123456789 ",
+        "1234567890123456789.5",
+        "\"\"",
+        "\"a b\"",
+        "\"a\\\"b\"",
+        "\"a\\\\\"",
+        "\"\\n\\t\"",
+        "\"\\q\"",
+        "\"\\u{41}\"",
+        "\"\\u{1F600}\"",
+        "\"\\u{110000}\"",
+        "\"\\u{10ffff}\"",
+        "\"\\u{d800}\"",
+        "\"\\u{dfff}\"",
+        "\"\\u{D7FF}\"",
+        "\"\\u{e000}\"",
+        "\"\\u{0000d800}\"",
+        "\"\\u{00d800}\"",
+        "\"\\u{}\"",
+        "\"\\u{41\"",
+        "\"\\u41\"",
+        "\"\\u",
+        "\"\\u{",
+        "\"\\u{1234567}\"",
+        "\"\\u{0}\"",
+        "\"abc",
+        "\"abc\\",
+        "\"a\nb\"",
+        "\"a\tb\"",
+        "\"a\x01"
+        "b\"",
+        "\"a\x1f"
+        "b\"",
+        "\"a\x7f"
+        "b\"",
+        "\"caf\xc3\xa9\" x",
+        "\xc3\xa9",
+        "x \"\\q\" \"",
+        "\"\\0\"",
+        "cells\"home/d.x\"",
+        "code\"1 + 2\" x",
+        "code \"1\"",
+        "if\"x\"",
+        "a1\"x\"",
+        "x\"abc",
+        "x\"\\q\"",
+        "d\"x\"",
+        "( ) [ ] { } , ; : . .. ... := + ++ - * / % ? ?? ?. ! != < <= <- > >= "
+        "== => | &",
+        "=",
+        "= =",
+        "a = b",
+        "||",
+        "a || b",
+        "&&",
+        "|&",
+        "$x",
+        "$",
+        "'",
+        "`",
+        "\\",
+        "^",
+        "->",
+        "?x",
+        "?x1 ? y",
+        "?_",
+        "? x",
+        "?1",
+        "???",
+        "??x",
+        "?.x",
+        "a?b",
+        "!x",
+        "!==",
+        "<<-",
+        "===",
+        "=>=",
+        "....",
+        ".....",
+        "::=",
+        "+++",
+        "+=",
+        "@",
+        "@HEAD",
+        "@head",
+        "@Head",
+        "@1",
+        "@0",
+        "@a1",
+        "@A1b2",
+        "@01",
+        "@a01b002",
+        "@a0",
+        "@a",
+        "@1b",
+        "@1b2c3",
+        "@12a",
+        "@4294967295",
+        "@4294967296",
+        "@_",
+        "@a_1",
+        "@ 1",
+        "@zz9",
+        "@00",
+        "@0a1",
+        "match with default case Map match2 _match withx",
+        "let if then else while do for in to by none self fail",
+        "agent skill Agent true false",
+        "a_b C9 _ __ x_"})
+    same(source);
+  using namespace std::string_literals;
+  same("\"a\0b\""s);
+  same("a\0b"s);
+  // What is longer than the text the stage is given at a time, or ends where
+  // that does.
+  same("x " + std::string(900, ' ') + "y");
+  same('"' + std::string(700, 'q') + "\\n\" z");
+  same("// " + std::string(2000, 'c') + "\nx");
+  same(std::string(300, 'w') + " " + std::string(255, '1'));
+  same(std::string(250, ' ') + "...");
+  same(std::string(252, ' ') + "1.5e+3s");
+  same(std::string(254, ' ') + "\"ab\"");
+  same(std::string(600, '\n') + "$");
+  same(read("program"));
+}
+
 TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
   StagedDriver driver;
   const auto read = [](const char *name) {
@@ -320,27 +644,6 @@ TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
     const auto wantName = ctx.arena.linked(*cpp, dims.name, zigzag::Posward);
     ASSERT_TRUE(gotName && wantName);
     EXPECT_EQ(ctx.arena.textOf(*gotName), ctx.arena.textOf(*wantName));
-  }
-
-  // Boundary check: `1s_foo` must not swallow `s` from `s_foo`, and hex
-  // literals must not consume a duration suffix.
-  {
-    const auto tokens = driver.lexAll("1s_foo");
-    ASSERT_TRUE(tokens) << tokens.error().detail;
-    ASSERT_EQ(tokens->size(), 2u);
-    EXPECT_EQ(tokens->at(0).kind, "Integer");
-    EXPECT_EQ(tokens->at(0).text, "1");
-    EXPECT_EQ(tokens->at(1).kind, "Identifier");
-    EXPECT_EQ(tokens->at(1).text, "s_foo");
-  }
-  {
-    const auto tokens = driver.lexAll("0x1ms");
-    ASSERT_TRUE(tokens) << tokens.error().detail;
-    ASSERT_EQ(tokens->size(), 2u);
-    EXPECT_EQ(tokens->at(0).kind, "Integer");
-    EXPECT_EQ(tokens->at(0).text, "0x1");
-    EXPECT_EQ(tokens->at(1).kind, "Identifier");
-    EXPECT_EQ(tokens->at(1).text, "ms");
   }
 
   // `effect preempts def` round-trips through programCells matching C++
@@ -444,6 +747,7 @@ TEST(VAgentInlangFrontendTest,
                            ctx.arena.textOf(node) + " " +
                            (name ? ctx.arena.textOf(*name) : std::string{});
         if (type) line += " :" + ctx.arena.textOf(*type);
+        line += " @" + placeOf(ctx.arena, ctx.core, node);
         out.push_back(std::move(line));
         for (auto child = ctx.arena.linked(node, dims.grab, zigzag::Posward);
              child;
@@ -491,9 +795,12 @@ TEST(VAgentInlangFrontendTest,
     const char *def;
   };
   static constexpr Case kCases[] = {
-      {"lexer", "scan_number"},         {"lexer", "number_kind"},
-      {"checker", "infer_binary_type"}, {"checker", "r1_check_scan_builtin"},
-      {"checker", "r1_infer_call"},     {"exprparse", "parse_type"},
+      {"lexer", "number"},
+      {"lexer", "string_from"},
+      {"checker", "infer_binary_type"},
+      {"checker", "r1_check_scan_builtin"},
+      {"checker", "r1_infer_call"},
+      {"exprparse", "parse_type"},
   };
 
   for (const auto &c : kCases) {
@@ -544,8 +851,7 @@ TEST(VAgentInlangFrontendTest,
   const auto records = recordKeyDim(ctx.core);
 
   // Walk any expression/decl subtree in preorder recording kind, +d.name,
-  // +d.values, and AST-bearing record slots (excluding source coordinates
-  // line/col, which the in-language token stream does not carry).
+  // +d.values, its place and AST-bearing record slots.
   const std::function<void(zigzag::CellRef, int, std::vector<std::string> &)>
       walkTree = [&](zigzag::CellRef node, int depth,
                      std::vector<std::string> &out) {
@@ -555,13 +861,13 @@ TEST(VAgentInlangFrontendTest,
         std::string line = std::to_string(depth) + " " + kind + " " +
                            (name ? ctx.arena.textOf(*name) : std::string{});
         if (val) line += " :" + ctx.arena.textOf(*val);
+        line += " @" + placeOf(ctx.arena, ctx.core, node);
         out.push_back(std::move(line));
         // For decl.handler we compare the skeleton only (handlers use `emit`
         // and trigger/guard clauses not yet lowered by exprparse).
         if (kind == "decl.handler") return;
         for (const auto rec : zigzag::rankAfter(ctx.arena, node, records)) {
           const auto rk = ctx.arena.textOf(rec);
-          if (rk == "line" || rk == "col") continue;
           const auto rv = ctx.arena.linked(rec, dims.values, zigzag::Posward);
           if (rk == "initializer" || rk == "guard" || rk == "deadline") {
             out.push_back(std::to_string(depth + 1) + " @" + rk);
@@ -666,14 +972,14 @@ TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
                           const int depth) -> void {
       const std::string kind{ctx.arena.textOf(node)};
       const auto name = ctx.arena.linked(node, dims.name, zigzag::Posward);
-      out.push_back(std::format("{} {} {}", depth, kind,
-                                name ? ctx.arena.textOf(*name) : ""));
+      out.push_back(std::format("{} {} {} {}", depth, kind,
+                                name ? ctx.arena.textOf(*name) : "",
+                                placeOf(ctx.arena, ctx.core, node)));
       if (outlined(kind)) return;
       for (const auto rec :
            zigzag::rankAfter(ctx.arena, node, recordKeyDim(ctx.core))) {
         const auto held = ctx.arena.linked(rec, dims.values, zigzag::Posward);
         const std::string label{ctx.arena.textOf(rec)};
-        if (label == "line" || label == "col") continue;
         const bool named = label.starts_with("name.");
         out.push_back(
             std::format("{} @{} {}", depth, label,
@@ -763,23 +1069,38 @@ agent Bot(name: Str) {
   }
 
   const std::pair<std::string_view, std::string_view> refused[] = {
-      {"module m\nagent A {", "no '}' ends decl.agent"},
-      {"module m\nagent { }", "expected a name after 'agent'"},
-      {"module m\nagent A ( ) x", "expected '{' before declaration members"},
-      {"module m\nagent A { event T }", "unexpected member declaration"},
-      {"module m\nagent A { on T where x }", "a declaration without its end"},
-      {"module m\nagent A { goal g() }", "expected goal kind"},
-      {"module m\nvary x", "expected a top-level declaration"},
-      {"module m\nagent A { } }", "expected a top-level declaration"},
-      {"agent A { }\nmodule m", "'module' comes first"},
-      {"module m\nnative agent A { }", "expected 'skill' after 'native'"},
-      {"import std:\nagent A { }", "expected a module path"},
+      {"module m\nagent A {", "2:10: Syntax: no '}' ends decl.agent"},
+      {"module m\nagent { }", "2:7: Syntax: expected a name after 'agent'"},
+      {"module m\nagent A ( ) x",
+       "2:13: Syntax: expected '{' before declaration members"},
+      {"module m\nagent A { event T }",
+       "2:11: Syntax: unexpected member declaration"},
+      {"module m\nagent A { on T where x }",
+       "2:25: Syntax: a declaration without its end"},
+      {"module m\nagent A { goal g() }",
+       "2:20: Syntax: expected goal kind 'achieve', 'perform' or 'maintain'"},
+      {"module m\nvary x", "2:1: Syntax: expected a top-level declaration"},
+      {"module m\nagent A { } }",
+       "2:13: Syntax: expected a top-level declaration"},
+      {"agent A { }\nmodule m",
+       "2:1: Syntax: 'module' comes before everything else"},
+      {"module m\nnative agent A { }",
+       "2:8: Syntax: expected 'skill' after 'native'"},
+      {"import std:\nagent A { }", "1:12: Syntax: expected a module path"},
+      {"module m\nagent A {\n  def f(): Int {\n    let a := [1, 2\n    a\n  "
+       "}\n}",
+       "5:5: Syntax: expected ']' after a list"},
+      {"module m\nagent A {\n  def f(): Int {\n    g(1, a.2)\n  }\n}",
+       "4:12: Syntax: expected a field or module-path word"},
+      {"module m\nagent A {\n  def f(): Int {\n    if a then b +\n  }\n}",
+       "5:3: Syntax: expected an expression"},
+      {"module m\nagent A {\n  def f(): Int {\n    x\n  }\n  /* here\n}",
+       "6:3: Lexical: unterminated block comment"},
   };
   for (const auto &[source, why] : refused) {
     const auto made = driver.programCells(source);
     ASSERT_FALSE(made) << source;
-    EXPECT_NE(made.error().find(why), std::string::npos)
-        << source << ": " << made.error();
+    EXPECT_EQ(made.error(), why) << source;
   }
 }
 

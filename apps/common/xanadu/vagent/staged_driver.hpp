@@ -80,13 +80,11 @@ struct StagedModule {
   LoweredImage image;
 };
 
-/// One lexed token — the host driver's stand-in for the stage product a
-/// `.vagent` `lex` def will eventually return as an arena manifold.
-/// `runFragment` surfaces only scalar `CellValue`s, so the driver carries
-/// the token stream as plain strings until stage products are cells.
+/// One token of a source, as std:compiler:lexer reads it.
 struct LexToken {
   std::string kind;
   std::string text;
+  SourceLocation loc{}; ///< where the text starts; for a Newline, its line end
 };
 
 /// One entry read off a `Map` product's AVL rank. @p key is the node cell
@@ -155,15 +153,11 @@ public:
          std::vector<zigzag::vortex::CellValue> args = {},
          std::uint64_t maxCycles                     = 100'000);
 
-  /// Pattern A's lex stage: compose the lexer's scalar helpers
-  /// (`skip_whitespace_and_comments` → `next_token_kind`/`next_token_text`)
-  /// into a token stream for @p source. The loop lives host-side while the
-  /// lexing primitives stay in `.vagent`. The
-  /// lexer module must already be loaded via `addModule`. ASCII input is
-  /// assumed: the position advance is the token text's byte length, which
-  /// equals the `.vagent` `str_len` the helpers measure for single-byte
-  /// source.
-  [[nodiscard]] std::expected<std::vector<LexToken>, StageInvoke>
+  /// The tokens of @p source: `next_token` of std:compiler:lexer, which must be
+  /// loaded, for one after another. They are what Lexer::tokenize() gives, but
+  /// that a run of blank lines and comments is one Newline and that nothing
+  /// stands for the end.
+  [[nodiscard]] std::expected<std::vector<LexToken>, Diagnostic>
   lexAll(std::string_view source);
 
   /// The expression-cell product of the exprparse stage: serializes
@@ -186,8 +180,8 @@ public:
   exprCells(std::span<const LexToken> tokens,
             std::uint64_t maxCycles = 2'000'000);
 
-  /// The R1 tree of @p source, a whole program, as parseProgramToR1 makes it
-  /// but for source positions: `lexAll`, then `parse_piece` of
+  /// The R1 tree of @p source, a whole program, as parseProgramToR1 makes it:
+  /// `lexAll`, then `parse_piece` of
   /// std:compiler:exprparse for one declaration after another, whose members it
   /// hangs under the declaration around them. A def, field, event or record
   /// comes with all it holds, and what holds members with its parameters and
@@ -227,18 +221,13 @@ public:
   mapEntries(std::optional<zigzag::CellRef> mapRoot) const;
 
 private:
-  /// invoke() inside an arena mark that is released afterwards — for the
-  /// host loops, whose defs are pure and whose results are rendered values.
-  [[nodiscard]] StageInvoke
-  invokeScoped(std::string_view module, std::string_view def,
-               std::vector<zigzag::vortex::CellValue> args,
-               std::uint64_t maxCycles = 100'000);
-
+  /// Runs the entry @p def of std:compiler:exprparse on @p tokens, after which
+  /// comes @p end, and answers where in the serialized stream it stopped and
+  /// its tree.
   [[nodiscard]] std::expected<std::pair<std::int64_t, zigzag::CellRef>,
-                              std::string>
+                              Diagnostic>
   runExprParseStage(std::string_view def, std::span<const LexToken> tokens,
-                    std::uint64_t maxCycles, bool requireFullConsume,
-                    std::string_view contextLabel,
+                    SourceLocation end, std::uint64_t maxCycles,
                     std::vector<zigzag::vortex::CellValue> more = {});
 
   /// The load-order index of the module declaring @p path, or

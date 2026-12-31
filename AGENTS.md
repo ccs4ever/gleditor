@@ -104,10 +104,15 @@ and [docs/testing.md](docs/testing.md).
   after another. The loops invoke inside an arena mark, so their defs must be pure (no agent `var`
   writes).
 - `ProgramCellsReadsEveryKindOfDeclaration` and `StagedDriverProgramCellsMatchesCppAcrossCompilerModules`
-  hold `parse_piece` to `parseProgramToR1`. Extend them when a stage diverges rather than
-  special-casing the `.vagent`.
+  hold `parse_piece` to `parseProgramToR1`, and `LexerReadsWhatTheCppLexerReads` holds the lexer to
+  `lexer.cpp`: the same trees and tokens, places and messages. Extend them when a stage diverges
+  rather than special-casing the `.vagent`.
+- A tree node's place is the text `line:column` along `+d.at` (`setPlace` and `placeOf` in
+  `r1_ast.hpp`). `exprparse.vagent` writes a position in its token stream there, which the host
+  turns into the place. A stage that refuses something gives the node's place with the reason.
+- `StagedDriver::addModule` refuses a module with a def that has no lowering. Such a def used to
+  answer nothing, without an error.
 - A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs
-  and the host runs it with `invoke` (not `invokeScoped`, whose release would dangle the result). A
-  def with a top-level `let x := zz.*(...)` is spine-bodied and `invoke` refuses it: put cell writes
-  in a helper behind an `if`. Read cell text through a helper def and a `let`, not inline in a
-  condition.
+  and the host reads it before it releases the arena mark. A def with a top-level `let x :=
+  zz.*(...)` is spine-bodied and `invoke` refuses it: put cell writes in a helper behind an `if`.
+  Read cell text through a helper def and a `let`, not inline in a condition.

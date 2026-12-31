@@ -114,12 +114,21 @@ void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
                            zigzag::vortex::VortexCore &core,
                            zigzag::CellRef programRoot);
 
+/// Writes where @p node starts as the text "line:column" along its +d.at.
+void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+              zigzag::CellRef node, SourceLocation place);
+
+/// What setPlace() wrote; empty for a node that has none.
+[[nodiscard]] std::string placeOf(const zigzag::ArenaManifold &arena,
+                                  const zigzag::vortex::VortexCore &core,
+                                  zigzag::CellRef node);
+
 /// Marshals a parsed VAgent `Expr` into the 2-degree-safe R1 AST cell schema:
 /// - Node cell text = canonical kind tag (`"lit.int"`, `"binary"`, etc.)
 /// - `node +d.name` -> token/operator/identifier text cell
 /// - `node +d.grab` -> first child, siblings chained on `+d.step`
 /// - `node +d.values` -> optional fresh type-annotation cell
-/// - `node +d.vars` -> optional `"line"` and `"col"` source coordinates
+/// - `node +d.at` -> where it starts, "line:column" (placeOf)
 [[nodiscard]] std::expected<zigzag::CellRef, std::string>
 marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                const Expr &expr);

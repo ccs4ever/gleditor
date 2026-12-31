@@ -7,8 +7,9 @@ import std:zigzag as zz
 // ("Kind\ttext\n", Newline records included) that returns the R1 AST as
 // cells — every parse def yields (next position, subtree root), the tree
 // hung on +d.grab/+d.step with the kind as the node's content and its
-// text on +d.name, the layout marshalAstToR1 writes. The host runs it with
-// invoke, not invokeScoped: the arena release would dangle the result cell.
+// text on +d.name, the layout marshalAstToR1 writes. +d.at holds the position
+// in `src` of the token a node starts with, which the host turns into a line
+// and a column. A node without one starts where its first child does.
 // Precedence and node shapes mirror parser.cpp's Parser::expression/prefix/
 // postfix/primary/block.
 //
@@ -80,6 +81,25 @@ agent ExprParser {
     kid
   }
 
+  // `n`, which starts at `pos` unless it has a place of its own.
+  def placed(n: Cell, pos: Int): Cell {
+    if not zz.follow(n, "d.at") then
+      zz.set_link(n, "d.at", zz.make_cell(int_to_str(pos)))
+    n
+  }
+
+  // Where `n` starts: at its first child, when it has no place of its own.
+  def place_of(n: Cell): Str {
+    zz.text_of(zz.follow(n, "d.at")) | place_of(zz.follow(n, "d.grab"))
+  }
+
+  // `(a + b)` starts where `a` does, and not at the paren around it.
+  def in_parens(n: Cell): Cell {
+    if not zz.follow(n, "d.at") then
+      zz.set_link(n, "d.at", zz.make_cell(place_of(n)))
+    n
+  }
+
   def set_values_cell(n: Cell, vcell: Cell): Cell {
     zz.set_link(n, "d.values", vcell)
     n
@@ -120,7 +140,21 @@ agent ExprParser {
   }
 
   def bad(pos: Int, what: Str): (Int, Cell) {
-    (pos, mk("error", what))
+    (pos, placed(mk("error", what), pos))
+  }
+
+  // `bad` for what comes after `n`, whose own error is the one to tell of.
+  def bad_after(n: Cell, pos: Int, what: Str): (Int, Cell) {
+    (pos, error_in(n) | placed(mk("error", what), pos))
+  }
+
+  // The first error node of the tree `n`; fails when it has none.
+  def error_in(n: Cell): Cell {
+    if err_flag(n) == 1 then n else error_among(zz.follow(n, "d.grab"))
+  }
+
+  def error_among(n: Cell): Cell {
+    error_in(n) | error_among(zz.follow(n, "d.step"))
   }
 
   // layout()'s skip: Newline records are whitespace unless the enclosing
@@ -268,7 +302,7 @@ agent ExprParser {
       let ne := expr_layout(src, rp, len, nl)
       let nline := line_at(src, ne, len)
       if prec(kind_of(nline), text_of_line(nline)) == pr then {
-        bad(ne, "operator '" ++ op_text ++ "' does not chain; use parentheses or '&'")
+        bad_after(bin, ne, "operator '" ++ op_text ++ "' does not chain; use parentheses or '&'")
       } else {
         climb(src, len, minp, nl, rp, bin)
       }
@@ -323,116 +357,113 @@ agent ExprParser {
     let text := text_of_line(line)
     let np := next_pos(pos, str_len(line), len)
     if kind == "Minus" then {
-      unary(src, np, len, text, 13, nl)
+      unary(src, pos, np, len, text, 13, nl)
     } else if kind == "Bang" then {
-      unary(src, np, len, text, 13, nl)
+      unary(src, pos, np, len, text, 13, nl)
     } else if kind == "Star" then {
       // prefix() takes Star as a Unary operand too (`*x` derefs).
-      unary(src, np, len, text, 13, nl)
+      unary(src, pos, np, len, text, 13, nl)
     } else if text == "not" then {
-      unary(src, np, len, text, 8, nl)
+      unary(src, pos, np, len, text, 8, nl)
     } else {
       let (pp, pc) := parse_primary(src, pos, len, nl)
       postfix(src, len, pp, pc, nl)
     }
   }
 
-  def unary(src: Str, pos: Int, len: Int, op: Str, minp: Int,
+  def unary(src: Str, pos: Int, np: Int, len: Int, op: Str, minp: Int,
             nl: Int): (Int, Cell) {
-    let (op_pos, operand) := parse_expr(src, pos, len, minp, nl)
-    let un := mk("unary", op)
+    let (op_pos, operand) := parse_expr(src, np, len, minp, nl)
+    let un := placed(mk("unary", op), pos)
     let un_k := link_kid(un, un, operand)
     (op_pos, un)
   }
 
-  // The value of one hex digit; fails for anything else.
-  def hex_digit(c: Str): Int {
+  // --- Strings ---------------------------------------------------------------
+
+  // What a string literal spells. The lexer has seen to it that every escape
+  // in it is one.
+  def decode_string(text: Str): Str {
+    let from := (text ? upto("\"")) | 1
+    decode(str_slice(text, from, str_len(text) - 1), "")
+  }
+
+  def decode(s: Str, acc: Str): Str {
+    let n := (s ? upto("\\")) - 1 | -1
+    if n < 0 then acc ++ s
+    else {
+      let c := str_slice(s, n + 1, n + 2)
+      let hex := if c == "u" then
+        str_slice(s, n + 3, str_len(s)) ? tab(upto("}")) else ""
+      let next := if c == "u" then n + 4 + str_len(hex) else n + 2
+      let is := if c == "u" then utf8(hex) else if c == "n" then "\n"
+                else if c == "t" then "\t" else c
+      decode(str_slice(s, next, str_len(s)), acc ++ str_slice(s, 0, n) ++ is)
+    }
+  }
+
+  // The bytes of the character whose number is written `hex`. No operation on
+  // a Str makes a byte, so they are cut out of literals that hold each: the
+  // compiler that reads this module knows what these spell from the one
+  // before it.
+  def utf8(hex: Str): Str {
+    let six := str_slice("000000" ++ hex, str_len(hex), str_len(hex) + 6)
+    let h0 := digit(six, 5)
+    let h1 := digit(six, 4)
+    let h2 := digit(six, 3)
+    let h3 := digit(six, 2)
+    let h4 := digit(six, 1)
+    let last := tail_byte(low_two(h1), h0)
+    let third := tail_byte(high_two(h2), four_of(low_two(h2), high_two(h1)))
+    if digit(six, 0) + h4 > 0 then
+      byte_of("\u{10000}\u{40000}\u{80000}\u{c0000}\u{100000}", 4,
+              four_of(digit(six, 0), high_two(h4))) ++
+        tail_byte(low_two(h4), h3) ++ third ++ last
+    else if h3 > 0 | h2 > 7 then
+      byte_of("\u{800}\u{1000}\u{2000}\u{3000}\u{4000}\u{5000}\u{6000}\u{7000}\u{8000}\u{9000}\u{a000}\u{b000}\u{c000}\u{d000}\u{e000}\u{f000}",
+              3, h3) ++ third ++ last
+    else if h2 > 0 | h1 > 7 then
+      byte_of("\u{80}\u{c0}\u{100}\u{140}\u{180}\u{1c0}\u{200}\u{240}\u{280}\u{2c0}\u{300}\u{340}\u{380}\u{3c0}\u{400}\u{440}\u{480}\u{4c0}\u{500}\u{540}\u{580}\u{5c0}\u{600}\u{640}\u{680}\u{6c0}\u{700}\u{740}\u{780}\u{7c0}",
+              2, four_of(h2, high_two(h1)) - 2) ++ last
+    else byte_of("\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0b}\u{0c}\u{0d}\u{0e}\u{0f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f}",
+                 1, times_sixteen(h1) + h0)
+  }
+
+  // The value of the hex digit at `i`.
+  def digit(hex: Str, i: Int): Int {
+    let c := str_slice(hex, i, i + 1)
     ("0123456789abcdef" ? upto(c)) - 1 | ("ABCDEF" ? upto(c)) + 9
   }
 
-  def hex_value(hex: Str, acc: Int): Int {
-    if str_len(hex) == 0 then acc else {
-      let twice := acc + acc
-      let four := twice + twice
-      let eight := four + four
-      hex_value(str_slice(hex, 1, str_len(hex)),
-                eight + eight + hex_digit(str_slice(hex, 0, 1)))
-    }
+  // The two halves of four bits, and four bits of two.
+  def high_two(v: Int): Int {
+    if v < 4 then 0 else if v < 8 then 1 else if v < 12 then 2 else 3
+  }
+  def low_two(v: Int): Int { if v < 4 then v else low_two(v - 4) }
+  def four_of(high: Int, low: Int): Int { high + high + high + high + low }
+
+  def times_sixteen(v: Int): Int { four_of(four_of(v, 0), 0) }
+
+  // The first byte of character `i` of `chars`, each of which has `size`.
+  def byte_of(chars: Str, size: Int, i: Int): Str {
+    if i > 0 then byte_of(str_slice(chars, size, str_len(chars)), size, i - 1)
+    else str_slice(chars, 0, 1)
   }
 
-  // The character a `\u{...}` names. Fails for one outside ASCII, which no
-  // Str operation here can make, and for hex that is none.
-  def decode_u_hex(hex: Str): Str {
-    let code := if str_len(hex) <= 6 then hex_value(hex, 0) else fail
-    if code == 9 then "\t"
-    else if code == 10 then "\n"
-    else if code == 11 then "\u{0b}"
-    else if code == 12 then "\u{0c}"
-    else if code == 13 then "\u{0d}"
-    else str_slice(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
-                   code - 32, code - 31)
+  // A byte after the first: two bits and four.
+  def tail_byte(high: Int, low: Int): Str {
+    let at := times_sixteen(high) + low
+    str_slice("\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}\u{a1}\u{a2}\u{a3}\u{a4}\u{a5}\u{a6}\u{a7}\u{a8}\u{a9}\u{aa}\u{ab}\u{ac}\u{ad}\u{ae}\u{af}\u{b0}\u{b1}\u{b2}\u{b3}\u{b4}\u{b5}\u{b6}\u{b7}\u{b8}\u{b9}\u{ba}\u{bb}\u{bc}\u{bd}\u{be}\u{bf}",
+              at + at + 1, at + at + 2)
   }
 
-  // Fails for a letter that is no escape.
-  def decode_escape(c: Str): Str {
-    match c with {
-      "n" => "\n"
-      "t" => "\t"
-      "\"" => "\""
-      "\\" => "\\"
-      _ => fail
-    }
-  }
-
-  def decode_inner(s: Str, acc: Str): Str {
-    let slen := str_len(s)
-    if slen == 0 then {
-      acc
-    } else {
-      let chunk := s ? (tab(upto("\\")) | "")
-      let clen := str_len(chunk)
-      if clen >= slen then {
-        acc ++ s
-      } else if str_slice(s, clen, clen + 1) != "\\" then {
-        acc ++ s
-      } else if clen + 1 >= slen then {
-        acc ++ s
-      } else {
-        let esc := str_slice(s, clen + 1, clen + 2)
-        if esc == "u" then {
-          if clen + 3 < slen then {
-            if str_slice(s, clen + 2, clen + 3) == "{" then {
-              let utail := str_slice(s, clen + 3, slen)
-              let hex := utail ? (tab(upto("}")) | "")
-              let hlen := str_len(hex)
-              if hlen > 0 & hlen < str_len(utail) then {
-                let rest := str_slice(utail, hlen + 1, str_len(utail))
-                decode_inner(rest, acc ++ chunk ++ decode_u_hex(hex))
-              } else fail
-            } else fail
-          } else fail
-        } else {
-          let rest := str_slice(s, clen + 2, slen)
-          decode_inner(rest, acc ++ chunk ++ decode_escape(esc))
-        }
-      }
-    }
-  }
-
-  // The text a string literal spells; fails for an escape it cannot read.
-  def decode_string(text: Str): Str {
-    let n := str_len(text)
-    if n >= 2 then {
-      decode_inner(str_slice(text, 1, n - 1), "")
-    } else {
-      ""
-    }
-  }
-
-  def string_lit(text: Str): Cell {
-    let node := mk("lit.str", decode_string(text)) |
-                mk("error", "an escape in a string that is not read yet")
-    node
+  // `cells"..."` is a path; no other prefix is read yet.
+  def parse_prefixed(pos: Int, np: Int, text: Str): (Int, Cell) {
+    let prefix := text ? tab(upto("\""))
+    if prefix == "cells" then (np, mk("cells", decode_string(text)))
+    else if prefix == "code" then bad(pos, "a code literal is not read yet")
+    else bad(pos, "unknown string prefix '" ++ prefix ++
+                  "' (supported: cells, code)")
   }
 
   def parse_ident_or_record(src: Str, np: Int, len: Int, name: Str,
@@ -470,6 +501,11 @@ agent ExprParser {
   }
 
   def parse_primary(src: Str, pos: Int, len: Int, nl: Int): (Int, Cell) {
+    let (np, node) := primary(src, pos, len, nl)
+    (np, placed(node, pos))
+  }
+
+  def primary(src: Str, pos: Int, len: Int, nl: Int): (Int, Cell) {
     let line := line_at(src, pos, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
@@ -485,7 +521,7 @@ agent ExprParser {
     } else if kind == "LogicVariable" then {
       (np, mk("ident", str_slice(text, 1, str_len(text))))
     } else if kind == "String" then {
-      (np, string_lit(text))
+      (np, mk("lit.str", decode_string(text)))
     } else if kind == "OpenParen" then {
       parse_paren(src, np, len, nl)
     } else if kind == "OpenBracket" then {
@@ -496,6 +532,10 @@ agent ExprParser {
       parse_ident_or_record(src, np, len, text, nl)
     } else if kind == "Keyword" then {
       parse_kw_primary(src, pos, np, len, text, nl)
+    } else if kind == "PrefixedString" then {
+      parse_prefixed(pos, np, text)
+    } else if kind == "Dimension" then {
+      bad(pos, "a dimension is not read yet")
     } else {
       bad(pos, "expected an expression")
     }
@@ -519,7 +559,7 @@ agent ExprParser {
     } else if kind == "CloseParen" then {
       (next_pos(p, str_len(line), len), tup)
     } else {
-      bad(p, "expected ')' after tuple elements")
+      bad_after(tup, p, "expected ')' after tuple elements")
     }
   }
 
@@ -546,7 +586,8 @@ agent ExprParser {
         }
       } else {
         let (cp, cc) := expect(src, ap, len, "CloseParen", "expected ')'")
-        (cp, first_err(cc, ic))
+        if err_flag(cc) == 1 then (cp, error_in(ic) | cc)
+        else (cp, in_parens(ic))
       }
     }
   }
@@ -557,7 +598,7 @@ agent ExprParser {
     let (ep, item) := if kind_of(line) == "Ellipsis" then {
       let (sp, sx) := parse_expr(src, next_pos(pos, str_len(line), len), len,
                                  1, 0)
-      let u := mk("unary", "...")
+      let u := placed(mk("unary", "..."), pos)
       let uk := link_kid(u, u, sx)
       (sp, u)
     } else {
@@ -578,7 +619,7 @@ agent ExprParser {
     } else if akind == "CloseBracket" then {
       (next_pos(ap, str_len(aline), len), node)
     } else {
-      bad(ap, "expected ']' after a list")
+      bad_after(node, ap, "expected ']' after a list")
     }
   }
 
@@ -605,7 +646,7 @@ agent ExprParser {
       let cp := skip_nl(src, kp, len)
       let cline := line_at(src, cp, len)
       if kind_of(cline) != "Colon" then {
-        bad(cp, "expected ':' after map key")
+        bad_after(node, cp, "expected ':' after map key")
       } else {
         let (vp, vcell) := parse_expr(src, next_pos(cp, str_len(cline), len),
                                       len, 1, 0)
@@ -624,7 +665,7 @@ agent ExprParser {
         } else if akind == "CloseBrace" then {
           (next_pos(ap, str_len(aline), len), node)
         } else {
-          bad(ap, "expected '}' after map entries")
+          bad_after(node, ap, "expected '}' after map entries")
         }
       }
     }
@@ -648,7 +689,7 @@ agent ExprParser {
     let text := text_of_line(line)
     if kind == "LogicVariable" then {
       (next_pos(p, str_len(line), len),
-       mk("ident", str_slice(text, 1, str_len(text))))
+       placed(mk("ident", str_slice(text, 1, str_len(text))), p))
     } else {
       parse_expr(src, p, len, 1, 0)
     }
@@ -690,7 +731,7 @@ agent ExprParser {
           } else if akind == "CloseBrace" then {
             (next_pos(ap, str_len(aline), len), node)
           } else {
-            bad(ap, "expected '}' after record fields")
+            bad_after(node, ap, "expected '}' after record fields")
           }
         }
       }
@@ -718,7 +759,7 @@ agent ExprParser {
     let (cp, cond) := parse_expr(src, pos, len, 1, nl)
     let dline := line_at(src, cp, len)
     if text_of_line(dline) != "do" then {
-      bad(cp, "expected 'do'")
+      bad_after(cond, cp, "expected 'do'")
     } else {
       let (bp, body) := parse_expr(src, next_pos(cp, str_len(dline), len),
                                    len, 1, nl)
@@ -740,7 +781,7 @@ agent ExprParser {
                                    len, 1, nl)
       let dline := line_at(src, cp, len)
       if text_of_line(dline) != "do" then {
-        bad(cp, "expected 'do'")
+        bad_after(coll, cp, "expected 'do'")
       } else {
         let (bp, body) := parse_expr(src, next_pos(cp, str_len(dline), len),
                                      len, 1, nl)
@@ -794,7 +835,7 @@ agent ExprParser {
     let (cp, cond) := parse_expr(src, pos, len, 1, nl)
     let tline := line_at(src, cp, len)
     if text_of_line(tline) != "then" then {
-      bad(cp, "expected 'then'")
+      bad_after(cond, cp, "expected 'then'")
     } else {
       let (yp, yes) := parse_expr(src, next_pos(cp, str_len(tline), len),
                                   len, 1, nl)
@@ -841,7 +882,7 @@ agent ExprParser {
       } else if akind == "CloseParen" then {
         (next_pos(ap, str_len(aline), len), node)
       } else {
-        bad(ap, "expected ')' after arguments")
+        bad_after(node, ap, "expected ')' after arguments")
       }
     }
   }
@@ -871,7 +912,7 @@ agent ExprParser {
     let (cp, cc) := expect(src, cp0, len, "CloseBracket",
                            "expected ']' after index")
     if err_flag(cc) == 1 then {
-      (cp, cc)
+      (cp, error_in(idx) | cc)
     } else {
       let inode := mk("index", "")
       let ik1 := link_kid(inode, inode, base)
@@ -945,7 +986,7 @@ agent ExprParser {
     } else if akind == "CloseParen" then {
       (next_pos(ap, str_len(aline), len), pat)
     } else {
-      bad(ap, "expected ')' after tuple pattern")
+      bad_after(pat, ap, "expected ')' after tuple pattern")
     }
   }
 
@@ -966,7 +1007,7 @@ agent ExprParser {
     let (pp, item) := if kind_of(line) == "Ellipsis" then {
       let (sp, inner) := parse_pattern(src, next_pos(pos, str_len(line), len),
                                        len)
-      let u := mk("unary", "...")
+      let u := placed(mk("unary", "..."), pos)
       let uk := link_kid(u, u, inner)
       (sp, u)
     } else {
@@ -987,7 +1028,7 @@ agent ExprParser {
     } else if akind == "CloseBracket" then {
       (next_pos(ap, str_len(aline), len), pat)
     } else {
-      bad(ap, "expected ']' after list pattern")
+      bad_after(pat, ap, "expected ']' after list pattern")
     }
   }
 
@@ -1020,7 +1061,7 @@ agent ExprParser {
     } else if akind == "CloseParen" then {
       (next_pos(ap, str_len(aline), len), pat)
     } else {
-      bad(ap, "expected ')' after constructor pattern arguments")
+      bad_after(pat, ap, "expected ')' after constructor pattern arguments")
     }
   }
 
@@ -1036,7 +1077,7 @@ agent ExprParser {
       let vname := str_slice(text, 1, str_len(text))
       let vt2 := link_var(vtail, "name." ++ int_to_str(idx),
                           zz.make_cell(vname))
-      let pk := link_kid(pat, last, mk("ident", vname))
+      let pk := link_kid(pat, last, placed(mk("ident", vname), p))
       let ap := skip_nl(src, next_pos(p, str_len(line), len), len)
       let aline := line_at(src, ap, len)
       let akind := kind_of(aline)
@@ -1081,7 +1122,7 @@ agent ExprParser {
           } else if akind == "CloseBrace" then {
             (next_pos(ap, str_len(aline), len), pat)
           } else {
-            bad(ap, "expected '}' after record pattern")
+            bad_after(pat, ap, "expected '}' after record pattern")
           }
         }
       }
@@ -1116,6 +1157,11 @@ agent ExprParser {
 
   def parse_pattern(src: Str, pos: Int, len: Int): (Int, Cell) {
     let p := skip_nl(src, pos, len)
+    let (np, node) := pattern(src, p, len)
+    (np, placed(node, p))
+  }
+
+  def pattern(src: Str, p: Int, len: Int): (Int, Cell) {
     let line := line_at(src, p, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
@@ -1131,7 +1177,7 @@ agent ExprParser {
     } else if kind == "MicroVersion" then {
       (np, mk("lit.microversion", text))
     } else if kind == "String" then {
-      (np, string_lit(text))
+      (np, mk("lit.str", decode_string(text)))
     } else if kind == "OpenParen" then {
       parse_tuple_pattern(src, np, len)
     } else if kind == "OpenBracket" then {
@@ -1181,12 +1227,12 @@ agent ExprParser {
     let fp := skip_nl(src, pos, len)
     let fline := line_at(src, fp, len)
     if kind_of(fline) != "FatArrow" then {
-      bad(fp, "expected '=>' after match pattern")
+      bad_after(pk, fp, "expected '=>' after match pattern")
     } else {
       let bp := skip_nl(src, next_pos(fp, str_len(fline), len), len)
       let bline := line_at(src, bp, len)
       let (ep, body) := if kind_of(bline) == "OpenBrace" then {
-        parse_block(src, next_pos(bp, str_len(bline), len), len)
+        parse_primary(src, bp, len, 0)
       } else {
         parse_expr(src, bp, len, 1, 0)
       }
@@ -1197,7 +1243,7 @@ agent ExprParser {
 
   def parse_match_arm(src: Str, pos: Int, len: Int): (Int, Cell) {
     let (pp, pat) := parse_pattern(src, pos, len)
-    let arm := mk("match.arm", "")
+    let arm := placed(mk("match.arm", ""), pos)
     let pk := link_kid(arm, arm, pat)
     let gp := skip_nl(src, pp, len)
     let gline := line_at(src, gp, len)
@@ -1219,12 +1265,12 @@ agent ExprParser {
     if kind == "CloseBrace" then {
       (next_pos(p, str_len(line), len), node)
     } else if kind == "EOF" then {
-      bad(p, "expected '}' after match arms")
+      bad_after(node, p, "expected '}' after match arms")
     } else {
       let (ap, arm) := parse_match_arm(src, p, len)
       let ak := link_kid(node, last, arm)
       if err_flag(arm) == 1 then {
-        (ap, arm)
+        (ap, node)
       } else {
         parse_match_arms(src, sep_pos(src, ap, len), len, node, ak)
       }
@@ -1239,12 +1285,12 @@ agent ExprParser {
       let wp := layout_pos(src, sp, len, nl)
       let wline := line_at(src, wp, len)
       if text_of_line(wline) != "with" then {
-        bad(wp, "expected 'with'")
+        bad_after(subj, wp, "expected 'with'")
       } else {
         let bp := layout_pos(src, next_pos(wp, str_len(wline), len), len, nl)
         let bline := line_at(src, bp, len)
         if kind_of(bline) != "OpenBrace" then {
-          bad(bp, "expected '{' after 'with'")
+          bad_after(subj, bp, "expected '{' after 'with'")
         } else {
           let node := mk("match", "")
           let sk := link_kid(node, node, subj)
@@ -1367,7 +1413,8 @@ agent ExprParser {
       is_pascal(text) & kind_of(line_at(src, np, len)) == ("OpenParen" | "OpenBrace")
   }
 
-  def parse_let_ident(src: Str, np: Int, len: Int, text: Str): (Int, Cell) {
+  def parse_let_ident(src: Str, pos: Int, np: Int, len: Int,
+                      text: Str): (Int, Cell) {
     let aline := line_at(src, np, len)
     if kind_of(aline) == "Colon" then {
       let (apos, tcell) := parse_type(src, next_pos(np, str_len(aline), len),
@@ -1380,7 +1427,7 @@ agent ExprParser {
         if kind_of(eline) == "Assign" then {
           let (rp, rhs) := parse_expr(
               src, next_pos(apos, str_len(eline), len), len, 1, 1)
-          let node := mk("let", text)
+          let node := placed(mk("let", text), pos)
           let tv := set_values_cell(node, tcell)
           let let_k := link_kid(node, node, rhs)
           (rp, node)
@@ -1392,7 +1439,7 @@ agent ExprParser {
       if kind_of(aline) == "Assign" then {
         let (rp, rhs) := parse_expr(
             src, next_pos(np, str_len(aline), len), len, 1, 1)
-        let node := mk("let", text)
+        let node := placed(mk("let", text), pos)
         let let_k := link_kid(node, node, rhs)
         (rp, node)
       } else {
@@ -1401,7 +1448,7 @@ agent ExprParser {
     }
   }
 
-  def parse_let(src: Str, pos: Int, len: Int): (Int, Cell) {
+  def parse_let(src: Str, word: Int, pos: Int, len: Int): (Int, Cell) {
     let line := line_at(src, pos, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
@@ -1415,7 +1462,7 @@ agent ExprParser {
         if kind_of(eline) == "Assign" then {
           let (rp, rhs) := parse_expr(
               src, next_pos(pp, str_len(eline), len), len, 1, 1)
-          let node := mk("let", "")
+          let node := placed(mk("let", ""), word)
           let pk := link_kid(node, node, pat)
           let rk := link_kid(node, pk, rhs)
           (rp, node)
@@ -1424,7 +1471,7 @@ agent ExprParser {
         }
       }
     } else if kind == "Identifier" then {
-      parse_let_ident(src, np, len, text)
+      parse_let_ident(src, pos, np, len, text)
     } else {
       bad(pos, "expected an identifier (reserved words are not names)")
     }
@@ -1433,7 +1480,7 @@ agent ExprParser {
   def parse_stmt(src: Str, pos: Int, len: Int): (Int, Cell) {
     let line := line_at(src, pos, len)
     if text_of_line(line) == "let" then {
-      parse_let(src, next_pos(pos, str_len(line), len), len)
+      parse_let(src, pos, next_pos(pos, str_len(line), len), len)
     } else {
       parse_expr(src, pos, len, 1, 1)
     }
@@ -1450,7 +1497,7 @@ agent ExprParser {
     if kind == "CloseBrace" then {
       (next_pos(pos, str_len(line), len), node)
     } else if kind == "EOF" then {
-      bad(pos, "unterminated block; expected '}'")
+      bad_after(node, pos, "unterminated block; expected '}'")
     } else {
       let (spos, stmt) := parse_stmt(src, pos, len)
       let stmt_k := link_kid(node, last, stmt)
@@ -1463,7 +1510,7 @@ agent ExprParser {
       } else if skind == "Semicolon" then {
         parse_block_items(src, sep_pos(src, spos, len), len, node, stmt_k)
       } else {
-        bad(spos, "expected newline or ';' between statements")
+        bad_after(node, spos, "expected newline or ';' between statements")
       }
     }
   }
@@ -1526,7 +1573,7 @@ agent ExprParser {
           if kind_text(tcell) == "" then {
             bad(tp, "expected parameter type")
           } else {
-            let pcell := mk("param", text)
+            let pcell := placed(mk("param", text), p)
             let pv := set_values_cell(pcell, tcell)
             let pk := link_kid(node, last, pcell)
             parse_param_sep(src, tp, len, node, pk, close_kind, allow_kw)
@@ -1547,7 +1594,8 @@ agent ExprParser {
       let dline := line_at(src, dp, len)
       if kind_of(dline) == "Duration" then {
         let vt2 := link_var(vtail, "deadline",
-                            mk("lit.duration", text_of_line(dline)))
+                            placed(mk("lit.duration", text_of_line(dline)),
+                                   dp))
         parse_def_body(src, next_pos(dp, str_len(dline), len), len, node,
                        last, vt2)
       } else {
@@ -1556,21 +1604,21 @@ agent ExprParser {
     } else if text == "requires" then {
       let (cp, cond) := parse_expr(src, next_pos(p, str_len(line), len), len,
                                    1, 0)
-      let cnode := set_values_cell(zz.make_cell("contract"),
-                                   zz.make_cell("requires"))
+      let cnode := placed(set_values_cell(zz.make_cell("contract"),
+                                          zz.make_cell("requires")), p)
       let ck := link_kid(cnode, cnode, cond)
       let lk := link_kid(node, last, cnode)
       parse_def_body(src, cp, len, node, lk, vtail)
     } else if text == "ensures" then {
       let (cp, cond) := parse_expr(src, next_pos(p, str_len(line), len), len,
                                    1, 0)
-      let cnode := set_values_cell(zz.make_cell("contract"),
-                                   zz.make_cell("ensures"))
+      let cnode := placed(set_values_cell(zz.make_cell("contract"),
+                                          zz.make_cell("ensures")), p)
       let ck := link_kid(cnode, cnode, cond)
       let lk := link_kid(node, last, cnode)
       parse_def_body(src, cp, len, node, lk, vtail)
     } else if kind == "OpenBrace" then {
-      let (bp, body) := parse_block(src, next_pos(p, str_len(line), len), len)
+      let (bp, body) := parse_primary(src, p, len, 0)
       let bk := link_kid(node, last, body)
       (bp, first_err(body, node))
     } else {
@@ -1996,6 +2044,11 @@ agent ExprParser {
   def parse_piece(src: Str, inside: Str): (Int, Cell) {
     let len := str_len(src)
     let p := skip_nl(src, 0, len)
+    let (np, node) := piece(src, p, len, inside)
+    (np, placed(node, p))
+  }
+
+  def piece(src: Str, p: Int, len: Int, inside: Str): (Int, Cell) {
     let line := line_at(src, p, len)
     let np := next_pos(p, str_len(line), len)
     let word := text_of_line(line)

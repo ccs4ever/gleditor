@@ -2402,6 +2402,12 @@ its own `let` first.
     `parser`, `resolve`, `expand`, `emitter`, `decls`, `fragment`, `stream_checker`, `compiler` and
     `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
     `ast_bridge` with the unbuilt `apps/vagent-runtime`. What this document says of them is history.
+  - **Full lexing, and places:** `next_token` of `stdlib/lexer.vagent` gives every token of
+    `lexer.cpp`, block comments, dimensions, prefixed strings and numeric separators among them, and
+    refuses what it refuses in the same words. `exprparse.vagent` decodes every string escape. Each
+    node of the tree has its place, and the errors of the lexer, the parser, the checker, the
+    emitter and `program.vagent` say `line:column`. The parser reads neither a dimension nor a
+    `code"..."` literal yet, and says so.
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted

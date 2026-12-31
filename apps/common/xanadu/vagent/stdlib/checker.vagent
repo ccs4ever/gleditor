@@ -1712,7 +1712,28 @@ agent AstChecker {
       }
       _ => r1_infer_compound(node, kind, env, st, im)
     }
-    if t == "" | r1_has_err(st) then "" else t
+    if t == "" | r1_has_err(st) then r1_blame(node, st) else t
+  }
+
+  // The node that gives the value of `node`: the last of a block's.
+  def r1_last(node: Cell): Cell {
+    if zz.text_of(node) == "block" then
+      r1_last(r1_chain_end(zz.follow(node, "d.grab"))) | node
+    else node
+  }
+
+  def r1_chain_end(c: Cell): Cell {
+    r1_chain_end(zz.follow(c, "d.step")) | c
+  }
+
+  // Notes that the error is in `node`, unless it is in one inside it: the
+  // message gets the node's place. Gives "", the type of what has none.
+  def r1_blame(node: Cell, st: Cell): Str {
+    let ec := zz.follow(st, "d.name")
+    if not zz.follow(ec, "d.at") then
+      zz.set_link(ec, "d.at",
+                  r1_mk(zz.text_of(zz.follow(node, "d.at")) | ""))
+    ""
   }
 
   // Entry point for R1 AST checking:
@@ -1724,6 +1745,7 @@ agent AstChecker {
   // imports std:meta, 0 otherwise.
   // Returns a report cell: text "ok"/"err", +d.name -> result_type or err,
   // +d.values -> pure (1/0), +d.grab -> closed (1/0), +d.step -> arity (Int).
+  // An error's place, "line:column", is on +d.at where it is known.
   def check_r1(root: Cell, params_node: Cell, has_params: Int,
                import_meta: Int): Cell {
     let st := r1_mk("state")
@@ -1753,6 +1775,7 @@ agent AstChecker {
       if not r1_place_accepts(res_t, declared) then {
         let e := r1_err(st, "the body gives " ++ res_t ++ " where " ++
                             declared ++ " is declared")
+        let blamed := r1_blame(r1_last(root), st)
         ()
       }
     }
@@ -1761,6 +1784,8 @@ agent AstChecker {
       let rep := r1_mk("err")
       let emsg := if msg != "" then msg else "type checking failed"
       r1_link(rep, "d.name", r1_mk(emsg))
+      if zz.follow(err_c, "d.at") then
+        r1_link(rep, "d.at", r1_mk(zz.text_of(zz.follow(err_c, "d.at"))))
       rep
     } else {
       let pv := if zz.text_of(pure_c) == "1" then 1 else 0

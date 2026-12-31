@@ -173,6 +173,8 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.pid-cursor",
     "d.pid-epoch",
     "d.pid-sequence",
+    // Where a node of a syntax tree starts (r1_ast.hpp setPlace).
+    "d.at",
 };
 
 // ---------------------------------------------------------------------------

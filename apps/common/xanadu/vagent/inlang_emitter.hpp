@@ -18,6 +18,7 @@ struct InlangEmitResult {
   std::optional<zigzag::CellRef> head{std::nullopt};
   std::string label{};
   std::string error{};
+  std::string place{}; ///< where the error is, "line:column", if known
 };
 
 /// A def that the bodies of a program may call.

@@ -23,7 +23,8 @@ constexpr std::array<std::string_view, 5> kBuiltins{
 
 /// What can be used of each module that can be imported. std:goal's are called
 /// by their names, the others' after the module's.
-constexpr std::array<std::string_view, 4> kGoal{"tab", "upto", "many", "any"};
+constexpr std::array<std::string_view, 5> kGoal{"tab", "upto", "many", "any",
+                                                "find"};
 constexpr std::array<std::string_view, 8> kZigzag{
     "text_of",  "follow",    "make_cell", "set_link",
     "set_text", "set_value", "int_of",    "resolve_dim"};

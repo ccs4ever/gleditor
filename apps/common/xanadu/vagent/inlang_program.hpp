@@ -19,7 +19,8 @@ struct InlangProgram {
   /// The defs in the order the program has them, each head registered unless
   /// errors names the def.
   std::vector<InlangDef> defs;
-  std::vector<std::string> errors; ///< "NAME: why", one per def refused
+  std::vector<std::string> errors; ///< "LINE:COLUMN: NAME: why", one per
+                                   ///< def refused
   /// The table the defs were compiled with (inlangDefTable).
   zigzag::CellRef table{};
 };

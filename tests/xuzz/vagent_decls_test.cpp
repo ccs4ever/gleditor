@@ -753,15 +753,21 @@ TEST_F(VagentDeclsBothCompilersTest, TheStageItCompiledDoesTheSame) {
 // What it has no lowering for it refuses by name, and never leaves out.
 TEST_F(VagentDeclsBothCompilersTest, RefusesOtherDeclarationsByName) {
   const std::pair<std::string_view, std::string_view> cases[] = {
-      {"module m\nevent Tick\nagent A { }", "event 'Tick'"},
-      {"module m\nagent A { var n: Int := 1 }", "field 'n'"},
-      {"module m\nevent T\nagent A { on T { } }", "event 'T'"},
-      {"module m\nagent A { on T { } }", "handler 'T'"},
-      {"module m\nagent A { }\nagent B { }", "a second agent, 'B'"},
+      {"module m\nevent Tick\nagent A { }",
+       "2:1: program.vagent has no lowering for event 'Tick'"},
+      {"module m\nagent A { var n: Int := 1 }",
+       "2:11: program.vagent has no lowering for field 'n'"},
+      {"module m\nevent T\nagent A { on T { } }",
+       "2:1: program.vagent has no lowering for event 'T'"},
+      {"module m\nagent A { on T { } }",
+       "2:11: program.vagent has no lowering for handler 'T'"},
+      {"module m\nagent A { }\nagent B { }",
+       "3:1: program.vagent has no lowering for a second agent, 'B'"},
       {"module m", "a module without an agent"},
       {"module m\nagent A { def f(n: Int): Int requires n > 0 { n } }",
-       "a contract on 'f'"},
-      {"module m\nagent A { effect def f(): () { () } }", "effect def 'f'"},
+       "2:11: program.vagent has no lowering for a contract on 'f'"},
+      {"module m\nagent A { effect def f(): () { () } }",
+       "2:11: program.vagent has no lowering for effect def 'f'"},
   };
   for (const auto &[source, why] : cases) {
     const auto image = inVAgent(source);

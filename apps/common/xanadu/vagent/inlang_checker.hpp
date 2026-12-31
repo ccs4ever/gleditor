@@ -20,6 +20,7 @@ struct InlangCheckResult {
   bool closed{false};
   std::size_t arity{0};
   std::string error{};
+  std::string place{}; ///< where the error is, "line:column", if known
 };
 
 /// Stage 6: Checker-in-Language

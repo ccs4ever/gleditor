@@ -10083,7 +10083,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
   VagentExecutor exec;
 
   // `for i in xs do i` binds `i` — the for-node carries a "binding" vars
-  // record (text) beside the int64 "line"/"col" scalars every node gets.
+  // record (text).
   auto exprRes = Parser("for i in xs do i").parseExpression();
   ASSERT_TRUE(exprRes.has_value());
   auto astRootRes = marshalAstToR1(h.ctx.arena, h.ctx.core, **exprRes);
@@ -10158,7 +10158,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
   const auto val = arena.linked(*rec, dims.values, DimVector::POS);
   ASSERT_TRUE(val);
   EXPECT_EQ(arena.textOf(*val), expected);
-  EXPECT_EQ(expected, "line=int:1,col=int:1,binding=text:i,");
+  EXPECT_EQ(expected, "binding=text:i,");
 }
 
 TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
@@ -10329,7 +10329,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
   // A real program marshals to a multi-decl tree — decls, params, the
   // on-clause — so the faithful dump is far from a bare root. The floor
   // guards against a degenerate both-sides-empty false pass.
-  EXPECT_GT(expected.size(), 200u);
+  EXPECT_GT(expected.size(), 150u);
   // The guard/trigger vars sub-ASTs must appear BOTH as a<kind> markers
   // in the parent's vars AND as their own expanded node lines — the
   // latter only appears if the walk recursed into them.
@@ -10827,10 +10827,8 @@ TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
   const auto v2 = arena.linked(*rec2, dims.values, DimVector::POS);
   ASSERT_TRUE(v2);
   EXPECT_EQ(arena.textOf(*v2), "beta");
-  // The pre-existing marshal records must still resolve alongside the
-  // appended ones — rank order is append-only, keys stay unique.
-  EXPECT_TRUE(
-      varsRecord(arena, h.ctx.core, astRoot, "line", false).has_value());
+  // The node's place is not among them.
+  EXPECT_EQ(placeOf(arena, h.ctx.core, astRoot), "1:1");
 }
 
 TEST(VagentExecutorTest, R1AccessorsViaMemberDefs) {
@@ -10900,7 +10898,7 @@ TEST(VagentExecutorTest, R1AccessorsViaMemberDefs) {
   ASSERT_TRUE(val);
   // kind_of(root)="for", then the vars rank via the defs — same records
   // R1ReaderDumpsVarsRecords reads inline, now through member defs.
-  EXPECT_EQ(arena.textOf(*val), "forline=int:1,col=int:1,binding=text:i,");
+  EXPECT_EQ(arena.textOf(*val), "forbinding=text:i,");
 }
 
 TEST(VagentExecutorTest, AstVocabularyValidationPass) {
@@ -11554,7 +11552,7 @@ TEST(VagentExecutorTest, StagedDriverInvokesScalarDefsAcrossModules) {
                                      {CellValue(std::string{"achieve"})});
   ASSERT_EQ(keyword.refusal, StageInvoke::Refusal::None) << keyword.detail;
   ASSERT_TRUE(keyword.result.has_value());
-  EXPECT_EQ(*keyword.result, CellValue(std::string{"achieve"}));
+  EXPECT_TRUE(std::holds_alternative<std::int64_t>(*keyword.result));
 
   // A word that is no keyword fails the goal: the run produces nothing.
   const auto notKeyword = driver.invoke("std:compiler:lexer", "is_keyword",
@@ -11568,14 +11566,16 @@ TEST(VagentExecutorTest, StagedDriverInvokesScalarDefsAcrossModules) {
   ASSERT_EQ(isExpr.refusal, StageInvoke::Refusal::None) << isExpr.detail;
   EXPECT_EQ(*isExpr.result, CellValue(std::string{"lit.int"}));
 
-  // A var-reading scanner def: DIGITS/IDENT_PART_CHARS are literal-initialized
-  // `var`s baked at lowering, so no turn is needed to see them.
-  const auto tokenKind =
-      driver.invoke("std:compiler:lexer", "next_token_kind",
-                    {CellValue(std::string{"42 + x"}),
-                     CellValue(std::int64_t{0}), CellValue(std::int64_t{6})});
-  ASSERT_EQ(tokenKind.refusal, StageInvoke::Refusal::None) << tokenKind.detail;
-  EXPECT_EQ(*tokenKind.result, CellValue(std::string{"Integer"}));
+  // A def that calls others and answers with a tuple.
+  const auto token = driver.invoke(
+      "std:compiler:lexer", "next_token",
+      {CellValue(std::string{"42 + x"}), CellValue(std::string{})});
+  ASSERT_EQ(token.refusal, StageInvoke::Refusal::None) << token.detail;
+  const auto parts = driver.sequenceElements(token.resultCell);
+  ASSERT_EQ(parts.size(), 3u);
+  EXPECT_EQ(driver.context().arena.textOf(parts[0]), "Integer");
+  EXPECT_EQ(driver.context().arena.asInt64(parts[1]), 2);
+  EXPECT_EQ(driver.context().arena.textOf(parts[2]), "42");
 }
 
 TEST(VagentExecutorTest, StagedDriverReportsDispatchRefusals) {
@@ -11624,10 +11624,9 @@ TEST(VagentExecutorTest, StagedDriverLexAllComposesLexerStage) {
   EXPECT_EQ(tokens->at(3).kind, "Integer");
   EXPECT_EQ(tokens->at(3).text, "42");
 
-  // Whitespace and a `#` comment are trivia the skip helper consumes —
-  // they produce no tokens. The `\n` that ends the comment is itself a
-  // real Newline token (`is_whitespace` covers only space/tab/CR).
-  const auto commented = driver.lexAll("# note\nlet y := 7");
+  // Whitespace and a comment give no tokens. The `\n` that ends the comment is
+  // itself a real Newline token.
+  const auto commented = driver.lexAll("// note\nlet y := 7");
   ASSERT_TRUE(commented) << commented.error().detail;
   ASSERT_EQ(commented->size(), 5u);
   EXPECT_EQ(commented->at(0).kind, "Newline");
@@ -12066,13 +12065,19 @@ TEST(VagentExecutorTest, StagedDriverExprCellsReportsErrorNodes) {
 
   // An error node deep in the tree (the call's argument list) is found
   // and its message reported, not swallowed.
-  for (const char *source : {"f(1 + )", "(1 + 2", "if a b"}) {
+  const std::pair<const char *, const char *> cases[] = {
+      {"f(1 + )", "1:7: Syntax: expected an expression"},
+      {"(1 +\n 2", "2:2: Syntax: expected ')'"},
+      {"if a b", "1:6: Syntax: expected 'then'"},
+      {"a b", "1:3: Syntax: unexpected input after an expression"},
+  };
+  for (const auto &[source, why] : cases) {
     SCOPED_TRACE(source);
     const auto tokens = driver.lexAll(source);
     ASSERT_TRUE(tokens) << tokens.error().detail;
     const auto cells = driver.exprCells(*tokens);
     ASSERT_FALSE(cells);
-    EXPECT_NE(cells.error().find("exprCells:"), std::string::npos);
+    EXPECT_EQ(cells.error(), why);
   }
 }
 

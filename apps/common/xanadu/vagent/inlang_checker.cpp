@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/inlang_stage.hpp"
+#include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vagent {
@@ -66,6 +67,7 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
     result.error =
         errCell ? std::string(arena.textOf(*errCell))
                 : "type checking or condition-position validation failed";
+    result.place = placeOf(arena, core, reportCell);
     return result;
   }
 
