@@ -301,7 +301,7 @@ TEST(VagentAdapterTest, EffectSignatureResolvesAcrossDeclOrder) {
   // The agent and its plan precede the capacity and skill they name —
   // effectSigs_ must populate in the Lowerer ctor's pre-pass, not lazily
   // per-decl, or `Navigation.read()` lowers before the capacity is walked
-  // and mints capcall, silently dropping the within deadline (the staged
+  // and silently drops the within deadline (the staged
   // entry would never park as "effect").
   const auto image =
       h.lower("module demo\nevent Tick\ngoal Work() perform\n"

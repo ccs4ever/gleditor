@@ -282,7 +282,8 @@ public:
         const auto &held =
             local.lazy ? parameter.type.arguments.front() : parameter.type;
         if (*scalar == Scalar::List || isFunctionType(held)) local.rich = held;
-        scopes_.back().emplace(parameter.name, std::move(local));
+        if (!parameter.nameInCode().empty())
+          scopes_.back().emplace(parameter.nameInCode(), std::move(local));
         paramNames_.push_back(parameter.name);
         ++localCount_;
       }
@@ -2050,6 +2051,12 @@ private:
                              "of a capacity that this 'uses'",
                              name));
         }
+        if (target->spine)
+          refuse(expression, DiagnosticCode::InvalidPosition,
+                 std::format("'{}' has statements that act on the host, so it "
+                             "is called in a statement of its own or as the "
+                             "whole value of a 'let' or an assignment",
+                             name));
         if (!target->effectOf.empty())
           refuse(expression, DiagnosticCode::InvalidPosition,
                  std::format("the effect '{}' is called in a statement of its "

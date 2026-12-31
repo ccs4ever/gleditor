@@ -377,6 +377,15 @@ TEST(VagentLocalRunTest, AFieldOfAnEmittedEventIsWhatACapacitysDefGives) {
             std::int64_t{6});
 }
 
+// An image once held what a store holds unless told otherwise.
+TEST(VagentLocalRunTest, ALongProgramRuns) {
+  std::string body = "got := 1";
+  for (int i = 0; i < 60; ++i)
+    body +=
+        std::format("\n    let v{0} := got + {0}\n    got := v{0} - {0}", i);
+  expectGot(agent(body), std::int64_t{1});
+}
+
 TEST(VagentLocalRunTest, AHandlerThatFailsIsToldOf) {
   const auto ran = run(agent("got := 4\n    got := [5, 6][9]"));
   EXPECT_THAT(ran.errors, IsEmpty());
