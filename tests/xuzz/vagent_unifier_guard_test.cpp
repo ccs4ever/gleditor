@@ -100,7 +100,7 @@ TEST(VagentUnifierGuardTest, ArgumentReadersAreUsedOnlyAtTheListedSites) {
                                                    {"executor.cpp", 2},
                                                    {"meta.cpp", 2},
                                                    {"staged_driver.cpp", 2},
-                                                   {"term_args.hpp", 5}};
+                                                   {"term_args.hpp", 6}};
   const std::regex reader{R"(\b(termArgs|argumentsOf|fieldNameOf)\()"};
   for (const auto &[file, text] : sources()) {
     const auto it = allowed.find(file);

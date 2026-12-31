@@ -38,6 +38,7 @@ std::string shown(const Value &value) {
 std::optional<Value> valueOf(const std::optional<CellValue> &cell) {
   if (!cell) return Value{};
   if (const auto *n = std::get_if<std::int64_t>(&*cell)) return Value{*n};
+  if (std::holds_alternative<zigzag::vortex::Absent>(*cell)) return Value{};
   if (const auto *text = std::get_if<std::string>(&*cell)) return Value{*text};
   return std::nullopt;
 }

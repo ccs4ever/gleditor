@@ -726,26 +726,32 @@ TEST(VagentExecutorTest, GuardedComputedEmitFieldHoists) {
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
 }
 
-TEST(VagentExecutorTest, GuardedComputedEmitBranchPrivateLetStaysStubbed) {
-  // The dedicated temp segment can't see a branch-private `let`, so a
-  // computed field naming one isn't spine-frame resolvable — the emit
-  // keeps the refused-body stub and never reaches the outbox.
+TEST(VagentExecutorTest, GuardedComputedEmitReadsABranchPrivateLet) {
+  // A branch is a scope of its own: a `let` in it is there for the emit that
+  // follows it in the branch, and for nothing after the branch.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto img = h.lower("module demo\nevent Tick\n"
                            "event Seen { v: Int }\n"
                            "agent A {\n  on Tick {\n"
+                           "    let y := 1\n"
                            "    if 1 > 0 then {\n"
                            "      let y := 7\n"
                            "      emit Seen{v: y + 1}\n"
                            "    }\n"
+                           "    emit Seen{v: y}\n"
                            "  }\n}\n");
   ASSERT_TRUE(img);
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
-  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
-  const auto entries = zigzag::rankAfter(h.ctx.arena, img->agentCell, outbox) |
-                       std::ranges::to<std::vector>();
-  EXPECT_TRUE(entries.empty());
+  const auto sent =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, img->agentCell);
+  ASSERT_EQ(sent.size(), 2u);
+  const auto valueOf = [&](const auto &entry) {
+    const auto field = termField(h.ctx.core, *entry.payloadCell, "v");
+    return field ? h.ctx.arena.asInt64(*field) : std::nullopt;
+  };
+  EXPECT_EQ(valueOf(sent[0]), 8);
+  EXPECT_EQ(valueOf(sent[1]), 1);
 }
 
 TEST(VagentExecutorTest, AskRunsASpineBodiedAnswerAndBindsTheTail) {
@@ -11253,16 +11259,17 @@ TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {
   auto &arena = h.ctx.arena;
   // §5.2: a spine-let passed as a meta verb's positional arg must marshal
   // as its shared value cell, not the "ident" name-channel — otherwise the
-  // verb sees the bare name "x" instead of 5. `let c := make_cell(x)` lands
-  // the minted cell's ref on agent var `c` (the result/out binding); deref
-  // it to read the value make_cell actually received: 5 proves the value
-  // channel, "x" would mean the name-channel leaked through.
+  // verb sees the bare name "x" instead of 5. `c := make_cell(x)` leaves
+  // the minted cell's ref in the field `c`; deref it to read the value
+  // make_cell actually received: 5 proves the value channel, "x" would mean the
+  // name-channel leaked through.
   const auto image = h.lower("module demo\nimport std:meta\nevent Boot\n"
                              "agent A {\n"
+                             "  var c: Cell := none\n"
                              "  on Boot { go() }\n"
                              "  def go() {\n"
                              "    let x := 5\n"
-                             "    let c := make_cell(x)\n"
+                             "    c := make_cell(x)\n"
                              "  }\n"
                              "}");
   ASSERT_TRUE(image);

@@ -291,8 +291,12 @@ private:
     switch (node.kind) {
     case Kind::Literal:
       return {node.value};
-    case Kind::Name:
-      return {read(node.name, frame)};
+    case Kind::Name: {
+      // Reading an empty place fails (§8.3).
+      auto &held = read(node.name, frame);
+      if (std::holds_alternative<std::monostate>(held)) return {};
+      return {held};
+    }
     case Kind::EventField: {
       if (frame.event == nullptr) throw Unanswered{"no event"};
       const auto found = frame.event->fields.find(node.name);
@@ -318,7 +322,7 @@ private:
         const auto at = number(index);
         if (at < 1) throw Unanswered{"an index under 1"};
         if (static_cast<std::size_t>(at) <= kid(0).kids.size())
-          out.push_back(kid(0).kids[static_cast<std::size_t>(at) - 1].value);
+          out.push_back(kid(0).kids[static_cast<std::size_t>(at - 1)].value);
       }
       return out;
     }
@@ -479,7 +483,7 @@ private:
     case Kind::Believe:
     case Kind::Forget:
     case Kind::Revise:
-      believes(node);
+      believes(node, frame);
       return {};
     case Kind::Install:
       install(named(node.name));
@@ -517,14 +521,16 @@ private:
 
   // -- Beliefs (§6.1), all of them the agent's own ----------------------------
 
-  void believes(const Node &node) {
+  void believes(const Node &node, Frame &frame) {
+    std::vector<Value> given;
+    for (const auto &kid : node.kids)
+      given.push_back(kid.kind == Kind::Hole ? Value{} : one(kid, frame));
     std::size_t keys = 0;
     for (const auto &kid : named(node.name).kids)
       if (kid.kind == Kind::Key) ++keys;
     const auto same = [&](const Fact &fact, const std::size_t count) {
       for (std::size_t i = 0; i < count; ++i)
-        if (node.kids[i].kind != Kind::Hole &&
-            node.kids[i].value != fact.arguments.at(i))
+        if (node.kids[i].kind != Kind::Hole && given[i] != fact.arguments.at(i))
           return false;
       return true;
     };
@@ -534,8 +540,7 @@ private:
                                 .sign      = sign,
                                 .arguments = fact.arguments});
     };
-    Fact made{.predicate = node.name, .arguments = {}};
-    for (const auto &kid : node.kids) made.arguments.push_back(kid.value);
+    Fact made{.predicate = node.name, .arguments = given};
     const bool asserts = node.kind != Kind::Forget;
     // Which facts go: those with this key, and without one all of them for a
     // `revise` and none for a `believe`.

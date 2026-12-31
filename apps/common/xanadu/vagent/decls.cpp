@@ -150,6 +150,13 @@ struct Lowerer {
   // Counter for the computed-field temporaries (`_emit<N>`) the
   // emit-field hoist mints — same discipline as `_match<N>`.
   std::size_t emitSeq{0};
+  // Counters for what a spine `if` keeps of its condition (`_if<N>`) and for a
+  // body's value that a host step gives (`_tail<N>`).
+  std::size_t ifSeq{0};
+  std::size_t tailSeq{0};
+  // The cells of every `let` of the spine being lowered, those of a scope that
+  // has ended included.
+  std::vector<CellRef> spineCells_;
   FragmentContext context;
   // §5.5's deferred-eval sink — `static` operands (and `var`
   // initializers that are `static`) record here and evaluate once
@@ -270,10 +277,11 @@ struct Lowerer {
       effective.push_back(Parameter{.name = "$owner", .type = Type{"Cell"}});
     const FragmentKey key{decl.loc, ordinal++};
     fragments.emplace(
-        key, FragmentRecord{.body     = CodeBody{std::string{label}, effective,
-                                             cloneExpr(body)},
-                            .closed   = true,
-                            .stepwise = decl.kind == DeclKind::Plan});
+        key,
+        FragmentRecord{
+            .body   = CodeBody{std::string{label}, effective, cloneExpr(body)},
+            .closed = true,
+            .stepwise = decl.kind == DeclKind::Plan && !wholeArms_});
     infos.emplace(key, FragmentInfo{.result     = std::move(result),
                                     .pure       = false,
                                     .closed     = true,
@@ -303,29 +311,28 @@ struct Lowerer {
   // A head whose real body the scalar emitter refused gets the full
   // apparatus anyway — over a placeholder literal — so run/graft see
   // the same shape and only the graph is a stub (M2 replaces it).
+  // The statements of a body that is `inSpine` run from its spine, and the
+  // stub says nothing of them.
   std::expected<CellRef, Diagnostic>
   emitDeclHead(const Decl &decl, const Expr &body,
                const std::vector<Parameter> &params, std::string_view label,
-               Type result, std::optional<CellRef> presetHead = std::nullopt) {
+               Type result, std::optional<CellRef> presetHead = std::nullopt,
+               const bool inSpine = false) {
     const auto head =
         emitHead(decl, body, params, label, Type{result}, false, presetHead);
     if (head) return head;
-    // A pure body that refused emission is a gap, not the designed
+    // A body that refused emission is a gap, not the designed
     // spine-shadow — host-verb bodies stub by design (+d.step carries
     // them), so only the gap case joins the image's degraded audit.
-    // A step inside an `if` or a `match` of a whole body is on its spine too.
-    const bool onSpine = bodyHasHostVerb(body) ||
-                         (&body == decl.body.get() && bodyNeedsSpine(body));
-    if (!onSpine) image.stubbed.push_back(decl.name);
-    // Only a clause has a spine to carry them.
-    if (!onSpine || decl.kind == DeclKind::Method ||
-        decl.kind == DeclKind::Answer)
+    if (!inSpine) {
+      image.stubbed.push_back(decl.name);
       image.unlowered.push_back(
           {.in    = decl.kind,
            .why   = decl.name == kStartFields ? fieldError(body, head.error())
                                               : head.error(),
            .inDef = decl.kind == DeclKind::Method &&
                     (decl.name != kStartFields || defsStartFields_)});
+    }
     Expr stub;
     stub.kind = ExprKind::Unit;
     stub.loc  = decl.loc;
@@ -498,27 +505,64 @@ struct Lowerer {
             out.emplace(name, std::move(target));
           }
     }
-    markSpines(owner, out);
-    markCallsOut(owner.members, out);
-    markChanges(owner.members, out);
     return out;
   }
 
-  /// Sets MethodTarget::spine of each def of @p owner whose body holds a host
-  /// verb, or calls a def that is one, whatever order they are declared in.
-  void markSpines(const Decl &owner, MethodTable &out) {
-    const auto *const outer = std::exchange(context.methods, &out);
+  /// What the members of each agent, skill and behavior can call.
+  std::map<const Decl *, MethodTable> tables_;
+
+  /// Fills tables_. A method is spine-bodied (§5.2) when its body holds a host
+  /// verb or calls a spine-bodied method, whatever order the declarations list
+  /// them in, and a capacity's is when any skill's that it may be is.
+  void prepareTables() {
+    const auto owns = [](const Decl &decl) {
+      return decl.kind == DeclKind::Agent || decl.kind == DeclKind::Skill ||
+             decl.kind == DeclKind::Behavior;
+    };
+    std::map<std::string, std::vector<const Decl *>, std::less<>> skills;
+    for (const auto &decl : program.declarations) {
+      if (owns(decl)) tables_.emplace(&decl, methodsOf(decl));
+      if (decl.kind == DeclKind::Skill)
+        for (const auto *capacity : capacitiesOf(program, decl.names))
+          skills[capacity->name].push_back(&decl);
+    }
+    const auto isSpine = [&](const std::string_view name) {
+      const auto dot = name.find('.');
+      if (dot == std::string_view::npos) return false;
+      const auto found = skills.find(name.substr(0, dot));
+      return found != skills.end() &&
+             std::ranges::any_of(found->second, [&](const Decl *skill) {
+               const auto &table = tables_.at(skill);
+               const auto method = table.find(name.substr(dot + 1));
+               return method != table.end() && !method->second.frame &&
+                      method->second.spine;
+             });
+    };
     for (bool changed = true; changed;) {
       changed = false;
-      for (const auto &member : owner.members) {
-        if (member.kind != DeclKind::Method || !member.body) continue;
-        auto &target = out.at(member.name);
-        if (target.spine || !stmtHasSpineContent(*member.body)) continue;
-        target.spine = true;
-        changed      = true;
+      for (auto &[owner, table] : tables_) {
+        context.methods = &table;
+        for (const auto &member : owner->members) {
+          if (member.kind != DeclKind::Method || !member.body) continue;
+          auto &target = table.at(member.name);
+          if (target.spine || !stmtHasSpineContent(*member.body)) continue;
+          target.spine = true;
+          changed      = true;
+        }
+        for (auto &[name, target] : table) {
+          if (!target.frame || target.spine || !isSpine(name)) continue;
+          // `Capacity.method`, and the bare name that stands for it.
+          for (auto &[other, same] : table)
+            if (same.frame && same.head == target.head) same.spine = true;
+          changed = true;
+        }
       }
     }
-    context.methods = outer;
+    context.methods = nullptr;
+    for (auto &[owner, table] : tables_) {
+      markCallsOut(owner->members, table);
+      markChanges(owner->members, table);
+    }
   }
 
   /// Sets MethodTarget::callsOut of every `def` among @p members.
@@ -781,7 +825,10 @@ struct Lowerer {
       return std::nullopt;
     const auto &callee = *expr.children.front();
     if (callee.kind == ExprKind::Identifier) {
-      if (isMetaVerb(callee.text)) return callee.text;
+      // A def of the name hides the verb.
+      if (isMetaVerb(callee.text) &&
+          !(context.methods && context.methods->contains(callee.text)))
+        return callee.text;
     } else if (callee.kind == ExprKind::Field && !callee.children.empty()) {
       // A module-qualified callee (`std:zigzag.make_cell`,
       // `std:hypertime.lca`, `std:map.get`) is a stdlib module call, not
@@ -866,17 +913,6 @@ struct Lowerer {
         isVerb(*stmt.children.front()))
       return stmt.children.front().get();
     return nullptr;
-  }
-
-  // Any host-verb statement among the body's top level (a bare verb as
-  // the whole body counts as a one-member spine).
-  bool bodyHasHostVerb(const Expr &body) const {
-    if (body.kind == ExprKind::Block) {
-      for (const auto &child : body.children)
-        if (hostVerbOf(*child)) return true;
-      return false;
-    }
-    return hostVerbOf(body) != nullptr;
   }
 
   // A `+d.grab`-shaped term cell: functor name as content, args on
@@ -1091,7 +1127,8 @@ struct Lowerer {
       };
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         const auto &child = *expr.children[i];
-        if (child.kind == ExprKind::Identifier) {
+        if (child.kind == ExprKind::Identifier &&
+            !namesValue(child.text, params)) {
           // §5.2: a spine-let names a shared value cell, not a var record
           // — the "ident" name-channel would miss it and hand the verb
           // the bare name string. Marshal the cell itself so evalMetaArg's
@@ -1213,7 +1250,7 @@ struct Lowerer {
       // other staged payload.
       std::vector<CellRef> payloadArgs;
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
-        auto arg = marshalArg(*expr.children[i]);
+        auto arg = marshalArg(*expr.children[i], emitIdentResolver());
         if (!arg) return std::unexpected(arg.error());
         payloadArgs.push_back(*arg);
       }
@@ -1620,7 +1657,7 @@ struct Lowerer {
       const Expr *record           = nullptr;
       std::optional<CellRef> held;
       if (operand.kind == ExprKind::Identifier &&
-          std::ranges::contains(params, operand.text, &Parameter::name)) {
+          std::ranges::contains(params, operand.text, &Parameter::nameInCode)) {
         // The event a handler heard, sent on as it is.
         auto head =
             emitHead(decl, operand, params,
@@ -1768,33 +1805,41 @@ struct Lowerer {
 
   // §5.2 slice 1: a bare statement-position `Call` to a spine-bodied
   // member def — `helper(args)` discarding its result — lowers as a
-  // `member:call` host step the executor runSpine's. Value-position
+  // `member:call` host step. Value-position
   // `x := helper()` is handled separately by valueSpineCallOf; other
   // hoisted forms stay scalar and keep the loud no-`+d.entry` refusal.
   const Expr *spineCallOf(const Expr &stmt) const {
-    if (stmt.kind != ExprKind::Call || stmt.children.empty() ||
-        stmt.children.front()->kind != ExprKind::Identifier)
-      return nullptr;
-    if (context.methods == nullptr) return nullptr;
-    const auto it = context.methods->find(stmt.children.front()->text);
-    if (it == context.methods->end() || !it->second.spine) return nullptr;
-    return &stmt;
+    if (stmt.kind != ExprKind::Call || !context.methods) return nullptr;
+    const auto it = context.methods->find(calleeName(stmt));
+    return it == context.methods->end() || !it->second.spine ? nullptr : &stmt;
+  }
+
+  /// Whether @p name has a value that only running code reads: a parameter's,
+  /// or a field's of the owner. A `let` of a spine is its cell instead.
+  bool namesValue(const std::string_view name,
+                  const std::vector<Parameter> &params) const {
+    if (const auto let = spineBindings.find(name); let != spineBindings.end())
+      return !let->second.spineLocal;
+    return std::ranges::contains(params, name, &Parameter::nameInCode) ||
+           (memberPrefix_.empty() ? fields.contains(name)
+                                  : memberFields_.contains(name));
   }
 
   // Value-position spine call: `x := helper(args)` where `helper` is
-  // spine-bodied and `x` names one of this agent's Field members — the
-  // only `:=` target `member:call`'s result/out channel can reach,
-  // since a host step binds agent vars, never a clause-local cell.
-  // Agent context only (`memberPrefix_` empty): a skill/behavior
-  // member's fields live on its own frame record, a binding member:call
-  // doesn't carry yet. The field guard keeps a clause-local `let x`
-  // from being silently rebound onto agent state the local shadows —
-  // without it the call would compile but the write would be dead.
+  // spine-bodied and `x` names a field of the owner whose member this is —
+  // the only `:=` target `member:call`'s result/out channel can reach,
+  // since a host step binds a record by name, never a clause-local cell.
+  // The field guard keeps a clause-local `let x` from being silently rebound
+  // onto the state the local shadows.
   const Expr *valueSpineCallOf(const Expr &stmt) const {
-    if (!memberPrefix_.empty() || stmt.kind != ExprKind::Binary ||
-        stmt.text != ":=" || stmt.children.size() != 2 ||
-        stmt.children.front()->kind != ExprKind::Identifier ||
-        !fields.contains(stmt.children.front()->text))
+    if (stmt.kind != ExprKind::Binary || stmt.text != ":=" ||
+        stmt.children.size() != 2 ||
+        stmt.children.front()->kind != ExprKind::Identifier)
+      return nullptr;
+    const auto &name = stmt.children.front()->text;
+    if (spineBindings.contains(name) ||
+        !(memberPrefix_.empty() ? fields.contains(name)
+                                : memberFields_.contains(name)))
       return nullptr;
     return spineCallOf(*stmt.children[1]);
   }
@@ -1862,7 +1907,7 @@ struct Lowerer {
     switch (e.kind) {
     case ExprKind::Identifier: {
       for (const auto &p : params)
-        if (p.name == e.text) return true;
+        if (p.nameInCode() == e.text) return true;
       return stableFrameLet(e.text, pendingRun, pendingExports, match);
     }
     case ExprKind::Integer:
@@ -1933,64 +1978,20 @@ struct Lowerer {
     return true;
   }
 
-  // Every name a spine segment resolves without a `let` of its own:
-  // parameters, agent fields, and lets already exported to the spine
-  // frame — plus call callees, which name defs resolved through the
-  // method/stdlib tables rather than the let frame. A branch-nested
-  // scrutinee emits its temp as a dedicated segment *after* the pending
-  // run and any enclosing branch lets have been sealed into guarded,
-  // non-exporting segments, so a subject naming one of those private
-  // bindings would not resolve there and must stay scalar instead.
-  bool spineFrameResolvable(const Expr &e,
-                            const std::vector<Parameter> &params) const {
-    const auto nameOk = [&](std::string_view n) {
-      for (const auto &p : params)
-        if (p.name == n) return true;
-      return fields.contains(n) || spineBindings.contains(n);
-    };
-    const auto childrenOk = [&](std::size_t first) {
-      for (std::size_t i = first; i < e.children.size(); ++i)
-        if (e.children[i] && !spineFrameResolvable(*e.children[i], params))
-          return false;
-      return true;
-    };
-    switch (e.kind) {
-    case ExprKind::Identifier:
-      return nameOk(e.text);
-    case ExprKind::Integer:
-    case ExprKind::Float:
-    case ExprKind::String:
-    case ExprKind::None:
-    case ExprKind::Unit:
-    case ExprKind::MicroVersionLiteral:
-      return true;
-    case ExprKind::Unary:
-      return e.children.size() == 1 &&
-             spineFrameResolvable(*e.children[0], params);
-    case ExprKind::Binary:
-      return childrenOk(0);
-    case ExprKind::Index:
-      return childrenOk(0);
-    case ExprKind::Call:
-      // children[0] is the callee: a bare Identifier names a def and is
-      // resolved by the call tables, not the let frame; a computed
-      // callee is itself a value expression. Arguments are values.
-      if (e.children.empty()) return false;
-      if (e.children.front()->kind != ExprKind::Identifier &&
-          !spineFrameResolvable(*e.children.front(), params))
-        return false;
-      return childrenOk(1);
-    default:
-      return false;
-    }
-  }
-
   // Recursive spine-content scan: a compound's statement branches may
   // hold calls or verbs the flat top-level scan misses, so `if`/`while`/
   // `for` bodies count. Condition slots (child 0) are scalar expressions
   // and are skipped — they lower through emitHead, never the spine.
   bool stmtHasSpineContent(const Expr &e) const {
-    if (spineCallOf(e) || valueSpineCallOf(e) || hostVerbOf(e)) return true;
+    if (spineCallOf(e) || hostVerbOf(e)) return true;
+    // `let x := spineDef()`.
+    if (e.kind == ExprKind::Let && e.children.size() == 1 && e.children[0] &&
+        spineCallOf(*e.children[0]))
+      return true;
+    // `x := spineDef()`, whatever x is.
+    if (e.kind == ExprKind::Binary && e.text == ":=" &&
+        e.children.size() == 2 && e.children[1] && spineCallOf(*e.children[1]))
+      return true;
     if (e.kind == ExprKind::Block) {
       for (const auto &c : e.children)
         if (stmtHasSpineContent(*c)) return true;
@@ -2034,23 +2035,6 @@ struct Lowerer {
     return false;
   }
 
-  // Any top-level statement in the body that is a spine-method call —
-  // the same scan bodyHasHostVerb does for verbs. A body needing a
-  // spine is one holding a host verb OR calling a spine-bodied method:
-  // `def a() { b() }` must lower as a spine too, or its member:call
-  // would ride a scalar RunCall into a spine root with no +d.entry.
-  bool bodyCallsSpineMethod(const Expr &body) const {
-    const auto needsSpine = [&](const Expr &stmt) {
-      return spineCallOf(stmt) != nullptr || valueSpineCallOf(stmt) != nullptr;
-    };
-    if (body.kind == ExprKind::Block) {
-      for (const auto &child : body.children)
-        if (needsSpine(*child)) return true;
-      return false;
-    }
-    return needsSpine(body);
-  }
-
   bool bodyNeedsSpine(const Expr &body) const {
     // stmtHasSpineContent subsumes the flat verb/call scans and reaches
     // spine content nested in compound branches — a `def` whose only
@@ -2069,52 +2053,47 @@ struct Lowerer {
   mintMemberCallStep(const Expr &call, const Decl &decl,
                      const std::vector<Parameter> &params,
                      std::string_view clauseName) {
-    const auto &callee = *call.children.front();
-    if (spineCallOf(call) == nullptr)
+    const auto name = calleeName(call);
+    if (!spineCallOf(call))
       return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
                                         "member call target is not a "
                                         "spine method",
                                         call.loc});
-    const auto step = arena.makeCell();
+    const auto &method = context.methods->at(name);
+    const auto step    = arena.makeCell();
     marks().markVerb(arena, step, HostVerb::MemberCall);
     const auto field = [&](std::string_view name, CellRef value) {
       if (const auto rec = varsRecord(arena, core, step, name, true))
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, value));
     };
-    // A reference cell names the symbol, not a +d.values link: link() keeps a
-    // single -d.values neighbor per cell, so two member:call steps targeting
-    // the same method would displace and clear each other's forward edge. The
-    // argument heads below are references for the same reason.
-    const auto symName =
-        memberPrefix_.empty() ? callee.text : memberPrefix_ + "." + callee.text;
-    const auto symbol =
-        symbols.contains(symName) ? symbols.at(symName) : mintSymbol(symName);
-    const auto symRef = refCell(arena, core, symbol);
-    field("target", symRef);
+    // The symbol goes by a reference cell, not a +d.values link:
+    // link() keeps a single -d.values neighbor per cell, so two member:call
+    // steps targeting the same method would displace and clear each other's
+    // forward edge. The argument heads below marshal CellRefs the same way.
+    // A capacity's method is the one that `install` left in its cell.
+    if (method.frame) {
+      field("method", refCell(arena, core, method.head));
+      field("frame", refCell(arena, core, *method.frame));
+    } else {
+      field("target",
+            refCell(
+                arena, core,
+                symbols.at(method.owned ? memberPrefix_ + "." + name : name)));
+    }
     if (behaviorDesc_)
       zigzag::expectWritten(arena.link(step,
                                        core.findOrMintDimension("d.stateagent"),
                                        DimVector::POS, *behaviorDesc_));
-    const auto payload = arena.makeCell(callee.text);
+    const auto payload = arena.makeCell(name);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       const auto &arg = *call.children[i];
-      // A bare name bound state-side or in the spine frame can't compile
-      // to a scalar subfragment — the fragment's scope holds params and
-      // scalar lets only, so emitHead refuses it "unbound". Marshal the
-      // stable slot instead: spineBindings/bindings .cell is the frame
-      // slot or vars-record var.slot whose *contents* are the name's
-      // current value, and evalMemberArg's "slot" arm reads it through
-      // factValue at run — the same live-value channel emit fields use.
+      // A `let` of the spine goes by its cell, whose content is the name's
+      // current value, and evalMemberArg's "slot" arm reads it at run.
       if (arg.kind == ExprKind::Identifier) {
-        std::optional<CellRef> slot;
-        if (const auto it = spineBindings.find(arg.text);
-            it != spineBindings.end())
-          slot = zigzag::present(it->second.cell);
-        else if (const auto it = bindings.find(arg.text); it != bindings.end())
-          slot = zigzag::present(it->second.cell);
-        if (slot) {
-          const auto argCell = refCell(arena, core, *slot);
+        const auto let = spineBindings.find(arg.text);
+        if (let != spineBindings.end() && let->second.spineLocal) {
+          const auto argCell = refCell(arena, core, let->second.cell);
           if (const auto rec = varsRecord(arena, core, argCell, "kind", true))
             zigzag::expectWritten(arena.link(
                 *rec, dims().values, DimVector::POS, arena.makeCell("slot")));
@@ -2167,6 +2146,7 @@ struct Lowerer {
     // accumulate here across the scalar segments host steps split them
     // into, so a later segment resolves an earlier segment's binding.
     spineBindings.clear();
+    spineCells_.clear();
     std::vector<const Expr *> statements;
     if (decl.body->kind == ExprKind::Block)
       for (const auto &child : decl.body->children)
@@ -2209,14 +2189,33 @@ struct Lowerer {
                                   const std::vector<CellRef> &guards) {
       for (const CellRef g : guards) attachGuard(cell, g);
     };
+    const auto keepCell = [&](CellRef cell) {
+      if (!std::ranges::contains(spineCells_, cell))
+        spineCells_.push_back(cell);
+    };
+    // A name for a cell of the lowering's own: a snake_case scalar local —
+    // `$` names are the expand stage's and fail the let's validName — that no
+    // parameter, field or `let` has.
+    const auto freshName = [&](std::string_view prefix, std::size_t &seq) {
+      for (;;) {
+        auto name        = std::format("_{}{}", prefix, seq++);
+        const auto isLet = [&](const Expr *stmt) {
+          return stmt->kind == ExprKind::Let && stmt->text == name;
+        };
+        if (!spineBindings.contains(name) && !fields.contains(name) &&
+            !memberFields_.contains(name) &&
+            !std::ranges::contains(params, name, &Parameter::nameInCode) &&
+            std::ranges::none_of(run, isLet))
+          return name;
+      }
+    };
     // `segmentResult` is Unit for every segment but the spine's tail:
     // the trailing scalar run carries the body's return expression, so
     // it lowers with the decl's result type and its produced value is
-    // what runSpine's tailOut hands a value-position member:call. An
+    // what a value-position member:call takes. An
     // intermediate segment producing a non-Unit value would leak a
     // result no caller reads.
-    const auto flushRun = [&](Type segmentResult,
-                              bool forceExportLets = false) {
+    const auto flushRun = [&](Type segmentResult) {
       if (run.empty()) return;
       Expr segment;
       segment.kind = ExprKind::Block;
@@ -2226,22 +2225,19 @@ struct Lowerer {
       const auto guards = runGuards;
       runGuards.clear();
       // §5.2: the segment resolves the body's accumulated `let` bindings
-      // and — only when unguarded, so its own lets bind unconditionally —
-      // publishes them for later segments. The frame is a synchronous
-      // local: compileFragment consumes it within this call.
-      // forceExportLets is the branch-scrutinee exception: a `let _match<N>`
-      // segment still executes under its branch guards but must publish its
-      // temp so the match's guard heads can read it — safe because the name
-      // is unique to that match and only its (equally guarded) heads resolve
-      // it, so the export can never be observed outside the branch.
-      SpineFrame frame{.bindings   = &spineBindings,
-                       .exportLets = guards.empty() || forceExportLets};
+      // and publishes its own for later segments. The frame is a synchronous
+      // local: compileFragment consumes it within this call. A branch's lets
+      // are taken back at its end (inScope), and what is in the branch runs
+      // only where they did.
+      SpineFrame frame{.bindings = &spineBindings, .exportLets = true};
       context.spineFrame = &frame;
       auto head =
           emitDeclHead(decl, segment, params,
                        std::format("{}:seg{}", label(clauseName), member),
                        std::move(segmentResult));
       context.spineFrame = nullptr;
+      for (const auto &[name, binding] : spineBindings)
+        if (binding.spineLocal) keepCell(binding.cell);
       if (head) {
         attachGuards(*head, guards);
         linkMember(*head);
@@ -2249,9 +2245,24 @@ struct Lowerer {
         errors.push_back(head.error());
       }
     };
+    // Adds @p stmt to the scalar run of what runs under @p guards.
+    const auto addToRun = [&](const Expr &stmt,
+                              const std::vector<CellRef> &guards) {
+      if (!run.empty() && runGuards != guards) flushRun(Type{"()"});
+      runGuards = guards;
+      run.push_back(&stmt);
+    };
+    // Lowers the statements that @p emit does in a scope of their own.
+    const auto inScope = [&](const auto &emit) {
+      flushRun(Type{"()"});
+      const auto outer = spineBindings;
+      emit();
+      flushRun(Type{"()"});
+      spineBindings = outer;
+    };
 
     // A spine `if` test lowered bare yields the comparison's right
-    // operand, not a verdict. runSpine reads a guard head by success
+    // operand, not a verdict. The executor reads a guard head by success
     // alone, so the then-guard is `not not cond` and the else-guard is
     // `not cond`: each succeeds with () exactly when its branch runs.
     const auto boolify = [&](const Expr &cond, bool thenValue) {
@@ -2295,8 +2306,44 @@ struct Lowerer {
               (stmtHasSpineContent(*stmt.children[1]) ||
                (stmt.children.size() > 2 &&
                 stmtHasSpineContent(*stmt.children[2])))) {
+            // The condition is tested once, before the branch, whose
+            // statements may change what it reads: `let _if<N>` keeps the
+            // verdict, unless nothing in the branches can change it.
+            Expr verdict;
+            Expr taken;
+            const Expr *condition = stmt.children[0].get();
+            if (!stableSubjectExpr(*condition, params, run, true, stmt)) {
+              const auto number = [&](std::string text) {
+                auto out  = std::make_unique<Expr>();
+                out->kind = ExprKind::Integer;
+                out->text = std::move(text);
+                out->loc  = condition->loc;
+                return out;
+              };
+              auto choice  = std::make_unique<Expr>();
+              choice->kind = ExprKind::If;
+              choice->loc  = condition->loc;
+              choice->children.push_back(cloneExpr(*condition));
+              choice->children.push_back(number("1"));
+              choice->children.push_back(number("0"));
+              verdict.kind = ExprKind::Let;
+              verdict.text = freshName("if", ifSeq);
+              verdict.loc  = condition->loc;
+              verdict.children.push_back(std::move(choice));
+              addToRun(verdict, guards);
+              auto name  = std::make_unique<Expr>();
+              name->kind = ExprKind::Identifier;
+              name->text = verdict.text;
+              name->loc  = condition->loc;
+              taken.kind = ExprKind::Binary;
+              taken.text = "==";
+              taken.loc  = condition->loc;
+              taken.children.push_back(std::move(name));
+              taken.children.push_back(number("1"));
+              condition = &taken;
+            }
             flushRun(Type{"()"});
-            auto thenBody = boolify(*stmt.children[0], true);
+            auto thenBody = boolify(*condition, true);
             auto condHead = emitGuardHead(
                 thenBody, std::format("{}:if{}", label(clauseName), member));
             if (!condHead) {
@@ -2306,15 +2353,17 @@ struct Lowerer {
             const auto emitBranch = [&](const Expr &branch, CellRef guardHead) {
               auto nested = guards;
               nested.push_back(guardHead);
-              if (branch.kind == ExprKind::Block) {
-                for (const auto &c : branch.children) emitOne(*c, nested);
-              } else {
-                emitOne(branch, nested);
-              }
+              inScope([&] {
+                if (branch.kind == ExprKind::Block) {
+                  for (const auto &c : branch.children) emitOne(*c, nested);
+                } else {
+                  emitOne(branch, nested);
+                }
+              });
             };
             emitBranch(*stmt.children[1], *condHead);
             if (stmt.children.size() > 2) {
-              auto elseBody = boolify(*stmt.children[0], false);
+              auto elseBody = boolify(*condition, false);
               auto elseHead = emitGuardHead(
                   elseBody,
                   std::format("{}:ifnot{}", label(clauseName), member));
@@ -2324,9 +2373,6 @@ struct Lowerer {
                 errors.push_back(elseHead.error());
               }
             }
-            // Seal the branches' scalar runs as intermediate segments so a
-            // trailing guarded run never masquerades as the body's return.
-            flushRun(Type{"()"});
             return;
           }
           // §5.2 conditional steps, slice 2: a spine-lowerable `match`
@@ -2349,74 +2395,22 @@ struct Lowerer {
           if (stmt.kind == ExprKind::Match) {
             matchSubject =
                 stmt.children.empty() ? nullptr : stmt.children.front().get();
-            spineMatch = literalMatchArms(stmt, params, run, runGuards.empty());
+            spineMatch = literalMatchArms(stmt, params, run, true);
             // An unstable-but-scalar subject freezes into `let _match<N>`
             // so arm bodies rewriting the source can't reach the value
-            // every guard head reads. Two emission paths, picked by
-            // whether the match runs unconditionally:
-            //  - top-level (guards and runGuards both empty): the temp
-            //    rides the pending scalar run, whose unguarded flush
-            //    exports it — and may reference the run's own lets,
-            //    which land in the same segment ahead of it.
-            //  - branch-nested: the temp gets a dedicated segment that
-            //    executes under the branch guards yet force-exports the
-            //    temp for the arm heads (safe: `_match<N>` is unique and
-            //    only this match's equally-guarded heads resolve it).
-            //    That segment can't see the pending run's or a branch's
-            //    private lets, so the subject must be spine-frame
-            //    resolvable — anything else stays scalar, where those
-            //    lets are in scope.
-            const bool topLevel = guards.empty() && runGuards.empty();
+            // every guard head reads.
             if (!spineMatch && stmt.children.size() >= 2 &&
                 literalPatternsValid(stmt) &&
-                !stmtHasSpineContent(*stmt.children.front()) &&
-                (topLevel ||
-                 spineFrameResolvable(*stmt.children.front(), params))) {
-              // The temp must be a snake_case scalar local — `$` names
-              // are the expand stage's and fail the let's validName —
-              // yet still unique: a same-segment `let` would be a
-              // duplicate local, a param/field/spine-let clash would
-              // shadow or be clobbered by the export.
-              std::string tmp;
-              for (;;) {
-                tmp = std::format("_match{}", matchSeq++);
-                if (spineBindings.contains(tmp) || fields.contains(tmp))
-                  continue;
-                bool clash = false;
-                for (const auto &p : params)
-                  if (p.name == tmp) {
-                    clash = true;
-                    break;
-                  }
-                if (!clash)
-                  for (const Expr *s : run)
-                    if (s->kind == ExprKind::Let && s->text == tmp) {
-                      clash = true;
-                      break;
-                    }
-                if (!clash) break;
-              }
+                !stmtHasSpineContent(*stmt.children.front())) {
               scrutineeLet.kind = ExprKind::Let;
-              scrutineeLet.text = tmp;
+              scrutineeLet.text = freshName("match", matchSeq);
               scrutineeLet.loc  = stmt.children.front()->loc;
               scrutineeLet.children.push_back(
                   cloneExpr(*stmt.children.front()));
               scrutineeIdent.kind = ExprKind::Identifier;
-              scrutineeIdent.text = tmp;
+              scrutineeIdent.text = scrutineeLet.text;
               scrutineeIdent.loc  = stmt.children.front()->loc;
-              if (topLevel) {
-                run.push_back(&scrutineeLet);
-              } else {
-                // Seal the pending run under its own guards first so a
-                // branch-local `let` stays private, then emit the
-                // scrutinee alone under the branch guards with export
-                // forced — runGuards is what flushRun reads as the
-                // segment's guard set.
-                flushRun(Type{"()"});
-                runGuards = guards;
-                run.push_back(&scrutineeLet);
-                flushRun(Type{"()"}, /*forceExportLets=*/true);
-              }
+              addToRun(scrutineeLet, guards);
               matchSubject = &scrutineeIdent;
               spineMatch   = true;
             }
@@ -2516,27 +2510,28 @@ struct Lowerer {
               for (std::size_t j = 1; j < i; ++j)
                 if (neg[j]) nested.push_back(*neg[j]);
               const auto &body = *arm.children[1];
-              if (body.kind == ExprKind::Block) {
-                for (const auto &c : body.children) emitOne(*c, nested);
-              } else {
-                emitOne(body, nested);
-              }
+              inScope([&] {
+                if (body.kind == ExprKind::Block) {
+                  for (const auto &c : body.children) emitOne(*c, nested);
+                } else {
+                  emitOne(body, nested);
+                }
+              });
             }
-            // Seal the last arm's scalar run as an intermediate segment,
-            // same as the if-branches above.
-            flushRun(Type{"()"});
             return;
           }
-          // A bare `{ … }` block is transparent grouping — it adds no
-          // condition, so its statements recurse under the same guard
-          // set. Without this they would fall to the scalar run and any
-          // verb/call inside would stub against a spine root.
-          if (stmt.kind == ExprKind::Block) {
-            for (const auto &c : stmt.children) emitOne(*c, guards);
+          // A bare `{ … }` block with a verb or such a call in it is grouping:
+          // it adds no condition, so its statements recurse under the same
+          // guard set, in a scope of their own. Any other is one scalar
+          // statement.
+          if (stmt.kind == ExprKind::Block && stmtHasSpineContent(stmt)) {
+            inScope([&] {
+              for (const auto &c : stmt.children) emitOne(*c, guards);
+            });
             return;
           }
           // §5.2: a bare call to a spine-bodied member def mints a
-          // member:call host step — the executor runSpine's the callee.
+          // member:call host step.
           // Checked before hostVerbOf: a member call is a plain Call, never
           // a host-verb kind, so the two never contest a statement.
           if (const auto *call = spineCallOf(stmt)) {
@@ -2550,83 +2545,65 @@ struct Lowerer {
             errors.push_back(step.error());
             return;
           }
-          // Value-position: `x := helper(args)` binds the spine's scalar
-          // tail to agent field x — the same result/out channel the
-          // host-verb hoist below uses, minted as a member:call instead of
-          // a meta host step. valueSpineCallOf admits only agent Field
-          // targets in agent context; every other `:=` stays scalar and
-          // keeps the loud no-`+d.entry` refusal.
-          if (const auto *rhs = valueSpineCallOf(stmt)) {
+          // What a host step's value is kept in: a `let`'s own cell, which
+          // later segments and terms read, or a field, by its name.
+          const auto letCell = [&](CellRef step, const std::string &name,
+                                   const Type &type) {
+            const auto held = stmt.kind == ExprKind::Let
+                                  ? arena.makeCell()
+                                  : spineBindings.at(name).cell;
+            if (const auto rec = varsRecord(arena, core, step, "slot", true))
+              zigzag::expectWritten(arena.link(*rec, dims().values,
+                                               DimVector::POS,
+                                               refCell(arena, core, held)));
+            if (stmt.kind != ExprKind::Let) return;
+            zigzag::expectWritten(arena.setAbsent(held));
+            keepCell(held);
+            spineBindings.insert_or_assign(
+                name, CompilerBinding{held, type, /*stateSide=*/false,
+                                      /*spineLocal=*/true});
+          };
+          const auto fieldNamed = [&](CellRef step, const std::string &name) {
+            for (const auto *place : {"result", "out"})
+              if (const auto rec = varsRecord(arena, core, step, place, true))
+                zigzag::expectWritten(arena.link(
+                    *rec, dims().values, DimVector::POS, arena.makeCell(name)));
+          };
+          // Value-position: `x := helper(args)` gives the spine's scalar
+          // tail to a field or a `let` of this body's, and
+          // `let x := helper(args)` to a new one.
+          const Expr *givenBy = nullptr;
+          if (stmt.kind == ExprKind::Let && stmt.children.size() == 1)
+            givenBy = spineCallOf(*stmt.children.front());
+          else if (stmt.kind == ExprKind::Binary && stmt.text == ":=" &&
+                   stmt.children.size() == 2 &&
+                   stmt.children.front()->kind == ExprKind::Identifier)
+            givenBy = spineCallOf(*stmt.children[1]);
+          if (givenBy) {
             flushRun(Type{"()"});
-            auto step = mintMemberCallStep(*rhs, decl, params, clauseName);
-            if (step) {
-              attachGuards(*step, guards);
-              const auto bound = stmt.children.front()->text;
-              if (const auto rec =
-                      varsRecord(arena, core, *step, "result", true))
-                zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(bound)));
-              if (const auto rec = varsRecord(arena, core, *step, "out", true))
-                zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(bound)));
-              linkMember(*step);
-              return;
-            }
-            errors.push_back(step.error());
-            return;
-          }
-          // `let x := spineDef()` — the clause-local twin of
-          // valueSpineCallOf: member:call's result/out channel names x,
-          // and x binds stateSide through the agent vars record so a
-          // later host-step term (an emit field) resolves the var.slot
-          // the call writes. Without this the let falls to the scalar
-          // run, where RunCall can't reach a +d.step callee and the
-          // slot silently stays empty.
-          if (stmt.kind == ExprKind::Let && stmt.children.size() == 1 &&
-              stmt.children.front()->kind == ExprKind::Call &&
-              spineCallOf(*stmt.children.front())) {
-            flushRun(Type{"()"});
-            auto step = mintMemberCallStep(*stmt.children.front(), decl, params,
-                                           clauseName);
-            if (step) {
-              attachGuards(*step, guards);
-              const auto bound = stmt.text;
-              if (const auto rec =
-                      varsRecord(arena, core, *step, "result", true))
-                zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(bound)));
-              if (const auto rec = varsRecord(arena, core, *step, "out", true))
-                zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(bound)));
-              if (!spineBindings.contains(bound) && !fields.contains(bound) &&
-                  !bindings.contains(bound) &&
-                  std::none_of(
-                      params.begin(), params.end(),
-                      [&](const Parameter &p) { return p.name == bound; })) {
-                if (const auto rec =
-                        varsRecord(arena, core, stateOwner(), bound, true)) {
-                  const auto holder = arena.makeCell();
-                  zigzag::expectWritten(
-                      arena.link(*rec, dims().values, DimVector::POS, holder));
-                  marks().markVarSlot(arena, holder);
-                  const auto mt = methods.find(
-                      stmt.children.front()->children.front()->text);
-                  spineBindings[bound] = CompilerBinding{
-                      holder,
-                      mt != methods.end() ? mt->second.result : Type{"<any>"},
-                      /*stateSide=*/true,
-                      /*spineLocal=*/false};
-                }
+            const auto &name = stmt.kind == ExprKind::Let
+                                   ? stmt.text
+                                   : stmt.children.front()->text;
+            const bool local =
+                stmt.kind == ExprKind::Let || spineBindings.contains(name);
+            if (local || valueSpineCallOf(stmt)) {
+              auto step =
+                  mintMemberCallStep(*givenBy, decl, params, clauseName);
+              if (!step) {
+                errors.push_back(step.error());
+                return;
               }
+              attachGuards(*step, guards);
+              if (local)
+                letCell(*step, name,
+                        stmt.kind == ExprKind::Let && stmt.annotation
+                            ? *stmt.annotation
+                            : context.methods->at(calleeName(*givenBy)).result);
+              else
+                fieldNamed(*step, name);
               linkMember(*step);
               return;
             }
-            errors.push_back(step.error());
-            return;
           }
           // Expression-position verbs hoist: `x := adopt G()` and
           // `let x := ask ...` mint the verb's own host step plus a
@@ -2640,34 +2617,25 @@ struct Lowerer {
                                                   : stmt.text;
           }
           if (verbStmt) {
-            // `let x := <meta-call>` declares a local, but the host
-            // step's result/out writes the agent vars record — so x
-            // needs a compile-time binding for later segments and
-            // guard heads to resolve, the same state-side slot a
-            // declared `var` mints. `x := <verb>` assigns an
-            // already-declared field and needs none; a name already
-            // bound (field, param, earlier let) keeps its binding.
-            if (stmt.kind == ExprKind::Let && !bound.empty() &&
-                !spineBindings.contains(bound) && !fields.contains(bound) &&
-                !bindings.contains(bound) &&
-                std::none_of(
-                    params.begin(), params.end(),
-                    [&](const Parameter &p) { return p.name == bound; })) {
-              if (const auto verb = metaVerbNameOf(*verbStmt)) {
-                if (const auto type = metaVerbResultType(*verb)) {
-                  if (const auto rec =
-                          varsRecord(arena, core, stateOwner(), bound, true)) {
-                    const auto holder = arena.makeCell();
-                    zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                     DimVector::POS, holder));
-                    marks().markVarSlot(arena, holder);
-                    spineBindings[bound] =
-                        CompilerBinding{holder, *type,
-                                        /*stateSide=*/true,
-                                        /*spineLocal=*/false};
-                  }
-                }
-              }
+            // What a verb of std:meta answers is there at once, so a local
+            // can have it. What another verb answers comes when it comes, to
+            // a record of the agent's.
+            const auto metaVerb = metaVerbNameOf(*verbStmt);
+            const bool isLet    = stmt.kind == ExprKind::Let;
+            if (!bound.empty() && !metaVerb &&
+                (spineBindings.contains(bound) ||
+                 (isLet &&
+                  (fields.contains(bound) || memberFields_.contains(bound) ||
+                   std::ranges::contains(params, bound,
+                                         &Parameter::nameInCode))))) {
+              flushRun(Type{"()"});
+              errors.push_back(Diagnostic{
+                  DiagnosticCode::InvalidPosition,
+                  std::format("'{}' cannot keep what this answers; give it to "
+                              "a field, or to a 'let' of a name of its own",
+                              bound),
+                  stmt.loc});
+              return;
             }
             // §5.2 computed term args: a host verb's marshalTerm-bound
             // child that marshalTermExpr can't lower (anything but a
@@ -2706,12 +2674,19 @@ struct Lowerer {
             };
             const auto hoistsTerms = [](ExprKind k) {
               return k == ExprKind::Emit || k == ExprKind::Tell ||
-                     k == ExprKind::Believe || k == ExprKind::Revise ||
-                     k == ExprKind::Ask || k == ExprKind::AwaitTerm ||
-                     k == ExprKind::Adopt || k == ExprKind::Achieve ||
-                     k == ExprKind::Install || k == ExprKind::Mount;
+                     k == ExprKind::Untell || k == ExprKind::Believe ||
+                     k == ExprKind::Revise || k == ExprKind::Ask ||
+                     k == ExprKind::AwaitTerm || k == ExprKind::Adopt ||
+                     k == ExprKind::Achieve || k == ExprKind::Install ||
+                     k == ExprKind::Mount;
             };
-            if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
+            const auto isValue = [&](const Expr &e) {
+              return e.kind == ExprKind::Identifier &&
+                     namesValue(e.text, params);
+            };
+            const bool isEffect = effectOf(*verbStmt) != nullptr;
+            if ((hoistsTerms(verbStmt->kind) || isEffect) &&
+                !verbStmt->children.empty()) {
               emitRewrite = cloneExpr(*verbStmt);
               Expr &clone = *emitRewrite;
               // The marshalTerm-bound arg slots, as pointers into the
@@ -2730,7 +2705,12 @@ struct Lowerer {
                     roots.push_back(&f);
                 break;
               case ExprKind::Tell:
+              case ExprKind::Untell:
                 addRoot(1);
+                break;
+              case ExprKind::Call:
+                for (std::size_t i = 1; i < clone.children.size(); ++i)
+                  addRoot(i);
                 break;
               case ExprKind::Believe:
               case ExprKind::Revise:
@@ -2768,81 +2748,34 @@ struct Lowerer {
                 Expr &n = *s;
                 if (n.kind == ExprKind::Record || n.kind == ExprKind::Term) {
                   for (auto &c : n.children) walk(c);
-                } else if (!marshalable(n.kind)) {
+                } else if (!marshalable(n.kind) || isValue(n)) {
                   leaves.push_back(&s);
                 }
               };
               for (auto *r : roots) walk(*r);
-              const bool emitTop = guards.empty() && runGuards.empty();
-              bool hoistable     = !leaves.empty();
-              if (hoistable && !emitTop)
-                for (auto *s : leaves)
-                  if (!spineFrameResolvable(**s, params)) {
-                    hoistable = false;
-                    break;
-                  }
-              if (hoistable) {
-                for (auto *s : leaves) {
-                  const Expr &field = **s;
-                  std::string tmp;
-                  for (;;) {
-                    tmp = std::format("_emit{}", emitSeq++);
-                    bool clash =
-                        spineBindings.contains(tmp) || fields.contains(tmp);
-                    if (!clash)
-                      for (const Parameter &p : params)
-                        if (p.name == tmp) {
-                          clash = true;
-                          break;
-                        }
-                    if (!clash)
-                      for (const Expr *st : run)
-                        if (st->kind == ExprKind::Let && st->text == tmp) {
-                          clash = true;
-                          break;
-                        }
-                    if (!clash) break;
-                  }
-                  Expr let;
-                  let.kind = ExprKind::Let;
-                  let.text = tmp;
-                  let.loc  = field.loc;
-                  let.children.push_back(cloneExpr(field));
-                  emitTemps.push_back(std::move(let));
-                  auto ident  = std::make_unique<Expr>();
-                  ident->kind = ExprKind::Identifier;
-                  ident->text = tmp;
-                  ident->loc  = field.loc;
-                  *s          = std::move(ident);
-                }
-                if (emitTop) {
-                  for (auto &t : emitTemps) run.push_back(&t);
-                } else {
-                  // Seal the pending run under its own guards so a
-                  // branch-local `let` stays private, then emit the
-                  // temps alone under the branch guards with export
-                  // forced — runGuards is what flushRun reads as the
-                  // segment's guard set (the match-scrutinee path).
-                  flushRun(Type{"()"});
-                  runGuards = guards;
-                  for (auto &t : emitTemps) run.push_back(&t);
-                  flushRun(Type{"()"}, /*forceExportLets=*/true);
-                }
-                verbStmt = emitRewrite.get();
+              for (auto *s : leaves) {
+                const auto loc = (*s)->loc;
+                Expr let;
+                let.kind = ExprKind::Let;
+                let.text = freshName("emit", emitSeq);
+                let.loc  = loc;
+                let.children.push_back(std::move(*s));
+                auto ident  = std::make_unique<Expr>();
+                ident->kind = ExprKind::Identifier;
+                ident->text = let.text;
+                ident->loc  = loc;
+                *s          = std::move(ident);
+                addToRun(emitTemps.emplace_back(std::move(let)), guards);
               }
+              if (!leaves.empty()) verbStmt = emitRewrite.get();
             }
             flushRun(Type{"()"});
             auto step = mintHostStep(*verbStmt, decl, params, clauseName);
             if (step && !bound.empty()) {
-              if (const auto rec =
-                      varsRecord(arena, core, *step, "result", true))
-                zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(bound)));
-              if (const auto rec = varsRecord(arena, core, *step, "out", true))
-                zigzag::expectWritten(arena.link(*rec, dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(bound)));
+              if (!metaVerb || (!isLet && !spineBindings.contains(bound)))
+                fieldNamed(*step, bound);
+              else if (const auto type = metaVerbResultType(*metaVerb))
+                letCell(*step, bound, *type);
             }
             if (step) {
               attachGuards(*step, guards);
@@ -2868,27 +2801,55 @@ struct Lowerer {
             }
             return;
           }
-          if (runGuards != guards) {
-            flushRun(Type{"()"});
-            runGuards = guards;
-          }
-          run.push_back(&stmt);
+          addToRun(stmt, guards);
         };
 
+    // The body's value, if its last statement is a call or a verb, whose step
+    // has no value of its own: `let _tail<N> := …`, then that.
+    const bool answers =
+        (decl.kind == DeclKind::Method || decl.kind == DeclKind::Answer) &&
+        decl.result && decl.result->name != "()";
+    Expr tailLet;
+    Expr tailName;
+    if (answers && !statements.empty()) {
+      const auto &last = *statements.back();
+      if (spineCallOf(last) || metaVerbNameOf(last)) {
+        tailLet.kind = ExprKind::Let;
+        tailLet.text = freshName("tail", tailSeq);
+        tailLet.loc  = last.loc;
+        tailLet.children.push_back(cloneExpr(last));
+        tailName.kind     = ExprKind::Identifier;
+        tailName.text     = tailLet.text;
+        tailName.loc      = last.loc;
+        statements.back() = &tailLet;
+        statements.push_back(&tailName);
+      } else if (stmtHasSpineContent(last)) {
+        image.stubbed.push_back(decl.name);
+        image.unlowered.push_back(
+            {decl.kind,
+             {DiagnosticCode::InvalidDeclaration,
+              std::format("the value of '{}' is given inside a statement that "
+                          "acts on the host; keep it in a 'let', and end with "
+                          "that",
+                          decl.name),
+              last.loc}});
+      }
+    }
     for (const auto *stmt : statements) emitOne(*stmt, {});
     // The trailing scalar run is the body's return position: lower it
     // with the decl's result type so a value-position member:call reads
     // a real tail. Clauses and Unit defs declare no result and keep
     // the Unit shape they always had.
     flushRun(decl.result.value_or(Type{"()"}));
+    spineBindings.clear();
 
     // §5.2 caller-save registry: a recursive spine def shares this one
     // spineBindings map across activations, so its let cells would
-    // clobber — publish each exported spine-let cell so runSpine can
-    // snapshot/restore them around a member:call. Reference cells name them
-    // in a +d.values chain on the clause, as guard heads are, under a
-    // field name +d.step never ranks.
-    if (!spineBindings.empty()) {
+    // clobber — publish each exported spine-let cell so the executor can
+    // snapshot/restore them around a member:call. Cells go by
+    // reference in a +d.values chain on the clause, the guard-head
+    // convention, under a field name +d.step never ranks.
+    if (!spineCells_.empty()) {
       if (const auto rec = varsRecord(arena, core, clause, "lets", true)) {
         auto chain = arena.linked(*rec, dims().values, DimVector::POS);
         if (!chain) {
@@ -2896,15 +2857,72 @@ struct Lowerer {
           zigzag::expectWritten(
               arena.link(*rec, dims().values, DimVector::POS, *chain));
         }
-        for (const auto &[name, binding] : spineBindings) {
-          if (!binding.spineLocal) continue;
-          const auto cv = refCell(arena, core, binding.cell);
+        for (const CellRef cell : spineCells_) {
+          const auto cv = refCell(arena, core, cell);
           zigzag::expectWritten(
               arena.link(zigzag::rankTail(arena, *chain, dims().step),
                          dims().step, DimVector::POS, cv));
         }
       }
     }
+  }
+
+  /// A name of a plan's pattern, and the goal's parameter that it stands for.
+  using Renames = std::vector<std::pair<std::string, std::string>>;
+
+  /// Whether @p expr gives @p name to something of its own.
+  static bool binds(const Expr &expr, const std::string_view name) {
+    if (((expr.kind == ExprKind::Let || expr.kind == ExprKind::LogicVariable) &&
+         expr.text == name) ||
+        (expr.binding && *expr.binding == name))
+      return true;
+    bool found = false;
+    forEachPart(expr,
+                [&](const Expr &part) { found = found || binds(part, name); });
+    return found;
+  }
+
+  /// Has the names of @p renames in @p expr mean what they stand for. One that
+  /// @p expr gives to something else, or whose parameter's name it does, is a
+  /// `let` before it instead.
+  static void renameAll(ExprPtr &expr, const Renames &renames) {
+    if (!expr) return;
+    std::map<std::string, std::string, std::less<>> names;
+    auto block  = std::make_unique<Expr>();
+    block->kind = ExprKind::Block;
+    block->loc  = expr->loc;
+    for (const auto &[from, to] : renames) {
+      if (from == to) continue;
+      if (!binds(*expr, from) && !binds(*expr, to)) {
+        names.emplace(from, to);
+        continue;
+      }
+      auto value  = std::make_unique<Expr>();
+      value->kind = ExprKind::Identifier;
+      value->text = to;
+      value->loc  = expr->loc;
+      auto let    = std::make_unique<Expr>();
+      let->kind   = ExprKind::Let;
+      let->text   = from;
+      let->loc    = expr->loc;
+      let->children.push_back(std::move(value));
+      block->children.push_back(std::move(let));
+    }
+    const std::function<void(Expr &)> rename = [&](Expr &part) {
+      if (part.kind == ExprKind::Identifier)
+        if (const auto found = names.find(part.text); found != names.end())
+          part.text = found->second;
+      for (auto &child : part.children)
+        if (child) rename(*child);
+      for (auto *other : {&part.scope, &part.recipients, &part.deadline,
+                          &part.guard, &part.recovery})
+        if (*other) rename(**other);
+    };
+    if (!names.empty()) rename(*expr);
+    if (block->children.empty()) return;
+    // The body stands in a scope of its own, where it may give the names.
+    block->children.push_back(std::move(expr));
+    expr = std::move(block);
   }
 
   // Rewrites one plan arm into a plain guard/body pair on @p out. The
@@ -2914,7 +2932,7 @@ struct Lowerer {
   std::optional<std::string> buildPlanArm(const PlanArm &arm,
                                           const std::vector<Parameter> &params,
                                           Decl &out) {
-    std::vector<std::pair<std::string, std::string>> renames;
+    Renames renames;
     std::vector<ExprPtr> tests;
     if (arm.pattern) {
       std::vector<const Expr *> elements;
@@ -2958,15 +2976,8 @@ struct Lowerer {
         }
       }
     }
-    const std::function<void(Expr &)> rename = [&](Expr &expr) {
-      if (expr.kind == ExprKind::Identifier)
-        for (const auto &[from, to] : renames)
-          if (expr.text == from) expr.text = to;
-      for (auto &child : expr.children)
-        if (child) rename(*child);
-    };
     ExprPtr guard = arm.guard ? cloneExpr(arm.guard) : nullptr;
-    if (guard) rename(*guard);
+    renameAll(guard, renames);
     for (auto &test : tests) {
       if (!guard) {
         guard = std::move(test);
@@ -2982,10 +2993,11 @@ struct Lowerer {
     }
     out.guard = std::move(guard);
     out.body  = cloneExpr(arm.body);
-    if (out.body) rename(*out.body);
+    renameAll(out.body, renames);
     return std::nullopt;
   }
   std::deque<Decl> synthesizedArms_;
+  bool wholeArms_{false};
 
   std::vector<Parameter> paramsOf(const Decl &decl, std::string_view host) {
     if (const auto it = signatures.find(std::string{host});
@@ -3087,7 +3099,8 @@ Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
   }
   const auto body =
       emitDeclHead(decl, decl.body ? *decl.body : always, params,
-                   std::format("{}:body", label(clauseName)), Type{"()"});
+                   std::format("{}:body", label(clauseName)), Type{"()"},
+                   std::nullopt, decl.body && bodyNeedsSpine(*decl.body));
   if (!body) {
     errors.push_back(body.error());
     return std::nullopt;
@@ -3434,14 +3447,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // nothing.
     const auto *const prevMethods = context.methods;
     context.methods               = &methods;
-    // The flat-name table is scoped to this agent's own member walk —
-    // clear it so a same-named or spine-bodied method from a previous
-    // agent can't shadow or dispatch into this one's callsites. `fields`
-    // scopes the same way: it names this agent's `:=`-assignable state
-    // for value-position member calls. `bindings` scopes the same way —
-    // it holds this agent's `var` holders, so a prior agent's fields
-    // must not leak into this walk or collide on a shared name.
-    methods.clear();
+    // The flat-name table is scoped to this agent's own member walk, and
+    // so are `fields`, this agent's `:=`-assignable state for
+    // value-position member calls, and `bindings`, its `var` holders.
     fields.clear();
     bindings.clear();
     for (const auto &member : decl.members)
@@ -3450,7 +3458,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       else if (member.kind == DeclKind::Method &&
                !symbols.contains(member.name))
         mintSymbol(member.name);
-    methods          = methodsOf(decl);
+    methods          = tables_.at(&decl);
     defsStartFields_ = std::ranges::any_of(decl.members, [](const auto &def) {
       return def.kind == DeclKind::Method && def.body &&
              reads(*def.body, kStartFields);
@@ -3625,15 +3633,15 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // §5.2: a member body needing a spine — a host verb or a call to a
     // spine-bodied method — lowers as a `+d.step` chain, not a
     // `+d.entry` fragment. emitSpine gives every scalar segment the
-    // same params and runSpine feeds one shared args vector, so the
+    // same params and the executor feeds one shared args vector, so the
     // method's parameters bind uniformly for free. The symbol edge is
     // the runtime contract: statement-position calls dispatch through
-    // runSpine via a `member:call` host step; a value-position `RunCall`
+    // a `member:call` host step; a value-position `RunCall`
     // finds no `+d.entry` and refuses.
     //
     // `answer` lowers the same spine: ask-dispatch (`executor.cpp`
     // "ask") resolves `sym +d.values` and branches on the `+d.entry`
-    // head discriminator — a spine root runs through runSpine, whose
+    // head discriminator — a spine root runs as a body, whose
     // scalar tail is the answer's return value, marshaled exactly as a
     // value-position member call binds a `def` result. Only a spine
     // body that clears the checker's read-only/purity gate reaches
@@ -3779,8 +3787,11 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     usesTarget_                   = rec;
     memberFields_                 = memberFieldsOf(decl);
     // A skill's members call its own defs and what it uses, not the agent's.
-    const auto ownMethods = methodsOf(decl);
-    context.methods       = &ownMethods;
+    context.methods = &tables_.at(&decl);
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method)
+        if (const auto own = name + "." + member.name; !symbols.contains(own))
+          mintSymbol(own);
     for (const auto &member : decl.members) {
       if (member.kind == DeclKind::Field) {
         lowerFieldSlot(rec, member, decl.parameters, name);
@@ -3804,7 +3815,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         }
         const auto body = emitDeclHead(
             member, *member.body, decl.parameters,
-            std::format("{}:{}:body", label(name), member.name), Type{"()"});
+            std::format("{}:{}:body", label(name), member.name), Type{"()"},
+            std::nullopt, bodyNeedsSpine(*member.body));
         if (!body) {
           errors.push_back(body.error());
           continue;
@@ -3823,25 +3835,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
               arena.link(*r, dims().values, DimVector::POS, clause));
         continue;
       }
-      // The calls of a capacity's method run the head that `install` finds, and
-      // a body that is a spine has none.
-      if (member.kind == DeclKind::Method && member.body &&
-          bodyNeedsSpine(*member.body) &&
-          std::ranges::any_of(capacitiesOf(program, decl.names),
-                              [&](const Decl *capacity) {
-                                return std::ranges::any_of(
-                                    capacity->members, [&](const Decl &method) {
-                                      return method.kind == DeclKind::Method &&
-                                             method.name == member.name;
-                                    });
-                              }))
-        image.unlowered.push_back(
-            {member.kind,
-             {DiagnosticCode::InvalidPosition,
-              std::format("the skill's '{}' does what only a handler, a plan "
-                          "or a def of the agent can do",
-                          member.name),
-              member.loc}});
       lowerDecl(member, insideAgent);
     }
     memberPrefix_   = prevPrefix;
@@ -3886,8 +3879,11 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     memberFields_                 = memberFieldsOf(decl);
     // A behavior's members call its own defs and what it uses, not the
     // agent's.
-    const auto ownMethods = methodsOf(decl);
-    context.methods       = &ownMethods;
+    context.methods = &tables_.at(&decl);
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method)
+        if (const auto own = name + "." + member.name; !symbols.contains(own))
+          mintSymbol(own);
     for (const auto &member : decl.members) {
       if (member.kind == DeclKind::Field) {
         lowerFieldSlot(rec, member, decl.parameters, name);
@@ -3952,7 +3948,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // `_` binds nothing, and complex patterns refuse until Track 4A's
     // full-pattern lowering lands. Renames apply after buildPlanArm so
     // an arm's own `?v` still shadows the header binding.
-    std::vector<std::pair<std::string, std::string>> headerRenames;
+    Renames headerRenames;
     std::vector<ExprPtr> headerTests;
     if (decl.goalPattern && !decl.goalPattern->children.empty()) {
       const auto &args = decl.goalPattern->children;
@@ -4011,18 +4007,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         return;
       }
     }
-    const std::function<void(Expr &)> renameHeader = [&](Expr &expr) {
-      if (expr.kind == ExprKind::Identifier)
-        for (const auto &[from, to] : headerRenames)
-          // One rewrite per identifier: without the break a rename
-          // chain (?a→b, ?b→c on G(b,c)) would rewrite "a" twice.
-          if (expr.text == from) {
-            expr.text = to;
-            break;
-          }
-      for (auto &child : expr.children)
-        if (child) renameHeader(*child);
-    };
     const auto headerGuard = [&]() {
       std::vector<ExprPtr> conjuncts;
       for (const auto &test : headerTests)
@@ -4057,8 +4041,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     };
     if (decl.planArms.empty()) {
       auto bodyDecl = cloneDecl(decl);
-      if (bodyDecl.guard) renameHeader(*bodyDecl.guard);
-      if (bodyDecl.body) renameHeader(*bodyDecl.body);
+      renameAll(bodyDecl.guard, headerRenames);
+      renameAll(bodyDecl.body, headerRenames);
       bodyDecl.guard = withHeaderTests(std::move(bodyDecl.guard));
       lowerClauseBody(bodyDecl, host, params, name);
       return;
@@ -4078,12 +4062,16 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         refuse(decl, *problem);
         continue;
       }
-      if (armDecl.guard) renameHeader(*armDecl.guard);
-      if (armDecl.body) renameHeader(*armDecl.body);
+      renameAll(armDecl.guard, headerRenames);
+      renameAll(armDecl.body, headerRenames);
       armDecl.guard = withHeaderTests(std::move(armDecl.guard));
+      // An arm that fails is taken back whole, for the next one to begin
+      // from what it began from.
+      wholeArms_ = true;
       lowerClauseBody(armDecl, host, params,
                       ordinal == 1 ? name
                                    : std::format("{}${}", name, ordinal));
+      wholeArms_ = false;
     }
     return;
   }
@@ -4183,21 +4171,25 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     const auto clause =
         n == 1 ? std::format("on:{}", name) : std::format("on:{}#{}", name, n);
     auto params = paramsOf(decl, name);
+    // The event's own fields are parameters by their names, which is how
+    // dispatch fills them, but code reads them of the event alone: a field of
+    // the agent's may have the name.
+    for (auto &param : params) param.called.emplace();
     // The event term itself binds for field access: the checker scopes
     // `occurrence` (always) and the `as` alias under the event's type —
     // at descriptor level both are Cell ref-boxes dispatch fills with
     // int64(payload-term). The Cell type-text is eventArgs's cue to
-    // bind the term rather than a missing payload field. A declared
-    // field already carrying the name wins — the field param binds it.
-    const auto named = [&](std::string_view want) {
-      for (const auto &p : params)
-        if (p.name == want) return true;
-      return false;
-    };
-    if (!named("occurrence"))
-      params.push_back(Parameter{.name = "occurrence", .type = Type{"Cell"}});
-    if (decl.binding && !named(*decl.binding))
-      params.push_back(Parameter{.name = *decl.binding, .type = Type{"Cell"}});
+    // bind the term rather than a missing payload field, which one of the
+    // alias's name would not be.
+    params.push_back(Parameter{.name = "occurrence", .type = Type{"Cell"}});
+    if (decl.binding && *decl.binding != "occurrence") {
+      const bool taken =
+          std::ranges::contains(params, *decl.binding, &Parameter::name);
+      params.push_back(
+          Parameter{.name   = taken ? std::string{"$event"} : *decl.binding,
+                    .type   = Type{"Cell"},
+                    .called = *decl.binding});
+    }
     if ((decl.guard && reads(*decl.guard, kEventDetails)) ||
         reads(*decl.body, kEventDetails))
       params.push_back(
@@ -4569,6 +4561,7 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
     lowerer.image.heads.push_back(boot->writer);
     lowerer.image.heads.push_back(boot->linker);
   }
+  lowerer.prepareTables();
   for (const auto &decl : program.declarations) lowerer.lowerDecl(decl, false);
   lowerer.lowerWaitingGoals();
   // §5.5's deferred evals run once the walk ends: every member `def`
