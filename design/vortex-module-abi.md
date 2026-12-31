@@ -1580,19 +1580,18 @@ Rules:
   frame returns or a host passes back is not checked here: the write scan refuses a write through it
   (§6.4).
 - **Terms.** A term root is a cell whose value is the functor text and whose arguments hang off
-  `d.grab` and `d.step` (`Vlog::makeTerm`, `Z/vlog.cpp:70-75`; `argumentsOf`, `:171-185`), so `read`
-  of `foo(1, 2)` could only return the text of `foo`. `read` answers a leaf only: a text, number,
-  boolean, or reference cell. A cell that has arguments is `Refused{WrongValueClass}` (a reference
-  to an op cell has `+d.grab` wings too and is refused the same way), and an unbound variable
-  (`VortexStdLib::isVar`, `V/vortex_stdlib.hpp:321`) is `Refused{UnboundVariable}`, never its
-  functor text and never empty text, which would read as the atom `''`. `renderTerm` renders any of
-  them, and an unbound variable by the name it gives it, which is what Vprolog's `solve` prints
-  (`V/logic_compile_core.cpp:952-975`). Its in-tree body recurses on every argument
-  (`V/vortex_stdlib.cpp:2796-2889`), so PR-18 makes it iterative and the call's scratch budget
-  bounds its output, and the `#<n>` it prints for a cell-valued term is display text, not stable
-  across a collection.
-  `readTerm` takes a term apart instead: its functor, and each argument as a `Reference`, or as a
-  `LazyHandle` where it is not evaluated (extensions §18.8).
+`d.grab` and `d.step` (`Vlog::makeTerm`, `Z/vlog.cpp:70-75`; `argumentsOf`, `:171-185`), so `read`
+of `foo(1, 2)` could only return the text of `foo`. `read` answers a leaf only: a text, number,
+boolean, or reference cell. A cell that has arguments is `Refused{WrongValueClass}` (a reference to
+an op cell has `+d.grab` wings too and is refused the same way), and an unbound variable
+(`VortexStdLib::isVar`, `V/vortex_stdlib.hpp:321`) is `Refused{UnboundVariable}`, never its functor
+text and never empty text, which would read as the atom `''`. `renderTerm` renders any of them, and
+an unbound variable by the name it gives it, which is what Vprolog's `solve` prints
+(`V/logic_compile_core.cpp:952-975`). Its in-tree body recurses on every argument
+(`V/vortex_stdlib.cpp:2796-2889`), so PR-18 makes it iterative and the call's scratch budget bounds
+its output, and the `#<n>` it prints for a cell-valued term is display text, not stable across a
+collection. `readTerm` takes a term apart instead: its functor, and each argument as a `Reference`,
+or as a `LazyHandle` where it is not evaluated (extensions §18.8).
 
 **The conversion.** One function pair, `toCellValue` and `fromCellValue`, is the only place `Value`
 and `CellValue` meet. `CellReference{CellRef}` maps to `Reference{CellHandle}`; `Absent` to
