@@ -26,6 +26,8 @@ struct HarmHarness {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
+  // Answers the host ops that a tuple and an index are made with.
+  zigzag::vortex::VortexStdLib stdlib{core, vm};
   Compiler compiler{core, vm};
 
   std::expected<CompiledStatement, Diagnostic>

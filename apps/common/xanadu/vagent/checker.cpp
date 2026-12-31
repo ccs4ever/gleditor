@@ -331,6 +331,9 @@ private:
   const Decl *global(std::string_view name) const;
   const Decl *member(const Decl *owner, std::string_view name,
                      DeclKind kind) const;
+  /// The `def` that @p name calls in @p owner: one of its own, or one outside
+  /// any agent.
+  const Decl *def(const Decl *owner, std::string_view name) const;
   const Decl *goal(const Decl *owner, std::string_view name) const;
   bool event(std::string_view name) const;
   bool subtype(std::string_view actual, std::string_view expected) const;
@@ -797,6 +800,11 @@ const Decl *Checker::member(const Decl *owner, std::string_view name,
   const auto found = category->second.find(name);
   return found == category->second.end() ? nullptr : found->second;
 }
+const Decl *Checker::def(const Decl *owner, std::string_view name) const {
+  if (const auto *own = member(owner, name, DeclKind::Method)) return own;
+  const auto *shared = global(name);
+  return shared && shared->kind == DeclKind::Method ? shared : nullptr;
+}
 const Decl *Checker::goal(const Decl *owner, std::string_view name) const {
   if (const auto *local = member(owner, name, DeclKind::Goal)) return local;
   const auto *decl = global(name);
@@ -1167,7 +1175,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     return result;
   };
   if (!qualifier) {
-    if (const auto *local = member(owner, name, DeclKind::Method)) {
+    if (const auto *local = def(owner, name)) {
       auto result = make(*local);
       result.pure = pure_.contains(local) && pure_.at(local);
       return result;
@@ -1537,9 +1545,9 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner,
   case ExprKind::Identifier:
     // The name of a def, called or passed on.
     if (calls)
-      if (const auto *def = member(owner, expression.text, DeclKind::Method))
-        return allowed == Allowed::PlainValues ? changesPlainValues(*def)
-                                               : changesNothing(*def);
+      if (const auto *named = def(owner, expression.text))
+        return allowed == Allowed::PlainValues ? changesPlainValues(*named)
+                                               : changesNothing(*named);
     break;
   case ExprKind::Call: {
     if (expression.children.empty()) return false;
@@ -1550,7 +1558,7 @@ bool Checker::pureBody(const Expr &expression, const Decl *owner,
     if (const auto &name = *expression.children.front();
         calls && callee && callee->declaration != nullptr &&
         name.kind == ExprKind::Identifier &&
-        member(owner, name.text, DeclKind::Method) == callee->declaration)
+        def(owner, name.text) == callee->declaration)
       break;
     if (!callee || !callee->pure || callee->effect) return false;
     break;
@@ -1649,7 +1657,7 @@ std::vector<Type> Checker::arguments(const Expr &expression,
     if (imported && imported->signature &&
         takesFunction(*imported->signature, i) &&
         argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
-        !member(context.owner, argument.text, DeclKind::Method) &&
+        !def(context.owner, argument.text) &&
         foreign_.contains(argument.text)) {
       given.push_back(any);
       continue;
@@ -1670,8 +1678,7 @@ Type Checker::asPassed(const Expr &argument, Type actual, const Type &wanted,
                        const Environment &env, const Decl *owner) const {
   if (wanted.name == kSeveralFunctionType && actual.name == kFunctionType &&
       argument.kind == ExprKind::Identifier && !env.contains(argument.text) &&
-      !member(owner, argument.text, DeclKind::Method) &&
-      foreign_.contains(argument.text))
+      !def(owner, argument.text) && foreign_.contains(argument.text))
     actual.name = kSeveralFunctionType;
   return actual;
 }
@@ -2274,7 +2281,8 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
           resolved && resolved->declaration && resolved->pure &&
           !resolved->effect) {
         const auto declOwner = methodOwners_.find(resolved->declaration);
-        if (declOwner != methodOwners_.end() && declOwner->second == owner) {
+        if (declOwner != methodOwners_.end() &&
+            (declOwner->second == owner || declOwner->second == nullptr)) {
           for (std::size_t i = 1; i < expression.children.size(); ++i)
             if (expression.children[i])
               closed &=
@@ -2389,7 +2397,7 @@ std::optional<Type> Checker::heldFunction(const Expr &callee,
 std::optional<Type> Checker::namedFunction(const Expr &name, const Decl *owner,
                                            const bool readonly) {
   if (name.kind != ExprKind::Identifier) return std::nullopt;
-  const auto *method = member(owner, name.text, DeclKind::Method);
+  const auto *method = def(owner, name.text);
   if (method == nullptr && !foreign_.contains(name.text)) return std::nullopt;
   const auto found = function(name, owner, false);
   if (!found) return std::nullopt;
@@ -3769,9 +3777,17 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     for (const auto &item : decl.members) {
       if (item.kind == DeclKind::Field || item.kind == DeclKind::Method ||
           item.kind == DeclKind::Answer || item.kind == DeclKind::Goal ||
-          item.kind == DeclKind::Plan)
+          item.kind == DeclKind::Plan) {
         require(names.insert(item.name).second, DiagnosticCode::DuplicateName,
                 "duplicate member '" + item.name + "'", item.loc);
+        // A def outside is called by its name in every agent, so the name
+        // would have two meanings here.
+        const auto *shared = global(item.name);
+        require(!shared || shared->kind != DeclKind::Method,
+                DiagnosticCode::DuplicateName,
+                "'" + item.name + "' is a 'def' outside this declaration too",
+                item.loc);
+      }
     }
     if (decl.kind == DeclKind::Skill) skill(decl);
     for (const auto &item : decl.members) declaration(item, &decl);
@@ -4071,7 +4087,7 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                imported.loc);
         continue;
       }
-      require(foreign_.emplace(key, *found).second,
+      require(foreign_.emplace(key, *std::move(found)).second,
               DiagnosticCode::DuplicateName, "'" + key + "' is imported twice",
               imported.loc);
     }
@@ -4100,6 +4116,7 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                   decl.name != "DeliveryFailed" && decl.name != "Moved",
               DiagnosticCode::DuplicateName,
               "event shadows a built-in event '" + decl.name + "'", decl.loc);
+    if (decl.kind == DeclKind::Method) methodOwners_[&decl] = nullptr;
     for (const auto &method : decl.members)
       if (method.kind == DeclKind::Method) methodOwners_[&method] = &decl;
   }

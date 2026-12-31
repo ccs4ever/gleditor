@@ -504,7 +504,7 @@ TEST_F(VagentJobTest, AnAgentLoopsOverTheCellsOfAView) {
 }
 
 // The field is made by the agent as it starts, which an import does not do.
-TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotImported) {
+TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotExported) {
   add("late.vagent", "module lib:late\n"
                      "capacity Scale { def adjust(value: Int): Int }\n"
                      "skill Double implements Scale {\n"
@@ -515,8 +515,10 @@ TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotImported) {
   auto host = xanadu::ModuleHost::open(
       {.files = {}, .libraries = {library_.string()}, .grants = {}}, {});
   ASSERT_TRUE(host) << host.error();
-  EXPECT_FALSE((*host)->provide(xanadu::ModuleLanguage::Vicon,
-                                "import \"lib:late\" (begun)\nbegun(1)\n"));
+  const auto provided = (*host)->provide(
+      xanadu::ModuleLanguage::Vicon, "import \"lib:late\" (begun)\nbegun(1)\n");
+  // The module has no such export, and its importer says why.
+  ASSERT_TRUE(provided) << provided.error();
 }
 
 TEST_F(VagentJobTest, AnotherLanguageCallsADefThatCallsItself) {

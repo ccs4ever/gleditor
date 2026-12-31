@@ -16,6 +16,7 @@
 #include <expected>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -936,6 +937,22 @@ public:
 
   [[nodiscard]] VortexCore &core() noexcept { return core_; }
   [[nodiscard]] const VortexCore &core() const noexcept { return core_; }
+
+  // -- What an importer is told
+  // ------------------------------------------------
+  /// Notes why the module at @p path has no export @p name, which its source
+  /// defines, for the compiler that links against it here.
+  VortexVM *noteLeftOut(std::string path, std::string name, std::string why) {
+    leftOut_.insert_or_assign({std::move(path), std::move(name)},
+                              std::move(why));
+    return this;
+  }
+  [[nodiscard]] std::optional<std::string>
+  whyLeftOut(const std::string &path, const std::string &name) const {
+    const auto found = leftOut_.find({path, name});
+    if (found == leftOut_.end()) return std::nullopt;
+    return found->second;
+  }
 
   // -- Program Assembly Helpers -----------------------------------------------
   CellRef mintOpcode(OpcodeKind op, std::string_view label = {});
@@ -1995,6 +2012,9 @@ private:
   /// (bodyLocalsDimensionName), so that a body that is running when it is
   /// called finds them again.
   void keepBodyLocals(CellRef frame, CellRef head);
+  /// Give @p cursor back the variables it had when it called, @p callerVars,
+  /// under those of the whole program that the call bound (Bind's third input).
+  void restoreCallerVars(CellRef cursor, std::optional<CellRef> callerVars);
   /// Gives the registers that @p frame kept what they held.
   void restoreBodyLocals(CellRef frame);
   void writeCellReferences(std::span<const CellRef> outputSlots,
@@ -2113,6 +2133,8 @@ private:
   std::optional<std::uint64_t> cycleRoom_;
   std::function<void(std::string_view deweyPrefix)> cutCallback_;
   HostOpHandler hostOp_;
+  /// Module path and name to why the module does not export it (noteLeftOut).
+  std::map<std::pair<std::string, std::string>, std::string> leftOut_;
 };
 
 } // namespace zigzag::vortex

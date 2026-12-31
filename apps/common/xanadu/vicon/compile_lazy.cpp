@@ -86,6 +86,10 @@ bool Compiler::holdsLazyValues(const Program &program) const {
         return usesLazyForms(*statement);
       }))
     return true;
+  if (std::ranges::any_of(program.globals, [](const GlobalDecl &decl) {
+        return decl.initial && usesLazyForms(*decl.initial);
+      }))
+    return true;
   return std::ranges::any_of(program.procedures, [](const ProcDecl &decl) {
     return (decl.body && usesLazyForms(*decl.body)) ||
            std::ranges::any_of(decl.defaults, [](const ExprPtr &standard) {
@@ -284,9 +288,10 @@ Compiler::emitDelay(const Expr &e, const SourceLocation loc) {
       now = *inner;
     } else {
       start = mintOp(OpcodeKind::Resolve, "VICON_IDENT");
-      core_.bindInput(start, arena.makeCell(name));
+      core_.bindInput(start, arena.makeCell(variableName(name)));
       core_.bindOutput(start, now);
       spin(start, keep);
+      start = emitEnsured(name, start);
     }
     core_.bindInput(keep, now);
     core_.bindInput(keep, mintScalar(zigzag::vortex::lazyHeldOperand |
@@ -356,7 +361,10 @@ std::expected<void, CompileFailure> Compiler::finishFunctions() {
       waiting.insert(waiting.end(), calls.begin(), calls.end());
     }
     const auto &parameters = procParams_[function.procedure];
-    const auto made        = zigzag::vortex::abi::solutionFunction(
+    std::vector<std::string> names;
+    for (const auto &name : parameters)
+      names.push_back(parameterName(function.procedure, name));
+    const auto made = zigzag::vortex::abi::solutionFunction(
         core_, vm_, function.procedure, 0, parameters.size(),
         [&](zigzag::vortex::RoutineAssembler &as, std::span<const CellRef>,
             const std::span<const CellRef> arguments) {
@@ -365,20 +373,20 @@ std::expected<void, CompileFailure> Compiler::finishFunctions() {
           // cell to write until this op has.
           if (!content.empty())
             as.op(OpcodeKind::Force,
-                         std::array{as.zero(),
+                  std::array{as.zero(),
                              as.constant(zigzag::vortex::lazyHeldResult |
-                                                zigzag::vortex::lazyKeep)},
-                         content);
+                                         zigzag::vortex::lazyKeep)},
+                  content);
           for (std::size_t i = 0; i < parameters.size(); ++i) {
             // The parameter is a copy, and names the cell the caller gave.
             const CellRef copy = as.local();
             as.op(OpcodeKind::Force,
-                         {arguments[i], as.constant(zigzag::vortex::lazyHeldResult |
-                                                    zigzag::vortex::lazyKeep |
-                                                    zigzag::vortex::lazyNamesOrigin)},
-                         {copy});
+                  {arguments[i], as.constant(zigzag::vortex::lazyHeldResult |
+                                             zigzag::vortex::lazyKeep |
+                                             zigzag::vortex::lazyNamesOrigin)},
+                  {copy});
             as.op(OpcodeKind::Bind,
-                         {as.constant(std::string_view{parameters[i]}), copy});
+                  {as.constant(std::string_view{names[i]}), copy});
           }
           as.op(OpcodeKind::Call, {procTargets_[function.procedure]});
           return procResultCells_[function.procedure];

@@ -140,6 +140,11 @@ private:
   Token lookahead_;
 };
 
+/// Parses a file of VQL. One of definitions alone has no query, which the
+/// language asks for: it is read as one that answers home. Throws the
+/// ParseError of @p source when it is neither.
+[[nodiscard]] QueryExpression parseFile(std::string_view source);
+
 } // namespace xanadu::vql
 
 #endif // COMMON_XANADU_VQL_PARSER_HPP

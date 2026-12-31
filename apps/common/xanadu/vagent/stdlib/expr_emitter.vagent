@@ -111,22 +111,22 @@ event EmitExpr {}
 event EmitExprFrag {}
 
 agent ExprEmitter {
-  var in_node: Cell := agent_cell()
-  var xo: Cell := agent_cell()
-  var lres: Cell := agent_cell()
-  var rres: Cell := agent_cell()
-  var xstack: Cell := agent_cell()
-  var xpop: Cell := agent_cell()
-  var xnostack: Cell := agent_cell()
-  var xifstack: Cell := agent_cell()
-  var lnode_s: Cell := agent_cell()
-  var rnode_s: Cell := agent_cell()
-  var xres3: Cell := agent_cell()
-  var xnode3: Cell := agent_cell()
-  var xblkkeep: Cell := agent_cell()
-  var xblknext: Cell := agent_cell()
-  var blkend: Cell := agent_cell()
-  var xhead: Cell := agent_cell()
+  var in_node: Cell := none
+  var xo: Cell := none
+  var lres: Cell := none
+  var rres: Cell := none
+  var xstack: Cell := none
+  var xpop: Cell := none
+  var xnostack: Cell := none
+  var xifstack: Cell := none
+  var lnode_s: Cell := none
+  var rnode_s: Cell := none
+  var xres3: Cell := none
+  var xnode3: Cell := none
+  var xblkkeep: Cell := none
+  var xblknext: Cell := none
+  var blkend: Cell := none
+  var xhead: Cell := none
   var xcres: Cell := none
   var nk: Str := ""
   var opname: Str := ""
@@ -140,7 +140,7 @@ agent ExprEmitter {
   var cmpok: Int := 1
   var notok: Int := 0
   var altok: Int := 0
-  var altres: Cell := agent_cell()
+  var altres: Cell := none
   var depth: Int := 0
   var dbg: Str := ""
   var optrace: Str := ""
@@ -150,50 +150,50 @@ agent ExprEmitter {
   // type; frtrefs/frtrtail/fragrefs accumulate the d.refs inventory.
   var fragbuild: Int := 0
   var fragcount: Int := 0
-  var fraghead: Cell := agent_cell()
-  var frtresult: Cell := agent_cell()
+  var fraghead: Cell := none
+  var frtresult: Cell := none
   var frtrt: Str := "Int"
-  var frtrefs: Cell := agent_cell()
-  var frtrtail: Cell := agent_cell()
+  var frtrefs: Cell := none
+  var frtrtail: Cell := none
   var fragrefs: Int := 0
-  var frtin: Cell := agent_cell()
+  var frtin: Cell := none
   // ctail is the tail of the chain ops are appended to right now — the
   // fragment's main chain or a construct arm. Every chain starts at a Nop
   // (or the fragment's ChoiceDepth head), so appending is always one
   // +d.spin link and an arm never needs an "is this the first op" case.
-  var ctail: Cell := agent_cell()
+  var ctail: Cell := none
   // Frame stack for deferred constructs: shared agent vars and meta-call
   // lets don't survive emit_expr recursion, so a construct parks the
   // cells it needs after an arm (pre-tail, arm heads/tails/results) on
   // xctx — int64 wrapper cells chained by d.step — and pops them once
   // its last operand has emitted. ctxv carries the value in and out.
   // That is what lets a construct sit inside another construct's arm.
-  var xctx: Cell := agent_cell()
-  var ctxv: Cell := agent_cell()
+  var xctx: Cell := none
+  var ctxv: Cell := none
   // Join inputs, written only after a construct's last recursion and
   // read by its join def straight away, so nesting can't clobber them.
-  var jpre: Cell := agent_cell()
-  var jcond: Cell := agent_cell()
-  var jth: Cell := agent_cell()
-  var jtt: Cell := agent_cell()
-  var jtr: Cell := agent_cell()
-  var jeh: Cell := agent_cell()
-  var jet: Cell := agent_cell()
-  var jer: Cell := agent_cell()
+  var jpre: Cell := none
+  var jcond: Cell := none
+  var jth: Cell := none
+  var jtt: Cell := none
+  var jtr: Cell := none
+  var jeh: Cell := none
+  var jet: Cell := none
+  var jer: Cell := none
   // `if` opens a Choice before its cond: the else arm is its alternative,
   // jdepth the ChoiceDepth cell the success Cut reads, jflagc a cell
   // holding 1 when the cond is a comparison (it gates itself).
-  var jchoice: Cell := agent_cell()
-  var jdepth: Cell := agent_cell()
-  var jflagc: Cell := agent_cell()
+  var jchoice: Cell := none
+  var jdepth: Cell := none
+  var jflagc: Cell := none
   var ifflag: Int := 0
   // fragdepth is the head ChoiceDepth's output: seal_frag cuts back to it
   // before Return, so choicepoints `|` leaves open for later backtracking
   // inside the expression never outlive the run (C++ emitWrapped).
-  var fragdepth: Cell := agent_cell()
+  var fragdepth: Cell := none
   // Shared unchained Fail op and its reference cell for scan ops / jumps.
-  var fragfail: Cell := agent_cell()
-  var fragfailref: Cell := agent_cell()
+  var fragfail: Cell := none
+  var fragfailref: Cell := none
   // fragpure drops to 0 once a construct mints Branch/Choice control.
   var fragpure: Int := 1
   // Scratch Int for the unary arm's arity split — a function var, not a
@@ -209,7 +209,7 @@ agent ExprEmitter {
   var cgself: Int := 0
   // Stage 6 metadata, parameter prologue, lexical env, and Stage 5 deferred
   // form state (EmitExprFrag / runInlangEmitter).
-  var in_params: Cell := agent_cell()
+  var in_params: Cell := none
   var in_has_params: Int := 0
   var in_label: Str := "frag"
   var emit_root_always: Int := 0
@@ -219,49 +219,49 @@ agent ExprEmitter {
   var fragclosed: Int := 1
   var has_root_ty: Int := 0
   var root_ty: Str := ""
-  var xenv: Cell := agent_cell()
-  var fparams_head: Cell := agent_cell()
-  var fparams_tail: Cell := agent_cell()
+  var xenv: Cell := none
+  var fparams_head: Cell := none
+  var fparams_tail: Cell := none
   var fparams_cnt: Int := 0
-  var pcur: Cell := agent_cell()
-  var ix_base: Cell := agent_cell()
-  var ix_idx: Cell := agent_cell()
+  var pcur: Cell := none
+  var ix_base: Cell := none
+  var ix_idx: Cell := none
   var ix_bty: Str := ""
-  var ls_head: Cell := agent_cell()
-  var ls_tail: Cell := agent_cell()
-  var ls_cur: Cell := agent_cell()
+  var ls_head: Cell := none
+  var ls_tail: Cell := none
+  var ls_cur: Cell := none
   var ls_cnt: Int := 0
   // 1 while a list is emitted, a cons term; 0 for a tuple's rank.
   var ls_cons: Int := 0
-  var mp_root: Cell := agent_cell()
-  var mp_cur: Cell := agent_cell()
-  var rc_head: Cell := agent_cell()
-  var rc_tail: Cell := agent_cell()
-  var rc_cur: Cell := agent_cell()
+  var mp_root: Cell := none
+  var mp_cur: Cell := none
+  var rc_head: Cell := none
+  var rc_tail: Cell := none
+  var rc_cur: Cell := none
   var rc_idx: Int := 0
-  var mt_subj: Cell := agent_cell()
-  var mt_res: Cell := agent_cell()
-  var mt_join: Cell := agent_cell()
-  var mt_next: Cell := agent_cell()
-  var mt_arm_cur: Cell := agent_cell()
-  var pt_node: Cell := agent_cell()
-  var pt_subj: Cell := agent_cell()
-  var pt_cur: Cell := agent_cell()
+  var mt_subj: Cell := none
+  var mt_res: Cell := none
+  var mt_join: Cell := none
+  var mt_next: Cell := none
+  var mt_arm_cur: Cell := none
+  var pt_node: Cell := none
+  var pt_subj: Cell := none
+  var pt_cur: Cell := none
   var pt_idx: Int := 0
-  var rn_args_head: Cell := agent_cell()
-  var rn_args_tail: Cell := agent_cell()
-  var rn_arg_cur: Cell := agent_cell()
+  var rn_args_head: Cell := none
+  var rn_args_tail: Cell := none
+  var rn_arg_cur: Cell := none
   var rn_args_cnt: Int := 0
-  var cl_subj: Cell := agent_cell()
+  var cl_subj: Cell := none
   var cl_follow: Int := 0
   var cl_path: Str := ""
   var cl_pos: Int := 0
   var cl_len: Int := 0
   var cl_has_step: Int := 0
-  var cl_out: Cell := agent_cell()
-  var cl_head: Cell := agent_cell()
-  var cs_dst: Cell := agent_cell()
-  var cs_src: Cell := agent_cell()
+  var cl_out: Cell := none
+  var cl_head: Cell := none
+  var cs_dst: Cell := none
+  var cs_src: Cell := none
 
   def emitter_probe_host(): Int {
     let dim := zz.resolve_dim("d.name")

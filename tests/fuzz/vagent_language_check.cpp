@@ -426,6 +426,9 @@ moduleIdOf(const std::string_view source) try {
   if (!image) return std::unexpected(formatDiagnostic(image.error().front()));
   if (!image->unlowered.empty())
     return std::unexpected(formatDiagnostic(image->unlowered.front().why));
+  // A declaration is passed on to the programs that import it as it is written.
+  // Its words count here only where this program's own code reads them.
+  image->shared.clear();
   auto host = loadAgentImage(&filed->fold, &lineage, context.core, *image);
   if (!host) return std::unexpected(host.error());
   const auto id = host->id;

@@ -124,7 +124,7 @@ moduleContext(zigzag::vortex::abi::Runtime &runtime,
   if (!made) return nullptr;
   held->context = std::move(*made);
   auto &worker  = zigzag::vortex::abi::workerOf(*held->context);
-  if (!options.imports.provide(worker.core)) return nullptr;
+  if (!options.imports.provide(worker.vm)) return nullptr;
   return {held, &worker};
 }
 
@@ -198,7 +198,7 @@ compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
   if (options.compileSetup) options.compileSetup(context);
   const bool importing = static_cast<bool>(options.imports.provide);
   if (importing)
-    if (auto provided = options.imports.provide(context.core); !provided)
+    if (auto provided = options.imports.provide(context.vm); !provided)
       return refused(provided.error());
   // compileArtifacts, not plain compile, because a code"..." literal inside a
   // body emits through the expansion's fragment table, and runFile lowers what
@@ -207,6 +207,11 @@ compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
   auto artifacts =
       compileArtifacts(source, {}, importing ? &resolver : nullptr);
   if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
+  if (std::ranges::none_of(
+          artifacts->program.declarations,
+          [](const Decl &decl) { return decl.kind == DeclKind::Agent; }))
+    return refused("the program declares no agent to run; another program can "
+                   "import what it declares");
   auto image = lowerProgram(artifacts->program, context.core, context.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return std::unexpected(diagnostics(image.error()));

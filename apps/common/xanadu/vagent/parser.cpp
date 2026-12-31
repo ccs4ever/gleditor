@@ -846,8 +846,8 @@ Decl Parser::declaration(Context context) {
     return handler(context);
   }
   if (word("def") || word("effect")) {
-    if (context == Context::Top)
-      fail("methods must be declared in an agent, behavior, skill or capacity");
+    if (context == Context::Top && word("effect"))
+      fail("an effect is declared in a capacity");
     return method(false, context == Context::Capacity);
   }
   if (word("answer")) {

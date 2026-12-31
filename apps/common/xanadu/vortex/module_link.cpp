@@ -5,6 +5,7 @@
 #include "common/xanadu/vortex/module_link.hpp"
 
 #include <algorithm>
+#include <format>
 #include <ranges>
 #include <unordered_set>
 #include <vector>
@@ -274,9 +275,12 @@ Result<ResolvedLink> resolveCallee(const VortexVM &vm,
       exported->kind != SymbolKind::Generator &&
       exported->kind != SymbolKind::Fragment &&
       exported->kind != SymbolKind::PredicateSet)
-    return unsupported("a " + std::string(symbolKindName(exported->kind)) +
-                       "; a linked call enters a Routine, a Generator, a "
-                       "Fragment or a PredicateSet");
+    return unsupported(
+        exported->kind == SymbolKind::Data
+            ? "which is data or a declaration; nothing calls it"
+            : "a " + std::string(symbolKindName(exported->kind)) +
+                  "; a linked call enters a Routine, a Generator, a "
+                  "Fragment or a PredicateSet");
   const auto entry = exportEntry(core, *symbol);
   if (!entry) return unsupported("which names no entry");
   // A predicate's clauses are data, compiled for the instance that calls it;
@@ -428,7 +432,13 @@ Result<ImportTarget> findImportTarget(const VortexVM &vm,
     if (const auto *predicate = std::get_if<PredicateKey>(&exported.key);
         predicate != nullptr && predicate->name == *name)
       predicates.push_back(*predicate);
-  if (predicates.empty()) return targetOf(key);
+  if (predicates.empty()) {
+    if (const auto why = vm.whyLeftOut(path, *name))
+      return std::unexpected(
+          fault(FaultKind::MissingSymbol,
+                std::format("{} does not export {}: {}", path, *name, *why)));
+    return targetOf(key);
+  }
   std::ranges::sort(predicates, {}, &PredicateKey::arity);
   auto first = targetOf(predicates.front());
   if (!first) return first;

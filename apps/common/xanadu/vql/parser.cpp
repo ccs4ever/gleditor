@@ -96,6 +96,21 @@ bool Parser::isNextTokenComparisonOperand() {
          tok.is(TokenKind::OpenParen) || tok.is(TokenKind::Identifier);
 }
 
+QueryExpression parseFile(const std::string_view source) {
+  try {
+    return Parser(source).parseQuery();
+  } catch (const ParseError &) {
+    // The query is on a line of its own, since the last may be a comment.
+    const std::string whole = std::string{source} + "\n##";
+    try {
+      return Parser(std::string_view{whole}).parseQuery();
+    } catch (const ParseError &) {
+      // What is wrong is said of the file as it was written.
+    }
+    throw;
+  }
+}
+
 QueryExpression Parser::parseQuery() {
   std::vector<ImportDeclaration> imports;
   std::vector<DefDeclaration> defs;

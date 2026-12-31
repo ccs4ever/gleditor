@@ -4944,8 +4944,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         const auto saved =
             recorded ? core_.referenceTarget(*recorded) : std::nullopt;
         const auto callerVars = saved ? saved : recorded;
-        zigzag::expectWritten(
-            core_.arena().link(*cursor, core_.dims().vars, false, callerVars));
+        restoreCallerVars(*cursor, callerVars);
         zigzag::expectWritten(
             core_.arena().link(*cursor, core_.dims().stack, false, nextStack));
         restoreBodyLocals(*frame);
@@ -4956,7 +4955,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Bind: {
-    // #BIND name val: binds var in cursor's scope (+d.vars and +d.values)
+    // #BIND name val: binds var in cursor's scope (+d.vars and +d.values).
+    // A third input that is true makes the variable one of the whole program:
+    // the calls it is bound inside hand it to their callers.
     if (inputs.size() >= 2 && cursor) {
       std::string varName = std::holds_alternative<std::string>(inputs[0])
                                 ? std::get<std::string>(inputs[0])
@@ -4970,6 +4971,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           core_.setOrigin(valCell, *origin);
       zigzag::expectWritten(
           core_.arena().link(varCell, core_.dims().values, false, valCell));
+      if (inputs.size() > 2 && VortexCore::evaluateTruthiness(inputs[2]))
+        zigzag::expectWritten(
+            core_.arena().link(varCell, core_.dims().stack, false, varCell));
 
       const auto firstVar =
           core_.arena().linked(*cursor, core_.dims().vars, false);
