@@ -159,7 +159,6 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.host-spawn",
     "d.host-consume",
     "d.host-effectcall",
-    "d.host-capcall",
     "d.host-meta",
     "d.host-membercall",
     "d.var-slot",

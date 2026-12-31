@@ -4156,6 +4156,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
             core_.arena().link(frame, dims.vars, zigzag::Posward, *saved));
       }
 
+      keepBodyLocals(frame, head);
+
       // Bind each value by its parameter's +d.name label — #BIND's
       // name-keyed +d.vars/+d.values channel so the callee's #RESOLVE
       // prologue reads them verbatim; labelOf's argN fallback stands
@@ -4946,6 +4948,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
             core_.arena().link(*cursor, core_.dims().vars, false, callerVars));
         zigzag::expectWritten(
             core_.arena().link(*cursor, core_.dims().stack, false, nextStack));
+        restoreBodyLocals(*frame);
         setCursorOpcode(*cursor, *returnOp);
         jumped = true;
       }

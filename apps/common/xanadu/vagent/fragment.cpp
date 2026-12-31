@@ -249,8 +249,8 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         .use           = ResultUse::Value,
         .ownerFields   = fields,
         .capFieldNames = capFieldNames.empty() ? nullptr : &capFieldNames,
-        .condition     = info->second.condition,
         .spine         = context.spineFrame,
+        .stepwise      = record->second.stepwise,
     };
     auto body = compiler.compileFragmentBody(request);
     if (!body) return std::unexpected(body.error());
@@ -330,6 +330,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
                              aCell(arena.makeCell(typeName(parameter.type))),
                              fragmentParamDimensionName);
       aLink(rec, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
+    }
+
+    // What the body reads after a call, for RunCall to keep.
+    for (CellRef last = descriptor; const auto local : body->locals) {
+      aLink(last, fdims.records.locals, local,
+            zigzag::vortex::bodyLocalsDimensionName);
+      last = local;
     }
 
     // The caller-bindable signature on the descriptor's +d.grab →

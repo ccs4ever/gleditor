@@ -423,6 +423,28 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
     }
     return {items[pos]};
   }
+  if (opName == "#RANK_COPY") {
+    // A container of its own for what the elements of a container head hold
+    // now: code builds a tuple or a list of cells in registers, which the next
+    // run of that code writes again. A head with no elements gives one with
+    // none.
+    const auto head = cellArg(args, 0);
+    if (!head) return {noneValue()};
+    auto &arena     = core_.arena();
+    const auto made = arena.makeCell();
+    auto last       = made;
+    auto along      = core_.dims().grab;
+    for (auto item = arena.linked(*head, along, DimVector::POS); item;
+         item      = arena.linked(*item, along, DimVector::POS)) {
+      arena.consumeWork();
+      const auto copy = zigzag::vortex::makeValueCell(
+          arena, core_.render(*item).value_or(CellValue{}));
+      zigzag::expectWritten(arena.link(last, along, DimVector::POS, copy));
+      last  = copy;
+      along = core_.dims().step;
+    }
+    return {cellOut(made)};
+  }
   if (opName == "#RANK_TAIL") {
     // `[p…, ...rest]` — the tail is a fresh list of the elements after
     // position `skip` (a 0-based drop count). Rebuilt through createTermList so

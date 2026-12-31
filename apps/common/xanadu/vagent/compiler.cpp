@@ -4,6 +4,7 @@
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/cell_path.hpp"
+#include "common/xanadu/vagent/desugar.hpp"
 #include "common/xanadu/vagent/foreign_types.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vagent/kept_values.hpp"
@@ -23,6 +24,7 @@
 #include <map>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -253,7 +255,7 @@ public:
       const OwnerFields *ownerFields = nullptr,
       const std::map<std::string, std::string, std::less<>> *capFieldNames =
           nullptr,
-      bool condition = false, const SpineFrame *spine = nullptr) {
+      const SpineFrame *spine = nullptr, const bool stepwise = false) {
     try {
       if (&vm_.core() != &core_)
         refuse(body, DiagnosticCode::InvalidDeclaration,
@@ -261,11 +263,6 @@ public:
       spine_            = spine;
       spineExportArmed_ = spine && spine->exportLets && spine->bindings &&
                           body.kind == ExprKind::Block;
-      // Spine-let cells are foreign to this segment's temporary() stream —
-      // register them so spillSet still saves/restores them across RunCall.
-      if (spine && spine->bindings)
-        for (const auto &[name, binding] : *spine->bindings)
-          temps_.push_back(binding.cell);
       scopes_.emplace_back();
       // The body Block pushes exactly one scope over the params scope, so
       // its direct `let` children bind while scopes_.size() is this depth
@@ -306,7 +303,7 @@ public:
                  "parameter");
       }
       const auto type = preflight(body, true, 0, false, false, use);
-      auto fragment   = emitFragmentBody(body, type, condition);
+      auto fragment   = emitFragmentBody(body, type, stepwise);
       finishOwnDelays();
       return fragment;
     } catch (const Diagnostic &diagnostic) {
@@ -873,6 +870,20 @@ private:
     return lazy;
   }
 
+  /// Whether the value of @p expression is known to be a record or an event:
+  /// the types of the program's own, in capitals and of no parts.
+  bool isRecord(const Expr &expression) const {
+    const auto found = resultTypes_.find(&expression);
+    if (found == resultTypes_.end()) return false;
+    const auto &type = found->second;
+    static const std::set<std::string_view> kBuiltIn{
+        "Int",   "Float", "Str",       "Cell",  "Duration",     "Time",
+        "Agent", "Space", "Intention", "Timer", "MicroVersion", "Dimension"};
+    return type.arguments.empty() && !type.name.empty() &&
+           type.name.front() >= 'A' && type.name.front() <= 'Z' &&
+           !kBuiltIn.contains(type.name);
+  }
+
   /// The type of an element of @p list, whose scalar type is @p held; none if
   /// it is no list. A [Cell] is a rank under the cell a path wrote it to, which
   /// a copy of that cell's content does not have: only the path, or the name it
@@ -1129,7 +1140,7 @@ private:
     if (expression.scope || expression.recipients || expression.deadline ||
         expression.guard ||
         (expression.recovery && !patternLet && !isImportedCall(expression) &&
-         !heldFunction(expression)) ||
+         !heldFunction(expression) && calledMethod(expression) == nullptr) ||
         (expression.binding && !forLoop) ||
         (expression.annotation && expression.kind != ExprKind::Let) ||
         (!expression.names.empty() && expression.kind != ExprKind::Record &&
@@ -1210,8 +1221,11 @@ private:
         }
       }
       // The names declared before here are the ones a lazy body captures.
-      if (expression.text == "lazy") delayFloor_[&expression] = localCount_;
+      const bool delays = expression.text == "lazy";
+      if (delays) delayFloor_[&expression] = localCount_;
+      delayDepth_ += delays ? 1 : 0;
       const auto value = preflight(operand, false, depth + 1, pure);
+      delayDepth_ -= delays ? 1 : 0;
       if (expression.text == "-") {
         if (!numeric(value) && value != Scalar::Bottom)
           refuse(expression, DiagnosticCode::TypeMismatch,
@@ -1305,6 +1319,10 @@ private:
           if (effective == Scalar::CellList || effective == Scalar::List)
             refuse(expression, DiagnosticCode::TypeMismatch,
                    "lists do not support comparison; compare elements");
+          // Two of the same fields are two cells.
+          if (isRecord(left) || isRecord(right))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   "records do not support comparison; compare their fields");
           if (effective == Scalar::MicroVersion) {
             // Ordering goes through MicroversionId::operator<=> via
             // #HYPER_CMP — the "@…" str() cells are NOT order-preserving —
@@ -1395,7 +1413,9 @@ private:
       if (!declaration || scopes_.empty())
         refuse(expression, DiagnosticCode::InvalidPosition,
                "scalar locals must be direct block statements");
-      const auto validName = [](std::string_view name) {
+      const bool contract  = expression.text == kContractResult;
+      const auto validName = [&](std::string_view name) {
+        if (contract) return true;
         return !name.empty() && name != "_" &&
                (name.front() == '_' ||
                 (name.front() >= 'a' && name.front() <= 'z')) &&
@@ -1407,8 +1427,10 @@ private:
       if (!validName(expression.text))
         refuse(expression, DiagnosticCode::InvalidIdentifier,
                "scalar local names must be snake_case and cannot be '_'");
-      auto value =
-          preflight(*expression.children.front(), false, depth + 1, pure);
+      // A def's body under its `ensures` stays the body, whose statements are
+      // each bounded.
+      auto value = preflight(*expression.children.front(), contract && bounded,
+                             depth + 1, pure);
       // `let x: T := none` declares a place that may be empty: it holds
       // T values, and reading it while it holds none fails.
       bool emptiablePlace = false;
@@ -1451,8 +1473,8 @@ private:
         scopes_.back().emplace(expression.text, local);
         // A spine segment's top-level `let` exports name→{cell,type} so
         // later segments resolve it through the accumulated bindings —
-        // the cell is this fragment's own localCells_ slot, already a
-        // spill-covered temporary(). Nested lets stay segment-private.
+        // the cell is this fragment's own localCells_ slot. Nested lets stay
+        // segment-private.
         if (spineExportArmed_ && scopes_.size() == spineExportDepth_)
           pendingSpineExports_.emplace(expression.text, local);
       }
@@ -1618,6 +1640,7 @@ private:
       if (!marshaled)
         refuse(expression, marshaled.error().code, marshaled.error().detail);
       recordCells_[&expression] = *marshaled;
+      resultTypes_[&expression] = Type{expression.text, {}};
       type                      = Scalar::Cell;
       break;
     }
@@ -1627,8 +1650,14 @@ private:
       // whatever the member renders, so the static type is Bottom: the
       // checker already proved the field exists on the declared type.
       arity(1);
-      const auto base =
-          preflight(*expression.children.front(), false, depth + 1, pure);
+      const auto &of = *expression.children.front();
+      if (of.kind == ExprKind::Identifier && of.text == kEventDetails &&
+          expression.text != "source" && expression.text != "ordinal")
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               std::format("the '{}' of an event is not kept yet; its "
+                           "'source' and 'ordinal' are",
+                           expression.text));
+      const auto base = preflight(of, false, depth + 1, pure);
       if (base != Scalar::Cell && base != Scalar::Bottom)
         refuse(expression, DiagnosticCode::TypeMismatch,
                "field access requires a cell-bound base");
@@ -1796,7 +1825,10 @@ private:
         checkRecovery(expression, type, depth, pure, use);
         break;
       }
-      if (callee.kind == ExprKind::Identifier && callee.text != "run") {
+      const auto *target = calledMethod(expression);
+      if (target != nullptr ||
+          (callee.kind == ExprKind::Identifier && callee.text != "run")) {
+        const auto name = calleeName(expression);
         if (isBuiltinCall(callee.text)) {
           const std::size_t arity = expression.children.size() - 1;
           if (callee.text == "str_len") {
@@ -1974,11 +2006,6 @@ private:
             break;
           }
         }
-        const MethodTarget *target = nullptr;
-        if (fragments_ && fragments_->methods)
-          if (const auto it = fragments_->methods->find(callee.text);
-              it != fragments_->methods->end())
-            target = &it->second;
         if (!target) {
           // Not a member `def` — an imported stdlib export called
           // unqualified (`import std:map (has)` then `has(m, k)`). The
@@ -2007,11 +2034,20 @@ private:
             break;
           }
           refuse(expression, DiagnosticCode::InvalidDeclaration,
-                 std::format("'{0}' is no 'def' of this agent and no import; "
-                             "a skill's method is called as "
-                             "Capacity.{0}(...), in a statement of its own",
-                             callee.text));
+                 std::format("'{}' is no 'def' here, no import and no method "
+                             "of a capacity that this 'uses'",
+                             name));
         }
+        if (!target->effectOf.empty())
+          refuse(expression, DiagnosticCode::InvalidPosition,
+                 std::format("the effect '{}' is called in a statement of its "
+                             "own, in a plan",
+                             name));
+        if (delayDepth_ != 0 && target->owned)
+          refuse(expression, DiagnosticCode::InvalidPosition,
+                 std::format("'lazy' cannot call '{}', which belongs to a "
+                             "skill or a behavior",
+                             name));
         // Member `def` calls are admitted in condition position: the
         // checker is the semantic purity gate (ImpureCondition refuses
         // an impure callee before lowering ever runs), and RunCall /
@@ -2034,17 +2070,18 @@ private:
         resultTypes_[&expression] = target->result;
         if (const auto scalar = scalarType(target->result)) {
           type = *scalar;
-        } else if (target->result.name == "Code") {
-          // A method returning Code — the produced value is a
-          // head-valued ref, carried as a Cell scalar.
+        } else if (target->result.name == "Code" || isRecord(expression)) {
+          // The produced value is a ref to the head or to the record's term,
+          // carried as a Cell scalar.
           type = Scalar::Cell;
         } else {
           refuse(expression, DiagnosticCode::TypeMismatch,
-                 "'" + std::string(callee.text) +
+                 "'" + name +
                      "' result type is outside the scalar lowering "
                      "subset: " +
                      typeName(target->result));
         }
+        checkRecovery(expression, type, depth, pure, use);
         break;
       }
       // Track 4C/4E's module calls — `std:map.get`, `std:zigzag.*`,
@@ -2654,22 +2691,10 @@ private:
     wing(op, slot, false);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand),
            dimNameOf(operand), true);
-    // The slot names its operand directly (a reference cell): an op
-    // operand is a control edge, anything else a value read or write.
-    if (const auto target = refTargets_.find(operand);
-        target != refTargets_.end() && ops_.contains(target->second))
-      opEdges_[op].push_back(target->second);
-    else if (ops_.contains(operand))
-      opEdges_[op].push_back(operand);
-    else if (valueOps_.contains(op) && !opWrites_.contains(op))
-      opWrites_[op].push_back(operand);
-    else
-      opReads_[op].push_back(operand);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
     const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
-    opWrites_[op].push_back(operand);
     wing(op, slot, true);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand), {},
            true);
@@ -2689,7 +2714,6 @@ private:
     zigzag::expectWritten(core_.arena().link(tail, core_.dims().clone,
                                              zigzag::DimVector::POS, slot));
     wing(op, slot, false);
-    opReads_[op].push_back(binding);
     if (body_) body_->captures.push_back({slot, binding});
     return slot;
   }
@@ -2723,10 +2747,6 @@ private:
     recLiteral(op, static_cast<std::int64_t>(kind));
     if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
     ops_.insert(op);
-    if (kind == OpcodeKind::Value) valueOps_.insert(op);
-    if (kind == OpcodeKind::Return || kind == OpcodeKind::Halt ||
-        kind == OpcodeKind::Fail)
-      terminalOps_.insert(op);
     return op;
   }
   // mint() with a caller-chosen content label — the `#`-dispatch name a
@@ -2743,17 +2763,6 @@ private:
     // An unvalued literal record — every own_-minted cell must reach
     // the recipe or a ref-capture so reify twins it; a slot would
     // otherwise rebind to the *original* temp.
-    if (body_) body_->literals.push_back({cell, std::nullopt});
-    temps_.push_back(cell);
-    return cell;
-  }
-  // A write-only cell: an op's output nothing reads. Recorded like a
-  // temporary so reify twins it, but kept out of temps_ so no caller-save
-  // spill carries it. A spill's own #BIND result minted through
-  // temporary() joined the live set of every earlier callsite, doubling
-  // the spill code per call in a loop body.
-  CellRef sink() {
-    const auto cell = own(core_.arena().makeCell());
     if (body_) body_->literals.push_back({cell, std::nullopt});
     return cell;
   }
@@ -2781,7 +2790,6 @@ private:
     const auto cell = own(zigzag::vortex::makeReferenceCell(
         core_.arena(), zigzag::vortex::CellReference{target}));
     recRef(cell, classify(target), static_cast<std::int64_t>(target), {}, true);
-    refTargets_[cell] = target;
     return cell;
   }
   // A head-valued convention cell — the operand slot that stays
@@ -2806,7 +2814,6 @@ private:
   // same place goes through a Jump of its own.
   void spin(CellRef from, CellRef to) {
     if (preceded(to)) to = jump(to);
-    opSucc_[from] = to;
     recLink(from, core_.dims().spin, false, to);
     zigzag::expectWritten(core_.arena().link(from, core_.dims().spin,
                                              zigzag::DimVector::POS, to));
@@ -2912,7 +2919,7 @@ private:
     const auto op = mint(OpcodeKind::Bind);
     bindIn(op, textCell(name));
     bindIn(op, value);
-    bindOut(op, sink());
+    bindOut(op, temporary());
     flow(op, continuation);
     return op;
   }
@@ -2924,84 +2931,6 @@ private:
     bindOut(op, output);
     flow(op, continuation);
     return op;
-  }
-  // §5.2 caller-save spill names — `#f<site>.<index>` carries characters
-  // no surface identifier admits, so a spill can never alias a declared
-  // local or an earlier callsite's spill on the same vars chain.
-  static std::string spillName(std::size_t site, std::size_t index) {
-    return "#f" + std::to_string(site) + "." + std::to_string(index);
-  }
-  // The live working set a RunCall must preserve: every temporary() cell
-  // minted so far (locals mint through temporary() too), minus `output`
-  // — the cell the call's result lands in, which a restore must not
-  // overwrite. Snapshotted at the callsite's entry so the call's own
-  // arg/result temps, minted afterward, stay out of the spill.
-  //
-  // Only cells the code after the call can still read need saving: the
-  // continuation chain is already built (emission is continuation-first),
-  // so a forward walk over it yields its read set. Pinned cells — locals,
-  // spine lets and the fragment result, which callers read from outside
-  // the chain — always stay. A chain still holding an unlinked forward
-  // edge (a loop head linked after its body) falls back to the full set.
-  std::vector<CellRef> spillSet(CellRef output, CellRef continuation) const {
-    const auto *reads = liveInto(continuation);
-    std::vector<CellRef> live;
-    for (const auto cell : temps_)
-      if (cell != output &&
-          (!reads || pinned_.contains(cell) || reads->contains(cell)))
-        live.push_back(cell);
-    return live;
-  }
-  // Backward liveness over the recorded chain: a cell is live into an op
-  // if the op reads it, or a successor does and the op does not rewrite it
-  // first. Memoised per op — an op's successors never change once linked.
-  // Nullopt when the walk meets an op whose successor is not linked yet
-  // or a cycle, so the caller falls back to spilling everything.
-  const std::unordered_set<CellRef> *liveInto(CellRef op) const {
-    if (const auto done = liveInto_.find(op); done != liveInto_.end())
-      return &done->second;
-    if (!visiting_.insert(op).second) return nullptr;
-    std::unordered_set<CellRef> live;
-    bool complete    = true;
-    const auto merge = [&](CellRef next) {
-      if (const auto *in = liveInto(next))
-        live.insert(in->begin(), in->end());
-      else
-        complete = false;
-    };
-    const auto edges = opEdges_.find(op);
-    const auto succ  = opSucc_.find(op);
-    if (edges != opEdges_.end())
-      for (const auto next : edges->second) merge(next);
-    if (succ != opSucc_.end())
-      merge(succ->second);
-    else if (edges == opEdges_.end() && !terminalOps_.contains(op))
-      complete = false;
-    visiting_.erase(op);
-    if (!complete) return nullptr;
-    if (const auto out = opWrites_.find(op); out != opWrites_.end())
-      for (const auto cell : out->second) live.erase(cell);
-    if (const auto in = opReads_.find(op); in != opReads_.end())
-      live.insert(in->second.begin(), in->second.end());
-    return &liveInto_.emplace(op, std::move(live)).first->second;
-  }
-  // #BIND each live cell's current value under its spill name, chained
-  // to fall into `tail` (the RunCall). Built in reverse so execution
-  // walks the cells in mint order.
-  CellRef spillSaves(const std::vector<CellRef> &live, std::size_t site,
-                     CellRef tail) {
-    for (std::size_t i = live.size(); i-- > 0;)
-      tail = bindOp(spillName(site, i), live[i], tail);
-    return tail;
-  }
-  // #RESOLVE each spill name back into its cell — RunResume's
-  // continuation. Restores the caller's operand/local values the nested
-  // invocation overwrote on the shared compile-time cells.
-  CellRef spillRestores(const std::vector<CellRef> &live, std::size_t site,
-                        CellRef tail) {
-    for (std::size_t i = live.size(); i-- > 0;)
-      tail = resolveOp(spillName(site, i), live[i], tail);
-    return tail;
   }
   // #FIND subject name → member's rendered value — the name-keyed
   // child hop `term.field` lowers to.
@@ -3611,13 +3540,13 @@ private:
     case ExprKind::Field: {
       // `term.field`: evaluate the base into a ref-box temp, #FIND its
       // +d.step member by +d.name, and the member's rendered value is
-      // the expression's — the op yields false on a missing field so a
-      // guard reads absent data as falsy rather than faulting.
+      // the expression's. A field that holds nothing fails, as `none` does.
       const auto subject = temporary();
       const auto member  = temporary();
+      const auto test =
+          holds(member, copy(output, member, continuation), cells_->fail);
       return emit(*expression.children.front(), subject,
-                  findOp(subject, expression.text, member,
-                         copy(output, member, continuation)));
+                  findOp(subject, expression.text, member, test));
     }
     case ExprKind::Record:
       // The value is the ref to the term cell preflight marshaled —
@@ -3787,11 +3716,16 @@ private:
     case ExprKind::Call: {
       const auto &callee = *expression.children.front();
       const bool held    = heldCalls_.contains(&expression);
-      if (held || (callee.kind == ExprKind::Identifier &&
-                   callee.text != "run" && importOf(callee.text))) {
+      const bool member  = !held && calledMethod(expression) != nullptr;
+      if (held || member ||
+          (callee.kind == ExprKind::Identifier && callee.text != "run" &&
+           importOf(callee.text))) {
         const auto called = [&](const CellRef next) {
-          return held ? emitHeldCall(expression, output, next)
-                      : emitImportedCall(expression, output, next);
+          return held      ? emitHeldCall(expression, output, next)
+                 : !member ? emitImportedCall(expression, output, next)
+                 : testedCalls_.contains(&expression)
+                     ? emitTestedMemberCall(expression, output, next)
+                     : emitMemberCall(expression, output, next);
         };
         if (!expression.recovery) return called(continuation);
         // `f(x) else y`: a call that fails backtracks to its default.
@@ -3809,13 +3743,8 @@ private:
           return emitBuiltinCall(expression, output, continuation);
         if (callee.text == "run")
           return emitRun(expression, output, continuation);
-        // Member `def` wins over an imported stdlib export of the same
-        // name; a bare stdlib name lowers to the `#` host-call form.
-        if (fragments_ && fragments_->methods &&
-            fragments_->methods->contains(callee.text))
-          return testedCalls_.contains(&expression)
-                     ? emitTestedMemberCall(expression, output, continuation)
-                     : emitMemberCall(expression, output, continuation);
+        // A bare stdlib name lowers to the `#` host-call form. A member `def`
+        // of the same name won above.
         if (const auto *call = bareStdlibCall(callee.text)) {
           std::vector<const Expr *> operands;
           for (std::size_t i = 1; i < expression.children.size(); ++i)
@@ -4199,26 +4128,39 @@ private:
   // Cut → produced=true → tail. `emitTail` supplies the tail op —
   // Halt for a statement, Return for a fragment body. `prologue` maps
   // the readDepth continuation to any op chain that must run first —
-  // the fragment parameter resolves; identity for a statement.
+  // the fragment parameter resolves; identity for a statement. A body that
+  // goes `stepwise` has the choice of each of its statements instead of one
+  // for all, so a failure undoes its own statement alone.
   template <typename MakeTail, typename MakePrologue>
   CellRef emitWrapped(const Expr &expression, CellRef output, CellRef produced,
                       MakeTail &&emitTail, MakePrologue &&prologue,
-                      bool condition = false) {
+                      const bool stepwise = false) {
     const auto falseValue = scalar(false);
     const auto trueValue  = scalar(true);
-    const auto depth      = scalar(std::int64_t{0});
     const auto tail       = emitTail();
     const auto onFailure  = copy(produced, falseValue, tail);
-    const auto onSuccess  = cut(depth, copy(produced, trueValue, tail));
-    const auto choice     = mint(OpcodeKind::Choice);
-    bindIn(choice, onFailure);
-    (void)condition;
-    const CellRef bodyEntry = emit(expression, output, onSuccess);
-    spin(choice, bodyEntry);
-    const auto readDepth = mint(OpcodeKind::ChoiceDepth);
-    bindOut(readDepth, depth);
-    spin(readDepth, choice);
-    return copy(produced, falseValue, prologue(readDepth));
+    const auto attempt    = [&](const Expr &part, const CellRef target,
+                             const CellRef next) {
+      const auto depth  = scalar(std::int64_t{0});
+      const auto choice = mint(OpcodeKind::Choice);
+      bindIn(choice, onFailure);
+      spin(choice, emit(part, target, cut(depth, next)));
+      const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+      bindOut(readDepth, depth);
+      spin(readDepth, choice);
+      return readDepth;
+    };
+    auto body = copy(produced, trueValue, tail);
+    if (stepwise && expression.kind == ExprKind::Block &&
+        !expression.children.empty()) {
+      const auto &parts = expression.children;
+      for (std::size_t i = parts.size(); i-- > 0;)
+        body = attempt(*parts[i], i + 1 == parts.size() ? output : temporary(),
+                       body);
+    } else {
+      body = attempt(expression, output, body);
+    }
+    return copy(produced, falseValue, prologue(body));
   }
 
   CompiledStatement emitStatement(const Expr &expression, Scalar type) {
@@ -4227,8 +4169,7 @@ private:
     localCells_.reserve(localCount_);
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
-    const auto output = temporary();
-    pinned_.insert(temps_.begin(), temps_.end());
+    const auto output   = temporary();
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         expression, output, produced, [&] { return mint(OpcodeKind::Halt); },
@@ -4252,7 +4193,7 @@ private:
   // "result"/"produced" fields point at them, so no epilogue copy is
   // needed.
   FragmentBody emitFragmentBody(const Expr &body, Scalar type,
-                                bool condition = false) {
+                                const bool stepwise) {
     FragmentBody fragment;
     body_  = &fragment;
     cells_ = EmissionCells{scalar(std::int64_t{0}), scalar(std::int64_t{-1}),
@@ -4260,15 +4201,7 @@ private:
     localCells_.reserve(localCount_);
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
-    const auto output = temporary();
-    // Locals are read from outside the chain only when a spine exports
-    // them to the next segment; a plain def's are dead once the code
-    // after a call stops reading them, which is what makes a tail call
-    // spill nothing.
-    if (spine_)
-      pinned_.insert(temps_.begin(), temps_.end());
-    else
-      pinned_.insert(output);
+    const auto output   = temporary();
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         body, output, produced, [&] { return mint(OpcodeKind::Return); },
@@ -4278,7 +4211,7 @@ private:
             next = resolveOp(paramNames_[i], localCells_[i], next);
           return next;
         },
-        condition);
+        stepwise);
     fragment.entry      = entry;
     fragment.result     = output;
     fragment.produced   = produced;
@@ -4286,12 +4219,12 @@ private:
     fragment.resultType = type == Scalar::List && rich != resultTypes_.end()
                               ? std::optional{rich->second}
                               : resultType(type);
+    fragment.locals     = readAfterCalls(entry, {output, produced});
     body_               = nullptr;
     // §5.2: publish this segment's top-level `let`s into the spine frame —
     // name → {this fragment's localCells_ slot, declared Type} — so the
-    // next segment's bindings table resolves the shared cell. The slot is
-    // already a spill-covered temporary(); exportLets already gated the
-    // record to unguarded segments only.
+    // next segment's bindings table resolves the shared cell. exportLets
+    // already gated the record to unguarded segments only.
     if (spine_ && spine_->exportLets && spine_->bindings)
       for (const auto &[name, local] : pendingSpineExports_) {
         const auto type = local.rich.value_or(
@@ -4301,6 +4234,86 @@ private:
                             /*stateSide=*/false, /*spineLocal=*/true};
       }
     return fragment;
+  }
+
+  /// Whether an op of this kind may run code that is not in the graph it is in.
+  static bool runsOtherCode(const OpcodeKind kind) {
+    switch (kind) {
+    case OpcodeKind::RunCall:
+    case OpcodeKind::ApplyClosure:
+    case OpcodeKind::LinkedCall:
+    case OpcodeKind::LinkedCallEach:
+    case OpcodeKind::LinkedValue:
+    case OpcodeKind::Collect:
+    case OpcodeKind::HostRequest:
+    case OpcodeKind::Force:
+    case OpcodeKind::ForceDeep:
+    case OpcodeKind::UnifyLazy:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  /// This body's own cells that the graph from @p entry writes and reads after
+  /// an op that may run it again, in the order they are first read, but for
+  /// @p published, which the caller reads.
+  std::vector<CellRef>
+  readAfterCalls(const CellRef entry,
+                 const std::set<CellRef> &published) const {
+    const auto &arena   = core_.arena();
+    const auto &dims    = core_.dims();
+    const auto masterOf = [&](const CellRef cell) {
+      return arena.cloneMaster(cell, dims.clone).value_or(cell);
+    };
+    const auto reachable = [&](std::vector<CellRef> pending) {
+      std::vector<CellRef> out;
+      std::unordered_set<CellRef> seen;
+      while (!pending.empty()) {
+        const auto op = pending.back();
+        pending.pop_back();
+        if (!vm_.getOpcodeKind(op) || !seen.insert(op).second) continue;
+        out.push_back(op);
+        if (const auto next =
+                arena.linked(op, dims.spin, zigzag::DimVector::POS))
+          pending.push_back(*next);
+        std::ranges::copy(core_.inputsOf(op), std::back_inserter(pending));
+      }
+      return out;
+    };
+    std::unordered_set<CellRef> written;
+    std::vector<CellRef> after;
+    for (const auto op : reachable({entry})) {
+      const auto kind   = *vm_.getOpcodeKind(op);
+      const auto inputs = core_.inputsOf(op);
+      std::ranges::for_each(core_.outputsOf(op), [&](const CellRef cell) {
+        written.insert(masterOf(cell));
+      });
+      if (kind == OpcodeKind::Value && inputs.size() >= 4)
+        written.insert(masterOf(inputs.front()));
+      if (!runsOtherCode(kind)) continue;
+      if (const auto next = arena.linked(op, dims.spin, zigzag::DimVector::POS))
+        after.push_back(*next);
+      std::ranges::copy(inputs, std::back_inserter(after));
+    }
+    std::vector<CellRef> out;
+    std::unordered_set<CellRef> taken;
+    const auto take = [&](const CellRef cell) {
+      const auto master = masterOf(cell);
+      if (written.contains(master) && own_.contains(master) &&
+          !published.contains(master) && taken.insert(master).second)
+        out.push_back(master);
+    };
+    for (const auto op : reachable(std::move(after)))
+      for (const auto input : core_.inputsOf(op)) {
+        take(input);
+        // The rank a call reads its arguments from.
+        for (auto cell = arena.linked(input, dims.grab, zigzag::DimVector::POS);
+             cell;
+             cell = arena.linked(*cell, dims.step, zigzag::DimVector::POS))
+          take(*cell);
+      }
+    return out;
   }
 
   // §5.3's frame-local overlay for a nested code"…" literal — the
@@ -4353,12 +4366,6 @@ private:
         operandExpr, *fragments_, *compiler_, &frame, ownerFields_);
     if (!object) refuse(expression, object.error().code, object.error().detail);
 
-    // Same §5.2 caller-save as emitRunDynamic — a `run` fragment can
-    // call back into this one, so spill the live working set onto the
-    // per-invocation vars chain around RunCall.
-    const auto site = saveSite_++;
-    const auto live = spillSet(output, continuation);
-
     // RunCall and RunResume take the head itself, as the member arm does:
     // a reference cell in the slot would name the box, not the head. The
     // RunCall slot carries the "run"-role name record genesis re-resolves.
@@ -4368,7 +4375,7 @@ private:
     bindIn(runResume, head);
     bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
-    spin(runResume, spillRestores(live, site, jump(continuation)));
+    flow(runResume, continuation);
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindInNamed(runCall, head, label, "run", head);
@@ -4392,7 +4399,7 @@ private:
     }
     bindIn(runCall, argsRank);
 
-    CellRef tail = spillSaves(live, site, runCall);
+    CellRef tail = runCall;
     if (expression.children.size() == 3)
       for (std::size_t i = argTemps.size(); i-- > 0;)
         tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
@@ -4409,11 +4416,6 @@ private:
   // post-Return half. Fail target and args rank are the cells themselves.
   CellRef emitRunDynamic(const Expr &expression, const Expr &operandExpr,
                          CellRef output, CellRef continuation) {
-    // Same §5.2 caller-save as emitMemberCall — a `run` operand can name
-    // a fragment that calls back into this one, so the live working set
-    // spills onto the per-invocation vars chain around RunCall.
-    const auto site = saveSite_++;
-    const auto live = spillSet(output, continuation);
     const auto box  = temporary();
     const auto head = temporary();
 
@@ -4421,7 +4423,7 @@ private:
     bindIn(runResume, head);
     bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
-    spin(runResume, spillRestores(live, site, jump(continuation)));
+    flow(runResume, continuation);
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindIn(runCall, head);
@@ -4445,7 +4447,7 @@ private:
     }
     bindIn(runCall, argsRank);
 
-    CellRef tail = spillSaves(live, site, runCall);
+    CellRef tail = runCall;
     if (expression.children.size() == 3)
       for (std::size_t i = argTemps.size(); i-- > 0;)
         tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
@@ -4464,34 +4466,27 @@ private:
   // left-to-right on the same +d.grab/+d.step rank the dynamic arm uses.
   CellRef emitMemberCall(const Expr &expression, CellRef output,
                          CellRef continuation) {
-    const auto &callee = *expression.children.front();
-    const auto &target = fragments_->methods->at(callee.text);
-
-    // §5.2 caller-save: snapshot the live working set before this
-    // callsite mints its arg/result temps, then spill it onto the
-    // per-invocation vars chain around the RunCall/RunResume pair so a
-    // recursive (or mutually recursive) callee can't clobber the
-    // caller's operand and local cells.
-    const auto site = saveSite_++;
-    const auto live = spillSet(output, continuation);
+    const auto &target = *calledMethod(expression);
+    // A capacity's head is the one its cell refers to when the call runs.
+    const bool installed = target.frame.has_value();
+    const auto head      = installed ? temporary() : target.head;
 
     const auto runResume = mint(OpcodeKind::RunResume);
-    bindIn(runResume, target.head);
+    bindIn(runResume, head);
     bindIn(runResume, cells_->fail);
     // RunResume makes its output stand for the cell a Cell names, and a Cell
     // is a reference to one.
     if (types_.at(&expression) == Scalar::Cell) {
       const auto named = temporary();
       bindOut(runResume, named);
-      spin(runResume,
-           spillRestores(live, site, copy(output, named, continuation)));
+      spin(runResume, copy(output, named, continuation));
     } else {
       bindOut(runResume, output);
-      spin(runResume, spillRestores(live, site, jump(continuation)));
+      flow(runResume, continuation);
     }
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, target.head);
+    bindIn(runCall, head);
     bindIn(runCall,
            dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
     bindIn(runCall, cells_->fail);
@@ -4508,10 +4503,40 @@ private:
     }
     bindIn(runCall, argsRank);
 
-    CellRef tail = spillSaves(live, site, runCall);
+    // The def of a skill or a behavior takes the one it belongs to by the name
+    // its prologue reads, last, so that no argument's call has the name.
+    CellRef tail = runCall;
+    if (installed) {
+      const auto refer = mint(OpcodeKind::CellOfReference);
+      bindIn(refer, target.head);
+      bindOut(refer, head);
+      flow(refer, bindOp("$owner", *target.frame, runCall));
+      tail = holds(target.head, refer, cells_->fail);
+    } else if (target.owned)
+      tail = bindOp("$owner", ownCell(expression), tail);
     for (std::size_t i = argTemps.size(); i-- > 0;)
       tail = emit(*expression.children[i + 1], argTemps[i], tail);
     return tail;
+  }
+
+  /// The cell this body's own `$owner` is in.
+  CellRef ownCell(const Expr &expression) const {
+    const auto at = std::ranges::find(paramNames_, "$owner");
+    if (at == paramNames_.end())
+      refuse(expression, DiagnosticCode::InvalidPosition,
+             "a def of a skill or a behavior is called from inside it");
+    return localCells_.at(static_cast<std::size_t>(at - paramNames_.begin()));
+  }
+
+  /// The def or capacity method @p expression calls, if it calls one.
+  const MethodTarget *calledMethod(const Expr &expression) const {
+    if (expression.kind != ExprKind::Call || !fragments_ ||
+        !fragments_->methods)
+      return nullptr;
+    const auto name = calleeName(expression);
+    if (isBuiltinCall(name)) return nullptr;
+    const auto found = fragments_->methods->find(name);
+    return found == fragments_->methods->end() ? nullptr : &found->second;
   }
 
   // The import a bare callee names, when it is not one of the agent's own
@@ -4576,7 +4601,12 @@ private:
     // The function's frame has the cells of every def it reaches, so it is
     // made once they are all emitted.
     const auto &target = fragments_->methods->at(name.text);
-    const auto create  = mint(OpcodeKind::CreateClosure);
+    if (target.owned || target.frame.has_value() || !target.effectOf.empty())
+      refuse(name, DiagnosticCode::InvalidPosition,
+             std::format("'{}' belongs to a skill or a behavior, and only a "
+                         "'def' of the agent can be passed as a function",
+                         name.text));
+    const auto create = mint(OpcodeKind::CreateClosure);
     bindOut(create, output);
     spin(create, continuation);
     auto &functions = fragments_ && fragments_->pendingFunctions
@@ -4875,17 +4905,23 @@ private:
     flow(op, next);
     return op;
   }
+  /// @p onSome if @p cell holds anything, or @p onNone if it is absent, which
+  /// is no cell, its own neither.
+  CellRef holds(CellRef cell, CellRef onSome, CellRef onNone) {
+    const auto there = temporary();
+    const auto test  = mint(OpcodeKind::SameCell);
+    bindIn(test, cell);
+    bindIn(test, cell);
+    bindOut(test, there);
+    spin(test, gate(there, onSome, onNone));
+    return test;
+  }
   // @p from's neighbor on +@p dim into @p target, then @p onSome, or
   // @p onNone where there is none.
   CellRef follow(CellRef from, zigzag::DimRef dim, std::string_view name,
                  CellRef target, CellRef onSome, CellRef onNone) {
-    const auto there = temporary();
-    const auto test  = mint(OpcodeKind::SameCell);
-    bindIn(test, target);
-    bindIn(test, target);
-    bindOut(test, there);
-    spin(test, gate(there, onSome, onNone));
-    const auto op = mint(OpcodeKind::Link);
+    const auto test = holds(target, onSome, onNone);
+    const auto op   = mint(OpcodeKind::Link);
     bindIn(op, from);
     bindIn(op, dimOperand(dim, name));
     bindIn(op, scalar(std::int64_t{1}));
@@ -5922,10 +5958,11 @@ private:
     return entry;
   }
 
-  // `(a, b, …)` and a `[Cell]` literal: materialize the elements as a
-  // +d.grab/+d.step rank under a fresh head cell; the value is the head
-  // ref. Element temps hold the values at run time. A list of anything else is
-  // a term (emitListLiteral).
+  // `(a, b, …)` and a `[Cell]` literal: a +d.grab/+d.step rank of the elements
+  // under a head cell, which the value names. The elements are evaluated into a
+  // rank of this body's own registers, and the value is a copy of it: a later
+  // run of this code writes the registers again. A list of anything else is a
+  // term (emitListLiteral).
   CellRef emitSequence(const Expr &expression, CellRef output,
                        CellRef continuation) {
     const std::size_t n = expression.children.size();
@@ -5936,8 +5973,8 @@ private:
     // temps are filled by the operand emits before the copy runs.
     std::vector<CellRef> elements(temps.begin(), temps.end());
     materialize(head, elements);
-    const auto tail = copy(output, reference(head), continuation);
-    CellRef entry   = tail;
+    CellRef entry =
+        hostCall("#RANK_COPY", {reference(head)}, output, continuation);
     for (std::size_t i = n; i-- > 0;)
       entry = emit(*expression.children[i], temps[i], entry);
     return entry;
@@ -6070,22 +6107,7 @@ private:
   // Every cell this Emitter minted — the internal/external referent
   // discriminator (map membership) the recipe replay keys on.
   std::unordered_set<CellRef> own_;
-  // Every temporary() cell this fragment emission has minted so far, in
-  // mint order. localCells_ entries mint through temporary() too, so the
-  // vector is the fragment's whole mutable working set — the caller-save
-  // set §5.2's RunCall sites spill onto the per-invocation vars chain.
-  std::vector<CellRef> temps_;
-  // Per-op operand reads and control edges, recorded as the chain is built
-  // so spillSet can ask what the code after a call still reads.
-  std::unordered_map<CellRef, std::vector<CellRef>> opReads_, opEdges_;
-  std::unordered_map<CellRef, CellRef> opSucc_, refTargets_;
-  std::unordered_map<CellRef, std::vector<CellRef>> opWrites_;
-  std::unordered_set<CellRef> ops_, valueOps_, terminalOps_, pinned_;
-  mutable std::unordered_map<CellRef, std::unordered_set<CellRef>> liveInto_;
-  mutable std::unordered_set<CellRef> visiting_;
-  // Monotonic callsite id for caller-save binding names — keeps sibling
-  // and nested calls' spills from aliasing on the vars chain.
-  std::size_t saveSite_{0};
+  std::unordered_set<CellRef> ops_;
   // The live bookkeeping accumulator while a fragment body emits; null
   // on a statement image — statements record no recipe.
   FragmentBody *body_{nullptr};
@@ -6100,6 +6122,8 @@ private:
   static constexpr std::size_t npos = std::numeric_limits<std::size_t>::max();
   const OwnerFields *ownerFields_{nullptr};
   std::size_t ownerIndex_{npos};
+  // How many `lazy` bodies preflight is inside.
+  int delayDepth_{0};
   std::unordered_set<const Expr *> ownerRefs_;
   // §5.3's owner-field captures — compileFragment's env join rewrites
   // a cap$N naming an owner field to the field name here, and the
@@ -6154,7 +6178,7 @@ Compiler::compileFragmentBody(const FragmentBodyRequest &request) {
                   /*recordOps=*/true);
   return emitter.compileFragment(*request.body, request.parameters, request.use,
                                  request.ownerFields, request.capFieldNames,
-                                 request.condition, request.spine);
+                                 request.spine, request.stepwise);
 }
 
 std::expected<Compiler::ReachedCells, std::string>
