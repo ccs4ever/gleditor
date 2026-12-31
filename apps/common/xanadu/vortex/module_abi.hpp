@@ -655,6 +655,7 @@ using CallableHandle  = OpaqueHandle<struct CallableTag>;
 using StreamHandle    = OpaqueHandle<struct StreamTag>;
 using ViewHandle      = OpaqueHandle<struct ViewTag>;
 using CellHandle      = OpaqueHandle<struct CellTag>;
+using LazyHandle      = OpaqueHandle<struct LazyTag>;
 
 // -- Values (§7.3) -----------------------------------------------------------
 
@@ -668,7 +669,8 @@ enum class ValueClass : std::uint8_t {
   Reference,
   Stream,
   Callable,
-  View
+  View,
+  Lazy
 };
 /// No value. False, zero, empty text and an empty stream are not Absent.
 struct Absent {
@@ -682,10 +684,15 @@ struct TextRef {
 struct Reference {
   CellHandle target;
 };
-using Value = std::variant<Absent, std::int64_t, double, bool, TextRef,
-                           Reference, StreamHandle, CallableHandle, ViewHandle>;
+/// A LazyHandle is a value that is not evaluated yet (ext.lazy): a part of an
+/// answer the caller asked for with AnswerEvaluation::Lazy. Context::force and
+/// forceDeep evaluate it. It is valid as long as a Reference in the same answer
+/// would be.
+using Value =
+    std::variant<Absent, std::int64_t, double, bool, TextRef, Reference,
+                 StreamHandle, CallableHandle, ViewHandle, LazyHandle>;
 static_assert(std::variant_size_v<Value> ==
-              static_cast<std::size_t>(ValueClass::View) + 1);
+              static_cast<std::size_t>(ValueClass::Lazy) + 1);
 
 [[nodiscard]] constexpr ValueClass classOf(const Value &value) noexcept {
   return static_cast<ValueClass>(value.index());
@@ -704,8 +711,8 @@ public:
   [[nodiscard]] const Value &view() const noexcept;
   /// The value in @p target (§7.3's table): scalars, text and Absent by
   /// value; a Reference only between contexts of one ContextBase and never
-  /// for a cell either arena holds its own copy of (NonPortable); a stream
-  /// or callable handle is InvalidHandle and a view NonPortable.
+  /// for a cell either arena holds its own copy of (NonPortable); a stream,
+  /// callable or lazy handle is InvalidHandle and a view NonPortable.
   [[nodiscard]] Result<OwnedValue> copyFor(Context &target) const noexcept;
 
 private:
@@ -849,12 +856,27 @@ struct NamedArg {
 struct Unbound {};
 using QueryArgument = std::variant<Value, Unbound>;
 
+/// How much of its answer a call evaluates (ext.lazy, extensions §18.8).
+enum class AnswerEvaluation : std::uint8_t {
+  /// All of it, up to vortex.lazy.max_deep_nodes: the answer holds no lazy
+  /// value.
+  Full,
+  /// Its outermost layer. A part that is not evaluated yet is a LazyHandle. A
+  /// callee that makes no lazy values answers as it does under Full.
+  Lazy,
+};
+
+/// A LazyHandle among the actuals goes to the callee as it is where the callee
+/// reads that formal lazily, and is evaluated in full first where it does not,
+/// under this call's budget. So does a Reference to a term that has a part not
+/// evaluated yet.
 struct CallRequest {
   CallableHandle callee; ///< from `bind` or `createCallable`
   std::span<const Value> positional;
   std::span<const NamedArg> named;
   BudgetLimit budget;
   std::stop_token cancellation;
+  AnswerEvaluation answer{AnswerEvaluation::Full};
 };
 /// A GraphEntry export of @p instance: run to its Halt, its output slots'
 /// cells the items of the stream it returns (§7.6).
@@ -898,6 +920,16 @@ struct Invocation {
 struct PullOptions {
   BudgetLimit budget;
   std::stop_token cancellation;
+};
+struct ForceOptions {
+  BudgetLimit budget;
+  std::stop_token cancellation;
+};
+/// A compound term taken apart: its functor and its arguments in order. An
+/// argument is a Reference, or a LazyHandle where it is not evaluated yet.
+struct Term {
+  std::string functor;
+  std::vector<OwnedValue> arguments;
 };
 /// One value for a generator or a frame result; for a query, one value per
 /// Unbound argument, in argument order. A Reference in it lives until the
@@ -1061,7 +1093,29 @@ public:
   /// Registry-only. Prolog text for a term; a cyclic term is
   /// Refused{CyclicTerm}.
   [[nodiscard]] Result<std::string> renderTerm(CellHandle cell) const noexcept;
+  /// Registry-only. A list cell is the term `.` of its head and its tail, and
+  /// the end of a list, structural nil, is `[]` with no argument; so a caller
+  /// walks a list by reading a cell and forcing its tail. Any other cell with
+  /// no argument is a leaf, which `read` answers: Refused{WrongValueClass}, as
+  /// a value that is not evaluated yet is. An unbound variable is
+  /// Refused{UnboundVariable}. The arguments live as long as @p cell.
+  [[nodiscard]] Result<Term> readTerm(CellHandle cell) noexcept;
   [[nodiscard]] Result<OwnedValue> copyValue(const Value &value) noexcept;
+
+  // -- lazy values (ext.lazy, extensions §18.8) -----------------------------
+  /// Evaluates @p value, a LazyHandle or a Reference, to its outermost layer,
+  /// under a budget as a call has: Returned with a Reference to what it came to
+  /// (a LazyHandle for a part of a term, once readTerm takes it apart), or
+  /// several for a value that is a stream of them. A body that fails is
+  /// Failed{NoSolution}. The value is kept, so a second force runs nothing,
+  /// until the entry it was forced under is rolled back. It runs on the
+  /// innermost entry, whose end also ends the Reference.
+  [[nodiscard]] Invocation force(const Value &value,
+                                 const ForceOptions &options) noexcept;
+  /// The same, then every part of it, up to vortex.lazy.max_deep_nodes, which
+  /// an endless value meets as a Budget fault.
+  [[nodiscard]] Invocation forceDeep(const Value &value,
+                                     const ForceOptions &options) noexcept;
 
   /// Releases any handle this context issued; a second release is
   /// InvalidHandle and never a crash. A StreamHandle is closed with Abandon,
@@ -1091,6 +1145,8 @@ private:
     return handle.bits_;
   }
   Result<void> releaseBits(std::uint64_t bits, std::uint8_t kind) noexcept;
+  Invocation forceValue(const Value &value, const ForceOptions &options,
+                        bool deep) noexcept;
 
   std::shared_ptr<Impl> impl_;
 };
@@ -1106,6 +1162,7 @@ enum class HandleKind : std::uint8_t {
   Stream,
   View,
   Cell,
+  Lazy,
 };
 
 template <class Tag> constexpr std::uint8_t Context::kindOf() noexcept {
@@ -1124,6 +1181,8 @@ template <class Tag> constexpr std::uint8_t Context::kindOf() noexcept {
     return static_cast<std::uint8_t>(K::Stream);
   else if constexpr (std::is_same_v<Tag, ViewTag>)
     return static_cast<std::uint8_t>(K::View);
+  else if constexpr (std::is_same_v<Tag, LazyTag>)
+    return static_cast<std::uint8_t>(K::Lazy);
   else
     return static_cast<std::uint8_t>(K::Cell);
 }
