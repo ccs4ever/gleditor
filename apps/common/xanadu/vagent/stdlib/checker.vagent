@@ -273,7 +273,6 @@ agent AstChecker {
   // over the resolved stream. check_product_text keeps the
   // serialization on the agent record for audit.
   def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
     let t := zz.text_of(c)
     let acc := check_stream(t, 0, str_len(t), "", 0)
     let cell := zz.make_cell(acc ++ "")
@@ -1245,6 +1244,21 @@ agent AstChecker {
     }
   }
 
+  // The parts of a pattern from cur on: `...p` stands for a list of type
+  // rest, every other part for a value of type each.
+  def r1_bind_parts(cur: Cell, each: Str, rest: Str, env: Cell, st: Cell,
+                    im: Int): Cell {
+    let spread := if zz.text_of(cur) == "unary" & r1_tag(cur) == "..." then 1
+                  else 0
+    let bound := if spread == 0 then r1_bind_pattern(cur, each, env, st, im)
+                 else if zz.follow(cur, "d.grab") then
+                   r1_bind_pattern(zz.follow(cur, "d.grab"), rest, env, st, im)
+                 else env
+    if zz.follow(cur, "d.step") then
+      r1_bind_parts(zz.follow(cur, "d.step"), each, rest, bound, st, im)
+    else bound
+  }
+
   def r1_bind_pattern(pat: Cell, tt: Str, env: Cell, st: Cell, im: Int): Cell {
     let pk := zz.text_of(pat)
     let ptag := r1_tag(pat)
@@ -1256,6 +1270,15 @@ agent AstChecker {
       if zz.follow(pat, "d.grab") then
         r1_bind_tuple(zz.follow(pat, "d.grab"), r1_strip_wrap(tt, "Tuple<"),
                       env, st, im)
+      else env
+    } else if pk == ("pattern.tuple" | "pattern.list" | "pattern.record") then {
+      r1_set_type(pat, tt)
+      let items := if pk == "pattern.list" & r1_starts_with(tt, "List<") then 1
+                   else 0
+      if zz.follow(pat, "d.grab") then
+        r1_bind_parts(zz.follow(pat, "d.grab"),
+                      if items == 1 then r1_strip_wrap(tt, "List<") else "Cell",
+                      if items == 1 then tt else "List<Cell>", env, st, im)
       else env
     } else if pk == "ident" then {
       if ptag == ("_" | "") then {
@@ -1572,6 +1595,25 @@ agent AstChecker {
     }
   }
 
+  // Instructions are cells, so every one of these writes.
+  def r1_check_opcode_builtin(name: Str, a1: Str, argc: Int, st: Cell): Str {
+    r1_set_impure(st)
+    match name with {
+      "mint" => if argc == 1 & r1_compat_or_cell(a1, "Str") then "Cell"
+                else r1_err(st, "vx.mint expects (Str)")
+      "cell" => if argc == 1 then "Cell"
+                else r1_err(st, "vx.cell expects 1 arg")
+      "float_of" => if argc == 1 & r1_compat_or_cell(a1, "Str") then "Float"
+                    else r1_err(st, "vx.float_of expects (Str)")
+      "home" => if argc == 0 then "Cell"
+                else r1_err(st, "vx.home takes 0 args")
+      _ => if name == ("input" | "output" | "next") then {
+             if argc == 2 then "()"
+             else r1_err(st, "vx." ++ name ++ " expects 2 args")
+           } else r1_err(st, "unknown std:opcode builtin '" ++ name ++ "'")
+    }
+  }
+
   def r1_check_map_builtin(name: Str, a1: Str, a2: Str, a3: Str, argc: Int,
                            st: Cell): Str {
     match name with {
@@ -1597,6 +1639,8 @@ agent AstChecker {
                               argc: Int, st: Cell, im: Int): Str {
     if qual == ("zz" | "std:zigzag") then {
       r1_check_zz_builtin(method, a1, a2, a3, argc, st)
+    } else if qual == ("vx" | "std:opcode") then {
+      r1_check_opcode_builtin(method, a1, argc, st)
     } else if qual == "std:meta" then {
       r1_check_meta_builtin(method, a1, argc, st, im)
     } else if qual == "std:map" then {
@@ -1646,8 +1690,8 @@ agent AstChecker {
 
   def r1_is_known_qual(q: Str) {
     q == ("zz" | "std:zigzag" | "std:meta" | "std:map" | "std:goal" |
-          "std:agent" | "std:hypertime" | "Clock" | "Schedules" |
-          "Logging" | "Accepts")
+          "std:agent" | "std:hypertime" | "std:opcode" | "vx" | "Clock" |
+          "Schedules" | "Logging" | "Accepts")
   }
 
   // A get whose key has no entry fails, so get yields the value type; has
@@ -1685,6 +1729,47 @@ agent AstChecker {
               else r1_check_meta_builtin(name, a1, argc, st, im)
     if mt != "" | r1_has_err(st) then mt
     else r1_err(st, "unknown method/function '" ++ name ++ "'")
+  }
+
+  // The def `name` of the program this body belongs to. Each entry of the table
+  // holds the result type on +d.values and the parameters' types along
+  // +d.grab.
+  def r1_def_named(entry: Cell, name: Str): Cell {
+    if zz.text_of(entry) == name then entry
+    else r1_def_named(zz.follow(entry, "d.step"), name)
+  }
+
+  // Why the arguments from arg on do not fit the parameters from param on;
+  // fails when they fit.
+  def r1_misfit(param: Cell, arg: Cell, name: Str): Str {
+    if r1_compat_or_cell(r1_node_type(arg),
+                         r1_norm_type(zz.text_of(param))) then
+      r1_misfit(zz.follow(param, "d.step"), zz.follow(arg, "d.step"), name)
+    else "'" ++ name ++ "' expects " ++ zz.text_of(param) ++ ", got " ++
+         r1_node_type(arg)
+  }
+
+  // Whether the ranks from a and from b have as many cells.
+  def r1_as_many(a: Cell, b: Cell): () {
+    if zz.follow(a, "d.step") then
+      r1_as_many(zz.follow(a, "d.step"), zz.follow(b, "d.step"))
+    else not zz.follow(b, "d.step")
+  }
+
+  // A call of a sibling def. What it does is not known here, so it may write.
+  def r1_check_def_call(def_: Cell, callee: Cell, st: Cell): Str {
+    let name := zz.text_of(def_)
+    r1_set_impure(st)
+    if not (if zz.follow(def_, "d.grab") then
+              r1_as_many(zz.follow(def_, "d.grab"), zz.follow(callee, "d.step"))
+            else not zz.follow(callee, "d.step")) then
+      r1_err(st, "'" ++ name ++ "' takes another number of arguments")
+    else {
+      let why := r1_misfit(zz.follow(def_, "d.grab"),
+                           zz.follow(callee, "d.step"), name) | ""
+      if why != "" then r1_err(st, why)
+      else r1_norm_type(zz.text_of(zz.follow(def_, "d.values")))
+    }
   }
 
   // The argument count, or -1 when an argument fails to type.
@@ -1740,7 +1825,11 @@ agent AstChecker {
             }
           }
         } else {
-          let res := r1_check_unqualified_call(r1_tag(callee), a1, a2, a3, argc, st, im)
+          let res := r1_check_def_call(
+                       r1_def_named(zz.follow(st, "d.values"), r1_tag(callee)),
+                       callee, st) |
+                     r1_check_unqualified_call(r1_tag(callee), a1, a2, a3, argc,
+                                               st, im)
           r1_set_type(callee, res)
           r1_set_type(node, res)
         }
@@ -1806,7 +1895,9 @@ agent AstChecker {
   // Entry point for R1 AST checking:
   // st carries: +d.name -> err_cell, +d.grab -> pure_cell ("1"/"0"),
   // +d.step -> closed_cell ("1"/"0"), +d.spin -> cap_count_cell (Int),
-  // +d.vars -> arity_cell (Int). import_meta is 1 when the program
+  // +d.vars -> arity_cell (Int), +d.values -> the first def the body may call,
+  // where the root names a table. The root's record "declared" is the result
+  // type its def names. import_meta is 1 when the program
   // imports std:meta, 0 otherwise.
   // Returns a report cell: text "ok"/"err", +d.name -> result_type or err,
   // +d.values -> pure (1/0), +d.grab -> closed (1/0), +d.step -> arity (Int).
@@ -1823,6 +1914,8 @@ agent AstChecker {
     r1_link(st, "d.step", closed_c)
     r1_link(st, "d.spin", cap_c)
     r1_link(st, "d.vars", arity_c)
+    if r1_find_var(root, "defs") then
+      r1_link(st, "d.values", zz.follow(r1_find_var(root, "defs"), "d.step"))
     let nil_env := r1_mk("__env_nil__")
     let env := if has_params == 1 then {
       r1_bind_param_chain(zz.follow(params_node, "d.grab") | params_node,
@@ -1832,6 +1925,14 @@ agent AstChecker {
     }
     let res_t := if r1_has_err(st) then ""
                  else r1_infer(root, env, st, import_meta)
+    let declared := r1_norm_type(zz.text_of(r1_find_var(root, "declared"))) | ""
+    if declared != "" & res_t != "" then {
+      if not r1_place_accepts(res_t, declared) then {
+        let e := r1_err(st, "the body gives " ++ res_t ++ " where " ++
+                            declared ++ " is declared")
+        ()
+      }
+    }
     let msg := zz.text_of(err_c)
     if msg != "" | res_t == "" then {
       let rep := r1_mk("err")

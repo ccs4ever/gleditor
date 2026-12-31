@@ -12,10 +12,6 @@ event StageCompleted { stage: Str, product: Cell }
 
 agent AstExpander {
   var error_msg: Str := ""
-  var expanded_count: Int := 0
-  var static_nodes_count: Int := 0
-  var splice_nodes_count: Int := 0
-  var cells_paths_count: Int := 0
   var expand_product_text: Str := ""
 
   def is_static_node(kind: Str) { kind == "static" }
@@ -44,8 +40,6 @@ agent AstExpander {
   }
 
   def desugar_cells_path(path_str: Str): Str {
-    cells_paths_count := cells_paths_count + 1
-    expanded_count := expanded_count + 1
     if path_str == "" then {
       "d.values"
     } else {
@@ -61,27 +55,6 @@ agent AstExpander {
   // in the AST, so the arm could never match; only "call" peels today.
   def can_peel_splice(operand_kind: Str) {
     operand_kind == "call"
-  }
-
-  def record_static_eval(): Int {
-    static_nodes_count := static_nodes_count + 1
-    expanded_count := expanded_count + 1
-    static_nodes_count
-  }
-
-  def record_splice_eval(): Int {
-    splice_nodes_count := splice_nodes_count + 1
-    expanded_count := expanded_count + 1
-    splice_nodes_count
-  }
-
-  def reset(): Int {
-    error_msg := ""
-    expanded_count := 0
-    static_nodes_count := 0
-    splice_nodes_count := 0
-    cells_paths_count := 0
-    0
   }
 
   // -------------------------------------------------------------------------
@@ -195,7 +168,6 @@ agent AstExpander {
   // pairs and pass everything else through. expand_product_text keeps
   // the serialization on the agent record for audit.
   def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
     let t := zz.text_of(c)
     let acc := expand_stream(t, 0, str_len(t), "")
     let cell := zz.make_cell(acc ++ "")

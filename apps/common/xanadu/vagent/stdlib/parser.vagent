@@ -12,21 +12,14 @@ event StageCompleted { stage: Str, product: Cell }
 
 agent AstParser {
   var error_msg: Str := ""
-  var cur_pos: Int := 0
-  var parsed_decl_count: Int := 0
-  var parsed_stmt_count: Int := 0
-  var parsed_expr_count: Int := 0
   var parse_product_text: Str := ""
 
-  // Canonical charsets, held once per §3 rule 3 and named to match
-  // lexer.vagent's DIGITS/IDENT_PART_CHARS. WHITESPACE_CHARS includes
-  // `\n` — the lexer excludes it because newline is its own token for
-  // line tracking, but the parser's skip set consumes it. Agent fields
-  // can't cross modules, so the shared sets are defined per-agent at
-  // the canonical values; is_alpha/scan_identifier stay inline
-  // (single-use).
-  var WHITESPACE_CHARS: Str := " \t\n\u{0d}"
-  var DIGITS: Str := "0123456789"
+  // Canonical charsets, written once per §3 rule 3. whitespace_chars() includes
+  // `\n`: the lexer excludes it because newline is its own token for line
+  // tracking, but the parser's skip set consumes it. is_alpha/scan_identifier
+  // stay inline (single-use).
+  def whitespace_chars(): Str { " \t\n\u{0d}" }
+  def digits(): Str { "0123456789" }
 
   // -------------------------------------------------------------------------
   // Lexical & Character Scanners (using std:goal VIcon Scanning)
@@ -39,11 +32,11 @@ agent AstParser {
   // was dead — `res` can only be > 0 when the scan succeeded,
   // so `c ? is_space()` in condition position already gates correctly.
   def is_space(): Int {
-    any(WHITESPACE_CHARS)
+    any(whitespace_chars())
   }
 
   def is_digit(): Int {
-    any(DIGITS)
+    any(digits())
   }
 
   def is_alpha(): Int {
@@ -51,7 +44,7 @@ agent AstParser {
   }
 
   def scan_whitespace(src: Str): Str {
-    src ? (tab(many(WHITESPACE_CHARS)) | "")
+    src ? (tab(many(whitespace_chars())) | "")
   }
 
   def scan_identifier(src: Str): Str {
@@ -59,13 +52,13 @@ agent AstParser {
   }
 
   def scan_digits(src: Str): Str {
-    src ? (tab(many(DIGITS)) | "")
+    src ? (tab(many(digits())) | "")
   }
 
   def skip_whitespace(src: Str, pos: Int, len: Int): Int {
     if pos >= len then pos else {
       let rest := str_slice(src, pos, len)
-      let sp := rest ? (tab(many(WHITESPACE_CHARS)) | "")
+      let sp := rest ? (tab(many(whitespace_chars())) | "")
       pos + str_len(sp)
     }
   }
@@ -230,30 +223,6 @@ agent AstParser {
              "CloseBrace" | "OpenParen" | "OpenBracket" | "OpenBrace" |
              "FatArrow" | "DoubleQuestion" | "QuestionDot" | "DotDot" |
              "Ellipsis" | "RevAssign" | "Bang" | "Newline")
-  }
-
-  def record_parsed_decl(): Int {
-    parsed_decl_count := parsed_decl_count + 1
-    parsed_decl_count
-  }
-
-  def record_parsed_stmt(): Int {
-    parsed_stmt_count := parsed_stmt_count + 1
-    parsed_stmt_count
-  }
-
-  def record_parsed_expr(): Int {
-    parsed_expr_count := parsed_expr_count + 1
-    parsed_expr_count
-  }
-
-  def reset(): Int {
-    error_msg := ""
-    cur_pos := 0
-    parsed_decl_count := 0
-    parsed_stmt_count := 0
-    parsed_expr_count := 0
-    0
   }
 
   // -------------------------------------------------------------------------
@@ -552,7 +521,6 @@ agent AstParser {
   // stream and emit the decl-level product. parse_product_text keeps
   // the serialization on the agent record for audit.
   def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
     let t := zz.text_of(c)
     let acc := parse_stream(t, 0, str_len(t), "", 0)
     let cell := zz.make_cell(acc ++ "")

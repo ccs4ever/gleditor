@@ -17,12 +17,13 @@ agent Lexer {
   var cur_col: Int := 1
   var lex_product_text: Str := ""
 
-  // Canonical charsets (stdlib-plan §3 rule 3): each reused set is data
-  // held once; single-use sets stay inline literals in the is_* defs.
-  var IDENT_PART_CHARS: Str :=
+  // Canonical charsets (stdlib-plan §3 rule 3): each reused set is written
+  // once; single-use sets stay inline literals in the is_* defs.
+  def ident_part_chars(): Str {
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
-  var DIGITS: Str := "0123456789"
-  var HEX_DIGITS: Str := "0123456789abcdefABCDEF"
+  }
+  def digits(): Str { "0123456789" }
+  def hex_digits(): Str { "0123456789abcdefABCDEF" }
 
   // Ambient scan fragments: no subject param — `s ? is_x()` attaches
   // the frame at the composition site; a bare call fails closed.
@@ -31,13 +32,13 @@ agent Lexer {
   def is_ident_start(): Int {
     any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
   }
-  def is_ident_part(): Int { any(IDENT_PART_CHARS) }
-  def is_digit(): Int { any(DIGITS) }
-  def is_hex_digit(): Int { any(HEX_DIGITS) }
+  def is_ident_part(): Int { any(ident_part_chars()) }
+  def is_digit(): Int { any(digits()) }
+  def is_hex_digit(): Int { any(hex_digits()) }
 
   // reserved — awaiting 5.2 dispatch
   def scan_hex_digits(src: Str): Str {
-    src ? (tab(many(HEX_DIGITS)) | "")
+    src ? (tab(many(hex_digits())) | "")
   }
 
   // Scan decimal digits (with `_` separators between digits) from `i`.
@@ -46,7 +47,7 @@ agent Lexer {
       n
     } else {
       let tail := str_slice(s, i, n)
-      let seg := tail ? (tab(many(DIGITS)) | "")
+      let seg := tail ? (tab(many(digits())) | "")
       let rlen := str_len(seg)
       if rlen == 0 then {
         i
@@ -75,7 +76,7 @@ agent Lexer {
       n
     } else {
       let tail := str_slice(s, i, n)
-      let seg := tail ? (tab(many(HEX_DIGITS)) | "")
+      let seg := tail ? (tab(many(hex_digits())) | "")
       let rlen := str_len(seg)
       if rlen == 0 then {
         i
@@ -137,7 +138,7 @@ agent Lexer {
       i
     } else {
       let tail := str_slice(s, i, n)
-      let suf := tail ? (tab(many(IDENT_PART_CHARS)) | "")
+      let suf := tail ? (tab(many(ident_part_chars())) | "")
       if is_duration_suffix(suf) then {
         i + str_len(suf)
       } else {
@@ -217,7 +218,7 @@ agent Lexer {
     } else if str_len(rest) >= 2 then {
       if str_slice(rest, 1, 2) ? is_ident_start() then {
         let tail := str_slice(rest, 1, str_len(rest))
-        "?" ++ (tail ? (tab(many(IDENT_PART_CHARS)) | ""))
+        "?" ++ (tail ? (tab(many(ident_part_chars())) | ""))
       } else {
         "?"
       }
@@ -238,7 +239,7 @@ agent Lexer {
     if str_len(rest) >= 2 then {
       if str_slice(rest, 1, 2) ? is_ident_part() then {
         let tail := str_slice(rest, 1, str_len(rest))
-        "@" ++ (tail ? (tab(many(IDENT_PART_CHARS)) | ""))
+        "@" ++ (tail ? (tab(many(ident_part_chars())) | ""))
       } else {
         "@"
       }
@@ -320,7 +321,7 @@ agent Lexer {
       if c == "\n" then {
         "Newline"
       } else if c ? is_ident_start() then {
-        let id := rest ? (tab(many(IDENT_PART_CHARS)) | "")
+        let id := rest ? (tab(many(ident_part_chars())) | "")
         if is_keyword(id) then "Keyword" else "Identifier"
       } else if c ? is_digit() then {
         number_kind(scan_number(rest))
@@ -376,7 +377,7 @@ agent Lexer {
       } else if c == "\"" then {
         string_literal_text(rest)
       } else if c ? is_ident_start() then {
-        rest ? (tab(many(IDENT_PART_CHARS)) | "")
+        rest ? (tab(many(ident_part_chars())) | "")
       } else if c ? is_digit() then {
         scan_number(rest)
       } else {
@@ -456,7 +457,6 @@ agent Lexer {
   // lex_product_text keeps the serialized stream on the agent record
   // so a driver can audit what the stage produced.
   def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
     let r := lex_all(c)
     r
   }

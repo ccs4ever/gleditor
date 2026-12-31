@@ -2370,6 +2370,16 @@ its own `let` first.
     (`b694ce93`) and `p16.cpp` (Wave 5) scoping relocation harvesting to the agent subgraph,
     `inlang_emitter.cpp` simplifies its RAII guard to `ScopedEmitterCursorCleanup` (unconditional
     transient `d.cursors` disposal without arena-wide `markedRelocationSlots` stripping).
+  - **Rewrite as plain defs:** `expr_emitter.vagent` was an agent whose defs passed their results
+    through agent variables, which the emitter itself had no code for. It is now one def per node
+    kind, written backwards from what follows: `lower(n, cx, env, f, out, k)` gives the entry of the
+    code that puts `n`'s value in `out` and goes on to `k`, with `f` as the place a failure goes. It
+    makes instructions with `std:opcode` (`mint`, `input`, `output`, `next`, `cell`, `home`,
+    `float_of`), qualified functions of the host. A condition that only reads branches directly and
+    opens no alternative. `compileInlangProgram` compiles every def of a `programCells` tree, its
+    calls between defs included, and `installInlangStage` puts what came of it in the place of the
+    stage C++ compiled. The emitter compiled by itself compiles itself to the same code
+    (`tests/xuzz/vagent_inlang_program_test.cpp`).
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted

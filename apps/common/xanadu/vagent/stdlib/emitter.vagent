@@ -420,7 +420,6 @@ agent AstEmitter {
   // opcode records. emit_product_text keeps the serialization on the
   // agent record for audit.
   def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
     let t := zz.text_of(c)
     let acc := emit_stream(t, 0, str_len(t), "", "")
     let cell := zz.make_cell(acc ++ "")

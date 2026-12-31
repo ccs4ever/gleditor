@@ -389,7 +389,6 @@ agent FragmentAssembler {
   // assemble_product_text keeps the serialization on the agent record
   // for audit.
   def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
     let t := zz.text_of(c)
     let acc := frag_stream(t, 0, str_len(t), "", 0, 0, "", -1, "")
     let cell := zz.make_cell(acc ++ "")

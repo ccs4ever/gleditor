@@ -1,0 +1,163 @@
+#include "common/xanadu/vagent/inlang_program.hpp"
+
+#include <algorithm>
+#include <format>
+#include <optional>
+
+#include "common/xanadu/vagent/inlang_checker.hpp"
+#include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/dim_vector.hpp"
+
+namespace xanadu::vagent {
+
+namespace {
+
+using zigzag::ArenaManifold;
+using zigzag::CellRef;
+using zigzag::DimRef;
+using zigzag::Posward;
+using zigzag::vortex::VortexCore;
+
+struct DefTree {
+  std::optional<CellRef> body;
+  std::optional<CellRef> params; ///< the parameter rank the stages read
+  bool declared{false};          ///< the def names its result type
+  bool refused{false};
+};
+
+std::string textAlong(const ArenaManifold &arena, const CellRef cell,
+                      const DimRef dim) {
+  const auto held = arena.linked(cell, dim, Posward);
+  return held ? std::string{arena.textOf(*held)} : std::string{};
+}
+
+std::vector<CellRef> childrenOf(const ArenaManifold &arena,
+                                const VortexCore &core, const CellRef node) {
+  const auto &dims = core.dims();
+  std::vector<CellRef> cells;
+  if (const auto first = arena.linked(node, dims.grab, Posward))
+    for (const auto cell : zigzag::rank(arena, *first, dims.step))
+      cells.push_back(cell);
+  return cells;
+}
+
+/// The first name under @p node that the checker marked as taken from outside.
+std::string outsideName(ArenaManifold &arena, VortexCore &core,
+                        const CellRef node) {
+  if (varsRecord(arena, core, node, "capture", false))
+    return textAlong(arena, node, core.dims().name);
+  for (const auto child : childrenOf(arena, core, node))
+    if (auto name = outsideName(arena, core, child); !name.empty()) return name;
+  return {};
+}
+
+} // namespace
+
+InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
+                                   zigzag::vortex::VortexVM &vm,
+                                   MetaRuntime &meta,
+                                   const std::string_view label,
+                                   const CellRef program) {
+  const auto &dims = core.dims();
+  InlangProgram made;
+  std::vector<DefTree> trees;
+  bool importsMeta = false;
+  for (const auto top : childrenOf(arena, core, program)) {
+    const auto kind = arena.textOf(top);
+    if (kind == "import")
+      importsMeta |= textAlong(arena, top, dims.name) == "std:meta";
+    if (kind != "decl.agent") continue;
+    for (const auto member : childrenOf(arena, core, top)) {
+      if (arena.textOf(member) != "decl.fn") continue;
+      DefTree tree;
+      InlangDef def{.name       = textAlong(arena, member, dims.name),
+                    .parameters = {},
+                    .result     = textAlong(arena, member, dims.values),
+                    .head       = arena.makeCell()};
+      tree.declared = !def.result.empty();
+      // What an undeclared result is comes from its body, below.
+      if (!tree.declared) def.result = "Cell";
+      std::optional<CellRef> last;
+      for (const auto child : childrenOf(arena, core, member)) {
+        const auto childKind = arena.textOf(child);
+        if (childKind == "contract") continue;
+        if (childKind != "param") {
+          tree.body = child;
+          continue;
+        }
+        const auto type = textAlong(arena, child, dims.values);
+        const auto cell = arena.makeCell(textAlong(arena, child, dims.name));
+        zigzag::expectWritten(
+            arena.link(cell, dims.values, Posward, arena.makeCell(type)));
+        if (last)
+          zigzag::expectWritten(arena.link(*last, dims.step, Posward, cell));
+        else
+          tree.params = cell;
+        last = cell;
+        def.parameters.push_back(type);
+      }
+      if (!tree.body) continue; // a native signature
+      if (std::ranges::contains(made.defs, def.name, &InlangDef::name)) {
+        made.errors.push_back(std::format("{}: defined twice", def.name));
+        continue;
+      }
+      made.defs.push_back(std::move(def));
+      trees.push_back(tree);
+    }
+  }
+
+  const auto table = inlangDefTable(arena, core, made.defs);
+  std::vector<CellRef> entries;
+  for (const auto entry : zigzag::rankAfter(arena, table, dims.step))
+    entries.push_back(entry);
+  const auto refuse = [&](const std::size_t i, const std::string &why) {
+    trees[i].refused = true;
+    made.errors.push_back(std::format("{}: {}", made.defs[i].name, why));
+  };
+  const auto check = [&](const std::size_t i) {
+    auto &def       = made.defs[i];
+    const auto body = *trees[i].body;
+    // The checker writes what it finds on the tree, so a tree it has been
+    // through needs it no more.
+    if (!varsRecord(arena, core, body, "result_type", false)) {
+      nameInlangDefs(arena, core, body, table);
+      if (trees[i].declared)
+        if (const auto record = varsRecord(arena, core, body, "declared", true))
+          zigzag::expectWritten(arena.link(*record, dims.values, Posward,
+                                           arena.makeCell(def.result)));
+      const auto checked = runInlangChecker(arena, core, vm, meta, body,
+                                            trees[i].params, importsMeta);
+      if (!checked.ok) return refuse(i, checked.error);
+    }
+    if (const auto name = outsideName(arena, core, body); !name.empty())
+      return refuse(i, std::format("'{}' is neither its own nor a def", name));
+    if (trees[i].declared) return;
+    const auto found = varsRecord(arena, core, body, "result_type", false);
+    const auto gives = found ? textAlong(arena, *found, dims.values) : "";
+    // A body that never gives a value keeps the type any place accepts.
+    if (gives.empty() || gives == "<bottom>") return;
+    def.result = gives;
+    if (const auto type = arena.linked(entries[i], dims.values, Posward))
+      zigzag::expectWritten(arena.setText(*type, def.result));
+  };
+  // A call needs its callee's result type, so bodies that must be read for one
+  // come first.
+  for (std::size_t i = 0; i < trees.size(); ++i)
+    if (!trees[i].declared) check(i);
+  for (std::size_t i = 0; i < trees.size(); ++i)
+    if (trees[i].declared) check(i);
+
+  for (std::size_t i = 0; i < trees.size(); ++i) {
+    if (trees[i].refused) continue;
+    const auto &def = made.defs[i];
+    nameInlangDefs(arena, core, *trees[i].body, table);
+    const auto emitted = runInlangEmitter(
+        arena, core, vm, meta, std::format("{}:{}", label, def.name),
+        *trees[i].body, trees[i].params, def.head);
+    if (!emitted.ok) refuse(i, emitted.error);
+  }
+  return made;
+}
+
+} // namespace xanadu::vagent

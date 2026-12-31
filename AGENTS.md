@@ -85,9 +85,11 @@ and [docs/testing.md](docs/testing.md).
   stored by name on the agent's shared vars record. Two defs reusing a name corrupt each other, and
   `vagent check` does not notice; give each def its own prefix. Plain `let`s (no meta call) are
   per-frame.
-- `VagentExecutorTest.StdMetaExprEmitter*` drives `stdlib/expr_emitter.vagent`, which the tests read
-  from disk at run time: emitter edits need no rebuild. The whole suite runs in about a minute — if
-  it takes far longer, something has gone quadratic in `MetaRuntime`.
+- `VAgentInlangParityTest.*` runs the same sources through the C++ compiler and through
+  `stdlib/checker.vagent` and `stdlib/expr_emitter.vagent`, which the tests read from disk at run
+  time: edits to those two need no rebuild. They are defs that take and return values, and they
+  compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
+  when an edit uses something they cannot compile.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
   site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
   (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks
