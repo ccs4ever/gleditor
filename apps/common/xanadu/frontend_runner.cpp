@@ -2,6 +2,7 @@
 
 #include <format>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -15,6 +16,7 @@
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 #include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vlace/run_vm.hpp"
 #include "common/xanadu/vlace/types.hpp"
 #include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
@@ -198,10 +200,16 @@ using LaceCells = std::unordered_map<CellRef, CellRef>;
 
 CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
                         vlace::ValuePtr raw, LaceCells &seen,
-                        std::size_t depth = 0) {
+                        std::size_t depth = 0);
+
+/// Copies out one constructor, or a value that is none. Its last argument is
+/// not copied but left in @p rest, with the record that waits for it in
+/// @p last, for the caller to go on with.
+CellRef materializeLayer(ResultBuilder &builder, vlace::Compiler &compiler,
+                         vlace::ValuePtr raw, LaceCells &seen,
+                         const std::size_t depth, vlace::ValuePtr &rest,
+                         std::optional<CellRef> &last) {
   builder.arena().consumeWork();
-  if (depth >= 512)
-    throw std::runtime_error("Vlace result nesting budget exhausted");
   auto forced = compiler.forceValue(std::move(raw));
   if (!forced) throw std::runtime_error(forced.error().detail);
   const auto &v = *forced;
@@ -239,6 +247,11 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
     for (const auto &arg : v->args) {
       auto record = builder.arena().makeCell();
       builder.link(tail, builder.arguments(), record);
+      if (&arg == &v->args.back()) {
+        rest = arg;
+        last = record;
+        break;
+      }
       builder.linkValue(
           record, materializeLace(builder, compiler, arg, seen, depth + 1));
       tail = record;
@@ -249,6 +262,39 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
     throw std::runtime_error(
         "Function or native value is not a portable result");
   }
+}
+
+/// Copies a value out, evaluating what it holds. A constructor's last argument
+/// is the next turn of a loop, not a level of nesting: a list's tail is one, so
+/// the job's cycles and cells bound how long a list may be, and only what
+/// nests in the other arguments counts against the depth.
+CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
+                        vlace::ValuePtr raw, LaceCells &seen,
+                        const std::size_t depth) {
+  if (depth >= 512)
+    throw std::runtime_error("Vlace result nesting budget exhausted");
+  // Each record that waits, and the copy it waits for. They are linked last to
+  // first, as returning from a call for each would, so the cells of a result
+  // are numbered in one order however long it is.
+  std::vector<std::pair<CellRef, CellRef>> waiting;
+  std::optional<CellRef> first;
+  std::optional<CellRef> record;
+  while (raw) {
+    vlace::ValuePtr rest;
+    std::optional<CellRef> last;
+    const CellRef made = materializeLayer(builder, compiler, std::move(raw),
+                                          seen, depth, rest, last);
+    if (record)
+      waiting.emplace_back(*record, made);
+    else
+      first = made;
+    record = last;
+    raw    = std::move(rest);
+  }
+  if (!first) throw std::runtime_error("Empty Vlace result");
+  for (const auto &[from, to] : waiting | std::views::reverse)
+    builder.linkValue(from, to);
+  return *first;
 }
 
 class VplRoute final : public mesh::SourceFrontend {
@@ -393,14 +439,24 @@ public:
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<vlace::Lexer>(source, limits);
   }
+  /// VLACE's cycles are counted by the VM, whose steps do some hundred units
+  /// of work each; its compiler works before the first of them.
+  std::size_t arenaWork(const EvaluationBudget &budget) const override {
+    constexpr std::size_t compiling = 10'000'000;
+    constexpr std::size_t perCycle  = 10'000;
+    constexpr auto most             = std::numeric_limits<std::size_t>::max();
+    if (budget.maxCycles > (most - compiling) / perCycle) return most;
+    return compiling + budget.maxCycles * perCycle;
+  }
   void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
                 std::string_view source,
-                EvaluationBudget /*budget*/) const override {
-    // The evaluator's arena limits bound VLACE; it takes no cycle budget.
+                EvaluationBudget budget) const override {
     vlace::Parser parser(source);
     auto program = parser.parseProgram();
     if (!program) throw std::runtime_error(program.error().detail);
     vlace::Compiler compiler(context.core, context.vm);
+    // The runs that copying a lazy value out makes spend the same budget.
+    vlace::lower::setCycleBudget(compiler, budget.maxCycles);
     vlace::TypeChecker checker;
     if (auto declared = compiler.declareImportTypes(checker, *program);
         !declared)

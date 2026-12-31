@@ -23,6 +23,10 @@ namespace zigzag::vortex::mesh {
 enum class Frontend { Vortex, Vpl, Vquery, Vprolog, Vlace, Vicon, Vagent };
 
 struct EvaluationBudget {
+  /// VM cycles. A VLACE job is held to this many and to nothing else of the
+  /// name. A sealed artifact and the other source routes may do no more arena
+  /// work than this number either (SourceFrontend::arenaWork), which nearly
+  /// every program reaches first, since one cycle is many units of work.
   std::size_t maxCycles;
   std::size_t maxCells;
   std::size_t maxSolutions;
@@ -145,6 +149,15 @@ public:
   /// recursive parser runs. The core has already checked bytes and zeroes.
   [[nodiscard]] virtual std::expected<void, std::string>
   checkSyntax(std::string_view source, SyntaxLimits limits) const = 0;
+
+  /// The arena work the job may do: every cell read, link followed or cell
+  /// made, by the VM or by the route's own code. A route whose cycles are
+  /// bounded by the VM alone answers more than any honest job of that many
+  /// cycles does, so that this only stops one that is stuck between two steps.
+  [[nodiscard]] virtual std::size_t
+  arenaWork(const EvaluationBudget &budget) const {
+    return budget.maxCycles;
+  }
 
   /// Runs the source in the worker's private arena and appends its values
   /// after `tail`. Throws a std::exception whose message is the refusal; the
