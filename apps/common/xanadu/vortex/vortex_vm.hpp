@@ -32,6 +32,7 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/vortex/cell_map.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -432,7 +433,9 @@ enum class VqlComparisonKind : std::int64_t {
   GreaterEqual = 5,
 };
 
-using CellReferenceMap = std::unordered_map<CellRef, std::optional<CellRef>>;
+using CellReferenceMap = CellMap<std::optional<CellRef>>;
+/// A set of slots, shared the same way.
+using ValueSlotSet = CellMap<std::monostate>;
 
 struct RankIteratorState {
   std::optional<CellRef> current;
@@ -790,8 +793,8 @@ struct ImageCallResume {
     NoStreamGroup, NotBackingKeyed)                                            \
   X(cellReferences_, cellReferences, CellReferenceMap, Persistent, Restored,   \
     NoStreamGroup, BackingKeyed)                                               \
-  X(valueReferenceSlots_, valueReferenceSlots, CellSet, Persistent, Restored,  \
-    NoStreamGroup, BackingKeyed)                                               \
+  X(valueReferenceSlots_, valueReferenceSlots, ValueSlotSet, Persistent,       \
+    Restored, NoStreamGroup, BackingKeyed)                                     \
   X(streams_, streams, StreamMap, Persistent, Restored, StreamGroup,           \
     BackingKeyed)                                                              \
   X(iterators_, iterators, IteratorMap, Persistent, Restored, StreamGroup,     \

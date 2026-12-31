@@ -85,9 +85,8 @@ ExecutionResult VortexVM::executeTypeContract(OpcodeKind kind, CellRef opcode,
     if (context.outputsPrepared_ && kind == OpcodeKind::MatchContract &&
         context.slots_.size() > 1) {
       for (const auto slot : std::span(context.slots_).subspan(1)) {
-        if (const auto found = cellReferences_.find(slot);
-            found != cellReferences_.end())
-          found->second.reset();
+        if (cellReferences_.contains(slot))
+          cellReferences_[slot] = std::nullopt;
       }
     }
     return {.success       = false,

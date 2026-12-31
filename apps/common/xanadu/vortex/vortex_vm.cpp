@@ -212,10 +212,11 @@ std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   return std::nullopt;
 }
 
-std::optional<CellRef> resolveCell(
-    const std::vector<CellRef> &inCells, const std::vector<CellValue> &inputs,
-    const std::unordered_map<CellRef, std::optional<CellRef>> &cellReferences,
-    const std::size_t idx, const ArenaManifold &arena) {
+std::optional<CellRef> resolveCell(const std::vector<CellRef> &inCells,
+                                   const std::vector<CellValue> &inputs,
+                                   const CellReferenceMap &cellReferences,
+                                   const std::size_t idx,
+                                   const ArenaManifold &arena) {
   if (idx < inCells.size()) {
     CellRef c = inCells[idx];
     if (const auto ref = cellReferences.find(c); ref != cellReferences.end()) {
@@ -2036,10 +2037,8 @@ VortexVM::executeProbeNamedLink(const CellRef opcode,
       outputs.emplace_back(reference.front());
     } catch (...) {
       if (hadPrior) {
-        if (const auto found = cellReferences_.find(outputSlot);
-            found != cellReferences_.end()) {
-          found->second = priorReference;
-        }
+        if (cellReferences_.contains(outputSlot))
+          cellReferences_[outputSlot] = priorReference;
       } else {
         cellReferences_.erase(outputSlot);
       }
@@ -2248,7 +2247,9 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
                 : !choiceStack_.back().cursor.has_value()) {
       return false;
     }
-    ChoicePoint cp = choiceStack_.back();
+    // Moved: a choice point holds a copy of every Restored table, so copying
+    // it would double what a failure costs.
+    ChoicePoint cp = std::move(choiceStack_.back());
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       lastBacktrackedChoice_ = cp.choiceId;
@@ -2316,7 +2317,7 @@ void VortexVM::cut(std::size_t cutBarrier) {
   bool removedOrdinary = false;
   while (choiceStack_.size() > cutBarrier) {
     const bool internal = choiceStack_.size() > scopeBoundary;
-    ChoicePoint cp      = choiceStack_.back();
+    ChoicePoint cp      = std::move(choiceStack_.back());
     choiceStack_.pop_back();
     zigzag::expectMarkOrder(core_.arena().discard(cp.mark));
     removedOrdinary |= !internal;
@@ -6433,10 +6434,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     publicationMark.reset();
     if (publicationReferenceSnapshotTaken) {
       if (hadPublicationReference) {
-        if (const auto found = cellReferences_.find(*publicationOutput);
-            found != cellReferences_.end()) {
-          found->second = priorPublicationReference;
-        }
+        if (cellReferences_.contains(*publicationOutput))
+          cellReferences_[*publicationOutput] = priorPublicationReference;
       } else {
         cellReferences_.erase(*publicationOutput);
       }
@@ -6595,12 +6594,7 @@ ExecutionResult VortexVM::prepareTypeContract(OpcodeKind kind, CellRef opcode) {
   }
   try {
     for (const auto slot : std::span(slots).subspan(1)) {
-      if (const auto found = cellReferences_.find(slot);
-          found != cellReferences_.end()) {
-        found->second.reset();
-      } else {
-        cellReferences_.emplace(slot, std::nullopt);
-      }
+      cellReferences_[slot] = std::nullopt;
     }
     const bool invalidOutput =
         std::ranges::any_of(slots, [this](const CellRef slot) {
@@ -6617,9 +6611,7 @@ ExecutionResult VortexVM::prepareTypeContract(OpcodeKind kind, CellRef opcode) {
     core_.writeValue(slots.front(), 0, std::nullopt, CellValue{false});
   } catch (const std::exception &error) {
     for (const auto slot : std::span(slots).subspan(1)) {
-      if (const auto found = cellReferences_.find(slot);
-          found != cellReferences_.end())
-        found->second.reset();
+      if (cellReferences_.contains(slot)) cellReferences_[slot] = std::nullopt;
     }
     return {.success      = false,
             .errorMessage = error.what(),
