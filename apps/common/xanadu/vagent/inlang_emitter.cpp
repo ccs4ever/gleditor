@@ -860,6 +860,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     return result;
   }
 
+  if (const auto why = varsRecord(arena, core, agentCell, "refused", false))
+    if (const auto val = arena.linked(*why, dims.values, Posward))
+      if (const std::string text{arena.textOf(*val)}; !text.empty()) {
+        result.error = "expr_emitter.vagent has no lowering for " + text;
+        return result;
+      }
+
   std::optional<CellRef> head;
   if (const auto xrec = varsRecord(arena, core, agentCell, "xhead", false)) {
     if (const auto val = arena.linked(*xrec, dims.values, Posward)) {

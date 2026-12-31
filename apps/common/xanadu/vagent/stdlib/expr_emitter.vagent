@@ -214,6 +214,8 @@ agent ExprEmitter {
   var in_label: Str := "frag"
   var emit_root_always: Int := 0
   var root_nonempty: Int := 0
+  // Why EmitExprFrag refused the tree, "" when it did not.
+  var refused: Str := ""
   var fragclosed: Int := 1
   var has_root_ty: Int := 0
   var root_ty: Str := ""
@@ -343,6 +345,68 @@ agent ExprEmitter {
       if ch == q then acc
       else cells_read_quoted(s, pos + 1, len, q, acc ++ ch)
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // What this emitter has no code for. EmitExprFrag asks before it emits, so
+  // a tree with such a node is refused by name; without this, each dispatch
+  // below would fall to a default and run as something else (an unknown call
+  // as `Add`, an unknown kind as `()`).
+  // -------------------------------------------------------------------------
+
+  // The first node under `n`, itself included, that has no lowering, as the
+  // reason to refuse it; fails when there is none.
+  def unlowered(n: Cell): Str {
+    let k := zz.text_of(n)
+    // Bound first: as an argument, `| ""` would stay open as a second answer.
+    let name := zz.text_of(zz.follow(n, "d.name")) | ""
+    unlowered_node(n, k, name) |
+      (if k == ("cells" | "ident") then fail
+       else unlowered_from(zz.follow(n, "d.grab")))
+  }
+
+  def unlowered_from(n: Cell): Str {
+    unlowered(n) | unlowered_from(zz.follow(n, "d.step"))
+  }
+
+  def unlowered_node(n: Cell, k: Str, name: Str): Str {
+    match k with {
+      "lit.int" => if is_decimal(name) then fail else "Int literal '" ++ name ++ "'"
+      "binary" => if name == ("+" | "++" | "-" | "*" | "/" | "%" | "==" | "!=" |
+                              "<" | "<=" | ">" | ">=" | "|" | "&" | "?")
+                  then fail else "operator '" ++ name ++ "'"
+      "unary" => if name == ("-" | "not" | "...") then fail
+                 else "prefix operator '" ++ name ++ "'"
+      "call" => unlowered_call(zz.follow(n, "d.grab"))
+      _ => if k == ("lit.float" | "lit.str" | "lit.unit" | "ident" | "assign" |
+                    "field" | "let" | "if" | "block" | "list" | "cells" |
+                    "record" | "map" | "tuple" | "range" | "index" | "match" |
+                    "match.arm" | "while" | "static" | "pattern.tuple" |
+                    "pattern.list" | "pattern.record" | "pattern.wildcard")
+           then fail else "'" ++ k ++ "'"
+    }
+  }
+
+  def unlowered_call(callee: Cell): Str {
+    let name := zz.text_of(zz.follow(callee, "d.name")) | ""
+    if zz.text_of(callee) == "field" then {
+      if name == ("create" | "get" | "has" | "contains" | "keys" | "len")
+      then fail else "call to '." ++ name ++ "'"
+    } else {
+      if name == ("min" | "max" | "abs" | "str_len" | "int_to_str" |
+                  "str_to_int" | "trim" | "to_lower" | "to_upper" | "byte_at" |
+                  "clamp" | "str_slice" | "tab" | "move" | "upto" | "any" |
+                  "many" | "match" | "find" | "pos" | "subject" | "run" |
+                  "get" | "has" | "keys" | "len" | "boot_writer" |
+                  "boot_linker")
+      then fail else "call to '" ++ name ++ "'"
+    }
+  }
+
+  // Whether str_to_int reads `s` as the number it spells: the VM reads plain
+  // decimal digits that fit an Int.
+  def is_decimal(s: Str) {
+    str_to_int(s) >= 0
   }
 
   def is_ext_call(cnode: Cell): Int {
@@ -4497,16 +4561,20 @@ agent ExprEmitter {
     if in_has_params == 1 then {
       emit_params_f()
     }
-    frag_start()
-    emit_expr()
+    let why := unlowered(in_node) | ""
+    refused := why
+    if refused == "" then {
+      frag_start()
+      emit_expr()
+    }
     // Seal when emit_expr minted at least one op — or when emit_root_always
     // is set on a real AST node (literal-only fragments via runInlangEmitter).
     // The Initialize turn leaves root_nonempty == 0 and fragcount == 0.
     let do_seal := if fragcount > 0 then 1 else (if emit_root_always == 1 & root_nonempty == 1 then 1 else 0)
-    if do_seal == 1 then {
+    if refused == "" & do_seal == 1 then {
       frag_finish()
     }
-    if do_seal == 1 then {
+    if refused == "" & do_seal == 1 then {
       seal_frag()
     }
     fragbuild := 0
