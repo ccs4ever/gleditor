@@ -2237,16 +2237,17 @@ Its fallback, which drops those dimensions from the §16.1 row, is in §14.
 **Actor admission** stays `ActorGrant` (§10). Its fields map to the same counters: `maxInstructions`
 is the actor's lifetime fuel (applied once at spawn, `V/mesh_actor.cpp:200-204,330-334`), `maxCells`
 the cell ceiling, `maxOutputBytes` the scratch bytes (and, capped at 32768, the largest result:
-`V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:24-29`) feeds both
-fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`), so most jobs stop on fuel: one
-cycle is about 5 units of it in a sealed artifact. A VLACE job is held to `maxCycles` VM cycles
-instead, all its runs together, since one of its cycles is about 115 units; its fuel is only a stop
-for work between two cycles (`SourceFrontend::arenaWork`). The text of a module's code, put in the
-arena when an instance is made or a plain run's modules are made ready, counts against neither
-`maxOutputBytes`: it is held to `vortex.call.max_scratch_bytes` alone, and is left out of what a
-limit counts from then on (`ArenaManifold::exemptScratch`; amended 2026-12-25). What its
-initializers make still counts. `maxLiveCells` is declared and read nowhere (`V/mesh_actor.hpp:68`);
-this proposal does not rely on it.
+`V/mesh_actor.cpp:163-168,622-624`). A mesh job's `EvaluationBudget` (`V/mesh_evaluator.hpp`) counts
+VM cycles in every language and in a sealed artifact: `maxCycles` is a `CycleAllowance` that the
+job's VM draws on, over all its runs, and so does the VM of every agent a VAgent job starts
+(`VortexVM::setCycleAllowance`). Its fuel is only a stop for work between two cycles
+(`mesh::arenaWork`), since a cycle is about 5 units of it in a sealed artifact and about 115 in
+VLACE. The text of a module's code, put in the arena when an instance is made or a plain run's
+modules are made ready, counts against neither `maxOutputBytes`: it is held to
+`vortex.call.max_scratch_bytes` alone, and is left out of what a limit counts from then on
+(`ArenaManifold::exemptScratch`; amended 2026-12-25). What its initializers make still counts.
+`maxLiveCells` is declared and read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on
+it.
 
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
 price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant

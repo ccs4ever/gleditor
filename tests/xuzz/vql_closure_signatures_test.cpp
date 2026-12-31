@@ -538,8 +538,7 @@ TEST(VQLClosureSignaturesTest,
                                          .maxSolutions   = 16,
                                          .maxOutputBytes = 1024 * 1024});
   ASSERT_FALSE(exhausted);
-  EXPECT_NE(exhausted.error().find("budget"), std::string::npos);
-  // Work fuel also pays for descriptor preflight and Apply revalidation.
+  EXPECT_NE(exhausted.error().find("cycles"), std::string::npos);
   const auto meshed =
       xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
                                         {.maxCycles      = 100'000,

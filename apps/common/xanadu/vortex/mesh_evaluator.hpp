@@ -23,15 +23,20 @@ namespace zigzag::vortex::mesh {
 enum class Frontend { Vortex, Vpl, Vquery, Vprolog, Vlace, Vicon, Vagent };
 
 struct EvaluationBudget {
-  /// VM cycles. A VLACE job is held to this many and to nothing else of the
-  /// name. A sealed artifact and the other source routes may do no more arena
-  /// work than this number either (SourceFrontend::arenaWork), which nearly
-  /// every program reaches first, since one cycle is many units of work.
+  /// VM cycles, whatever language the job is in: every step of the whole job,
+  /// however many runs, or agents, it takes. What a front end does outside the
+  /// VM, as when it compiles, is bounded by arenaWork().
   std::size_t maxCycles;
   std::size_t maxCells;
   std::size_t maxSolutions;
   std::size_t maxOutputBytes;
 };
+
+/// The arena work a job of @p budget may do: every cell read, link followed or
+/// cell made, by the VM or by a front end's own code. It is more than any
+/// honest job of that many cycles does, so that it only stops one that is stuck
+/// between two steps.
+[[nodiscard]] std::size_t arenaWork(const EvaluationBudget &budget) noexcept;
 
 /// Parsing has its own structural ceilings before recursive AST consumers run.
 /// Hosts may choose a tighter policy without changing the language parser.
@@ -150,18 +155,11 @@ public:
   [[nodiscard]] virtual std::expected<void, std::string>
   checkSyntax(std::string_view source, SyntaxLimits limits) const = 0;
 
-  /// The arena work the job may do: every cell read, link followed or cell
-  /// made, by the VM or by the route's own code. A route whose cycles are
-  /// bounded by the VM alone answers more than any honest job of that many
-  /// cycles does, so that this only stops one that is stuck between two steps.
-  [[nodiscard]] virtual std::size_t
-  arenaWork(const EvaluationBudget &budget) const {
-    return budget.maxCycles;
-  }
-
   /// Runs the source in the worker's private arena and appends its values
-  /// after `tail`. Throws a std::exception whose message is the refusal; the
-  /// evaluator reports it and discards the context.
+  /// after `tail`. The worker's VM has the job's cycles as its allowance; a
+  /// route that runs a VM of its own gives it the same one. Throws a
+  /// std::exception whose message is the refusal; the evaluator reports it and
+  /// discards the context.
   virtual void evaluate(WorkerContext &context, ResultBuilder &result,
                         CellRef &tail, std::string_view source,
                         EvaluationBudget budget) const = 0;
