@@ -3701,6 +3701,13 @@ std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
   return head;
 }
 
+void MetaRuntime::giveToModule(const CellRef head) {
+  for (const auto dim : {binds_.dims.kindRegistered, binds_.dims.code})
+    if (zigzag::present(dim)) unlinkRank(head, dim);
+  if (arena().linked(head, binds_.dims.recipe, Posward))
+    zigzag::expectWritten(arena().unlink(head, binds_.dims.recipe, Posward));
+}
+
 std::expected<std::vector<CellRef>, std::string>
 MetaRuntime::registerAll(std::span<const CellRef> heads) {
   if (heads.empty()) return std::vector<CellRef>{};

@@ -606,8 +606,7 @@ TEST(VAgentInlangCheckerTest,
   EXPECT_TRUE(res1.ok) << res1.error;
   EXPECT_EQ(res1.resultType, "Int");
 
-  // Stream-pass defs and R1 defs coexist on std:compiler:checker's
-  // declaration table, parked on home's +d.lineage.
+  // std:compiler:checker's declaration table is parked on home's +d.lineage.
   CellRef checkerMod = noCell;
   for (const CellRef table : zigzag::rankAfter(
            arena, ctx.core.home(), ctx.core.findOrMintDimension("d.lineage"))) {
@@ -620,15 +619,11 @@ TEST(VAgentInlangCheckerTest,
   const auto declared = [&](std::string_view name) {
     return xanadu::vagent::declarationNamed(arena, ctx.core, checkerMod, name);
   };
-  const bool hasCheckStream = declared("check_stream").has_value();
-  const bool hasRunStage    = declared("run_stage").has_value();
-  const bool hasCheckR1     = declared("check_r1").has_value();
-  CellRef probeHead         = noCell;
+  const bool hasCheckR1 = declared("check_r1").has_value();
+  CellRef probeHead     = noCell;
   if (const auto sym = declared("r1_probe_host"))
     if (auto h = arena.linked(*sym, dims.values, Posward))
       probeHead = arena.handleTarget(*h).value_or(*h);
-  EXPECT_TRUE(hasCheckStream);
-  EXPECT_TRUE(hasRunStage);
   EXPECT_TRUE(hasCheckR1);
   ASSERT_NE(probeHead, noCell);
 

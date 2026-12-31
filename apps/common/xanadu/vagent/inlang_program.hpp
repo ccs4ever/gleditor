@@ -1,9 +1,11 @@
 #pragma once
 
+#include <expected>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/inlang_emitter.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -18,6 +20,8 @@ struct InlangProgram {
   /// errors names the def.
   std::vector<InlangDef> defs;
   std::vector<std::string> errors; ///< "NAME: why", one per def refused
+  /// The table the defs were compiled with (inlangDefTable).
+  zigzag::CellRef table{};
 };
 
 /// Compiles every def of the agents in @p program, an R1 program tree such as
@@ -30,5 +34,16 @@ compileInlangProgram(zigzag::ArenaManifold &arena,
                      zigzag::vortex::VortexCore &core,
                      zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
                      std::string_view label, zigzag::CellRef program);
+
+/// Compiles @p program, a tree as compileInlangProgram takes it, to the module
+/// image lowerProgram makes of the same source: its defs as above, and with
+/// stdlib/program.vagent its declaration table and its agent. What the host
+/// adds is the record of the instructions and the Initializer. Only a module of
+/// one agent with nothing but defs is taken. An error names what was refused.
+[[nodiscard]] std::expected<LoweredImage, std::vector<std::string>>
+compileInlangModule(zigzag::ArenaManifold &arena,
+                    zigzag::vortex::VortexCore &core,
+                    zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
+                    zigzag::CellRef program);
 
 } // namespace xanadu::vagent

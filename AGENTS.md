@@ -90,6 +90,13 @@ and [docs/testing.md](docs/testing.md).
   time: edits to those two need no rebuild. They are defs that take and return values, and they
   compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
   when an edit uses something they cannot compile.
+- `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does; the
+  `VagentDeclsBothCompilersTest` cases compare the two. `compileInlangModule` runs all the stages
+  and gives the same `LoweredImage`.
+- `lexer`, `parser`, `exprparse`, `checker`, `expr_emitter` and `program` are written in the
+  bootstrap subset (`subset.hpp`), so that a small C++ compiler can build them.
+  `vagent check --subset FILE` and `VagentSubsetSourceTest` refuse anything else in them. What the
+  text-record pipeline needs beyond it is in `stream_checker.vagent` and in the tests' `stagedPass`.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
   site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
   (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks

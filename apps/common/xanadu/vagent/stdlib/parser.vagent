@@ -1,19 +1,9 @@
 module std:compiler:parser
 
-import std:meta
 import std:zigzag as zz
-import std:compiler:ast
 import std:goal (tab, many, upto, any)
 
-// The staged-pipeline contract, re-declared module-locally — see
-// lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
-event StageCompleted { stage: Str, product: Cell }
-
 agent AstParser {
-  var error_msg: Str := ""
-  var parse_product_text: Str := ""
-
   // Canonical charsets, written once per §3 rule 3. whitespace_chars() includes
   // `\n`: the lexer excludes it because newline is its own token for line
   // tracking, but the parser's skip set consumes it. is_alpha/scan_identifier
@@ -518,20 +508,11 @@ agent AstParser {
   }
 
   // Stage-entry: the parse stage's real body — read the lexer's token
-  // stream and emit the decl-level product. parse_product_text keeps
-  // the serialization on the agent record for audit.
+  // stream and emit the decl-level product.
   def run_stage(c: Cell): Cell {
     let t := zz.text_of(c)
     let acc := parse_stream(t, 0, str_len(t), "", 0)
     let cell := zz.make_cell(acc ++ "")
     cell
-  }
-
-  on StageRequest as a where a.agent == "AstParser" {
-    let st := a.stage
-    let src := a.input
-    let product := run_stage(src)
-    parse_product_text := zz.text_of(product)
-    emit StageCompleted{stage: st, product: product}
   }
 }

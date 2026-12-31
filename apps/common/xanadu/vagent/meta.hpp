@@ -817,6 +817,12 @@ public:
   /// when quiescent.
   [[nodiscard]] std::expected<CellRef, std::string> registerCode(CellRef head);
 
+  /// Hands @p head, which registerCode() took, to a module: off this agent's
+  /// ranks of registered heads, so that it is linked to nothing but its own
+  /// cells, and without the recipe that only `reify` reads. Its instructions
+  /// keep their kinds, so it still runs.
+  void giveToModule(CellRef head);
+
   /// `register_all(hs)`: mutually-recursive atomic batch registration.
   [[nodiscard]] std::expected<std::vector<CellRef>, std::string>
   registerAll(std::span<const CellRef> heads);

@@ -135,7 +135,7 @@ behavior StagedCompiler {
     request_count := request_count + 1
     let c := a.product
     emit StageRequest{stage: "check",
-                      module: "std:compiler:checker",
+                      module: "std:compiler:stream_checker",
                       agent: "AstChecker",
                       input: c}
   }

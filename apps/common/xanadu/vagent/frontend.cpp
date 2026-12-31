@@ -7,6 +7,7 @@
 
 #include "common/xanadu/vagent/expand.hpp"
 #include "common/xanadu/vagent/interface.hpp"
+#include "common/xanadu/vagent/subset.hpp"
 
 namespace xanadu::vagent {
 
@@ -63,6 +64,9 @@ compileArtifacts(std::string_view source, FrontendLimits limits,
   Parser parser(source, limits.parse);
   auto program = parser.parseProgram();
   if (!program) return std::unexpected(std::vector{program.error()});
+  if (limits.subset)
+    if (auto outside = outsideSubset(*program); !outside.empty())
+      return std::unexpected(std::move(outside));
   // An imported event, record, predicate, question or capacity is a
   // declaration of this program from here on.
   if (imports != nullptr)

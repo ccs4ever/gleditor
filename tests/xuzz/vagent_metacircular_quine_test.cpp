@@ -1368,8 +1368,8 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
           .inferredType = "Str",
       },
       {
-          .moduleFile            = "checker",
-          .modulePath            = "std:compiler:checker",
+          .moduleFile            = "stream_checker",
+          .modulePath            = "std:compiler:stream_checker",
           .defName               = "bracket_slot",
           .verifyAgainstDriverI1 = false,
           .vectors =
@@ -1845,8 +1845,8 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
               },
       },
       {
-          .moduleFile = "checker",
-          .modulePath = "std:compiler:checker",
+          .moduleFile = "stream_checker",
+          .modulePath = "std:compiler:stream_checker",
           .defName    = "bracket_slot",
           .vectors =
               {

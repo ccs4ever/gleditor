@@ -6,8 +6,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -11186,6 +11188,40 @@ TEST(VagentExecutorTest, StdMetaGraftAndLearnWhereExecuteInTurn) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+/// A pass module of the staged pipeline as source. The lexer and the parser
+/// are written in the bootstrap subset (vagent/subset.hpp), which has no
+/// events, so the handler that runs their stage is put into their agent here.
+/// It goes when the pipeline of text records does.
+std::string stagedPass(const std::string_view name) {
+  std::ifstream input(
+      std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name));
+  EXPECT_TRUE(input.is_open()) << name;
+  std::string source{std::istreambuf_iterator<char>{input}, {}};
+  const std::string_view product = name == "lexer"    ? "lex_product_text"
+                                   : name == "parser" ? "parse_product_text"
+                                                      : "";
+  if (product.empty()) return source;
+  const auto agent = source.find("\nagent ") + 1;
+  const std::string called =
+      source.substr(agent + 6, source.find(' ', agent + 6) - agent - 6);
+  source.insert(source.rfind('}'), std::format(R"(
+  var {0}: Str := ""
+  on StageRequest as a where a.agent == "{1}" {{
+    let st := a.stage
+    let src := a.input
+    let product := run_stage(src)
+    {0} := zz.text_of(product)
+    emit StageCompleted{{stage: st, product: product}}
+  }}
+)",
+                                               product, called));
+  source.insert(agent,
+                "event StageRequest { stage: Str, module: Str, agent: Str, "
+                "input: Cell }\n"
+                "event StageCompleted { stage: Str, product: Cell }\n\n");
+  return source;
+}
+
 TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -11208,12 +11244,11 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   ASSERT_TRUE(image);
   const CellRef host                                         = image->agents[0];
   const std::vector<std::pair<int, std::string>> passModules = {
-      {2, "lexer.vagent"},  {3, "parser.vagent"},  {4, "resolve.vagent"},
-      {5, "expand.vagent"}, {6, "checker.vagent"}, {7, "emitter.vagent"},
-      {8, "decls.vagent"},  {9, "fragment.vagent"}};
+      {2, "lexer"},          {3, "parser"},  {4, "resolve"}, {5, "expand"},
+      {6, "stream_checker"}, {7, "emitter"}, {8, "decls"},   {9, "fragment"}};
   std::vector<CellRef> passAgents;
   for (const auto &[seq, file] : passModules) {
-    auto pass = h.lower(readStdlib(file));
+    auto pass = h.lower(stagedPass(file));
     ASSERT_TRUE(pass) << file;
     ASSERT_EQ(pass->agents.size(), 1u) << file;
     passAgents.push_back(pass->agents[0]);
@@ -11832,12 +11867,11 @@ TEST(VagentExecutorTest, StagedCompilerMaterializesLiveDef) {
   ASSERT_TRUE(image);
   const CellRef host                                         = image->agents[0];
   const std::vector<std::pair<int, std::string>> passModules = {
-      {2, "lexer.vagent"},  {3, "parser.vagent"},  {4, "resolve.vagent"},
-      {5, "expand.vagent"}, {6, "checker.vagent"}, {7, "emitter.vagent"},
-      {8, "decls.vagent"},  {9, "fragment.vagent"}};
+      {2, "lexer"},          {3, "parser"},  {4, "resolve"}, {5, "expand"},
+      {6, "stream_checker"}, {7, "emitter"}, {8, "decls"},   {9, "fragment"}};
   std::vector<CellRef> passAgents;
   for (const auto &[seq, file] : passModules) {
-    auto pass = h.lower(readStdlib(file));
+    auto pass = h.lower(stagedPass(file));
     ASSERT_TRUE(pass) << file;
     ASSERT_EQ(pass->agents.size(), 1u) << file;
     passAgents.push_back(pass->agents[0]);
@@ -14784,9 +14818,12 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // knownIncomplete honest rather than deleting the assertion.
   ExecutorHarness h;
   const std::vector<std::string> modules = {
-      "ast",         "lexer",    "parser",      "expand",    "resolve",
-      "checker",     "emitter",  "fragment",    "decls",     "mind",
-      "arbitration", "compiler", "coordinator", "exprparse",
+      "ast",         "lexer",          "parser",
+      "expand",      "resolve",        "checker",
+      "emitter",     "fragment",       "decls",
+      "mind",        "arbitration",    "compiler",
+      "coordinator", "exprparse",      "expr_emitter",
+      "program",     "stream_checker",
   };
   const std::vector<std::string> knownIncomplete = {};
   std::vector<std::string> failed;
@@ -14926,7 +14963,8 @@ TEST(VagentExecutorTest, StagedDriverCheckAllChunkedCarriesDepth) {
     buffer << input.rdbuf();
     return buffer.str();
   };
-  for (const char *name : {"lexer", "parser", "expand", "resolve", "checker"})
+  for (const char *name :
+       {"lexer", "parser", "expand", "resolve", "stream_checker"})
     ASSERT_TRUE(driver.addModule(read(name))) << name;
 
   const auto tokens = driver.lexAll(read("ast"));

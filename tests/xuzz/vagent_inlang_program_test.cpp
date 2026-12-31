@@ -20,6 +20,7 @@
 #include "common/xanadu/vagent/inlang_program.hpp"
 #include "common/xanadu/vagent/inlang_stage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/staged_driver.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -233,12 +234,35 @@ agent A {
   EXPECT_EQ(run(program, "fine", {}), CellValue{std::int64_t{2}});
 }
 
-/// Every def of the compiler's own modules goes through the compiler.
 class VAgentInlangModuleTest
     : public VAgentInlangProgramTest,
       public testing::WithParamInterface<const char *> {};
 
-TEST_P(VAgentInlangModuleTest, EveryDefCompiles) {
+/// The compiler's own modules go through the compiler whole.
+class VAgentInlangCompilerSourceTest : public VAgentInlangModuleTest {};
+
+TEST_P(VAgentInlangCompilerSourceTest, TheModuleCompiles) {
+  const auto tree = treeOf(sourceOf(GetParam()));
+  ASSERT_TRUE(tree);
+  auto &ctx = driver.context();
+  const auto image =
+      compileInlangModule(ctx.arena, ctx.core, ctx.vm, *meta, *tree);
+  ASSERT_TRUE(image) << joined(image.error());
+  EXPECT_FALSE(image->methods.empty());
+  auto builder = agentModule(ctx.core, *image);
+  ASSERT_TRUE(builder) << builder.error().message;
+  const auto built = builder->build();
+  EXPECT_TRUE(built) << built.error().message;
+}
+
+INSTANTIATE_TEST_SUITE_P(Stdlib, VAgentInlangCompilerSourceTest,
+                         testing::Values("lexer", "parser", "exprparse",
+                                         "checker", "program"));
+
+/// Of a module with more than defs, every def.
+class VAgentInlangDefsTest : public VAgentInlangModuleTest {};
+
+TEST_P(VAgentInlangDefsTest, EveryDefCompiles) {
   const auto tree = treeOf(sourceOf(GetParam()));
   ASSERT_TRUE(tree);
   const auto program = compile(*tree);
@@ -246,9 +270,8 @@ TEST_P(VAgentInlangModuleTest, EveryDefCompiles) {
   EXPECT_TRUE(program.errors.empty()) << joined(program.errors);
 }
 
-INSTANTIATE_TEST_SUITE_P(Stdlib, VAgentInlangModuleTest,
-                         testing::Values("ast", "lexer", "parser", "expand",
-                                         "exprparse", "checker"));
+INSTANTIATE_TEST_SUITE_P(Stdlib, VAgentInlangDefsTest,
+                         testing::Values("ast", "expand", "stream_checker"));
 
 // The emitter that C++ compiled compiles its own source. What comes of that
 // takes its place, compiles the source again, and must give the same code.

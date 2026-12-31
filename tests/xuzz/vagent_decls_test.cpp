@@ -5,19 +5,30 @@
 
 #include "common/xanadu/vagent/decls.hpp"
 
+#include <format>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "common/xanadu/vagent/executor.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/inlang_program.hpp"
+#include "common/xanadu/vagent/inlang_stage.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/staged_driver.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/vagent/term_args.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 
 namespace {
 
@@ -26,6 +37,7 @@ using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::noCell;
 using zigzag::Posward;
+namespace abi = zigzag::vortex::abi;
 
 struct DeclHarness {
   zigzag::ArenaManifold arena;
@@ -500,6 +512,263 @@ std::optional<CellRef> symbolNamed(const DeclHarness &h,
   for (const auto sym : h.declarations())
     if (h.arena.textOf(sym) == name) return sym;
   return std::nullopt;
+}
+
+// The compiler written in VAgent makes a module's declarations as well as its
+// code (stdlib/program.vagent). What it makes must be what lowerProgram makes
+// of the same source.
+class VagentDeclsBothCompilersTest : public testing::Test {
+protected:
+  void SetUp() override {
+    for (const std::string_view name : {"lexer", "parser", "exprparse"}) {
+      std::ifstream file{
+          std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+      const std::string source{std::istreambuf_iterator<char>{file}, {}};
+      ASSERT_FALSE(source.empty()) << name;
+      ASSERT_TRUE(driver.addModule(source)) << name;
+    }
+    auto binds = mintMetaBindSet(ctx.arena, ctx.core, ctx.core.home(),
+                                 ctx.arena.makeCell("compiler"));
+    ASSERT_TRUE(binds) << binds.error();
+    meta.emplace(ctx.core, ctx.vm, *binds);
+  }
+
+  std::expected<LoweredImage, std::vector<std::string>>
+  inVAgent(const std::string_view source) {
+    const auto tree = driver.programCells(source);
+    if (!tree) return std::unexpected(std::vector{tree.error()});
+    return compileInlangModule(ctx.arena, ctx.core, ctx.vm, *meta, *tree);
+  }
+
+  std::expected<LoweredImage, std::vector<std::string>>
+  inCpp(const std::string_view source) {
+    const auto why = [](const std::vector<Diagnostic> &found) {
+      std::vector<std::string> out;
+      for (const auto &one : found) out.push_back(one.detail);
+      return out;
+    };
+    auto artifacts = compileArtifacts(source);
+    if (!artifacts) return std::unexpected(why(artifacts.error()));
+    auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+                              &artifacts->expansion, &artifacts->fragmentInfo);
+    if (!image) return std::unexpected(why(image.error()));
+    return std::move(*image);
+  }
+
+  /// Everything a reader of @p image finds but the code itself: the table, its
+  /// agent and symbols, and the module's exports.
+  std::string shapeOf(const LoweredImage &image) {
+    auto &arena       = ctx.arena;
+    auto &core        = ctx.core;
+    const auto &dims  = core.dims();
+    const auto holder = core.findOrMintDimension("d.holder");
+    std::string out   = std::format("module {}\n", image.path);
+    out += std::format("table {}\n", arena.textOf(image.declarations));
+    const auto owner = [&](const CellRef cell) {
+      const auto named = arena.linked(cell, holder, Posward);
+      return named && arena.handleTarget(*named) == image.agentCell
+                 ? "the agent"
+                 : "nobody";
+    };
+    out += std::format("held by {}\n", owner(image.declarations));
+    const auto records = [&](const CellRef cell) {
+      const auto along = core.findOrMintDimension("d.owner");
+      for (const auto record :
+           zigzag::rankAfter(arena, cell, recordKeyDim(core))) {
+        const auto of    = arena.linked(record, along, Posward);
+        const auto value = arena.linked(record, dims.values, Posward);
+        out += std::format(
+            "  {} = {} {}\n", arena.textOf(record),
+            value && arena.asInt64(*value)
+                ? std::to_string(*arena.asInt64(*value))
+                : (value && arena.handleTarget(*value) ? "a cell" : "?"),
+            of && arena.handleTarget(*of) == cell ? "" : "of another");
+      }
+    };
+    records(image.declarations);
+    out += std::format("agents {}\n", image.agents.size());
+    const auto name = arena.linked(image.agentCell, dims.name, Posward);
+    out += std::format("agent '{}' {}\n", arena.textOf(image.agentCell),
+                       name ? arena.textOf(*name) : "?");
+    records(image.agentCell);
+    for (const auto symbol :
+         zigzag::rankAfter(arena, image.declarations, declarationDim(core))) {
+      const auto head = arena.linked(symbol, dims.values, Posward);
+      const auto label =
+          head ? arena.linked(*head, dims.name, Posward) : std::nullopt;
+      out +=
+          std::format("symbol {} held by {}, head {}\n", arena.textOf(symbol),
+                      owner(symbol), label ? arena.textOf(*label) : "none");
+    }
+    out += std::format("symbols {}\n", image.symbols.size());
+    for (const auto &path : image.imports)
+      out += std::format("import {}\n", path);
+    auto builder = agentModule(core, image);
+    if (!builder) return out + builder.error().message;
+    const auto built = builder->build();
+    if (!built) return out + built.error().message;
+    const auto along = abi::findModuleDimensions(core);
+    ids.push_back(*abi::recordedModuleId(core, *along, built->module));
+    const auto info = abi::readModuleInfo(ctx.vm, *along, built->module);
+    if (!info) return out + info.error().message;
+    for (const auto &each : info->exports) {
+      const auto key = abi::keyName(each.key);
+      out += std::format("export {} {}", key, static_cast<int>(each.kind));
+      if (const auto signature = image.signatures.find(key);
+          signature != image.signatures.end())
+        out += " " + abi::signatureText(signature->second);
+      for (const auto &payload : each.payloads)
+        out += " " + payload.namespaceId;
+      out += "\n";
+    }
+    return out;
+  }
+
+  /// What the def @p name of @p image's module gives once a runner has loaded
+  /// it into a context of its own.
+  std::optional<CellValue> callLoaded(const LoweredImage &image,
+                                      const std::string_view name,
+                                      const std::vector<CellValue> &arguments) {
+    auto host = loadAgentImage(nullptr, nullptr, ctx.core, image);
+    EXPECT_TRUE(host) << (host ? "" : host.error());
+    if (!host) return std::nullopt;
+    auto &core       = host->vm->core();
+    auto &arena      = core.arena();
+    const auto table = ownDeclarations(arena, core, core.home());
+    const auto symbol =
+        table ? declarationNamed(arena, core, *table, name) : std::nullopt;
+    const auto head = symbol
+                          ? arena.linked(*symbol, core.dims().values, Posward)
+                          : std::nullopt;
+    EXPECT_TRUE(head) << name;
+    auto binds =
+        mintMetaBindSet(arena, core, core.home(), host->registration.agent);
+    EXPECT_TRUE(binds) << (binds ? "" : binds.error());
+    if (!head || !binds) return std::nullopt;
+    MetaRuntime loaded(core, *host->vm, *binds);
+    const auto ran = loaded.runFragment(*head, arguments);
+    EXPECT_EQ(ran.refusal, MetaRunOutcome::Refusal::None) << ran.detail;
+    return ran.produced ? ran.result : std::nullopt;
+  }
+
+  /// The id of each module shapeOf() built.
+  std::vector<abi::ModuleId> ids;
+  StagedDriver driver;
+  zigzag::vortex::WorkerContext &ctx{driver.context()};
+  std::optional<MetaRuntime> meta;
+};
+
+constexpr std::string_view kPlainModule = R"(module demo:sums
+import std:goal (tab, upto)
+import std:zigzag as zz
+
+agent Sums {
+  def total(n: Int): Int { if n <= 0 then 0 else n + total(n - 1) }
+  def word(s: Str): Str { s ? (tab(upto(" ")) | "") }
+  def is_vowel(s: Str) { s == ("a" | "e" | "i" | "o" | "u") }
+  def pair(n: Int, s: Str): (Int, Str) { (total(n), word(s)) }
+  def both(n: Int, s: Str): Str {
+    let (sum, first) := pair(n, s)
+    first ++ "=" ++ int_to_str(sum)
+  }
+  def note(c: Cell, s: Str): () { zz.set_text(c, s) }
+  def never() { fail }
+}
+)";
+
+TEST_F(VagentDeclsBothCompilersTest, AModuleHasTheSameDeclarations) {
+  const auto cpp = inCpp(kPlainModule);
+  ASSERT_TRUE(cpp) << testing::PrintToString(cpp.error());
+  const auto vagent = inVAgent(kPlainModule);
+  ASSERT_TRUE(vagent) << testing::PrintToString(vagent.error());
+  const auto shape = shapeOf(*cpp);
+  EXPECT_THAT(shape, testing::HasSubstr("export both"));
+  EXPECT_THAT(shape, testing::HasSubstr("$lineageShape"));
+  EXPECT_EQ(shapeOf(*vagent), shape);
+}
+
+TEST_F(VagentDeclsBothCompilersTest, AModuleRunsOnceLoaded) {
+  for (const bool cpp : {true, false}) {
+    const auto image = cpp ? inCpp(kPlainModule) : inVAgent(kPlainModule);
+    ASSERT_TRUE(image) << testing::PrintToString(image.error());
+    EXPECT_EQ(
+        callLoaded(*image, "both", {std::int64_t{4}, std::string{"one two"}}),
+        CellValue{std::string{"one=10"}})
+        << (cpp ? "C++" : "VAgent");
+  }
+}
+
+TEST_F(VagentDeclsBothCompilersTest, AnAgentTakesItsTurn) {
+  const auto image = inVAgent(kPlainModule);
+  ASSERT_TRUE(image) << testing::PrintToString(image.error());
+  const auto registered = registerInPlace(ctx.core, *image);
+  ASSERT_TRUE(registered) << registered.error();
+  zigzag::vortex::mesh::ActorExecution turn;
+  turn.pid    = {"worker", "agent", 1, 1};
+  turn.grant  = {.programRef      = "sha256:p",
+                 .baseRef         = "sha256:b",
+                 .maxInstructions = 100'000,
+                 .maxCells        = 10'000};
+  turn.cursor = ctx.vm.spawnCursor(ctx.vm.mintOpcode(OpcodeKind::Halt), "turn");
+  VagentExecutor exec;
+  ASSERT_TRUE(exec(turn, ctx));
+  const auto record =
+      varsRecord(ctx.arena, ctx.core, image->agentCell, "$turn", false);
+  ASSERT_TRUE(record);
+  const auto count = ctx.arena.linked(*record, ctx.core.dims().values, Posward);
+  ASSERT_TRUE(count);
+  EXPECT_EQ(ctx.arena.asInt64(*count), 1);
+}
+
+TEST_F(VagentDeclsBothCompilersTest, AnUnnamedModuleAndAnAgentWithoutDefs) {
+  for (const std::string_view source :
+       {"agent A { def one(): Int { 1 } }", "module empty\nagent A { }"}) {
+    const auto cpp    = inCpp(source);
+    const auto vagent = inVAgent(source);
+    ASSERT_TRUE(cpp) << source;
+    ASSERT_TRUE(vagent) << source << testing::PrintToString(vagent.error());
+    EXPECT_EQ(shapeOf(*vagent), shapeOf(*cpp)) << source;
+  }
+}
+
+// The stage compiles its own module, and what comes of that takes its place.
+TEST_F(VagentDeclsBothCompilersTest, TheStageItCompiledDoesTheSame) {
+  std::ifstream file{"apps/common/xanadu/vagent/stdlib/program.vagent"};
+  const std::string source{std::istreambuf_iterator<char>{file}, {}};
+  const auto cpp = inCpp(source);
+  ASSERT_TRUE(cpp) << testing::PrintToString(cpp.error());
+  const auto itself = inVAgent(source);
+  ASSERT_TRUE(itself) << testing::PrintToString(itself.error());
+  const auto shape = shapeOf(*cpp);
+  EXPECT_EQ(shapeOf(*itself), shape);
+  installInlangStage(ctx.arena, ctx.core, itself->path, itself->methods);
+  const auto again = inVAgent(source);
+  ASSERT_TRUE(again) << testing::PrintToString(again.error());
+  EXPECT_EQ(shapeOf(*again), shape);
+  // The two modules are the same one, to the last cell. C++ makes other code.
+  ASSERT_EQ(ids.size(), 3U);
+  EXPECT_EQ(ids[2], ids[1]);
+}
+
+// What it has no lowering for it refuses by name, and never leaves out.
+TEST_F(VagentDeclsBothCompilersTest, RefusesOtherDeclarationsByName) {
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {"module m\nevent Tick\nagent A { }", "event 'Tick'"},
+      {"module m\nagent A { var n: Int := 1 }", "field 'n'"},
+      {"module m\nevent T\nagent A { on T { } }", "event 'T'"},
+      {"module m\nagent A { on T { } }", "handler 'T'"},
+      {"module m\nagent A { }\nagent B { }", "a second agent, 'B'"},
+      {"module m", "a module without an agent"},
+      {"module m\nagent A { def f(n: Int): Int requires n > 0 { n } }",
+       "a contract on 'f'"},
+      {"module m\nagent A { effect def f(): () { () } }", "effect def 'f'"},
+  };
+  for (const auto &[source, why] : cases) {
+    const auto image = inVAgent(source);
+    ASSERT_FALSE(image) << source;
+    EXPECT_THAT(testing::PrintToString(image.error()), testing::HasSubstr(why))
+        << source;
+  }
 }
 
 } // namespace

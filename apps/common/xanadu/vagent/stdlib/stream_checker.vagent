@@ -1,0 +1,197 @@
+module std:compiler:stream_checker
+
+import std:zigzag as zz
+import std:goal (tab, upto)
+
+// The check stage over text records, for the route std:compiler:compiler runs
+// by events. What checks types is std:compiler:checker, over the tree. This
+// module goes when that route does.
+//
+// The staged-pipeline contract, re-declared module-locally: same-named
+// event symbols are per-module, and route() dispatches on the percept
+// name, so compiler.vagent's orchestrator and this agent meet on
+// "StageRequest"/"StageCompleted" across the directory boundary.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+
+agent StreamChecker {
+  var check_product_text: Str := ""
+
+  // The 29-name isStdMetaReservedName oracle (checker.cpp); keep in step.
+  // "reify"/"validate" were extra arms — not in the oracle (validate is a
+  // builtin signature, reify a kVerbs member; neither is shadow-refused).
+  def is_meta_reserved(name: Str) {
+    name == ("run" | "value_of" | "register" | "register_all" |
+             "registration" | "dim_named" | "as_body" | "head_of" |
+             "var_of" | "make_cell" | "boot_writer" | "boot_linker" |
+             "join_batch" | "build_fragment" | "compile_fragment" |
+             "grab_of" | "step_of" | "values_of" | "set_values" |
+             "set_var" | "link_of" | "links_of" | "set_link" |
+             "append_link" | "mint_op" | "op_bind_in" | "op_bind_out" |
+             "none_cell" | "str_to_double")
+  }
+
+  // -------------------------------------------------------------------------
+  // Structural validation on the resolved stream — the flat "f1\tf2\tf3"
+  // records carry enough signal for the checks that don't need an AST:
+  // per-bracket-kind depths (packed into one Int as db·10⁸+dp·10⁴+dk so
+  // `(}` mismatches can't net to zero) and meta-reserved decl names
+  // (checker.cpp's shadow
+  // refusal). Findings append `err\t<code>\t<detail>` records; the
+  // stream itself always passes through so downstream stages and the
+  // audit record stay intact. Every str_slice end stays <= str_len
+  // (StrSlice backtracks past the end) and each def body stays under
+  // the ~6 member-call-site budget — the per-line dispatch splits
+  // across defs like expand.vagent.
+  // -------------------------------------------------------------------------
+
+  // Field slicing is inlined as let scan expressions and the open/close
+  // classifiers fused into one bracket_delta match — the old
+  // token_line/line_f*/check_line member-call chain cost ~9 invocations
+  // per line, and a turn affords only ~55 member calls TOTAL. Per-line
+  // cost is now ~4 (line_next, the kind classifier, the recursion).
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // Per-bracket-kind depths packed into one Int — db·10⁸ + dp·10⁴ + dk
+  // (each counter bounded by 10⁴, far beyond any real source). The
+  // shared counter this replaces let `(}` net to zero; now a close
+  // checks ITS kind's component. Signed slot: +n open, -n close.
+  def bracket_slot(kind: Str): Int {
+    match kind with {
+      "OpenBrace" => 1
+      "OpenParen" => 2
+      "OpenBracket" => 3
+      "CloseBrace" => -1
+      "CloseParen" => -2
+      "CloseBracket" => -3
+      _ => 0
+    }
+  }
+
+  // `sym` records: a decl name that collides with a meta verb is the
+  // shadow refusal checker.cpp performs — flag it in-band.
+  def check_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                depth: Int): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let name := r1 ? (tab(upto("\t")) | "")
+    if is_meta_reserved(name) then {
+      check_stream(src, pos, len,
+                   acc ++ line ++ "\n" ++ "err\tmeta_reserved\t" ++ name ++
+                       "\n",
+                   depth)
+    } else {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
+    }
+  }
+
+  // One bracket token against the packed depth: opens add their
+  // radix, closes subtract it — a close whose component is already
+  // zero is an unbalanced_close finding and leaves the depth alone.
+  def check_bracket(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                    kind: Str, s: Int, depth: Int): Str {
+    let r := match abs(s) with {
+      1 => 100000000
+      2 => 10000
+      3 => 1
+      _ => 0
+    }
+    let comp := (depth / r) % 10000
+    if s > 0 then {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth + r)
+    } else {
+      if comp == 0 then {
+        check_stream(src, pos, len,
+                     acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++
+                         kind ++ "\n",
+                     depth)
+      } else {
+        check_stream(src, pos, len, acc ++ line ++ "\n", depth - r)
+      }
+    }
+  }
+
+  // `tok` records: bracket kinds route to check_bracket, everything
+  // else passes with the depth unchanged.
+  def check_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                depth: Int): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    let s := bracket_slot(kind)
+    if s == 0 then {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
+    } else {
+      check_bracket(src, pos, len, acc, line, kind, s, depth)
+    }
+  }
+
+  // End of stream: any nonzero packed component means opens never
+  // closed — the detail stays the total residue so `unbalanced_depth\t1`
+  // keeps its shape. int_to_str renders it.
+  def check_stream(src: Str, pos: Int, len: Int, acc: Str,
+                   depth: Int): Str {
+    if pos >= len then {
+      let db := depth / 100000000
+      let dp := (depth / 10000) % 10000
+      let dk := depth % 10000
+      let total := db + dp + dk
+      if total == 0 then {
+        acc
+      } else {
+        acc ++ "err\tunbalanced_depth\t" ++ int_to_str(total) ++ "\n"
+      }
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "sym" then {
+        check_sym(src, next, len, acc, line, depth)
+      } else {
+        if f1 == "tok" then {
+          check_tok(src, next, len, acc, line, depth)
+        } else {
+          check_stream(src, next, len, acc ++ line ++ "\n", depth)
+        }
+      }
+    }
+  }
+
+  // Refusal propagation: has_err scans the finished product for the
+  // first `err` record (early exit — ~2 calls/line), and the handler
+  // renders the StageCompleted stage field from it. Emitting
+  // StageCompleted{stage: "check-failed"} instead of "check" lets the
+  // orchestrator refuse WITHOUT a conditional emit — clause bodies are
+  // flat statement sequences and `emit` inside `if` stubs silently, so
+  // the verdict rides the stage string the way `st` already does.
+  def has_err(src: Str, pos: Int, len: Int): Str {
+    pos < len
+    let rest := str_slice(src, pos, len)
+    let line := rest ? (tab(upto("\n")) | "")
+    let f1 := line ? (tab(upto("\t")) | "")
+    f1 == "err" | has_err(src, line_next(pos, str_len(line), len), len)
+  }
+
+  // Stage-entry: the check stage's real body — structural validation
+  // over the resolved stream. check_product_text keeps the
+  // serialization on the agent record for audit.
+  def run_stage(c: Cell): Cell {
+    let t := zz.text_of(c)
+    let acc := check_stream(t, 0, str_len(t), "", 0)
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "AstChecker" {
+    let src := a.input
+    let product := run_stage(src)
+    check_product_text := zz.text_of(product)
+    let t := zz.text_of(product)
+    let out := if has_err(t, 0, str_len(t)) then "check-failed" else "check"
+    emit StageCompleted{stage: out, product: product}
+  }
+}

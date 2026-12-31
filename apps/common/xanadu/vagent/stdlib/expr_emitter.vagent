@@ -577,7 +577,7 @@ agent ExprEmitter {
     let safe := if zz.text_of(r) == "lit.int" & str_to_int(name_of(r)) > 0
                 then go
                 else if type_of(l) == "Float" then
-                  unless_equal(b, vx.cell(0.0), f, go)
+                  unless_equal(b, vx.cell(vx.float_of("0")), f, go)
                 else unless_equal(b, zero(cx), f, in_range(a, b, cx, f, go))
     fill(l, cx, env, f, a, fill(r, cx, env, f, b, safe))
   }
@@ -1066,7 +1066,8 @@ agent ExprEmitter {
 
   // Which of a map entry's key (1) and value (2) may name a cell.
   def map_marks(at_key: Cell, value: Cell): Int {
-    type_may_be_ref(type_of(at_key)) + 2 * type_may_be_ref(type_of(value))
+    let marks := type_may_be_ref(type_of(value))
+    type_may_be_ref(type_of(at_key)) + marks + marks
   }
 
   def type_may_be_ref(ty: Str): Int {

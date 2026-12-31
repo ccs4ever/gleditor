@@ -4,7 +4,10 @@
 #include <format>
 #include <optional>
 
+#include "common/xanadu/vagent/body_graph.hpp"
 #include "common/xanadu/vagent/inlang_checker.hpp"
+#include "common/xanadu/vagent/inlang_stage.hpp"
+#include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
@@ -17,7 +20,14 @@ using zigzag::ArenaManifold;
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::Posward;
+using zigzag::vortex::CellReference;
 using zigzag::vortex::VortexCore;
+
+constexpr InlangStage kProgram{.module    = "std:compiler:program",
+                               .file      = "program",
+                               .entry     = "lower_program",
+                               .kept      = {},
+                               .maxCycles = 10'000'000};
 
 struct DefTree {
   std::optional<CellRef> body;
@@ -108,6 +118,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
   }
 
   const auto table = inlangDefTable(arena, core, made.defs);
+  made.table       = table;
   std::vector<CellRef> entries;
   for (const auto entry : zigzag::rankAfter(arena, table, dims.step))
     entries.push_back(entry);
@@ -158,6 +169,71 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
     if (!emitted.ok) refuse(i, emitted.error);
   }
   return made;
+}
+
+std::expected<LoweredImage, std::vector<std::string>>
+compileInlangModule(ArenaManifold &arena, VortexCore &core,
+                    zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
+                    const CellRef program) {
+  const auto &dims = core.dims();
+  LoweredImage image;
+  image.programRoot = core.home();
+  image.path        = textAlong(arena, program, dims.name);
+  auto compiled     = compileInlangProgram(
+      arena, core, vm, meta, std::format("decl:{}", image.path), program);
+  if (image.path.empty()) image.path = kUnnamedModulePath;
+  if (!compiled.errors.empty())
+    return std::unexpected(std::move(compiled.errors));
+
+  // What the stage links along must be there before it runs: it finds a
+  // dimension by name and makes none.
+  const auto decl   = declarationDim(core);
+  const auto holder = core.findOrMintDimension("d.holder");
+  std::ignore       = recordKeyDim(core);
+  const auto table =
+      runInlangStage(arena, core, vm, meta, kProgram,
+                     {CellReference{program}, CellReference{compiled.table}});
+  if (!table) return std::unexpected(std::vector{table.error()});
+  if (const auto why = arena.textOf(*table); !why.empty())
+    return std::unexpected(
+        std::vector{std::format("program.vagent has no lowering for {}", why)});
+  const auto named = arena.linked(*table, dims.grab, Posward);
+  const auto made  = named ? arena.handleTarget(*named) : std::nullopt;
+  const auto owner = made ? arena.linked(*made, holder, Posward) : std::nullopt;
+  const auto agent = owner ? arena.handleTarget(*owner) : std::nullopt;
+  if (!agent)
+    return std::unexpected(
+        std::vector<std::string>{"program.vagent made no table"});
+  // The heads belong to the module now, not to the table they were compiled
+  // with or to the agent that compiled them.
+  for (const auto entry : zigzag::rankAfter(arena, compiled.table, dims.step))
+    if (arena.linked(entry, dims.vars, Posward))
+      zigzag::expectWritten(arena.unlink(entry, dims.vars, Posward));
+  for (const auto &def : compiled.defs) meta.giveToModule(def.head);
+
+  image.declarations = image.ownModule = *made;
+  image.agentCell                      = *agent;
+  image.agents                         = {*agent};
+  for (const auto top : childrenOf(arena, core, program))
+    if (arena.textOf(top) == "import")
+      image.imports.push_back(textAlong(arena, top, dims.name));
+  for (const auto symbol : zigzag::rankAfter(arena, *made, decl))
+    image.symbols.push_back(symbol);
+  std::vector<CellRef> entries;
+  const auto entryDim = core.findOrMintDimension("d.entry");
+  for (const auto &def : compiled.defs) {
+    image.methods.emplace_back(def.name, def.head);
+    if (const auto entry = arena.linked(def.head, entryDim, Posward))
+      entries.push_back(*entry);
+    std::vector<Type> parameters;
+    for (const auto &type : def.parameters)
+      parameters.push_back(parseTypeString(type).value_or(Type{"Cell", {}}));
+    image.signatures.emplace(
+        def.name, publishedSignature(parameters, parseTypeString(def.result)));
+  }
+  image.ops = reachableOps(core, vm, entries);
+  finishImage(core, vm, image);
+  return image;
 }
 
 } // namespace xanadu::vagent

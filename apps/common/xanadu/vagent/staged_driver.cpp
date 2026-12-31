@@ -406,10 +406,10 @@ StagedDriver::checkAll(std::string_view product, std::size_t chunkLines) {
     }
     const std::string chunk{product.substr(start, end - start)};
     const bool last = end >= product.size();
-    auto run        = invokeScoped("std:compiler:checker", "check_stream",
-                                   {CellValue{chunk}, CellValue{std::int64_t{0}},
-                                    CellValue{static_cast<std::int64_t>(chunk.size())},
-                                    CellValue{std::string{}}, CellValue{depth}});
+    auto run = invokeScoped("std:compiler:stream_checker", "check_stream",
+                            {CellValue{chunk}, CellValue{std::int64_t{0}},
+                             CellValue{static_cast<std::int64_t>(chunk.size())},
+                             CellValue{std::string{}}, CellValue{depth}});
     if (run.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(run));
     auto text = run.result ? asString(*run.result) : std::nullopt;

@@ -1,0 +1,141 @@
+module std:compiler:program
+
+import std:zigzag as zz
+import std:opcode as vx
+
+// The declarations of a program: what its module holds besides code.
+//
+// `lower_program` takes the program tree (std:compiler:parser's outline with
+// the defs std:compiler:exprparse read) and the table of its defs, each with
+// the head the host has registered for it. It makes the module's declaration
+// table, which holds a symbol for every def, and the agent that owns them. The
+// host reads the table and builds the module from it.
+//
+// A cell is named from another by a reference, not a link, wherever several
+// name it. What a program may not hold here is refused by name before anything
+// is made. This module is written in what it compiles.
+
+agent ProgramLowerer {
+
+  // --- The tree --------------------------------------------------------------
+
+  def kid(n: Cell): Cell { zz.follow(n, "d.grab") }
+
+  def sib(n: Cell): Cell { zz.follow(n, "d.step") }
+
+  def name_of(n: Cell): Str {
+    zz.text_of(zz.follow(n, "d.name")) | ""
+  }
+
+  // The value under `rk` on cur's record-key rank; fails when it has none.
+  def record_of(cur: Cell, rk: Str): Cell {
+    let r := zz.follow(cur, "d.record-key")
+    if zz.text_of(r) == rk then zz.follow(r, "d.values") else record_of(r, rk)
+  }
+
+  // The first agent in the chain from `n` on; fails when there is none.
+  def agent_from(n: Cell): Cell {
+    if zz.text_of(n) == "decl.agent" then n else agent_from(sib(n))
+  }
+
+  // --- What there is no lowering for -----------------------------------------
+
+  // Why the program is refused; fails when it is not.
+  def refused(first: Cell): Str {
+    refused_from(first) |
+      (if agent_from(first) then fail else "a module without an agent") |
+      "a second agent, '" ++ name_of(agent_from(sib(agent_from(first)))) ++ "'"
+  }
+
+  def refused_from(n: Cell): Str {
+    refused_here(n) | refused_from(sib(n))
+  }
+
+  def refused_here(n: Cell): Str {
+    match zz.text_of(n) with {
+      "import" => fail
+      "decl.agent" => refused_from(kid(n))
+      "decl.fn" => refused_def(n)
+      _ => shown(n)
+    }
+  }
+
+  def refused_def(n: Cell): Str {
+    if record_of(n, "effect") then "effect def '" ++ name_of(n) ++ "'"
+    else refused_part(kid(n), name_of(n))
+  }
+
+  // A def is its parameters and then its body.
+  def refused_part(n: Cell, name: Str): Str {
+    let k := zz.text_of(n) | ""
+    if k == "param" then refused_part(sib(n), name)
+    else if k == "contract" then "a contract on '" ++ name ++ "'"
+    else if k == "" then "def '" ++ name ++ "' without a body"
+    else fail
+  }
+
+  // A declaration as a reader would name it: its kind and its name.
+  def shown(n: Cell): Str {
+    let k := zz.text_of(n)
+    let len := str_len(k)
+    let word := if len > 5 & str_slice(k, 0, 5) == "decl." then
+                  str_slice(k, 5, len) else k
+    word ++ " '" ++ name_of(n) ++ "'"
+  }
+
+  // --- The cells -------------------------------------------------------------
+
+  // The last cell of the rank from `c` along `dim`.
+  def last_along(c: Cell, dim: Str): Cell {
+    last_along(zz.follow(c, dim), dim) | c
+  }
+
+  // A keyed record of `owner`, which it names, as records.hpp has them.
+  def add_record(owner: Cell, rk: Str, value: Cell): () {
+    let rec := zz.make_cell(rk)
+    zz.set_link(last_along(owner, "d.record-key"), "d.record-key", rec)
+    zz.set_link(rec, "d.owner", vx.cell(owner))
+    zz.set_link(rec, "d.values", value)
+  }
+
+  // The store layout an agent is written in: records.hpp's
+  // kLineageShapeVersion.
+  def shape_version(): Int { 6 }
+
+  // The agent's cell, with the counters a turn keeps.
+  def make_agent(name: Str): Cell {
+    let made := vx.cell("")
+    zz.set_link(made, "d.name", zz.make_cell(name))
+    add_record(made, "$lineageShape", vx.cell(shape_version()))
+    add_record(made, "$turn", vx.cell(0))
+    add_record(made, "$step", vx.cell(0))
+    add_record(made, "$stats", vx.cell(0))
+    made
+  }
+
+  // A symbol for each def from `def_` on, after `last` in the table, which holds
+  // its head.
+  def add_symbols(def_: Cell, last: Cell): () {
+    let sym := zz.make_cell(zz.text_of(def_))
+    zz.set_link(last, "d.decl", sym)
+    zz.set_link(sym, "d.values", zz.follow(def_, "d.vars"))
+    if sib(def_) then add_symbols(sib(def_), sym)
+  }
+
+  // The stage's entry: a cell that names the declaration table on +d.grab, or
+  // one whose text is why the program was refused.
+  def lower_program(program: Cell, defs: Cell): Cell {
+    let why := if kid(program) then refused(kid(program)) | ""
+               else "a module without an agent"
+    if why != "" then zz.make_cell(why) else {
+      let name := name_of(program)
+      let table := zz.make_cell(if name == "" then "vagent:main" else name)
+      let owner := make_agent(name_of(agent_from(kid(program))))
+      zz.set_link(table, "d.holder", vx.cell(owner))
+      if sib(defs) then add_symbols(sib(defs), table)
+      let made := zz.make_cell("")
+      zz.set_link(made, "d.grab", vx.cell(table))
+      made
+    }
+  }
+}

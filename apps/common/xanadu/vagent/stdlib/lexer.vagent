@@ -1,22 +1,9 @@
 module std:compiler:lexer
 
-import std:meta
 import std:zigzag as zz
-import std:goal (tab, move, many, match, upto, any, pos)
-
-// The staged-pipeline contract, re-declared module-locally: same-named
-// event symbols are per-module, and route() dispatches on the percept
-// name — compiler.vagent's orchestrator and this agent meet on
-// "StageRequest"/"StageCompleted" across the directory boundary.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
-event StageCompleted { stage: Str, product: Cell }
+import std:goal (tab, many, upto, any)
 
 agent Lexer {
-  var error_msg: Str := ""
-  var cur_line: Int := 1
-  var cur_col: Int := 1
-  var lex_product_text: Str := ""
-
   // Canonical charsets (stdlib-plan §3 rule 3): each reused set is written
   // once; single-use sets stay inline literals in the is_* defs.
   def ident_part_chars(): Str {
@@ -454,18 +441,8 @@ agent Lexer {
 
   // Stage-entry: the lex stage's real body — hand the input cell to
   // lex_all and return the token-stream cell as the product.
-  // lex_product_text keeps the serialized stream on the agent record
-  // so a driver can audit what the stage produced.
   def run_stage(c: Cell): Cell {
     let r := lex_all(c)
     r
-  }
-
-  on StageRequest as a where a.agent == "Lexer" {
-    let st := a.stage
-    let src := a.input
-    let product := run_stage(src)
-    lex_product_text := zz.text_of(product)
-    emit StageCompleted{stage: st, product: product}
   }
 }

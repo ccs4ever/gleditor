@@ -121,7 +121,10 @@ bool provideModules(const xanadu::ProgramModules &modules,
   return provided.has_value();
 }
 
-bool checkFile(std::string_view path, const xanadu::ProgramModules &modules) {
+/// @p subset also refuses what the bootstrap subset does not have
+/// (vagent/subset.hpp).
+bool checkFile(std::string_view path, const xanadu::ProgramModules &modules,
+               const bool subset) {
   std::string source;
   if (!readSource(path, source) || !provideModules(modules, path, source))
     return false;
@@ -129,7 +132,9 @@ bool checkFile(std::string_view path, const xanadu::ProgramModules &modules) {
   // The staged frontend pipeline — parse → resolve → expand → check — owns
   // invocation order; expand is the seam later phases fill.
   const auto imports = xanadu::vagent::moduleImports(modules.vm());
-  auto program       = xanadu::vagent::compile(source, {}, &imports);
+  xanadu::vagent::FrontendLimits limits;
+  limits.subset = subset;
+  auto program  = xanadu::vagent::compile(source, limits, &imports);
   if (!program) {
     for (const auto &diagnostic : program.error()) {
       std::cerr << path << ':' << xanadu::vagent::formatDiagnostic(diagnostic)
@@ -1051,7 +1056,7 @@ int runPackage(const argparse::ArgumentParser &command) {
   }
 
   if (!keyPath.empty()) {
-    struct stat st{};
+    struct stat st {};
     if (stat(keyPath.c_str(), &st) != 0) {
       std::cerr << "vagent package: cannot stat key file " << keyPath << '\n';
       return exitUsage;
@@ -1763,8 +1768,11 @@ int main(int argc, char **argv) {
 
   // Keep the bounded frontend's existing check command and diagnostics intact.
   if (argc >= 2 && std::string_view(argv[1]) == "check") {
-    if (argc < 3) {
-      std::cerr << "Usage: vagent check FILE... (use - for standard input)\n";
+    const bool subset = argc >= 3 && std::string_view(argv[2]) == "--subset";
+    const int first   = subset ? 3 : 2;
+    if (argc <= first) {
+      std::cerr << "Usage: vagent check [--subset] FILE... (use - for "
+                   "standard input)\n";
       return exitUsage;
     }
     const auto modules = xanadu::ProgramModules::open(*moduleOptions, limits);
@@ -1774,8 +1782,9 @@ int main(int argc, char **argv) {
     }
     try {
       bool valid = true;
-      for (int index = 2; index < argc; ++index) {
-        valid = checkFile(std::string_view(argv[index]), *modules) && valid;
+      for (int index = first; index < argc; ++index) {
+        valid =
+            checkFile(std::string_view(argv[index]), *modules, subset) && valid;
       }
       return valid ? exitOk : exitError;
     } catch (const std::exception &error) {
@@ -1934,7 +1943,8 @@ int main(int argc, char **argv) {
   program.add_description(
       "vagent agent-oriented language: checker, runner, packager, and cluster "
       "node. Use check FILE... for the staged frontend pipeline "
-      "(parse -> resolve -> expand -> check; use - for stdin). "
+      "(parse -> resolve -> expand -> check; use - for stdin); with --subset "
+      "first it refuses what the bootstrap subset does not have. "
       "check-runtime checks the runner dialect. run defaults to "
       "--engine=runtime and supports --engine=lineage for the single-node "
       "lineage/metaprogramming runner. Global limit options are --settings, "

@@ -220,6 +220,7 @@ TEST_F(VAgentInlangParityTest, SameAnswerOrBothRefuse) {
        {{"x", "Int", one}}},
       {"a / 2 + a % 4", "Int", {{"a", "Int", seven}}},
       {"\"\\u{41}\\u{7a}\\n\"", "Str", {}},
+      {"\"\\u{4A}\\u{7D}\\u{2f}\"", "Str", {}},
       {"s ? { tab(upto(\",\")) }", "Str", {{"s", "Str", std::string{"ab,c"}}}},
       {"match s with { \"a\" => 1\n _ => 2 }",
        "Int",

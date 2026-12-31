@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -122,6 +123,14 @@ void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
 [[nodiscard]] std::expected<zigzag::CellRef, std::string>
 marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                const Expr &expr);
+
+/// The kind a node made of @p expression or of a declaration of @p kind has in
+/// the tree, "lit.int" or "decl.fn"; empty for what the tree has no kind for.
+[[nodiscard]] std::string_view r1KindTag(const Expr &expression);
+[[nodiscard]] std::string_view r1KindTag(DeclKind kind);
+
+/// The type a tree's `+d.values` text spells, or nothing for no text.
+[[nodiscard]] std::optional<Type> parseTypeString(std::string_view text);
 
 /// Marshals a parsed VAgent `Decl` into the R1 AST cell schema.
 [[nodiscard]] std::expected<zigzag::CellRef, std::string>

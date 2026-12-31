@@ -4293,24 +4293,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
   }
 }
 
-/// The signature a `def` publishes: every one is typed.
-zigzag::vortex::abi::Signature signatureOf(const Decl &method) {
-  zigzag::vortex::abi::Signature out;
-  for (const auto &parameter : method.parameters)
-    out.parameters.push_back(
-        {.type = publishedType(parameter.type), .several = false});
-  if (!method.result) {
-    out.count = zigzag::vortex::abi::AnswerCount::Any;
-  } else {
-    // A def's answer count is `One` unless it has no result, which is `Any`.
-    // An empty-or-value answer is an emptiable place in VAgent, not an Opt
-    // type: import signatures write that case with `?`, and no VAgent
-    // declaration publishes one here.
-    out.answer = publishedType(*method.result);
-  }
-  return out;
-}
-
 /// The checker's catalogs, not modules: an import of one adds no callee.
 bool isCatalogImport(const std::string_view path) {
   return path == "std:agent" || path == "std:goal" || path == "std:meta" ||
@@ -4405,6 +4387,54 @@ bool exportsData(const zigzag::vortex::VortexVM &vm, const std::string &path,
 }
 
 } // namespace
+
+zigzag::vortex::abi::Signature
+publishedSignature(const std::span<const Type> parameters,
+                   const std::optional<Type> &result) {
+  zigzag::vortex::abi::Signature out;
+  for (const auto &type : parameters)
+    out.parameters.push_back({.type = publishedType(type), .several = false});
+  if (!result) {
+    out.count = zigzag::vortex::abi::AnswerCount::Any;
+  } else {
+    // A def's answer count is `One` unless it has no result, which is `Any`.
+    // An empty-or-value answer is an emptiable place in VAgent, not an Opt
+    // type: import signatures write that case with `?`, and no VAgent
+    // declaration publishes one here.
+    out.answer = publishedType(*result);
+  }
+  return out;
+}
+
+void finishImage(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+                 LoweredImage &image) {
+  // The Initializer's graph (module.hpp): one status op and its Halt. An
+  // agent's creation runs in its first turn, where the executor interprets
+  // the $create steps the VM cannot run, so the ABI initializer only
+  // reports that the image is whole.
+  auto &arena       = core.arena();
+  const auto truth  = arena.makeScalarCell(true);
+  const auto status = arena.makeScalarCell(false);
+  image.initializer = vm.mintOpcode(OpcodeKind::Eq, "vagent:init");
+  core.bindInput(image.initializer, truth);
+  core.bindInput(image.initializer, truth);
+  core.bindOutput(image.initializer, status);
+  const auto halt = vm.mintOpcode(OpcodeKind::Halt, "vagent:init-halt");
+  zigzag::expectWritten(
+      arena.link(image.initializer, core.dims().spin, DimVector::POS, halt));
+  image.ops.push_back(image.initializer);
+  image.ops.push_back(halt);
+  // The op record genesis (b) re-registers from rides the declaration
+  // table, so it is a module cell: an instance image carries its own
+  // record, naming the image's ops (module.hpp). By reference: the
+  // registration's home record links the image record directly, and a
+  // cell has one -d.values end.
+  image.imageRecord = writeProgramImage(core, image.ops);
+  if (const auto rec =
+          varsRecord(arena, core, image.declarations, "imageRecord", true))
+    zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
+                                     refCell(arena, core, image.imageRecord)));
+}
 
 ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
   return [&vm](const std::string_view path,
@@ -4568,36 +4598,13 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
   for (const auto &decl : program.declarations)
     for (const auto &member : decl.members)
       if (decl.kind == DeclKind::Agent && member.kind == DeclKind::Method)
-        image.signatures.emplace(member.name, signatureOf(member));
-  // The Initializer's graph (module.hpp): one status op and its Halt. An
-  // agent's creation runs in its first turn, where the executor interprets
-  // the $create steps the VM cannot run, so the ABI initializer only
-  // reports that the image is whole.
-  {
-    auto &arena       = core.arena();
-    const auto truth  = arena.makeScalarCell(true);
-    const auto status = arena.makeScalarCell(false);
-    image.initializer = vm.mintOpcode(OpcodeKind::Eq, "vagent:init");
-    core.bindInput(image.initializer, truth);
-    core.bindInput(image.initializer, truth);
-    core.bindOutput(image.initializer, status);
-    const auto halt = vm.mintOpcode(OpcodeKind::Halt, "vagent:init-halt");
-    zigzag::expectWritten(
-        arena.link(image.initializer, core.dims().spin, DimVector::POS, halt));
-    image.ops.push_back(image.initializer);
-    image.ops.push_back(halt);
-  }
-  // The op record genesis (b) re-registers from rides the declaration
-  // table, so it is a module cell: an instance image carries its own
-  // record, naming the image's ops (module.hpp). By reference: the
-  // registration's home record links the image record directly, and a
-  // cell has one -d.values end.
-  image.imageRecord = writeProgramImage(core, image.ops);
-  if (const auto rec = varsRecord(core.arena(), core, image.declarations,
-                                  "imageRecord", true))
-    zigzag::expectWritten(
-        core.arena().link(*rec, core.dims().values, DimVector::POS,
-                          refCell(core.arena(), core, image.imageRecord)));
+        image.signatures.emplace(
+            member.name,
+            publishedSignature(member.parameters |
+                                   std::views::transform(&Parameter::type) |
+                                   std::ranges::to<std::vector>(),
+                               member.result));
+  finishImage(core, vm, image);
   return std::move(lowerer.image);
 }
 

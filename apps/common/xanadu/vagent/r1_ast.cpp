@@ -20,6 +20,8 @@ namespace {
 using zigzag::CellRef;
 using zigzag::Posward;
 
+} // namespace
+
 std::optional<Type> parseTypeString(std::string_view s) {
   while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
   while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
@@ -55,8 +57,6 @@ std::optional<Type> parseTypeString(std::string_view s) {
   return Type{std::string(s), {}};
 }
 
-} // namespace
-
 void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
                            zigzag::vortex::VortexCore &core,
                            zigzag::CellRef programRoot) {
@@ -73,198 +73,186 @@ void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
   }
 }
 
+std::string_view r1KindTag(const Expr &expr) {
+  switch (expr.kind) {
+  case ExprKind::Integer:
+    return "lit.int";
+  case ExprKind::Float:
+    return "lit.float";
+  case ExprKind::String:
+    return "lit.str";
+  case ExprKind::Unit:
+  case ExprKind::None:
+    return "lit.unit";
+  case ExprKind::Identifier:
+  case ExprKind::LogicVariable:
+    return "ident";
+  case ExprKind::Unary:
+    return "unary";
+  case ExprKind::Binary:
+    return (expr.text == ":=") ? "assign" : "binary";
+  case ExprKind::Call:
+    return "call";
+  case ExprKind::Field:
+    return "field";
+  case ExprKind::Let:
+    return "let";
+  case ExprKind::If:
+    return "if";
+  case ExprKind::Block:
+    return "block";
+  case ExprKind::List:
+    return "list";
+  case ExprKind::Cells:
+    return "cells";
+  case ExprKind::Believes:
+    return "believes";
+  case ExprKind::Code:
+    return "code";
+  case ExprKind::Record:
+    return "record";
+  case ExprKind::Term:
+    return "term";
+  case ExprKind::While:
+    return "while";
+  case ExprKind::For:
+    return "for";
+  case ExprKind::Return:
+    return "return";
+  case ExprKind::Fail:
+    return "fail";
+  case ExprKind::Yield:
+    return "yield";
+  case ExprKind::Consume:
+    return "consume";
+  case ExprKind::Emit:
+    return "emit";
+  case ExprKind::Tell:
+    return "tell";
+  case ExprKind::Untell:
+    return "untell";
+  case ExprKind::Believe:
+    return "believe";
+  case ExprKind::Forget:
+    return "forget";
+  case ExprKind::Revise:
+    return "revise";
+  case ExprKind::Spawn:
+    return "spawn";
+  case ExprKind::Adopt:
+    return "adopt";
+  case ExprKind::Achieve:
+    return "achieve";
+  case ExprKind::Ask:
+    return "ask";
+  case ExprKind::AwaitTerm:
+    return "await.term";
+  case ExprKind::AwaitEvent:
+    return "await.event";
+  case ExprKind::Drop:
+    return "drop";
+  case ExprKind::Install:
+    return "install";
+  case ExprKind::Uninstall:
+    return "uninstall";
+  case ExprKind::Mount:
+    return "mount";
+  case ExprKind::Unmount:
+    return "unmount";
+  case ExprKind::Stop:
+    return "stop";
+  case ExprKind::Terminate:
+    return "terminate";
+  case ExprKind::Splice:
+    return "splice";
+  case ExprKind::Static:
+    return "static";
+  case ExprKind::Match:
+    return "match";
+  case ExprKind::MatchArm:
+    return "match.arm";
+  case ExprKind::Map:
+    return "map";
+  case ExprKind::Tuple:
+    return "tuple";
+  case ExprKind::TuplePattern:
+    return "pattern.tuple";
+  case ExprKind::ListPattern:
+    return "pattern.list";
+  case ExprKind::RecordPattern:
+    return "pattern.record";
+  case ExprKind::WildcardPattern:
+    return "pattern.wildcard";
+  case ExprKind::CtorPattern:
+    return "pattern.ctor";
+  case ExprKind::MicroVersionLiteral:
+    return "lit.microversion";
+  case ExprKind::Duration:
+    return "lit.duration";
+  case ExprKind::Range:
+    return "range";
+  case ExprKind::Index:
+    return "index";
+  case ExprKind::ForBelieves:
+    return "for.believes";
+  case ExprKind::FindAll:
+    return "findall";
+  }
+  return {};
+}
+
+std::string_view r1KindTag(const DeclKind kind) {
+  switch (kind) {
+  case DeclKind::Agent:
+    return "decl.agent";
+  case DeclKind::Event:
+    return "decl.event";
+  case DeclKind::Record:
+    return "decl.record";
+  case DeclKind::Predicate:
+    return "decl.predicate";
+  case DeclKind::Question:
+    return "decl.question";
+  case DeclKind::Capacity:
+    return "decl.capacity";
+  case DeclKind::Skill:
+    return "decl.skill";
+  case DeclKind::Behavior:
+    return "decl.behavior";
+  case DeclKind::Goal:
+    return "decl.goal";
+  case DeclKind::Plan:
+    return "decl.plan";
+  case DeclKind::Method:
+    return "decl.fn";
+  case DeclKind::Answer:
+    return "decl.answer";
+  case DeclKind::Handler:
+    return "decl.handler";
+  case DeclKind::Field:
+    return "decl.field";
+  case DeclKind::Uses:
+    return "decl.uses";
+  case DeclKind::Install:
+    return "decl.install";
+  case DeclKind::BehaviorUse:
+    return "decl.behavioruse";
+  case DeclKind::Belief:
+    return "decl.belief";
+  case DeclKind::Lifecycle:
+    return "decl.lifecycle";
+  }
+  return {};
+}
+
 std::expected<zigzag::CellRef, std::string>
 marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                const Expr &expr) {
-  std::string_view kindTag;
-  switch (expr.kind) {
-  case ExprKind::Integer:
-    kindTag = "lit.int";
-    break;
-  case ExprKind::Float:
-    kindTag = "lit.float";
-    break;
-  case ExprKind::String:
-    kindTag = "lit.str";
-    break;
-  case ExprKind::Unit:
-  case ExprKind::None:
-    kindTag = "lit.unit";
-    break;
-  case ExprKind::Identifier:
-  case ExprKind::LogicVariable:
-    kindTag = "ident";
-    break;
-  case ExprKind::Unary:
-    kindTag = "unary";
-    break;
-  case ExprKind::Binary:
-    kindTag = (expr.text == ":=") ? "assign" : "binary";
-    break;
-  case ExprKind::Call:
-    kindTag = "call";
-    break;
-  case ExprKind::Field:
-    kindTag = "field";
-    break;
-  case ExprKind::Let:
-    kindTag = "let";
-    break;
-  case ExprKind::If:
-    kindTag = "if";
-    break;
-  case ExprKind::Block:
-    kindTag = "block";
-    break;
-  case ExprKind::List:
-    kindTag = "list";
-    break;
-  case ExprKind::Cells:
-    kindTag = "cells";
-    break;
-  case ExprKind::Believes:
-    kindTag = "believes";
-    break;
-  case ExprKind::Code:
-    kindTag = "code";
-    break;
-  case ExprKind::Record:
-    kindTag = "record";
-    break;
-  case ExprKind::Term:
-    kindTag = "term";
-    break;
-  case ExprKind::While:
-    kindTag = "while";
-    break;
-  case ExprKind::For:
-    kindTag = "for";
-    break;
-  case ExprKind::Return:
-    kindTag = "return";
-    break;
-  case ExprKind::Fail:
-    kindTag = "fail";
-    break;
-  case ExprKind::Yield:
-    kindTag = "yield";
-    break;
-  case ExprKind::Consume:
-    kindTag = "consume";
-    break;
-  case ExprKind::Emit:
-    kindTag = "emit";
-    break;
-  case ExprKind::Tell:
-    kindTag = "tell";
-    break;
-  case ExprKind::Untell:
-    kindTag = "untell";
-    break;
-  case ExprKind::Believe:
-    kindTag = "believe";
-    break;
-  case ExprKind::Forget:
-    kindTag = "forget";
-    break;
-  case ExprKind::Revise:
-    kindTag = "revise";
-    break;
-  case ExprKind::Spawn:
-    kindTag = "spawn";
-    break;
-  case ExprKind::Adopt:
-    kindTag = "adopt";
-    break;
-  case ExprKind::Achieve:
-    kindTag = "achieve";
-    break;
-  case ExprKind::Ask:
-    kindTag = "ask";
-    break;
-  case ExprKind::AwaitTerm:
-    kindTag = "await.term";
-    break;
-  case ExprKind::AwaitEvent:
-    kindTag = "await.event";
-    break;
-  case ExprKind::Drop:
-    kindTag = "drop";
-    break;
-  case ExprKind::Install:
-    kindTag = "install";
-    break;
-  case ExprKind::Uninstall:
-    kindTag = "uninstall";
-    break;
-  case ExprKind::Mount:
-    kindTag = "mount";
-    break;
-  case ExprKind::Unmount:
-    kindTag = "unmount";
-    break;
-  case ExprKind::Stop:
-    kindTag = "stop";
-    break;
-  case ExprKind::Terminate:
-    kindTag = "terminate";
-    break;
-  case ExprKind::Splice:
-    kindTag = "splice";
-    break;
-  case ExprKind::Static:
-    kindTag = "static";
-    break;
-  case ExprKind::Match:
-    kindTag = "match";
-    break;
-  case ExprKind::MatchArm:
-    kindTag = "match.arm";
-    break;
-  case ExprKind::Map:
-    kindTag = "map";
-    break;
-  case ExprKind::Tuple:
-    kindTag = "tuple";
-    break;
-  case ExprKind::TuplePattern:
-    kindTag = "pattern.tuple";
-    break;
-  case ExprKind::ListPattern:
-    kindTag = "pattern.list";
-    break;
-  case ExprKind::RecordPattern:
-    kindTag = "pattern.record";
-    break;
-  case ExprKind::WildcardPattern:
-    kindTag = "pattern.wildcard";
-    break;
-  case ExprKind::CtorPattern:
-    kindTag = "pattern.ctor";
-    break;
-  case ExprKind::MicroVersionLiteral:
-    kindTag = "lit.microversion";
-    break;
-  case ExprKind::Duration:
-    kindTag = "lit.duration";
-    break;
-  case ExprKind::Range:
-    kindTag = "range";
-    break;
-  case ExprKind::Index:
-    kindTag = "index";
-    break;
-  case ExprKind::ForBelieves:
-    kindTag = "for.believes";
-    break;
-  case ExprKind::FindAll:
-    kindTag = "findall";
-    break;
-  default:
+  const auto kindTag = r1KindTag(expr);
+  if (kindTag.empty())
     return std::unexpected(
         std::format("marshalAstToR1: unsupported ExprKind {}",
                     static_cast<int>(expr.kind)));
-  }
 
   const auto node = arena.makeCell(kindTag);
   zigzag::expectWritten(
@@ -560,70 +548,11 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
 std::expected<zigzag::CellRef, std::string>
 marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                 const Decl &decl) {
-  std::string_view kindTag;
-  switch (decl.kind) {
-  case DeclKind::Agent:
-    kindTag = "decl.agent";
-    break;
-  case DeclKind::Event:
-    kindTag = "decl.event";
-    break;
-  case DeclKind::Record:
-    kindTag = "decl.record";
-    break;
-  case DeclKind::Predicate:
-    kindTag = "decl.predicate";
-    break;
-  case DeclKind::Question:
-    kindTag = "decl.question";
-    break;
-  case DeclKind::Capacity:
-    kindTag = "decl.capacity";
-    break;
-  case DeclKind::Skill:
-    kindTag = "decl.skill";
-    break;
-  case DeclKind::Behavior:
-    kindTag = "decl.behavior";
-    break;
-  case DeclKind::Goal:
-    kindTag = "decl.goal";
-    break;
-  case DeclKind::Plan:
-    kindTag = "decl.plan";
-    break;
-  case DeclKind::Method:
-    kindTag = "decl.fn";
-    break;
-  case DeclKind::Answer:
-    kindTag = "decl.answer";
-    break;
-  case DeclKind::Handler:
-    kindTag = "decl.handler";
-    break;
-  case DeclKind::Field:
-    kindTag = "decl.field";
-    break;
-  case DeclKind::Uses:
-    kindTag = "decl.uses";
-    break;
-  case DeclKind::Install:
-    kindTag = "decl.install";
-    break;
-  case DeclKind::BehaviorUse:
-    kindTag = "decl.behavioruse";
-    break;
-  case DeclKind::Belief:
-    kindTag = "decl.belief";
-    break;
-  case DeclKind::Lifecycle:
-    kindTag = "decl.lifecycle";
-    break;
-  default:
+  const auto kindTag = r1KindTag(decl.kind);
+  if (kindTag.empty())
     return std::unexpected(
         std::format("marshalDeclToR1: unsupported DeclKind {}",
                     static_cast<int>(decl.kind)));
-  }
 
   const auto node = arena.makeCell(kindTag);
   zigzag::expectWritten(

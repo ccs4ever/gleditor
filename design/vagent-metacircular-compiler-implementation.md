@@ -2380,6 +2380,16 @@ its own `let` first.
     calls between defs included, and `installInlangStage` puts what came of it in the place of the
     stage C++ compiled. The emitter compiled by itself compiles itself to the same code
     (`tests/xuzz/vagent_inlang_program_test.cpp`).
+  - **Whole modules:** `stdlib/program.vagent` makes the declaration table, the agent and a symbol
+    for each def, and `compileInlangModule` (`inlang_program.hpp`) gives the `LoweredImage` that
+    `lowerProgram` gives for the same source. Its agents hold defs only; anything else is refused by
+    name. The heads leave the ranks of the agent that compiled them (`MetaRuntime::giveToModule`),
+    since those links would join modules that have nothing to do with each other and put the
+    registration order in their ids.
+  - **Bootstrap subset:** the six modules this route runs use only what `subset.hpp` lists, and the
+    C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
+    `vagent check --subset`). The checker's pass over text records moved to
+    `stdlib/stream_checker.vagent`.
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted
@@ -2430,8 +2440,8 @@ identical descriptor metadata (`pure`, `closed`, `arity`, `result`) to C++ `chec
 
 - `apps/common/xanadu/vagent/stdlib/checker.vagent` (`check_r1`) and
   `apps/common/xanadu/vagent/inlang_checker.cpp` (`runInlangChecker`) implement all three R1 AST
-  checker passes in-language, coexisting with the flat stream pass (`check_stream`/`run_stage`) on
-  `std:compiler:checker`:
+  checker passes in-language. The flat stream pass (`check_stream`/`run_stage`) shared the module
+  and is `std:compiler:stream_checker` now:
   - **Pass 1:** symbol/parameter scope resolution enforcing `P2` reserved parameter names and all 29
     reserved `std:meta` identifiers (`5f9b3a25`).
   - **Pass 2:** bidirectional type inference minting fresh `+d.values` type-name cells across every

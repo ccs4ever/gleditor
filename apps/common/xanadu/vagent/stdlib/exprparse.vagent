@@ -344,13 +344,17 @@ agent ExprParser {
 
   // The value of one hex digit; fails for anything else.
   def hex_digit(c: Str): Int {
-    "0123456789abcdef" ? upto(to_lower(c)) - 1
+    ("0123456789abcdef" ? upto(c)) - 1 | ("ABCDEF" ? upto(c)) + 9
   }
 
   def hex_value(hex: Str, acc: Int): Int {
-    if str_len(hex) == 0 then acc
-    else hex_value(str_slice(hex, 1, str_len(hex)),
-                   acc * 16 + hex_digit(str_slice(hex, 0, 1)))
+    if str_len(hex) == 0 then acc else {
+      let twice := acc + acc
+      let four := twice + twice
+      let eight := four + four
+      hex_value(str_slice(hex, 1, str_len(hex)),
+                eight + eight + hex_digit(str_slice(hex, 0, 1)))
+    }
   }
 
   // The character a `\u{...}` names. Fails for one outside ASCII, which no

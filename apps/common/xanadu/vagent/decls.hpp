@@ -18,6 +18,8 @@
 
 #include <expected>
 #include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -149,6 +151,17 @@ struct LoweredImage {
 // export is a Routine or Generator of the module current at its path, of a
 // fixed arity. @p vm must outlive the resolver.
 [[nodiscard]] ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm);
+
+/// The signature a `def` publishes. Without a declared @p result it may give
+/// any number of answers.
+[[nodiscard]] zigzag::vortex::abi::Signature
+publishedSignature(std::span<const Type> parameters,
+                   const std::optional<Type> &result);
+
+/// Gives @p image, whose declarations and ops are in place, its Initializer and
+/// the record of its ops, filed on the declaration table.
+void finishImage(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+                 LoweredImage &image);
 
 [[nodiscard]] std::expected<LoweredImage, std::vector<Diagnostic>>
 lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
