@@ -21,6 +21,8 @@ namespace {
 /// The Compiler-level run limit, kept in the Scalars card slot.
 struct RunState {
   std::optional<std::size_t> maxCycles;
+  /// What is left of a budget over every run (setCycleBudget).
+  std::optional<std::size_t> cyclesLeft;
   /// The cursor every run of this Compiler uses. spawnCursor appends to the
   /// tail of home's cursor rank, a walk over every cursor ever spawned, and
   /// each finished run left its cursor there, so a fresh cursor per run made
@@ -31,8 +33,11 @@ struct RunState {
 /// Every run is capped, even when the arena has its own work fuel: the arena
 /// is a second governor, not a replacement for the cycle cap.
 std::size_t cycleBudget(LowerContext &ctx) {
-  const auto limit = ctx.state().cardState<RunState>(Card::Scalars).maxCycles;
-  return std::min(limit.value_or(defaultMaxCycles), defaultMaxCycles);
+  const auto &state = ctx.state().cardState<RunState>(Card::Scalars);
+  // A run needs one turn more than its steps, to see that it has ended.
+  if (state.cyclesLeft)
+    return std::min(*state.cyclesLeft, defaultMaxCycles) + 1;
+  return std::min(state.maxCycles.value_or(defaultMaxCycles), defaultMaxCycles);
 }
 
 /// Releases a run's cursor on every exit, failure included, as the VQL request
@@ -175,6 +180,12 @@ Compiler *setCycleLimit(Compiler &compiler, std::optional<std::size_t> cycles) {
   return &compiler;
 }
 
+Compiler *setCycleBudget(Compiler &compiler,
+                         std::optional<std::size_t> cycles) {
+  compiler.lowerState().cardState<RunState>(Card::Scalars).cyclesLeft = cycles;
+  return &compiler;
+}
+
 Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   if (!block.entry) return result; // nothing to execute: constants only
   auto &vm = ctx.vm();
@@ -193,6 +204,8 @@ Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   } catch (const std::exception &error) {
     return std::unexpected(exceptionToEval(error));
   }
+  if (state.cyclesLeft)
+    *state.cyclesLeft -= std::min(*state.cyclesLeft, run.steps);
   if (!run.success)
     return std::unexpected(failureToEval(run, ctx.core(), ctx.state()));
   return result;

@@ -731,8 +731,11 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
     if (budget.maxCells >= ephemeralBit - genesis)
       return std::unexpected(
           "Evaluation budgets must be positive and representable");
+    const auto *route =
+        frontend == Frontend::Vortex ? nullptr : routes.find(frontend);
     arena.setExecutionLimits(
-        static_cast<std::uint32_t>(genesis + budget.maxCells), budget.maxCycles,
+        static_cast<std::uint32_t>(genesis + budget.maxCells),
+        route != nullptr ? route->arenaWork(budget) : budget.maxCycles,
         arena.scratchBytes() + budget.maxOutputBytes);
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
@@ -744,7 +747,7 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
       auto program = decodeProgram(source, artifactLimits);
       executeProgram(builder, *context, program, tail, budget);
     } else {
-      routes.find(frontend)->evaluate(*context, builder, tail, source, budget);
+      route->evaluate(*context, builder, tail, source, budget);
     }
     builder.finish();
     // Count the complete graph, including base spans and dimension labels,
@@ -776,8 +779,8 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
           throw std::runtime_error("Result graph byte budget exhausted");
         bytes += static_cast<std::size_t>(span.length);
       }
-      if (auto target = arena.handleTarget(cell)) enqueue(*target);
       const bool library = given(cell);
+      if (auto target = arena.handleTarget(cell)) enqueue(*target);
       for (const auto &edge : arena.dimensionsOf(cell))
         for (const auto next :
              {present(edge.dim), present(edge.pos), present(edge.neg)})
