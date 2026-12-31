@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/collapse_lazy.hpp"
 #include "common/xanadu/vortex/kept_term.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
@@ -559,6 +560,69 @@ TEST(VortexLazyTest, ForceDeepOfAnInfiniteValueStopsAtTheSetting) {
   EXPECT_FALSE(done.success);
   EXPECT_THAT(done.errorMessage, HasSubstr("more than 25 parts"));
   EXPECT_THAT(done.errorMessage, HasSubstr("vortex.lazy.max_deep_nodes"));
+}
+
+TEST(VortexLazyTest, ForceDeepCountsOnlyWhatItEvaluates) {
+  Rig r;
+  CellRef list = r.vlog.makeTerm("nil", std::vector<CellRef>{});
+  for (int i = 0; i < 40; ++i)
+    list = r.vlog.makeTerm("cons", std::vector{r.num(i), r.lazyCopy(list)});
+  const auto out  = r.slot();
+  const auto deep = [&] {
+    return r.run([&](Code &main) {
+      main.add(OpcodeKind::ForceDeep, {list, r.mode(LazyMode::Trap)}, out);
+    });
+  };
+  const auto first = deep();
+  ASSERT_TRUE(first.success) << first.errorMessage;
+  ASSERT_EQ(r.bodies(), 40U);
+  // Nothing in it is unevaluated any more, so the setting has nothing to stop.
+  r.vm.setLazyLimits({.maxDeepNodes = 25});
+  const auto again = deep();
+  EXPECT_TRUE(again.success) << again.errorMessage;
+  EXPECT_EQ(r.bodies(), 40U);
+}
+
+TEST(VortexLazyTest, CollapsingLeavesTheValueInPlaceOfAFinishedLazyValue) {
+  Rig r;
+  const auto scalar = r.lazyNum(7);
+  const auto inner  = r.vlog.makeTerm("in", std::vector{r.num(2)});
+  const auto held   = r.lazyCopy(inner);
+  const auto pair   = r.vlog.makeTerm("pair", std::vector{held, r.num(1)});
+  const auto a      = r.slot();
+  const auto b      = r.slot();
+  const auto done   = r.run([&](Code &main) {
+    main.add(OpcodeKind::Force, {scalar, r.mode(LazyMode::Trap)}, a);
+    main.add(OpcodeKind::Force, {held, r.mode(LazyMode::Trap)}, b);
+  });
+  ASSERT_TRUE(done.success) << done.errorMessage;
+  const auto part = r.vlog.argumentsOf(pair).at(0);
+  ASSERT_TRUE(r.vm.lazyCell(part));
+
+  EXPECT_TRUE(collapseLazy(r.vm, scalar));
+  EXPECT_FALSE(r.vm.lazyCell(scalar));
+  EXPECT_EQ(r.arena.asInt64(scalar), 7);
+
+  // A term is bound to it, so its place in the pair and its own place stay.
+  EXPECT_TRUE(collapseLazy(r.vm, part));
+  EXPECT_FALSE(r.vm.lazyCell(part));
+  const auto args = r.vlog.argumentsOf(pair);
+  ASSERT_EQ(args.size(), 2U);
+  EXPECT_EQ(r.vlog.deref(args[0]), r.vlog.deref(inner));
+  EXPECT_EQ(r.arena.asInt64(args[1]), 1);
+  EXPECT_EQ(r.arena.asInt64(r.vlog.argumentsOf(inner).at(0)), 2);
+  EXPECT_FALSE(collapseLazy(r.vm, part)) << "there is nothing left to do";
+}
+
+TEST(VortexLazyTest, CollapsingRunsNothingAndLeavesAnUnevaluatedValue) {
+  Rig r;
+  const auto waiting = r.lazyNum(7);
+  EXPECT_FALSE(collapseLazy(r.vm, waiting));
+  EXPECT_FALSE(collapseLazy(r.vm, r.num(3)));
+  EXPECT_EQ(r.bodies(), 0U);
+  const auto lazy = r.vm.lazyCell(waiting);
+  ASSERT_TRUE(lazy);
+  EXPECT_FALSE(lazy->done());
 }
 
 TEST(VortexLazyTest, AFinishedFunctionDoesNotReadAsUnevaluated) {

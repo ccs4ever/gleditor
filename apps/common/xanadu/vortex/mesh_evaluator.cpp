@@ -2,6 +2,7 @@
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
+#include "common/xanadu/vortex/collapse_lazy.hpp"
 
 #include <bit>
 #include <charconv>
@@ -780,6 +781,8 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
         bytes += static_cast<std::size_t>(span.length);
       }
       const bool library = given(cell);
+      // A lazy value the program evaluated leaves as the value it came to.
+      if (!library) collapseLazy(context->vm, cell);
       if (auto target = arena.handleTarget(cell)) enqueue(*target);
       for (const auto &edge : arena.dimensionsOf(cell))
         for (const auto next :

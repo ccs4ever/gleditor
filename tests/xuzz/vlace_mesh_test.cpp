@@ -13,14 +13,17 @@
 #include <format>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "../support/lazy_code.hpp"
 #include "../support/scratch_dir.hpp"
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
@@ -186,6 +189,65 @@ TEST(VlaceMeshTest, AnEndlessAnswerStopsOnTheJobsBudget) {
   const auto full = vlace("from 1", budget);
   ASSERT_FALSE(full);
   EXPECT_THAT(full.error(), HasSubstr("cannot allocate"));
+}
+
+/// A route whose program leaves three lazy values in its answer: a number and a
+/// term it evaluated, and one it never looked at.
+class LazyRoute final : public SourceFrontend {
+public:
+  std::expected<void, std::string>
+  checkSyntax(std::string_view /*source*/,
+              SyntaxLimits /*limits*/) const override {
+    return {};
+  }
+  void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
+                std::string_view /*source*/,
+                EvaluationBudget /*budget*/) const override {
+    auto &vm       = context.vm;
+    auto &arena    = context.arena;
+    const auto num = [&](const std::int64_t n) {
+      return arena.makeScalarCell(n);
+    };
+    const auto term = context.core.vlog().makeTerm("pair", {num(5), num(6)});
+    const auto sum =
+        test_support::lazyOf(vm, OpcodeKind::Add, {num(3), num(4)});
+    const auto pair   = test_support::lazyOf(vm, OpcodeKind::Value, {term});
+    const auto unread = test_support::lazyOf(vm, OpcodeKind::Fail, {});
+    const auto mode   = num(static_cast<std::int64_t>(LazyMode::Trap));
+    for (const CellRef lazy : {sum, pair}) {
+      const auto force = vm.mintOpcode(OpcodeKind::Force);
+      context.core.bindInput(force, lazy);
+      context.core.bindInput(force, mode);
+      context.core.bindOutput(force, arena.makeCell());
+      expectWritten(arena.link(force, context.core.dims().spin, DimVector::POS,
+                               vm.mintOpcode(OpcodeKind::Halt)));
+      const auto done = vm.run(vm.spawnCursor(force, "force"), 100);
+      if (!done.success) throw std::runtime_error(done.errorMessage);
+    }
+    for (const CellRef lazy : {sum, pair, unread}) result.append(tail, lazy);
+  }
+};
+
+TEST(MeshLazyResultTest, AnEvaluatedLazyValueLeavesAsItsValue) {
+  SourceRoutes routes;
+  routes.install(Frontend::Vicon, std::make_shared<LazyRoute>());
+  const auto result = evaluate(routes, Frontend::Vicon, "", roomy);
+  ASSERT_TRUE(result) << result.error();
+  const auto cells = readResultCells(*result);
+  ASSERT_TRUE(cells) << cells.error();
+  ASSERT_EQ(cells->size(), 3U);
+  auto &vm          = result->context->vm;
+  const auto &arena = result->context->arena;
+  for (const CellRef cell : {(*cells)[0], (*cells)[1]})
+    EXPECT_FALSE(vm.lazyCell(cell));
+  EXPECT_EQ(arena.asInt64((*cells)[0]), 7);
+  const auto parts = result->context->core.vlog().argumentsOf((*cells)[1]);
+  ASSERT_EQ(parts.size(), 2U);
+  EXPECT_EQ(arena.asInt64(parts[1]), 6);
+  // Nothing is run to publish an answer, so this one stays what it is.
+  const auto unread = vm.lazyCell((*cells)[2]);
+  ASSERT_TRUE(unread);
+  EXPECT_FALSE(unread->done());
 }
 
 } // namespace
