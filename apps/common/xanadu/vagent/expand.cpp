@@ -1403,9 +1403,9 @@ private:
 
   // §5.4: a let binding left dead by full substitution is erased — and
   // the erasure cascades through let-to-let chains. Candidates are lets
-  // consumed by a splice or bound to a statically-known-shaped
-  // initializer (a literal or identifier — pure, so erasure is safe); a
-  // let whose initializer might have effects is never a candidate.
+  // consumed by a splice, or that hold a literal, by itself or through the
+  // name of another such let. Any other initializer is kept: even a name may
+  // be of an empty place, whose read fails.
   void sweepDeadLets() {
     for (;;) {
       std::set<std::pair<std::uint64_t, std::string>> refs;
@@ -1443,10 +1443,7 @@ private:
           const auto meta = metas_.find(initKey);
           if (meta != metas_.end() && meta->second.spliceOnly) continue;
         }
-        const bool candidate =
-            consumedLets_.contains(let) ||
-            let->children.front()->kind == ExprKind::Code ||
-            let->children.front()->kind == ExprKind::Identifier;
+        const bool candidate = consumedLets_.contains(let) || holdsCode(*let);
         if (!candidate || !let->stamp) continue;
         // `let f := double` holds a function that a call of `f` calls.
         if (let->children.front()->kind == ExprKind::Identifier &&
@@ -1465,6 +1462,20 @@ private:
         letBlock_.erase(let);
       }
     }
+  }
+
+  /// Whether @p let is given a literal, or the name of a let that is.
+  bool holdsCode(const Expr &let) const {
+    const Expr *init = let.children.front().get();
+    for (std::size_t hops = 0; hops < lets_.size(); ++hops) {
+      if (init->kind == ExprKind::Code) return true;
+      if (init->kind != ExprKind::Identifier || !init->stamp) return false;
+      const auto found =
+          lets_.find({init->stamp->scope, std::string(sourceName(*init))});
+      if (found == lets_.end() || found->second->children.empty()) return false;
+      init = found->second->children.front().get();
+    }
+    return false;
   }
 
   // Templates exist only at expansion time — the decl leaves the merged

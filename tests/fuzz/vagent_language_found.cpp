@@ -450,6 +450,19 @@ agent A {
 })",
        .sends  = kGo,
        .right  = {{"sum", n(13)}}},
+      {.name   = "UnusedLetOfAnEmptyPlace",
+       .what   = "a let that nothing reads goes, with the read that fails",
+       .source = R"(event Go
+agent A {
+  var held: Int := none
+  var done: Int := 0
+  on Go {
+    let read := held
+    done := 1
+  }
+})",
+       .sends  = kGo,
+       .right  = {{"held", {}}, {"done", n(0)}}},
   };
   return kFaults;
 }
