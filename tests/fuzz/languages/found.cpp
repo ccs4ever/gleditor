@@ -329,6 +329,10 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"one let binds a name twice",
                  "The last binding won, in silence.",
                  "let x = 1 ; x = 2 in x\n", rejected(), false},
+      FoundFault{"a parameter that leaves values out is accepted",
+                 "Section 5.5 has the checker refuse a pattern that does not "
+                 "fit every value; it failed when it ran.",
+                 "f 0 = 1 ;\nf 0\n", rejected(), false},
   };
   return kFound;
 }

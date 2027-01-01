@@ -824,6 +824,8 @@ TypeChecker::inferFunction(const std::span<const Pattern> params,
     std::unordered_map<std::string, Scheme> binds;
     auto pm = inferPattern(*p, frame, pv, binds);
     if (!pm) return std::unexpected(pm.error());
+    if (auto covered = checkCovered(*p, pv); !covered)
+      return std::unexpected(covered.error());
     for (auto &[n, sc] : binds) frame->vars[n] = sc;
     paramTys.push_back(pv);
   }
@@ -1281,6 +1283,17 @@ TypeChecker::checkCovered(const ECase &e, const TyPtr &scrutinee,
   return terr(CompileError::NonExhaustiveMatch,
               "case on " + renderCanonical(scrutinee) + " misses " + *missed,
               loc);
+}
+
+std::expected<void, TypeError>
+TypeChecker::checkCovered(const PatternNode &parameter, const TyPtr &type) {
+  if (partialCases_) return {};
+  const auto missed = uncoveredValue({&parameter}, KnownData{*this});
+  if (!missed) return {};
+  return terr(CompileError::NonExhaustiveMatch,
+              "a parameter of type " + renderCanonical(type) + " misses " +
+                  *missed + "; take it apart with a case",
+              parameter.loc);
 }
 
 std::expected<std::string, TypeError>

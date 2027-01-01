@@ -107,7 +107,7 @@ public:
   std::expected<void, TypeError>
   declareUnseenConstructor(const std::string &name, std::string_view text,
                            SourceLocation loc = {});
-  /// Takes a `case` that leaves values out, which only std:fun may have:
+  /// Takes a pattern that leaves values out, which only std:fun may have:
   /// `head` of an empty list has nothing to answer.
   void allowPartialCases() { partialCases_ = true; }
   /// Binds @p name to another frontend's export: @p arity arguments of any
@@ -182,6 +182,9 @@ private:
   class KnownData;
   std::expected<void, TypeError>
   checkCovered(const ECase &e, const TyPtr &scrutinee, SourceLocation loc);
+  /// The same of a function's parameter, which has one pattern.
+  std::expected<void, TypeError> checkCovered(const PatternNode &parameter,
+                                              const TyPtr &type);
 
   // Convenience constructors for ground types.
   TyPtr tycon(std::string name, std::vector<TyPtr> args = {});

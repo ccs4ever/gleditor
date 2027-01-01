@@ -357,6 +357,17 @@ std::string intList(std::size_t count) {
   }
   return src + "]";
 }
+// A parameter has one pattern, so that is to fit every value (spec §5.5).
+TEST(VlaceTypesTest, AParameterFitsEveryValue) {
+  for (const auto *const source :
+       {"f 0 = 1 ; f 0", "fn (Some x) => x", "f (x : t) = x ; f [1]",
+        "f (a, True) = a ; f (1, True)"})
+    EXPECT_NE(ty(source).find("NonExhaustiveMatch"), std::string::npos)
+        << source;
+  EXPECT_EQ(ty("f (a, b) _ = a ; f (1, 2) 3"), "Int");
+  EXPECT_EQ(ty("data Box a = Box a ; f (Box x) = x ; f (Box 1)"), "Int");
+}
+
 } // namespace
 
 // A list literal of n elements used to parse into n nested `:` nodes that the

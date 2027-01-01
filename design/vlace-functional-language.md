@@ -568,7 +568,8 @@ evaluation order, which this rule does not depend on.
 non-exhaustive `case` without a catch-all is rejected as `CompileError::NonExhaustiveMatch` (§8.2).
 Guards (§5.4) make exhaustiveness undecidable in general, so an alternative with a guard covers
 nothing: those without one are to cover every value among themselves, with a catch-all (`_ => …`) or
-without. This keeps the guarantee that a *well-typed* program never reaches §6.6's partial-match
+without. A parameter of a function has one pattern, so that is to fit every value: `f (a, b) = …`
+does, and `f 0 = …` is refused, as is `fn (Some x) => …`. This keeps the guarantee that a *well-typed* program never reaches §6.6's partial-match
 trap except through the quarantined unchecked mode. `head` of `std:fun` is the one exception: it has
 nothing to answer for an empty list, and fails there.
 
