@@ -27,8 +27,8 @@ struct InlangStage {
   std::size_t maxCycles;
 };
 
-/// The source of the stage whose file is @p file, "checker", which the build put
-/// into the program.
+/// The source of the stage whose file is @p file, "checker", which the build
+/// put into the program.
 [[nodiscard]] std::expected<std::string_view, std::string>
 stageSource(std::string_view file);
 

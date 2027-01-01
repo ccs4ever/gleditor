@@ -20,6 +20,7 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vagent/self_compiler.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vicon/parser.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
@@ -146,6 +147,32 @@ Built compiledVprolog(WorkerContext &at, const std::string &path,
   return SourceModule{.module = std::move(*module)};
 }
 
+/// The module of @p image, whose cells are on @p core, without the defs that
+/// take a turn of their agent.
+Built vagentModule(VortexCore &core, vagent::LoweredImage image) {
+  for (const auto &def : image.needAgent) {
+    std::erase_if(image.methods,
+                  [&](const auto &method) { return method.first == def.name; });
+    std::erase_if(image.symbols, [&](const vagent::CellRef symbol) {
+      return core.arena().textOf(symbol) == def.name;
+    });
+  }
+  auto module = vagent::agentModule(core, image);
+  if (!module) return std::unexpected(module.error().message);
+  return SourceModule{.module  = std::move(*module),
+                      .leftOut = std::move(image.needAgent)};
+}
+
+std::string namedOtherwise(const std::string_view named,
+                           const std::string_view path) {
+  return std::format(
+      "it is `module {}`; name it `module {}`, or import it by that path",
+      named, path);
+}
+
+/// The module at @p path compiled by C++, for what the compiler written in
+/// VAgent does not take yet, and for what is wrong with a source that neither
+/// takes.
 Built compiledVagent(WorkerContext &at, const std::string &path,
                      const std::string &source) {
   const auto told = [](const std::vector<vagent::Diagnostic> &found) {
@@ -158,9 +185,8 @@ Built compiledVagent(WorkerContext &at, const std::string &path,
   auto artifacts     = vagent::compileArtifacts(source, {}, &imports);
   if (!artifacts) return told(artifacts.error());
   if (artifacts->program.module != path)
-    return std::unexpected(std::format(
-        "it is `module {}`; name it `module {}`, or import it by that path",
-        artifacts->program.module.value_or("(unnamed)"), path));
+    return std::unexpected(
+        namedOtherwise(artifacts->program.module.value_or("(unnamed)"), path));
   auto image =
       vagent::lowerProgram(artifacts->program, at.core, at.vm, {},
                            &artifacts->expansion, &artifacts->fragmentInfo);
@@ -171,17 +197,18 @@ Built compiledVagent(WorkerContext &at, const std::string &path,
   for (const auto &gap : image->unlowered)
     if (gap.inDef) gaps.push_back(gap.why);
   if (!gaps.empty()) return told(gaps);
-  for (const auto &def : image->needAgent) {
-    std::erase_if(image->methods,
-                  [&](const auto &method) { return method.first == def.name; });
-    std::erase_if(image->symbols, [&](const vagent::CellRef symbol) {
-      return at.core.arena().textOf(symbol) == def.name;
-    });
-  }
-  auto module = vagent::agentModule(at.core, *image);
-  if (!module) return std::unexpected(module.error().message);
-  return SourceModule{.module  = std::move(*module),
-                      .leftOut = std::move(image->needAgent)};
+  return vagentModule(at.core, *std::move(image));
+}
+
+/// The module at @p path compiled by @p compiler, over the modules published
+/// on its core.
+Built compiledInVagent(vagent::SelfCompiler &compiler, const std::string &path,
+                       const std::string &source) {
+  auto image = compiler.compile(source);
+  if (!image) return std::unexpected(image.error().front());
+  if (image->path != path)
+    return std::unexpected(namedOtherwise(image->path, path));
+  return vagentModule(compiler.context().core, *std::move(image));
 }
 
 Built compiled(WorkerContext &at, const std::string &path,
@@ -656,7 +683,12 @@ ModuleHost::build(const std::string &path, const fs::path &file,
   auto &at = abi::workerOf(**scratch);
   for (const auto &import : imports)
     if (auto copied = copyTo(import, at.core); !copied) return copied;
-  auto module = compiled(at, path, language, source);
+  Built module = std::unexpected("");
+  if (language == ModuleLanguage::Vagent)
+    if (const auto compiler = vagentCompiler(imports); compiler != nullptr)
+      module = compiledInVagent(*compiler, path, source);
+  const bool inVagent = module.has_value();
+  if (!module) module = compiled(at, path, language, source);
   if (!module) return std::unexpected(module.error());
   if (auto copied = copyCatalog(at.core, worker().core,
                                 limits_.abi.moduleMaxClosureCells);
@@ -674,12 +706,24 @@ ModuleHost::build(const std::string &path, const fs::path &file,
   std::ignore = context_->release(published->set);
   const auto &made =
       provided_
-          .emplace(path, ProvidedModule{.id      = *info->id,
-                                        .from    = file,
-                                        .leftOut = std::move(module->leftOut)})
+          .emplace(path, ProvidedModule{.id       = *info->id,
+                                        .from     = file,
+                                        .leftOut  = std::move(module->leftOut),
+                                        .inVagent = inVagent})
           .first->second;
   if (!made.leftOut.empty()) tellLeftOut(worker().vm);
   return {};
+}
+
+vagent::SelfCompiler *
+ModuleHost::vagentCompiler(const std::vector<std::string> &imports) {
+  if (!vagentCompiler_)
+    vagentCompiler_ = std::make_unique<vagent::SelfCompiler>();
+  auto &at = vagentCompiler_->context();
+  for (const auto &import : imports)
+    if (!copyTo(import, at.core)) return nullptr;
+  tellLeftOut(at.vm);
+  return vagentCompiler_.get();
 }
 
 std::expected<void, std::string>

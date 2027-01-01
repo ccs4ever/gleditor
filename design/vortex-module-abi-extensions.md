@@ -1632,6 +1632,18 @@ is no part of a script or a module in any language.
 - `--grant PATH=SERVICE` (repeatable) grants the module at `PATH` a host service it requests; every
   other request is refused.
 
+A VAgent module, and the agent that `vagent run --engine=lineage` or a mesh job runs, is compiled by
+the compiler written in VAgent (`SelfCompiler`, `vagent/self_compiler.hpp`). The sources of its
+stages are built into the programs, and C++ compiles them in the first process that needs them,
+which takes about 0.7 s and is not repeated for the next module. The compiler has a context of its
+own, and what it makes is finished into the importer's like any other module. C++ still checks each
+source first, because `checker.vagent` lets some mistakes through that the C++ checker refuses, and
+it compiles a source that the stages refuse: one with skills, capacities, behaviors or contracts,
+which they do not take yet, or a module of `def`s outside any agent. The two compilers make
+different cells, so a module gets a new id when it moves from one to the other, and a module saved
+over its old version is refused until it is saved again. A module that `vortexc` saved is not
+compiled again, whatever language it is in.
+
 Before a program compiles, the modules it imports are built, each after the modules it imports
 itself; a circle is refused with its whole path. A module compiles in a context of its own over
 copies of its dependencies and is finished into the program's, so neither shares a compiler's

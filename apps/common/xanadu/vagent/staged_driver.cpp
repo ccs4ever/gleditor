@@ -353,7 +353,7 @@ CellRef tokenCells(zigzag::ArenaManifold &arena,
     zigzag::expectWritten(
         arena.link(cell, dims.name, DimVector::POS, arena.makeCell(text)));
     zigzag::expectWritten(arena.link(cell, along, DimVector::POS,
-                                     arena.makeCell(std::to_string(number))));
+                                      arena.makeCell(std::to_string(number))));
     return cell;
   };
   CellRef next       = make("EOF", "", tokens.size());
@@ -578,7 +578,7 @@ StagedDriver::runExprParseStage(std::string_view def,
                                              : std::optional<CellRef>{};
   const auto root     = elements.size() == 2 ? arena.handleTarget(elements[1])
                                              : std::optional<CellRef>{};
-  const auto taken = next ? tokenNumber(arena, along, *next) : std::nullopt;
+  const auto taken    = next ? tokenNumber(arena, along, *next) : std::nullopt;
   if (!taken || !root || !arena.contains(*root))
     return failed(0, std::format("{} gave no token and tree", def));
 

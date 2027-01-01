@@ -223,16 +223,17 @@ public:
   mapEntries(std::optional<zigzag::CellRef> mapRoot) const;
 
   /// Reads the text of every code literal under @p root, a tree as programCells
-  /// makes it, and hangs its parameters and its expression under it, the ones in
-  /// its text too. Their places are those in the text after the literal's own,
-  /// "12:4+1:3". Answers how many there are. The modules `lexer` and `exprparse`
-  /// must be loaded.
+  /// makes it, and hangs its parameters and its expression under it, the ones
+  /// in its text too. Their places are those in the text after the literal's
+  /// own, "12:4+1:3". Answers how many there are. The modules `lexer` and
+  /// `exprparse` must be loaded.
   [[nodiscard]] std::expected<std::size_t, std::string>
   readCode(zigzag::CellRef root);
 
 private:
   /// The same for the one literal @p node. An error's place is in its text.
-  [[nodiscard]] std::expected<void, std::string> codeCells(zigzag::CellRef node);
+  [[nodiscard]] std::expected<void, std::string>
+  codeCells(zigzag::CellRef node);
 
   /// Runs the entry @p def of std:compiler:exprparse on @p tokens, after which
   /// comes @p end, and answers how many of them it took and its tree.

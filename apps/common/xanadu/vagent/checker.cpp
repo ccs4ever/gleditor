@@ -2798,6 +2798,16 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         return right;
       }
       expectType(right, left, rightExpr.loc);
+      // A list or a record is known by its cell, so two of the same contents
+      // would never be equal.
+      require(left.name != "List", DiagnosticCode::TypeMismatch,
+              "lists do not support comparison; compare elements",
+              expression.loc);
+      const auto *const declared = global(left.name);
+      require(declared == nullptr || declared->kind != DeclKind::Record,
+              DiagnosticCode::TypeMismatch,
+              "records do not support comparison; compare their fields",
+              expression.loc);
       if (expression.text != "==" && expression.text != "!=") {
         require(numeric(left) || left.name == "Str" || left.name == "Time" ||
                     left.name == "Duration" || left.name == "MicroVersion" ||

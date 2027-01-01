@@ -46,6 +46,9 @@ class ArgumentParser;
 namespace xanadu {
 
 class Store;
+namespace vagent {
+class SelfCompiler;
+}
 
 /// The options that carry a value, so a program that reorders its arguments
 /// knows the next token is not a positional.
@@ -96,6 +99,8 @@ struct ProvidedModule {
   std::filesystem::path from;
   /// The definitions of its source it does not export, with why.
   std::vector<zigzag::vortex::abi::LeftOut> leftOut{};
+  /// A VAgent source that the compiler written in VAgent compiled here.
+  bool inVagent{false};
 };
 
 class ModuleHost {
@@ -187,6 +192,10 @@ private:
   build(const std::string &path, const std::filesystem::path &file,
         ModuleLanguage language, const std::string &source,
         const std::vector<std::string> &imports);
+  /// The compiler written in VAgent, over the modules at @p imports; none when
+  /// it cannot be had.
+  [[nodiscard]] vagent::SelfCompiler *
+  vagentCompiler(const std::vector<std::string> &imports);
   /// Publishes the module at @p path from the store in @p folder, where it was
   /// saved, and the modules it was saved over. One of those that is found as
   /// an import is has to be the one it was saved over.
@@ -210,6 +219,8 @@ private:
   /// for anything else is refused it.
   std::set<std::pair<std::string, std::string>> grants_;
   std::map<std::string, ProvidedModule> provided_;
+  /// Made for the first VAgent source, and kept for the next.
+  std::unique_ptr<vagent::SelfCompiler> vagentCompiler_;
   EngineLimits limits_;
   /// Declared before the runtime and context that borrow it.
   zigzag::vortex::abi::ContextBase base_;

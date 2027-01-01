@@ -23,6 +23,7 @@
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/self_compiler.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
@@ -169,32 +170,55 @@ private:
   zigzag::vortex::VortexVM &vm_;
 };
 
-/// Makes the modules @p program imports ready for a turn, which is a plain run
-/// that may call into them, before it and outside its marks; why one may not be
+/// Makes the modules at @p imports ready for a turn, which is a plain run that
+/// may call into them, before it and outside its marks; why one may not be
 /// called, if so.
 std::optional<std::string>
-prepareImports(zigzag::vortex::WorkerContext &context, const Program &program) {
-  for (const auto &import : program.imports)
+prepareImports(zigzag::vortex::WorkerContext &context,
+               const std::vector<std::string> &imports) {
+  for (const auto &import : imports)
     if (const auto module =
-            zigzag::vortex::abi::findModuleByPath(context.core, import.path))
+            zigzag::vortex::abi::findModuleByPath(context.core, import))
       if (auto refused = context.vm.preparePlainImage(*module)) return refused;
   return std::nullopt;
 }
 
-/// A program lowered over the dimensions a store has filed.
+/// A compiled program, and the context that holds its cells: the one of the
+/// compiler written in VAgent, or one that C++ compiled it in.
 struct Compiled {
-  Compiled(const zigzag::Manifold *fold, const xanadu::Store *lineage)
-      : context(fold, lineage) {}
-  WorkerContext context;
-  CompileArtifacts artifacts;
+  std::unique_ptr<SelfCompiler> self;
+  std::unique_ptr<WorkerContext> scratch;
   LoweredImage image;
+
+  [[nodiscard]] zigzag::vortex::VortexCore &core() const {
+    return self ? self->context().core : scratch->core;
+  }
 };
 
-std::expected<std::unique_ptr<Compiled>, std::vector<LocalRunError>>
+/// Compiles @p source with the compiler written in VAgent; why it has no code,
+/// if so.
+std::expected<Compiled, std::string>
+compileInVagent(const std::string_view source, const LocalRunOptions &options) {
+  auto self = std::make_unique<SelfCompiler>();
+  if (options.imports.provide)
+    if (auto provided = options.imports.provide(self->context().vm); !provided)
+      return std::unexpected(provided.error());
+  auto image = self->compile(source);
+  if (!image) return std::unexpected(image.error().front());
+  if (image->agents.empty())
+    return std::unexpected("the program declares no agent");
+  return Compiled{
+      .self = std::move(self), .scratch = nullptr, .image = *std::move(image)};
+}
+
+/// Compiles @p source with the compiler written in C++, over the dimensions
+/// that @p lineage has filed.
+std::expected<Compiled, std::vector<LocalRunError>>
 compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
             const std::string_view source, const LocalRunOptions &options) {
-  auto out      = std::make_unique<Compiled>(&filed.fold, &lineage);
-  auto &context = out->context;
+  Compiled out;
+  out.scratch   = std::make_unique<WorkerContext>(&filed.fold, &lineage);
+  auto &context = *out.scratch;
   if (options.compileSetup) options.compileSetup(context);
   const bool importing = static_cast<bool>(options.imports.provide);
   if (importing)
@@ -215,8 +239,17 @@ compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
   auto image = lowerProgram(artifacts->program, context.core, context.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image) return std::unexpected(diagnostics(image.error()));
-  out->artifacts = *std::move(artifacts);
-  out->image     = *std::move(image);
+  // A body the compiler cannot lower does nothing when it runs, which would
+  // read as an answer.
+  if (!image->unlowered.empty()) {
+    std::vector<Diagnostic> found;
+    for (const auto &gap : image->unlowered) {
+      found.push_back(gap.why);
+      found.back().detail = "cannot be run yet: " + gap.why.detail;
+    }
+    return std::unexpected(diagnostics(found));
+  }
+  out.image = *std::move(image);
   return out;
 }
 
@@ -239,47 +272,52 @@ unfiledDimensions(const zigzag::vortex::VortexCore &core) {
 
 std::expected<LocalRun, std::vector<LocalRunError>>
 runLocally(std::string_view source, const LocalRunOptions &options) {
-  // mint/file → fold → pin/inject → first-resolution: the program lowers
-  // into a scratch context over the filed vocabulary so dimension names
-  // resolve to filed cells. The module it builds is finished, published and
-  // instantiated in an ABI context over the same fold (module ABI §11.3);
-  // the image's agent is registered there and the context's image promotes
-  // into the lineage.
+  // mint/file → fold → pin/inject → first-resolution: the module that the
+  // program is compiled to is finished, published and instantiated in an ABI
+  // context over the filed vocabulary (module ABI §11.3), so that dimension
+  // names resolve to filed cells; the image's agent is registered there and
+  // the context's image promotes into the lineage.
   xanadu::Store lineage;
   zigzag::ArenaManifold stage;
   auto filed = fileDimensionVocabulary(lineage, stage, {});
   if (!filed) return refused(filed.error());
-  auto compiled = compileOver(lineage, *filed, source, options);
-  if (!compiled) return std::unexpected(std::move(compiled.error()));
   // A dimension only the program or a module it imports names is no filed cell
   // yet, and the name would find another cell once the program runs: a step
   // written `d.b` would not see what a value called "d.b" linked. The names
-  // are known now, so they are filed and the program is compiled over them.
-  if (const auto names = unfiledDimensions((*compiled)->context.core);
-      !names.empty()) {
+  // are known once it is compiled, and are filed then.
+  const auto fileNames = [&](const zigzag::vortex::VortexCore &core)
+      -> std::expected<bool, std::string> {
+    const auto names = unfiledDimensions(core);
+    if (names.empty()) return false;
     const std::vector<std::string_view> views(names.begin(), names.end());
-    compiled->reset();
-    filed = fileDimensionNames(lineage, filed->head, views);
-    if (!filed) return refused(filed.error());
-    compiled = compileOver(lineage, *filed, source, options);
-    if (!compiled) return std::unexpected(std::move(compiled.error()));
+    auto more = fileDimensionNames(lineage, filed->head, views);
+    if (!more) return std::unexpected(more.error());
+    filed = std::move(more);
+    return true;
+  };
+  Compiled compiled;
+  if (auto made = compileInVagent(source, options)) {
+    if (const auto names = fileNames(made->core()); !names)
+      return refused(names.error());
+    compiled = *std::move(made);
+  } else {
+    // What the stages do not take yet, and what is wrong with a program that
+    // neither takes, comes from the compiler written in C++. It compiles over
+    // the names that it is given, so once more when there are new ones.
+    auto over = compileOver(lineage, *filed, source, options);
+    if (!over) return std::unexpected(std::move(over.error()));
+    const auto names = fileNames(over->core());
+    if (!names) return refused(names.error());
+    if (*names) {
+      over = compileOver(lineage, *filed, source, options);
+      if (!over) return std::unexpected(std::move(over.error()));
+    }
+    compiled = *std::move(over);
   }
-  auto &compile        = (*compiled)->context;
-  auto &artifacts      = (*compiled)->artifacts;
-  auto &image          = (*compiled)->image;
+  const auto &image    = compiled.image;
   const bool importing = static_cast<bool>(options.imports.provide);
   const auto &vmSetup  = options.vmSetup;
-  // A body the compiler cannot lower does nothing when it runs, which would
-  // read as an answer.
-  if (!image.unlowered.empty()) {
-    std::vector<Diagnostic> found;
-    for (const auto &gap : image.unlowered) {
-      found.push_back(gap.why);
-      found.back().detail = "cannot be run yet: " + gap.why.detail;
-    }
-    return std::unexpected(diagnostics(found));
-  }
-  auto loaded = loadAgentImage(&filed->fold, &lineage, compile.core, image,
+  auto loaded = loadAgentImage(&filed->fold, &lineage, compiled.core(), image,
                                vmSetup, options.imports);
   if (!loaded) return refused(loaded.error());
   auto &host     = *loaded;
@@ -359,7 +397,7 @@ runLocally(std::string_view source, const LocalRunOptions &options) {
           outcomes.erase(pending);
         }
         if (importing)
-          if (const auto refused = prepareImports(ctx, artifacts.program)) {
+          if (const auto refused = prepareImports(ctx, image.imports)) {
             if (options.turnFailed) options.turnFailed(*refused);
             return std::unexpected(ActorError::ExecutionFailed);
           }

@@ -82,9 +82,10 @@ and [docs/testing.md](docs/testing.md).
   `not` in a `let` or guard, where lowering refuses them. An argument that reads an empty place fails
   its step too: pass `none` where nothing is meant.
 - `VAgentInlangParityTest.*` runs the same sources through the C++ compiler and through
-  `stdlib/checker.vagent` and `stdlib/expr_emitter.vagent`, which the tests read from disk at run
-  time: edits to those two need no rebuild. They are defs that take and return values, and they
-  compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
+  `stdlib/checker.vagent` and `stdlib/expr_emitter.vagent`. The stages are built into the programs
+  (`tools/vagent-stages.sh`, `stageSource`), so an edit to one rebuilds `inlang_stage.o`, and
+  `SelfCompiler` is how a program compiles with them. They are defs that take and return values, and
+  they compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
   when an edit uses something they cannot compile.
 - `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does, variables, handlers,
   goals, plans and answers among them; the `VagentDeclsBothCompilersTest` cases compare the two.

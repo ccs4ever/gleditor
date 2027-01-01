@@ -28,6 +28,7 @@ using zigzag::vortex::CellValue;
 using zigzag::vortex::VortexCore;
 using zigzag::vortex::VortexStdLib;
 using zigzag::vortex::VortexVM;
+using namespace std::string_view_literals;
 
 /// The stages' sources, as the build found them in stdlib/.
 #pragma GCC diagnostic push
