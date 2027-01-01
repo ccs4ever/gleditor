@@ -14,6 +14,7 @@
 #include <sstream>
 #include <unordered_set>
 
+#include "common/xanadu/scalar.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vql {
@@ -682,7 +683,7 @@ AsciiVisualizer::renderCellInspection(const zigzag::ArenaManifold &manifold,
     case xanadu::ValueKind::Double: {
       // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
       const auto doubleVal = *manifold.asDouble(cell);
-      oss << "Double (" << doubleVal << ")\n";
+      oss << "Double (" << xanadu::scalarValue(doubleVal).text << ")\n";
       break;
     }
     case xanadu::ValueKind::Int64: {

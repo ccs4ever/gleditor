@@ -49,11 +49,7 @@ std::string formatCell(zigzag::vortex::VortexCore &core, CellRef c) {
   const auto &arena = core.arena();
   if (auto term = heldTermText(core, c)) return *std::move(term);
   if (auto iVal = arena.asInt64(c)) return std::to_string(*iVal);
-  if (auto dVal = arena.asDouble(c)) {
-    std::ostringstream ss;
-    ss << *dVal;
-    return ss.str();
-  }
+  if (auto dVal = arena.asDouble(c)) return xanadu::scalarValue(*dVal).text;
   // A comparison mints a boolean cell; APL prints it as 1 or 0, as `+` reads
   // it.
   if (auto bVal = arena.asBool(c)) return *bVal ? "1" : "0";
@@ -78,11 +74,7 @@ std::string formatView(const VplView &view, zigzag::vortex::VortexCore &core) {
   const auto &arena = core.arena();
   if (view.isScalar()) {
     if (view.isString()) return view.scalarString();
-    if (view.isFloat()) {
-      std::ostringstream ss;
-      ss << view.scalarFloat();
-      return ss.str();
-    }
+    if (view.isFloat()) return xanadu::scalarValue(view.scalarFloat()).text;
     return std::to_string(view.scalarInt());
   }
 
