@@ -19,6 +19,7 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -808,6 +809,39 @@ TEST(OpcodeTablesAgreeTest, LegacyArithmeticAndBooleanFormsExecute) {
   // operand and result wings.
   result = h.run(OpcodeKind::Nop, {std::int64_t{1}, std::int64_t{2}}, 2);
   EXPECT_TRUE(result.success) << result.errorMessage;
+}
+
+// A whole number that does not fit is refused, unless a third operand that is
+// true has it wrap around.
+TEST(OpcodeTablesAgreeTest, ArithmeticWrapsAroundOnlyWhenAsked) {
+  FormRun h;
+  constexpr auto lowest  = std::numeric_limits<std::int64_t>::min();
+  constexpr auto highest = std::numeric_limits<std::int64_t>::max();
+  struct Case {
+    OpcodeKind kind;
+    std::int64_t left;
+    std::int64_t right;
+    std::int64_t wrapped;
+  };
+  for (const auto &[kind, left, right, wrapped] :
+       {Case{OpcodeKind::Add, highest, 1, lowest},
+        Case{OpcodeKind::Sub, lowest, 1, highest},
+        Case{OpcodeKind::Mul, highest, 2, -2},
+        Case{OpcodeKind::Div, lowest, -1, lowest},
+        Case{OpcodeKind::Mod, lowest, -1, 0}}) {
+    SCOPED_TRACE(opcodeInfo(kind).identifier);
+    std::vector<CellRef> operands{h.constant(left), h.constant(right)};
+    EXPECT_FALSE(h.runCells(kind, operands, 1).success);
+    for (const bool wraps : {false, true}) {
+      operands.resize(2);
+      operands.push_back(h.constant(wraps));
+      const auto result = h.runCells(kind, operands, 1);
+      EXPECT_EQ(result.success, wraps) << result.errorMessage;
+      if (wraps) {
+        EXPECT_EQ(h.arena.asInt64(h.outputs.front()), wrapped);
+      }
+    }
+  }
 }
 
 TEST(OpcodeTablesAgreeTest, LegacyStructuralFormsExecute) {

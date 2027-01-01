@@ -608,6 +608,10 @@ graph TD
   bytecode modifiers or temporary frames; they reuse the universal `+d.spin` process dimension
   directly on the parameter nodes.
 
+- **Whole numbers refuse or wrap around**: `Add`, `Sub`, `Mul`, `Div` and `Mod` refuse a result that
+  is too large for 64 bits. A third parameter that is `true` has them wrap around instead, which is
+  what VLACE asks for; dividing by zero is refused either way.
+
 ### 3.3 Design by Contract along `d.contract`
 
 To enforce robust invariants and support contract-based design (as pioneered by Eiffel and Ada),

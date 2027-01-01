@@ -128,23 +128,22 @@ TEST(VlaceLowerScalarsTest, BooleanTruthTables) {
 }
 
 // The right operand of a decided && / || must not be reached: a run-time
-// failure there (a non-exhaustive if has none, so use the VM's overflow
-// refusal) would otherwise surface.
+// failure there, a division by zero, would otherwise surface.
 TEST(VlaceLowerScalarsTest, ShortCircuitSkipsTheRightOperand) {
   Rig rig;
-  const std::string overflow = "9223372036854775807 + 1 > 0";
-  EXPECT_EQ(rig.show("False && (" + overflow + ")"), "False");
-  EXPECT_EQ(rig.show("True || (" + overflow + ")"), "True");
-  const auto reached = rig.eval("True && (" + overflow + ")");
+  const std::string fails = "1 / 0 > 0";
+  EXPECT_EQ(rig.show("False && (" + fails + ")"), "False");
+  EXPECT_EQ(rig.show("True || (" + fails + ")"), "True");
+  const auto reached = rig.eval("True && (" + fails + ")");
   ASSERT_FALSE(reached.has_value());
-  EXPECT_NE(reached.error().detail.find("overflow"), std::string::npos);
+  EXPECT_NE(reached.error().detail.find("division"), std::string::npos);
 }
 
 TEST(VlaceLowerScalarsTest, IfEvaluatesOnlyTheChosenArm) {
   Rig rig;
-  const std::string overflow = "(9223372036854775807 + 1)";
-  EXPECT_EQ(rig.show("if True then 1 else " + overflow), "1");
-  EXPECT_EQ(rig.show("if False then " + overflow + " else 2"), "2");
+  const std::string fails = "(1 / 0)";
+  EXPECT_EQ(rig.show("if True then 1 else " + fails), "1");
+  EXPECT_EQ(rig.show("if False then " + fails + " else 2"), "2");
   EXPECT_EQ(rig.show("if 1 < 2 then \"yes\" else \"no\""), "yes");
   EXPECT_EQ(rig.show("if True then 1.5 else 2.5"), "1.5");
   EXPECT_EQ(rig.show("if 2 > 1 then (if 1 > 2 then 1 else 2) else 3"), "2");
@@ -167,11 +166,19 @@ TEST(VlaceLowerScalarsTest, UnboundNamesFailAtCompileTime) {
   EXPECT_EQ(rig.vm.totalCycles(), before) << "nothing ran";
 }
 
-TEST(VlaceLowerScalarsTest, RuntimeOverflowIsAnEvalFailure) {
+// Whole numbers wrap around in 64 bits (spec §4.6), a quotient too.
+TEST(VlaceLowerScalarsTest, WholeNumbersWrapAround) {
   Rig rig;
-  auto v = rig.eval("9223372036854775807 + 1");
-  ASSERT_FALSE(v.has_value());
-  EXPECT_NE(v.error().detail.find("overflow"), std::string::npos);
+  const std::string lowest = "-9223372036854775808";
+  EXPECT_EQ(rig.show("9223372036854775807 + 1"), lowest);
+  EXPECT_EQ(rig.show(lowest + " - 1"), "9223372036854775807");
+  EXPECT_EQ(rig.show("9223372036854775807 * 2"), "-2");
+  EXPECT_EQ(rig.show(lowest + " / (-1)"), lowest);
+  EXPECT_EQ(rig.show(lowest + " % (-1)"), "0");
+  EXPECT_EQ(rig.show("7 % (-1)"), "0");
+  // A fraction does not wrap, and a text is still a text.
+  EXPECT_EQ(rig.show("1.5 + 1.0"), "2.5");
+  EXPECT_EQ(rig.show("\"a\" ++ \"b\""), "ab");
 }
 
 TEST(VlaceLowerScalarsTest, RunningAdvancesTheVmCycleCounter) {
@@ -230,7 +237,7 @@ TEST(VlaceLowerScalarsTest, DriverNamesThePhaseThatFailed) {
   EXPECT_EQ(ok->type, "String");
   EXPECT_EQ(ok->value, "ab");
   driver.withTypeChecking(false);
-  auto runtime = driver.run("9223372036854775807 + 1");
+  auto runtime = driver.run("1 / 0");
   ASSERT_FALSE(runtime.has_value());
   EXPECT_EQ(runtime.error().phase, "eval");
   auto unbound = driver.run("zz");
@@ -313,7 +320,7 @@ void expectNoRunnableCursor(Rig &rig) {
 // opcode left to run) and the next evaluation gives its own answer.
 TEST(VlaceLowerScalarsTest, FailedEvaluationLeavesTheCompilerUsable) {
   Rig rig;
-  const auto failed = rig.eval("9223372036854775807 + 1");
+  const auto failed = rig.eval("1 / 0");
   ASSERT_FALSE(failed.has_value());
   expectNoRunnableCursor(rig);
   EXPECT_EQ(rig.show("1 + 2"), "3");

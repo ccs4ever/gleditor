@@ -3401,6 +3401,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                            .failingClause = opcode,
                            .errorMessage = "Signed integer overflow in opcode"};
   };
+  // Add, Sub, Mul, Div and Mod refuse a whole number that does not fit 64
+  // bits. A third operand that is true has it wrap around instead, for a
+  // language that defines its whole numbers so.
+  const bool wraps = inputs.size() > 2 && inputs[2] == CellValue{true};
   // P15's typed refusal (spec §6.5/M10): the funnel reports
   // WriteFault::OpcodeKind when a program-value write aims at an
   // opcodeMap_-registered cell's clone master — surfaced per site as
@@ -3514,7 +3518,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t result;
         if (__builtin_add_overflow(requireInteger(inputs[0]),
-                                   requireInteger(inputs[1]), &result)) {
+                                   requireInteger(inputs[1]), &result) &&
+            !wraps) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3532,7 +3537,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t result;
         if (__builtin_sub_overflow(requireInteger(inputs[0]),
-                                   requireInteger(inputs[1]), &result)) {
+                                   requireInteger(inputs[1]), &result) &&
+            !wraps) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3556,7 +3562,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t result;
         if (__builtin_mul_overflow(requireInteger(inputs[0]),
-                                   requireInteger(inputs[1]), &result)) {
+                                   requireInteger(inputs[1]), &result) &&
+            !wraps) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3704,8 +3711,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t ib = requireInteger(inputs[1]);
         const auto a    = requireInteger(inputs[0]);
-        if (a == minInt && ib == -1) return overflowFailure();
-        outputs.emplace_back(ib != 0 ? a / ib : 0);
+        // The one quotient that does not fit wraps to its own dividend.
+        const bool tooLarge = a == minInt && ib == -1;
+        if (tooLarge && !wraps) return overflowFailure();
+        outputs.emplace_back(tooLarge ? a : ib != 0 ? a / ib : 0);
       }
     }
     break;
@@ -3729,8 +3738,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       std::int64_t b = requireInteger(inputs[1]);
       const auto a   = requireInteger(inputs[0]);
-      if (a == minInt && b == -1) return overflowFailure();
-      outputs.emplace_back(b != 0 ? a % b : 0);
+      if (a == minInt && b == -1 && !wraps) return overflowFailure();
+      outputs.emplace_back(b != 0 && b != -1 ? a % b : 0);
     }
     break;
   }
