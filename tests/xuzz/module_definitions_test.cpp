@@ -132,6 +132,13 @@ std::vector<std::string> partsOf(const std::string_view source) {
   return out;
 }
 
+TEST_F(ModuleDefinitionsTest, AVplNameNeedsNothingItSetsFirst) {
+  // `x` sets its own `y` before it reads it; `z` reads the one before.
+  add("it.vpl", "y ← nosuch\nx ← (y ← 2) + y\nz ← y + (y ← 3)\n");
+  EXPECT_EQ(ask("x", "x()"), "4\n");
+  EXPECT_EQ(ask("z", "z()"), "5\n");
+}
+
 TEST(VplModulePartsTest, EachExportHoldsOnlyWhatItReads) {
   EXPECT_THAT(partsOf("a ← 1\nb ← 2\nc ← a + 1\nc"),
               ElementsAre("a 2 0", "b 2 0", "c 3 0", "main 3 0"));
@@ -189,6 +196,28 @@ TEST_F(ModuleDefinitionsTest, AViconProgramReadsItsGlobalsToo) {
   EXPECT_THAT(answer("global a := b, b := a\na"), HasSubstr("a"));
   EXPECT_THAT(answer("procedure p() global x end\np()"),
               HasSubstr("top level"));
+}
+
+TEST_F(ModuleDefinitionsTest, AViconElseReadsWhatItsConditionTookBack) {
+  const auto add = [this](const std::string &body) {
+    this->add("it.icn", "base := 40\nprocedure add(n) " + body + " end\n");
+    return icon("add", "add(5)");
+  };
+  // A condition that fails undoes what it set, so the else reads the file's.
+  EXPECT_THAT(add("if (base := 2) > 3 then 0 else base + n"),
+              HasSubstr("procedure add reads base"));
+  EXPECT_EQ(add("if (base := 2) > 1 then base + n else 0"), "7\n");
+}
+
+TEST_F(ModuleDefinitionsTest, AViconGlobalMayBeSetWhileItStarts) {
+  // Setting it asks for no value of it, so neither is a circle.
+  EXPECT_EQ(run("vicon", "",
+                "global base := first()\n"
+                "procedure first() base := 40 end\nbase + 2\n")
+                .output,
+            "42\n");
+  EXPECT_EQ(run("vicon", "", "global base := (base := 40)\nbase\n").output,
+            "40\n");
 }
 
 TEST_F(ModuleDefinitionsTest, AViconProceduresParametersAreItsOwn) {
