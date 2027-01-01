@@ -254,6 +254,24 @@ TEST(VlaceTypesTest, ALetDoesNotSeeItself) {
             "Int -> Int");
 }
 
+// -- A `type` names a type (§5.5) ---------------------------------------------
+
+TEST(VlaceTypesTest, ATypeDeclarationIsAnotherNameForAType) {
+  EXPECT_EQ(ty("type N = Int ; data W = W N ; W 3"), "W");
+  EXPECT_EQ(ty("data W = W N ; type N = Int ; W"), "Int -> W");
+  EXPECT_EQ(ty("type L a = [a] ; type F a b = a -> L b ; "
+               "data W = W { f :: F Int Bool } ; f"),
+            "W -> Int -> [Bool]");
+  EXPECT_EQ(code("type N = Int ; data W = W N ; W \"a\""), "TypeMismatch");
+}
+
+TEST(VlaceTypesTest, ATypeDeclarationThatMeansNothingIsRefused) {
+  EXPECT_EQ(code("type A = B ; type B = A ; 1"), "OccursCheckFailed");
+  EXPECT_EQ(code("type A = [A] ; 1"), "OccursCheckFailed");
+  EXPECT_EQ(code("type L a = [a] ; data W = W L ; 1"), "TypeMismatch");
+  EXPECT_EQ(code("type N = Int ; data W = W (N Int) ; 1"), "TypeMismatch");
+}
+
 // -- A case covers every value (§5.5) -----------------------------------------
 
 // The refusal of @p src, whole, or its type.

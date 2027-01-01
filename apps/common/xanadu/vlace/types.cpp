@@ -460,6 +460,48 @@ std::string TypeChecker::renderType(const TyPtr &tIn) {
   return out;
 }
 
+std::expected<TyPtr, TypeError> TypeChecker::typeWritten(
+    const TypeNode &written,
+    const std::unordered_map<std::string, TyPtr> &variables) {
+  if (const auto *variable = std::get_if<TVar>(&written.node)) {
+    const auto found = variables.find(variable->name);
+    return found == variables.end() ? freshVar() : found->second;
+  }
+  if (const auto *function = std::get_if<TFun>(&written.node)) {
+    auto from = typeWritten(*function->from, variables);
+    if (!from) return from;
+    auto to = typeWritten(*function->to, variables);
+    if (!to) return to;
+    return tyFun(*std::move(from), *std::move(to));
+  }
+  const auto &applied = std::get<TCon>(written.node);
+  std::vector<TyPtr> args;
+  for (const auto &part : applied.args) {
+    auto type = typeWritten(*part, variables);
+    if (!type) return type;
+    args.push_back(*std::move(type));
+  }
+  const auto named = typeNames_.find(applied.name);
+  if (named == typeNames_.end()) return tycon(applied.name, std::move(args));
+  const auto &meaning = *named->second;
+  if (args.size() != meaning.params.size())
+    return terr(CompileError::TypeMismatch,
+                std::format("the type '{}' takes {} types, not {}",
+                            applied.name, meaning.params.size(), args.size()),
+                written.loc);
+  if (std::ranges::contains(namesOpen_, applied.name))
+    return terr(CompileError::OccursCheckFailed,
+                "the type '" + applied.name + "' is made of itself",
+                written.loc);
+  std::unordered_map<std::string, TyPtr> given;
+  for (std::size_t i = 0; i < args.size(); ++i)
+    given.insert_or_assign(meaning.params[i], args[i]);
+  namesOpen_.push_back(applied.name);
+  auto type = typeWritten(*meaning.aliased, given);
+  namesOpen_.pop_back();
+  return type;
+}
+
 std::expected<void, TypeError> TypeChecker::registerData(const DataDecl &dd) {
   for (const auto &c : dd.ctors) {
     // Two fields of one name make `r.v` and a record pattern ambiguous.
@@ -494,35 +536,23 @@ std::expected<void, TypeError> TypeChecker::registerData(const DataDecl &dd) {
   }
   const TyPtr resultTy = tycon(dd.name, resultArgs);
 
-  // Translate an AST Type into a Ty using the data decl's param vars.
-  std::function<TyPtr(const Type &)> conv = [&](const Type &at) -> TyPtr {
-    const TypeNode &n = *at;
-    if (std::holds_alternative<TVar>(n.node)) {
-      const auto &name = std::get<TVar>(n.node).name;
-      const auto it    = paramVars.find(name);
-      return it == paramVars.end() ? freshVar() : it->second;
-    }
-    if (std::holds_alternative<TCon>(n.node)) {
-      const auto &c = std::get<TCon>(n.node);
-      std::vector<TyPtr> args;
-      for (const auto &a : c.args) args.push_back(conv(a));
-      return tycon(c.name, std::move(args));
-    }
-    const auto &fn = std::get<TFun>(n.node);
-    return tyFun(conv(fn.from), conv(fn.to));
-  };
-
   std::vector<std::string> names;
   for (const auto &c : dd.ctors) {
     names.push_back(c.name);
     ctorData_[c.name] = dd.name;
     // Build the constructor's function type: arg1 -> arg2 -> ... -> result.
     std::vector<TyPtr> argTys;
-    if (c.isRecord) {
-      for (const auto &f : c.fields) argTys.push_back(conv(f.second));
-    } else {
-      for (const auto &a : c.argTypes) argTys.push_back(conv(a));
-    }
+    const auto take =
+        [&](const Type &written) -> std::expected<void, TypeError> {
+      auto type = typeWritten(*written, paramVars);
+      if (!type) return std::unexpected(type.error());
+      argTys.push_back(*std::move(type));
+      return {};
+    };
+    for (const auto &field : c.fields)
+      if (auto taken = take(field.second); !taken) return taken;
+    for (const auto &argument : c.argTypes)
+      if (auto taken = take(argument); !taken) return taken;
     TyPtr ty = resultTy;
     for (auto it = argTys.rbegin(); it != argTys.rend(); ++it) {
       ty = tyFun(*it, ty);
@@ -1262,6 +1292,20 @@ TypeChecker::checkExpression(const Expr &expr) {
 
 std::expected<std::string, TypeError>
 TypeChecker::checkProgram(const Program &prog) {
+  typeNames_.clear();
+  for (const auto &d : prog.decls)
+    if (const auto *named = std::get_if<TypeDecl>(&d))
+      typeNames_.insert_or_assign(named->name, named);
+  // One that no data type uses is to mean something, too.
+  for (const auto &d : prog.decls) {
+    const auto *named = std::get_if<TypeDecl>(&d);
+    if (named == nullptr) continue;
+    const std::unordered_map<std::string, TyPtr> variables;
+    namesOpen_.assign({named->name});
+    auto meaning = typeWritten(*named->aliased, variables);
+    namesOpen_.clear();
+    if (!meaning) return std::unexpected(meaning.error());
+  }
   for (const auto &d : prog.decls) {
     if (std::holds_alternative<DataDecl>(d)) {
       auto r = registerData(std::get<DataDecl>(d));

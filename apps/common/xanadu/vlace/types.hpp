@@ -172,6 +172,12 @@ private:
   // against.
   std::expected<void, TypeError> registerData(const DataDecl &dd);
 
+  /// The type that @p written stands for, its variables being @p variables and
+  /// every `type` of the program what it names (§5.5).
+  std::expected<TyPtr, TypeError>
+  typeWritten(const TypeNode &written,
+              const std::unordered_map<std::string, TyPtr> &variables);
+
   /// The data types, as the check of a `case` asks for them.
   class KnownData;
   std::expected<void, TypeError>
@@ -192,6 +198,10 @@ private:
   TyPtr tyUnit();                      ///< Unit (the () type)
 
   bool partialCases_{false};
+  /// The program's `type` declarations, while it is checked.
+  std::unordered_map<std::string, const TypeDecl *> typeNames_;
+  /// Those being read, which their own meaning cannot be made of.
+  std::vector<std::string> namesOpen_;
   int nextVar_{0};
   EnvPtr globals_{std::make_shared<TypeEnv>()};
   // Imported predicate -> the arities it is exported at.

@@ -312,7 +312,7 @@ std::span<const FoundFault> vlaceFound() {
                  "f 0 = 1 ;\nf n = n * f (n - 1) ;\nf 3\n", rejected(), false},
       FoundFault{"a name for a type is not that type",
                  "`type N = Int` makes N another type than Int (section 5.5).",
-                 "type N = Int ;\ndata W = W N ;\nW 3\n", gives("W 3")},
+                 "type N = Int ;\ndata W = W N ;\nW 3\n", gives("W 3"), false},
       FoundFault{"\\u in a character",
                  "Section 4.6 gives '\\u00e9' as a character.", "'\\u00e9'\n",
                  gives("233"), false},
