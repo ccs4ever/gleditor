@@ -1,6 +1,7 @@
 module std:compiler:checker
 
 import std:zigzag as zz
+import std:opcode as vx
 import std:goal (tab, upto, many, find)
 
 agent AstChecker {
@@ -415,12 +416,16 @@ agent AstChecker {
 
   // Succeeds when name's nearest binding is a `let`.
   def r1_env_is_local(env: Cell, name: Str): () {
-    not (r1_env_kind(env, name) == ("" | "param"))
+    not (r1_env_kind(env, name) ==
+           ("" | "param" | "event" | "field" | "maybe field" | "fixed"))
   }
 
+  // The parameters from cur on. One of a handler has on +d.name what code calls
+  // it, no text where code has no name for it, on +d.vars its type there, and
+  // on +d.spin how it is bound.
   def r1_bind_param_chain(cur: Cell, im: Int, st: Cell, env: Cell,
                           ar_cnt: Int): Cell {
-    let pn := zz.text_of(cur)
+    let pn := if zz.follow(cur, "d.name") then r1_tag(cur) else zz.text_of(cur)
     if is_reserved_param(pn) then {
       let e := r1_err(st, "parameter name '" ++ pn ++ "' is reserved descriptor key")
       env
@@ -432,13 +437,28 @@ agent AstChecker {
       }
       env
     } else {
-      let pt := r1_norm_type(zz.text_of(zz.follow(cur, "d.values"))) | "Cell"
-      let env2 := r1_env_push(env, pn, pt, "param")
+      let pt := r1_norm_type(zz.text_of(zz.follow(cur, "d.vars") |
+                                        zz.follow(cur, "d.values"))) | "Cell"
+      let env2 := if pn == "" then env
+                  else r1_env_push(env, pn, pt,
+                                   zz.text_of(zz.follow(cur, "d.spin")) |
+                                     "param")
       zz.set_value(zz.follow(st, "d.vars"), ar_cnt + 1)
       if zz.follow(cur, "d.step") then {
         r1_bind_param_chain(zz.follow(cur, "d.step"), im, st, env2, ar_cnt + 1)
       } else env2
     }
+  }
+
+  // The names that stand around every body of the agent, from n on: its
+  // variables, each with its cell, and those that name an agent or a space.
+  def r1_bind_around(n: Cell, env: Cell): Cell {
+    let own := r1_env_push(env, zz.text_of(n), r1_norm_type(r1_node_type(n)),
+                           r1_tag(n))
+    if zz.follow(n, "d.vars") then
+      r1_link(own, "d.vars", vx.cell(vx.held(zz.follow(n, "d.vars"))))
+    if zz.follow(n, "d.step") then r1_bind_around(zz.follow(n, "d.step"), own)
+    else own
   }
 
   // --- Argument inspection helpers for Call ---
@@ -481,7 +501,8 @@ agent AstChecker {
   def r1_infer_ident(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let tag := r1_tag(node)
     let found := r1_env_find(env, tag)
-    if found != "" then {
+    if found != "" & r1_env_kind(env, tag) != "fixed" then {
+      r1_attach(node, env, tag)
       r1_set_type(node, found)
     } else if im != 1 & is_meta_reserved(tag) then {
       r1_err(st, "unimported std:meta identifier '" ++ tag ++ "' reserved")
@@ -489,6 +510,18 @@ agent AstChecker {
       let cap_n := r1_next_cap(st)
       r1_add_var(node, "capture", r1_mk("cap$" ++ int_to_str(cap_n)))
       r1_set_type(node, "Cell")
+    }
+  }
+
+  // Has the name `node` of a variable of the agent's refer to its cell, for
+  // the emitter: one that may hold none says so on +d.name.
+  def r1_attach(node: Cell, env: Cell, name: Str): () {
+    let kind := r1_env_kind(env, name)
+    if kind == ("field" | "maybe field") then {
+      let place := vx.cell(vx.held(zz.follow(zz.find(env, "d.step", name),
+                                             "d.vars")))
+      if kind == "maybe field" then r1_link(place, "d.name", r1_mk("maybe"))
+      r1_link(node, "d.grab", place)
     }
   }
 
@@ -646,7 +679,8 @@ agent AstChecker {
           ""
         } else {
           let u := r1_unify(t_th, t_el)
-          if u != "" then r1_set_type(node, u)
+          if zz.follow(node, "d.vars") then r1_set_type(node, "()")
+          else if u != "" then r1_set_type(node, u)
           else r1_err(st, "if branches have incompatible types " ++ t_th ++ " and " ++ t_el)
         }
       } else if t_th == ("()" | "<bottom>" | "Cell") then {
@@ -781,7 +815,28 @@ agent AstChecker {
     else r1_any_diverges(zz.follow(c, "d.step")) | 0
   }
 
+  // Notes that nothing reads the value of n, so that the branches of an `if`
+  // there need not give the same.
+  def r1_unread(n: Cell): () {
+    let k := zz.text_of(n)
+    if k == "if" then {
+      r1_link(n, "d.vars", r1_mk("unread"))
+      r1_unread_from(zz.follow(zz.follow(n, "d.grab"), "d.step"))
+    } else if k == "block" then
+      (r1_unread(r1_chain_end(zz.follow(n, "d.grab"))) | ())
+    else if k == ("match" | "while" | "for") then
+      r1_unread_from(zz.follow(zz.follow(n, "d.grab"), "d.step"))
+    else if k == "match.arm" then
+      (r1_unread(zz.follow(zz.follow(n, "d.grab"), "d.step")) | ())
+  }
+
+  def r1_unread_from(n: Cell): () {
+    r1_unread(n) | ()
+    r1_unread_from(zz.follow(n, "d.step")) | ()
+  }
+
   def r1_infer_block_seq(cur: Cell, env: Cell, st: Cell, im: Int): Str {
+    if zz.follow(cur, "d.step") & zz.text_of(cur) == "if" then r1_unread(cur)
     if zz.text_of(cur) == "let" then {
       let env2 := r1_check_let(cur, env, st, im)
       if r1_has_err(st) then ""
@@ -837,7 +892,8 @@ agent AstChecker {
   def r1_open_name(node: Cell, env: Cell): Cell {
     let k := zz.text_of(node)
     if k == "ident" then {
-      r1_env_kind(env, r1_tag(node)) == ("param" | "let" | "maybe")
+      r1_env_kind(env, r1_tag(node)) ==
+        ("param" | "let" | "maybe" | "event" | "field" | "maybe field")
       node
     } else if k == "cells" then node
     else r1_open_among(zz.follow(node, "d.grab"), env)
@@ -866,13 +922,17 @@ agent AstChecker {
       if tr == "" then {
         ""
       } else if empties == 1 & not (lk == "ident" &
-                r1_env_kind(env, r1_tag(lhs)) == ("maybe" | "")) then {
+                r1_env_kind(env, r1_tag(lhs)) ==
+                  ("maybe" | "maybe field" | "")) then {
         r1_err(st, "none can only be assigned to a var or let initialised to none")
       } else if lk == "ident" then {
         let lname := r1_tag(lhs)
         let lt := r1_env_find(env, lname)
-        if lt != "" then {
+        if lt != "" & r1_env_kind(env, lname) == "fixed" then
+          r1_err(st, "assignment target is read-only")
+        else if lt != "" then {
           if not r1_env_is_local(env, lname) then r1_set_impure(st)
+          r1_attach(lhs, env, lname)
           r1_set_type(lhs, lt)
           if (tr == "<none>" & ()) | r1_compat_or_cell(tr, lt) then {
             r1_set_type(node, "()")
@@ -916,14 +976,172 @@ agent AstChecker {
       } else {
         r1_set_type(node, "Cell")
       }
+    } else if r1_detail_type(st, tb, fname) then {
+      if fname == ("source" | "ordinal" | "space" | "time") then
+        r1_read_detail(node, fname, env, st)
+      if r1_has_err(st) then ""
+      else r1_set_type(node, r1_detail_type(st, tb, fname))
     } else if r1_shape_named(st, tb) then {
-      let ft := r1_field_type(zz.follow(r1_shape_named(st, tb), "d.grab"),
-                              fname) | ""
+      let ft := r1_field_type(r1_fields_of(r1_shape_named(st, tb)), fname) | ""
       if ft != "" then r1_set_type(node, ft)
       else r1_err(st, "unknown field '" ++ fname ++ "' on " ++ tb)
+    } else if r1_is_event(st, tb) then {
+      r1_err(st, "unknown field '" ++ fname ++ "' on " ++ tb)
     } else {
       r1_set_type(node, "Cell")
     }
+  }
+
+  // `e.source` and `e.ordinal` of the event that a handler heard are not in
+  // the event but in a parameter of their own, $details, which the handler has
+  // once its code reads one.
+  def r1_read_detail(node: Cell, fname: Str, env: Cell, st: Cell): () {
+    let base := zz.follow(node, "d.grab")
+    let params := r1_find_var(st, "params") | r1_mk("")
+    if zz.text_of(base) == "ident" & r1_env_kind(env, r1_tag(base)) == "event"
+    then {
+      if fname == ("space" | "time") then {
+        let e := r1_err(st, "the '" ++ fname ++ "' of an event is not kept " ++
+                            "yet; its 'source' and 'ordinal' are")
+        ()
+      } else {
+        zz.set_text(zz.follow(base, "d.name"), "$details")
+        if zz.text_of(r1_chain_end(params)) != "$details" then {
+          let p := r1_mk("$details")
+          r1_link(p, "d.values", r1_mk("Cell"))
+          r1_link(r1_chain_end(params), "d.step", p)
+        }
+      }
+    }
+  }
+
+  // The type of a field that every event of the type t has, or that one of
+  // those the runtime raises has; fails for any other.
+  def r1_detail_type(st: Cell, t: Str, name: Str): Str {
+    r1_is_event(st, t)
+    match name with {
+      "source" => "Agent"
+      "space" => "Space"
+      "time" => "Time"
+      "ordinal" => "Int"
+      _ => r1_raised_type(t, name)
+    }
+  }
+
+  def r1_raised_type(t: Str, name: Str): Str {
+    if t == ("GoalAchieved" | "GoalFailed" | "GoalDropped" | "PlanFailed" |
+             "ConditionFault") then {
+      if name == "intention" then "Intention"
+      else if name == ("goal" | "plan" | "cause") then "Str" else fail
+    } else if t == "EffectFailed" then {
+      name == ("capacity" | "method" | "cause")
+      "Str"
+    } else if t == ("ChildDown" | "ChildStopping" | "SpawnFailed") then {
+      if name == "child" then "Agent"
+      else if name == "cause" & t == "ChildStopping" then "Str" else fail
+    } else if t == "DeliveryFailed" then {
+      if name == "to" then "Agent"
+      else if name == ("kind" | "cause") then "Str" else fail
+    } else {
+      t == "Moved" & name == "name"
+      "Agent"
+    }
+  }
+
+  // Succeeds when events of the type t can come: the runtime raises them, or
+  // the program declares them.
+  def r1_is_event(st: Cell, t: Str): () {
+    if t == ("Event" | "Initialize" | "Destroy" | "GoalAchieved" |
+             "GoalFailed" | "GoalDropped" | "PlanFailed" | "EffectFailed" |
+             "EffectDone" | "ConditionFault" | "ChildDown" | "ChildStopping" |
+             "SpawnFailed" | "DeliveryFailed" | "Moved") then ()
+    else {
+      let decl := r1_decl_named(r1_first_decl(st), "decl.event", t)
+      ()
+    }
+  }
+
+  // --- Actions ---------------------------------------------------------------
+
+  // What an agent does in a statement of its own. The type of what it answers.
+  def r1_infer_action(node: Cell, kind: Str, env: Cell, st: Cell,
+                      im: Int): Str {
+    r1_set_impure(st)
+    if r1_find_var(st, "condition") then
+      r1_err(st, "action is not allowed in a pure condition or read-only " ++
+                 "answer")
+    else match kind with {
+      "emit" => {
+        let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
+        if t != "" & not ((t == "Cell" & ()) | r1_is_event(st, t)) then
+          r1_wrong(node, st, "emit requires an event value")
+        r1_infer_place(node, env, st)
+        let whom := r1_find_var(node, "recipients") | r1_mk("")
+        let to_ := if zz.text_of(whom) == "" then "Agent"
+                   else r1_infer_peer(whom, env, st)
+        if to_ != "" & not (r1_compat_or_cell(to_, "Agent") |
+                            r1_compat_or_cell(to_, "List<Agent>")) then
+          r1_wrong(whom, st, "recipients must be an Agent or list of Agents")
+        r1_acted(node, "()", st)
+      }
+      "spawn" => {
+        r1_infer_place(node, env, st)
+        r1_check_spawned(zz.follow(node, "d.grab"), env, st, im)
+        r1_acted(node, "Agent", st)
+      }
+      "stop" => {
+        let t := r1_infer_peer(zz.follow(node, "d.grab"), env, st)
+        if t != "" & not (r1_compat_or_cell(t, "Agent") |
+                          r1_compat_or_cell(t, "List<Agent>")) then
+          r1_wrong(node, st, "expected Agent, got " ++ t)
+        r1_acted(node, "()", st)
+      }
+      _ => r1_acted(node, "()", st)
+    }
+  }
+
+  def r1_acted(node: Cell, t: Str, st: Cell): Str {
+    if r1_has_err(st) then "" else r1_set_type(node, t)
+  }
+
+  // Notes the error `what`, which is in `node`.
+  def r1_wrong(node: Cell, st: Cell, what: Str): () {
+    let e := r1_err(st, what)
+    let at := r1_blame(node, st)
+    ()
+  }
+
+  // The space an action is done in.
+  def r1_infer_place(node: Cell, env: Cell, st: Cell): () {
+    let place := r1_find_var(node, "scope") | r1_mk("")
+    let t := if zz.text_of(place) == "" then "Space"
+             else r1_infer_peer(place, env, st)
+    if t != "" & not r1_compat_or_cell(t, "Space") then
+      r1_wrong(place, st, "expected Space, got " ++ t)
+  }
+
+  // The type of a name that the runtime looks up when it acts, and no code
+  // reads.
+  def r1_infer_peer(node: Cell, env: Cell, st: Cell): Str {
+    let t := if zz.text_of(node) != "ident" then
+               r1_err(st, "the agent or space of an action is a name")
+             else if r1_env_find(env, r1_tag(node)) != "" then
+               r1_env_find(env, r1_tag(node))
+             else r1_err(st, "unknown name '" ++ r1_tag(node) ++ "'")
+    if t == "" then r1_blame(node, st) else r1_set_type(node, t)
+  }
+
+  // `spawn A(x)`: the agent is one of the program, and takes what it is given.
+  def r1_check_spawned(call: Cell, env: Cell, st: Cell, im: Int): () {
+    let callee := zz.follow(call, "d.grab")
+    let decl := r1_decl_named(r1_first_decl(st), "decl.agent", r1_tag(callee)) |
+                r1_mk("")
+    let given := if zz.follow(callee, "d.step") then
+                   r1_infer_args(zz.follow(callee, "d.step"), env, st, im, 0)
+                 else 0
+    if zz.text_of(decl) == "" then
+      r1_wrong(callee, st, "unknown action target '" ++ r1_tag(callee) ++ "'")
+    else if given > 0 then r1_wrong(call, st, "wrong number of call arguments")
   }
 
   // --- The declarations around the body ---
@@ -943,6 +1161,12 @@ agent AstChecker {
   def r1_shape_named(st: Cell, name: Str): Cell {
     r1_decl_named(r1_first_decl(st), "decl.record", name) |
       r1_decl_named(r1_first_decl(st), "decl.event", name)
+  }
+
+  // The first field of the shape decl. An event that extends another has them
+  // all, and the other's, in its record "fields".
+  def r1_fields_of(decl: Cell): Cell {
+    r1_find_var(decl, "fields") | zz.follow(decl, "d.grab")
   }
 
   // The type of the field `name` in the chain of fields from `field` on.
@@ -1169,6 +1393,7 @@ agent AstChecker {
   // The first field from `field` on that `node` does not list; fails when it
   // lists them all.
   def r1_field_missing(node: Cell, field: Cell): Str {
+    r1_tag(field) != ""
     if r1_lists_name(node, 0, r1_tag(field)) then
       r1_field_missing(node, zz.follow(field, "d.step"))
     else r1_tag(field)
@@ -1178,7 +1403,7 @@ agent AstChecker {
     let rname := r1_tag(node)
     let decl := if r1_first_decl(st) then (r1_shape_named(st, rname) | r1_mk(""))
                 else r1_mk("none")
-    let fields := zz.follow(decl, "d.grab") | r1_mk("")
+    let fields := r1_fields_of(decl) | r1_mk("")
     if zz.text_of(decl) == "" then
       r1_err(st, "unknown record/event type '" ++ rname ++ "'")
     else if zz.text_of(decl) != "none" & r1_field_missing(node, fields) then
@@ -1220,7 +1445,7 @@ agent AstChecker {
   def r1_bind_record(pat: Cell, tt: Str, env: Cell, st: Cell, im: Int): Cell {
     let name := r1_tag(pat)
     let decl := r1_shape_named(st, name) | r1_mk("")
-    let fields := zz.follow(decl, "d.grab") | r1_mk("")
+    let fields := r1_fields_of(decl) | r1_mk("")
     let first := zz.follow(pat, "d.grab") | r1_mk("")
     let e := if zz.text_of(decl) == "" then
                r1_err(st, "unknown record/event type '" ++ name ++ "'")
@@ -2018,7 +2243,9 @@ agent AstChecker {
         r1_set_type(node, r1_infer(zz.follow(node, "d.grab"), env, st, im))
       }
       "return" => r1_infer_return(node, env, st, im)
-      _ => r1_err(st, "unsupported R1 AST node kind '" ++ kind ++ "'")
+      _ => if kind == ("emit" | "spawn" | "stop" | "consume") then
+             r1_infer_action(node, kind, env, st, im)
+           else r1_err(st, "unsupported R1 AST node kind '" ++ kind ++ "'")
     }
   }
 
@@ -2090,11 +2317,21 @@ agent AstChecker {
     r1_link(st, "d.step", closed_c)
     r1_link(st, "d.spin", cap_c)
     r1_link(st, "d.vars", arity_c)
-    if r1_find_var(root, "defs") then
+    if zz.follow(r1_find_var(root, "defs"), "d.step") then
       r1_link(st, "d.values", zz.follow(r1_find_var(root, "defs"), "d.step"))
     if zz.follow(r1_find_var(root, "defs"), "d.grab") then
-      r1_add_var(st, "program", zz.follow(r1_find_var(root, "defs"), "d.grab"))
-    let nil_env := r1_mk("__env_nil__")
+      r1_add_var(st, "program",
+                 vx.held(zz.follow(r1_find_var(root, "defs"), "d.grab")))
+    let defs := r1_find_var(root, "defs") | r1_mk("")
+    let nil_env := if zz.follow(defs, "d.spin") then
+                     r1_bind_around(zz.follow(defs, "d.spin"),
+                                    r1_mk("__env_nil__"))
+                   else r1_mk("__env_nil__")
+    if has_params == 1 then
+      r1_add_var(st, "params", zz.follow(params_node, "d.grab") | params_node)
+    if zz.text_of(r1_find_var(root, "place")) == "condition" then
+      r1_add_var(st, "condition", r1_mk("1"))
+    if zz.text_of(r1_find_var(root, "place")) == "handler" then r1_unread(root)
     let env := if has_params == 1 then {
       r1_bind_param_chain(zz.follow(params_node, "d.grab") | params_node,
                           import_meta, st, nil_env, 0)

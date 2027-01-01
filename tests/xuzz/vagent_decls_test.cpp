@@ -886,16 +886,16 @@ agent A {
 // What it has no lowering for it refuses by name, and never leaves out.
 TEST_F(VagentDeclsBothCompilersTest, RefusesOtherDeclarationsByName) {
   const std::pair<std::string_view, std::string_view> cases[] = {
-      {"module m\nevent Tick\nagent A { }",
-       "2:1: program.vagent has no lowering for event 'Tick'"},
-      {"module m\nagent A { var n: Int := 1 }",
-       "2:11: program.vagent has no lowering for field 'n'"},
-      {"module m\nevent T\nagent A { on T { } }",
-       "2:1: program.vagent has no lowering for event 'T'"},
-      {"module m\nagent A { on T { } }",
-       "2:11: program.vagent has no lowering for handler 'T'"},
-      {"module m\nagent A { }\nagent B { }",
-       "3:1: program.vagent has no lowering for a second agent, 'B'"},
+      {"module m\ngoal G() perform\nagent A { }",
+       "2:1: program.vagent has no lowering for goal 'G'"},
+      {"module m\npredicate p(n: Int)\nagent A { on +p(?n) { } }",
+       "2:1: program.vagent has no lowering for predicate 'p'"},
+      {"module m\nevent T { n: Int }\nagent A { on T{n: 1} { } }",
+       "3:11: program.vagent has no lowering for a pattern for the event in "
+       "'on T'"},
+      {"module m\nagent A { on T { } }", "2:11: unknown handled event 'T'"},
+      {"module m\nagent A { }\nagent A { }",
+       "3:1: program.vagent has no lowering for a second agent 'A'"},
       {"module m", "a module without an agent"},
       {"module m\nagent A { def f(n: Int): Int requires n > 0 { n } }",
        "2:11: program.vagent has no lowering for a contract on 'f'"},

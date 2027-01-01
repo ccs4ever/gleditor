@@ -379,7 +379,7 @@ agent Expander {
     let c := zz.make_cell(rk)
     zz.set_link(last, "d.record-key", c)
     zz.set_link(c, "d.values",
-                if rk == ("guard" | "recovery") then
+                if rk == ("guard" | "recovery" | "scope" | "recipients") then
                   made(value, env, depth, cx)
                 else if binds == 1 then
                   zz.make_cell(named_now(env, zz.text_of(value)))
@@ -719,14 +719,30 @@ agent Expander {
 
   def expand_members(m: Cell, cx: Cell): () {
     if zz.text_of(m) == "decl.fn" & kid(m) & not template(cx, name_of(m)) then
-      expand_def(m, chain_end(kid(m)), cx)
+      expand_def(m, chain_end(kid(m)), param_names(kid(m), no_names()), cx)
+    else if zz.text_of(m) == "decl.handler" then {
+      if has_code(record_of(m, "guard"), cx) then
+        zz.set_link(zz.find(zz.follow(m, "d.record-key"), "d.record-key",
+                            "guard"), "d.values",
+                    made(record_of(m, "guard"), heard_names(m), 0, cx))
+      if kid(m) then
+        expand_def(m, chain_end(kid(m)), heard_names(m), cx)
+    }
     if sib(m) then expand_members(sib(m), cx)
   }
 
-  def expand_def(m: Cell, body: Cell, cx: Cell): () {
+  // What the code of the handler m calls the event.
+  def heard_names(m: Cell): Cell {
+    let env := entry(no_names(), "occurrence", "occurrence")
+    let own := zz.text_of(record_of(m, "binding")) | ""
+    if own != "" then entry(env, own, own) else env
+  }
+
+  // `names` are those of the parameters.
+  def expand_def(m: Cell, body: Cell, names: Cell, cx: Cell): () {
     if zz.text_of(body) == ("param" | "contract") then ()
     else if has_code(body, cx) then {
-      let c := made(body, param_names(kid(m), no_names()), 0, cx)
+      let c := made(body, names, 0, cx)
       if kid(m) == body then zz.set_link(m, "d.grab", c)
       else zz.set_link(before(kid(m), body), "d.step", c)
     } else ()

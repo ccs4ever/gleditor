@@ -1,0 +1,665 @@
+module std:compiler:steps
+
+import std:goal (many)
+import std:zigzag as zz
+import std:opcode as vx
+
+// Bodies that act: what a def or a handler does besides working out values.
+//
+// An agent emits an event, spawns or stops another and consumes what it heard
+// through its host, between two pieces of code and never inside one. So a body
+// with an action in it is a rank of steps on +d.step of its root, which the
+// executor takes in turn: a piece of code is the head of a fragment, and an
+// action is a cell with a mark that says which, and records of what it takes.
+// A def whose body acts is a rank of steps as well, and a call of it is an
+// action like the others.
+//
+// `find_acting` marks those defs in the table of the defs. `split_body` takes
+// one body, which the checker has been through, and makes the rank. It leaves
+// the pieces of code to the host, which has the emitter make the head of each.
+//
+// The pieces share the names of the body: each `let` has a cell of its own that
+// all of them read and write, and that a step which calls the body again saves.
+// A statement inside an `if` or a `match` that acts is a step of its own too,
+// with a test on its record "guard", so the choice is made once, before it, and
+// kept in a cell. A cell named by several is named by a reference, not a link.
+
+agent BodySplitter {
+
+  // --- The tree --------------------------------------------------------------
+
+  def kid(n: Cell): Cell { zz.follow(n, "d.grab") }
+
+  def sib(n: Cell): Cell { zz.follow(n, "d.step") }
+
+  def name_of(n: Cell): Str { zz.text_of(zz.follow(n, "d.name")) | "" }
+
+  def type_of(n: Cell): Str { zz.text_of(zz.follow(n, "d.values")) | "Cell" }
+
+  // The value under `rk` on cur's record-key rank; fails when it has none.
+  def record_of(cur: Cell, rk: Str): Cell {
+    let r := zz.follow(cur, "d.record-key")
+    if zz.text_of(r) == rk then zz.follow(r, "d.values") else record_of(r, rk)
+  }
+
+  def add_record(c: Cell, rk: Str, value: Cell): () {
+    let r := zz.make_cell(rk)
+    zz.set_link(r, "d.owner", vx.cell(c))
+    zz.set_link(r, "d.values", value)
+    zz.set_link(last_along(c, "d.record-key"), "d.record-key", r)
+  }
+
+  def last_along(c: Cell, dim: Str): Cell {
+    if zz.follow(c, dim) then last_along(zz.follow(c, dim), dim) else c
+  }
+
+  // A node of the type `t`, in the place of `at`.
+  def node(kind: Str, name: Str, t: Str, at: Cell): Cell {
+    let n := zz.make_cell(kind)
+    zz.set_link(n, "d.name", zz.make_cell(name))
+    zz.set_link(n, "d.values", zz.make_cell(t))
+    zz.set_link(n, "d.at", zz.make_cell(zz.text_of(zz.follow(at, "d.at")) | ""))
+    n
+  }
+
+  // --- What acts -------------------------------------------------------------
+
+  // Marks the defs from `def_` on whose bodies act, each a cell of the table of
+  // the defs that refers to its body, and gives each a cell for its symbol. A
+  // def that calls one of them acts too, so this goes on until no other does.
+  def find_acting(table: Cell): Cell {
+    let more := mark_from(sib(table), table, 0) | 0
+    if more == 1 then find_acting(table) else table
+  }
+
+  def mark_from(def_: Cell, table: Cell, any: Int): Int {
+    let found := if record_of(def_, "steps") then 0
+                 else if acts(vx.held(record_of(def_, "body")), table) then 1
+                 else 0
+    if found == 1 then {
+      add_record(def_, "steps", zz.make_cell("1"))
+      add_record(def_, "symbol", vx.cell(zz.make_cell(zz.text_of(def_))))
+    }
+    let now := if found == 1 then 1 else any
+    if sib(def_) then mark_from(sib(def_), table, now) else now
+  }
+
+  // Whether the statement n acts, or one inside it.
+  def acts(n: Cell, table: Cell): () {
+    let k := zz.text_of(n)
+    if k == ("block" | "match") then any_acts(kid(n), table)
+    else if k == ("if" | "while" | "for" | "match.arm") then
+      any_acts(sib(kid(n)), table)
+    else if k == ("let" | "assign") then {
+      let done := action_in(last_along(kid(n), "d.step"), table)
+      ()
+    } else {
+      let done := action_in(n, table)
+      ()
+    }
+  }
+
+  def any_acts(n: Cell, table: Cell): () {
+    if acts(n, table) then () else any_acts(sib(n), table)
+  }
+
+  // What n is when it is an action itself, for a mark.
+  def action_in(n: Cell, table: Cell): Str {
+    let k := zz.text_of(n)
+    if k == ("emit" | "spawn" | "stop" | "consume") then k
+    else {
+      k == "call"
+      let def_ := acting_def(table, name_of(kid(n)))
+      "membercall"
+    }
+  }
+
+  // The entry of the def `name`, if that acts.
+  def acting_def(table: Cell, name: Str): Cell {
+    let def_ := zz.find(table, "d.step", name)
+    let mark := record_of(def_, "steps")
+    def_
+  }
+
+  // --- What a body keeps -----------------------------------------------------
+
+  // The state of a split is a cell that refers to
+  //   +d.grab    the block that statements go to until the next action
+  //   +d.spin    the last of them
+  //   +d.name    the names in front of that block
+  //   +d.vars    the tests it is under
+  //   +d.step    the root whose rank of steps grows
+  //   +d.values  the last piece of code made
+  // and has the cells that the pieces share on record "lets", the table of the
+  // defs on record "table", and the names of the parameters on record "params".
+
+  def keep(st: Cell, dim: Str, c: Cell): () { zz.set_link(st, dim, vx.cell(c)) }
+
+  def kept(st: Cell, dim: Str): Cell { vx.held(zz.follow(st, dim)) }
+
+  def let_go(st: Cell, dim: Str): () { zz.set_link(st, dim, zz.make_cell("")) }
+
+  // A cell that the pieces share.
+  def shared(st: Cell): Cell {
+    let c := vx.empty()
+    let lets := record_of(st, "lets")
+    zz.set_link(last_along(lets, "d.step"), "d.step", vx.cell(c))
+    c
+  }
+
+  // The name `name` for `cell` in front of the names `env`. One that may hold
+  // none has a link on +d.vars.
+  def bind(env: Cell, name: Str, cell: Cell, maybe: Int): Cell {
+    let e := zz.make_cell(name)
+    zz.set_link(e, "d.values", vx.cell(cell))
+    if zz.text_of(env) != "" then zz.set_link(e, "d.step", vx.cell(env))
+    if maybe == 1 then zz.set_link(e, "d.vars", zz.make_cell("maybe"))
+    e
+  }
+
+  // The cell of `name` among the names `env`; fails for one that is not there.
+  def found(env: Cell, name: Str): Cell {
+    zz.text_of(env) != ""
+    if zz.text_of(env) == name then vx.held(zz.follow(env, "d.values"))
+    else found(vx.held(sib(env)), name)
+  }
+
+  // A name for `cell` in a tree, which says by itself what it is of.
+  def name_for(cell: Cell, t: Str, at: Cell): Cell {
+    let n := node("ident", "", t, at)
+    zz.set_link(n, "d.grab", vx.cell(cell))
+    n
+  }
+
+  // `cell := value`.
+  def assign(cell: Cell, value: Cell): Cell {
+    let n := node("assign", ":=", "()", value)
+    let target := name_for(cell, type_of(value), value)
+    zz.set_link(n, "d.grab", target)
+    zz.set_link(target, "d.step", value)
+    n
+  }
+
+  // --- Pieces of code --------------------------------------------------------
+
+  // Puts the statement s, which has no action in it, in the block that is open
+  // for `tests`. One that is open for others is done with.
+  def add_code(s: Cell, tests: Cell, env: Cell, st: Cell): () {
+    if kept(st, "d.grab") & kept(st, "d.vars") != tests then
+      close_code("()", st)
+    if kept(st, "d.grab") then
+      zz.set_link(kept(st, "d.spin"), "d.step", s)
+    else {
+      let block := node("block", "", "()", s)
+      zz.set_link(block, "d.grab", s)
+      keep(st, "d.grab", block)
+      keep(st, "d.name", env)
+      keep(st, "d.vars", tests)
+    }
+    keep(st, "d.spin", s)
+  }
+
+  // Makes the open block, if there is one, a piece of code and a step.
+  def close_code(t: Str, st: Cell): () {
+    if kept(st, "d.grab") then {
+      let head := piece("seg", kept(st, "d.grab"), t, kept(st, "d.name"), st)
+      let_go(st, "d.grab")
+      add_step(head, kept(st, "d.vars"), st)
+    }
+  }
+
+  // Has the host make a head of the code `tree`, which gives a t. The names
+  // `env` stand around it.
+  def piece(name: Str, tree: Cell, t: Str, env: Cell, st: Cell): Cell {
+    let head := zz.make_cell("")
+    let p := zz.make_cell(name)
+    let type_ := zz.make_cell(t)
+    zz.set_link(tree, "d.values", type_)
+    if zz.text_of(env) != "" then add_record(tree, "around", vx.cell(env))
+    zz.set_link(p, "d.grab", vx.cell(tree))
+    zz.set_link(p, "d.values", vx.cell(head))
+    zz.set_link(kept(st, "d.values"), "d.step", p)
+    keep(st, "d.values", p)
+    head
+  }
+
+  // Puts the step c on the rank, under `tests`.
+  def add_step(c: Cell, tests: Cell, st: Cell): () {
+    if zz.text_of(tests) != "" then {
+      let chain := zz.make_cell("")
+      add_tests(tests, chain)
+      add_record(c, "guard", chain)
+    }
+    zz.set_link(kept(st, "d.step"), "d.step", c)
+    keep(st, "d.step", c)
+  }
+
+  def add_tests(tests: Cell, chain: Cell): () {
+    if sib(tests) then add_tests(vx.held(sib(tests)), chain)
+    zz.set_link(last_along(chain, "d.step"), "d.step",
+                vx.cell(vx.held(zz.follow(tests, "d.values"))))
+  }
+
+  // The tests `tests` and one more: that `cell` holds the number i.
+  def also(tests: Cell, cell: Cell, i: Int, at: Cell, st: Cell): Cell {
+    let same := node("binary", "==", "Int", at)
+    let held := name_for(cell, "Int", at)
+    zz.set_link(same, "d.grab", held)
+    zz.set_link(held, "d.step", node("lit.int", int_to_str(i), "Int", at))
+    let c := zz.make_cell("test")
+    zz.set_link(c, "d.values",
+                vx.cell(piece("if", same, "Int", zz.make_cell(""), st)))
+    if zz.text_of(tests) != "" then zz.set_link(c, "d.step", vx.cell(tests))
+    c
+  }
+
+  // --- Statements ------------------------------------------------------------
+
+  // The statements from s on, under `tests`. The value of the last one goes to
+  // `whither`, where that is a cell with a link.
+  def statements(s: Cell, tests: Cell, env: Cell, whither: Cell, st: Cell): () {
+    let next := sib(s) | s
+    if next == s then {
+      let end := statement(s, tests, env, whither, st)
+      ()
+    } else {
+      // A cell has one link each way along a dimension, so this takes s off.
+      zz.set_link(zz.make_cell(""), "d.step", next)
+      let own := statement(s, tests, env, nowhere(), st)
+      statements(next, tests, own, whither, st)
+    }
+  }
+
+  def nowhere(): Cell { zz.make_cell("") }
+
+  def somewhere(c: Cell): Cell {
+    let whither := zz.make_cell("answer")
+    zz.set_link(whither, "d.values", vx.cell(c))
+    whither
+  }
+
+  def is_read(whither: Cell): () {
+    zz.text_of(whither) != ""
+    ()
+  }
+
+  // One statement. Gives the names that the next one sees.
+  def statement(s: Cell, tests: Cell, env: Cell, whither: Cell,
+                st: Cell): Cell {
+    let k := zz.text_of(s)
+    let table := vx.held(record_of(st, "table"))
+    if not acts(s, table) then plain(s, tests, env, whither, st)
+    else if k == "block" then {
+      statements(kid(s), tests, env, whither, st)
+      env
+    } else if k == "if" then {
+      split_if(s, tests, env, whither, st)
+      env
+    } else if k == "match" then {
+      split_match(s, tests, env, whither, st)
+      env
+    } else if k == ("while" | "for") then
+      refuse(s, "an action inside a '" ++ k ++ "'", env, st)
+    else act(s, tests, env, whither, st)
+  }
+
+  def refuse(n: Cell, why: Str, env: Cell, st: Cell): Cell {
+    if not record_of(st, "refused") then {
+      let c := zz.make_cell(why)
+      zz.set_link(c, "d.at",
+                  zz.make_cell(zz.text_of(zz.follow(n, "d.at")) | ""))
+      add_record(st, "refused", c)
+    }
+    env
+  }
+
+  // A statement without an action. Each name it binds has a cell that the
+  // other pieces see.
+  def plain(s: Cell, tests: Cell, env: Cell, whither: Cell, st: Cell): Cell {
+    if zz.text_of(s) == "let" then {
+      add_code(s, tests, env, st)
+      if name_of(s) != "" then {
+        let cell := shared(st)
+        zz.set_link(s, "d.spin", vx.cell(cell))
+        bind(env, name_of(s), cell, is_none(kid(s)))
+      } else share_names(kid(s), env, st)
+    } else {
+      add_code(if is_read(whither) then assign(vx.held(zz.follow(whither,
+                                                                "d.values")), s)
+               else s, tests, env, st)
+      env
+    }
+  }
+
+  def is_none(n: Cell): Int {
+    if zz.text_of(n) == "lit.unit" & name_of(n) == "none" then 1 else 0
+  }
+
+  // The names that the pattern p binds, each with a shared cell.
+  def share_names(p: Cell, env: Cell, st: Cell): Cell {
+    if zz.text_of(p) == "ident" then {
+      let cell := shared(st)
+      zz.set_link(p, "d.spin", vx.cell(cell))
+      bind(env, name_of(p), cell, 0)
+    } else if kid(p) then share_from(kid(p), env, st)
+    else env
+  }
+
+  def share_from(p: Cell, env: Cell, st: Cell): Cell {
+    let own := share_names(p, env, st)
+    if sib(p) then share_from(sib(p), own, st) else own
+  }
+
+  // `if c then a else b` where a or b acts: c is tested once, before them, for
+  // they may change what it reads.
+  def split_if(s: Cell, tests: Cell, env: Cell, whither: Cell, st: Cell): () {
+    let first := sib(kid(s))
+    let other := sib(first) | first
+    let taken := shared(st)
+    let choice := node("if", "", "Int", s)
+    let one := node("lit.int", "1", "Int", s)
+    let test := kid(s)
+    if other != first then zz.set_link(zz.make_cell(""), "d.step", other)
+    zz.set_link(choice, "d.grab", test)
+    zz.set_link(test, "d.step", one)
+    zz.set_link(one, "d.step", node("lit.int", "0", "Int", s))
+    add_code(assign(taken, choice), tests, env, st)
+    close_code("()", st)
+    branch(first, also(tests, taken, 1, s, st), env, whither, st)
+    if other != first then
+      branch(other, also(tests, taken, 0, s, st), env, whither, st)
+  }
+
+  def branch(s: Cell, tests: Cell, env: Cell, whither: Cell, st: Cell): () {
+    let end := statement(s, tests, env, whither, st)
+    close_code("()", st)
+  }
+
+  // A `match` with an action in an arm: another, whose arms give their number
+  // from 1 on, says which is taken. None is at 0.
+  def split_match(s: Cell, tests: Cell, env: Cell, whither: Cell,
+                  st: Cell): () {
+    let subject := kid(s)
+    let first := sib(subject)
+    let seen := shared(st)
+    let taken := shared(st)
+    let bodies := zz.make_cell("")
+    let choice := node("match", "", "Int", s)
+    let what := name_for(seen, type_of(subject), subject)
+    zz.set_link(what, "d.step", first)
+    zz.set_link(choice, "d.grab", what)
+    number_arms(first, 1, bodies, env, st)
+    let end := last_along(first, "d.step")
+    let none_ := node("match.arm", "", "Int", s)
+    let any := node("pattern.wildcard", "_", "Cell", s)
+    zz.set_link(none_, "d.grab", any)
+    zz.set_link(any, "d.step", node("lit.int", "0", "Int", s))
+    zz.set_link(end, "d.step", none_)
+    add_code(assign(seen, subject), tests, env, st)
+    add_code(assign(taken, choice), tests, env, st)
+    close_code("()", st)
+    split_arms(sib(bodies), 1, taken, tests, whither, st)
+  }
+
+  // Has each arm from a on give its number, and puts what it gave on the rank
+  // of `bodies`, with the names it sees.
+  def number_arms(a: Cell, i: Int, bodies: Cell, env: Cell, st: Cell): () {
+    let pattern := kid(a)
+    let c := zz.make_cell("")
+    zz.set_link(c, "d.grab", vx.cell(sib(pattern)))
+    zz.set_link(c, "d.name", vx.cell(share_names(pattern, env, st)))
+    zz.set_link(bodies, "d.step", c)
+    zz.set_link(pattern, "d.step", node("lit.int", int_to_str(i), "Int", a))
+    zz.set_link(a, "d.values", zz.make_cell("Int"))
+    if sib(a) then number_arms(sib(a), i + 1, c, env, st)
+  }
+
+  def split_arms(c: Cell, i: Int, taken: Cell, tests: Cell, whither: Cell,
+                 st: Cell): () {
+    let body := vx.held(kid(c))
+    branch(body, also(tests, taken, i, body, st),
+           vx.held(zz.follow(c, "d.name")), whither, st)
+    if sib(c) then split_arms(sib(c), i + 1, taken, tests, whither, st)
+  }
+
+  // --- Actions ---------------------------------------------------------------
+
+  // A statement that is an action, or keeps what one answers.
+  def act(s: Cell, tests: Cell, env: Cell, whither: Cell, st: Cell): Cell {
+    let k := zz.text_of(s)
+    let table := vx.held(record_of(st, "table"))
+    let done := if k == ("let" | "assign") then last_along(kid(s), "d.step")
+                else s
+    let what := action_in(done, table)
+    let step := zz.make_cell("")
+    zz.set_link(step, "d.host-" ++ what, zz.make_cell(""))
+    fill_step(step, what, done, tests, env, st)
+    close_code("()", st)
+    add_step(step, tests, st)
+    if k == "let" then keep_new(step, what, s, env, st)
+    else if k == "assign" then keep_in(step, what, kid(s), env, st)
+    else if is_read(whither) then {
+      if what == "membercall" then {
+        add_record(step, "slot",
+                   vx.cell(vx.held(zz.follow(whither, "d.values"))))
+        env
+      } else refuse(s, "a value that an action gives as it ends", env, st)
+    } else env
+  }
+
+  // `let x := action`. What a def answers is there at once, in a cell of x's
+  // own. What another action answers comes when it comes, to the agent's record
+  // of that name, which only other actions read.
+  def keep_new(step: Cell, what: Str, s: Cell, env: Cell, st: Cell): Cell {
+    let name := name_of(s)
+    if name == "" then refuse(s, "a pattern for what an action gives", env, st)
+    else if what == "membercall" then {
+      let cell := shared(st)
+      add_record(step, "slot", vx.cell(cell))
+      bind(env, name, cell, 0)
+    } else if found(env, name) |
+               zz.find(record_of(st, "params"), "d.step", name) then
+      cannot_keep(s, name, env, st)
+    else {
+      answer_to(step, name)
+      env
+    }
+  }
+
+  // `x := action`, where x is a variable of the agent's or a `let`.
+  def keep_in(step: Cell, what: Str, target: Cell, env: Cell, st: Cell): Cell {
+    let name := name_of(target)
+    if zz.text_of(target) != "ident" then
+      refuse(target, "a place in a map for what an action gives", env, st)
+    else if kid(target) then {
+      answer_to(step, name)
+      env
+    } else if what == "membercall" then {
+      add_record(step, "slot", vx.cell(found(env, name)))
+      env
+    } else cannot_keep(target, name, env, st)
+  }
+
+  def cannot_keep(n: Cell, name: Str, env: Cell, st: Cell): Cell {
+    refuse(n, "'" ++ name ++ "' cannot keep what this answers; give it to a " ++
+              "field, or to a 'let' of a name of its own", env, st)
+  }
+
+  def answer_to(step: Cell, name: Str): () {
+    add_record(step, "result", zz.make_cell(name))
+    add_record(step, "out", zz.make_cell(name))
+  }
+
+  // The records of what the action n takes. Code that works one out goes in
+  // front of the step.
+  def fill_step(step: Cell, what: Str, n: Cell, tests: Cell, env: Cell,
+                st: Cell): () {
+    match what with {
+      "emit" => {
+        let told := kid(n)
+        if zz.text_of(told) == "record" then
+          add_record(step, "payload", payload(told, tests, env, st))
+        else
+          add_record(step, "value", vx.cell(piece("emit", told, type_of(told),
+                                                  env, st)))
+        add_scope(step, n)
+        if record_of(n, "recipients") then
+          add_record(step, "target", peer(record_of(n, "recipients")))
+      }
+      "spawn" => {
+        add_record(step, "name", zz.make_cell(name_of(kid(kid(n)))))
+        add_scope(step, n)
+      }
+      "stop" => add_record(step, "peer", peer(kid(n)))
+      "membercall" => {
+        let callee := kid(n)
+        let def_ := acting_def(vx.held(record_of(st, "table")), name_of(callee))
+        let given := zz.make_cell(name_of(callee))
+        add_record(step, "target", vx.cell(vx.held(record_of(def_, "symbol"))))
+        add_record(step, "payload", given)
+        if sib(callee) then add_arguments(sib(callee), given, env, st)
+      }
+      _ => ()
+    }
+  }
+
+  def add_scope(step: Cell, n: Cell): () {
+    if record_of(n, "scope") then
+      add_record(step, "scope", zz.make_cell(name_of(record_of(n, "scope"))))
+  }
+
+  // An agent that an action names, for the runtime to look up. `parent` is no
+  // name but a word of the language's, which the mark says.
+  def peer(n: Cell): Cell {
+    let c := zz.make_cell(name_of(n))
+    if name_of(n) == "parent" then
+      zz.set_link(c, "d.parent-peer", zz.make_cell(""))
+    c
+  }
+
+  // The event that the record literal n is, which the runtime copies when it
+  // takes the step: its fields are values that are written out, and cells that
+  // code before the step puts the rest in.
+  def payload(n: Cell, tests: Cell, env: Cell, st: Cell): Cell {
+    let c := zz.make_cell(name_of(n))
+    if kid(n) then {
+      let first := field(kid(n), n, 0, tests, env, st)
+      zz.set_link(c, "d.grab", first)
+    }
+    c
+  }
+
+  // The i-th field of `whole`, whose value is n, and those after it.
+  def field(n: Cell, whole: Cell, i: Int, tests: Cell, env: Cell,
+            st: Cell): Cell {
+    let next := sib(n) | n
+    if next != n then zz.set_link(zz.make_cell(""), "d.step", next)
+    let c := written(n) | free_cell(n, env) | worked_out(n, tests, env, st)
+    zz.set_link(c, "d.name",
+                zz.make_cell(zz.text_of(record_of(whole, "name." ++
+                                                         int_to_str(i)))))
+    if next != n then
+      zz.set_link(c, "d.step", field(next, whole, i + 1, tests, env, st))
+    c
+  }
+
+  // A cell of a value that is written out; fails for any other.
+  def written(n: Cell): Cell {
+    let s := name_of(n)
+    if zz.text_of(n) == "lit.str" then zz.make_cell(s)
+    else if zz.text_of(n) == "lit.float" then vx.cell(vx.float_of(s))
+    else {
+      zz.text_of(n) == "lit.int"
+      str_len(s) < 18
+      (s ? many("0123456789")) == str_len(s) + 1
+      vx.cell(str_to_int(s))
+    }
+  }
+
+  // The cell of the `let` that n names, if no event has that among its fields
+  // yet: a cell is in one of them at most.
+  def free_cell(n: Cell, env: Cell): Cell {
+    zz.text_of(n) == "ident"
+    not kid(n)
+    let cell := found(env, name_of(n))
+    not zz.follow(cell, "d.name")
+    cell
+  }
+
+  def worked_out(n: Cell, tests: Cell, env: Cell, st: Cell): Cell {
+    let cell := shared(st)
+    add_code(assign(cell, n), tests, env, st)
+    cell
+  }
+
+  // The arguments from n on of the call of a def that acts, on the rank of
+  // `last`: a `let` by its cell, and anything else as code that the step runs.
+  def add_arguments(n: Cell, last: Cell, env: Cell, st: Cell): () {
+    let next := sib(n) | n
+    if next != n then zz.set_link(zz.make_cell(""), "d.step", next)
+    let own := if zz.text_of(n) == "ident" then found(env, name_of(n)) | n
+               else n
+    let c := written(n) |
+             (if own != n then an_argument("slot", own)
+              else an_argument("subfrag", piece("arg", n, type_of(n), env, st)))
+    zz.set_link(last, "d.step", c)
+    if next != n then add_arguments(next, c, env, st)
+  }
+
+  def an_argument(kind: Str, of_: Cell): Cell {
+    let c := vx.cell(of_)
+    add_record(c, "kind", zz.make_cell(kind))
+    c
+  }
+
+  // --- The stage's entries ---------------------------------------------------
+
+  // Splits `body`, the body of a def that gives a t or of a handler, whose t is
+  // "()". Its steps go on +d.step of `root`, and its shared cells on root's
+  // record "lets". `table` is the table of the defs, and `params` the first of
+  // the parameters where `has_params` is 1. The answer has the pieces of code
+  // on +d.step, each named by what it is for, with a reference to its tree on
+  // +d.grab and one to the cell of its head on +d.values, or is a cell whose
+  // text says why the body was refused. A body that does not act gets no steps.
+  def split_body(body: Cell, root: Cell, table: Cell, params: Cell,
+                 has_params: Int, t: Str): Cell {
+    let st := zz.make_cell("")
+    let made := zz.make_cell("")
+    add_record(st, "lets", zz.make_cell(""))
+    add_record(st, "table", vx.cell(table))
+    let_go(st, "d.grab")
+    keep(st, "d.step", root)
+    keep(st, "d.values", made)
+    add_record(st, "params", zz.make_cell(""))
+    if has_params == 1 then note_params(params, record_of(st, "params"))
+    let none_ := zz.make_cell("")
+    let first := zz.make_cell("")
+    let last := last_of(body)
+    if not acts(body, table) then ()
+    else if t != "()" & acts(last, table) then {
+      let cell := shared(st)
+      statements(body, none_, none_, somewhere(cell), st)
+      close_code("()", st)
+      add_code(name_for(cell, t, last), none_, none_, st)
+    } else if zz.text_of(body) == "block" then
+      statements(kid(body), none_, none_, nowhere(), st)
+    else statements(body, none_, none_, nowhere(), st)
+    close_code(t, st)
+    if sib(record_of(st, "lets")) then
+      add_record(root, "lets", record_of(st, "lets"))
+    record_of(st, "refused") | made
+  }
+
+  def last_of(body: Cell): Cell {
+    if zz.text_of(body) == "block" & kid(body) then
+      last_along(kid(body), "d.step")
+    else body
+  }
+
+  // The names of the parameters from p on, along +d.step of `last`.
+  def note_params(p: Cell, last: Cell): () {
+    let c := zz.make_cell(zz.text_of(zz.follow(p, "d.name") | p))
+    zz.set_link(last, "d.step", c)
+    if sib(p) then note_params(sib(p), c)
+  }
+}

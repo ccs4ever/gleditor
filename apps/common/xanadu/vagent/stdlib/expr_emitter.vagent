@@ -231,7 +231,9 @@ agent ExprEmitter {
     let name := name_of(callee)
     let k := zz.text_of(callee)
     if k == "ident" then {
-      if named(defs, name) then fail
+      if named(defs, name) then
+        record_of(named(defs, name), "steps") &
+          "a call of '" ++ name ++ "', which acts, inside an expression"
       else if name == ("pos" | "subject" | "str_slice" | "byte_at" | "boot_writer" |
                   "boot_linker") | builtin_kind(name) != "" | scan_kind(name) != "" then
         fail
@@ -500,11 +502,25 @@ agent ExprEmitter {
     e
   }
 
-  // `name` for a new cell that may hold none.
-  def bind_maybe(env: Cell, name: Str): Cell {
-    let e := bind(env, name, fresh())
+  // The same for one that may hold none.
+  def bind_maybe(env: Cell, name: Str, cell: Cell): Cell {
+    let e := bind(env, name, cell)
     zz.set_link(e, "d.vars", zz.make_cell("maybe"))
     e
+  }
+
+  // The cell of the name that `n` binds, where other code of the body, which
+  // runs apart from this, reads it too; fails for any other name.
+  def shared_cell(n: Cell): Cell { vx.held(zz.follow(n, "d.spin")) }
+
+  // The names from c on, which code before this has given values, in front of
+  // `env`, c the innermost. Each refers to its cell, and to the next one.
+  def bind_around(c: Cell, env: Cell): Cell {
+    let outer := if vx.held(sib(c)) then bind_around(vx.held(sib(c)), env)
+                 else env
+    let at := vx.held(zz.follow(c, "d.values"))
+    if zz.follow(c, "d.vars") then bind_maybe(outer, zz.text_of(c), at)
+    else bind(outer, zz.text_of(c), at)
   }
 
   def is_none(n: Cell): Int {
@@ -516,9 +532,10 @@ agent ExprEmitter {
   }
 
   // The cell that holds the name `n`: the one the tree already gives, else the
-  // one in scope.
+  // one in scope. For a variable of the agent's the tree refers to it.
   def cell_of(n: Cell, cx: Cell, env: Cell): Cell {
-    if kid(n) then kid(n) else scope_cell(n, name_of(n), cx, env)
+    if kid(n) then vx.held(kid(n)) | kid(n)
+    else scope_cell(n, name_of(n), cx, env)
   }
 
   // The cell of `name` in scope, else a placeholder: for a name that the body
@@ -575,10 +592,12 @@ agent ExprEmitter {
   }
 
   // Whether n's value is in a cell already: a literal's own, or a name's in a
-  // body that assigns to none of its names.
+  // body that assigns to none of its names. A variable of the agent's may be
+  // assigned to by what the body calls.
   def is_settled(n: Cell, cx: Cell): Int {
-    if zz.text_of(n) == "ident" & zz.text_of(cx) == "steady" then 1
-    else is_literal(n)
+    if zz.text_of(n) == "ident" & zz.text_of(cx) == "steady" then {
+      if kid(n) then 0 else 1
+    } else is_literal(n)
   }
 
   // Where an operand's value will be, for `fill` to put it there.
@@ -632,7 +651,8 @@ agent ExprEmitter {
                  k: Cell): Cell {
     let at := cell_of(n, cx, env)
     let go := copy(cx, out, at, k)
-    if zz.text_of(zz.follow(named(env, name_of(n)), "d.vars")) == "maybe" then {
+    if zz.text_of(zz.follow(kid(n), "d.name") |
+                  zz.follow(named(env, name_of(n)), "d.vars")) == "maybe" then {
       let empty := fresh()
       op1("IsAbsent", at, empty, gate(empty, f, go))
     } else go
@@ -978,11 +998,13 @@ agent ExprEmitter {
     let name := name_of(s)
     let value := if name != "" then kid(s) else sib(kid(s))
     let constant := if name != "" & is_literal(value) == 1 &
-                       zz.text_of(cx) == "steady" then 1 else 0
+                       zz.text_of(cx) == "steady" & not shared_cell(s) then 1
+                    else 0
     let own := if constant == 1 then bind(env, name, literal(value))
                else if name != "" & is_none(value) == 1 then
-                 bind_maybe(env, name)
-               else if name != "" then bind(env, name, fresh())
+                 bind_maybe(env, name, shared_cell(s) | fresh())
+               else if name != "" then
+                 bind(env, name, shared_cell(s) | fresh())
                else pattern_names(kid(s), env)
     let rest := if more == 1 then lower_block(sib(s), cx, own, f, out, k)
                 else copy(cx, out, unit(cx), k)
@@ -1068,7 +1090,8 @@ agent ExprEmitter {
   // `env` with a cell for each name the pattern p binds.
   def pattern_names(p: Cell, env: Cell): Cell {
     if takes_all(p) == 1 then env
-    else if zz.text_of(p) == "ident" then bind(env, name_of(p), fresh())
+    else if zz.text_of(p) == "ident" then
+      bind(env, name_of(p), shared_cell(p) | fresh())
     else if is_literal(p) == 1 then env
     else if kid(p) then names_from(kid(p), env) else env
   }
@@ -1902,17 +1925,23 @@ agent ExprEmitter {
 
   // --- The whole body --------------------------------------------------------
 
+  // What code calls the parameter p: its own name, or the one on +d.name. That
+  // has no text where code has no name for it.
+  def called(p: Cell): Str {
+    zz.text_of(zz.follow(p, "d.name") | p)
+  }
+
   // The parameters from p on in front of `env`, each with a cell of its own.
   def bind_params(p: Cell, env: Cell): Cell {
-    let own := bind(env, zz.text_of(p), fresh())
+    let own := if called(p) == "" then env else bind(env, called(p), fresh())
     if sib(p) then bind_params(sib(p), own) else own
   }
 
   // Reads each argument, which the caller bound by the parameter's name.
   def resolve_params(p: Cell, env: Cell, k: Cell): Cell {
-    let name := zz.text_of(p)
     let rest := if sib(p) then resolve_params(sib(p), env, k) else k
-    op1("Resolve", zz.make_cell(name), slot(env, name), rest)
+    if called(p) == "" then rest
+    else op1("Resolve", zz.make_cell(zz.text_of(p)), slot(env, called(p)), rest)
   }
 
   // Whether a name's cell may get another value, or none, after its first.
@@ -1956,10 +1985,13 @@ agent ExprEmitter {
       let out := fresh()
       let gave := vx.cell(0)
       let first := kid(params) | params
-      let env := if has_params == 1 then bind_params(first, fresh())
+      let own := if has_params == 1 then bind_params(first, fresh())
                  else fresh()
+      let env := if record_of(root, "around") then
+                   bind_around(vx.held(record_of(root, "around")), own)
+                 else own
       let body := whole_body(root, cx, env, out, gave)
-      let entry := if has_params == 1 then resolve_params(first, env, body)
+      let entry := if has_params == 1 then resolve_params(first, own, body)
                    else body
       let said := zz.follow(cx, "d.values")
       let made := zz.make_cell(zz.text_of(said))

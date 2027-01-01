@@ -7,6 +7,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1078,9 +1079,8 @@ TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
   const auto outlined = [](const std::string &kind) {
     return std::ranges::contains(
         std::to_array<std::string_view>(
-            {"decl.handler", "decl.lifecycle", "decl.goal", "decl.plan",
-             "decl.predicate", "decl.question", "decl.belief", "decl.install",
-             "decl.behavioruse"}),
+            {"decl.goal", "decl.plan", "decl.predicate", "decl.question",
+             "decl.belief", "decl.install", "decl.behavioruse"}),
         kind);
   };
   const auto lines = [&](const zigzag::CellRef root) {
@@ -1093,14 +1093,19 @@ TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
                                 name ? ctx.arena.textOf(*name) : "",
                                 placeOf(ctx.arena, ctx.core, node)));
       if (outlined(kind)) return;
+      // The two parsers write a node's records in orders of their own.
+      std::map<std::string, std::optional<zigzag::CellRef>> records;
       for (const auto rec :
-           zigzag::rankAfter(ctx.arena, node, recordKeyDim(ctx.core))) {
-        const auto held = ctx.arena.linked(rec, dims.values, zigzag::Posward);
-        const std::string label{ctx.arena.textOf(rec)};
-        const bool named = label.starts_with("name.");
-        out.push_back(
-            std::format("{} @{} {}", depth, label,
-                        named && held ? ctx.arena.textOf(*held) : ""));
+           zigzag::rankAfter(ctx.arena, node, recordKeyDim(ctx.core)))
+        records.emplace(ctx.arena.textOf(rec),
+                        ctx.arena.linked(rec, dims.values, zigzag::Posward));
+      for (const auto &[label, held] : records) {
+        const bool told = label.starts_with("name.") || label == "binding";
+        out.push_back(std::format("{} @{} {}", depth, label,
+                                  told && held ? ctx.arena.textOf(*held) : ""));
+        if (label == "priority" && held)
+          out.back() += std::to_string(ctx.arena.asInt64(*held).value_or(-1));
+        if (held && holdsTree(label)) self(*held, depth + 1);
       }
       if (const auto first = ctx.arena.linked(node, dims.grab, zigzag::Posward))
         for (const auto child : zigzag::rank(ctx.arena, *first, dims.step))
@@ -1177,7 +1182,37 @@ agent Bot(name: Str) {
   }
 }
 )vagent";
-  for (const auto &source : {sample, read("mind"), read("arbitration")}) {
+  const std::string actions = R"vagent(module demo:acts
+agent Bot {
+  on Order{id: ?i, by: "x"} where i > 0 priority 1_0 {
+    emit Tick{} in inner for peer
+    b := spawn Bot(1, x) in outer
+    let j := achieve clean("x") by self within 5s else fail
+    let k := ask peer.size("v") within 2s
+    let f := await fact(?v, "w") within 1s else none
+    await Tick as t within 1s
+    drop j
+    stop b
+    consume
+    yield
+  }
+  on Order as o [ n > 0 ] {
+    believe fact(1, "b")
+    revise fact(1, "c")
+    forget fact(?v, _)
+    tell parent fact(x + 1)
+    untell o.by fact(1)
+    let m := install Memory(3)
+    uninstall m
+    mount Calm(1)
+    unmount Calm
+    terminate
+  }
+  on -fact(1, _) { () }
+}
+)vagent";
+  for (const auto &source :
+       {sample, actions, read("mind"), read("arbitration")}) {
     const auto made = driver.programCells(source);
     ASSERT_TRUE(made) << made.error();
     const auto cpp = parseProgramToR1(ctx.arena, ctx.core, source);
@@ -1193,7 +1228,7 @@ agent Bot(name: Str) {
       {"module m\nagent A { event T }",
        "2:11: Syntax: unexpected member declaration"},
       {"module m\nagent A { on T where x }",
-       "2:25: Syntax: a declaration without its end"},
+       "2:24: Syntax: expected '{' before a body"},
       {"module m\nagent A { goal g() }",
        "2:20: Syntax: expected goal kind 'achieve', 'perform' or 'maintain'"},
       {"module m\nvary x", "2:1: Syntax: expected a top-level declaration"},

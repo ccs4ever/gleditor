@@ -54,6 +54,8 @@ bool rootFlag(ArenaManifold &arena, VortexCore &core, const CellRef root,
 
 std::string rootType(ArenaManifold &arena, VortexCore &core,
                      const CellRef root) {
+  // What a handler tests or does gives no value that is read.
+  if (rootRecord(arena, core, root, "place")) return "()";
   const auto written = arena.linked(root, core.dims().values, Posward);
   const auto type =
       written ? written : rootRecord(arena, core, root, "result_type");

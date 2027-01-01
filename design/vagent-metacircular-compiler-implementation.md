@@ -2380,12 +2380,12 @@ its own `let` first.
     calls between defs included, and `installInlangStage` puts what came of it in the place of the
     stage C++ compiled. The emitter compiled by itself compiles itself to the same code
     (`tests/xuzz/vagent_inlang_program_test.cpp`).
-  - **Whole modules:** `stdlib/program.vagent` makes the declaration table, the agent and a symbol
-    for each record and def, and `compileInlangModule` (`inlang_program.hpp`) gives the
-    `LoweredImage` that `lowerProgram` gives for the same source. Its agents hold defs only; anything
-    else is refused by name. The heads leave the ranks of the agent that compiled them (`MetaRuntime::giveToModule`),
-    since those links would join modules that have nothing to do with each other and put the
-    registration order in their ids.
+  - **Whole modules:** `stdlib/program.vagent` makes the declaration table, the agents and a symbol
+    for each record, event and def, and `compileInlangModule` (`inlang_program.hpp`) gives the
+    `LoweredImage` that `lowerProgram` gives for the same source. Agents hold defs, variables and
+    handlers; anything else is refused by name. The heads leave the ranks of the agent that compiled
+    them (`MetaRuntime::giveToModule`), since those links would join modules that have nothing to do
+    with each other and put the registration order in their ids.
   - **Expressions:** the stages take what the C++ compiler takes in a def but for function values
     and `lazy`. `static` is lowered as its operand, so one that
     fails does so when the def runs, where C++ refuses it. `for` copies a list into a term and goes
@@ -2401,10 +2401,22 @@ its own `let` first.
     `decl.template` and makes no code. A literal that is still a value becomes a head of its own
     beside its def's; it reads the names around it from their cells when it runs, as C++'s does, so
     it sees what they hold then. `readAfterCalls` keeps those cells over a recursive call.
-  - **Bootstrap subset:** the six modules this route runs use only what `subset.hpp` lists, and the
+  - **Variables, handlers and actions:** `declare_program` runs before the code is checked. It gives
+    every variable its cell and every handler its parameters, and hangs the names around an agent's
+    bodies on its table of defs; the checker has each name of a variable refer to the cell. A
+    starting value that code makes goes to the def `$start_fields`, as in C++. A body that emits,
+    spawns, stops or consumes, or calls a def that does, is a rank of steps on `+d.step`, which only
+    the executor takes. `stdlib/steps.vagent` cuts such a body: `find_acting` marks the defs, and
+    `split_body` makes the steps and hands the code between them back as trees with a head cell each,
+    for the emitter. The pieces share each `let` through a cell. An `if` or a `match` that acts is
+    decided once, before its branches, by a number in a cell that the guard of each step tests. The
+    stage loads only for a program with an action. An action inside a `while` or `for` is refused,
+    as in C++. The compiled bodies do the same but are cut at other places, so the number of pieces
+    differs from C++'s.
+  - **Bootstrap subset:** the seven modules this route runs use only what `subset.hpp` lists, and the
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
     `vagent check --subset`).
-  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the six
+  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the seven
     modules with C++ (stage 1), with stage 1 (stage 2) and with stage 2 (stage 3). Stages 2 and 3
     have equal module ids. `StagedDriver::storeModule` and `addStored` take a stage from one context
     to the next through a store, and `compileModule` compiles with whatever stages are loaded. A
@@ -2412,8 +2424,8 @@ its own `let` first.
     run.
   - **One parser, one route:** `parse_piece` of `stdlib/exprparse.vagent` reads declarations as well
     as expressions, and `StagedDriver::programCells` hangs what it gives under the declaration
-    around it. Handlers, goals, plans, predicates, questions, beliefs, installs and behavior uses
-    keep only their kind and name. The older route through text records is deleted: the stages
+    around it. Goals, plans, predicates, questions, beliefs, installs and behavior uses keep only
+    their kind and name. The older route through text records is deleted: the stages
     `parser`, `resolve`, the first `expand`, `emitter`, `decls`, `fragment`, `stream_checker`,
     `compiler` and `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
     `ast_bridge` with the unbuilt `apps/vagent-runtime`. What this document says of them is history.

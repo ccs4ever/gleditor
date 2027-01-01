@@ -36,8 +36,9 @@ using zigzag::vortex::CellValue;
 using zigzag::vortex::abi::ModuleId;
 
 /// The compiler's sources, in the order that every stage takes them.
-constexpr std::array<std::string_view, 6> kSources{
-    "lexer", "exprparse", "expand", "checker", "expr_emitter", "program"};
+constexpr std::array<std::string_view, 7> kSources{
+    "lexer",        "exprparse", "expand", "checker",
+    "expr_emitter", "program",   "steps"};
 
 std::string sourceOf(const std::string_view name) {
   std::ifstream file{
@@ -258,6 +259,35 @@ TEST_F(VAgentSelfCompileTest, StagesOneAndTwoMakeTheSameOfASample) {
   }
 }
 
+// The stages that only an agent's variables, handlers and actions need.
+TEST_F(VAgentSelfCompileTest, StagesOneAndTwoMakeTheSameAgent) {
+  const std::string source = R"(module t:agent
+event Go
+event Pong { n: Int, s: Str }
+agent Sample {
+  var k: Int := 3
+  var b: Agent := none
+  def told(n: Int): Int { emit Pong{n: n * 2, s: "told"}
+    n + 1 }
+  on Go as g where (k > 0) {
+    let x := told(k)
+    let (y, _) := (g.ordinal, x)
+    if x > y then { b := spawn Other() in inner
+      k := x }
+    else match k with { 1 => stop b
+      _ => emit Pong{n: y, s: "y"} }
+  }
+  on Pong as p priority 2 { k := k + p.n
+    consume }
+}
+agent Other { }
+)";
+  const auto byFirst = with(first, source), bySecond = with(second, source);
+  ASSERT_TRUE(byFirst) << testing::PrintToString(byFirst.error());
+  ASSERT_TRUE(bySecond) << testing::PrintToString(bySecond.error());
+  EXPECT_EQ(bySecond->id.hex(), byFirst->id.hex());
+}
+
 TEST_F(VAgentSelfCompileTest, StagesOneAndTwoRefuseTheSame) {
   const std::pair<std::string_view, std::string_view> cases[] = {
       {R"(module t:misfits
@@ -270,9 +300,12 @@ agent A {
 }
 )",
        "few: 'one' takes another number of arguments"},
-      {"module m\nagent A { var n: Int := 1 }", "field 'n'"},
-      {"module m\nagent A { on T { } }", "handler 'T'"},
-      {"module m\nagent A { }\nagent B { }", "a second agent, 'B'"},
+      {"module m\nagent A { var n: Int := \"x\" }", "expected Int, got Str"},
+      {"module m\nagent A { on T { } }", "unknown handled event 'T'"},
+      {"module m\nagent A { }\nagent A { }", "a second agent 'A'"},
+      {"module m\nevent T\nagent A { on T { while 1 > 0 do emit T{} } }",
+       "an action inside a 'while'"},
+      {"module m\ngoal G() perform\nagent A { }", "goal 'G'"},
       {"module m\nagent A { def f(): Int { 1.5 } }", "f: "},
       {"module m\nagent A { def f(n: Int): Int { splice n } }",
        "'splice' operand 'n' is not a statically-known fragment"},

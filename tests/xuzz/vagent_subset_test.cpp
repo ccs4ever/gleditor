@@ -41,7 +41,7 @@ TEST_P(VagentSubsetSourceTest, TheCompilerIsWrittenInTheSubset) {
 INSTANTIATE_TEST_SUITE_P(Stdlib, VagentSubsetSourceTest,
                          testing::Values("lexer", "exprparse", "expand",
                                          "checker", "expr_emitter",
-                                         "program"));
+                                         "program", "steps"));
 
 TEST(VagentSubsetTest, TakesAllOfTheSubset) {
   EXPECT_EQ(refusals(R"(module m

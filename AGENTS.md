@@ -85,20 +85,25 @@ and [docs/testing.md](docs/testing.md).
   time: edits to those two need no rebuild. They are defs that take and return values, and they
   compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
   when an edit uses something they cannot compile.
-- `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does; the
-  `VagentDeclsBothCompilersTest` cases compare the two. `compileInlangModule` runs all the stages
-  and gives the same `LoweredImage`.
+- `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does, variables and
+  handlers among them; the `VagentDeclsBothCompilersTest` cases compare the two.
+  `compileInlangModule` runs all the stages and gives the same `LoweredImage`.
 - `stdlib/expand.vagent` puts spliced code, statically known `run`s and templates in place before the
   checker sees the program, and only runs for a program with a code literal or a splice. It copies
   trees and never changes one that it copies from. `VAgentInlangCodeTest` holds it to C++, but where
   C++ lets spliced code see a name of the place it lands in.
-- `lexer`, `exprparse`, `expand`, `checker`, `expr_emitter` and `program` are written in the
+- `stdlib/steps.vagent` cuts a body that emits, spawns, stops or consumes into the steps that the
+  executor takes, and only runs for a program with an action. `VagentAgentsBothCompilersTest` runs
+  the turns of an agent from each compiler and compares what it keeps and sends.
+- An alternative that fails takes back what it wrote: in a stage, end a def that writes along a chain
+  with `if sib(n) then …`, never with a call that fails at the end and `| ()` around it.
+- `lexer`, `exprparse`, `expand`, `checker`, `expr_emitter`, `program` and `steps` are written in the
   bootstrap subset (`subset.hpp`), so that a small C++ compiler can build them.
   `vagent check --subset FILE` and `VagentSubsetSourceTest` refuse anything else in them.
 - A def call is about 20 VM steps, and `lexer`, `exprparse` and `checker` run for every token or
   node. Say short things in place there, and search a chain of cells with `zz.find`, not with a def
   that calls itself.
-- `VAgentSelfCompileTest` (minutes long) has those six compile themselves twice over and compares
+- `VAgentSelfCompileTest` (minutes long) has those seven compile themselves twice over and compares
   the module ids. After an edit to one of them, run it last.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
   site. A stage over a whole module therefore runs through a `StagedDriver` host loop: `lexAll` calls

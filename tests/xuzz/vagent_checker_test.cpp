@@ -2267,6 +2267,7 @@ TEST(VagentCheckerTest, StdlibCompilerModulesCheckClean) {
   const std::vector<std::string> stdlibFiles = {
       "apps/common/xanadu/vagent/stdlib/exprparse.vagent",
       "apps/common/xanadu/vagent/stdlib/program.vagent",
+      "apps/common/xanadu/vagent/stdlib/steps.vagent",
   };
 
   for (const auto &path : stdlibFiles) {

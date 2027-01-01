@@ -2,6 +2,7 @@ module std:compiler:exprparse
 
 import std:goal (tab, upto, any)
 import std:zigzag as zz
+import std:opcode as vx
 
 // The parser stage: a Pratt climber over the lexer's tokens, Newline ones
 // included, that returns the R1 AST as cells. A token is a cell that says its
@@ -25,7 +26,8 @@ import std:zigzag as zz
 // call arguments) skips Newline records wherever the C++ layout() does;
 // 1 (block statements) lets a Newline end a statement unless the token
 // after the run continues the expression (expressionLayout /
-// startsContinuation).
+// startsContinuation). 2 is 0 where a `{` after a name opens no record, as in
+// a handler's `where`, whose body comes next.
 //
 // A zz.* call as a statement-level `let` would make its def spine-bodied,
 // which invoke refuses, so every cell write sits in a helper behind an
@@ -184,7 +186,7 @@ agent ExprParser {
   def expr_layout(pos: Cell, nl: Int): Cell {
     if zz.text_of(pos) == "Newline" then {
       let after := skip_nl(pos)
-      if nl == 0 then {
+      if nl != 1 then {
         after
       } else {
         if continuation(zz.text_of(after), text_of(after)) then {
@@ -201,7 +203,7 @@ agent ExprParser {
   // layout() before an expected token: only insignificant newlines move
   // the position.
   def layout_pos(pos: Cell, nl: Int): Cell {
-    if nl == 0 then {
+    if nl != 1 then {
       skip_nl(pos)
     } else {
       pos
@@ -434,7 +436,7 @@ agent ExprParser {
   }
 
   def parse_ident_or_record(np: Cell, name: Str, nl: Int): (Cell, Cell) {
-    if is_pascal(name) then {
+    if is_pascal(name) & nl != 2 then {
       let lp := layout_pos(np, nl)
       if zz.text_of(lp) == "OpenBrace" then {
         parse_record(zz.follow(lp, "d.step"), name)
@@ -462,7 +464,182 @@ agent ExprParser {
       "return" => parse_return(np, nl)
       "believes" => parse_believes(np, nl)
       "findall" => parse_findall(np, nl)
-      _ => bad(pos, "expected an expression")
+      _ => parse_action(np, text, nl)
+    }
+  }
+
+  // --- Actions ---------------------------------------------------------------
+
+  // What an agent does, `text` the word it starts with and np the token after
+  // that.
+  def parse_action(np: Cell, text: Str, nl: Int): (Cell, Cell) {
+    let node := mk(text, "")
+    match text with {
+      "emit" => {
+        let (op, told) := parse_operand(np, nl)
+        let k := link_kid(node, node, told)
+        let (sp, scope) := maybe_part(op, "in", "scope", node, node, nl)
+        let (rp, to_) := maybe_part(sp, "for", "recipients", node, scope, nl)
+        whole(rp, node, scope, to_)
+      }
+      "spawn" => {
+        let (cp, call) := named_call(np, 1, nl)
+        let k := link_kid(node, node, call)
+        let (sp, scope) := maybe_part(expr_layout(cp, nl), "in", "scope", node,
+                                      node, nl)
+        whole(sp, node, scope, scope)
+      }
+      "achieve" => {
+        let (cp, call) := named_call(np, 1, nl)
+        let k := link_kid(node, node, call)
+        let (bp, by_) := maybe_part(expr_layout(cp, nl), "by", "recipients",
+                                    node, node, nl)
+        let (dp, limit) := if by_ == node then (bp, node)
+                           else part(bp, "within", "deadline", node, by_, nl)
+        let (ep, other) := maybe_else(dp, node, limit, nl)
+        whole(ep, node, limit, other)
+      }
+      "ask" => {
+        let (op, asked) := parse_operand(np, nl)
+        let k := link_kid(node, node, asked)
+        let (dp, limit) := part(op, "within", "deadline", node, node, nl)
+        let (ep, other) := maybe_else(dp, node, limit, nl)
+        whole(ep, node, limit, other)
+      }
+      "await" => parse_await(np, nl)
+      _ => if text == ("adopt" | "install" | "mount") then {
+             let (cp, call) := named_call(np, if text == "adopt" then 1 else 0,
+                                          nl)
+             let k := link_kid(node, node, call)
+             (expr_layout(cp, nl), node)
+           } else if text == ("drop" | "stop") then {
+             let (op, what) := parse_operand(np, nl)
+             let k := link_kid(node, node, what)
+             (op, node)
+           } else if text == ("believe" | "forget" | "revise") then {
+             let (tp, term) := parse_term(np, nl)
+             let k := link_kid(node, node, term)
+             (tp, node)
+           } else if text == ("tell" | "untell") then {
+             let (op, peer) := parse_operand(np, nl)
+             let k := link_kid(node, node, peer)
+             let (tp, term) := parse_term(op, nl)
+             let k2 := link_kid(node, k, term)
+             (tp, node)
+           } else if text == ("uninstall" | "unmount") then {
+             let p := layout_pos(np, nl)
+             if zz.text_of(p) != "Identifier" then
+               bad(p, "expected an identifier (reserved words are not names)")
+             else {
+               let whom := named(node, text_of(p))
+               let k := link_kid(node, node, placed(mk("ident", text_of(p)), p))
+               (zz.follow(p, "d.step"), node)
+             }
+           } else bad(np, "unexpected keyword '" ++ text ++ "' in an expression")
+    }
+  }
+
+  // `node`, or the error in the last parts of it.
+  def whole(pos: Cell, node: Cell, one: Cell, other: Cell): (Cell, Cell) {
+    (pos, first_err(one, first_err(other, node)))
+  }
+
+  def parse_operand(pos: Cell, nl: Int): (Cell, Cell) {
+    let (pp, first) := parse_primary(skip_nl(pos), nl)
+    postfix(pp, first, nl)
+  }
+
+  // `word e`, with e in the record `rk` after `tail`. Gives the record, or an
+  // error.
+  def part(pos: Cell, word: Str, rk: Str, node: Cell, tail: Cell,
+           nl: Int): (Cell, Cell) {
+    let p := layout_pos(pos, nl)
+    if err_flag(tail) == 1 then (pos, tail)
+    else if text_of(p) != word then
+      bad_after(node, p, "expected '" ++ word ++ "'")
+    else {
+      let (op, value) := parse_operand(zz.follow(p, "d.step"), nl)
+      let rec := link_var(tail, rk, value)
+      (op, error_in(value) | rec)
+    }
+  }
+
+  // The same where the word is there, else `tail`.
+  def maybe_part(pos: Cell, word: Str, rk: Str, node: Cell, tail: Cell,
+                 nl: Int): (Cell, Cell) {
+    if text_of(layout_pos(pos, nl)) == word then
+      part(pos, word, rk, node, tail, nl)
+    else (pos, tail)
+  }
+
+  def maybe_else(pos: Cell, node: Cell, tail: Cell, nl: Int): (Cell, Cell) {
+    let p := expr_layout(pos, nl)
+    if err_flag(tail) == 1 then (p, tail)
+    else if text_of(p) != "else" then (p, tail)
+    else {
+      let (ep, value) := parse_expr(zz.follow(p, "d.step"), 1, nl)
+      let rec := link_var(tail, "recovery", value)
+      (ep, error_in(value) | rec)
+    }
+  }
+
+  // `F(a, b)`, or `F` where the parentheses may be left out.
+  def named_call(pos: Cell, needs: Int, nl: Int): (Cell, Cell) {
+    let p := layout_pos(pos, nl)
+    let np := zz.follow(p, "d.step")
+    let op := layout_pos(np, nl)
+    if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else {
+      let node := placed(mk("call", ""), p)
+      let k := link_kid(node, node, placed(mk("ident", text_of(p)), p))
+      if zz.text_of(op) == "OpenParen" then
+        parse_args(zz.follow(op, "d.step"), node, k, 0)
+      else if needs == 1 then bad(op, "expected '(' after callable name")
+      else (np, node)
+    }
+  }
+
+  // `await Event as name [guard] within 5s else e`, or a term for the event.
+  def parse_await(pos: Cell, nl: Int): (Cell, Cell) {
+    let p := layout_pos(pos, nl)
+    let np := zz.follow(p, "d.step")
+    if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else if text_of(np) == "as" then {
+      let bp := layout_pos(zz.follow(np, "d.step"), nl)
+      let node := mk("await.event", text_of(p))
+      if zz.text_of(bp) != "Identifier" then
+        bad(bp, "expected an identifier (reserved words are not names)")
+      else
+        await_rest(zz.follow(bp, "d.step"), node,
+                   link_var(node, "binding", zz.make_cell(text_of(bp))), nl)
+    } else {
+      let (tp, term) := parse_term(p, nl)
+      let node := mk("await.term", "")
+      let k := link_kid(node, node, term)
+      await_rest(tp, node, node, nl)
+    }
+  }
+
+  def await_rest(pos: Cell, node: Cell, tail: Cell, nl: Int): (Cell, Cell) {
+    let (gp, guard) := maybe_guard(pos, node, tail, "await guard", nl)
+    let (dp, limit) := part(gp, "within", "deadline", node, guard, nl)
+    let (ep, other) := maybe_else(dp, node, limit, nl)
+    whole(ep, node, limit, other)
+  }
+
+  // `[e]` in the record "guard", or `tail`.
+  def maybe_guard(pos: Cell, node: Cell, tail: Cell, what: Str,
+                  nl: Int): (Cell, Cell) {
+    let p := layout_pos(pos, nl)
+    if zz.text_of(p) != "OpenBracket" then (pos, tail)
+    else {
+      let (gp, guard) := parse_expr(zz.follow(p, "d.step"), 1, 0)
+      let rec := link_var(tail, "guard", guard)
+      let (ep, close) := expect(skip_nl(gp), "CloseBracket",
+                                "expected ']' after " ++ what)
+      (ep, error_in(guard) | first_err(close, rec))
     }
   }
 
@@ -680,7 +857,7 @@ agent ExprParser {
           parse_tuple_rest(cp, tup, tk)
         }
       } else {
-        let (cp, cc) := expect(ap, "CloseParen", "expected ')'")
+        let (cp, cc) := expect(ap, "CloseParen", "expected ')' after expression")
         if err_flag(cc) == 1 then (cp, error_in(ic) | cc)
         else (cp, in_parens(ic))
       }
@@ -1830,8 +2007,8 @@ agent ExprParser {
 
   // --- Declarations of the other kinds ---------------------------------------
   //
-  // Of a handler, goal, plan, predicate, question, belief, install or behavior
-  // use the node holds only the kind and the name, and the rest is passed over.
+  // Of a goal, plan, predicate, question, belief, install or behavior use the
+  // node holds only the kind and the name, and the rest is passed over.
 
   // The token after the bracket group that opens at `pos`, and after the end
   // when nothing closes it. `depth` is how many groups are open there, none at
@@ -2024,15 +2201,123 @@ agent ExprParser {
     }
   }
 
-  // `on Event{x: ?v} where ... { ... }`: the braces after the event's name are
-  // a pattern when a field or a variable opens them, and else the body.
-  def parse_handler(pos: Cell, tag: Str): (Cell, Cell) {
+  // `on Event as name where g priority n { ... }`. The braces after the event's
+  // name are a pattern when a field or a variable opens them, and else the
+  // body. `+p(?x)` in the event's place is a belief that comes, `-p(?x)` one
+  // that goes.
+  def parse_handler(pos: Cell): (Cell, Cell) {
     let p := skip_nl(pos)
-    let node := mk(tag, text_of(p))
     let np := zz.follow(p, "d.step")
-    let after := if opens_pattern(np) then past_group(np, 0)
-                 else np
-    passed(past_body(after), node)
+    let node := mk("decl.handler", text_of(p))
+    if zz.text_of(p) == ("Plus" | "Minus") then {
+      let (tp, term) := parse_term(np, 0)
+      heard(tp, node, term, node)
+    } else if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else {
+      let as_ := skip_nl(np)
+      let named_ := placed(mk("ident", text_of(p)), p)
+      if text_of(as_) == "as" then {
+        let bp := skip_nl(zz.follow(as_, "d.step"))
+        if zz.text_of(bp) != "Identifier" then
+          bad(bp, "expected an identifier (reserved words are not names)")
+        else heard(zz.follow(bp, "d.step"), node, named_,
+                   link_var(node, "binding", zz.make_cell(text_of(bp))))
+      } else if opens_pattern(as_) then {
+        let pat := placed(mk("pattern.record", text_of(p)), p)
+        let (pp, got) := parse_rec_pat_fields(zz.follow(as_, "d.step"), pat, pat,
+                                              pat, 0)
+        heard(pp, node, event_pattern(got), node)
+      } else heard(np, node, named_, node)
+    }
+  }
+
+  // The error of an event's pattern as its own, or the pattern.
+  def event_pattern(n: Cell): Cell {
+    if err_flag(n) == 1 then
+      match text_of(n) with {
+        "expected ':' after field in record pattern" =>
+          zz.set_text(zz.follow(n, "d.name"),
+                      "expected ':' after field in event destructuring")
+        "expected '}' after record pattern" =>
+          zz.set_text(zz.follow(n, "d.name"),
+                      "expected '}' after event record pattern")
+        _ => ()
+      }
+    n
+  }
+
+  // What follows the event `what` of the handler `node`. `tail` is its last
+  // record.
+  def heard(pos: Cell, node: Cell, what: Cell, tail: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let trigger := link_var(tail, "trigger", what)
+    if err_flag(what) == 1 then (pos, what)
+    else if text_of(p) == "where" then {
+      let (gp, guard) := parse_expr(zz.follow(p, "d.step"), 1, 2)
+      let rec := link_var(trigger, "guard", guard)
+      handler_body(gp, node, error_in(guard) | rec)
+    } else {
+      let (gp, rec) := maybe_guard(p, node, trigger, "a handler guard", 0)
+      handler_body(gp, node, rec)
+    }
+  }
+
+  def handler_body(pos: Cell, node: Cell, tail: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let np := skip_nl(zz.follow(p, "d.step"))
+    if err_flag(tail) == 1 then (pos, tail)
+    else if text_of(p) != "priority" then just_block(p, node)
+    else if zz.text_of(np) != "Integer" then
+      bad(np, "expected an integer handler priority")
+    else if not int_value(text_of(np)) then
+      bad(np, "handler priority is outside the Int range")
+    else {
+      let rec := link_var(tail, "priority", vx.cell(int_value(text_of(np))))
+      just_block(skip_nl(zz.follow(np, "d.step")), node)
+    }
+  }
+
+  def just_block(p: Cell, node: Cell): (Cell, Cell) {
+    if zz.text_of(p) != "OpenBrace" then bad(p, "expected '{' before a body")
+    else {
+      let (bp, body) := parse_primary(p, 0)
+      let k := link_kid(node, node, body)
+      (bp, first_err(body, node))
+    }
+  }
+
+  // The value of an Int literal; fails when it is none.
+  def int_value(text: Str): Int {
+    let s := without_bars(text)
+    if str_len(s) > 2 & str_slice(s, 0, 2) == ("0x" | "0X") then
+      hex_value(str_slice(s, 2, str_len(s)), 0, 0)
+    else str_to_int(s)
+  }
+
+  def without_bars(s: Str): Str {
+    let bar := (s ? upto("_")) - 1 | -1
+    if bar < 0 then s
+    else str_slice(s, 0, bar) ++
+         without_bars(str_slice(s, bar + 1, str_len(s)))
+  }
+
+  def hex_value(s: Str, i: Int, acc: Int): Int {
+    if i >= str_len(s) then acc
+    else {
+      acc < 576460752303423488
+      hex_value(s, i + 1, times_sixteen(acc) + digit(s, i))
+    }
+  }
+
+  // `on install { ... }` and `on uninstall { ... }` of a skill.
+  def parse_lifecycle(pos: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    if text_of(p) == ("install" | "uninstall") then
+      just_block(skip_nl(zz.follow(p, "d.step")),
+                 mk("decl.lifecycle", text_of(p)))
+    else
+      bad(p, "a skill lifecycle handler must be 'on install' or 'on uninstall'")
   }
 
   def opens_pattern(pos: Cell) {
@@ -2101,8 +2386,8 @@ agent ExprParser {
     else if word == ("def" | "effect" | "answer") then parse_def(p)
     else if word == "var" then parse_var(p)
     else if word == "on" & inside == "decl.skill" then
-      parse_handler(np, "decl.lifecycle")
-    else if word == "on" then parse_handler(np, "decl.handler")
+      parse_lifecycle(np)
+    else if word == "on" then parse_handler(np)
     else if word == "uses" then parse_uses(np)
     else if word == "behavior" & inside == "decl.agent" then
       parse_outline(np, "decl.behavioruse")

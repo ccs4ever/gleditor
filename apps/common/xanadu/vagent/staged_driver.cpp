@@ -425,6 +425,7 @@ struct R1NodeSnapshot {
   struct VarEntry {
     std::string key;
     std::optional<std::string> scalarText;
+    std::optional<std::int64_t> number;
     std::unique_ptr<R1NodeSnapshot> subtree;
   };
   std::vector<VarEntry> vars;
@@ -468,6 +469,8 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
       if (holdsTree(entry.key))
         entry.subtree = std::make_unique<R1NodeSnapshot>(
             snapshotR1(arena, core, along, tokens, end, *rv));
+      else if (const auto number = arena.asInt64(*rv))
+        entry.number = number;
       else
         entry.scalarText = arena.textOf(*rv);
     }
@@ -502,6 +505,9 @@ CellRef materializeR1(zigzag::ArenaManifold &arena,
     if (entry.subtree) {
       const CellRef sub = materializeR1(arena, core, *entry.subtree);
       zigzag::expectWritten(arena.link(rec, dims.values, DimVector::POS, sub));
+    } else if (entry.number) {
+      zigzag::expectWritten(arena.link(rec, dims.values, DimVector::POS,
+                                       arena.makeScalarCell(*entry.number)));
     } else if (entry.scalarText) {
       zigzag::expectWritten(arena.link(rec, dims.values, DimVector::POS,
                                        arena.makeCell(*entry.scalarText)));

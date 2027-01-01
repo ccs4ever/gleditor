@@ -11915,7 +11915,7 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   ExecutorHarness h;
   const std::vector<std::string> modules = {
       "ast",          "lexer",   "exprparse", "expand",      "checker",
-      "expr_emitter", "program", "mind",      "arbitration",
+      "expr_emitter", "program", "steps",     "mind",        "arbitration",
   };
   std::vector<std::string> failed;
   for (const auto &name : modules) {
@@ -12074,7 +12074,7 @@ TEST(VagentExecutorTest, StagedDriverExprCellsReportsErrorNodes) {
   // and its message reported, not swallowed.
   const std::pair<const char *, const char *> cases[] = {
       {"f(1 + )", "1:7: Syntax: expected an expression"},
-      {"(1 +\n 2", "2:2: Syntax: expected ')'"},
+      {"(1 +\n 2", "2:2: Syntax: expected ')' after expression"},
       {"if a b", "1:6: Syntax: expected 'then'"},
       {"a b", "1:3: Syntax: unexpected input after an expression"},
   };

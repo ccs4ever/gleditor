@@ -211,7 +211,7 @@ agent A {
 TEST_F(VAgentInlangProgramTest, RefusesACallThatDoesNotFitByName) {
   const auto tree = treeOf(R"(module t:misfits
 agent A {
-  var seen: Int := 0
+
   def one(n: Int): Int { n }
   def few(): Int { one() }
   def many(): Int { one(1, 2) }
@@ -545,7 +545,8 @@ TEST_P(VAgentInlangCompilerSourceTest, TheModuleCompiles) {
 
 INSTANTIATE_TEST_SUITE_P(Stdlib, VAgentInlangCompilerSourceTest,
                          testing::Values("ast", "lexer", "exprparse", "expand",
-                                         "checker", "program"));
+                                         "checker", "program",
+                                         "steps"));
 
 // The emitter that C++ compiled compiles its own source. What comes of that
 // takes its place, compiles the source again, and must give the same code.
