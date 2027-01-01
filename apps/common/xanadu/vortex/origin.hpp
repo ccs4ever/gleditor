@@ -16,6 +16,10 @@
  * its own to link leaves it out. A copy of a copy names the same cell. A cell
  * that is written to is a copy no longer, so a variable that is given another
  * value lets go of the first.
+ *
+ * The same operand says whether backtracking takes the write back (copyStands):
+ * the assignment of a goal-directed language stays when the goal it stands in
+ * is tried again (vortex_standing.cpp).
  */
 #ifndef COMMON_XANADU_VORTEX_ORIGIN_HPP
 #define COMMON_XANADU_VORTEX_ORIGIN_HPP
@@ -31,6 +35,9 @@ enum class CopyOrigin : std::int64_t {
   Keep = 1, ///< names what the source names, when that is a copy itself
   Name = 2, ///< and the source otherwise: a cell another language answered
 };
+
+/// Added to a CopyOrigin, or alone: backtracking leaves the write as it is.
+inline constexpr std::int64_t copyStands = 4;
 
 } // namespace zigzag::vortex
 

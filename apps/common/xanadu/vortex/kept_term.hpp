@@ -168,6 +168,13 @@ struct KeptAnswer {
                                     CellRef root, const zigzag::Mark &since,
                                     KeptCells &cells, bool plain = false);
 
+/// The value a variable holds at @p root, copied as keepAnswer copies it, but
+/// one not evaluated yet, or whose evaluation the backtracking ends, is copied
+/// as what is to be evaluated.
+[[nodiscard]] KeptAnswer keepHeld(const VortexVM &vm, VortexCore &core,
+                                  CellRef root, const zigzag::Mark &since,
+                                  KeptCells &cells);
+
 /// @p kept in fresh cells, linked as they were: each one's cell, by its place.
 [[nodiscard]] std::vector<CellRef> mintCells(VortexVM &vm, VortexCore &core,
                                              const KeptCells &kept);

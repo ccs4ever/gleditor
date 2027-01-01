@@ -232,10 +232,15 @@ public:
            CellCopy &cells)
       : vm_(vm), core_(core), since_(since), cells_(cells) {}
 
-  std::shared_ptr<KeptTerm> of(const CellRef root) {
-    const auto first = valueCell(vm_, core_, root);
+  /// With @p held, one not evaluated yet is copied as it is. So is one that
+  /// is being evaluated: backtracking past the cell it is ends that.
+  std::shared_ptr<KeptTerm> of(const CellRef root, const bool held = false) {
+    held_      = held;
+    auto first = valueCell(vm_, core_, root);
+    if (!first && held)
+      if (const auto lazy = vm_.lazyCell(root)) first = lazy->cell;
     if (!first) return nullptr;
-    add(*first, false);
+    add(*first, held);
     const std::size_t bound = core_.arena().cellCount() + 1;
     for (std::size_t at = 0; at < parts_.size(); ++at) {
       core_.arena().consumeWork();
@@ -295,7 +300,8 @@ private:
         return true;
       }
       // Only code that has not started can run again as it is.
-      if (lazy->state != lazySuspended) return false;
+      if (lazy->state != lazySuspended && (!held_ || lazy->done()))
+        return false;
       node().lazy = true;
       return attach(at, core_.referenceTarget(lazy->code).value_or(lazy->code),
                     true);
@@ -359,6 +365,7 @@ private:
   VortexCore &core_;
   const zigzag::Mark &since_;
   CellCopy &cells_;
+  bool held_{false};
   std::vector<Part> parts_;
   std::unordered_map<CellRef, std::size_t> lazies_;
   std::shared_ptr<KeptTerm> kept_{std::make_shared<KeptTerm>()};
@@ -635,6 +642,20 @@ KeptAnswer keepAnswer(const VortexVM &vm, VortexCore &core, const CellRef root,
   copy.settle();
   if (place) place = copy.settled(*place);
   return {.linked = place, .term = std::move(term)};
+}
+
+KeptAnswer keepHeld(const VortexVM &vm, VortexCore &core, const CellRef root,
+                    const zigzag::Mark &since, KeptCells &cells) {
+  if (auto kept = keepAnswer(vm, core, root, since, cells, true); !kept.empty())
+    return kept;
+  if (!core.arena().contains(root)) return {};
+  CellCopy copy{vm, core, since, cells};
+  auto term = TermCopy{vm, core, since, copy}.of(root, true);
+  if (!term) return {};
+  copy.settleLater(term);
+  if (!copy.run()) return {};
+  copy.settle();
+  return {.term = std::move(term)};
 }
 
 namespace {

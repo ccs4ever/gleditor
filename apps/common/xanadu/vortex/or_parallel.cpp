@@ -204,7 +204,8 @@ OrParallelCoordinator::OrParallelCoordinator(const Manifold *base,
 std::expected<std::optional<OrParallelSpark>, ArenaRefusal>
 OrParallelCoordinator::exportSparkFromVictim(VortexVM &victimVm,
                                              const CellRef rootEntryOpcode) {
-  if (victimVm.hasResumeState()) return std::optional<OrParallelSpark>{};
+  if (victimVm.hasResumeState() || victimVm.hasStandingWrites())
+    return std::optional<OrParallelSpark>{};
 
   const auto choices = victimVm.choiceStack();
   if (choices.empty()) return std::optional<OrParallelSpark>{};
