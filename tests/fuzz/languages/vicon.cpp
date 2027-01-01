@@ -482,7 +482,7 @@ public:
         // literal does not show.
         if (part.kids.size() != 1 || part.kids[0].kind != "int")
           throw NoAnswer{"a global's starting value"};
-        globals_[part.name] = Value{part.kids[0].number};
+        (*globals_)[part.name] = Value{part.kids[0].number};
       } else if (part.kind == "proc") {
         if (part.kids.empty() || part.kids.back().kind != "block")
           throw NoAnswer{"a procedure without a body"};
@@ -506,6 +506,8 @@ public:
       });
       return Then::More;
     });
+    // The mesh is given room for 2,000.
+    if (lines_.size() > 1'900) throw NoAnswer{"too many results"};
     std::string out;
     for (std::size_t i = 0; i < lines_.size(); ++i)
       out += (i == 0 ? "" : "\n") + lines_[i];
@@ -540,7 +542,7 @@ private:
   Value *find(const std::string &name, const Frame &frame) {
     if (const auto found = frame.names->find(name); found != frame.names->end())
       return &found->second;
-    if (const auto found = globals_.find(name); found != globals_.end())
+    if (const auto found = globals_->find(name); found != globals_->end())
       return &found->second;
     // A procedure sees what the file run as a program set.
     if (const auto found = top_->find(name); found != top_->end())
@@ -550,15 +552,16 @@ private:
   /// Every name as it is now, which a delayed expression sees from here on.
   std::shared_ptr<Names> seenFrom(const Frame &frame) const {
     auto seen = std::make_shared<Names>(*frame.names);
-    seen->insert(globals_.begin(), globals_.end());
+    seen->insert(globals_->begin(), globals_->end());
     seen->insert(top_->begin(), top_->end());
     return seen;
   }
-  void set(const std::string &name, const Value &value, const Frame &frame) {
-    if (!frame.names->contains(name) && globals_.contains(name))
-      globals_[name] = value;
-    else
-      (*frame.names)[name] = value;
+  /// Where a name that is set is.
+  const std::shared_ptr<Names> &holderOf(const std::string &name,
+                                         const Frame &frame) const {
+    return !frame.names->contains(name) && globals_->contains(name)
+               ? globals_
+               : frame.names;
   }
 
   /// What a delayed expression gives, now that something looks at it.
@@ -567,7 +570,8 @@ private:
     if (later == nullptr) return take(value);
     std::optional<Value> first;
     eval(*(*later)->expression,
-         Frame{.names = (*later)->names, .inProcedure = (*later)->inProcedure},
+         Frame{.names       = std::make_shared<Names>(*(*later)->names),
+               .inProcedure = (*later)->inProcedure},
          [&](const Value &found) {
            first = found;
            return Then::Stop;
@@ -579,6 +583,19 @@ private:
   Then seen(const Node &node, const Frame &frame, const Take &take) {
     return eval(node, frame,
                 [&](const Value &value) { return look(value, frame, take); });
+  }
+
+  /// Each pair of results of two operands, of which the operator looks at the
+  /// left one first once it has both.
+  Then both(const Node &left, const Node &right, const Frame &frame,
+            const std::function<Then(const Value &, const Value &)> &take) {
+    return eval(left, frame, [&](const Value &one) {
+      return eval(right, frame, [&](const Value &two) {
+        return look(one, frame, [&](const Value &a) {
+          return look(two, frame, [&](const Value &b) { return take(a, b); });
+        });
+      });
+    });
   }
 
   /// The first result of @p node, and no choice of it left.
@@ -665,7 +682,25 @@ private:
     return out;
   }
 
+  /// Each result of @p node. Once it has no more, control has gone back past
+  /// it, and with it what `<-` set since, in a part that ended long ago too.
   Then eval(const Node &node, const Frame &frame, const Take &take) {
+    const auto before = reversible_.size();
+    const auto then   = results(node, frame, take);
+    if (then != Then::More) return then;
+    for (; reversible_.size() > before; reversible_.pop_back()) {
+      const auto &[names, name, old, since] = reversible_.back();
+      // A `:=` after it stays.
+      if (written_[{names.get(), name}] != since) continue;
+      if (old)
+        (*names)[name] = *old;
+      else
+        names->erase(name);
+    }
+    return then;
+  }
+
+  Then results(const Node &node, const Frame &frame, const Take &take) {
     if (++steps_ > 20'000) throw NoAnswer{"it runs too long"};
     const auto &k = node.kind;
     if (k == "int") return take(node.number);
@@ -691,19 +726,20 @@ private:
         return Then::More;
       });
     if (k == "arith-op" || k == "compare-op" || k == "text-op" || k == "concat")
-      return seen(kid(node, 0), frame, [&](const Value &left) {
-        return seen(kid(node, 1), frame, [&](const Value &right) {
-          if (k == "arith-op")
-            return take(arithmetic(node.name, numberOf(left), numberOf(right)));
-          if (k == "concat") return take(textOf(left) + textOf(right));
-          const auto held =
-              k == "compare-op"
-                  ? holds(node.name, numberOf(left), numberOf(right))
-                  : holds(node.name, textOf(left), textOf(right));
-          if (!held) throw NoAnswer{"no such comparison"};
-          return *held ? take(right) : Then::More;
-        });
-      });
+      return both(kid(node, 0), kid(node, 1), frame,
+                  [&](const Value &left, const Value &right) {
+                    if (k == "arith-op")
+                      return take(arithmetic(node.name, numberOf(left),
+                                             numberOf(right)));
+                    if (k == "concat")
+                      return take(textOf(left) + textOf(right));
+                    const auto held =
+                        k == "compare-op"
+                            ? holds(node.name, numberOf(left), numberOf(right))
+                            : holds(node.name, textOf(left), textOf(right));
+                    if (!held) throw NoAnswer{"no such comparison"};
+                    return *held ? take(right) : Then::More;
+                  });
     if (k == "alt") {
       const auto then = eval(kid(node, 0), frame, take);
       return then == Then::More ? eval(kid(node, 1), frame, take) : then;
@@ -715,9 +751,10 @@ private:
         return eval(kid(node, 1), frame, take);
       });
     if (k == "to")
-      return seen(kid(node, 0), frame, [&](const Value &from) {
-        return seen(kid(node, 1), frame, [&](const Value &to) {
-          const auto each = [&](const Value &by) {
+      return eval(kid(node, 0), frame, [&](const Value &first) {
+        return eval(kid(node, 1), frame, [&](const Value &second) {
+          const auto each = [&](const Value &from, const Value &to,
+                                const Value &by) {
             const auto step = numberOf(by);
             if (step == 0) throw NoAnswer{"a step of nothing"};
             const auto last = numberOf(to);
@@ -728,8 +765,17 @@ private:
             }
             return Then::More;
           };
-          return node.kids.size() > 2 ? seen(node.kids[2], frame, each)
-                                      : each(std::int64_t{1});
+          const auto looked = [&](const Value &by) {
+            return look(first, frame, [&](const Value &from) {
+              return look(second, frame, [&](const Value &to) {
+                return look(by, frame, [&](const Value &step) {
+                  return each(from, to, step);
+                });
+              });
+            });
+          };
+          return node.kids.size() > 2 ? eval(node.kids[2], frame, looked)
+                                      : looked(std::int64_t{1});
         });
       });
     if (k == "limit")
@@ -777,15 +823,20 @@ private:
     }
     if (k == "set" || k == "set back")
       return eval(kid(node, 0), frame, [&](const Value &value) {
-        const auto *old = find(node.name, frame);
-        const auto was  = old != nullptr ? std::optional{*old} : std::nullopt;
-        set(node.name, value, frame);
-        const auto then = take(value);
-        if (then == Then::More && k == "set back") {
-          if (!was) throw NoAnswer{"a name goes back to no value"};
-          set(node.name, *was, frame);
+        const auto &names = holderOf(node.name, frame);
+        if (k == "set back") {
+          const auto old = names->find(node.name);
+          reversible_.push_back({.names = names,
+                                 .name  = node.name,
+                                 .old   = old != names->end()
+                                              ? std::optional{old->second}
+                                              : std::nullopt,
+                                 .since = written_[{names.get(), node.name}]});
+        } else {
+          ++written_[{names.get(), node.name}];
         }
-        return then;
+        (*names)[node.name] = value;
+        return take(value);
       });
     if (k == "call") return call(node, frame, take);
     if (k == "write")
@@ -812,7 +863,17 @@ private:
 
   const Node &program_;
   std::shared_ptr<Names> top_;
-  Names globals_;
+  std::shared_ptr<Names> globals_{std::make_shared<Names>()};
+  /// What a `<-` set, for when control goes back past it.
+  struct Reversible {
+    std::shared_ptr<Names> names;
+    std::string name;
+    std::optional<Value> old;
+    std::size_t since;
+  };
+  std::vector<Reversible> reversible_;
+  /// How many times `:=` has set a name.
+  std::map<std::pair<const Names *, std::string>, std::size_t> written_;
   std::map<std::string, const Node *> procedures_;
   std::vector<std::string> lines_;
   std::size_t steps_{0};
