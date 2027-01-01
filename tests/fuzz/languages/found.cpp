@@ -186,7 +186,7 @@ std::span<const FoundFault> vprologFound() {
                  "?- a = b = c.\n", rejected(), false},
       FoundFault{"// takes fractions",
                  "`//` is of whole numbers; 7.5 is cut to 7.",
-                 "?- X is 7.5 // 2.\n", fails("type error")},
+                 "?- X is 7.5 // 2.\n", fails("type error"), false},
       FoundFault{"a quote in a quoted atom",
                  "Two quotes stand for one inside quotes.",
                  "?- X = 'don''t'.\n", gives("X = don't"), false},
