@@ -759,7 +759,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
             emitInput(valOp, *opCell);
             emitInputConstant(valOp, static_cast<std::int64_t>(0));
             emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-            emitInputConstant(valOp, op.bareCreate->literal);
+            emitInputConstant(valOp, constantOf(op.bareCreate->literal));
           } else if (op.bareCreate->kind == CreateValue::Kind::Expression &&
                      op.bareCreate->expr) {
             const auto valData =
@@ -881,7 +881,7 @@ std::optional<CellRef> VQLCompiler::compileAnchor(const AnchorNode &anchor) {
         emitInput(valOp, res);
         emitInputConstant(valOp, static_cast<std::int64_t>(0));
         emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-        emitInputConstant(valOp, cv.literal);
+        emitInputConstant(valOp, constantOf(cv.literal));
       } else if (cv.kind == CreateValue::Kind::Expression && cv.expr) {
         if (initialValue) {
           CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
@@ -1370,11 +1370,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
       [this, ctxCell](const auto &val) -> std::optional<CellRef> {
         using T = std::decay_t<decltype(val)>;
         if constexpr (std::is_same_v<T, ScalarLiteral>) {
-          return std::visit(
-              [this](const auto &lit) -> CellRef {
-                return emitConstant(CellValue(lit));
-              },
-              val.value);
+          return emitConstant(constantOf(val));
         } else if constexpr (std::is_same_v<T, std::string>) {
           // VariableRef
           auto it = varBindings_.find(val);

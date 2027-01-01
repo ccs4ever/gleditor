@@ -276,7 +276,9 @@ struct BooleanExpr {
 struct CreateValue {
   enum class Kind : std::uint8_t { Empty, Literal, Expression };
   Kind kind{Kind::Empty};
-  std::string literal;
+  ScalarLiteral literal; ///< `%3` a number, `%"3"` and `%three` text
+  /// A number as the source spells it, for VAgent, whose cells hold texts.
+  std::string spelled;
   std::shared_ptr<ValueExpr> expr{nullptr};
 };
 

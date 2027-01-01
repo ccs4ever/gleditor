@@ -5,6 +5,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -75,6 +81,32 @@ TEST(VQLEngineTest, MultiStoreAndNamedStoreSugar) {
   auto resProds = engine.execute("##products/d.items");
   ASSERT_EQ(resProds.size(), 1u);
   EXPECT_EQ(resProds[0], pBook);
+}
+
+// A bare number after % is a number, as it is anywhere else; text is quoted.
+TEST(VQLEngineTest, ABareNumberAfterACreateIsANumber) {
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  VQLEngine engine(core);
+  using Values      = std::vector<zigzag::vortex::CellValue>;
+  const auto values = [&](const std::string_view query) {
+    Values out;
+    for (const auto cell : engine.execute(query))
+      out.push_back(core.render(cell).value());
+    return out;
+  };
+  std::ignore = engine.execute("##/+d.i%3; ##/+d.t%\"3\"; ##/+d.f%2.5; "
+                               "##/+d.w%three");
+  EXPECT_EQ(values("for $x in ##/+d.i return ($x + 1)"),
+            (Values{std::int64_t{4}}));
+  EXPECT_EQ(values("for $x in ##/+d.i return ($x + $x)"),
+            (Values{std::int64_t{6}}));
+  EXPECT_EQ(values("for $x in ##/+d.t return ($x + $x)"),
+            (Values{std::string{"33"}}));
+  EXPECT_EQ(values("for $x in ##/+d.f return ($x + 1)"), (Values{3.5}));
+  EXPECT_EQ(values("##/+d.w"), (Values{std::string{"three"}}));
+  // A cell made on its own holds the same.
+  EXPECT_EQ(values("let $x := %4 return ($x + 1)"), (Values{std::int64_t{5}}));
 }
 
 TEST(VQLEngineTest, UniversalDerefMaster) {

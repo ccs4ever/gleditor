@@ -117,7 +117,7 @@ VQLCompiler::compileDimensionCreation(CellRef current,
       emitInput(valOp, freshCell);
       emitInputConstant(valOp, static_cast<std::int64_t>(0));
       emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-      emitInputConstant(valOp, createVal.literal);
+      emitInputConstant(valOp, constantOf(createVal.literal));
     } else if (createVal.kind == CreateValue::Kind::Expression &&
                createVal.expr) {
       if (initialValue) {

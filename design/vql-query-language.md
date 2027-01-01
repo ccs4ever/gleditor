@@ -712,7 +712,8 @@ and failures before its cost can be compared with this implementation.
 - **Initialized (`/dim%VALUE`)**: the same allocation, immediately followed by
   `value(., 0, -1, VALUE)` on the newly allocated cell. `VALUE` may be a bare token
   (`/d.status%OK`), a quoted string when it contains spaces or punctuation
-  (`/d.status%"needs review"`), or a variable (`/d.status%$value`).
+  (`/d.status%"needs review"`), or a variable (`/d.status%$value`). A bare number is that number, as
+  it is everywhere else (`/d.count%3`); `%"3"` is a text.
 
 - **Placement (`::from`, `::rank`, `::head`, `::tail`)**: which cells on the rank the step acts on.
   Every one of them means something whether or not a `%` follows, which is what makes them one

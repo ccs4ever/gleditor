@@ -837,23 +837,7 @@ AnchorNode Parser::parseAnchorNode() {
         !check(TokenKind::CloseBrace) && !check(TokenKind::CloseParen) &&
         !check(TokenKind::Percent) && !check(TokenKind::CloneJoin) &&
         !check(TokenKind::EndOfFile)) {
-      if (check(TokenKind::StringLiteral)) {
-        Token sTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = sTok.stringValue;
-      } else if (check(TokenKind::IntegerLiteral)) {
-        Token iTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::to_string(iTok.intValue);
-      } else if (check(TokenKind::FloatLiteral)) {
-        Token fTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::to_string(fTok.floatValue);
-      } else if (check(TokenKind::Identifier)) {
-        Token idTok = advance();
-        cv.kind     = CreateValue::Kind::Literal;
-        cv.literal  = std::string(idTok.text);
-      }
+      if (auto written = parseCreateLiteral()) cv = std::move(*written);
     }
     AnchorNode node{.kind = AnchorKind::Create, .createValue = std::move(cv)};
     if (check(TokenKind::GreaterThan) && !isNextTokenComparisonOperand()) {
@@ -1147,26 +1131,15 @@ StepSelector Parser::parseStepSelector() {
         !check(TokenKind::CloseBrace) && !check(TokenKind::CloseParen) &&
         !check(TokenKind::Percent) && !check(TokenKind::CloneJoin) &&
         !check(TokenKind::EndOfFile)) {
-      if (check(TokenKind::StringLiteral)) {
-        Token sTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = sTok.stringValue;
-      } else if (check(TokenKind::Variable)) {
+      if (check(TokenKind::Variable)) {
         cv.kind = CreateValue::Kind::Expression;
         cv.expr = std::make_shared<ValueExpr>(parseValueExpr());
-      } else if (check(TokenKind::Identifier)) {
-        Token idTok = advance();
-        cv.kind     = CreateValue::Kind::Literal;
-        cv.literal  = std::string(idTok.text);
-      } else if (check(TokenKind::IntegerLiteral) ||
-                 check(TokenKind::FloatLiteral)) {
-        Token numTok = advance();
-        cv.kind      = CreateValue::Kind::Literal;
-        cv.literal   = std::string(numTok.text);
+      } else if (auto written = parseCreateLiteral()) {
+        cv = std::move(*written);
       } else {
         Token bTok = advance();
         cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::string(bTok.text);
+        cv.literal = {std::string(bTok.text)};
       }
     }
     creates.push_back(std::move(cv));
@@ -1251,35 +1224,42 @@ YieldMode Parser::parseYield() {
   return YieldMode::Default;
 }
 
+std::optional<CreateValue> Parser::parseCreateLiteral() {
+  CreateValue made{.kind = CreateValue::Kind::Literal};
+  if (check(TokenKind::StringLiteral)) {
+    made.literal.value = advance().stringValue;
+  } else if (check(TokenKind::Identifier)) {
+    made.literal.value = std::string(advance().text);
+  } else if (check(TokenKind::IntegerLiteral)) {
+    made.spelled       = current_.text;
+    made.literal.value = advance().intValue;
+  } else if (check(TokenKind::FloatLiteral)) {
+    made.spelled       = current_.text;
+    made.literal.value = advance().floatValue;
+  } else {
+    return std::nullopt;
+  }
+  return made;
+}
+
 CloneTail Parser::parseCloneTail() {
   std::vector<CloneOperand> operands;
   while (match(TokenKind::CloneJoin)) {
     CloneOperand op;
     if (match(TokenKind::Percent)) {
       CreateValue cv;
-      if (check(TokenKind::StringLiteral)) {
-        Token sTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = sTok.stringValue;
-      } else if (check(TokenKind::Variable)) {
+      if (check(TokenKind::Variable)) {
         cv.kind = CreateValue::Kind::Expression;
         cv.expr = std::make_shared<ValueExpr>(parseValueExpr());
-      } else if (check(TokenKind::Identifier)) {
-        Token idTok = advance();
-        cv.kind     = CreateValue::Kind::Literal;
-        cv.literal  = std::string(idTok.text);
-      } else if (check(TokenKind::IntegerLiteral) ||
-                 check(TokenKind::FloatLiteral)) {
-        Token numTok = advance();
-        cv.kind      = CreateValue::Kind::Literal;
-        cv.literal   = std::string(numTok.text);
+      } else if (auto written = parseCreateLiteral()) {
+        cv = std::move(*written);
       } else if (!check(TokenKind::CloneJoin) && !check(TokenKind::Comma) &&
                  !check(TokenKind::CloseBrace) &&
                  !check(TokenKind::CloseParen) &&
                  !check(TokenKind::EndOfFile)) {
         Token bTok = advance();
         cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::string(bTok.text);
+        cv.literal = {std::string(bTok.text)};
       }
       op.bareCreate = std::move(cv);
     } else {

@@ -390,11 +390,7 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
         if (found != shapeTargetConstants_.end()) {
           scalarTarget = found->second;
         } else {
-          scalarTarget = std::visit(
-              [this](const auto &value) {
-                return emitConstant(CellValue(value));
-              },
-              literal->value);
+          scalarTarget = emitConstant(constantOf(*literal));
           shapeTargetConstants_.emplace(dimension->targetValue.get(),
                                         *scalarTarget);
         }

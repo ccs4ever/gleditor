@@ -77,6 +77,8 @@ private:
   StepSelector parseStepSelector();
   bool beginsRangeClamp();
   RangeClamp parseRangeClamp();
+  /// What a '%' writes, when it is text, a bare word or a number.
+  std::optional<CreateValue> parseCreateLiteral();
   CloneTail parseCloneTail();
   YieldMode parseYield();
 

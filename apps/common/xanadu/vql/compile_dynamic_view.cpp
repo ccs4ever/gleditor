@@ -135,7 +135,7 @@ ValueExpr replacementOf(const CreateValue &create, const std::string &spelled) {
                            " needs a replacement value after %; a bare % "
                            "carries none");
   if (create.kind == CreateValue::Kind::Expression) return *create.expr;
-  return ValueExpr{.kind = ScalarLiteral{create.literal}};
+  return ValueExpr{.kind = create.literal};
 }
 
 /// What the static and the run-time application both refuse on the step

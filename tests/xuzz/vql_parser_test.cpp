@@ -115,7 +115,7 @@ TEST(VQLParserTest, CreationSugarAndRejections) {
   const auto &s2    = std::get<SignedDimensionStep>(path2.steps[0].selector);
   ASSERT_EQ(s2.creates.size(), 1u);
   EXPECT_EQ(s2.creates[0].kind, CreateValue::Kind::Literal);
-  EXPECT_EQ(s2.creates[0].literal, "active");
+  EXPECT_EQ(std::get<std::string>(s2.creates[0].literal.value), "active");
 
   // Clone generator create: /d.items%%
   Parser p3("##/d.items%%");
@@ -159,7 +159,9 @@ TEST(VQLParserTest, CloneTailJoins) {
   ASSERT_TRUE(path.cloneTail->operands[1].bareCreate.has_value());
   EXPECT_EQ(path.cloneTail->operands[1].bareCreate->kind,
             CreateValue::Kind::Literal);
-  EXPECT_EQ(path.cloneTail->operands[1].bareCreate->literal, "master");
+  EXPECT_EQ(std::get<std::string>(
+                path.cloneTail->operands[1].bareCreate->literal.value),
+            "master");
 }
 
 TEST(VQLParserTest, RangeClampsAndSlicingSugar) {

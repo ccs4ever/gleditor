@@ -23,6 +23,19 @@ using zigzag::DimVector;
 
 namespace {
 
+/// A literal as a query writes it: text in quotes, a number bare.
+std::string writtenLiteral(const ScalarLiteral &literal) {
+  return std::visit(
+      [](const auto &value) -> std::string {
+        if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
+                                     std::string>)
+          return '"' + value + '"';
+        else
+          return std::string{scalarValue(value).text};
+      },
+      literal.value);
+}
+
 std::string formatCellBrief(const zigzag::ArenaManifold &manifold,
                             zigzag::CellRef cell) {
   if (!manifold.contains(cell)) {
@@ -793,8 +806,9 @@ static void dumpPathExpression(std::ostringstream &oss,
     break;
   case AnchorKind::Create:
     oss << "%";
-    if (path.anchor.createValue && !path.anchor.createValue->literal.empty()) {
-      oss << path.anchor.createValue->literal;
+    if (path.anchor.createValue &&
+        path.anchor.createValue->kind == CreateValue::Kind::Literal) {
+      oss << writtenLiteral(path.anchor.createValue->literal);
     }
     break;
   case AnchorKind::StoreGenerator:
@@ -836,7 +850,7 @@ static void dumpPathExpression(std::ostringstream &oss,
       for (const auto &c : s.creates) {
         oss << "%";
         if (c.kind == CreateValue::Kind::Literal) {
-          oss << "\"" << c.literal << "\"";
+          oss << writtenLiteral(c.literal);
         }
       }
     } else if (std::holds_alternative<FunctionInvocation>(step.selector)) {

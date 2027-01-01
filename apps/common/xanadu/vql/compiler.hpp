@@ -127,6 +127,14 @@ using zigzag::vortex::viewWitnessMissingReason;
 using zigzag::vortex::walkPath;
 using zigzag::vortex::writeDimensionEdge;
 
+/// The value a literal stands for, as a cell holds it.
+[[nodiscard]] inline zigzag::vortex::CellValue
+constantOf(const ScalarLiteral &literal) {
+  return std::visit(
+      [](const auto &value) { return zigzag::vortex::CellValue(value); },
+      literal.value);
+}
+
 struct CompilationOptions {
   struct Limits {
     // Independent per-request ceilings for named frame variants, generated

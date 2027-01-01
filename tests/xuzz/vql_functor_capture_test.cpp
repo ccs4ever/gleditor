@@ -34,8 +34,8 @@ TEST(VQLFunctorCaptureTest, MorphismCreationLiteralsConsumeCopyBudget) {
 
   auto &creates =
       std::get<PathMorphism>(body.front().selector).dimension->creates;
-  creates[0].literal = std::string(1024, 'x');
-  creates[1].literal = std::string(17, 'y');
+  creates[0].literal = {std::string(1024, 'x')};
+  creates[1].literal = {std::string(17, 'y')};
   EXPECT_EQ(functorCaptureCopyWork(body), emptyWork + 1041);
 
   std::size_t remaining = baseline + 1040;
