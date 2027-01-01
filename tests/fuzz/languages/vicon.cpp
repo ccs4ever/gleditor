@@ -588,14 +588,6 @@ private:
   /// give one makes no difference to the next.
   Then sequence(const Kids &kids, const Frame &frame, const Take &take) {
     if (kids.empty()) throw NoAnswer{"an empty block"};
-    if (asBuilt("statements")) {
-      // A statement that fails takes the ones before it back.
-      const std::function<Then(std::size_t)> from = [&](const std::size_t i) {
-        if (i + 1 == kids.size()) return eval(kids[i], frame, take);
-        return eval(kids[i], frame, [&](const Value &) { return from(i + 1); });
-      };
-      return from(0);
-    }
     for (std::size_t i = 0; i + 1 < kids.size(); ++i) {
       std::optional<Value> found;
       if (first(kids[i], frame, found) == Then::Returned) return Then::Returned;
@@ -696,15 +688,7 @@ private:
         return seen(kid(node, 1), frame, [&](const Value &right) {
           if (k == "arith-op")
             return take(arithmetic(node.name, numberOf(left), numberOf(right)));
-          if (k == "concat") {
-            const auto both = [&](const auto &a, const auto &b) {
-              return std::holds_alternative<std::int64_t>(a) &&
-                     std::holds_alternative<std::int64_t>(b);
-            };
-            if (asBuilt("joined numbers") && both(left, right))
-              return take(arithmetic("+", numberOf(left), numberOf(right)));
-            return take(textOf(left) + textOf(right));
-          }
+          if (k == "concat") return take(textOf(left) + textOf(right));
           const auto held =
               k == "compare-op"
                   ? holds(node.name, numberOf(left), numberOf(right))
@@ -760,19 +744,6 @@ private:
       return node.kids.size() > 2 ? eval(node.kids[2], frame, take)
                                   : Then::More;
     }
-    if (asBuilt("loops") && k == "while") {
-      // What the loop set is undone when its condition fails.
-      const std::function<Then()> again = [&]() -> Then {
-        if (++steps_ > 20'000) throw NoAnswer{"it runs too long"};
-        return eval(kid(node, 0), frame, [&](const Value &) {
-          if (node.kids.size() < 2) return again();
-          return eval(node.kids[1], frame,
-                      [&](const Value &) { return again(); });
-        });
-      };
-      const auto then = again();
-      return then == Then::Returned ? then : take(std::monostate{});
-    }
     if (k == "while" || k == "until") {
       for (;;) {
         std::optional<Value> held;
@@ -803,14 +774,9 @@ private:
         const auto was  = old != nullptr ? std::optional{*old} : std::nullopt;
         set(node.name, value, frame);
         const auto then = take(value);
-        if (then == Then::More &&
-            (k == "set back" || asBuilt("set is undone"))) {
-          if (was)
-            set(node.name, *was, frame);
-          else if (k == "set back")
-            throw NoAnswer{"a name goes back to no value"};
-          else
-            frame.names->erase(node.name);
+        if (then == Then::More && k == "set back") {
+          if (!was) throw NoAnswer{"a name goes back to no value"};
+          set(node.name, *was, frame);
         }
         return then;
       });
@@ -910,9 +876,8 @@ const Language &vicon() {
       .plainer = plainer,
       .found   = viconFound(),
       .missing = viconMissing(),
-      .copied  = {"statements", "loops", "set is undone", "joined numbers"},
-      .aside   = {"delay", "default", "return", "elements", "number as text",
-                  "goal in condition", "set back"},
+      .copied  = {},
+      .aside   = {},
       .comment = "#",
   };
   return kVicon;

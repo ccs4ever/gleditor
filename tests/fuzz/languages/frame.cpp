@@ -16,6 +16,7 @@
 #include <ranges>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -347,7 +348,7 @@ unclosed(const Language &, const std::string_view source, Choices &choices) {
 // ------------------------------------------------------
 
 bool saysUnsupported(const std::string_view message) {
-  static constexpr std::array<std::string_view, 15> kWays{
+  static constexpr std::array<std::string_view, 16> kWays{
       "not lowered",   "unsupported",
       "not supported", "does not support",
       "refused",       "not implement",
@@ -355,7 +356,7 @@ bool saysUnsupported(const std::string_view message) {
       "does not have", "has no compiled",
       "not yet",       "cannot be compiled",
       "not available", "not statically known",
-      "supports only"};
+      "supports only", "may not write"};
   std::string lower{message};
   std::ranges::transform(lower, lower.begin(), [](const unsigned char c) {
     return static_cast<char>(std::tolower(c));
@@ -430,8 +431,8 @@ Ran runOnMesh(const int frontend, const std::string_view source) {
     if (!cells) return {.how = How::Broken, .text = cells.error()};
     std::string out;
     const auto &arena = evaluated->context->arena;
-    for (const auto cell : *cells) {
-      if (!out.empty()) out += '\n';
+    for (bool first = true; const auto cell : *cells) {
+      if (!std::exchange(first, false)) out += '\n';
       if (arena.textOf(cell) != "solution") {
         out += shownOnMesh(*evaluated->context, cell, 0);
         continue;
