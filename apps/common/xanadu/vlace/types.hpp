@@ -16,12 +16,14 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "common/xanadu/vlace/ast.hpp"
+#include "common/xanadu/vlace/names.hpp"
 
 namespace xanadu::vlace {
 
@@ -136,6 +138,16 @@ private:
   void freeVars(const TyPtr &t, std::vector<int> &out);
 
   std::expected<TyPtr, TypeError> infer(const ExprNode &e, const EnvPtr &env);
+  /// The type of `fn params... => body`, or of @p body without any.
+  std::expected<TyPtr, TypeError> inferFunction(std::span<const Pattern> params,
+                                                const ExprNode &body,
+                                                const EnvPtr &env);
+  /// Binds @p definitions, which may use one another, in @p scope, each as
+  /// general as its type allows: those that do not need each other are typed
+  /// one after the other (§5.5). @p outer is what the scope is within.
+  std::expected<void, TypeError>
+  inferDefinitions(std::span<const Definition> definitions, const EnvPtr &scope,
+                   const EnvPtr &outer);
   /// The type of a call of an imported predicate with every argument written
   /// out, or nullopt when @p call is not one.
   std::optional<std::expected<TyPtr, TypeError>>

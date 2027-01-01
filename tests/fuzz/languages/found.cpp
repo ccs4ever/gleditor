@@ -275,16 +275,16 @@ std::span<const FoundFault> vlaceFound() {
                  "Definitions are typed as one group, so a function that "
                  "another uses at one type works at no other. Each is to be "
                  "general (section 5.5).",
-                 "i x = x ;\ng y = i 1 ;\ni \"a\"\n", gives("a")},
+                 "i x = x ;\ng y = i 1 ;\ni \"a\"\n", gives("a"), false},
       FoundFault{"flip of the library is typed for lists only",
                  "The same fault inside std:fun, where `reverse` uses `flip`.",
                  "import \"std:fun\" (flip) ;\nflip (fn a b => a - b) 1 2\n",
-                 gives("1")},
+                 gives("1"), false},
       FoundFault{"fold and foldl of the library give lists only",
                  "The same: summing a list with them does not type.",
                  "import \"std:fun\" (foldl) ;\n"
                  "foldl (fn a b => a + b) 0 [1, 2]\n",
-                 gives("3")},
+                 gives("3"), false},
       FoundFault{"a negative number does not parse",
                  "A minus is taken between two values only, so no number can "
                  "begin with one, as `-7` does in section 4.6.",

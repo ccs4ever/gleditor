@@ -781,6 +781,56 @@ TypeChecker::inferPredicate(const EApp &call, const EnvPtr &env) {
   return type ? type : tyList(freshVar());
 }
 
+std::expected<TyPtr, TypeError>
+TypeChecker::inferFunction(const std::span<const Pattern> params,
+                           const ExprNode &body, const EnvPtr &env) {
+  if (params.empty()) return infer(body, env);
+  EnvPtr frame  = std::make_shared<TypeEnv>();
+  frame->parent = env;
+  std::vector<TyPtr> paramTys;
+  for (const auto &p : params) {
+    TyPtr pv = freshVar();
+    std::unordered_map<std::string, Scheme> binds;
+    auto pm = inferPattern(*p, frame, pv, binds);
+    if (!pm) return std::unexpected(pm.error());
+    for (auto &[n, sc] : binds) frame->vars[n] = sc;
+    paramTys.push_back(pv);
+  }
+  auto bodyTy = infer(body, frame);
+  if (!bodyTy) return bodyTy;
+  TyPtr ty = *bodyTy;
+  for (auto it = paramTys.rbegin(); it != paramTys.rend(); ++it) {
+    ty = tyFun(*it, ty);
+  }
+  return ty;
+}
+
+std::expected<void, TypeError>
+TypeChecker::inferDefinitions(const std::span<const Definition> definitions,
+                              const EnvPtr &scope, const EnvPtr &outer) {
+  for (const auto &group : definitionGroups(definitions)) {
+    // Within its group a name has one type; after it, every instance of it.
+    std::vector<TyPtr> placeholders;
+    placeholders.reserve(group.size());
+    for (const auto i : group) {
+      placeholders.push_back(freshVar());
+      scope->vars[std::string{definitions[i].name}] =
+          Scheme{.vars = {}, .body = placeholders.back()};
+    }
+    for (std::size_t k = 0; k < group.size(); ++k) {
+      const auto &definition = definitions[group[k]];
+      auto type = inferFunction(definition.params, *definition.body, scope);
+      if (!type) return std::unexpected(type.error());
+      if (auto same = unify(placeholders[k], *type, definition.loc); !same)
+        return same;
+    }
+    for (std::size_t k = 0; k < group.size(); ++k)
+      scope->vars[std::string{definitions[group[k]].name}] =
+          generalize(placeholders[k], outer);
+  }
+  return {};
+}
+
 std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
                                                    const EnvPtr &env) {
   // The parser bounds nesting, but a checker can be handed a tree directly.
@@ -842,24 +892,7 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           }
           return instantiate(it->second);
         } else if constexpr (std::is_same_v<T, ELambda>) {
-          EnvPtr frame  = std::make_shared<TypeEnv>();
-          frame->parent = env;
-          std::vector<TyPtr> paramTys;
-          for (const auto &p : node.params) {
-            TyPtr pv = freshVar();
-            std::unordered_map<std::string, Scheme> binds;
-            auto pm = inferPattern(*p, frame, pv, binds);
-            if (!pm) return std::unexpected(pm.error());
-            for (auto &[n, sc] : binds) frame->vars[n] = sc;
-            paramTys.push_back(pv);
-          }
-          auto bodyTy = infer(*node.body, frame);
-          if (!bodyTy) return bodyTy;
-          TyPtr ty = *bodyTy;
-          for (auto it = paramTys.rbegin(); it != paramTys.rend(); ++it) {
-            ty = tyFun(*it, ty);
-          }
-          return ty;
+          return inferFunction(node.params, *node.body, env);
         } else if constexpr (std::is_same_v<T, EApp>) {
           if (auto answers = inferPredicate(node, env)) return *answers;
           auto fnTy = infer(*node.fn, env);
@@ -900,33 +933,43 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           if (!u2) return std::unexpected(u2.error());
           return *th;
         } else if constexpr (std::is_same_v<T, ELet>) {
-          EnvPtr frame  = std::make_shared<TypeEnv>();
-          frame->parent = env;
-          // letrec: pre-bind each name to a fresh monomorphic var so bodies
-          // can reference each other, infer values, then generalize (§5.5).
-          std::vector<TyPtr> placeholders;
           for (const auto &b : node.bindings) {
             if (!std::holds_alternative<PVar>(b.pattern->node)) {
               return terr(CompileError::TypeMismatch,
                           "let binds a simple variable", b.pattern->loc);
             }
-            TyPtr pv = freshVar();
-            frame->vars[std::get<PVar>(b.pattern->node).name] =
-                Scheme{.vars = {}, .body = pv};
-            placeholders.push_back(pv);
           }
-          for (std::size_t k = 0; k < node.bindings.size(); ++k) {
-            auto vt = infer(*node.bindings[k].value, frame);
-            if (!vt) return vt;
-            auto u = unify(placeholders[k], *vt, node.bindings[k].value->loc);
-            if (!u) return std::unexpected(u.error());
+          const auto within = [](const EnvPtr &outer) {
+            auto scope    = std::make_shared<TypeEnv>();
+            scope->parent = outer;
+            return scope;
+          };
+          const auto nameOf = [](const Binding &b) -> const std::string & {
+            return std::get<PVar>(b.pattern->node).name;
+          };
+          if (node.recursive) {
+            std::vector<Definition> definitions;
+            definitions.reserve(node.bindings.size());
+            for (const auto &b : node.bindings)
+              definitions.push_back({.name   = nameOf(b),
+                                     .params = {},
+                                     .body   = b.value.get(),
+                                     .loc    = b.value->loc});
+            const auto scope = within(env);
+            if (auto bound = inferDefinitions(definitions, scope, env); !bound)
+              return std::unexpected(bound.error());
+            return infer(*node.body, scope);
           }
-          // Generalize each binding over variables not free in the outer env.
+          // Each name of a `let` is there for what comes after it (§5.2).
+          EnvPtr scope = env;
           for (const auto &b : node.bindings) {
-            const std::string &nm = std::get<PVar>(b.pattern->node).name;
-            frame->vars[nm]       = generalize(frame->vars[nm].body, env);
+            auto type = infer(*b.value, scope);
+            if (!type) return type;
+            const auto inner       = within(scope);
+            inner->vars[nameOf(b)] = generalize(*type, scope);
+            scope                  = inner;
           }
-          return infer(*node.body, frame);
+          return infer(*node.body, scope);
         } else if constexpr (std::is_same_v<T, EBinOp>) {
           const std::string &op = node.op;
           if (op == "$") {
@@ -1175,48 +1218,17 @@ TypeChecker::checkProgram(const Program &prog) {
       if (!r) return std::unexpected(r.error());
     }
   }
-  // Bind top-level value decls letrec-style, then generalize.
-  std::vector<std::pair<std::string, TyPtr>> placeholders;
-  for (const auto &d : prog.decls) {
-    if (std::holds_alternative<ValueDecl>(d)) {
-      const auto &vd          = std::get<ValueDecl>(d);
-      TyPtr pv                = freshVar();
-      globals_->vars[vd.name] = Scheme{.vars = {}, .body = pv};
-      placeholders.emplace_back(vd.name, pv);
-    }
-  }
-  for (const auto &d : prog.decls) {
-    if (!std::holds_alternative<ValueDecl>(d)) continue;
-    const auto &vd = std::get<ValueDecl>(d);
-    // f p... = body  ==>  infer fn p... => body
-    EnvPtr frame  = std::make_shared<TypeEnv>();
-    frame->parent = globals_;
-    std::vector<TyPtr> paramTys;
-    for (const auto &p : vd.params) {
-      TyPtr pv = freshVar();
-      std::unordered_map<std::string, Scheme> binds;
-      auto pm = inferPattern(*p, frame, pv, binds);
-      if (!pm) return std::unexpected(pm.error());
-      for (auto &[n, sc] : binds) frame->vars[n] = sc;
-      paramTys.push_back(pv);
-    }
-    auto bodyTy = infer(*vd.body, frame);
-    if (!bodyTy) return std::unexpected(bodyTy.error());
-    TyPtr ty = *bodyTy;
-    for (auto it = paramTys.rbegin(); it != paramTys.rend(); ++it) {
-      ty = tyFun(*it, ty);
-    }
-    // Unify with the placeholder, then generalize at the top level.
-    for (auto &[nm, pv] : placeholders) {
-      if (nm == vd.name) {
-        auto u = unify(pv, ty, vd.body->loc);
-        if (!u) return std::unexpected(u.error());
-      }
-    }
-  }
-  for (auto &[nm, pv] : placeholders) {
-    globals_->vars[nm] = generalize(pv, std::make_shared<TypeEnv>());
-  }
+  std::vector<Definition> definitions;
+  for (const auto &d : prog.decls)
+    if (const auto *value = std::get_if<ValueDecl>(&d))
+      definitions.push_back({.name   = value->name,
+                             .params = value->params,
+                             .body   = value->body.get(),
+                             .loc    = value->body->loc});
+  if (auto bound =
+          inferDefinitions(definitions, globals_, std::make_shared<TypeEnv>());
+      !bound)
+    return std::unexpected(bound.error());
   if (prog.result.has_value()) {
     auto t = infer(*prog.result.value(), globals_);
     if (!t) return std::unexpected(t.error());

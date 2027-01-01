@@ -218,6 +218,42 @@ TEST(VlaceTextIsNotNumericTest, ArithmeticOnNonNumbersIsRejected) {
   EXPECT_EQ(code("0 - \"x\""), "TypeMismatch");
 }
 
+// -- Definitions are typed one after the other (§5.5) -------------------------
+
+// A function that another one uses at one type is still general for the rest,
+// wherever each of them stands.
+TEST(VlaceTypesTest, ADefinitionKeepsItsGenerality) {
+  EXPECT_EQ(ty("i x = x ; g y = i 1 ; i \"a\""), "String");
+  EXPECT_EQ(ty("g y = i 1 ; i x = x ; i \"a\""), "String");
+  EXPECT_EQ(ty("letrec i = fn x => x ; g = fn y => i 1 in i \"a\""), "String");
+  // As std:fun has them: reverse uses foldl and flip at list types.
+  const std::string library =
+      "flip f x y = f y x ; "
+      "foldl f z xs = case xs of [] => z ; (h : t) => foldl f (f z h) t ; "
+      "reverse xs = foldl (flip cons) [] xs ; cons h t = h : t ; ";
+  EXPECT_EQ(ty(library + "flip"), "(a -> b -> c) -> b -> a -> c");
+  EXPECT_EQ(ty(library + "foldl (fn a b => a + b) 0 [1, 2]"), "Int");
+}
+
+// Definitions that use each other have one type among themselves.
+TEST(VlaceTypesTest, DefinitionsThatNeedEachOtherAreTypedTogether) {
+  EXPECT_EQ(ty("even n = if n == 0 then True else odd (n - 1) ; "
+               "odd n = if n == 0 then False else even (n - 1) ; odd"),
+            "Int -> Bool");
+  EXPECT_EQ(code("f x = g 1 ; g y = f \"a\" ; f 1"), "TypeMismatch");
+  // A name bound inside is no use of the definition.
+  EXPECT_EQ(ty("f x = (fn g => g 1) (fn n => n) ; g y = f y ; (f \"a\", g 1)"),
+            "Tuple Int Int");
+}
+
+TEST(VlaceTypesTest, ALetDoesNotSeeItself) {
+  EXPECT_EQ(ty("let x = \"a\" in let x = (x, 1) in x"), "Tuple String Int");
+  EXPECT_EQ(code("let f = fn n => f n in f 1"), "UnboundIdentifier");
+  EXPECT_EQ(ty("let a = 1 ; b = (a, a) in b"), "Tuple Int Int");
+  EXPECT_EQ(ty("letrec f = fn n => if n == 0 then 0 else f (n - 1) in f"),
+            "Int -> Int");
+}
+
 // -- Long and deep programs do not crash the host ----------------------------
 
 namespace {
