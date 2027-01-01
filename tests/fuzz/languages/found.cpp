@@ -403,7 +403,7 @@ std::span<const FoundFault> vplFound() {
       FoundFault{"braces in braces need too many slots",
                  "The third function inside another passes the limit of a "
                  "frame.",
-                 "2 {⍵ {⍵ {⍺ + ⍵} ⍺} ⍺} 3\n", gives("[] 5")},
+                 "2 {⍵ {⍵ {⍺ + ⍵} ⍺} ⍺} 3\n", gives("[] 5"), false},
       FoundFault{"≢ of a text is 1",
                  "Section 4.4: `≢` of a cell is the length of its content.",
                  "≢ 'abc'\n", gives("[] 3"), false},

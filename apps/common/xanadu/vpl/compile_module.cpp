@@ -377,6 +377,7 @@ VPLCompiler::compileWritten(const std::string &name,
   // Its code is a subroutine that a frame of its own calls, which the run of
   // the program never comes to.
   const auto around = std::exchange(currentOp_, std::nullopt);
+  auto beside       = std::exchange(innerCode_, {});
   const auto first  = entryOp_;
   const auto begin  = allOps_.size();
   const auto entry  = emitOp(OpcodeKind::Nop, "#FUNCTION_IN_BRACES");
@@ -415,16 +416,24 @@ VPLCompiler::compileWritten(const std::string &name,
   const auto end     = allOps_.size();
   // Inside a frame the VM refuses an op with nothing after it.
   emitOp(OpcodeKind::Nop, "#FUNCTION_NEVER");
+  beside.emplace_back(begin, allOps_.size());
   currentOp_ = around;
   entryOp_   = first;
 
-  // Every cell the code writes is the call's own.
+  // Every cell the code writes is the call's own. The functions inside it run
+  // in frames of their own, which own theirs: this one would otherwise need
+  // slots for all of them, once for each of its versions.
   std::vector<CellRef> owned = body.arguments();
   for (const auto &each : captured) owned.push_back(each.cell);
   std::unordered_set<CellRef> known(owned.begin(), owned.end());
   std::vector<CellRef> content;
   std::unordered_set<CellRef> opened;
+  auto inner = innerCode_.begin();
   for (std::size_t index = begin; index < end; ++index) {
+    if (inner != innerCode_.end() && index == inner->first) {
+      index = inner++->second - 1;
+      continue;
+    }
     const CellRef op = allOps_[index];
     for (const CellRef cell : core_.outputsOf(op))
       if (known.insert(cell).second) owned.push_back(cell);
@@ -467,6 +476,7 @@ VPLCompiler::compileWritten(const std::string &name,
     as.placeLabel(found);
     return item;
   };
+  innerCode_      = std::move(beside);
   const auto made = abi::solutionFunction(core_, vm_, "in braces",
                                           captured.size(), arity, call);
   if (!made)

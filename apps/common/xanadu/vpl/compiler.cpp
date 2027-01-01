@@ -1174,6 +1174,7 @@ void VPLCompiler::start(const CompilationOptions &options) {
   lastResultBounds_.clear();
   lastResultDependencies_.clear();
   version_.clear();
+  innerCode_.clear();
   inWritten_ = false;
 
   for (const auto &[name, binding] : options.initialBindings) {

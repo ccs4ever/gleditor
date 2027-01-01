@@ -744,6 +744,7 @@ TEST_F(FunctionValueTest, VplWritesAFunctionInBraces) {
       {Frontend::Vpl, "⍴ 1 2 ∘.{⍺ × ⍵} 3 4 5\n", "2 3"},
       {Frontend::Vpl, "{+/ {⍵ × 2}¨ ⍵} 1 2 3\n", "12"},
       {Frontend::Vpl, "n ← 3\n{{⍵ + n} ⍵ × 10} 2\n", "23"},
+      {Frontend::Vpl, "2 {⍵ {⍵ {⍺ - ⍵} ⍺} ⍺} 3\n", "-1"},
       // A function is one thing, not the text of its name.
       {Frontend::Vpl, "f ← {⍵ + 1}\n≢ f\n", "1"},
       // Passed on, with the arguments the callee gives it.

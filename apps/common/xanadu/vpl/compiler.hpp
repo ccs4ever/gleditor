@@ -298,6 +298,9 @@ private:
   /// being compiled.
   const WrittenFunctions *written_{nullptr};
   bool inWritten_{false};
+  /// Where in allOps_ the code is of each function in braces directly inside
+  /// the one being compiled: its first op and the one after its last.
+  std::vector<std::pair<std::size_t, std::size_t>> innerCode_;
   /// The values that are such a function, and what each answers.
   std::unordered_map<zigzag::CellRef, WrittenAnswers> writtenValues_;
   /// The cell of argument @p index of a call of the named verb @p verb with
