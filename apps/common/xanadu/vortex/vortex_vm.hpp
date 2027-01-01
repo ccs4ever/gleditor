@@ -1425,8 +1425,9 @@ public:
     /// A predicate call: see ImageCall::solution and ImageCall::open.
     bool solution{false};
     std::vector<CellRef> open{};
-    /// The arguments are the entry's inputs, which the VM writes.
-    bool takesInputs{false};
+    /// The cells of the callee that the VM writes the arguments to, once the
+    /// call has begun.
+    std::vector<CellRef> inputs{};
   };
   /// The context checks a call into image code (the link, the calling
   /// instance's image, its sandbox), makes ready what @p arguments need, and

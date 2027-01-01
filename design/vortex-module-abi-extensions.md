@@ -1442,6 +1442,8 @@ form fails and the collecting form answers an empty stream.
 same operands) succeeds once per answer: each value the callee yields reaches the caller as a
 one-item stream while the callee's choice points stay, the caller's backtracking resumes it for the
 next, and its exhaustion fails the call. Its writes stand until the caller backtracks past the call.
+A routine of an installer module (`std:math`) has no image and runs in place, as it does when a host
+invokes it, its arguments written to the parameter cells it was registered with (core §6.4).
 A routine or fragment answers once and its choice points are committed. Vicon and Vprolog lower a
 linked call to it under their existing retry idiom, and VAgent takes the first answer and cuts the
 rest, so a generator runs only as far as its answers are read. `LinkedCall` collects: it pushes a

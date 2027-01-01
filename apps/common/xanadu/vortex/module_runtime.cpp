@@ -733,6 +733,22 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                                                .outputs = {}},
                          .blame  = std::move(blame),
                          .what   = std::move(what)};
+    if (member->installer) {
+      // A std module has no image: its routines run in place, as they do for
+      // a host's call, and the calling op has every write they make undone or
+      // copied before the next call of the same one.
+      const auto entry = exportEntry(core(), link.symbol);
+      if (!entry || !stdlib().wingParameters(*entry))
+        return refusal(what + ": it is not a routine that runs in place");
+      stdlib().noteRanInPlace();
+      return ImageTarget{.member = member,
+                         .image  = ImageExport{.kind    = link.kind,
+                                               .entry   = entry,
+                                               .yield   = {},
+                                               .outputs = {}},
+                         .blame  = std::move(blame),
+                         .what   = std::move(what)};
+    }
     const auto exported = member->exports.find(link.symbol);
     if (exported == member->exports.end())
       return refusal(what + ": the calling instance's image lacks it");
@@ -1195,24 +1211,32 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (!t.results.empty()) plan.item = t.results.front();
       return plan;
     }
-    const auto inputs = core().inputsOf(image.entry.value());
-    if (inputs.size() < args.size())
-      return std::unexpected(Failure{.message = target->what + " takes " +
-                                                std::to_string(inputs.size()) +
-                                                " arguments",
-                                     .kind  = FaultKind::Malformed,
-                                     .steps = 0});
-    // The VM writes the arguments to the entry's inputs once the call has
-    // begun.
-    plan.takesInputs = true;
-    plan.entry       = image.entry.value();
+    plan.entry = image.entry.value();
+    // A std routine's parameters are the cells it was registered with, which
+    // need not all be wings of its first op (clamp's upper bound is not).
+    const auto wings = target->member->installer
+                           ? stdlib().wingParameters(plan.entry)
+                           : std::nullopt;
+    if (wings)
+      plan.inputs.assign(wings->inputs.begin(), wings->inputs.end());
+    else
+      plan.inputs = core().inputsOf(plan.entry);
+    if (plan.inputs.size() < args.size())
+      return std::unexpected(
+          Failure{.message = target->what + " takes " +
+                             std::to_string(plan.inputs.size()) + " arguments",
+                  .kind  = FaultKind::Malformed,
+                  .steps = 0});
     if (image.yield) {
       plan.stop   = ImageCallStop::Yield;
       plan.stopOp = image.yield->halt;
       plan.item   = image.yield->out;
     } else {
-      plan.stop    = ImageCallStop::Return;
-      plan.outputs = core().outputsOf(image.entry.value());
+      plan.stop = ImageCallStop::Return;
+      if (wings)
+        plan.outputs.assign(wings->outputs.begin(), wings->outputs.end());
+      else
+        plan.outputs = core().outputsOf(plan.entry);
     }
     return plan;
   }

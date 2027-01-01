@@ -6594,6 +6594,12 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   // 9. Advance Cursor
   if (!jumped) {
     const auto nextOp = core_.arena().linked(*op, core_.dims().spin, false);
+    // A routine that an image call entered ends with its last op, and hands
+    // its answer back before the cursor is parked: parking it would take down
+    // the caller's frame, guards and groups.
+    if (const auto *calls = nextOp ? nullptr : liveImageCalls(cursor);
+        calls && calls->back().stop == ImageCallStop::Return)
+      if (auto handed = imageCallStep(cursor, std::nullopt)) return *handed;
     if (!nextOp && activationDepth(cursor) != 0)
       return {.success = false,
               .errorMessage =
