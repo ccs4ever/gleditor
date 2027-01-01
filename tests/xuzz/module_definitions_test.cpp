@@ -15,6 +15,11 @@
 #include <vector>
 
 #include "../support/program_run.hpp"
+#include "common/xanadu/module_host.hpp"
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vpl/module_parts.hpp"
 #include "common/xanadu/vpl/parser.hpp"
 
@@ -312,6 +317,78 @@ TEST_F(ModuleDefinitionsTest, WithTakesAModuleThatWasSaved) {
                   "import \"lib:geo\" (inc)\ninc(41)\n")
                   .output,
               HasSubstr("no module is saved in that folder"));
+}
+
+// A module that was changed and saved where it was before is the changed one,
+// also when it is changed back.
+TEST_F(ModuleDefinitionsTest, AModuleSavedAgainReplacesTheOneBefore) {
+  const auto answers = [&](const std::string_view compiler,
+                           const std::string &source) {
+    const auto to    = (root_ / compiler).string();
+    const auto saved = run(compiler, "--module lib:it -o '" + to + "'", source);
+    EXPECT_EQ(saved.exitCode, 0) << saved.output;
+    return run("vicon", "--with 'lib:it=" + to + "'",
+               "import \"lib:it\" (inc)\ninc(41)\n")
+        .output;
+  };
+  const auto vql = [&](const std::string &by) {
+    return answers("vqueryc",
+                   "def pure inc($a: Int): Int := $a + " + by + ";\n");
+  };
+  EXPECT_EQ(vql("1"), "42\n");
+  EXPECT_EQ(vql("100"), "141\n");
+  EXPECT_EQ(vql("7"), "48\n");
+  EXPECT_EQ(vql("1"), "42\n");
+  EXPECT_EQ(vql("1"), "42\n");
+  const auto vpl = [&](const std::string &by) {
+    return answers("vplc", "inc ← {⍵ + " + by + "}\n");
+  };
+  EXPECT_EQ(vpl("1"), "42\n");
+  EXPECT_EQ(vpl("100"), "141\n");
+  EXPECT_EQ(vpl("1"), "42\n");
+}
+
+// A store that holds a module, another that imports it, and a later version of
+// the first, which was then changed back: each answers to its own path with the
+// code it was saved with last, whatever order the store has them in.
+TEST_F(ModuleDefinitionsTest, ASavedModuleFindsTheOnesItImportsInAnyOrder) {
+  const auto author =
+      std::make_shared<xanadu::UserPermascroll>(xanadu::UserPermascroll::Config{
+          .storageDir = root_ / "data" / "xuzz" / "permascroll" / "default"});
+  xanadu::Store store(author);
+  const auto save = [&](const std::string &by,
+                        const std::vector<std::string> &paths) {
+    add("geo.vql", "def pure inc($a: Int): Int := $a + " + by + ";\n");
+    auto host =
+        xanadu::ModuleHost::open({.libraries = {library().string()}}, {});
+    ASSERT_TRUE(host) << host.error();
+    const auto provided = (*host)->provide(xanadu::ModuleLanguage::Vicon,
+                                           "import \"lib:two\" (two)\n");
+    ASSERT_TRUE(provided) << provided.error();
+    const auto &core = (*host)->worker().core;
+    for (const auto &path : paths) {
+      const auto module = zigzag::vortex::abi::findModuleByPath(core, path);
+      ASSERT_TRUE(module) << path;
+      const auto sent =
+          zigzag::vortex::abi::exportModule(core, *module, store, {});
+      ASSERT_TRUE(sent) << sent.error().message;
+    }
+  };
+  add("two.icn", "import \"lib:geo\" (inc)\n"
+                 "procedure two(n)\n  return inc(inc(n))\nend\n");
+  save("1", {"lib:geo", "lib:two"});
+  save("100", {"lib:geo"});
+  save("1", {"lib:geo"});
+  const auto folder = (root_ / "both").string();
+  store.save(folder);
+  EXPECT_EQ(run("vicon", "--with 'lib:two=" + folder + "'",
+                "import \"lib:two\" (two)\ntwo(40)\n")
+                .output,
+            "42\n");
+  EXPECT_EQ(run("vicon", "--with 'lib:geo=" + folder + "'",
+                "import \"lib:geo\" (inc)\ninc(41)\n")
+                .output,
+            "42\n");
 }
 
 } // namespace

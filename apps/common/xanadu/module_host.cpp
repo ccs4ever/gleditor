@@ -298,6 +298,38 @@ copyWithDependencies(const VortexCore &from, const abi::ModuleDimensions &dims,
   return copyModule(from, id, to, maxCells);
 }
 
+/// Publishes @p module, read from a store onto @p core, after the ones of
+/// @p waiting, the store's others, that it depends on, wherever they are in
+/// the store. Each is taken from there as it is reached, so a store whose
+/// records go in a circle ends in a refusal. The catalog's own modules stay
+/// the ones the core has.
+std::expected<void, std::string>
+publishSaved(VortexCore &core, const abi::ModuleDimensions &dims,
+             std::vector<zigzag::CellRef> &waiting,
+             const zigzag::CellRef module) {
+  for (const zigzag::CellRef record :
+       abi::recordChain(core.arena(), module, dims[abi::ModuleDim::Dependency],
+                        core.dims().step)) {
+    const auto wanted = abi::ModuleId::fromHex(core.arena().textOf(record));
+    // publishModule refuses a record that is no id, and a module that is not
+    // here, by name.
+    if (!wanted || abi::findModuleById(core, dims, *wanted)) continue;
+    const auto found = std::ranges::find_if(waiting, [&](const auto other) {
+      return abi::recordedModuleId(core, dims, other) == wanted &&
+             !core.arena().textOf(other).starts_with(kCatalogPrefix);
+    });
+    if (found == waiting.end()) continue;
+    const auto dependency = *found;
+    waiting.erase(found);
+    if (auto published = publishSaved(core, dims, waiting, dependency);
+        !published)
+      return published;
+  }
+  if (const auto published = abi::publishModule(core, module); !published)
+    return std::unexpected(published.error().message);
+  return {};
+}
+
 /// Copies the catalog's modules a compiler put on @p from as it needed them
 /// (Prolog's library, VLACE's prelude) onto @p to.
 std::expected<void, std::string> copyCatalog(const VortexCore &from,
@@ -660,23 +692,28 @@ std::expected<void, std::string> ModuleHost::takeSaved(const std::string &path,
     return std::unexpected(loaded.error().message +
                            "; a saved module has its text in the permascroll "
                            "of whoever saved it");
+  // A module saved again is there in each version it was saved in, and the
+  // last one answers to the path.
   std::string held;
-  for (const auto module : *loaded) {
-    const std::string name{at.core.arena().textOf(module)};
-    held += (held.empty() ? "" : ", ") + name;
-    if (abi::findModuleByPath(at.core, name)) continue;
-    if (const auto published = abi::publishModule(at.core, module); !published)
-      return std::unexpected(published.error().message);
+  std::set<std::string> named;
+  std::optional<zigzag::CellRef> module;
+  for (const auto saved : *loaded) {
+    const std::string name{at.core.arena().textOf(saved)};
+    if (named.insert(name).second) held += (held.empty() ? "" : ", ") + name;
+    if (name == path) module = saved;
   }
-  const auto dims   = abi::findModuleDimensions(at.core);
-  const auto module = dims ? abi::findModuleByPath(at.core, path)
-                           : std::optional<zigzag::CellRef>{};
-  if (!module || !std::ranges::contains(*loaded, *module))
+  const auto dims = abi::findModuleDimensions(at.core);
+  if (!module || !dims)
     return std::unexpected(
         held.empty() ? "it holds no module"
                      : std::format("it holds {}, and a saved module keeps the "
                                    "path it was saved under",
                                    held));
+  auto waiting = *loaded;
+  std::erase(waiting, *module);
+  if (const auto published = publishSaved(at.core, *dims, waiting, *module);
+      !published)
+    return published;
   const auto id = abi::recordedModuleId(at.core, *dims, *module);
   if (!id) return std::unexpected("it records no module id");
   if (auto copied = copyWithDependencies(at.core, *dims, *id, worker().core,

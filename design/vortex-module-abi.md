@@ -1038,7 +1038,9 @@ Promotion of a module is these steps:
    walk also yields the `ModuleId`. On the exporting side it is compared with `M +d.module.id`,
    before any write, and a difference is `IdentityMismatch` naming the module (its cells were
    written after the id was computed, §6.4) and writes nothing. If the destination's `d.stdlib` rank
-   already holds it, the loader returns the existing handle here, before any write (§6.7).
+   already holds it, the loader returns the existing handle here, before any write (§6.7). One write
+   is made when another module has taken the path since: the one exported again is moved to the
+   rank's end, because a path is answered by its last module (amended 2027-01-01).
 1. Call `promote` with the module cell as root and a `PromotionBudget` carrying the vouch list, the
    carried dimensions, `maxOps` set to `|S_copy|` plus its dimension cells (the walk counts every
    discovered cell, dimensions included, `Z/arena_manifold.cpp:3204,3208`), and a new `followEdge`
