@@ -152,6 +152,14 @@ void VortexVM::refuseTrappedFailure(const CellRef cursor) const {
     if (run->trap) throw LazyBodyFailed();
 }
 
+void VortexVM::abandonLazyRuns(const CellRef cursor, const std::size_t base) {
+  const auto found = lazyRuns_.find(cursor);
+  if (found == lazyRuns_.end()) return;
+  while (found->second && found->second->base >= base)
+    found->second = found->second->outer;
+  if (!found->second) lazyRuns_.erase(found);
+}
+
 std::expected<VortexVM::LazyAnswer, ExecutionResult>
 VortexVM::demand(LazyRun &run, CellRef cell, const CellRef slot,
                  const CellRef cursor) {

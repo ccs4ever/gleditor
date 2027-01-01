@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vagent/body_graph.hpp"
@@ -66,6 +67,53 @@ void unlinkBoth(ArenaManifold &arena, const CellRef cell, const DimRef dim,
                 const zigzag::DimVector way) {
   if (arena.linked(cell, dim, way))
     zigzag::expectWritten(arena.unlink(cell, dim, way));
+}
+
+/// The cells that @p note refers to, in order.
+std::vector<CellRef> notedCells(ArenaManifold &arena, const VortexCore &core,
+                                const CellRef note) {
+  std::vector<CellRef> cells;
+  if (const auto first = arena.linked(note, core.dims().grab, Posward))
+    for (const auto named : zigzag::rank(arena, *first, core.dims().step))
+      if (const auto cell = arena.handleTarget(named)) cells.push_back(*cell);
+  return cells;
+}
+
+/// The lazy value that lower_delay of the emitter noted in @p note, with a
+/// frame for its body.
+std::expected<PendingDelay, std::string> readDelay(ArenaManifold &arena,
+                                                   VortexCore &core,
+                                                   zigzag::vortex::VortexVM &vm,
+                                                   const CellRef note) {
+  const auto &dims = core.dims();
+  const auto cells = notedCells(arena, core, note);
+  if (cells.size() != 4)
+    return std::unexpected("expr_emitter.vagent made no code of a lazy value");
+  const auto frame = vm.reserveFrameDescriptor();
+  if (!frame) return std::unexpected("lazy: " + frame.error().message);
+  PendingDelay made{.frame   = *frame,
+                    .entry   = cells[3],
+                    .out     = cells[2],
+                    .create  = cells[1],
+                    .open    = cells[3],
+                    .streams = {},
+                    .ports   = {}};
+  readPlace(arena, core, note, made.loc);
+  core.bindInput(cells[0], *frame);
+  const auto held = [&](const CellRef name, const DimRef dim) {
+    const auto ref = arena.linked(name, dim, Posward);
+    return ref ? arena.handleTarget(*ref) : std::nullopt;
+  };
+  if (const auto names = arena.linked(note, dims.spin, Posward))
+    for (const auto name : zigzag::rankAfter(arena, *names, dims.step)) {
+      const auto port   = held(name, dims.vars);
+      const auto stream = held(name, dims.name);
+      if (!port || !stream)
+        return std::unexpected("expr_emitter.vagent lost a lazy value's name");
+      made.ports.push_back(*port);
+      made.streams.push_back(*stream);
+    }
+  return made;
 }
 
 /// One head to build: the body's own, or that of a code literal in it.
@@ -202,9 +250,11 @@ std::expected<void, std::string> buildHeads(ArenaManifold &arena,
     }
 
     code.head = meta.buildFragment(parts);
-    if (const auto valid = meta.validate(*code.head); !valid.ok)
+    if (const auto valid = meta.validate(*code.head, {.compiled = true});
+        !valid.ok)
       return std::unexpected(std::format("validate failed: {}", valid.detail));
-    if (const auto registered = meta.registerCode(*code.head); !registered)
+    if (const auto registered = meta.registerCode(*code.head, true);
+        !registered)
       return std::unexpected(
           std::format("register failed: {}", registered.error()));
   }
@@ -276,10 +326,7 @@ InlangEmitResult runInlangEmitter(
     result.place = placeOf(arena, core, *made);
     return result;
   }
-  std::vector<CellRef> cells;
-  if (const auto first = arena.linked(*made, dims.grab, Posward))
-    for (const auto named : zigzag::rank(arena, *first, dims.step))
-      if (const auto cell = arena.handleTarget(named)) cells.push_back(*cell);
+  const auto cells = notedCells(arena, core, *made);
   if (cells.size() != 4) {
     result.error = "expr_emitter.vagent produced no head";
     return result;
@@ -290,10 +337,46 @@ InlangEmitResult runInlangEmitter(
   std::vector<EmittedCode> codes;
   const auto noteDim = core.findOrMintDimension(kRecordKeyDimName);
   for (const auto note : zigzag::rankAfter(arena, context, noteDim)) {
-    std::vector<CellRef> held;
-    if (const auto first = arena.linked(note, dims.grab, Posward))
-      for (const auto named : zigzag::rank(arena, *first, dims.step))
-        if (const auto cell = arena.handleTarget(named)) held.push_back(*cell);
+    if (arena.textOf(note) == "def") {
+      const auto create = notedCells(arena, core, note);
+      const auto name   = arena.linked(note, dims.name, Posward);
+      if (create.size() != 1 || !name) {
+        result.error = "expr_emitter.vagent made no code of a function";
+        return result;
+      }
+      auto &made = result.functions.emplace_back(
+          std::string{arena.textOf(*name)}, create.front());
+      readPlace(arena, core, note, made.loc);
+      continue;
+    }
+    if (const auto kind = arena.textOf(note);
+        kind == "link" || kind == "import" || kind == "list") {
+      const auto text = [&](const DimRef dim) {
+        const auto held = arena.linked(note, dim, Posward);
+        return held ? std::string{arena.textOf(*held)} : std::string{};
+      };
+      const auto cell = notedCells(arena, core, note);
+      const auto with = arena.linked(note, dims.values, Posward);
+      if (cell.size() != 1) {
+        result.error = "expr_emitter.vagent made no code of a linked call";
+        return result;
+      }
+      auto &made = result.links.emplace_back(
+          std::string{kind}, text(dims.name), cell.front(), text(dims.values),
+          text(dims.vars), with ? arena.handleTarget(*with) : std::nullopt);
+      readPlace(arena, core, note, made.loc);
+      continue;
+    }
+    if (arena.textOf(note) == "lazy") {
+      auto delay = readDelay(arena, core, vm, note);
+      if (!delay) {
+        result.error = delay.error();
+        return result;
+      }
+      result.delays.push_back(std::move(*delay));
+      continue;
+    }
+    const auto held = notedCells(arena, core, note);
     if (held.size() != 6) {
       result.error = "expr_emitter.vagent made no code of a literal";
       return result;
@@ -332,6 +415,13 @@ InlangEmitResult runInlangEmitter(
   for (const auto dim : {dims.grab, dims.step, dims.name, dims.spin,
                          dims.values, dims.vars, noteDim})
     unlinkBoth(arena, context, dim, Posward);
+  // The bodies of lazy values stand apart, so they let go of the tree here.
+  for (const auto &delay : result.delays)
+    for (const auto op : reachableOps(core, vm, {delay.entry}))
+      for (const auto &operands : {core.inputsOf(op), core.outputsOf(op)})
+        for (const auto operand : operands)
+          if (!vm.hasOpcodeKind(operand) && operand > before)
+            unlinkBoth(arena, operand, dims.values, Negward);
   if (const auto built = buildHeads(arena, core, vm, meta, codes, shared);
       !built) {
     result.error = built.error();

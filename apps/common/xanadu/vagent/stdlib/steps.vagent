@@ -277,8 +277,39 @@ agent BodySplitter {
       // A cell has one link each way along a dimension, so this takes s off.
       zz.set_link(zz.make_cell(""), "d.step", next)
       let own := statement(s, tests, env, nowhere(), st)
+      if zz.text_of(s) == "let" then keep_within(s, next, env, st)
       statements(next, tests, own, whither, st)
     }
+  }
+
+  // A function names cells of the turn that made it, so the `let` s of one is
+  // refused where a statement from `next` on uses it after an action.
+  def keep_within(s: Cell, next: Cell, env: Cell, st: Cell): () {
+    let t := type_of(kid(s))
+    let table := vx.held(record_of(st, "table"))
+    if str_len(t) > 2 & str_slice(t, 0, 1) == "(" &
+       used_late(next, name_of(s), table) then {
+      let same := refuse(used_late(next, name_of(s), table),
+                         "the function '" ++ name_of(s) ++ "' after an " ++
+                         "action: it names cells of the turn that made it",
+                         env, st)
+      ()
+    }
+  }
+
+  // The first use of `name` from s on that is not before the first action.
+  def used_late(s: Cell, name: Str, table: Cell): Cell {
+    if acts(s, table) then used_from(s, name)
+    else used_late(sib(s), name, table)
+  }
+
+  def used_from(n: Cell, name: Str): Cell {
+    used_in(n, name) | used_from(sib(n), name)
+  }
+
+  def used_in(n: Cell, name: Str): Cell {
+    if zz.text_of(n) == "ident" & name_of(n) == name then n
+    else used_from(kid(n), name)
   }
 
   def nowhere(): Cell { zz.make_cell("") }

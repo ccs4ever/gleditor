@@ -91,7 +91,8 @@ StagedDriver::addStored(const xanadu::Store &store) {
 }
 
 std::expected<LoweredImage, std::vector<std::string>>
-StagedDriver::compileModule(const std::string_view source) {
+StagedDriver::compileModule(const std::string_view source,
+                            const ImportResolver *const imports) {
   if (!compiler_) {
     auto binds = mintMetaBindSet(ctx_->arena, ctx_->core, ctx_->core.home(),
                                  ctx_->arena.makeCell("compiler"));
@@ -106,7 +107,7 @@ StagedDriver::compileModule(const std::string_view source) {
   if (const auto read = readCode(*tree); !read)
     return std::unexpected(std::vector{read.error()});
   return compileInlangModule(ctx_->arena, ctx_->core, ctx_->vm, *compiler_,
-                             *tree);
+                             *tree, imports);
 }
 
 std::expected<abi::ModuleId, std::string>

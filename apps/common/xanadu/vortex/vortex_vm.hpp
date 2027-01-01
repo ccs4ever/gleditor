@@ -1506,6 +1506,15 @@ public:
   /// swallowed-failure shape.
   [[nodiscard]] ExecutionResult runPipeline(CellRef paramCell);
 
+  /// The value of @p cell, a program cell an op reaches along a rank and not
+  /// as an operand: the running frame's own copy when it is one of its locals.
+  [[nodiscard]] std::optional<CellValue> renderFrameCell(CellRef cell) const;
+
+  /// Gives up the lazy values that @p cursor began to work out with @p base or
+  /// more choice points: the call that forced them is unwound, and a failure
+  /// under one of them has no one left to tell.
+  void abandonLazyRuns(CellRef cursor, std::size_t base);
+
 private:
   /// Hash for opcodeLabels_, so a string_view label finds its entry without
   /// building a std::string on every mint.
@@ -1625,9 +1634,6 @@ private:
   [[nodiscard]] std::optional<std::uint64_t>
   currentActivationId(CellRef cursor) const;
   [[nodiscard]] CellRef runtimeSlot(CellRef slot) const;
-  /// The value of @p cell, a program cell an op reaches along a rank and not
-  /// as an operand: the running frame's own copy when it is one of its locals.
-  [[nodiscard]] std::optional<CellValue> renderFrameCell(CellRef cell) const;
   [[nodiscard]] bool isGroupsPort(CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;

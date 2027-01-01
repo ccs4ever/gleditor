@@ -104,6 +104,31 @@ inline constexpr std::array kValidatableKinds{
     OpcodeKind::ScanSubject,
 };
 
+/// What only the compiler puts in a fragment: the code of lazy values, of
+/// functions and of calls into other modules. Code that a program makes while
+/// it runs may not have it.
+inline constexpr std::array kCompiledKinds{
+    OpcodeKind::CreateClosure,
+    OpcodeKind::ApplyClosure,
+    OpcodeKind::Delay,
+    OpcodeKind::Force,
+    OpcodeKind::ForceDeep,
+    OpcodeKind::StreamClear,
+    OpcodeKind::StreamAppend,
+    OpcodeKind::StreamBegin,
+    OpcodeKind::IteratorNext,
+    OpcodeKind::Collect,
+    OpcodeKind::Keep,
+    OpcodeKind::MakeReference,
+    OpcodeKind::CellOfReference,
+    OpcodeKind::InvokeFrame,
+    OpcodeKind::LinkedCallEach,
+    OpcodeKind::HostRequest,
+};
+[[nodiscard]] constexpr bool vagentCompiles(const OpcodeKind kind) {
+  return std::ranges::contains(kCompiledKinds, kind);
+}
+
 /// The structural writes a pure-flagged fragment refuses. Clone also carries
 /// `sourceMutatingFrom` and VAgent has never counted it impure, so the set is
 /// listed rather than derived from the core row.

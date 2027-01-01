@@ -74,10 +74,11 @@ agent ExprEmitter {
   // fails when there is none.
   def unlowered(n: Cell, defs: Cell): Cell {
     let k := zz.text_of(n)
+    not k == ("ident" | "ident.lazy" | "ident.def" | "ident.import" | "lit.str")
     let name := name_of(n)
     let binds := if k == "match.arm" | k == "let" & name == "" then 1 else 0
     refusal(n, unlowered_node(n, k, name, defs)) |
-      (if k == ("cells" | "ident") then fail
+      (if k == "cells" then fail
        else if k == "unary" & is_literal(n) == 1 then unlowered_negative(n)
        else if binds == 1 then
          unlowered_pattern(kid(n)) | unlowered_from(sib(kid(n)), defs)
@@ -104,10 +105,11 @@ agent ExprEmitter {
       "lit.int" => unlowered_int(name)
       "binary" => if op_kind(name) != "" | name == ("|" | "&" | "?") then fail
                   else "operator '" ++ name ++ "'"
-      "unary" => if name == ("-" | "not") then fail
+      "unary" => if name == ("-" | "not" | "lazy" | "force") then fail
                  else "prefix operator '" ++ name ++ "'"
-      "call" => (record_of(n, "recovery") & "an 'else' after a call") |
-                  unlowered_call(kid(n), defs)
+      "call" => if record_of(n, "held") | record_of(n, "import") then fail
+                else (record_of(n, "recovery") & "an 'else' after a call") |
+                       unlowered_call(kid(n), defs)
       "index" => unlowered_index(n)
       "assign" => unlowered_target(kid(n))
       "cells" => unlowered_path(name)
@@ -115,7 +117,8 @@ agent ExprEmitter {
                     "ident" | "field" | "if" | "block" | "list" | "record" |
                     "map" | "tuple" | "range" | "match" | "match.arm" | "let" |
                     "while" | "for" | "static" | "fail" | "code" | "param" |
-                    "once")
+                    "once" | "ident.lazy" | "ident.def" | "ident.import" |
+                    "ident.open")
            then fail else "'" ++ k ++ "'"
     }
   }
@@ -235,7 +238,8 @@ agent ExprEmitter {
         record_of(named(defs, name), "steps") &
           "a call of '" ++ name ++ "', which acts, inside an expression"
       else if name == ("pos" | "subject" | "str_slice" | "byte_at" | "boot_writer" |
-                  "boot_linker") | builtin_kind(name) != "" | scan_kind(name) != "" then
+                  "boot_linker" | "make_cell") | builtin_kind(name) != "" |
+       scan_kind(name) != "" then
         fail
       else if name == "run" then {
         if zz.text_of(sib(sib(callee))) != "list" &
@@ -532,9 +536,11 @@ agent ExprEmitter {
   }
 
   // The cell that holds the name `n`: the one the tree already gives, else the
-  // one in scope. For a variable of the agent's the tree refers to it.
+  // one in scope. For a variable of the agent's the tree refers to it, but a
+  // lazy body has what it held.
   def cell_of(n: Cell, cx: Cell, env: Cell): Cell {
-    if kid(n) then vx.held(kid(n)) | kid(n)
+    if kid(n) then
+      slot(env, "." ++ name_of(n)) | vx.held(kid(n)) | kid(n)
     else scope_cell(n, name_of(n), cx, env)
   }
 
@@ -637,6 +643,11 @@ agent ExprEmitter {
       "map" => lower_map(n, cx, env, f, out, k)
       "range" => lower_range(n, cx, env, f, out, k)
       "cells" => lower_cells(n, cx, env, out, k)
+      "ident.lazy" =>
+        if is_handed_on(n) == 1 then copy(cx, out, cell_of(n, cx, env), k)
+        else op2("Force", cell_of(n, cx, env), vx.cell(6), out, k)
+      "ident.def" => hold_function("def", n, cx, out, k)
+      "ident.import" => hold_function("import", n, cx, out, k)
       "code" => lower_code(n, cx, env, out, k)
       "once" => {
         let depth := vx.cell(0)
@@ -685,6 +696,14 @@ agent ExprEmitter {
     if is_literal(n) == 1 then copy(cx, out, literal(n), k)
     else if name_of(n) == "not" then
       test(n, cx, env, f, copy(cx, out, unit(cx), k), f)
+    else if name_of(n) == "lazy" then {
+      if is_handed_on(n) == 1 then lower_delay(n, cx, env, f, out, k)
+      else lower(kid(n), cx, env, f, out, k)
+    } else if name_of(n) == "force" then {
+      let held := fresh()
+      lower(kid(n), cx, env, f, held,
+            op2("ForceDeep", held, vx.cell(6), out, k))
+    }
     else apply("Neg", kid(n), cx, env, f, out, k)
   }
 
@@ -947,9 +966,10 @@ agent ExprEmitter {
     let at := place(over, cx, env)
     let list := fresh()
     let here := fresh()
-    let there := fresh()
     let head := vx.mint("Nop")
-    let onward := step_along(here, "d.step", list, head)
+    let late := is_late(over, cx)
+    let onward := if late == 1 then next_late(here, list, head, f)
+                  else step_along(here, "d.step", list, head)
     let value := fresh()
     let second := zz.text_of(record_of(n, "name.1")) | "_"
     let names := if second == "_" then own else bind(own, second, value)
@@ -958,21 +978,24 @@ agent ExprEmitter {
                    let got := fresh()
                    op2("#MAP_GET", at, item, got, some(got, f, value, body))
                  }
-    vx.next(head, step_along(list, "d.grab", here,
-                             op2("SameCell", here, here, there,
-                                 gate(there, write(cx, item, here, round),
-                                      done))))
+    let given := if late == 1 then {
+                   let own := fresh()
+                   op2("Force", here, vx.cell(2), own,
+                       op2("Force", own, vx.cell(14), item, round))
+                 } else write(cx, item, here, round)
+    vx.next(head, if_cell(list, "d.grab", here, given, done))
     let copied := fresh()
     let keyed := if zz.text_of(over) == "map" then 1 else is_map(type_of(over))
     fill(over, cx, env, f, at,
          if keyed == 1 then
            op1("#MAP_KEYS", at, copied,
                op2("#RANK_TAIL", copied, zero(cx), list, head))
+         else if late == 1 then op2("Force", at, vx.cell(2), list, head)
          else op2("#RANK_TAIL", at, zero(cx), list, head))
   }
 
-  // The cell next to the one `from` stands for along `dim`, for `there` to stand
-  // for, or none.
+  // The cell next to the one `from` stands for along `dim`, for `there` to
+  // stand for, or none.
   def step_along(from: Cell, dim: Str, there: Cell, k: Cell): Cell {
     op3("Link", from, zz.resolve_dim(dim), vx.cell(1), there, k)
   }
@@ -1034,7 +1057,9 @@ agent ExprEmitter {
       let other := if record_of(s, "recovery") then
                      lower(record_of(s, "recovery"), cx, env, f, nowhere(cx), f)
                    else f
-      let bound := match_pattern(kid(s), cx, own, at, rest, other)
+      let seen := if is_late(value, cx) == 1 then fresh() else at
+      let bound := whole(at, seen,
+                         match_pattern(kid(s), cx, own, seen, rest, other))
       if is_settled(value, cx) == 1 then bound
       else once(value, cx, env, f, at, bound)
     }
@@ -1056,6 +1081,7 @@ agent ExprEmitter {
     else if k == "binary" & name == "|" then 1
     else if k == "binary" & name == "?" then leaves_open(kid(n))
     else if k == "unary" & name == "not" then 0
+    else if k == "unary" & name == "lazy" & is_handed_on(n) == 1 then 0
     else if k == "call" & scan_kind(name_of(kid(n))) != "" then 1
     else if kid(n) then any_open(kid(n)) else 0
   }
@@ -1203,9 +1229,24 @@ agent ExprEmitter {
     let value := kid(n)
     if sib(value) then {
       let at := place(value, cx, env)
-      let arms := lower_arms(sib(value), cx, env, f, at, out, k)
-      fill(value, cx, env, f, at, arms)
+      let seen := if is_late(value, cx) == 1 then fresh() else at
+      let arms := lower_arms(sib(value), cx, env, f, seen, out, k)
+      fill(value, cx, env, f, at, whole(at, seen, arms))
     } else lower(value, cx, env, f, nowhere(cx), copy(cx, out, unit(cx), k))
+  }
+
+  // Whether n is a list that may have parts to be evaluated, as one from
+  // another module has: then the host says so on the table of defs.
+  def is_late(n: Cell, cx: Cell): Int {
+    if record_of(zz.follow(cx, "d.vars"), "late lists") then {
+      if form_of(type_of(n)) == "list" then 1 else 0
+    } else 0
+  }
+
+  // The list `at` into `seen`, unless that is the same cell, with all its parts
+  // evaluated.
+  def whole(at: Cell, seen: Cell, k: Cell): Cell {
+    if at == seen then k else op2("ForceDeep", at, vx.cell(6), seen, k)
   }
 
   // The arms from `a` on, to the first that takes every value. A value that
@@ -1267,13 +1308,17 @@ agent ExprEmitter {
   // whose next step is the rest. One of literals is the same for every run.
   def lower_list(n: Cell, cx: Cell, env: Cell, f: Cell, out: Cell,
                  k: Cell): Cell {
-    if kid(n) then {
+    if not kid(n) then copy(cx, out, vx.cell(empty_list()), k)
+    else if all_literal(kid(n)) == 1 then {
       let head := zz.make_cell(".")
-      let done := if all_literal(kid(n)) == 1 then
-                    copy(cx, out, vx.cell(head), k)
-                  else op2("#RANK_TAIL", vx.cell(head), zero(cx), out, k)
-      fill_list(kid(n), head, cx, env, f, done)
-    } else copy(cx, out, vx.cell(empty_list()), k)
+      fill_list(kid(n), head)
+      copy(cx, out, vx.cell(head), k)
+    } else {
+      // Code fills a rank of cells, of which the list is made.
+      let head := zz.make_cell("list")
+      fill_rank(kid(n), head, "d.grab", cx, env, f,
+                op2("#RANK_TAIL", vx.cell(head), zero(cx), out, k))
+    }
   }
 
   def empty_list(): Cell {
@@ -1282,14 +1327,13 @@ agent ExprEmitter {
     c
   }
 
-  def fill_list(a: Cell, dot: Cell, cx: Cell, env: Cell, f: Cell,
-                k: Cell): Cell {
-    let at := if is_literal(a) == 1 then literal(a) else fresh()
+  // The literals from a on as a list, whose first cell is `dot`.
+  def fill_list(a: Cell, dot: Cell): () {
+    let at := literal(a)
     zz.set_link(dot, "d.grab", at)
     let more := if sib(a) then zz.make_cell(".") else empty_list()
     zz.set_link(at, "d.step", more)
-    let rest := if sib(a) then fill_list(sib(a), more, cx, env, f, k) else k
-    if is_literal(a) == 1 then rest else lower(a, cx, env, f, at, rest)
+    if sib(a) then fill_list(sib(a), more)
   }
 
   // A record is a term too: its fields in one rank under its name, each named.
@@ -1386,9 +1430,14 @@ agent ExprEmitter {
     let t := type_of(base)
     let at := place(base, cx, env)
     let i := sib(base)
-    let read := if zz.text_of(i) == "range" then
-                  read_slice(at, t, kid(i), sib(kid(i)), cx, env, f, out, k)
-                else {
+    let read := if zz.text_of(i) == "range" then {
+                  let seen := if is_late(base, cx) == 1 then fresh() else at
+                  whole(at, seen, read_slice(seen, t, kid(i), sib(kid(i)), cx,
+                                             env, f, out, k))
+                } else if is_late(base, cx) == 1 then {
+                  let a := place(i, cx, env)
+                  fill(i, cx, env, f, a, read_late(at, a, cx, f, out, k))
+                } else {
                   let a := place(i, cx, env)
                   fill(i, cx, env, f, a, read_at(at, t, a, f, out, k))
                 }
@@ -1406,6 +1455,42 @@ agent ExprEmitter {
         op2("Sub", a, vx.cell(1), from, op2("#RANK_AT", at, from, got, done))
       }
     }
+  }
+
+  // The element at the position in `a` of a list that may have no end: of its
+  // parts, only those on the way there are evaluated.
+  def read_late(at: Cell, a: Cell, cx: Cell, f: Cell, out: Cell,
+                k: Cell): Cell {
+    let left := fresh()
+    let list := fresh()
+    let here := fresh()
+    let ended := fresh()
+    let head := vx.mint("Nop")
+    let onward := op2("Sub", left, vx.cell(1), left,
+                      next_late(here, list, head, f))
+    let take := op2("Force", here, vx.cell(6), out, k)
+    vx.next(head, if_cell(list, "d.grab", here,
+                          op2("Eq", left, zero(cx), ended,
+                              gate(ended, take, onward)), f))
+    let below := fresh()
+    op2("Sub", a, vx.cell(1), left,
+        op2("Lt", left, zero(cx), below,
+            gate(below, f, op2("Force", at, vx.cell(2), list, head))))
+  }
+
+  // The rest of a list after the element `here`, evaluated to its first part,
+  // for `list` to stand for.
+  def next_late(here: Cell, list: Cell, k: Cell, no: Cell): Cell {
+    let rest := fresh()
+    if_cell(here, "d.step", rest, op2("Force", rest, vx.cell(2), list, k), no)
+  }
+
+  // The cell next to the one `from` stands for along `dim`, for `there` to
+  // stand for and on to `yes`, or on to `no` where there is none.
+  def if_cell(from: Cell, dim: Str, there: Cell, yes: Cell, no: Cell): Cell {
+    let found := fresh()
+    step_along(from, dim, there,
+               op2("SameCell", there, there, found, gate(found, yes, no)))
   }
 
   def read_slice(at: Cell, t: Str, lo: Cell, hi: Cell, cx: Cell, env: Cell,
@@ -1449,13 +1534,39 @@ agent ExprEmitter {
                  k: Cell): Cell {
     let callee := kid(n)
     let name := name_of(callee)
-    if zz.text_of(callee) == "field" then
+    if record_of(n, "recovery") then
+      // `call else other`: a call that fails goes back to what it is worth
+      // then.
+      {
+        let depth := vx.cell(0)
+        let choice := vx.mint("Choice")
+        vx.input(choice, lower(record_of(n, "recovery"), cx, env, f, out, k))
+        vx.next(choice, lower_outside_call(n, callee, cx, env, vx.mint("Fail"),
+                                           out, cut(depth, k)))
+        note_depth(depth, choice)
+      }
+    else if record_of(n, "held") | record_of(n, "import") then
+      lower_outside_call(n, callee, cx, env, f, out, k)
+    else if zz.text_of(callee) == "field" then
       lower_host(host_kind(module_of(callee), name),
                  if qualifier(callee) == "" then 1 else 0, callee, cx, env, f,
                  out, k)
     else if named(zz.follow(cx, "d.vars"), name) then
-      lower_def_call(named(zz.follow(cx, "d.vars"), name), callee, cx, env, f,
-                     out, k)
+      if record_of(n, "tested") then {
+        // What the code that the def calls changes is undone once it has
+        // answered.
+        let gives := fresh()
+        let kept := fresh()
+        let item := fresh()
+        let taken := if form_of(type_of(n)) == "list" then
+                       op2("Force", item, vx.cell(6), out, k)
+                     else copy(cx, out, item, k)
+        collect(kept, 1, first_of(kept, item, taken, f),
+                lower_def_call(named(zz.follow(cx, "d.vars"), name), callee, cx,
+                               env, vx.mint("Fail"), gives, keep(gives)))
+      } else
+        lower_def_call(named(zz.follow(cx, "d.vars"), name), callee, cx, env, f,
+                       out, k)
     else if builtin_kind(name) != "" then
       apply(builtin_kind(name), sib(callee), cx, env, f, out, k)
     else if scan_kind(name) != "" then
@@ -1466,8 +1577,18 @@ agent ExprEmitter {
       "pos" => lower_scan_call("ScanPos", callee, cx, env, f, out, k)
       "subject" => lower_scan_call("ScanSubject", callee, cx, env, f, out, k)
       "run" => lower_run(sib(callee), cx, env, f, out, k)
+      "make_cell" =>
+        lower_host(host_kind("std:zigzag", name), 0, callee, cx, env, f, out, k)
       _ => lower_host(host_kind("std:map", name), 0, callee, cx, env, f, out, k)
     }
+  }
+
+  // A call of a function that is not known here, or of an import.
+  def lower_outside_call(n: Cell, callee: Cell, cx: Cell, env: Cell, f: Cell,
+                         out: Cell, k: Cell): Cell {
+    if record_of(n, "held") then lower_held_call(n, callee, cx, env, f, out, k)
+    else lower_import_call(n, callee, vx.held(record_of(n, "import")), cx, env,
+                           f, out, k)
   }
 
   def lower_scan_call(kind: Str, callee: Cell, cx: Cell, env: Cell, f: Cell,
@@ -1607,6 +1728,570 @@ agent ExprEmitter {
                    else go
       fill(c, cx, env, f, box, op1("CellOfInt", box, head, entry))
     }
+  }
+
+  // --- Functions -------------------------------------------------------------
+
+  // The def or the import that n names, as a function. The host makes its code
+  // once all code is there, for the CreateClosure that the note made here
+  // refers to. An import's has the type on +d.values, and where the callee it
+  // goes to says what it takes, which argument of which that is on +d.vars.
+  def lower_function(what: Str, n: Cell, cx: Cell, out: Cell, k: Cell): Cell {
+    let create := vx.mint("CreateClosure")
+    vx.output(create, out)
+    vx.next(create, k)
+    let note := note_for(what, name_of(n), create, place_of(n), cx)
+    zz.set_link(note, "d.values", zz.make_cell(type_of(n)))
+    if record_of(n, "for") then
+      zz.set_link(note, "d.vars", zz.make_cell(zz.text_of(record_of(n, "for"))))
+    create
+  }
+
+  // The same as a value of the agent, which refers to it as a Cell does.
+  def hold_function(what: Str, n: Cell, cx: Cell, out: Cell, k: Cell): Cell {
+    let made := fresh()
+    let refers := fresh()
+    lower_function(what, n, cx, made,
+                   op1("MakeReference", made, refers, copy(cx, out, refers, k)))
+  }
+
+  // A note to the host on what it has to do with the cell c, or the op: `what`
+  // says that, `name` is a name of the program's.
+  def note_for(what: Str, name: Str, c: Cell, at: Str, cx: Cell): Cell {
+    let note := zz.make_cell(what)
+    zz.set_link(note, "d.grab", vx.cell(c))
+    zz.set_link(note, "d.name", zz.make_cell(name))
+    zz.set_link(note, "d.at", zz.make_cell(at))
+    zz.set_link(last_along(cx, "d.record-key"), "d.record-key", note)
+    note
+  }
+
+  // The call n of the function that the callee's name holds: a stream for each
+  // argument, and the first answer. None fails. What the function changed in
+  // the agent is taken back after it, but not in a condition, where a Collect
+  // undoes it.
+  def lower_held_call(n: Cell, callee: Cell, cx: Cell, env: Cell, f: Cell,
+                      out: Cell, k: Cell): Cell {
+    let held := fresh()
+    let code := fresh()
+    let call := vx.mint("ApplyClosure")
+    let around := fresh()
+    let slots := fresh()
+    vx.input(call, code)
+    vx.input(call, vx.cell(0))
+    vx.input(call, around)
+    vx.input(call, vx.cell(count_of(sib(callee)) | 0))
+    if sib(callee) then give_slots(sib(callee), slots, call)
+    let gives := fresh()
+    vx.output(call, gives)
+    let clear := clear_stream(around, call)
+    let before := if sib(slots) then fill_slots(sib(slots), clear) else clear
+    let asked := lower_answer(n, call, gives, before, cx, f, out, k)
+    let entry := hand_over(cx, asked)
+    let args := if sib(slots) then lower_slots(sib(slots), cx, env, f, entry)
+                else entry
+    lower(callee, cx, env, f, held, op1("CellOfReference", held, code, args))
+  }
+
+  def count_of(c: Cell): Int { 1 + (count_of(sib(c)) | 0) }
+
+  def clear_stream(stream: Cell, k: Cell): Cell {
+    let o := vx.mint("StreamClear")
+    vx.output(o, stream)
+    vx.next(o, k)
+    o
+  }
+
+  // A cell on the rank of `slots` for each argument from c on, with the node on
+  // its +d.grab, the cell it is evaluated to on +d.values and the stream that
+  // `call` takes on +d.vars.
+  def give_slots(c: Cell, slots: Cell, call: Cell): () {
+    let s := fresh()
+    let stream := fresh()
+    zz.set_link(s, "d.grab", vx.cell(c))
+    zz.set_link(s, "d.values", vx.cell(fresh()))
+    zz.set_link(s, "d.vars", vx.cell(stream))
+    zz.set_link(last_along(slots, "d.step"), "d.step", s)
+    vx.input(call, zz.make_cell(""))
+    vx.input(call, stream)
+    if sib(c) then give_slots(sib(c), slots, call)
+  }
+
+  // Each argument into its stream, then k.
+  def fill_slots(s: Cell, k: Cell): Cell {
+    let stream := vx.held(zz.follow(s, "d.vars"))
+    let rest := if sib(s) then fill_slots(sib(s), k) else k
+    clear_stream(stream, op1("StreamAppend",
+                             vx.held(zz.follow(s, "d.values")), stream, rest))
+  }
+
+  // The arguments as another language reads them: a list whole, and what a Cell
+  // names.
+  def lower_slots(s: Cell, cx: Cell, env: Cell, f: Cell, k: Cell): Cell {
+    let n := vx.held(kid(s))
+    let to_ := vx.held(zz.follow(s, "d.values"))
+    lower_actual(n, to_, cx, env, f,
+                 if sib(s) then lower_slots(sib(s), cx, env, f, k) else k)
+  }
+
+  def lower_actual(n: Cell, to_: Cell, cx: Cell, env: Cell, f: Cell,
+                   k: Cell): Cell {
+    let held := fresh()
+    match form_of(type_of(n)) with {
+      "list" => lower(n, cx, env, f, held,
+                      op2("ForceDeep", held, vx.cell(2), to_, k))
+      "cell" => lower(n, cx, env, f, held, op1("CellOfReference", held, to_, k))
+      _ => lower(n, cx, env, f, to_, k)
+    }
+  }
+
+  // How another language has a value of type t: as a "list", as the "cell" that
+  // it refers to, or "plain", as it is.
+  def form_of(t: Str): Str {
+    if t == ("Int" | "Float" | "Str" | "()" | "MicroVersion" | "<bottom>") then
+      "plain"
+    else if t == "List<Cell>" then "plain"
+    else if starts_with(t, "Tuple<") == 1 | starts_with(t, "Map<") == 1 then
+      "plain"
+    else if starts_with(t, "List<") == 1 then "list"
+    else "cell"
+  }
+
+  // What follows `call`, an op of the call n whose answer goes to the stream
+  // `gives`, and what comes before it: `before` leads to the op.
+  def lower_answer(n: Cell, call: Cell, gives: Cell, before: Cell, cx: Cell,
+                   f: Cell, out: Cell, k: Cell): Cell {
+    let answers := fresh()
+    let item := fresh()
+    let all := if record_of(n, "several") then 1 else 0
+    if record_of(n, "tested") then {
+      let kept := fresh()
+      let taken := receive(n, item, cx, out, k)
+      vx.next(call, op1("StreamAppend", gives, answers, keep(answers)))
+      collect(kept, 1 - all,
+              if all == 1 then list_of(kept, item, cx, taken)
+              else first_of(kept, item, taken, f),
+              clear_stream(answers, before))
+    } else {
+      let taken := receive(n, item, cx, out, take_back(cx, k))
+      vx.next(call, op1("StreamAppend", gives, answers,
+                        if all == 1 then list_of(answers, item, cx, taken)
+                        else first_of(answers, item, taken, f)))
+      clear_stream(answers, before)
+    }
+  }
+
+  // All of `stream` as one list in `out`, by a frame that the host gives.
+  def list_of(stream: Cell, out: Cell, cx: Cell, k: Cell): Cell {
+    let o := vx.mint("InvokeFrame")
+    vx.output(o, out)
+    vx.next(o, k)
+    let note := note_for("list", "", o, "", cx)
+    zz.set_link(note, "d.values", vx.cell(stream))
+    o
+  }
+
+  // The answer of the call n, in `item`, into `out`.
+  def receive(n: Cell, item: Cell, cx: Cell, out: Cell, k: Cell): Cell {
+    match form_of(type_of(n)) with {
+      "list" => op2(if kept_of(cx) then "ForceDeep" else "Force", item,
+                    vx.cell(6), out, k)
+      "cell" => {
+        let refers := fresh()
+        op1("MakeReference", item, refers, copy(cx, out, refers, k))
+      }
+      _ => copy(cx, out, item, k)
+    }
+  }
+
+  // The first value of `stream` into `item` and on to k; f where it has none.
+  def first_of(stream: Cell, item: Cell, k: Cell, f: Cell): Cell {
+    let at := fresh()
+    let there := fresh()
+    let o := vx.mint("IteratorNext")
+    vx.input(o, at)
+    vx.output(o, item)
+    vx.output(o, there)
+    vx.next(o, gate(there, k, f))
+    op1("StreamBegin", stream, at, o)
+  }
+
+  // Runs `body` for the first `most` answers that it keeps, or all of them for
+  // 0, in the stream `kept`, undoes what it changed, and goes on to k.
+  def collect(kept: Cell, most: Int, k: Cell, body: Cell): Cell {
+    let o := vx.mint("Collect")
+    vx.input(o, k)
+    vx.input(o, vx.cell(2))
+    vx.input(o, vx.cell(most))
+    vx.output(o, kept)
+    vx.next(o, body)
+    o
+  }
+
+  def keep(given: Cell): Cell {
+    let o := vx.mint("Keep")
+    vx.input(o, given)
+    vx.next(o, vx.mint("Fail"))
+    o
+  }
+
+  // The agent's variables that defs passed as functions give a value: each has
+  // its cell on +d.grab. Fails where there are none.
+  def kept_of(cx: Cell): Cell {
+    sib(record_of(zz.follow(cx, "d.vars"), "kept"))
+  }
+
+  // Hands these over to the host before a call out, and then goes on to k.
+  def hand_over(cx: Cell, k: Cell): Cell {
+    if kept_of(cx) then {
+      let o := vx.mint("HostRequest")
+      vx.input(o, zz.make_cell("agent-keep"))
+      hand_each(kept_of(cx), o)
+      vx.next(o, k)
+      o
+    } else k
+  }
+
+  def hand_each(c: Cell, o: Cell): () {
+    vx.input(o, zz.make_cell(zz.text_of(c)))
+    vx.input(o, vx.held(kid(c)))
+    if sib(c) then hand_each(sib(c), o)
+  }
+
+  // Gives them what the functions that a call out ran left in them.
+  def take_back(cx: Cell, k: Cell): Cell {
+    if kept_of(cx) then take_each(kept_of(cx), k) else k
+  }
+
+  def take_each(c: Cell, k: Cell): Cell {
+    let o := vx.mint("HostRequest")
+    let value := fresh()
+    vx.input(o, zz.make_cell("agent-kept"))
+    vx.input(o, zz.make_cell(zz.text_of(c)))
+    vx.output(o, value)
+    vx.next(o, op2("Force", value, vx.cell(4), vx.held(kid(c)),
+                   if sib(c) then take_each(sib(c), k) else k))
+    o
+  }
+
+  // --- Calls of other modules ------------------------------------------------
+
+  // The call n of an import. `info`, which the host made, says how: its text is
+  // "frame" for an op that takes the arguments as they are, and "closure" for
+  // one that takes a stream for each. A frame of this program's own is on its
+  // record "local", and any other callee gets a cell that the host links.
+  def lower_import_call(n: Cell, callee: Cell, info: Cell, cx: Cell, env: Cell,
+                        f: Cell, out: Cell, k: Cell): Cell {
+    let own := if record_of(info, "local") then 1 else 0
+    let holder := if own == 1 then vx.held(record_of(info, "local"))
+                  else fresh()
+    let count := count_of(sib(callee)) | 0
+    if own == 0 then {
+      let note := note_for("link", name_of(callee), holder, place_of(n), cx)
+      zz.set_link(note, "d.values", zz.make_cell(int_to_str(count)))
+    }
+    let call := vx.mint(if own == 1 then "InvokeFrame" else "LinkedCallEach")
+    let around := fresh()
+    let slots := fresh()
+    let gives := fresh()
+    let depth := vx.cell(0)
+    vx.input(call, holder)
+    if zz.text_of(info) == "closure" then {
+      vx.input(call, vx.cell(answer_mode(n, info)))
+      vx.input(call, around)
+      vx.input(call, vx.cell(count))
+    }
+    if sib(callee) then give_ports(sib(callee), 0, slots, call, info)
+    vx.output(call, gives)
+    let noted := note_depth(depth, call)
+    let first := if record_of(info, "stream") then clear_stream(gives, noted)
+                 else noted
+    let clear := if zz.text_of(info) == "closure" then
+                   clear_stream(around, first)
+                 else first
+    let before := if sib(slots) then fill_ports(sib(slots), cx, clear)
+                  else clear
+    let asked := lower_import_answer(n, info, call, gives, depth, before, cx, f,
+                                     out, k)
+    let entry := hand_over(cx, asked)
+    if sib(slots) then lower_ports(sib(slots), cx, env, f, entry) else entry
+  }
+
+  // What the call asks of a callee that gives lazy values: its answer as it is,
+  // and where that is a list and one value is wanted, one element at a time.
+  def answer_mode(n: Cell, info: Cell): Int {
+    if not record_of(info, "lazy") then 0
+    else if form_of(type_of(n)) == "list" then 2 else 6
+  }
+
+  // As lower_answer, for an import. Its callee may give more than one answer,
+  // and is done with after the first.
+  def lower_import_answer(n: Cell, info: Cell, call: Cell, gives: Cell,
+                          depth: Cell, before: Cell, cx: Cell, f: Cell,
+                          out: Cell, k: Cell): Cell {
+    let item := fresh()
+    if record_of(n, "tested") then {
+      let kept := fresh()
+      vx.next(call, keep(gives))
+      collect(kept, 1,
+              first_of(kept, item, receive_import(n, info, item, cx, out, k),
+                       f),
+              before)
+    } else {
+      let onward := cut(depth, take_back(cx, k))
+      vx.next(call,
+              if record_of(info, "stream") then
+                first_of(gives, item,
+                         receive_import(n, info, item, cx, out, onward), f)
+              else receive_import(n, info, gives, cx, out, onward))
+      before
+    }
+  }
+
+  // The answer `value` into `out`. A lazy one is evaluated first, and a Bool is
+  // the Int 1 or 0 here.
+  def receive_import(n: Cell, info: Cell, value: Cell, cx: Cell, out: Cell,
+                     k: Cell): Cell {
+    let form := form_of(type_of(n))
+    let late := if record_of(info, "lazy") & form != "cell" then 1 else 0
+    // All of it where a function that it runs may change the agent: none of it
+    // is left to run after that is taken back.
+    let force_ := if kept_of(cx) & any_function(sib(kid(n))) == 1 then
+                    "ForceDeep" else "Force"
+    if type_of(n) == "Int" & record_of(info, "bool answer") then {
+      let raw := if late == 1 then fresh() else value
+      let whole := op2("Add", raw, zero(cx), out, k)
+      if late == 1 then op2(force_, value, vx.cell(6), raw, whole) else whole
+    } else if form == "cell" then {
+      let found := if record_of(info, "lazy") then fresh() else value
+      let refers := fresh()
+      let refer := op1("MakeReference", found, refers, copy(cx, out, refers, k))
+      if record_of(info, "lazy") then
+        op2(force_, value, vx.cell(2), found, refer)
+      else refer
+    } else if form == "list" then op2(force_, value, vx.cell(6), out, k)
+    else if late == 1 then op2(force_, value, vx.cell(6), out, k)
+    else copy(cx, out, value, k)
+  }
+
+  def any_function(c: Cell): Int {
+    if starts_with(type_of(c), "(") == 1 & type_of(c) != "()" then 1
+    else if sib(c) then any_function(sib(c)) else 0
+  }
+
+  // As give_slots, for the i-th argument c on. The cell that it is evaluated to
+  // is on +d.values. What goes to the call is on +d.spin, and a stream of it on
+  // +d.vars, or for a port that is a cell the same.
+  def give_ports(c: Cell, i: Int, slots: Cell, call: Cell, info: Cell): () {
+    let s := zz.make_cell(int_to_str(i))
+    let raw := fresh()
+    let given := if marked(info, "bools", i) == 1 then fresh()
+                 else if keeps_own(c, i, info) == 1 then fresh() else raw
+    let port := if marked(info, "cells", i) == 1 then given else fresh()
+    zz.set_link(s, "d.grab", vx.cell(c))
+    zz.set_link(s, "d.name", vx.cell(info))
+    zz.set_link(s, "d.values", vx.cell(raw))
+    zz.set_link(s, "d.spin", vx.cell(given))
+    zz.set_link(s, "d.vars", vx.cell(port))
+    zz.set_link(last_along(slots, "d.step"), "d.step", s)
+    if zz.text_of(info) == "closure" then vx.input(call, zz.make_cell(""))
+    vx.input(call, port)
+    if sib(c) then give_ports(sib(c), i + 1, slots, call, info)
+  }
+
+  def marked(info: Cell, name: Str, i: Int): Int {
+    if str_slice(zz.text_of(record_of(info, name)), i, i + 1) == "1" then 1
+    else 0
+  }
+
+  // Whether the i-th argument c needs a cell that no later value is written to:
+  // a callee that gives lazy values may keep it. A Cell names one already.
+  def keeps_own(c: Cell, i: Int, info: Cell): Int {
+    if marked(info, "cells", i) == 1 then 0
+    else if zz.text_of(c) == "ident.open" then 0
+    else if record_of(c, "for") then 0
+    else if form_of(lazy_within(type_of(c))) == "cell" then 0
+    else if record_of(info, "lazy") then 1
+    else if marked(info, "lazies", i) == 0 then 0
+    else if record_of(info, "predicate") then is_handed_on(c) else 1
+  }
+
+  // `Lazy<T>` as T.
+  def lazy_within(t: Str): Str {
+    if starts_with(t, "Lazy<") == 1 then str_slice(t, 5, str_len(t) - 1) else t
+  }
+
+  def slot_cell(s: Cell, dim: Str): Cell { vx.held(zz.follow(s, dim)) }
+
+  // Each argument into its stream, then k.
+  def fill_ports(s: Cell, cx: Cell, k: Cell): Cell {
+    let info := slot_cell(s, "d.name")
+    let n := slot_cell(s, "d.grab")
+    let i := str_to_int(zz.text_of(s))
+    let raw := slot_cell(s, "d.values")
+    let given := slot_cell(s, "d.spin")
+    let stream := slot_cell(s, "d.vars")
+    let rest := if sib(s) then fill_ports(sib(s), cx, k) else k
+    if marked(info, "cells", i) == 1 then rest
+    else {
+      let append := op1("StreamAppend", given, stream, rest)
+      let own := keeps_own(n, i, info)
+      let held := if own == 1 & marked(info, "bools", i) == 1 then fresh()
+                  else raw
+      let bool := if marked(info, "bools", i) == 1 then
+                    op2("Neq", held, zero(cx), given, append)
+                  else append
+      clear_stream(stream,
+                   if own == 1 then
+                     op2("Force", raw, vx.cell(10),
+                         if marked(info, "bools", i) == 1 then held else given,
+                         bool)
+                   else bool)
+    }
+  }
+
+  // The arguments, left to right, then k.
+  def lower_ports(s: Cell, cx: Cell, env: Cell, f: Cell, k: Cell): Cell {
+    let info := slot_cell(s, "d.name")
+    let n := slot_cell(s, "d.grab")
+    let i := str_to_int(zz.text_of(s))
+    let raw := slot_cell(s, "d.values")
+    let rest := if sib(s) then lower_ports(sib(s), cx, env, f, k) else k
+    if zz.text_of(n) == "ident.open" then {
+      let o := vx.mint("MakeVar")
+      vx.output(o, raw)
+      vx.next(o, rest)
+      o
+    } else if record_of(n, "for") then
+      lower_function("import", n, cx, raw, rest)
+    else {
+      let next := if marked(info, "bools", i) == 1 &
+                     marked(info, "cells", i) == 1 then
+                    op2("Neq", raw, zero(cx), slot_cell(s, "d.spin"), rest)
+                  else rest
+      if keeps_own(n, i, info) == 1 then lower(n, cx, env, f, raw, next)
+      else lower_actual(n, raw, cx, env, f, next)
+    }
+  }
+
+  // --- Lazy values -----------------------------------------------------------
+  //
+  // A lazy value is a cell that runs a closure when it is first read, and keeps
+  // the answer (lazy_value.hpp). A name holds a reference to that cell. Force
+  // evaluates the value an operand holds: of what its second operand adds up, 2
+  // says that the operand is such a name, 4 that the result is one too, and 8
+  // that nothing is evaluated, only put in a cell of its own.
+
+  // Whether n, a lazy value or the name of one, is handed on as it is.
+  def is_handed_on(n: Cell): Int { starts_with(type_of(n), "Lazy<") }
+
+  // `lazy body`, the node n: a closure over what the names in it hold now.
+  // The host gives the closure its frame once all code is made, from the note
+  // made here, since the frame has every cell that the body writes. The note
+  // refers to the ReturnFrame, the CreateClosure, the cell the value leaves in
+  // and the entry, and has the names on +d.spin.
+  def lower_delay(n: Cell, cx: Cell, env: Cell, f: Cell, out: Cell,
+                  k: Cell): Cell {
+    let body := kid(n)
+    let done := vx.mint("ReturnFrame")
+    let raw := fresh()
+    let looked := fresh()
+    let made := fresh()
+    let leave := op2("Force", raw, vx.cell(2), looked,
+                     op2("Force", looked, vx.cell(8), made, done))
+    let names := fresh()
+    let own := captured(body, env, names, env)
+    let code := lower(body, cx, own, vx.mint("Fail"), raw, leave)
+    let entry := if sib(names) then take_names(sib(names), code) else code
+    let create := vx.mint("CreateClosure")
+    let note := zz.make_cell("lazy")
+    zz.set_link(note, "d.at", zz.make_cell(place_of(n)))
+    wing(note, vx.cell(done), vx.cell(create), vx.cell(made),
+         vx.cell(op2("Force", zero(cx), vx.cell(12), fresh(), entry)))
+    zz.set_link(note, "d.spin", names)
+    zz.set_link(last_along(cx, "d.record-key"), "d.record-key", note)
+    let closure := fresh()
+    let value := fresh()
+    vx.output(create, closure)
+    vx.next(create, op1("Delay", closure, value,
+                        op2("Force", value, vx.cell(12), out, k)))
+    if sib(names) then give_names(sib(names), cx, env, f, create) else create
+  }
+
+  // `own` with a cell in front for each name under n that `env` binds. The
+  // name goes on the rank of `names`, with the node that has it on +d.grab and
+  // that cell on +d.values.
+  def captured(n: Cell, env: Cell, names: Cell, own: Cell): Cell {
+    let name := captured_name(n)
+    if name != "" then {
+      if named(names, name) then own
+      else if kid(n) | named(env, name) then {
+        let c := zz.make_cell(name)
+        let held := fresh()
+        zz.set_link(c, "d.grab", vx.cell(n))
+        zz.set_link(c, "d.values", vx.cell(held))
+        zz.set_link(last_along(names, "d.step"), "d.step", c)
+        bind(own, name, held)
+      } else own
+    } else if kid(n) then captured_from(kid(n), env, names, own)
+    else own
+  }
+
+  def captured_from(n: Cell, env: Cell, names: Cell, own: Cell): Cell {
+    let here := captured(n, env, names, own)
+    let one := if record_of(n, "guard") then
+                 captured(record_of(n, "guard"), env, names, here)
+               else here
+    let both := if record_of(n, "recovery") then
+                  captured(record_of(n, "recovery"), env, names, one)
+                else one
+    if sib(n) then captured_from(sib(n), env, names, both) else both
+  }
+
+  // What a lazy body calls the value of the name n: that of a variable of the
+  // agent's has a `.` before it. "" where n is none.
+  def captured_name(n: Cell): Str {
+    let k := zz.text_of(n)
+    if k == "ident" & kid(n) then "." ++ name_of(n)
+    else if k == ("ident" | "ident.lazy") then name_of(n)
+    else if k == "cells" then
+      (if kid(n) then "." else "") ++ path_name(name_of(n)) | ""
+    else ""
+  }
+
+  // The name that the path s starts at; fails where it starts at home.
+  def path_name(s: Str): Str {
+    let word := zz.text_of(path_at(s))
+    starts_with(word, "$") == 1
+    str_slice(word, 1, str_len(word))
+  }
+
+  // In the frame: each name from c on gets its value from a port, which is on
+  // its +d.vars then.
+  def take_names(c: Cell, k: Cell): Cell {
+    let port := fresh()
+    zz.set_link(c, "d.vars", vx.cell(port))
+    let rest := if sib(c) then take_names(sib(c), k) else k
+    op2("Force", port, vx.cell(12), vx.held(zz.follow(c, "d.values")), rest)
+  }
+
+  // Where the closure is made: what each name from c on holds now, in a stream
+  // for its port, which is on its +d.name then. The name of a lazy value gives
+  // that as it is.
+  def give_names(c: Cell, cx: Cell, env: Cell, f: Cell, k: Cell): Cell {
+    let n := vx.held(kid(c))
+    let now := fresh()
+    let own := fresh()
+    let stream := fresh()
+    zz.set_link(c, "d.name", vx.cell(stream))
+    let clear := vx.mint("StreamClear")
+    vx.output(clear, stream)
+    vx.next(clear, op1("StreamAppend", own, stream, k))
+    let keep := op2("Force", now, vx.cell(10), own, clear)
+    let go := if zz.text_of(n) == "ident" then
+                lower_name(n, cx, env, f, now, keep)
+              else copy(cx, now, slot(env, zz.text_of(c)), keep)
+    if sib(c) then give_names(sib(c), cx, env, f, go) else go
   }
 
   // --- Code ------------------------------------------------------------------
@@ -1862,9 +2547,10 @@ agent ExprEmitter {
     let path := path_at(name_of(n))
     let word := zz.text_of(path)
     let by_name := starts_with(word, "$")
-    let from := if by_name == 1 then
-                  scope_cell(n, str_slice(word, 1, str_len(word)), cx, env)
-                else fresh()
+    let name := str_slice(word, 1, str_len(word))
+    let from := if by_name == 0 then fresh()
+                else if kid(n) then slot(env, "." ++ name) | vx.held(kid(n))
+                else scope_cell(n, name, cx, env)
     let rank := fresh()
     // The rank is of this body's own cells, which its next run writes again, so
     // the value is a copy. A rank without a first box is no list.
@@ -1897,6 +2583,8 @@ agent ExprEmitter {
   def lower_path(s: Cell, from: Cell, by_name: Int, rank: Cell, cx: Cell,
                  k: Cell): Cell {
     if kid(s) then lower_makes(kid(s), s, from, rank, rank, cx, k)
+    else if by_name == 1 & record_of(zz.follow(cx, "d.vars"), "views") then
+      lower_view_path(s, from, rank, cx, k)
     else {
       let o := vx.mint("Linked")
       vx.input(o, from)
@@ -1908,6 +2596,35 @@ agent ExprEmitter {
       vx.next(o, k)
       o
     }
+  }
+
+  // The same where the cell may be a view of another language's: a frame of
+  // the host's follows its links.
+  def lower_view_path(s: Cell, from: Cell, rank: Cell, cx: Cell,
+                      k: Cell): Cell {
+    let start := fresh()
+    let head := fresh()
+    let only := if zz.follow(s, "d.values") then
+                  zz.text_of(zz.follow(s, "d.values"))
+                else ""
+    let o := vx.mint("InvokeFrame")
+    vx.input(o, vx.held(record_of(zz.follow(cx, "d.vars"), "views")))
+    vx.input(o, start)
+    view_along(o, zz.text_of(s))
+    view_along(o, only)
+    vx.input(o, head)
+    vx.output(o, rank)
+    vx.next(o, k)
+    op1("CellOfReference", from, start,
+        op1("CellOfReference", vx.cell(rank), head, o))
+  }
+
+  // The same two operands as that frame has them. It takes none for "".
+  def view_along(o: Cell, step: Str): () {
+    vx.input(o, zz.make_cell(if step == "" then ""
+                             else str_slice(step, 1, str_len(step))))
+    vx.input(o, vx.cell(if step == "" then 0
+                        else if str_slice(step, 0, 1) == "-" then -1 else 1))
   }
 
   // The dimension and the way that `step` names, as two operands of o.

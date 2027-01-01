@@ -675,7 +675,9 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                           zigzag::vortex::opcodeInfo(zigzag::vortex::lastOpcode)
                               .identifier)};
     const auto shape = arity.find(*ordinal);
-    if (shape == arity.end())
+    const bool trusted =
+        options.compiled && vagentCompiles(static_cast<OpcodeKind>(*ordinal));
+    if (shape == arity.end() && !trusted)
       return {false,
               std::format(
                   "validate: op kind {} ({}) absent from the arity "
@@ -687,17 +689,21 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
     const auto inCells    = core_.inputsOf(op);
     const auto outCells   = core_.outputsOf(op);
     const auto variadic   = variadicShape.find(*ordinal);
-    const bool arityMatch = std::ranges::any_of(
-        shape->second, [&](const std::pair<std::size_t, std::size_t> &p) {
-          const auto [minIn, wantOut] = p;
-          const bool inputsFit =
-              variadic == variadicShape.end()
-                  ? inCells.size() == minIn
-                  : inCells.size() >= minIn &&
-                        inCells.size() <= variadic->second.maxInputs &&
-                        (inCells.size() - minIn) % variadic->second.stride == 0;
-          return inputsFit && outCells.size() == wantOut;
-        });
+    const bool arityMatch =
+        trusted ||
+        std::ranges::any_of(
+            shape->second, [&](const std::pair<std::size_t, std::size_t> &p) {
+              const auto [minIn, wantOut] = p;
+              const bool inputsFit =
+                  variadic == variadicShape.end()
+                      ? inCells.size() == minIn
+                      : inCells.size() >= minIn &&
+                            inCells.size() <= variadic->second.maxInputs &&
+                            (inCells.size() - minIn) %
+                                    variadic->second.stride ==
+                                0;
+              return inputsFit && outCells.size() == wantOut;
+            });
     if (!arityMatch)
       return {false, std::format("validate: op kind {} wing arity differs "
                                  "from the table",
@@ -3611,7 +3617,8 @@ MetaRuntime::collectCoveredOps(CellRef head) const {
   return std::vector<CellRef>(reachableOps.begin(), reachableOps.end());
 }
 
-std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
+std::expected<CellRef, std::string>
+MetaRuntime::registerCode(CellRef head, const bool compiled) {
   const auto reg = registration(head);
   if (reg == "committed" || reg == "pending") {
     return head;
@@ -3631,8 +3638,9 @@ std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
   const auto entry = arena().linked(head, binds_.dims.entry, Posward);
   if (!entry) return std::unexpected("register: missing entry");
   const auto sig = signatureOf(head);
-  const auto val =
-      validate(head, {.runReachable = true, .expectPure = sig.pure});
+  const auto val = validate(
+      head,
+      {.runReachable = true, .expectPure = sig.pure, .compiled = compiled});
   if (!val.ok) {
     if (arena().contains(head) && !imageRef(head)) {
       if (const auto rec = varsRecord(head, "$validate_error", /*mint=*/true)) {

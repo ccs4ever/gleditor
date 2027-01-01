@@ -1787,8 +1787,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void unwindTo(const std::size_t base) {
     const auto floor = vm().cutFloor();
     vm().setCutFloor(0);
-    while (vm().choiceDepth() > base)
-      if (!vm().backtrack(vm().choiceStack().back().cursor)) break;
+    while (vm().choiceDepth() > base) {
+      const auto cursor = vm().choiceStack().back().cursor;
+      if (cursor) vm().abandonLazyRuns(*cursor, base);
+      if (!vm().backtrack(cursor)) break;
+    }
     vm().setCutFloor(floor);
     if (vm().choiceDepth() != base) poison();
   }

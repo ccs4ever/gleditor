@@ -453,7 +453,9 @@ CellRef VortexVM::runtimeSlot(const CellRef slot) const {
 
 std::optional<CellValue> VortexVM::renderFrameCell(const CellRef cell) const {
   const CellRef slot = runtimeSlot(cell);
-  if (slot == cell) return core_.render(cell);
+  // A reference that an op gave as its value is the value, as outside a frame.
+  if (slot == cell || valueReferenceSlots_.contains(slot))
+    return core_.render(slot);
   const auto held = resultCell(slot);
   return held ? core_.render(*held) : std::nullopt;
 }

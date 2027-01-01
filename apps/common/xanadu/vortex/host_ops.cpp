@@ -543,7 +543,7 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
          item      = arena.linked(*item, along, DimVector::POS)) {
       arena.consumeWork();
       const auto copy = zigzag::vortex::makeValueCell(
-          arena, core_.render(*item).value_or(CellValue{}));
+          arena, vm_.renderFrameCell(*item).value_or(CellValue{}));
       // A record's fields keep their names.
       if (const auto name = arena.linked(*item, dims.name, DimVector::POS))
         zigzag::expectWritten(arena.link(copy, dims.name, DimVector::POS,

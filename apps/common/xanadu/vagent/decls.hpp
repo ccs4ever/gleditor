@@ -30,6 +30,7 @@
 #include "common/xanadu/vagent/expand.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -151,6 +152,13 @@ struct LoweredImage {
 // export is a Routine or Generator of the module current at its path, of a
 // fixed arity. @p vm must outlive the resolver.
 [[nodiscard]] ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm);
+
+/// The callee of an imported name. A call takes one answer, typed: under the
+/// signature the import wrote, or else the one the export publishes.
+[[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::BoundImport>
+importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+             const std::string &path, zigzag::vortex::abi::ImportedName symbol,
+             const std::string &caller);
 
 /// The signature a `def` publishes. Without a declared @p result it may give
 /// any number of answers.

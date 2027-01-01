@@ -256,6 +256,9 @@ struct MetaClosedReport {
 struct MetaValidateOptions {
   bool runReachable{true};
   bool expectPure{false};
+  /// The fragment is the compiler's, which may hold kCompiledKinds too
+  /// (opcode_policy.hpp).
+  bool compiled{false};
 };
 
 /**
@@ -814,8 +817,10 @@ public:
   /// `verifyClosed` + recipe coverage) and registration. Queues onto
   /// `agentCell +d.pending-reg` when marks or scoped frames are live;
   /// commits immediately to `d.kind-registered`, `d.code`, and `opcodeMap_`
-  /// when quiescent.
-  [[nodiscard]] std::expected<CellRef, std::string> registerCode(CellRef head);
+  /// when quiescent. @p compiled says that the compiler made the code
+  /// (MetaValidateOptions::compiled).
+  [[nodiscard]] std::expected<CellRef, std::string>
+  registerCode(CellRef head, bool compiled = false);
 
   /// Hands @p head, which registerCode() took, to a module: off this agent's
   /// ranks of registered heads, so that it is linked to nothing but its own

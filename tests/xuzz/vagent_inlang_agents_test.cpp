@@ -743,6 +743,80 @@ agent A {
     believe p(9, "b") }
 }
 )vagent"},
+    {"LazyValues", R"(module t
+event Go
+event Out { s: Int }
+agent A {
+  var n: Int := 1
+  var s: Str := ""
+  def boom(k: Int): Int { 1 / (k - k) }
+  def pick(c: Int, a: Lazy<Int>, b: Lazy<Int>): Int { if c == 1 then a else b }
+  def later(k: Int): Int { let y := lazy k * 100
+    y + 0 }
+  on Go { let y := lazy n * 2
+    n := 7
+    n := pick(1, y, lazy boom(1)) + n
+    let unused := lazy boom(2)
+    let l := lazy [n, n + 1]
+    for x in l do { s := s ++ int_to_str(x) ++ "," }
+    n := later(n)
+    if pick(2, lazy boom(3), y) > 0 then { emit Out{s: l[2]} } }
+  on Out as o { n := n + o.s }
+}
+)"},
+    {"FunctionsAsValues", R"(module t
+event Go
+event Out { s: Int }
+agent A {
+  var n: Int := 1
+  var s: Str := "a"
+  def half(k: Int): Int { k / 2 }
+  def add(k: Int): Int { n := n + k
+    s := s ++ "b"
+    n }
+  def odd(k: Int): Int { if k % 2 == 1 then k else fail }
+  def twice(f: (Int) -> Int, k: Int): Int { f(f(k)) }
+  def pick(w: Int): (Int) -> Int { if w == 1 then half else add }
+  def both(k: Int): [Int] { [k, k * 2] }
+  def sum(f: (Int) -> List<Int>): Int { let t := 0
+    for x in f(4) do { t := t + x }
+    t }
+  def fact(k: Int): Int { if k < 2 then 1 else k * twice(once, k) }
+  def once(k: Int): Int { if k < 2 then 1 else k - 1 }
+  on Go { let f := half
+    let g := pick(2)
+    f := once
+    n := f(10) + twice(half, 40) + g(3) + sum(both)
+    let z := odd(4) | 5
+    let h := odd
+    h(z + 1) else "none"
+    if twice(odd, z) > 4 then { emit Out{s: twice(half, n)} } }
+  on Out as o { n := n * 100 + o.s + fact(3) }
+}
+)"},
+    {"ValuesMadeBeforeAnyTurn", R"(module t
+event Go
+agent A {
+  var k: Int := base() + 1
+  var j: Int := 2
+  def base(): Int { 41 }
+  def read(): Int { k + j }
+  def both(): Int { read() + 1 }
+  on Go { j := both() }
+}
+)"},
+    {"DefsOutsideAnAgent", R"(module t
+event Go
+def two(n: Int): Int { n * 2 }
+def big(n: Int): Int { if n > 1 then n else fail }
+agent A {
+  var base: Int := 40 + 2
+  var more: Int := base * 2 + two(1)
+  def add(n: Int): Int { base + n }
+  on Go where big(two(1)) > 1 { base := add(four(more)) }
+}
+def four(n: Int): Int { two(two(n)) }
+)"},
 };
 
 INSTANTIATE_TEST_SUITE_P(Samples, VagentAgentsBothCompilersTest,
@@ -795,20 +869,6 @@ agent A {
 }
 )",
        "k = 1334\n"},
-      // Values that code makes before the first handler, or another def, runs.
-      {R"(import std:zigzag as zz
-event Go
-agent A {
-  var k: Int := base() + 1
-  var c: Cell := zz.make_cell("m")
-  var j: Int := 2
-  def base(): Int { 41 }
-  def read(): Int { k + j }
-  def both(): Int { read() + 1 }
-  on Go { j := both() }
-}
-)",
-       "j = 45\n"},
       // A name of the plan's in an `else`, and code in its arms.
       {R"vagent(event Go
 goal G(x: Int) perform
@@ -850,6 +910,26 @@ agent A {
   }
 }
 
+// A lazy value reads the variables as they were where it stands. An action
+// takes what it gives, where C++ hands it a reference.
+TEST(VagentInlangAgentsTest, AnActionTakesWhatALazyValueGives) {
+  Compiled one{R"(event Go
+event Out { s: Int }
+agent A {
+  var n: Int := 3
+  on Go { let y := lazy n * 2
+    n := 100
+    emit Out{s: y}
+    n := n + y }
+  on Out as o { n := n * 10 + o.s }
+}
+)",
+               false};
+  ASSERT_TRUE(one.image) << testing::PrintToString(one.image.error());
+  one.registerAgent();
+  EXPECT_THAT(one.told().turns(), testing::EndsWith("n = 1066\n"));
+}
+
 // A runner makes its agent from the module, in a context of its own. Every
 // context makes the same module.
 TEST(VagentInlangAgentsTest, AnAgentThatActsIsStoredAndLoaded) {
@@ -862,8 +942,12 @@ TEST(VagentInlangAgentsTest, AnAgentThatActsIsStoredAndLoaded) {
     ASSERT_TRUE(id) << id.error();
     Compiled one{sample.source, false};
     ASSERT_TRUE(one.image);
-    const auto host = loadAgentImage(nullptr, nullptr,
-                                     one.driver.context().core, *one.image);
+    const auto host = loadAgentImage(
+        nullptr, nullptr, one.driver.context().core, *one.image, {},
+        {.enable = [](zigzag::vortex::abi::Runtime &runtime) {
+          runtime.enableExtension(
+              std::string{zigzag::vortex::kLinkedCallsExtension});
+        }});
     ASSERT_TRUE(host) << host.error();
     EXPECT_EQ(host->id.hex(), id->hex());
     const auto &arena = host->vm->core().arena();
@@ -1005,6 +1089,44 @@ TEST(VagentInlangAgentsTest, RefuseTheSame) {
       {"question q(): Int\ngoal G() perform\nagent A { var k: Int := 1\n"
        "plan p for G { k := ask self.q() within 1s else \"a\" } }",
        "p: expected Int, got Str"},
+      // Lazy values.
+      {"event Go\nevent P { n: Lazy<Int> }\nagent A { }",
+       "2:11: a Lazy<T> lives only in a local or a parameter of a def"},
+      {"event Go\nagent A { var n: Int := 1\n"
+       "on Go { let y := lazy { n := 2\nn } } }",
+       "'lazy' takes a pure expression"},
+      {"event Go\nagent A { def f(): Int { n := 2\nn }\nvar n: Int := 1\n"
+       "on Go where f() > 1 { } }",
+       "5:13: on:Go: called method is not transitively pure"},
+      // Functions.
+      {"agent A { var f: (Int) -> Int := g\ndef g(k: Int): Int { k } }",
+       "a function lives only in a local, or in a parameter or the result of a "
+       "def"},
+      {"event Go\nagent A { var l: [Int] := [1]\n"
+       "def g(k: Int): Int { l := [k, k]\nk }\non Go { let f := g } }",
+       "'g' makes cells or changes a list"},
+      {"event Go\nagent A { var n: Int := 1\n"
+       "def g(k: Int): Int { n := k\nk }\n"
+       "def ap(f: (Int) -> Int): Int { f(1) }\non Go where ap(g) > 1 { } }",
+       "'g' changes what the agent holds"},
+      {"event Go\nagent A { def g(k: Int): Int { k }\n"
+       "on Go { let f: (Str) -> Int := g } }",
+       "expected (Str) -> Int, got (Int) -> Int"},
+      {"event Go\nagent A { def g(k: Int): Int { k }\n"
+       "on Go { let f := g\nlet n := f(1, 2) } }",
+       "4:10: on:Go: wrong number of call arguments"},
+      {"event Go\nevent P { n: Int }\nagent A { def g(k: Int): Int { k }\n"
+       "on Go { let f := g\nemit P{n: 1}\nlet n := f(1) } }",
+       "the function 'f' after an action"},
+      // Defs outside an agent.
+      {"def f(n: Int): Int { n + k }\nagent A { var k: Int := 1 }",
+       "'k' is neither its own nor a def"},
+      {"def f(n: Int): Int { g() }\nagent A { def g(): Int { 1 } }",
+       "unknown method/function 'g'"},
+      {"def f(): Int { 1 }\nagent A { def f(): Int { 2 } }",
+       "f: defined twice"},
+      {"import lib:geo (area)\nagent A { }",
+       "1:1: module loading is not available for import 'lib:geo'"},
   };
   // One context for all of them: nothing of a refused program is left that the
   // next one could meet.

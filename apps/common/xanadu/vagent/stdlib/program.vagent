@@ -1,6 +1,6 @@
 module std:compiler:program
 
-import std:goal (upto, many, any)
+import std:goal (upto, many, any, find)
 import std:zigzag as zz
 import std:opcode as vx
 
@@ -55,6 +55,8 @@ agent ProgramLowerer {
   // Why the program is refused, with the place on +d.at; fails when it is not.
   def refused(first: Cell): Cell {
     refused_from(first) |
+      refusal(outside_def(first),
+              shown(outside_def(first)) ++ " outside of two agents") |
       (if agent_from(first) then fail
        else zz.make_cell(no_agent())) |
       wrong_from(first, first)
@@ -65,6 +67,11 @@ agent ProgramLowerer {
   }
 
   def no_agent(): Str { no_lowering("a module without an agent") }
+
+  // The first def from n on that is outside of every agent.
+  def outside_def(n: Cell): Cell {
+    if zz.text_of(n) == "decl.fn" then n else outside_def(sib(n))
+  }
 
   // What there is no lowering for, at n.
   def refusal(n: Cell, what: Str): Cell { fault(n, no_lowering(what)) }
@@ -162,31 +169,32 @@ agent ProgramLowerer {
   def wrong_here(n: Cell, first: Cell): Cell {
     match zz.text_of(n) with {
       "decl.agent" => wrong_from(kid(n), first)
-      "decl.record" => wrong_part(kid(n), first)
-      "decl.event" => wrong_part(kid(n), first) | wrong_base(n, first)
-      "decl.field" => wrong_type(n, first) | wrong_start(n) | wrong_member(n)
+      "decl.record" => wrong_part(kid(n), first, 0)
+      "decl.event" => wrong_part(kid(n), first, 0) | wrong_base(n, first)
+      "decl.field" => wrong_type(n, first, 0) | wrong_start(n) | wrong_member(n)
       "decl.handler" => wrong_handler(n, first)
-      "decl.predicate" => wrong_part(kid(n), first)
-      "decl.question" => wrong_type(n, first) | wrong_part(kid(n), first)
+      "decl.predicate" => wrong_part(kid(n), first, 0)
+      "decl.question" => wrong_type(n, first, 0) | wrong_part(kid(n), first, 0)
       "decl.goal" =>
-        wrong_part(kid(n), first) | wrong_goal(n) | wrong_member(n) |
+        wrong_part(kid(n), first, 0) | wrong_goal(n) | wrong_member(n) |
           wrong_symbol(n, first)
       "decl.plan" => wrong_plan(n, first) | wrong_member(n)
       "decl.answer" =>
-        wrong_type(n, first) | wrong_part(kid(n), first) |
+        wrong_type(n, first, 0) | wrong_part(kid(n), first, 0) |
           wrong_answer(n, first) | wrong_member(n)
       "decl.fn" =>
-        wrong_type(n, first) | wrong_part(kid(n), first) | wrong_member(n)
+        wrong_type(n, first, 2) | wrong_part(kid(n), first, 1) |
+          wrong_member(n)
       _ => fail
     }
   }
 
   // The same for the parameters or fields from n on.
-  def wrong_part(n: Cell, first: Cell): Cell {
+  def wrong_part(n: Cell, first: Cell, place: Int): Cell {
     zz.text_of(n) == "param"
     (if named_again(sib(n), name_of(n)) then
        fault(n, "duplicate parameter/field '" ++ name_of(n) ++ "'")
-     else fail) | wrong_type(n, first) | wrong_part(sib(n), first)
+     else fail) | wrong_type(n, first, place) | wrong_part(sib(n), first, place)
   }
 
   def named_again(n: Cell, name: Str): Cell {
@@ -194,9 +202,28 @@ agent ProgramLowerer {
     if name_of(n) == name then n else named_again(sib(n), name)
   }
 
-  def wrong_type(n: Cell, first: Cell): Cell {
-    fault(n, "unknown type '" ++
-             unknown_type(zz.text_of(zz.follow(n, "d.values")), first) ++ "'")
+  // `place` says where the type stands: 1 is a parameter of a def, 2 is the
+  // result of one, and 0 is anywhere else.
+  def wrong_type(n: Cell, first: Cell, place: Int): Cell {
+    let t := zz.text_of(zz.follow(n, "d.values"))
+    fault(n, misplaced(t, place) |
+               "unknown type '" ++ unknown_type(t, first) ++ "'")
+  }
+
+  // Why a lazy value or a function may not stand where the type t does. Both
+  // hold cells of the turn that made them.
+  def misplaced(t: Str, place: Int): Str {
+    let held := if str_slice(t ++ "     ", 0, 5) == "Lazy<" & place == 1 then
+                  str_slice(t, 5, str_len(t))
+                else t
+    if held ? find("Lazy<") then
+      "a Lazy<T> lives only in a local or a parameter of a def; anything " ++
+        "stored, sent or returned is its value"
+    else if place > 0 & held == t & str_slice(t, 0, 1) == "(" then fail
+    else if t ? find("->") then
+      "a function lives only in a local, or in a parameter or the result of " ++
+        "a def; it names cells of the turn that made it"
+    else fail
   }
 
   // No member may have another's name. Two defs of one are found later.
@@ -677,7 +704,9 @@ agent ProgramLowerer {
        not starts_plain(record_of(n, "initializer")) then {
       let init := record_of(n, "initializer")
       add_record(n, "computed", zz.make_cell("1"))
-      add_child(body, assign(node("ident", name_of(n), n), init, n))
+      let sets := assign(node("ident", name_of(n), n), init, n)
+      add_record(sets, "starts", zz.make_cell("1"))
+      add_child(body, sets)
     }
     if sib(n) then add_start_values(sib(n), body)
   }
@@ -1450,6 +1479,7 @@ agent ProgramLowerer {
   // A cell that refers to the declaration table on +d.grab and has the bodies
   // of add_code() on its rank, or one whose text is why the program is refused.
   def declare_program(program: Cell): Cell {
+    if kid(program) then place_defs(program, kid(program))
     let why := if kid(program) then refused(kid(program)) | zz.make_cell("")
                else zz.make_cell(no_agent())
     if zz.text_of(why) != "" then why else {
@@ -1464,6 +1494,38 @@ agent ProgramLowerer {
         add_all_code(first, agent_from(first), first, made)
       zz.set_link(made, "d.grab", vx.cell(table))
       made
+    }
+  }
+
+  // A def outside of every agent is one of the agent's, but sees none of what
+  // is its own. A program of defs alone gets an agent to hold them.
+  def place_defs(program: Cell, first: Cell): () {
+    if outside_def(first) & not agent_from(sib(agent_from(first))) then {
+      if not agent_from(first) then
+        zz.set_link(last_along(first, "d.step"), "d.step",
+                    node("decl.agent", "$defs", outside_def(first)))
+      place_from(program, "d.grab", first, agent_from(first))
+    }
+  }
+
+  // Moves the defs from n on, which `before` has along `dim`, to the end of the
+  // agent's members.
+  def place_from(before: Cell, dim: Str, n: Cell, agent_: Cell): () {
+    let next := sib(n) | n
+    if zz.text_of(n) != "decl.fn" then {
+      if next != n then place_from(n, "d.step", next, agent_)
+    } else {
+      if next != n then {
+        // This takes `next` off n, which its link along another dimension
+        // would not.
+        zz.set_link(zz.make_cell(""), "d.step", next)
+        zz.set_link(before, dim, next)
+      }
+      if kid(agent_) then
+        zz.set_link(last_along(kid(agent_), "d.step"), "d.step", n)
+      else zz.set_link(agent_, "d.grab", n)
+      add_record(n, "outside", zz.make_cell("1"))
+      if next != n then place_from(before, dim, next, agent_)
     }
   }
 

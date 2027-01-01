@@ -123,9 +123,11 @@ public:
 
   /// Compiles @p source, one module, with the stages written in VAgent alone:
   /// programCells(), then compileInlangModule(). An error names what was
-  /// refused. The front end's modules must be loaded.
+  /// refused. The front end's modules must be loaded. @p imports says what
+  /// other modules export, such as moduleImports() of this driver's VM does.
   [[nodiscard]] std::expected<LoweredImage, std::vector<std::string>>
-  compileModule(std::string_view source);
+  compileModule(std::string_view source,
+                const ImportResolver *imports = nullptr);
 
   /// Builds the module of @p image, which this driver lowered or compiled, and
   /// writes it to @p store. Returns its id.

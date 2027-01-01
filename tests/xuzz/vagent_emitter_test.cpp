@@ -1378,7 +1378,6 @@ TEST(VAgentEmitterTest, RefusesByNameWhatItHasNoCodeFor) {
   expectRefusal("1 + foo(3)", "call to 'foo'");
   expectRefusal("zz.rotate(1)", "call to '.rotate'");
   expectRefusal("!1", "prefix operator '!'");
-  expectRefusal("lazy 1", "prefix operator 'lazy'");
   expectRefusal("0x8000000000000000", "Int literal '0x8000000000000000'");
   expectRefusal("match 1 with { 9_223_372_036_854_775_808 => 1\n _ => 2 }",
                 "Int literal '9_223_372_036_854_775_808'");

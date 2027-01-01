@@ -4310,8 +4310,36 @@ published(const zigzag::vortex::abi::ImportTarget &target) {
              : target.signature;
 }
 
-/// The callee of an imported name. A call takes one answer, typed: under the
-/// signature the import wrote, or else the one the export publishes.
+/// An export the checker types by @p signature.
+ImportedExport signedExport(zigzag::vortex::abi::Signature signature,
+                            const bool predicate, const bool pure) {
+  return {.parameters =
+              std::vector<Type>(signature.parameters.size(), Type{"Any", {}}),
+          .result       = Type{"Any", {}},
+          .pure         = pure,
+          .predicate    = predicate,
+          .otherArities = {},
+          .signature    = std::move(signature)};
+}
+
+/// Whether the module current at @p path exports @p name as something nothing
+/// calls.
+bool exportsData(const zigzag::vortex::VortexVM &vm, const std::string &path,
+                 const std::string &name) {
+  namespace abi   = zigzag::vortex::abi;
+  const auto dims = abi::findModuleDimensions(vm.core());
+  const auto module =
+      dims ? abi::findModuleByPath(vm.core(), path) : std::optional<CellRef>{};
+  if (!module) return false;
+  const auto info = abi::readModuleInfo(vm, *dims, *module);
+  return info && std::ranges::any_of(info->exports, [&](const auto &each) {
+           return each.key == abi::ExportKey{name} &&
+                  each.kind == abi::SymbolKind::Data;
+         });
+}
+
+} // namespace
+
 zigzag::vortex::abi::Result<zigzag::vortex::abi::BoundImport>
 importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
              const std::string &path, zigzag::vortex::abi::ImportedName symbol,
@@ -4349,36 +4377,6 @@ importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
        .listForSeveral = true,
        .caller         = caller});
 }
-
-/// An export the checker types by @p signature.
-ImportedExport signedExport(zigzag::vortex::abi::Signature signature,
-                            const bool predicate, const bool pure) {
-  return {.parameters =
-              std::vector<Type>(signature.parameters.size(), Type{"Any", {}}),
-          .result       = Type{"Any", {}},
-          .pure         = pure,
-          .predicate    = predicate,
-          .otherArities = {},
-          .signature    = std::move(signature)};
-}
-
-/// Whether the module current at @p path exports @p name as something nothing
-/// calls.
-bool exportsData(const zigzag::vortex::VortexVM &vm, const std::string &path,
-                 const std::string &name) {
-  namespace abi   = zigzag::vortex::abi;
-  const auto dims = abi::findModuleDimensions(vm.core());
-  const auto module =
-      dims ? abi::findModuleByPath(vm.core(), path) : std::optional<CellRef>{};
-  if (!module) return false;
-  const auto info = abi::readModuleInfo(vm, *dims, *module);
-  return info && std::ranges::any_of(info->exports, [&](const auto &each) {
-           return each.key == abi::ExportKey{name} &&
-                  each.kind == abi::SymbolKind::Data;
-         });
-}
-
-} // namespace
 
 zigzag::vortex::abi::Signature
 publishedSignature(const std::span<const Type> parameters,

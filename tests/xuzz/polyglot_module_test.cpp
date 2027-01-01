@@ -26,6 +26,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/vagent_compilers.hpp"
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
 #include "common/xanadu/vagent/decls.hpp"
@@ -156,6 +157,16 @@ template <typename F> std::string thrown(F &&f) {
   return {};
 }
 
+using test_support::VagentCompiler;
+
+/// The tests with an agent in them, for each of its two compilers.
+class PolyglotAgentTest : public testing::TestWithParam<VagentCompiler> {};
+
+INSTANTIATE_TEST_SUITE_P(Compilers, PolyglotAgentTest,
+                         testing::Values(VagentCompiler::Cpp,
+                                         VagentCompiler::InLanguage),
+                         test_support::compilerName);
+
 struct Polyglot : AbiFixture {
   explicit Polyglot(const zigzag::vortex::RuntimeLimits &limits = {})
       : AbiFixture(limits, &kVqlBase) {
@@ -171,6 +182,7 @@ struct Polyglot : AbiFixture {
   /// same lib:geo, by the same id.
   AbiFixture source{{}, &kVqlBase};
   abi::ModuleId geo{};
+  VagentCompiler vagent{VagentCompiler::Cpp}; ///< compiles the agents
 
   abi::InstanceHandle instantiate(const Published &m) {
     auto inst = context->instantiate(m.set, m.id, {});
@@ -192,12 +204,9 @@ struct Polyglot : AbiFixture {
   /// lib:agent built in the source context and finished here.
   Published agent(const std::string_view program = kAgent) {
     const auto imports = xanadu::vagent::moduleImports(source.vm);
-    auto artifacts = xanadu::vagent::compileArtifacts(program, {}, &imports);
-    if (!artifacts) throw std::runtime_error(artifacts.error().front().detail);
-    auto image = xanadu::vagent::lowerProgram(
-        artifacts->program, source.core, source.vm, {}, &artifacts->expansion,
-        &artifacts->fragmentInfo);
-    if (!image) throw std::runtime_error(image.error().front().detail);
+    auto image         = test_support::vagentImage(vagent, program, source.core,
+                                                   source.vm, &imports);
+    if (!image) throw std::runtime_error(image.error());
     auto builder = xanadu::vagent::agentModule(source.core, *image);
     if (!builder) throw std::runtime_error(builder.error().message);
     return publish(*this, *builder);
@@ -394,9 +403,10 @@ struct Polyglot : AbiFixture {
   }
 };
 
-TEST(PolyglotModuleTest,
-     AModuleOfEveryFrontendLinksToOneVqlModuleInOneContext) {
+TEST_P(PolyglotAgentTest,
+       AModuleOfEveryFrontendLinksToOneVqlModuleInOneContext) {
   Polyglot f;
+  f.vagent         = GetParam();
   const auto icon  = publishIcon(f);
   const auto logic = f.logic();
   const auto agent = f.agent();
@@ -447,11 +457,12 @@ TEST(PolyglotModuleTest,
             std::vector<std::int64_t>{42});
 }
 
-TEST(PolyglotModuleTest, ModulesOfOtherFrontendsCallAViconGeneratorAsLinked) {
+TEST_P(PolyglotAgentTest, ModulesOfOtherFrontendsCallAViconGeneratorAsLinked) {
   // A Vicon export is a wing-bound Generator, which runs from the calling
   // instance's image of lib:icon: a linked call runs it to the end there and
   // answers with every value it produced.
   Polyglot f;
+  f.vagent        = GetParam();
   const auto icon = publishIcon(f);
   publishIcon(f.source);
 
@@ -499,10 +510,11 @@ TEST(PolyglotModuleTest, ModulesOfOtherFrontendsCallAViconGeneratorAsLinked) {
   EXPECT_EQ(f.targets("vlace:icon"), std::vector<abi::ModuleId>{icon.id});
 }
 
-TEST(PolyglotModuleTest, AModuleCallsAVagentDefAsLinked) {
+TEST_P(PolyglotAgentTest, AModuleCallsAVagentDefAsLinked) {
   // A VAgent def is a Fragment over its head, which runs from the calling
   // instance's image of lib:agent; here it calls on into lib:geo.
   Polyglot f;
+  f.vagent         = GetParam();
   const auto agent = f.agent();
   std::ignore      = agent;
   const auto icon  = publishIcon(
@@ -619,8 +631,9 @@ TEST(PolyglotModuleTest, ARetryPullsAViconGeneratorOneAnswerAtATime) {
   EXPECT_EQ(f.query(logic, logicAt, PredicateKey{"s", 2}, huge), first20);
 }
 
-TEST(PolyglotModuleTest, AVagentCallRunsAGeneratorOnlyToItsFirstAnswer) {
+TEST_P(PolyglotAgentTest, AVagentCallRunsAGeneratorOnlyToItsFirstAnswer) {
   Polyglot f;
+  f.vagent = GetParam();
   publishIcon(f, kSeq, "lib:seq");
   publishIcon(f.source, kSeq, "lib:seq");
   const auto agent =
@@ -748,10 +761,11 @@ TEST(PolyglotModuleTest, OtherFrontendsCallVlaceFunctions) {
   EXPECT_EQ(f.vlace("import \"vlace:pairs\" (pair);\npair 3"), "[3, 4]");
 }
 
-TEST(PolyglotModuleTest, EveryFrontendCallsTheSharedLibrary) {
+TEST_P(PolyglotAgentTest, EveryFrontendCallsTheSharedLibrary) {
   // std:list is Vortex code that takes and answers a list as every language
   // passes one, so no language needs a library of its own for it.
   Polyglot f;
+  f.vagent = GetParam();
   const std::vector<abi::Value> five{abi::Value{std::int64_t{5}}};
   const std::vector<std::int64_t> oneToFive{1, 2, 3, 4, 5};
   const auto icon   = publishIcon(f,
@@ -1328,9 +1342,10 @@ TEST(PolyglotModuleTest, AViconModuleAsksAPredicateInEveryDirection) {
             Answers{});
 }
 
-TEST(PolyglotModuleTest, AVagentModuleAsksAPredicate) {
+TEST_P(PolyglotAgentTest, AVagentModuleAsksAPredicate) {
   // An agent takes the first answer: an Int for the argument it leaves open.
   Facts f;
+  f.vagent = GetParam();
   f.shareFacts();
   const auto agent = f.agent(R"(module lib:agent
 import lib:facts (likes, sum)
@@ -1559,8 +1574,9 @@ TEST(PolyglotModuleTest, ModulesAskAPredicateThroughTheirLinks) {
       Texts{"box(3, [3, 2])"});
 }
 
-TEST(PolyglotModuleTest, AnAgentReadsTheFirstCellOfAView) {
+TEST_P(PolyglotAgentTest, AnAgentReadsTheFirstCellOfAView) {
   Polyglot f;
+  f.vagent               = GetParam();
   const std::string text = "⌽ ⍳4";
   const auto here        = publishView(f, text, "vpl:list");
   {
@@ -1647,8 +1663,9 @@ TEST(PolyglotModuleTest, AVlaceModuleIsTheSameWhateverTheArenasEpoch) {
   }
 }
 
-TEST(PolyglotModuleTest, AnAgentAsksWhetherAPredicateHolds) {
+TEST_P(PolyglotAgentTest, AnAgentAsksWhetherAPredicateHolds) {
   Facts f;
+  f.vagent = GetParam();
   f.shareFacts();
   std::ignore = f.agent(R"(module lib:agent
 import lib:facts (likes)
@@ -1945,8 +1962,9 @@ TEST(PolyglotLazyTest, VqlReadsTheStartOfAnEndlessVlaceList) {
             (std::vector<std::int64_t>{5, 6, 7}));
 }
 
-TEST(PolyglotLazyTest, VagentReadsTheStartOfAnEndlessVlaceList) {
+TEST_P(PolyglotAgentTest, VagentReadsTheStartOfAnEndlessVlaceList) {
   LazyPolyglot f;
+  f.vagent = GetParam();
   const auto agent =
       f.agent("module lib:agent\nimport vlace:lazy (nats)\nevent Boot\n"
               "agent A {\n"
@@ -2001,8 +2019,9 @@ TEST(PolyglotLazyTest, VplReadsTheStartOfAnEndlessVlaceList) {
 
 // -- Lazy arguments (ext.lazy) ------------------------------------------------
 
-TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
+TEST_P(PolyglotAgentTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
   LazyPolyglot f;
+  f.vagent = GetParam();
   EXPECT_EQ(f.icon("pick(0, 5, delay 1 / 0)"), std::vector<std::string>{"5"});
   EXPECT_EQ(f.icon("pick(1, delay 1 / 0, delay 2 + 4)"),
             std::vector<std::string>{"6"});
@@ -2047,8 +2066,9 @@ TEST(PolyglotLazyTest, AnArgumentVlaceNeverUsesIsNeverComputed) {
             std::vector<std::int64_t>{1});
 }
 
-TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBoolAsInt) {
+TEST_P(PolyglotAgentTest, VagentTakesAndGivesAVlaceBoolAsInt) {
   LazyPolyglot f;
+  f.vagent = GetParam();
   std::ignore =
       publishFun(f, "big n = n > 3;\nflip b = if b then False else True;\n",
                  "vlace:truth");
@@ -2075,8 +2095,9 @@ TEST(PolyglotLazyTest, VagentTakesAndGivesAVlaceBoolAsInt) {
 // answer for an Int or for the Ints a [Int] holds: it is an opaque Cell,
 // passed on unread, and arithmetic or indexing on it is refused. A direct
 // Bool stays an Int.
-TEST(PolyglotLazyTest, VagentRefusesAVlaceBoolListAsInts) {
+TEST_P(PolyglotAgentTest, VagentRefusesAVlaceBoolListAsInts) {
   LazyPolyglot f;
+  f.vagent               = GetParam();
   const std::string text = "flags n = [n > 1, n > 3];\nbig n = n > 3;\n";
   std::ignore            = publishFun(f, text, "vlace:flags");
   std::ignore            = publishFun(f.source, text, "vlace:flags");
@@ -2176,8 +2197,9 @@ TEST(PolyglotLazyTest, VlaceLeavesAnArgumentALazyFormalMayNotUse) {
   }
 }
 
-TEST(PolyglotLazyTest, VagentHasLazyLocalsAndParameters) {
+TEST_P(PolyglotAgentTest, VagentHasLazyLocalsAndParameters) {
   LazyPolyglot f;
+  f.vagent         = GetParam();
   const auto agent = f.agent(
       "module lib:own\nevent Boot\n"
       "agent A {\n"
@@ -2367,8 +2389,9 @@ TEST(PolyglotLazyTest, AVqlModulePassesAPredicateALazyArgument) {
   EXPECT_EQ(f.call(lib, at, "vql:lazily", "used", one), Answers{9});
 }
 
-TEST(PolyglotLazyTest, AnAgentPassesAPredicateALazyArgument) {
+TEST_P(PolyglotAgentTest, AnAgentPassesAPredicateALazyArgument) {
   LazyPredicates f;
+  f.vagent = GetParam();
   {
     xanadu::vprolog::Compiler compiler(f.source.core, f.source.vm);
     xanadu::vprolog::Parser parser(kLazily);
@@ -2547,11 +2570,12 @@ TEST(PolyglotLazyTest, TheSharedCompareRuleReadsALazyValue) {
             Texts{"box(1, 2)"});
 }
 
-TEST(PolyglotModuleTest, EveryAgentsDefOfAMultiAgentModuleIsCallable) {
+TEST_P(PolyglotAgentTest, EveryAgentsDefOfAMultiAgentModuleIsCallable) {
   // Each of three agents exports one def, and each def reads a def of its own
   // agent, so a call must enter the agent that declares it. A VLACE module
   // calls all three through links.
   Polyglot f;
+  f.vagent = GetParam();
   const auto lib =
       f.agent("module lib:three\nevent Boot\n"
               "agent A1 {\n  def h1(x: Int): Int { x + 1 }\n"

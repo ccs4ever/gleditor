@@ -129,6 +129,11 @@ void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                                   const zigzag::vortex::VortexCore &core,
                                   zigzag::CellRef node);
 
+/// Takes what setPlace() wrote on @p node, if anything, into @p place.
+void readPlace(const zigzag::ArenaManifold &arena,
+               const zigzag::vortex::VortexCore &core, zigzag::CellRef node,
+               SourceLocation &place);
+
 /// Marshals a parsed VAgent `Expr` into the 2-degree-safe R1 AST cell schema:
 /// - Node cell text = canonical kind tag (`"lit.int"`, `"binary"`, etc.)
 /// - `node +d.name` -> token/operator/identifier text cell

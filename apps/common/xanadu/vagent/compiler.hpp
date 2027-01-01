@@ -281,17 +281,6 @@ public:
   }
 
 private:
-  /// The cells that code writes: every op's outputs, and the ones it writes
-  /// the content of, which have to be there.
-  struct ReachedCells {
-    std::vector<zigzag::CellRef> written;
-    std::vector<zigzag::CellRef> opened;
-  };
-  /// The cells of every op the code at @p entry can reach, through the defs it
-  /// calls as well, which it readies to run in a frame. The refusal says why
-  /// they are not known.
-  std::expected<ReachedCells, std::string> reachedCells(zigzag::CellRef entry);
-
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
   ScalarCompilerLimits limits_;

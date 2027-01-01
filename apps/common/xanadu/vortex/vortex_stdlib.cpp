@@ -856,11 +856,12 @@ VortexStdLib::rankElements(CellRef head, std::optional<DimRef> dim) const {
   const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
                        std::views::drop(1) | std::ranges::to<std::vector>();
   if (!grabbed.empty()) {
+    // Code fills a container's elements, which are its frame's in a frame.
     const CellRef first = grabbed.front();
-    items.push_back(core_.render(first).value_or(CellValue{}));
+    items.push_back(vm_.renderFrameCell(first).value_or(CellValue{}));
     for (const CellRef cell :
          rankAfter(core_.arena(), first, core_.dims().step))
-      items.push_back(core_.render(cell).value_or(CellValue{}));
+      items.push_back(vm_.renderFrameCell(cell).value_or(CellValue{}));
   } else {
     items = listToVector(head, dim);
   }

@@ -30,6 +30,11 @@ struct InlangProgram {
   /// The heads of the code literals in them, and of the pieces of code between
   /// the actions of bodies that act.
   std::vector<zigzag::CellRef> nested;
+  /// Where the bodies of lazy values start, and the instructions made for them
+  /// that no body holds.
+  std::vector<zigzag::CellRef> late;
+  /// The cells by which the calls of other modules name what they call.
+  std::vector<ImportLinkSite> linkSites;
   /// The declaration table, for a program with actions, or with more than
   /// imports, records and defs: its bodies refer to what is in it.
   std::optional<zigzag::CellRef> declarations;
@@ -46,12 +51,13 @@ struct InlangProgram {
 /// literals goes through stdlib/expand.vagent first, once their text is read to
 /// trees (StagedDriver::readCode). A tree of defs may be compiled again: what
 /// the stages wrote on it stands. One with variables, handlers or actions may
-/// not. Each def is registered as @p label, a colon and its name.
-[[nodiscard]] InlangProgram
-compileInlangProgram(zigzag::ArenaManifold &arena,
-                     zigzag::vortex::VortexCore &core,
-                     zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
-                     std::string_view label, zigzag::CellRef program);
+/// not. Each def is registered as @p label, a colon and its name. @p imports
+/// says what other modules export, as it does for compileArtifacts; without it
+/// the program can import only the catalogs.
+[[nodiscard]] InlangProgram compileInlangProgram(
+    zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+    zigzag::vortex::VortexVM &vm, MetaRuntime &meta, std::string_view label,
+    zigzag::CellRef program, const ImportResolver *imports = nullptr);
 
 /// Compiles @p program, a tree as compileInlangProgram takes it, to the module
 /// image lowerProgram makes of the same source: its defs as above, and with
@@ -64,6 +70,7 @@ compileInlangProgram(zigzag::ArenaManifold &arena,
 compileInlangModule(zigzag::ArenaManifold &arena,
                     zigzag::vortex::VortexCore &core,
                     zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
-                    zigzag::CellRef program);
+                    zigzag::CellRef program,
+                    const ImportResolver *imports = nullptr);
 
 } // namespace xanadu::vagent

@@ -2386,9 +2386,8 @@ its own `let` first.
     contracts are refused by name. The heads leave the ranks of the agent that compiled
     them (`MetaRuntime::giveToModule`), since those links would join modules that have nothing to do
     with each other and put the registration order in their ids.
-  - **Expressions:** the stages take what the C++ compiler takes in a def but for function values
-    and `lazy`. `static` is lowered as its operand, so one that
-    fails does so when the def runs, where C++ refuses it. `for` copies a list into a term and goes
+  - **Expressions:** the stages take what the C++ compiler takes in a def. `static` is lowered as
+    its operand, so one that fails does so when the def runs, where C++ refuses it. `for` copies a list into a term and goes
     along it with `Link`'s read form, which validation admits beside the write. A `cells"…"` value is
     a list like any other, and `##` is looked up when the code runs, so such a module can be stored.
   - **Code literals, `run`, `splice` and templates:** `StagedDriver::readCode` reads the text of each
@@ -2426,6 +2425,26 @@ its own `let` first.
     belief hear of it, as in C++. VAgent takes some programs that C++ refuses: one that forgets a
     belief it worked out, one that reads a plan's `let` in an `else` or the test of an `await`, one
     that reads a field of an event that holds a record, and code literals in plans and goals.
+  - **Lazy values and functions:** the checker gives every def a level once it is asked for: 0
+    changes nothing, and above that it changes a variable, makes cells or calls what is not known.
+    `lazy`, conditions, answers and starting values go by it, in C++'s words. A lazy value and a
+    def's name become a `CreateClosure` whose frame is the host's to make, since it has the cells of
+    every def that its code reaches: the emitter leaves a note for each (`lazy`, `def`), and
+    `late_code.cpp` finishes them for both compilers once all code is there. A function is refused
+    in a field or an event, and after an action of the body that holds it. A tuple or a record can
+    be neither given to nor taken from a function that is called through a value, and a lazy value
+    cannot be made inside a loop: the VM has no frame for either, in C++ too.
+  - **Calls of other modules:** `InlangImports` (`inlang_imports.cpp`) looks up what a program
+    imports with the C++ compiler's own `ImportResolver` and `importTarget`. An imported record,
+    event, goal, predicate or question goes among the program's declarations. For any other name the
+    stages get a description: the types, and for each number of arguments how the call is made and
+    which arguments are Bools, functions or may stay lazy. What the emitter cannot know it leaves in
+    notes again (`link`, `import`, `list`), which become the module's link sites. The checker,
+    and not the host, refuses a call that does not fit. A cell path in such a program follows the
+    links of a view as well. `StagedDriver::compileModule` takes the resolver too.
+  - **Defs outside an agent:** `place_defs` of `program.vagent` moves them to the end of the
+    program's one agent, or makes the agent `$defs` of a program without one. Their bodies see only
+    each other. Two agents that share such a def are refused, as in C++.
   - **Bootstrap subset:** the seven modules this route runs use only what `subset.hpp` lists, and the
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
     `vagent check --subset`).

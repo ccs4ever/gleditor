@@ -98,6 +98,12 @@ and [docs/testing.md](docs/testing.md).
   the steps that the executor takes, and makes the terms of beliefs; it only runs for a program with
   one of those. `VagentAgentsBothCompilersTest` runs the turns of an agent from each compiler and
   compares what it keeps, believes and sends.
+- The emitter leaves what only the host can finish as notes on the rank of its context: the frames
+  of lazy values and functions (`late_code.cpp`, for both compilers) and the calls of other modules
+  (`inlang_imports.cpp`). `VagentImportTest` and `VagentImportSamplesTest` hold those calls to C++,
+  and `PolyglotAgentTest` runs every agent of its modules through each compiler.
+- `x != ("a" | "b")` is always true, since either side may hold: write `not x == ("a" | "b")`. The
+  argument `a | b` of a call that fails is tried again with `b`: give it a name first.
 - An alternative that fails takes back what it wrote: in a stage, end a def that writes along a chain
   with `if sib(n) then …`, never with a call that fails at the end and `| ()` around it.
 - `lexer`, `exprparse`, `expand`, `checker`, `expr_emitter`, `program` and `steps` are written in the

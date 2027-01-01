@@ -39,12 +39,6 @@ std::string placeOf(const zigzag::ArenaManifold &arena,
   return held ? std::string{arena.textOf(*held)} : std::string{};
 }
 
-namespace {
-
-using zigzag::CellRef;
-using zigzag::Posward;
-
-/// Takes what setPlace() wrote on @p node, if anything, into @p place.
 void readPlace(const zigzag::ArenaManifold &arena,
                const zigzag::vortex::VortexCore &core,
                const zigzag::CellRef node, SourceLocation &place) {
@@ -53,6 +47,11 @@ void readPlace(const zigzag::ArenaManifold &arena,
   const auto line = std::from_chars(text.data(), end, place.line);
   if (line.ptr != end) std::from_chars(line.ptr + 1, end, place.column);
 }
+
+namespace {
+
+using zigzag::CellRef;
+using zigzag::Posward;
 
 } // namespace
 
@@ -65,6 +64,28 @@ std::optional<Type> parseTypeString(std::string_view s) {
     auto inner = parseTypeString(s.substr(1, s.size() - 2));
     if (!inner) return std::nullopt;
     return Type{"List", {std::move(*inner)}};
+  }
+  // `(A, B) -> C`, and with a `*` after it one of several answers.
+  if (s.front() == '(') {
+    int depth = 0;
+    std::size_t close{0};
+    for (; close < s.size(); ++close)
+      if (depth += s[close] == '(' ? 1 : s[close] == ')' ? -1 : 0; depth == 0)
+        break;
+    constexpr std::string_view kArrow{") -> "};
+    if (close < s.size() && s.substr(close).starts_with(kArrow)) {
+      auto gives         = s.substr(close + kArrow.size());
+      const bool several = gives.ends_with('*');
+      if (several) gives.remove_suffix(1);
+      auto takes        = close == 1 ? std::optional{Type{}}
+                                     : parseTypeString(std::format(
+                                    "Tuple<{}>", s.substr(1, close - 1)));
+      const auto result = parseTypeString(gives);
+      if (!takes || !result) return std::nullopt;
+      takes->name = several ? kSeveralFunctionType : kFunctionType;
+      takes->arguments.push_back(several ? Type{"List", {*result}} : *result);
+      return takes;
+    }
   }
   const auto less = s.find('<');
   if (less != std::string_view::npos && s.back() == '>') {
@@ -80,9 +101,10 @@ std::optional<Type> parseTypeString(std::string_view s) {
         if (!parsedArg) return std::nullopt;
         args.push_back(std::move(*parsedArg));
         start = i + 1;
-      } else if (argsStr[i] == '<' || argsStr[i] == '[') {
+      } else if (argsStr[i] == '<' || argsStr[i] == '[' || argsStr[i] == '(') {
         depth++;
-      } else if (argsStr[i] == '>' || argsStr[i] == ']') {
+      } else if (argsStr[i] == ']' || argsStr[i] == ')' ||
+                 (argsStr[i] == '>' && argsStr[i - 1] != '-')) {
         depth--;
       }
     }
