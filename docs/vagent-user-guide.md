@@ -3116,9 +3116,9 @@ and shared declarations.
 
 The lineage engine, and every program that imports a VAgent module, compiles it with the compiler
 written in VAgent. Getting that compiler ready takes about 0.7 s in each program that compiles
-VAgent, and a module of 100 lines then takes some 8 s, so save a large one with `vortexc`: a module that `vortexc -o DIR` saved is not compiled again. The checks are still those of
-the compiler written in C++, which also compiles a source with skills, capacities, behaviors or
-contracts.
+VAgent, and a module of 100 lines then takes some 8 s, so save a large one with `vortexc`: a module
+that `vortexc -o DIR` saved is not compiled again. The checks are still those of the compiler
+written in C++, which also compiles a source with skills, capacities, behaviors or contracts.
 
 ### Command line reference
 
