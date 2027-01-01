@@ -751,7 +751,7 @@ TEST_F(FunctionValueTest, VplWritesAFunctionInBraces) {
       {Frontend::Vpl,
        "import 'lib:big' (fold '(Int Int -> Int) Int [Int] -> Int')\n"
        "fold[|; 7; ¯3 5]\n",
-       "2"},
+       "-1"},
       // Passed on, with the arguments the callee gives it.
       {Frontend::Vpl,
        "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\nn ← 4\n"

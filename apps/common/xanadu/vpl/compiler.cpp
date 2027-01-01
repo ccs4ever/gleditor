@@ -412,8 +412,8 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
       return CellValue(toD(*lVal) / r);
     }
     case TokenKind::Magnitude:
-      if (isFloat) return lower::foldedResidue(toD(*lVal), toD(*rVal));
-      return lower::foldedResidue(toI(*lVal), toI(*rVal));
+      if (isFloat) return lower::foldedResidue(toD(*rVal), toD(*lVal));
+      return lower::foldedResidue(toI(*rVal), toI(*lVal));
     case TokenKind::Ceiling:
       return isFloat ? CellValue(std::max(toD(*lVal), toD(*rVal)))
                      : CellValue(std::max(toI(*lVal), toI(*rVal)));

@@ -175,10 +175,10 @@ view with no origin cannot carry the other axis's extent. A reversed axis travel
 the box of an empty array is empty. Indices must be whole numbers on one axis, and `⍸` and `~`
 accept only 0 and 1 (cards V9–V11).
 
-**`|` and `≢` as built.** What `|` leaves of a division has the sign of the number that divides,
-keeps its fraction, and is the whole of the other number where 0 divides, as in APL: 7 and `¯3`
-leave 4, and 2 and 2.5 leave 0.5. Where a fraction is among the two and the quotient is past 2^53,
-the rest is 0, since a double has no fraction there. `≢` of one value is 1 for a number and the sum
+**`|` and `≢` as built.** `a | b` is what is left of `b` divided by `a`, as in APL: `3 | 10` is 1.
+It has the sign of `a`, keeps its fraction, and is all of `b` where `a` is 0: `7 | ¯3` is 4 and
+`2 | 2.5` is 0.5. Where a fraction is among the two and the quotient is past 2^53, the rest is 0,
+since a double has no fraction there. `≢` of one value is 1 for a number and the sum
 of its spans' lengths, in bytes, for a text (§4.4).
 
 **Programs as functions, and functions as operands.** A module's program that reads `⍺` or `⍵`

@@ -537,11 +537,8 @@ private:
       return x / y;
     }
     if (op == "|") {
-      // APL's residue: what the left leaves of the right.
-      const auto of = asBuilt("residue") ? x : y;
-      const auto by = asBuilt("residue") ? y : x;
-      if (by == 0) throw NoAnswer{"a residue of nothing"};
-      return made(of - by * std::floor(of / by));
+      // APL's residue: what the left leaves of the right, and 0 all of it.
+      return made(x == 0 ? y : y - x * std::floor(y / x));
     }
     if (op == "=") return truth(x == y);
     if (op == "≠") return truth(x != y);
@@ -1004,7 +1001,7 @@ const Language &vpl() {
       .plainer = plainer,
       .found   = vplFound(),
       .missing = vplMissing(),
-      .copied  = {"residue"},
+      .copied  = {},
       .aside   = {},
       .comment = "⍝",
   };

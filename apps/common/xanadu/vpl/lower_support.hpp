@@ -446,8 +446,9 @@ foldedResidue(const std::int64_t of, const std::int64_t by) {
 }
 
 /// One application of the scalar dyadic `verb` to two cells: arithmetic
-/// refuses non-numbers at run time, `÷` divides as doubles, `|` is the residue,
-/// `=` and `≠` compare numbers by value. Every other verb is its VM opcode.
+/// refuses non-numbers at run time, `÷` divides as doubles, `|` is what the
+/// left side leaves of the right, `=` and `≠` compare numbers by value. Every
+/// other verb is its VM opcode.
 [[nodiscard]] inline CellRef emitScalarDyadic(LowerContext &ctx, TokenKind verb,
                                               const ScalarVerb &scalar,
                                               CellRef left, CellRef right) {
@@ -458,7 +459,7 @@ foldedResidue(const std::int64_t of, const std::int64_t by) {
     assertNumeric(ctx, right, "#ARITH_RIGHT_NUMBER", message);
   }
   if (verb == TokenKind::Divide) return emitDivide(ctx, left, right);
-  if (verb == TokenKind::Magnitude) return emitResidue(ctx, left, right);
+  if (verb == TokenKind::Magnitude) return emitResidue(ctx, right, left);
   if (verb == TokenKind::Equal) return emitEquals(ctx, left, right);
   if (verb == TokenKind::NotEqual) {
     return emitUnaryOp(ctx, OpcodeKind::Not, "#NEQ",

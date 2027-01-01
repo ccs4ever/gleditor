@@ -285,7 +285,7 @@ CellRef VPLCompiler::compileVerbFunction(const TokenKind verb,
                           : quotient(as, given[0], given[1]);
       if (verb == TokenKind::Not) requireTruthValue(as, given[0]);
       if (arity == 1) return valueOf(as, *monadic, {given[0]});
-      if (verb == TokenKind::Magnitude) return residue(as, given[0], given[1]);
+      if (verb == TokenKind::Magnitude) return residue(as, given[1], given[0]);
       if (verb == TokenKind::Equal) return areEqual(as, given[0], given[1]);
       if (verb == TokenKind::NotEqual)
         return valueOf(as, OpcodeKind::Not, {areEqual(as, given[0], given[1])});
