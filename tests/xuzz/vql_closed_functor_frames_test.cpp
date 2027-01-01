@@ -448,7 +448,8 @@ TEST(VQLClosedFunctorFrameTest,
   const auto dynamicPredicate =
       h.compile("def pure walk($nodes: Stream<Cell>, $route): Stream<Cell> := "
                 "walk($nodes/$route, $route); "
-                "walk(##/+d.items, /+d.next[. = $wanted])");
+                "walk(##/+d.items, /+d.next[. = $wanted])",
+                {.initialBindings = {{"wanted", {}}}});
   ASSERT_TRUE(dynamicPredicate.success) << dynamicPredicate.errorMessage;
   EXPECT_FALSE(
       invokeDescriptors(dynamicPredicate, h.vm, h.core, "walk").empty());

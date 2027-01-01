@@ -46,12 +46,30 @@ TEST(VQLVMOnlyTest, ExecutorDefaultsToVortexAndDirectModeRefuses) {
   EXPECT_EQ(refused.error().category, QueryExecutionError::Category::Compile);
 }
 
-TEST(VQLVMOnlyTest, MissingBindingsProduceEmptyStreamsRatherThanFalseCells) {
+TEST(VQLVMOnlyTest, EmptyBindingsProduceEmptyStreamsRatherThanFalseCells) {
   Harness harness;
-  QueryExecutor executor(harness.coordinator, harness.vm);
+  QueryExecutor executor(harness.coordinator, harness.vm, {},
+                         {{"missing", {}}});
   const auto result = executor.execute("$missing>");
   ASSERT_TRUE(result) << result.error().message;
   EXPECT_TRUE(result->empty());
+}
+
+TEST(VQLVMOnlyTest, ANameThatNothingBindsIsRefusedByName) {
+  Harness harness;
+  QueryExecutor executor(harness.coordinator, harness.vm);
+  for (const auto *query :
+       {"return $nope", "$nope/d.items", "$nope>", "count($nope)",
+        "for $x in $nope return $x", "##/d.items[. = $nope]",
+        "let $x := $nope return $x", "return ($nope + 1)",
+        "def f() := $nope; f()", "##/d.items/\\($x) $nope"}) {
+    SCOPED_TRACE(query);
+    const auto refused = executor.execute(query);
+    ASSERT_FALSE(refused);
+    EXPECT_NE(refused.error().message.find("unknown name $nope"),
+              std::string::npos)
+        << refused.error().message;
+  }
 }
 
 TEST(VQLVMOnlyTest, CompiledActivationOutlivesItsAst) {

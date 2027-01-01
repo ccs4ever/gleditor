@@ -655,6 +655,9 @@ Comparisons are existential over operand streams: `A = B` is true if some pair r
 Alice and Bob can satisfy both equality and inequality with Alice. Only examining the first member
 is incorrect. Use `same_cell` when reference identity is intended.
 
+A name bound to nothing is an empty stream. A name that nothing binds is not: reading one is refused
+by name, so a misspelt name never passes for an empty answer.
+
 #### The quantifier that form hides, and the three that name it
 
 `any(domain, predicate)`, `all(domain, predicate)` and `none(domain, predicate)` evaluate a

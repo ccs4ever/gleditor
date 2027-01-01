@@ -85,11 +85,13 @@ TEST_F(PathFunctionFixture, CountInValuePositionCountsTheWalk) {
 }
 
 TEST_F(PathFunctionFixture, CountOfAnAbsentWalkIsZeroNotCellZero) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   EXPECT_EQ(countOf("count($absent)"), 0);
   EXPECT_EQ(countOf("count(##/d.absent)"), 0);
 }
 
 TEST_F(PathFunctionFixture, CountIsRunAgainOnEveryEvaluation) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   linkItems(2);
   EXPECT_EQ(countOf("count(##/d.items)"), 2);
   EXPECT_EQ(countOf("count(##/d.items)"), 2);
@@ -97,6 +99,7 @@ TEST_F(PathFunctionFixture, CountIsRunAgainOnEveryEvaluation) {
 }
 
 TEST_F(PathFunctionFixture, CountInCallPositionIsAnArgumentToAnotherFunction) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   // The inner count answers one scalar cell, which the outer count walks once.
   EXPECT_EQ(countOf("count(count($absent))"), 1);
 }
@@ -197,6 +200,7 @@ TEST_F(PathFunctionFixture, ContainsReadsNumbersAsTheirText) {
 }
 
 TEST_F(PathFunctionFixture, ContainsOfAnAbsentArgumentIsFalse) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   using zigzag::vortex::CellValue;
   for (const auto *query :
        {R"(contains($absent, "a"))", R"(contains("a", $absent))",
@@ -353,6 +357,7 @@ TEST_F(SortFixture, ACandidateWithoutAKeyFailsAndLeavesTheRankAlone) {
 }
 
 TEST_F(SortFixture, ARankPathThatMayNotBeOneSectionIsRefused) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   build({2, 1});
   const auto before = rank();
   for (const auto *query :

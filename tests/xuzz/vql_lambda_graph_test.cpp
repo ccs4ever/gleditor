@@ -436,7 +436,11 @@ TEST(VQLLambdaGraphTest,
     }
   }
 
-  const auto retry = h.compile("$items / \\($value: Int) $value");
+  CompilationOptions options;
+  options.initialBindings.emplace("items", std::vector<CellRef>{});
+  VQLCompiler compiler(h.coordinator, h.vm);
+  const auto retry =
+      compiler.compile("$items / \\($value: Int) $value", options);
   EXPECT_TRUE(retry.success) << retry.errorMessage;
 }
 

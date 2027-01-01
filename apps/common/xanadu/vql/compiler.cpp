@@ -860,7 +860,7 @@ std::optional<CellRef> VQLCompiler::compileAnchor(const AnchorNode &anchor) {
       if (!it->second) return std::nullopt;
       res = *it->second;
     } else {
-      refuseUnboundSelf(anchor.name);
+      refuseUnboundName(anchor.name);
       return std::nullopt;
     }
     break;
@@ -1076,13 +1076,17 @@ void VQLCompiler::refuseShapeCells(const std::span<const CellRef> cells,
   }
 }
 
-void VQLCompiler::refuseUnboundSelf(const std::string_view name) const {
-  if (name == "self" && !varBindings_.contains("self") &&
-      !functorBindings_.contains("self"))
+void VQLCompiler::refuseUnboundName(const std::string_view name) const {
+  const std::string key{name};
+  if (varBindings_.contains(key) || streamBindings_.contains(key) ||
+      functorBindings_.contains(key))
+    return;
+  if (name == "self")
     throw QueryRefusal(
         QueryErrorCategory::Malformed,
         "$self names the closure a lambda body is being applied as and is "
         "bound only inside a lambda body");
+  throw QueryRefusal(QueryErrorCategory::Unknown, "unknown name $" + key);
 }
 
 bool VQLCompiler::namesBareVariable(const ValueExpr &expression) {
@@ -1390,7 +1394,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
             return it->second ? std::optional{emitFirstCell(*it->second)}
                               : std::nullopt;
           }
-          refuseUnboundSelf(val);
+          refuseUnboundName(val);
           return std::nullopt;
         } else if constexpr (std::is_same_v<T,
                                             std::shared_ptr<PathExpression>>) {

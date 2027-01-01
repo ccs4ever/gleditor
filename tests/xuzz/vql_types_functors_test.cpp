@@ -166,6 +166,7 @@ TEST_F(VQLTypesFunctorsTest, UnionAndOptionalParameterTypes) {
   EXPECT_EQ(engine.execute(def + "num(true)").size(), 1u);
   EXPECT_TRUE(engine.execute(def + "num(\"seven\")").empty());
 
+  engine.setVariable("missing", std::vector<zigzag::CellRef>{});
   EXPECT_TRUE(
       engine.execute("def pure need($x: Cell) := 1; need($missing)").empty());
   EXPECT_EQ(
@@ -179,6 +180,7 @@ TEST_F(VQLTypesFunctorsTest, ReturnTypeIsAPromiseNotAFilter) {
 
   EXPECT_THROW(engine.execute("def pure bad(): Int := \"abc\"; bad()"),
                TypeContractError);
+  engine.setVariable("missing", std::vector<zigzag::CellRef>{});
   EXPECT_TRUE(
       engine.execute("def pure none(): Cell? := $missing; none()").empty());
 }

@@ -522,7 +522,7 @@ std::span<const FoundFault> vqlFound() {
                  false},
       FoundFault{"a name that nothing sets is empty",
                  "A misspelt name gives no answer and no error.",
-                 "return $nope\n", fails("unknown name")},
+                 "return $nope\n", fails("unknown name"), false},
       FoundFault{
           "% goes the other way on a dimension with a minus",
           "`-d.i%` adds after the origin, where `-d.i =>` adds before it. "

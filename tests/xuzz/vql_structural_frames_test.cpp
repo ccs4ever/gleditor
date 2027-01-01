@@ -191,8 +191,10 @@ TEST(VQLStructuralFrameTest, StreamShapePreservesOrderDuplicatesAndScope) {
   EXPECT_EQ(*result, (std::vector<CellRef>{a, b, a}));
 
   const auto after = h.run("$capture");
-  ASSERT_TRUE(after) << after.error().message;
-  EXPECT_TRUE(after->empty());
+  ASSERT_FALSE(after);
+  EXPECT_NE(after.error().message.find("unknown name $capture"),
+            std::string::npos)
+      << after.error().message;
 }
 
 TEST(VQLStructuralFrameTest, LaterDefaultsSeeEarlierParameterCaptures) {

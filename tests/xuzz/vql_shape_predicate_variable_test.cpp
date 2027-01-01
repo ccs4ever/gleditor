@@ -256,9 +256,13 @@ TEST_F(VQLShapePredicateVariableTest, FormsThePredicateBatteryOnceRefused) {
               testing::HasSubstr("'some' is not defined"));
 }
 
-TEST_F(VQLShapePredicateVariableTest, BareUnboundVariableKeepsItsTruthiness) {
-  // A bare `$x` as a predicate is a truth test first: unbound is empty and
-  // false everywhere else in VQL, and a shape test does not change that.
+TEST_F(VQLShapePredicateVariableTest, BareEmptyVariableKeepsItsTruthiness) {
+  // A bare `$x` as a predicate is a truth test first: one bound to nothing is
+  // empty and false everywhere else in VQL, and a shape test does not change
+  // that. One that nothing binds is refused, as everywhere else.
+  EXPECT_THAT(refusalOf("##/d.items[$missing]"),
+              testing::HasSubstr("unknown name $missing"));
+  engine.setVariable("missing", std::vector<CellRef>{});
   EXPECT_TRUE(run("##/d.items[$missing]").empty());
   EXPECT_TRUE(run("for $x in ##/d.items where ?$missing return $x").empty());
 }
