@@ -75,6 +75,7 @@ private:
   AnchorNode parseAnchorNode();
   PathStep parsePathStep(bool requireSlash = true);
   StepSelector parseStepSelector();
+  bool beginsRangeClamp();
   RangeClamp parseRangeClamp();
   CloneTail parseCloneTail();
   YieldMode parseYield();

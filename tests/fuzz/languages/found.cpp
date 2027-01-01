@@ -500,12 +500,12 @@ std::span<const FoundFault> vqlFound() {
                  false},
       FoundFault{"a condition that begins with a number",
                  "It is read as a place on the rank.",
-                 "##/+d.i%\"a\";\n##/+d.i[1 < 2]\n", gives("a")},
+                 "##/+d.i%\"a\";\n##/+d.i[1 < 2]\n", gives("a"), false},
       FoundFault{"a condition that begins with a signed dimension",
                  "`[d.t]` works, and so does `[not +d.t]`, but this is read as "
                  "a place on the rank.",
                  "##/+d.i%\"a\";\n##/+d.i/+d.t%\"b\";\n##/+d.i[+d.t]\n",
-                 gives("a")},
+                 gives("a"), false},
       FoundFault{"=> does not keep the context",
                  "Section 4.8.5 has the path stay where it was, and chains two "
                  "of them so. It moves to the new cell, and a test holds it to "

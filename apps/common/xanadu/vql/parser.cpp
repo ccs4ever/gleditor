@@ -905,11 +905,7 @@ PathStep Parser::parsePathStep(bool requireSlash) {
       continue;
     }
 
-    Token next         = peekToken();
-    const bool isClamp = next.is(TokenKind::IntegerLiteral) ||
-                         next.is(TokenKind::Minus) || next.is(TokenKind::Plus);
-
-    if (isClamp) {
+    if (beginsRangeClamp()) {
       clamp = parseRangeClamp();
     } else {
       consume(TokenKind::OpenBracket, "Expected '['");
@@ -1181,6 +1177,18 @@ StepSelector Parser::parseStepSelector() {
       .placement = placement,
       .creates   = std::move(creates),
   };
+}
+
+bool Parser::beginsRangeClamp() {
+  // `[2]` and `[1, -2]` are places on the stream; `[1 < 2]` and `[+d.t]` begin
+  // as they do and are conditions.
+  const Token first = peekToken();
+  Lexer ahead{lexer_};
+  const bool isSigned = first.is(TokenKind::Minus) || first.is(TokenKind::Plus);
+  const Token number  = isSigned ? ahead.nextToken() : first;
+  if (!number.is(TokenKind::IntegerLiteral)) return false;
+  const Token after = ahead.nextToken();
+  return after.is(TokenKind::CloseBracket) || after.is(TokenKind::Comma);
 }
 
 RangeClamp Parser::parseRangeClamp() {

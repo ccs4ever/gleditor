@@ -977,6 +977,27 @@ TEST(VQLParserTest, GreaterThanComparesWithAnyOperand) {
   }
 }
 
+TEST(VQLParserTest, AConditionMayBeginWithANumberOrASign) {
+  for (const auto *const source :
+       {"##/+d.i[1 < 2]", "##/+d.i[-1 < .]", "##/+d.i[+d.t]",
+        "##/+d.i[-d.t = 1]", "##/+d.i[1 + 1 = 2]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    const auto &step = std::get<PathExpression>(query.expr).steps.at(0);
+    EXPECT_EQ(step.predicates.size(), 1U);
+    EXPECT_FALSE(step.rangeClamp);
+  }
+  for (const auto *const source :
+       {"##/+d.i[1]", "##/+d.i[-1]", "##/+d.i[+1]", "##/+d.i[1, -2]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    const auto &step = std::get<PathExpression>(query.expr).steps.at(0);
+    EXPECT_TRUE(step.predicates.empty());
+    EXPECT_TRUE(step.rangeClamp);
+  }
+  EXPECT_THROW(Parser{"##/+d.i[1, d.t]"}.parseQuery(), ParseError);
+}
+
 TEST(VQLParserTest, GreaterThanStillDereferences) {
   for (const auto *const source :
        {"$c>", "$c>/+d.n", "$c>.[0, 1]", "$c>\n##/+d.i", "$c>[. = 1]"}) {
