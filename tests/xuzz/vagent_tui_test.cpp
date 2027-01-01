@@ -251,7 +251,11 @@ TEST(AgentTuiTest, QueryingPaneBeliefsAndVlogDeduction) {
   // Vlog queries against the agent arena
   tui.setPane(Pane::Querying);
   auto q1 = tui.queryVlog("at(Who, X, Y)");
-  EXPECT_FALSE(q1.empty());
+  ASSERT_EQ(q1.size(), 1U);
+  EXPECT_TRUE(q1[0].contains("scout")) << q1[0];
+  EXPECT_TRUE(q1[0].contains("12.5")) << q1[0];
+  EXPECT_EQ(tui.queryVlog("at(\"scout\", 12.5, 40.0)"),
+            std::vector<std::string>{"true."});
 
   auto qFalse = tui.queryVlog("at(\"ghost\", X, Y)");
   ASSERT_EQ(qFalse.size(), 1U);
