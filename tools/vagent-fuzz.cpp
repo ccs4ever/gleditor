@@ -107,7 +107,7 @@ bool faulty(const Verdict verdict) {
   return verdict != Verdict::Right && verdict != Verdict::Refused;
 }
 
-int show(const Options &options, const std::uint64_t seed) {
+int show(const std::uint64_t seed) {
   const auto program = programOf(seed);
   const auto report  = tryProgram(program);
   std::cout << sourceOf(program) << "// vagent run FILE" << sendsOf(program)
@@ -349,7 +349,7 @@ int main(const int argc, char *argv[]) {
     std::cerr << kUsage;
     return 2;
   }
-  if (options->show) return show(*options, *options->show);
+  if (options->show) return show(*options->show);
   if (options->files.empty()) return search(*options);
   bool found = false;
   for (const auto &file : options->files) {
