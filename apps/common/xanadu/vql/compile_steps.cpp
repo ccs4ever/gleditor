@@ -262,6 +262,13 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
         ((dimension && !dimension->dimName.starts_with('$') &&
           !dimension->creates.empty()) ||
          (function && function->name == "link" && function->args.size() >= 2));
+    // `=>` wires what it makes off its subject and stays there (spec 4.8.5),
+    // so its yield is !keep where a create's is !new.
+    const bool arrowStep = !step.capturedFunctor &&
+                           std::holds_alternative<PathMorphism>(step.selector);
+    const YieldMode yield = arrowStep && step.yieldMode == YieldMode::Default
+                                ? YieldMode::Keep
+                                : step.yieldMode;
     if (const auto *lambda =
             std::get_if<std::shared_ptr<PathLambda>>(&step.selector)) {
       if (!*lambda)
@@ -481,15 +488,15 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
 
     if (step.rangeClamp) nextStream = emitClamp(nextStream, *step.rangeClamp);
 
-    if (creationStep) {
-      if (step.yieldMode == YieldMode::Keep) {
+    if (creationStep || arrowStep) {
+      if (yield == YieldMode::Keep) {
         // Keep the incoming context while retaining the selector's writes.
-      } else if (step.yieldMode == YieldMode::Last) {
+      } else if (yield == YieldMode::Last) {
         if (!nextStream.empty()) {
           nextStream = emitClamp(nextStream, RangeClamp{.start = -1});
         }
         stream = std::move(nextStream);
-      } else if (step.yieldMode == YieldMode::Both) {
+      } else if (yield == YieldMode::Both) {
         const auto both = emitStreamClear();
         emitAppendStream(both, stepInput);
         emitAppendStream(both, nextStream);
@@ -497,7 +504,7 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       } else {
         stream = std::move(nextStream);
       }
-    } else if (step.yieldMode != YieldMode::Keep) {
+    } else if (yield != YieldMode::Keep) {
       stream = std::move(nextStream);
     }
     if (step.projectionAfter) {

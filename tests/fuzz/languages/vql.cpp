@@ -786,7 +786,7 @@ private:
       } else if (step.kind == "link") {
         const auto [dim, after] = wayOf(step.name);
         if (!after) throw NoAnswer{"a link before"};
-        Cells fresh;
+        // "Keeping the evaluation context anchored to the left-hand subject."
         for (auto *cell : at) {
           const auto &value = kid(step, 0);
           if (value.kind != "int" && value.kind != "text")
@@ -795,10 +795,7 @@ private:
           auto *added          = make(literal(value));
           tail->links[dim][1]  = added;
           added->links[dim][0] = tail;
-          fresh.push_back(added);
         }
-        // "Keeping the evaluation context anchored to the left-hand subject."
-        if (asBuilt("arrow moves on")) at = std::move(fresh);
       } else if (step.kind == "invoke") {
         if (!step.kids.empty()) throw NoAnswer{"a part too many"};
         Cells out;
@@ -1196,7 +1193,7 @@ const Language &vql() {
       .plainer = plainer,
       .found   = vqlFound(),
       .missing = vqlMissing(),
-      .copied  = {"arrow moves on"},
+      .copied  = {},
       .aside   = {},
       .comment = "//",
   };

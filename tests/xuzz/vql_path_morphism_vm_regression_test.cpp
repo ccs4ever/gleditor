@@ -102,8 +102,9 @@ TEST(VQLPathMorphismVMRegressionTest,
   h.link(owner, tag, DimVector::POS, existing);
   h.link(secondOwner, tag, DimVector::POS, secondExisting);
 
-  const auto compiled = h.compile(R"($owner/+d.tag => [ "first", "second" ])",
-                                  {{"owner", {owner, secondOwner}}});
+  const auto compiled =
+      h.compile(R"($owner/+d.tag => [ "first", "second" ]!new)",
+                {{"owner", {owner, secondOwner}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_EQ(h.arena.linked(owner, tag, DimVector::POS), existing);
   EXPECT_FALSE(h.arena.linked(existing, tag, DimVector::POS));
@@ -144,14 +145,51 @@ TEST(VQLPathMorphismVMRegressionTest,
   EXPECT_EQ(h.arena.linked(secondRun[2], tag, DimVector::POS), secondRun[3]);
 }
 
+// Spec 4.8.5: the context stays on the subject, so a chain wires each edge off
+// it. A yield says otherwise, as it does after `%`.
+TEST(VQLPathMorphismVMRegressionTest, AnArrowStaysOnItsSubjectUnlessItSaysNot) {
+  const auto run = [](const std::string &tail) {
+    Harness h;
+    const CellRef owner = h.cell("owner");
+    const CellRef other = h.cell("other");
+    std::vector<std::string> out;
+    for (const CellRef cell : h.run(h.compile(
+             "$owner" + tail, {{"owner", {owner}}, {"other", {other}}})))
+      out.push_back(std::string{h.arena.textOf(cell)});
+    // Where the last edge went, d.b being the dimension it is on.
+    for (const CellRef cell : {owner, other})
+      if (const auto to =
+              h.arena.linked(cell, h.dimension("d.b"), DimVector::POS))
+        out.push_back(std::string{h.arena.textOf(cell)} + ">" +
+                      std::string{h.arena.textOf(*to)});
+    return out;
+  };
+  using Texts = std::vector<std::string>;
+  EXPECT_EQ(run("/+d.a => \"x\""), (Texts{"owner"}));
+  EXPECT_EQ(run("/+d.a => [ \"x\", \"y\" ]"), (Texts{"owner"}));
+  EXPECT_EQ(run("/+d.a => \"x\"/+d.b => \"y\""), (Texts{"owner", "owner>y"}));
+  // A path on the right runs to its own end, so a chain past one needs the
+  // brackets.
+  EXPECT_EQ(run("/+d.a => [ $other ]/+d.b => \"y\""),
+            (Texts{"owner", "owner>y"}));
+  EXPECT_EQ(run("/+d.a => $other/+d.b => \"y\""), (Texts{"owner", "other>y"}));
+  EXPECT_EQ(run("/+d.a => $other!new/+d.b => \"y\""),
+            (Texts{"other", "other>y"}));
+  EXPECT_EQ(run("/+d.a => \"x\"!"), (Texts{"owner"}));
+  EXPECT_EQ(run("/+d.a => [ \"x\", \"y\" ]!new"), (Texts{"x", "y"}));
+  EXPECT_EQ(run("/+d.a => [ \"x\", \"y\" ]!last"), (Texts{"y"}));
+  EXPECT_EQ(run("/+d.a => [ \"x\", \"y\" ]!both"), (Texts{"owner", "x", "y"}));
+}
+
 TEST(VQLPathMorphismVMRegressionTest,
      EmptyRuntimeTargetSkipsOnlyThatTargetAndClearsOnRerun) {
   Harness h;
   const DimRef tag    = h.dimension("d.tag");
   const CellRef owner = h.cell("owner");
 
-  const auto compiled = h.compile(
-      R"($owner/+d.tag => [ ./+d.missing, "later" ])", {{"owner", {owner}}});
+  const auto compiled =
+      h.compile(R"($owner/+d.tag => [ ./+d.missing, "later" ]!new)",
+                {{"owner", {owner}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_FALSE(h.arena.linked(owner, tag, DimVector::POS));
 
@@ -187,8 +225,8 @@ TEST(VQLPathMorphismVMRegressionTest,
   const CellRef existing = h.cell("existing");
   h.link(owner, tag, DimVector::NEG, existing);
 
-  const auto compiled = h.compile(R"($owner/-d.tag => [ "first", "second" ])",
-                                  {{"owner", {owner}}});
+  const auto compiled = h.compile(
+      R"($owner/-d.tag => [ "first", "second" ]!new)", {{"owner", {owner}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_FALSE(h.arena.linked(existing, tag, DimVector::NEG));
 
@@ -255,7 +293,7 @@ TEST(VQLPathMorphismVMRegressionTest,
 TEST(VQLPathMorphismVMRegressionTest,
      HostAndMeshExecuteDimensionMorphismSource) {
   constexpr std::string_view hostSource =
-      R"(##/+d.host-morphism => [ "host first", "host second" ])";
+      R"(##/+d.host-morphism => [ "host first", "host second" ]!new)";
   zigzag::vortex::VortexHost host;
   const auto hosted = host.executeVQLChecked(hostSource);
   ASSERT_TRUE(hosted) << hosted.error().message;
@@ -306,7 +344,7 @@ TEST(VQLPathMorphismVMRegressionTest,
   const DimRef bob       = h.dimension("d.note@bob");
 
   const auto perspective =
-      h.compile(R"(weave { @alice: $owner/+d.note => [ "Alice note" ] })",
+      h.compile(R"(weave { @alice: $owner/+d.note => [ "Alice note" ]!new })",
                 {{"owner", {owner}}});
   ASSERT_TRUE(perspective.success) << perspective.errorMessage;
   EXPECT_FALSE(h.arena.linked(owner, alice, DimVector::POS));
@@ -320,7 +358,7 @@ TEST(VQLPathMorphismVMRegressionTest,
   EXPECT_FALSE(h.arena.linked(owner, bob, DimVector::POS));
 
   const auto existingTarget =
-      h.compile(R"($owner/+d.parent => $target)",
+      h.compile(R"($owner/+d.parent => $target!new)",
                 {{"owner", {owner}}, {"target", {target}}});
   ASSERT_TRUE(existingTarget.success) << existingTarget.errorMessage;
   EXPECT_FALSE(h.arena.linked(owner, h.dimension("d.parent"), DimVector::POS));

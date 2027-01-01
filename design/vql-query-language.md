@@ -1076,6 +1076,13 @@ context anchored to the left-hand subject**:
 |                                         | `$cell => $target`   | `$theme => $default_theme`               | `$theme><$target`                                            | Stays on `$theme`   | Joins `$cell` to `$target` on a `d.clone` rank (leftmost is master, §4.6).               |
 |                                         | `$cell => list(...)` | `$parent => list($c1, $c2, $c3)`         | `$parent/link(+d.1, $c1/link(+d.step, $c2...))`              | Stays on `$parent`  | Links an ordered sequence of existing cells off `$parent` along primary rank.            |
 
+`!keep` is only the default here. The yields of a create (§4.5) are written after the right-hand side
+and hand on what was made instead: `$video/+d.tag => "video/mp4"!new/+d.note => "main"` puts the
+note on the tag. `!last` and `!both` work the same way.
+
+A path on the right-hand side runs to its own end: in `$a/+d.x => $b/+d.y => 1` the second morphism
+starts from `$b`. Brackets end it, so `$a/+d.x => [ $b ]/+d.y => 1` wires both off `$a`.
+
 ##### Disambiguating Keys from Dimensions: Strong Literals via Quotes
 
 A foundational architectural requirement in zzstructures is distinguishing **topological

@@ -508,10 +508,9 @@ std::span<const FoundFault> vqlFound() {
                  gives("a"), false},
       FoundFault{"=> does not keep the context",
                  "Section 4.8.5 has the path stay where it was, and chains two "
-                 "of them so. It moves to the new cell, and a test holds it to "
-                 "that, so the design or the code is wrong.",
+                 "of them so. It moved to the new cell.",
                  "##/+d.i%\"a\";\n##/+d.i/+d.n => 1/+d.m => 2;\n##/+d.i/+d.m\n",
-                 gives("2")},
+                 gives("2"), false},
       FoundFault{"a bare number after % is a text",
                  "`%3` compares as a number, but adding to it does not work.",
                  "##/+d.i%3;\nfor $x in ##/+d.i return ($x + 1)\n", gives("4"),

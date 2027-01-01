@@ -446,7 +446,7 @@ TEST(VQLEngineTest, SproutMorphism) {
   zigzag::CellRef root = arena.makeCell("Root");
   engine.setVariable("r", root);
 
-  auto sprouts = engine.execute("$r/=> [ \"Alpha\", \"Beta\" ]");
+  auto sprouts = engine.execute("$r/=> [ \"Alpha\", \"Beta\" ]!new");
   ASSERT_EQ(sprouts.size(), 2u);
   EXPECT_EQ(arena.textOf(sprouts[0]), "Alpha");
   EXPECT_EQ(arena.textOf(sprouts[1]), "Beta");
