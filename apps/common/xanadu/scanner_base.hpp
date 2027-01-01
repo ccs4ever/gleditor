@@ -117,6 +117,8 @@ public:
     }
   }
 
+  /// What a backslash and @p letter stand for in quoted text.
+  [[nodiscard]] static char unescaped(char letter) noexcept;
   /// What follows an opening quote, up to the closing one. With
   /// @p unicodeEscapes, `\uXXXX` is the character of that number, and one that
   /// is no character is refused; without, `\u` is a `u`.

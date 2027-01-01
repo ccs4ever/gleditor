@@ -9,6 +9,25 @@
 
 namespace xanadu {
 
+char ScannerBase::unescaped(const char letter) noexcept {
+  switch (letter) {
+  case 'n':
+    return '\n';
+  case 't':
+    return '\t';
+  case 'r':
+    return '\r';
+  case 'b':
+    return '\b';
+  case 'f':
+    return '\f';
+  case '0':
+    return '\0';
+  default:
+    return letter;
+  }
+}
+
 std::string utf8(const char32_t c) {
   const auto byte = [](const char32_t bits) { return static_cast<char>(bits); };
   if (c < 0x80) return {byte(c)};
@@ -48,51 +67,16 @@ ScannedString ScannerBase::scanQuotedString(const char quoteChar,
       if (pos_ >= source_.size()) {
         break;
       }
-      char esc = advanceChar().value();
-      switch (esc) {
-      case '"':
-        value += '"';
-        break;
-      case '\'':
-        value += '\'';
-        break;
-      case '\\':
-        value += '\\';
-        break;
-      case 'n':
-        value += '\n';
-        break;
-      case 't':
-        value += '\t';
-        break;
-      case 'r':
-        value += '\r';
-        break;
-      case 'b':
-        value += '\b';
-        break;
-      case 'f':
-        value += '\f';
-        break;
-      case '0':
-        value += '\0';
-        break;
-      case 'u':
-        if (!unicodeEscapes) {
-          value += esc;
-        } else if (const auto named = scanUnicodeEscape()) {
-          value += utf8(*named);
-        } else {
-          return ScannedString{.success = false,
-                               .value   = {},
-                               .text =
-                                   source_.substr(startPos, pos_ - startPos),
-                               .errorMessage = std::string{badUnicodeEscape}};
-        }
-        break;
-      default:
-        value += esc;
-        break;
+      const char esc = advanceChar().value();
+      if (esc != 'u' || !unicodeEscapes) {
+        value += unescaped(esc);
+      } else if (const auto named = scanUnicodeEscape()) {
+        value += utf8(*named);
+      } else {
+        return ScannedString{.success = false,
+                             .value   = {},
+                             .text = source_.substr(startPos, pos_ - startPos),
+                             .errorMessage = std::string{badUnicodeEscape}};
       }
     } else {
       value += c;

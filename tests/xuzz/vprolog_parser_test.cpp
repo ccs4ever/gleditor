@@ -55,6 +55,37 @@ TEST(VPrologParserTest, LexerNumbersAndStrings) {
   EXPECT_EQ(tokens[4].stringValue, "quoted string");
 }
 
+TEST(VPrologParserTest, TwoQuotesStandForOneInsideQuotes) {
+  for (const auto &[source, value] :
+       {std::pair{"'don''t'", "don't"}, std::pair{"''''", "'"},
+        std::pair{R"("say ""so""")", R"(say "so")"},
+        std::pair{R"('a"b')", R"(a"b)"}, std::pair{"''", ""}}) {
+    const auto tokens = Lexer(source).tokenizeAll();
+    ASSERT_EQ(tokens.size(), 2U) << source;
+    EXPECT_EQ(tokens[0].stringValue, value) << source;
+    EXPECT_EQ(tokens[0].text, source);
+  }
+  EXPECT_THROW((void)Parser("'don''t.").parseTerm(), ParseError);
+  // A quoted name right before its arguments is still a functor.
+  EXPECT_NE(Parser("'it''s'(1)").parseTerm().asCompound(), nullptr);
+}
+
+TEST(VPrologParserTest, ACharacterCodeIsItsNumber) {
+  for (const auto &[source, code] :
+       {std::pair{"0'a", 97}, std::pair{"0' ", 32}, std::pair{"0'''", 39},
+        std::pair{"0'\"", 34}, std::pair{R"(0'\n)", 10},
+        std::pair{R"(0'\\)", 92}, std::pair{"0'\u00e9", 0xE9},
+        std::pair{"0'\u20ac", 0x20AC}, std::pair{"0'\U0001F600", 0x1F600}}) {
+    const auto tokens = Lexer(source).tokenizeAll();
+    ASSERT_EQ(tokens.size(), 2U) << source;
+    EXPECT_EQ(tokens[0].kind, TokenKind::IntegerLiteral) << source;
+    EXPECT_EQ(tokens[0].intValue, code) << source;
+  }
+  EXPECT_EQ(Parser("-0'a").parseTerm().asNumber()->asInt(), -97);
+  for (const auto *const source : {"0'", "0''", "0'\xff", "0'\xc3("})
+    EXPECT_THROW((void)Parser(source).parseTerm(), ParseError) << source;
+}
+
 // An xfx operator takes neither side of its own priority, xfy and yfx take one,
 // and a term in brackets fits anywhere.
 TEST(VPrologParserTest, AnOperatorTakesOnlyTheSidesItsTypeAllows) {

@@ -4,7 +4,9 @@
  */
 #include "common/xanadu/vprolog/lexer.hpp"
 
+#include <bit>
 #include <cctype>
+#include <cstdint>
 #include <limits>
 
 #include "common/xanadu/shape_literal.hpp"
@@ -461,35 +463,7 @@ Token Lexer::nextToken() {
     break;
   }
 
-  // Quoted atom: '...'
-  if (c == '\'') {
-    auto strRes = scanQuotedString('\'');
-    if (!strRes.success) {
-      return Token{.kind        = TokenKind::Error,
-                   .text        = strRes.text,
-                   .loc         = startLoc,
-                   .stringValue = strRes.errorMessage};
-    }
-    return Token{.kind        = TokenKind::Atom,
-                 .text        = strRes.text,
-                 .loc         = startLoc,
-                 .stringValue = std::move(strRes.value)};
-  }
-
-  // Double quoted string: "..."
-  if (c == '"') {
-    auto strRes = scanQuotedString('"');
-    if (!strRes.success) {
-      return Token{.kind        = TokenKind::Error,
-                   .text        = strRes.text,
-                   .loc         = startLoc,
-                   .stringValue = strRes.errorMessage};
-    }
-    return Token{.kind        = TokenKind::StringLiteral,
-                 .text        = strRes.text,
-                 .loc         = startLoc,
-                 .stringValue = std::move(strRes.value)};
-  }
+  if (c == '\'' || c == '"') return scanQuoted(c, startLoc);
 
   // Cell reference literal: '#' then decimal digits. Prolog gives '#' no
   // meaning of its own (it is neither an operator nor a comment character in
@@ -519,6 +493,9 @@ Token Lexer::nextToken() {
                  .loc      = startLoc,
                  .intValue = cell};
   }
+
+  // Character code: 0'a is the number 97.
+  if (c == '0' && match('\'')) return scanCharacterCode(startLoc);
 
   // Numbers
   if (std::isdigit(static_cast<unsigned char>(c))) {
@@ -552,6 +529,70 @@ Token Lexer::nextToken() {
                .text        = source_.substr(startPos, 1),
                .loc         = startLoc,
                .stringValue = "Unexpected character"};
+}
+
+Token Lexer::scanQuoted(const char quote, const SourceLocation startLoc) {
+  std::string value;
+  while (true) {
+    auto part       = scanQuotedString(quote);
+    const auto text = source_.substr(startLoc.offset, pos_ - startLoc.offset);
+    if (!part.success)
+      return Token{.kind        = TokenKind::Error,
+                   .text        = text,
+                   .loc         = startLoc,
+                   .stringValue = std::move(part.errorMessage)};
+    value += part.value;
+    // Two quotes stand for one inside quotes: what follows is more of it.
+    if (!match(quote))
+      return Token{.kind        = quote == '"' ? TokenKind::StringLiteral
+                                               : TokenKind::Atom,
+                   .text        = text,
+                   .loc         = startLoc,
+                   .stringValue = std::move(value)};
+    value += quote;
+  }
+}
+
+Token Lexer::scanCharacterCode(const SourceLocation startLoc) {
+  const auto token = [&](const TokenKind kind) {
+    return Token{.kind = kind,
+                 .text =
+                     source_.substr(startLoc.offset, pos_ - startLoc.offset),
+                 .loc = startLoc};
+  };
+  const auto refuse = [&](const std::string_view why) {
+    auto refused        = token(TokenKind::Error);
+    refused.stringValue = why;
+    return refused;
+  };
+  const auto first = advanceChar();
+  if (!first) return refuse("Expected a character after 0'");
+  auto code = static_cast<std::uint32_t>(static_cast<unsigned char>(*first));
+  if (*first == '\\') {
+    const auto letter = advanceChar();
+    if (!letter) return refuse("Expected a character after 0'\\");
+    code = static_cast<unsigned char>(unescaped(*letter));
+  } else if (*first == '\'') {
+    // As inside quotes, the quote is written twice.
+    if (!match('\'')) return refuse("The code of a quote is written 0'''");
+  } else if (code >= 0x80) {
+    // The lead byte's high ones count the bytes of a UTF-8 character.
+    const auto length = static_cast<std::size_t>(
+        std::countl_one(static_cast<unsigned char>(code)));
+    if (length < 2 || length > 4)
+      return refuse("Expected a character after 0'");
+    code &= 0x7FU >> length;
+    for (std::size_t i = 1; i < length; ++i) {
+      const auto next = advanceChar();
+      const auto byte = static_cast<unsigned char>(next.value_or('\0'));
+      if (std::countl_one(byte) != 1)
+        return refuse("Expected a character after 0'");
+      code = (code << 6U) | (byte & 0x3FU);
+    }
+  }
+  auto number     = token(TokenKind::IntegerLiteral);
+  number.intValue = code;
+  return number;
 }
 
 Token Lexer::scanIdentifierOrKeyword() {
