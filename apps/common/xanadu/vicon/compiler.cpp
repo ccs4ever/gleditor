@@ -1584,6 +1584,9 @@ Compiler::compile(const Program &program) {
   // Register signatures first so calls (forward or recursive) can jump
   // through the indirection cell before its value is patched.
   for (const auto &decl : program.procedures) {
+    if (procTargets_.contains(decl.name))
+      return fail(CompileError::UnexpectedToken,
+                  "procedure " + decl.name + " is defined twice", decl.loc);
     procTargets_[decl.name] = mintOp(OpcodeKind::Nop, "VICON_PROC_ENTRY");
     procParams_[decl.name]  = decl.params;
     auto &calls             = procCalls_[decl.name];
