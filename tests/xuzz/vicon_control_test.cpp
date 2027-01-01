@@ -53,6 +53,19 @@ TEST(ViconControlTest, AnAssignmentStaysAndAReversibleOneDoesNot) {
             (Results{"1", "2", "3"}));
 }
 
+TEST(ViconControlTest, TheLastOfSeveralAssignmentsStays) {
+  EXPECT_EQ(run("every x := 0 | 0 | 1 do v := x\nv"), Results{"1"});
+  EXPECT_EQ(run("every x := 3 | 2 | 1 | 0 do v := x\nv"), Results{"0"});
+  EXPECT_EQ(run("n := 0\nevery x := (1 | 2 | 3) + (10 | 20) do n := n + x\nn"),
+            Results{"102"});
+}
+
+TEST(ViconControlTest, AGlobalKeepsTheValueThatADelayedOneCameTo) {
+  EXPECT_EQ(run("global g := 0\nprocedure p(a, b) g := b; 0 to b - 1 end\n"
+                "p(0, delay 0)\ng"),
+            Results{"0"});
+}
+
 TEST(ViconControlTest, AnAssignmentToAGlobalStaysToo) {
   EXPECT_EQ(run("global g := 1\nprocedure up() g := g + 1 end\n"
                 "every 1 to 3 do up()\ng"),

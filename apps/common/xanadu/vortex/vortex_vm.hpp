@@ -1865,7 +1865,7 @@ private:
   void keepStanding(const ChoicePoint &choice, std::size_t depth);
   /// After it: does those writes again.
   void redoStanding(std::size_t tail, std::size_t depth);
-  /// After a cut: leaves each cell its latest write.
+  /// After a cut or a redo: leaves each cell its latest write.
   void mergeStanding();
   /// The ops minted while a choice point was open, in mint order: a run mints
   /// the trampolines its calls enter through. Backtracking that releases one

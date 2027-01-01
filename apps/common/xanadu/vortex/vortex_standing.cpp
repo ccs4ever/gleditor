@@ -24,6 +24,31 @@
 
 namespace zigzag::vortex {
 
+namespace {
+
+/// The cell of the scalar that the lazy value @p cell came to, if it did.
+std::optional<CellRef> settledScalar(const VortexVM &vm, VortexCore &core,
+                                     const CellRef cell) {
+  const auto lazy = vm.lazyCell(cell);
+  if (!lazy || !lazy->done()) return std::nullopt;
+  const auto memo = vm.lazyMemo(*lazy);
+  if (memo.size() != 1) return std::nullopt;
+  const CellRef value = vm.heldValue(memo.front());
+  if (vm.lazyCell(value)) return settledScalar(vm, core, value);
+  const auto &arena = core.arena();
+  const CellRef master =
+      arena.cloneMaster(value, core.dims().clone).value_or(value);
+  if (core.vlog().isNil(master) || master == core.emptyListCell() ||
+      arena.linked(master, core.dims().grab, DimVector::POS))
+    return std::nullopt;
+  const auto held = core.render(master);
+  return held && !std::holds_alternative<CellReference>(*held)
+             ? std::optional{master}
+             : std::nullopt;
+}
+
+} // namespace
+
 void VortexVM::noteStanding(const CellRef cell) {
   if (choiceStack_.empty()) {
     standing_.clear();
@@ -60,6 +85,15 @@ void VortexVM::keepStanding(const ChoicePoint &choice,
     if (named == nullptr || write.floor > depth || madeSince(write.cell) ||
         !madeSince(named->cell))
       continue;
+    // A variable holds a scalar as its own content. One that a lazy value came
+    // to is made that here, as what reads a variable would take the cell of a
+    // plain scalar for a cell the program means.
+    if (const auto scalar = settledScalar(*this, core_, named->cell)) {
+      write.origin      = core_.originOf(*scalar).value_or(*scalar);
+      write.originEpoch = core_.arena().epochOfCell(*write.origin);
+      write.value       = core_.render(*scalar).value_or(CellValue{Absent{}});
+      continue;
+    }
     write.cells = std::make_shared<KeptCells>();
     auto kept = keepHeld(*this, core_, named->cell, choice.mark, *write.cells);
     if (kept.empty()) {
@@ -101,7 +135,9 @@ void VortexVM::redoStanding(const std::size_t tail, const std::size_t depth) {
     if (write.origin && there(*write.origin, write.originEpoch))
       core_.setOrigin(write.cell, *write.origin);
   }
-  if (choiceStack_.empty()) standing_.clear();
+  // The choice point below holds them too, where it may have some of the same
+  // cells from before: each is to be there once.
+  mergeStanding();
 }
 
 void VortexVM::mergeStanding() {
