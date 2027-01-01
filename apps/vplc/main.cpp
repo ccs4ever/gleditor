@@ -4,9 +4,9 @@
  *
  * Compiles VPL array expressions into Vortex bytecode on an ArenaManifold or
  * Store. Supports executable store targets (home/d.spin ending in Halt) and
- * module store targets (one module on home/d.stdlib whose View export is the
- * result; vortex-module-abi.md §11.2), as well as AST dumps and disassembled
- * opcode listings.
+ * module store targets (one module on home/d.stdlib that exports every name the
+ * program sets, and its result; vortex-module-abi.md §11.2), as well as AST
+ * dumps and disassembled opcode listings.
  */
 #include <argparse/argparse.hpp>
 #include <filesystem>
@@ -55,7 +55,8 @@ int main(int argc, char *argv[]) {
       .default_value(std::string(""));
 
   program.add_argument("--view")
-      .help("The name the module exports the result's View under")
+      .help("The name the module exports the value the program ends with "
+            "under; every name the program sets is exported as itself")
       .default_value(std::string("main"));
 
   program.add_argument("--dump-ast")
@@ -132,8 +133,9 @@ int main(int argc, char *argv[]) {
 
   const auto outPath    = program.get<std::string>("--output");
   const auto modulePath = program.get<std::string>("--module");
-  auto permascroll      = std::make_shared<xanadu::UserPermascroll>();
-  xanadu::Store store(permascroll);
+  // The author's own, so that the saved store has its text when another program
+  // reads it.
+  xanadu::Store store(xanadu::PermascrollRegistry::instance().defaultUser());
   // A module's code names home, which promotion keeps only as the store's
   // own home, so a module bound for a store compiles over that store.
   std::optional<zigzag::Manifold> fold;
@@ -182,6 +184,9 @@ int main(int argc, char *argv[]) {
     std::cerr << "Compilation failed: " << *unplaced << "\n";
     return 1;
   }
+
+  for (const auto &[name, why] : result.leftOut)
+    std::cerr << "Not exported: " << name << ": " << why << "\n";
 
   if (program.get<bool>("--dump-asm")) {
     std::cout << result.disassembly << "\n";

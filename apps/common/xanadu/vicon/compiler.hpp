@@ -125,9 +125,12 @@ public:
     return this;
   }
   /// compile() also emits the export stubs of module ABI §11.4 and records
-  /// the op enumeration, for moduleOf().
-  Compiler *withExports(const bool exports = true) noexcept {
-    exports_ = exports;
+  /// the op enumeration, for moduleOf(). A module's code runs in its caller's
+  /// variable scope, so @p scope, the module's path, goes before the name of
+  /// each of its variables, which neither side then takes for its own.
+  Compiler *withExports(std::string scope = {}) {
+    exports_ = true;
+    scope_   = std::move(scope);
     return this;
   }
 
@@ -243,6 +246,37 @@ private:
   emitFunctionValue(const std::string &name,
                     const zigzag::vortex::abi::SignatureType *expected,
                     SourceLocation loc);
+  /// The variable @p name stands for here, as its Bind and Resolve name it.
+  [[nodiscard]] std::string variableName(const std::string &name) const;
+  /// The parameter @p name of @p procedure, named the same way. It is that
+  /// procedure's alone: one it calls may have a parameter of the name too.
+  [[nodiscard]] std::string parameterName(const std::string &procedure,
+                                          const std::string &name) const;
+  /// Whether @p name is a parameter of the procedure whose code this is.
+  [[nodiscard]] bool isParameter(const std::string &name) const;
+  /// Whether @p name is a `global` here, and no parameter.
+  [[nodiscard]] bool isGlobal(const std::string &name) const;
+  /// Whether @p name is a global here whose initial value may still have to be
+  /// worked out.
+  [[nodiscard]] bool startsLater(const std::string &name) const;
+  /// @p next, after an op that gives the global @p name its first value if it
+  /// has none yet; @p next alone for any other name.
+  zigzag::CellRef emitEnsured(const std::string &name, zigzag::CellRef next);
+  /// The op of emitEnsured(), to be linked to what follows it.
+  std::optional<zigzag::CellRef> ensuringCall(const std::string &name);
+  /// Emits the procedure of the global @p decl: it gives the global its first
+  /// value unless it has one, and answers what it holds.
+  std::expected<void, CompileFailure> emitGlobal(const GlobalDecl &decl);
+  /// @p next, after the global @p name was assigned: its first value is not
+  /// wanted any more.
+  zigzag::CellRef emitSettled(const std::string &name, zigzag::CellRef next);
+  /// Why @p program's globals cannot be what they say, if so.
+  [[nodiscard]] std::expected<void, CompileFailure>
+  checkGlobals(const Program &program) const;
+  /// Why a procedure of @p program could not run without its statements, which
+  /// an import does not run: it reads a variable only they set.
+  [[nodiscard]] std::expected<void, CompileFailure>
+  checkStandsAlone(const Program &program) const;
   /// Whether @p name written alone is a function and no variable.
   [[nodiscard]] bool namesFunction(const std::string &name) const;
   /// emitDeliver for the value a call answered, which may be a term or lazy:
@@ -289,6 +323,13 @@ private:
   /// Inside a delayed expression, the cell its name @p name is held in.
   [[nodiscard]] std::optional<zigzag::CellRef>
   delayedName(const std::string &name) const;
+  /// The cell that holds the variable @p name itself, where one does: a name of
+  /// the delayed expression being emitted, or a global.
+  [[nodiscard]] std::optional<zigzag::CellRef>
+  heldName(const std::string &name) const;
+  /// Gives the variable that @p held holds the value in @p value.
+  zigzag::CellRef emitHeldSet(zigzag::CellRef held, zigzag::CellRef value,
+                              zigzag::CellRef next);
   /// Closes the frames of every `delay` once each procedure is emitted: a
   /// frame saves the cells of the procedures its expression can reach.
   std::expected<void, CompileFailure> finishDelays();
@@ -368,6 +409,20 @@ private:
   std::vector<LoopContext> loopStack_;
   std::optional<zigzag::CellRef> scanSubject_;
   bool exports_{false};
+  /// What goes before the name of each variable of a module.
+  std::string scope_;
+  /// name -> its `global` declaration; the program owns them.
+  std::unordered_map<std::string, const GlobalDecl *> globals_;
+  /// Where a global is kept: its value and, if it has an initial one, whether
+  /// it was given any yet.
+  struct GlobalCells {
+    zigzag::CellRef value;
+    zigzag::CellRef given;
+  };
+  std::unordered_map<std::string, GlobalCells> globalCells_;
+  /// The procedure whose parameters are in scope, where they hide any other
+  /// variable of the name.
+  std::optional<std::string> parametersOf_;
   /// Every op mintOp() made since compile() began, for the op enumeration.
   std::vector<zigzag::CellRef> minted_;
   std::optional<Plumbing> plumbing_;

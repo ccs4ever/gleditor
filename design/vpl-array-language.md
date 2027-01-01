@@ -182,6 +182,14 @@ parameters. They are applied as an imported verb is (`⍺⍺ ⍵`, `⍺ ⍺⍺ �
 between the brackets of a call is that verb as a function, `fold[+; 0; v]`, and brackets after a
 single value call the function it holds. The rest is in `vortex-module-abi-extensions.md` §9.3.
 
+**A file as a module.** Every name a file sets is an export: `inc ← {⍵ + 1}` is a function another
+file calls, and `base ← 40` a value it reads. A last line that sets no name is exported too, as
+`main`. Each export is made of the lines it reads and no others, so importing a file runs nothing,
+and using one name runs only what gives that one its value. A name set twice is what the file leaves
+in it. A function in braces takes its `⍵`, and `⍺` where it reads one, after any `⍺⍺` and `⍵⍵`. A
+name that holds a dimension has no cells to give, so it stays the file's own, and an import of it
+says so.
+
 **Functions in braces.** `{⍵ + n}` is a function of `⍵`, and one that reads `⍺` takes two arguments,
 `{⍺ - ⍵}`. It is a value and a verb: `f ← {⍵ + n}`, `f[1]`, `{⍵ + n} 1`, `10 {⍺ - ⍵} 4`,
 `{⍵ × ⍵}¨ v`, `{⍺ + ⍵}/ v`, `a ∘.{⍺ × ⍵} b`, `map[{⍵ + n}; v]`, and the answer of a module. It holds

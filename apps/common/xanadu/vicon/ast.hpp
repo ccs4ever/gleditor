@@ -191,6 +191,20 @@ struct ProcDecl {
   SourceLocation loc{};
 };
 
+/// One name of a `global name := e, ...` at top level: a variable of the whole
+/// file, which e gives its value the first time something reads it.
+struct GlobalDecl {
+  std::string name;
+  ExprPtr initial; ///< null for a name declared alone
+  SourceLocation loc{};
+};
+
+/// The name of the procedure that reads the global @p name, and of the
+/// variable that holds it: no program can write either.
+inline std::string globalReader(const std::string &name) {
+  return "global " + name;
+}
+
 struct Expr {
   std::variant<ELiteral, EIdent, EKeyword, EUnary, EBinary, EAlternation, ETo,
                ELimit, ECall, ESubscript, ESlice, ESequence, EIf, EWhile,
@@ -216,6 +230,7 @@ struct ImportDecl {
 
 struct Program {
   std::vector<ImportDecl> imports;
+  std::vector<GlobalDecl> globals;
   std::vector<ProcDecl> procedures;
   std::vector<ExprPtr> statements; ///< top-level (initial/main) statements
 };

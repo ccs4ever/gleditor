@@ -236,6 +236,14 @@ CompilationResult VQLCompiler::compile(const QueryExpression &query,
         !dims)
       return failCompilation(
           QueryRefusal(QueryErrorCategory::Unsupported, dims.error().message));
+  // A module that exports no `main` is its defs.
+  if (options.module && !options.module->entry &&
+      !query.body.statements.empty()) {
+    auto definitions = query;
+    definitions.body = {};
+    definitions.expr = {};
+    return compile(definitions, options);
+  }
   try {
     return compileOnce(query, options, false);
   } catch (const ViewsMetLater &) {

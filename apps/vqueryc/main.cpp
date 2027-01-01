@@ -57,7 +57,8 @@ int main(int argc, char *argv[]) {
       .default_value(std::string(""));
 
   program.add_argument("--export")
-      .help("A def the module exports; repeat for several")
+      .help("A def the module exports; repeat for several. Without it, or "
+            "--export-main, the module exports every def it can")
       .default_value(std::vector<std::string>{})
       .append();
 
@@ -123,8 +124,10 @@ int main(int argc, char *argv[]) {
   // Parse AST
   xanadu::vql::QueryExpression ast;
   try {
-    xanadu::vql::Parser parser(queryText);
-    ast = parser.parseQuery();
+    // A module needs no query beside its defs.
+    ast = program.get<std::string>("--module").empty()
+              ? xanadu::vql::Parser(std::string_view{queryText}).parseQuery()
+              : xanadu::vql::parseFile(queryText);
   } catch (const xanadu::vql::ParseError &err) {
     std::cerr << "Parse error: " << err.what() << "\n";
     return 1;
@@ -136,8 +139,9 @@ int main(int argc, char *argv[]) {
 
   const auto outPath    = program.get<std::string>("--output");
   const auto modulePath = program.get<std::string>("--module");
-  auto permascroll      = std::make_shared<xanadu::UserPermascroll>();
-  xanadu::Store store(permascroll);
+  // The author's own, so that the saved store has its text when another program
+  // reads it.
+  xanadu::Store store(xanadu::PermascrollRegistry::instance().defaultUser());
   // A module's code names home, which promotion keeps only as the store's
   // own home, so a module bound for a store compiles over that store.
   std::optional<zigzag::Manifold> fold;
@@ -172,13 +176,22 @@ int main(int argc, char *argv[]) {
         .entry       = program.get<bool>("--export-main")};
   options.optimize = program.get<bool>("--optimize");
 
-  auto result = compiler.compile(ast, options);
+  const bool every = options.module && options.module->definitions.empty() &&
+                     !options.module->entry;
+  auto [result, leftOut] =
+      every ? xanadu::vql::compileDefinitions(compiler, ast, modulePath, "1",
+                                              options)
+            : xanadu::vql::DefinitionsModule{
+                  .compiled = compiler.compile(ast, options), .leftOut = {}};
   if (!result.success) {
     std::cerr << "Compilation failed: "
               << xanadu::namingTheRow(result.errorMessage, limits.get())
               << "\n";
     return 1;
   }
+
+  for (const auto &[name, why] : leftOut)
+    std::cerr << "Not exported: " << name << ": " << why << "\n";
 
   if (program.get<bool>("--dump-asm")) {
     std::cout << result.disassembly << "\n";
