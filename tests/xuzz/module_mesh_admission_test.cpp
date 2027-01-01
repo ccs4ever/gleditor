@@ -236,7 +236,7 @@ TEST(ModuleMeshAdmissionTest,
      AnAuthorizerThatGrantsByCapabilityRequestAdmitsTheSameProgramRefTwice) {
   AbiFixture f;
   f.runtime->enableExtension(std::string{kCapabilitiesExtension});
-  auto builder = oneRoutine(f, "lib:cap-admit");
+  auto builder    = oneRoutine(f, "lib:cap-admit");
   const auto dims = ensureModuleDimensions(f.core);
   ASSERT_TRUE(dims) << dims.error().message;
   const std::vector<CapabilityRequest> requests{
@@ -248,7 +248,7 @@ TEST(ModuleMeshAdmissionTest,
   const auto moduleInfo           = f.context->inspect(moduleHandle);
   ASSERT_TRUE(moduleInfo) << moduleInfo.error().message;
   const ModuleId id = *moduleInfo->id;
-  auto done = f.context->publish(std::nullopt, std::array{*made}, {});
+  auto done         = f.context->publish(std::nullopt, std::array{*made}, {});
   ASSERT_TRUE(done) << done.error().message;
   const ModuleSetHandle set = done->set;
 
@@ -260,27 +260,26 @@ TEST(ModuleMeshAdmissionTest,
   MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   runtime.trustNode("requester", identity);
-  runtime.setAuthorizer(
-      [&](const Fingerprint &, const ActorMessage &request)
-          -> std::expected<ActorGrant, ActorError> {
-        const auto moduleId = programRefModule(request.programRef);
-        if (!moduleId || *moduleId != id)
-          return std::unexpected(ActorError::NotAuthorized);
-        const auto info = f.context->inspect(moduleHandle);
-        if (!info) return std::unexpected(ActorError::NotAuthorized);
-        std::vector<GrantSpec> grants;
-        for (const auto &capability : info->capabilityRequests)
-          if (kindOf(capability.scope) == ScopeKind::Service)
-            grants.push_back({.scope = capability.scope});
-        const auto instance = f.context->instantiate(
-            set, *moduleId, {.grants = grants});
-        if (!instance) return std::unexpected(ActorError::NotAuthorized);
-        const auto instanceGrants = f.context->grants(*instance);
-        if (!instanceGrants.empty())
-          grantOf[request.programRef] = instanceGrants.front().id;
-        admitted = *moduleId;
-        return grantFor(request.programRef);
-      });
+  runtime.setAuthorizer([&](const Fingerprint &, const ActorMessage &request)
+                            -> std::expected<ActorGrant, ActorError> {
+    const auto moduleId = programRefModule(request.programRef);
+    if (!moduleId || *moduleId != id)
+      return std::unexpected(ActorError::NotAuthorized);
+    const auto info = f.context->inspect(moduleHandle);
+    if (!info) return std::unexpected(ActorError::NotAuthorized);
+    std::vector<GrantSpec> grants;
+    for (const auto &capability : info->capabilityRequests)
+      if (kindOf(capability.scope) == ScopeKind::Service)
+        grants.push_back({.scope = capability.scope});
+    const auto instance =
+        f.context->instantiate(set, *moduleId, {.grants = grants});
+    if (!instance) return std::unexpected(ActorError::NotAuthorized);
+    const auto instanceGrants = f.context->grants(*instance);
+    if (!instanceGrants.empty())
+      grantOf[request.programRef] = instanceGrants.front().id;
+    admitted = *moduleId;
+    return grantFor(request.programRef);
+  });
   runtime.setExecutor(
       [](const ActorExecution &, zigzag::vortex::WorkerContext &)
           -> std::expected<std::string, ActorError> { return "ok"; });
