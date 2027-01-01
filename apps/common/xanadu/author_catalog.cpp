@@ -1,6 +1,7 @@
 #include "author_catalog.hpp"
 
 #include "bencode.hpp"
+#include "lmdb_environment.hpp"
 #include <algorithm>
 #include <libtorrent/hasher.hpp>
 #include <limits>
@@ -87,8 +88,7 @@ std::mutex &catalogWriters() {
 }
 struct CatalogDb {
   std::unique_lock<std::mutex> lock{catalogWriters()};
-  std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env{nullptr,
-                                                         mdb_env_close};
+  LmdbEnvironment env;
   std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn{nullptr,
                                                          mdb_txn_abort};
   MDB_dbi db{};
@@ -98,9 +98,9 @@ struct CatalogDb {
     std::filesystem::create_directories(directory);
     MDB_env *raw{};
     checkDb(mdb_env_create(&raw));
-    env.reset(raw);
+    env = LmdbEnvironment(raw, LmdbCloser{directory});
     checkDb(mdb_env_set_mapsize(raw, 64ULL * 1024 * 1024));
-    checkDb(mdb_env_open(raw, directory.string().c_str(), 0, 0600));
+    checkDb(openLmdb(raw, directory));
     MDB_txn *transaction{};
     checkDb(mdb_txn_begin(raw, nullptr, 0, &transaction));
     txn.reset(transaction);

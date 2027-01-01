@@ -22,6 +22,7 @@
 
 #include "bencode.hpp"
 #include "binary_ops.hpp"
+#include "lmdb_environment.hpp"
 #include "scroll_codec.hpp"
 #include "spool_write.hpp"
 #include "store.hpp"
@@ -1506,9 +1507,8 @@ std::int64_t reservePublicationSequence(const std::filesystem::path &directory,
   };
   MDB_env *rawEnv = nullptr;
   check(mdb_env_create(&rawEnv));
-  const std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env(rawEnv,
-                                                               mdb_env_close);
-  check(mdb_env_open(env.get(), directory.string().c_str(), 0, 0600));
+  const LmdbEnvironment env(rawEnv, LmdbCloser{directory});
+  check(openLmdb(env.get(), directory));
   MDB_txn *rawTxn = nullptr;
   check(mdb_txn_begin(env.get(), nullptr, 0, &rawTxn));
   std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(rawTxn, mdb_txn_abort);

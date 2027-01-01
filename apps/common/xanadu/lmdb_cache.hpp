@@ -19,6 +19,7 @@
 #ifndef XUDU_LMDB_CACHE_HPP
 #define XUDU_LMDB_CACHE_HPP
 
+#include "lmdb_environment.hpp"
 #include "spool.hpp"   // for PrimediaSpan, ScrollId
 #include "torrent.hpp" // for InfoHash
 #include <algorithm>
@@ -32,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xanadu {
@@ -93,8 +95,8 @@ struct CekRecord {
 class LMDBContentCache {
 public:
   explicit LMDBContentCache(const std::filesystem::path &cache_dir,
-                            std::size_t map_size_bytes = 1024ULL * 1024 *
-                                                         1024) {
+                            std::size_t map_size_bytes = 1024ULL * 1024 * 1024)
+      : directory_(cache_dir) {
     // This holds Content Encryption Keys bought with real micropayments, and
     // the plaintext they unlock. Owner-only, both on the directory and on the
     // files LMDB creates inside it: 0644 would hand another local account
@@ -116,10 +118,9 @@ public:
 
     const unsigned int env_flags = MDB_NOTLS | MDB_NOSYNC | MDB_NOMETASYNC;
 
-    if (const int rc =
-            mdb_env_open(env_, cache_dir.string().c_str(), env_flags, 0600);
+    if (const int rc = openLmdb(env_, cache_dir, env_flags);
         rc != MDB_SUCCESS) {
-      mdb_env_close(env_);
+      closeLmdb(env_, directory_);
       env_ = nullptr;
       throw std::runtime_error("mdb_env_open failed: " +
                                std::string(mdb_strerror(rc)));
@@ -130,7 +131,7 @@ public:
 
   ~LMDBContentCache() {
     if (env_) {
-      mdb_env_close(env_);
+      closeLmdb(env_, directory_);
       env_ = nullptr;
     }
   }
@@ -138,16 +139,17 @@ public:
   LMDBContentCache(const LMDBContentCache &)            = delete;
   LMDBContentCache &operator=(const LMDBContentCache &) = delete;
   LMDBContentCache(LMDBContentCache &&other) noexcept
-      : env_(other.env_), dbi_pieces_(other.dbi_pieces_),
-        dbi_vspans_(other.dbi_vspans_), dbi_ext_spans_(other.dbi_ext_spans_),
-        dbi_ceks_(other.dbi_ceks_) {
+      : directory_(std::move(other.directory_)), env_(other.env_),
+        dbi_pieces_(other.dbi_pieces_), dbi_vspans_(other.dbi_vspans_),
+        dbi_ext_spans_(other.dbi_ext_spans_), dbi_ceks_(other.dbi_ceks_) {
     other.env_ = nullptr;
   }
   LMDBContentCache &operator=(LMDBContentCache &&other) noexcept {
     if (this != &other) {
       if (env_) {
-        mdb_env_close(env_);
+        closeLmdb(env_, directory_);
       }
+      directory_     = std::move(other.directory_);
       env_           = other.env_;
       dbi_pieces_    = other.dbi_pieces_;
       dbi_vspans_    = other.dbi_vspans_;
@@ -859,6 +861,7 @@ private:
     mdb_txn_commit(txn);
   }
 
+  std::filesystem::path directory_;
   MDB_env *env_{nullptr};
   MDB_dbi dbi_pieces_{0};
   MDB_dbi dbi_vspans_{0};

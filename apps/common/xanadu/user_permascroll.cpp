@@ -5,19 +5,12 @@
 #include "user_permascroll.hpp" // IWYU pragma: associated
 
 #include <lmdb.h>
-#if defined(__unix__) || defined(__APPLE__)
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-#endif
 
-#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
-#include <system_error>
 #include <utility>
 
 #include <openssl/rand.h>
@@ -25,6 +18,7 @@
 #include "bencode.hpp"
 #include "common/tsv.hpp"
 #include "identity/standard_crypto_engine.hpp"
+#include "lmdb_environment.hpp"
 #include "publication.hpp"
 
 namespace xanadu {
@@ -59,45 +53,6 @@ std::string scrollSalt(const UserPermascroll::Config &config) {
                                  : "permascroll/" + config.deviceId;
 }
 
-/// Lets one process at a time have the state's LMDB environment open.
-///
-/// The last process to close an environment destroys the mutexes in its lock
-/// file. One that opens it at that moment finds the file set up and the mutex
-/// gone, and its first transaction fails with EINVAL. So the whole time from
-/// opening to closing is held here. The kernel releases it if a process dies.
-class StateTurn {
-public:
-#if defined(__unix__) || defined(__APPLE__)
-  explicit StateTurn(const std::filesystem::path &directory)
-      : fd_(::open((directory / "turn.lock").c_str(),
-                   O_RDWR | O_CREAT | O_CLOEXEC, 0600)) {
-    if (fd_ < 0) fail();
-    while (::flock(fd_, LOCK_EX) != 0) {
-      if (errno == EINTR) continue;
-      const int why = errno;
-      ::close(fd_);
-      errno = why;
-      fail();
-    }
-  }
-  ~StateTurn() { ::close(fd_); }
-
-private:
-  [[noreturn]] static void fail() {
-    throw std::system_error(errno, std::generic_category(),
-                            "permascroll state lock");
-  }
-  int fd_;
-
-public:
-#else
-  // LMDB's locks there are named objects, which no process destroys.
-  explicit StateTurn(const std::filesystem::path &) {}
-#endif
-  StateTurn(const StateTurn &)            = delete;
-  StateTurn &operator=(const StateTurn &) = delete;
-};
-
 /// The state stored for the author and device of @p config, whose keys it
 /// fills in. Where there is none yet it is made, with new keys unless the
 /// caller gave some, in one transaction: of several processes that start
@@ -112,8 +67,6 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
   const std::scoped_lock lock(mutex);
   const auto directory = config.storageDir / "publication-state";
   std::filesystem::create_directories(directory);
-  // Before the environment, so that it outlives it.
-  const StateTurn turn(directory);
   const auto check = [](const int rc) {
     if (rc != MDB_SUCCESS)
       throw std::runtime_error("permascroll state: " +
@@ -121,9 +74,8 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
   };
   MDB_env *rawEnv = nullptr;
   check(mdb_env_create(&rawEnv));
-  const std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env(rawEnv,
-                                                               mdb_env_close);
-  check(mdb_env_open(env.get(), directory.string().c_str(), 0, 0600));
+  const LmdbEnvironment env(rawEnv, LmdbCloser{directory});
+  check(openLmdb(env.get(), directory));
   MDB_txn *rawTxn = nullptr;
   check(mdb_txn_begin(env.get(), nullptr, 0, &rawTxn));
   std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(rawTxn, mdb_txn_abort);

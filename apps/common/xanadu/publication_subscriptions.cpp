@@ -1,6 +1,7 @@
 #include "publication_subscriptions.hpp"
 
 #include "bencode.hpp"
+#include "lmdb_environment.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <fstream>
@@ -84,8 +85,7 @@ struct PublicationSubscriptions::Impl {
     std::uint64_t generation{};
   };
   Options options;
-  std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env{nullptr,
-                                                         mdb_env_close};
+  LmdbEnvironment env;
   MDB_dbi db{};
   mutable std::mutex guard;
   mutable std::condition_variable changed;
@@ -225,9 +225,9 @@ struct PublicationSubscriptions::Impl {
     std::filesystem::create_directories(options.directory);
     MDB_env *raw{};
     dbCheck(mdb_env_create(&raw));
-    env.reset(raw);
+    env = LmdbEnvironment(raw, LmdbCloser{options.directory});
     dbCheck(mdb_env_set_mapsize(raw, 64ULL * 1024 * 1024));
-    dbCheck(mdb_env_open(raw, options.directory.string().c_str(), 0, 0600));
+    dbCheck(openLmdb(raw, options.directory));
     MDB_txn *transaction{};
     dbCheck(mdb_txn_begin(raw, nullptr, 0, &transaction));
     std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(transaction,
