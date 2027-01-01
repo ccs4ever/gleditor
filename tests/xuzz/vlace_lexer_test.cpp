@@ -171,4 +171,22 @@ TEST(VlaceLexerTest, NegativeLiterals) {
   EXPECT_DOUBLE_EQ(token.floatValue, -15.0);
 }
 
+TEST(VlaceLexerTest, ACharacterByItsNumber) {
+  Lexer lex(R"('\u00e9' '\u0041' '\u20AC')");
+  const auto accented = lex.nextToken();
+  EXPECT_EQ(accented.kind, TokenKind::CharLiteral);
+  EXPECT_EQ(accented.intValue, 0xE9);
+  EXPECT_EQ(accented.stringValue, "\xC3\xA9");
+  const auto letter = lex.nextToken();
+  EXPECT_EQ(letter.intValue, 'A');
+  EXPECT_EQ(letter.stringValue, "A");
+  const auto euro = lex.nextToken();
+  EXPECT_EQ(euro.intValue, 0x20AC);
+  EXPECT_EQ(euro.stringValue, "\xE2\x82\xAC");
+
+  for (const std::string_view wrong :
+       {R"('\u')", R"('\u00e')", R"('\u00eg')", R"('\ud800')", R"('\u00e99')"})
+    EXPECT_EQ(Lexer(wrong).nextToken().kind, TokenKind::Error) << wrong;
+}
+
 } // namespace

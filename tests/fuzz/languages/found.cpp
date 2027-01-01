@@ -315,7 +315,7 @@ std::span<const FoundFault> vlaceFound() {
                  "type N = Int ;\ndata W = W N ;\nW 3\n", gives("W 3")},
       FoundFault{"\\u in a character",
                  "Section 4.6 gives '\\u00e9' as a character.", "'\\u00e9'\n",
-                 gives("233")},
+                 gives("233"), false},
   };
   return kFound;
 }

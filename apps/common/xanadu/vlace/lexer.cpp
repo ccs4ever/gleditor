@@ -91,6 +91,15 @@ TokenKind reservedSymbolKind(std::string_view s) {
   return TokenKind::Operator;
 }
 
+/// @p c, a character that four hexadecimal digits can name, in UTF-8.
+std::string utf8(const char32_t c) {
+  const auto byte = [](const char32_t bits) { return static_cast<char>(bits); };
+  if (c < 0x80) return {byte(c)};
+  if (c < 0x800) return {byte(0xC0 | (c >> 6)), byte(0x80 | (c & 0x3F))};
+  return {byte(0xE0 | (c >> 12)), byte(0x80 | ((c >> 6) & 0x3F)),
+          byte(0x80 | (c & 0x3F))};
+}
+
 /// Whether a token of @p kind is the end of a value: what follows it is an
 /// operator or an argument, never the sign of a literal.
 bool endsValue(const TokenKind kind) {
@@ -240,16 +249,34 @@ Token Lexer::scanString() {
   return t;
 }
 
+std::optional<char32_t> Lexer::scanUnicodeEscape() {
+  constexpr std::size_t length = 4;
+  const auto digits            = source().substr(position(), length);
+  std::uint32_t code           = 0;
+  const auto *const end        = digits.data() + digits.size();
+  const auto read              = std::from_chars(digits.data(), end, code, 16);
+  // A surrogate is half of a pair and no character by itself.
+  if (digits.size() != length || read.ec != std::errc{} || read.ptr != end ||
+      (code >= 0xD800 && code <= 0xDFFF))
+    return std::nullopt;
+  for (std::size_t i = 0; i < length; ++i) advanceChar();
+  return static_cast<char32_t>(code);
+}
+
 Token Lexer::scanChar() {
   const SourceLocation loc = currentLocation();
   const std::size_t start  = position();
   advanceChar(); // opening quote
   std::string value;
-  const auto unterminated = [&] {
+  std::optional<char32_t> named;
+  const auto refused = [&](std::string why) {
     Token error       = makeToken(TokenKind::Error,
                                   source().substr(start, position() - start), loc);
-    error.stringValue = "unterminated character literal";
+    error.stringValue = std::move(why);
     return error;
+  };
+  const auto unterminated = [&] {
+    return refused("unterminated character literal");
   };
   if (isAtEnd()) return unterminated();
   if (peekChar() == '\\') {
@@ -278,6 +305,12 @@ Token Lexer::scanChar() {
     case '"':
       value.push_back('"');
       break;
+    case 'u':
+      named = scanUnicodeEscape();
+      if (!named)
+        return refused("\\u needs the four hexadecimal digits of a character");
+      value = utf8(*named);
+      break;
     default:
       value.push_back(esc);
       break;
@@ -295,7 +328,9 @@ Token Lexer::scanChar() {
                   loc);
   }
   t.stringValue = value;
-  if (!value.empty()) {
+  if (named) {
+    t.intValue = static_cast<std::int64_t>(*named);
+  } else if (!value.empty()) {
     t.intValue =
         static_cast<std::int64_t>(static_cast<unsigned char>(value[0]));
   }

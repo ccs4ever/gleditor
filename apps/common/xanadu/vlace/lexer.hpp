@@ -9,6 +9,7 @@
 #ifndef COMMON_XANADU_VLACE_LEXER_HPP
 #define COMMON_XANADU_VLACE_LEXER_HPP
 
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -37,6 +38,8 @@ private:
   Token scanNumber();
   Token scanString();
   Token scanChar();
+  /// The character of a `\uXXXX` escape whose four digits come next.
+  std::optional<char32_t> scanUnicodeEscape();
   Token scanOperatorOrSymbol();
   Token makeToken(TokenKind kind, std::string_view text,
                   SourceLocation loc) const;
