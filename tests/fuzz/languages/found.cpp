@@ -309,7 +309,7 @@ std::span<const FoundFault> vlaceFound() {
                  "9223372036854775807 + 1\n", gives("-9223372036854775808")},
       FoundFault{"a function defined twice",
                  "The first clause is dropped in silence, so this never ends.",
-                 "f 0 = 1 ;\nf n = n * f (n - 1) ;\nf 3\n", rejected()},
+                 "f 0 = 1 ;\nf n = n * f (n - 1) ;\nf 3\n", rejected(), false},
       FoundFault{"a name for a type is not that type",
                  "`type N = Int` makes N another type than Int (section 5.5).",
                  "type N = Int ;\ndata W = W N ;\nW 3\n", gives("W 3")},

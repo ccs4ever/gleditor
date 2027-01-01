@@ -1040,6 +1040,7 @@ enum class CompileError : std::uint8_t {
   NonLinearPattern,      ///< a pattern binds the same variable twice (§5.4)
   NonExhaustiveMatch,
   UnknownModule,         ///< an import names a module that does not resolve (§5.8)
+  DuplicateDefinition,   ///< a program defines one top-level name twice
 };
 
 class Compiler {

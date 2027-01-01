@@ -283,6 +283,8 @@ enum class CompileError : std::uint8_t {
   InvalidArgument,
   /// Appended: a declaration a module cannot export (a lazy value).
   NotExportable,
+  /// Appended: a name that one program defines twice.
+  DuplicateDefinition,
 };
 
 [[nodiscard]] std::string_view compileErrorName(CompileError err) noexcept;

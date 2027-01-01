@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace xanadu::vlace {
@@ -94,6 +95,8 @@ std::string_view compileErrorName(CompileError e) noexcept {
     return "InvalidArgument";
   case CompileError::NotExportable:
     return "NotExportable";
+  case CompileError::DuplicateDefinition:
+    return "DuplicateDefinition";
   }
   return "Unknown";
 }
@@ -266,6 +269,7 @@ std::expected<Program, ParseError> Parser::parseProgram() {
   // decl ";" sequences, then an optional trailing expression. A decl begins
   // with data/type/import/infix*/ or a lowercase identifier followed by
   // patterns/`=` (a value_decl). Anything else is the trailing expression.
+  std::unordered_set<std::string> defined;
   for (;;) {
     if (cur_.kind == TokenKind::EndOfFile) {
       break;
@@ -322,8 +326,16 @@ std::expected<Program, ParseError> Parser::parseProgram() {
       // bare application expression `f x` at the end is not stolen: we only
       // enter decl mode when a later top-level '=' exists on this logical line.
       if (looksDecl && valueDeclAhead(lexer_.source(), cur_.loc.offset)) {
-        auto d = parseValueDecl();
+        const SourceLocation loc = cur_.loc;
+        auto d                   = parseValueDecl();
         if (!d) return std::unexpected(d.error());
+        // A function has no clauses: a second definition would hide the first.
+        if (!defined.insert(d->name).second)
+          return err(CompileError::DuplicateDefinition,
+                     "'" + d->name +
+                         "' is defined twice; one definition takes its "
+                         "arguments apart with a case",
+                     loc);
         prog.decls.push_back(Decl{std::move(*d)});
         match(TokenKind::Semicolon);
         continue;

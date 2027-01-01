@@ -316,4 +316,17 @@ TEST(VlaceParserTest, AGuardMayHoldALetAFunctionOrACase) {
             2U);
 }
 
+// A function is not written in clauses: the second would hide the first.
+TEST(VlaceParserTest, ANameIsDefinedOnce) {
+  const auto twice =
+      Parser("f 0 = 1 ;\nf n = n * f (n - 1) ;\nf 3").parseProgram();
+  ASSERT_FALSE(twice.has_value());
+  EXPECT_EQ(twice.error().code, CompileError::DuplicateDefinition);
+  EXPECT_EQ(twice.error().loc.line, 2U);
+  EXPECT_NE(twice.error().detail.find("'f' is defined twice"),
+            std::string::npos);
+  // A name bound inside is another name.
+  EXPECT_TRUE(Parser("f x = x ; g f = f 1 ; g f").parseProgram().has_value());
+}
+
 } // namespace
