@@ -23,7 +23,8 @@ agent AstClassifier {
              "believe" | "forget" | "revise" | "spawn" | "adopt" | "achieve" |
              "ask" | "await.term" | "await.event" | "drop" | "install" |
              "uninstall" | "mount" | "unmount" | "stop" | "terminate" |
-             "splice" | "static" | "believes" | "findall" | "code")
+             "splice" | "static" | "believes" | "findall" | "code" |
+             "variable")
   }
 
   // Statement-position kinds: `let` plus the statement/verb section of
@@ -157,6 +158,7 @@ agent AstClassifier {
       "plan.arm" => 83
       "contract" => 84
       "goalclause" => 85
+      "variable" => 86
       _ => -1
     }
   }

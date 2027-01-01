@@ -14,15 +14,6 @@
 
 namespace xanadu::vagent {
 
-/// A handler of an agent's, whose clause tests and then does what it says.
-struct InlangHandler {
-  std::string event;
-  std::string name; ///< "on:Ping", and "on:Ping#2" for the event's second
-  zigzag::CellRef clause{};
-  zigzag::CellRef test{}; ///< its heads
-  zigzag::CellRef does{};
-};
-
 /// What the in-language checker and emitter made of a program's defs.
 struct InlangProgram {
   /// The defs in the order the program has them, each head registered unless
@@ -31,14 +22,16 @@ struct InlangProgram {
   /// The names of those whose bodies act. Such a def's head is the root of a
   /// rank of steps, which only a turn of the agent takes.
   std::vector<std::string> acting;
-  std::vector<InlangHandler> handlers; ///< likewise
+  /// The clause of each handler and plan, which tests and then does what it
+  /// says.
+  std::vector<zigzag::CellRef> clauses;
   std::vector<std::string> errors; ///< "LINE:COLUMN: NAME: why", one per
-                                   ///< def or handler refused
+                                   ///< body refused
   /// The heads of the code literals in them, and of the pieces of code between
   /// the actions of bodies that act.
   std::vector<zigzag::CellRef> nested;
-  /// The declaration table, for a program with variables, events, handlers or
-  /// actions: its bodies refer to what is in it.
+  /// The declaration table, for a program with actions, or with more than
+  /// imports, records and defs: its bodies refer to what is in it.
   std::optional<zigzag::CellRef> declarations;
   /// The table the defs of each agent were compiled with (inlangDefTable).
   std::vector<zigzag::CellRef> tables;
@@ -48,12 +41,12 @@ struct InlangProgram {
 /// StagedDriver::programCells makes, with stdlib/checker.vagent and
 /// stdlib/expr_emitter.vagent. The defs call each other through their heads.
 /// What the code of a handler or around a variable refers to comes from
-/// stdlib/program.vagent, and stdlib/steps.vagent takes the bodies that act
-/// apart. A program with code literals goes through stdlib/expand.vagent first,
-/// once their text is read to trees (StagedDriver::readCode). A tree of defs
-/// may be compiled again: what the stages wrote on it stands. One with
-/// variables, handlers or actions may not. Each def is registered as
-/// @p label, a colon and its name.
+/// stdlib/program.vagent, as the code of goals, plans and answers does, and
+/// stdlib/steps.vagent takes the bodies that act apart. A program with code
+/// literals goes through stdlib/expand.vagent first, once their text is read to
+/// trees (StagedDriver::readCode). A tree of defs may be compiled again: what
+/// the stages wrote on it stands. One with variables, handlers or actions may
+/// not. Each def is registered as @p label, a colon and its name.
 [[nodiscard]] InlangProgram
 compileInlangProgram(zigzag::ArenaManifold &arena,
                      zigzag::vortex::VortexCore &core,
@@ -63,8 +56,9 @@ compileInlangProgram(zigzag::ArenaManifold &arena,
 /// Compiles @p program, a tree as compileInlangProgram takes it, to the module
 /// image lowerProgram makes of the same source: its defs as above, and with
 /// stdlib/program.vagent its declaration table and its agent. What the host
-/// adds is the record of the instructions and the Initializer. Only a module of
-/// agents with defs, variables and handlers is taken. An error names what
+/// adds is the record of the instructions, what each agent believes from the
+/// start and the Initializer. A module with skills, behaviors or capacities is
+/// not taken. An error names what
 /// was refused.
 [[nodiscard]] std::expected<LoweredImage, std::vector<std::string>>
 compileInlangModule(zigzag::ArenaManifold &arena,

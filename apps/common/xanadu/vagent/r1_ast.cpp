@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/r1_ast.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <format>
@@ -26,7 +27,7 @@ void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
 bool holdsTree(const std::string_view key) {
   return key == "initializer" || key == "guard" || key == "deadline" ||
          key == "recovery" || key == "scope" || key == "recipients" ||
-         key == "trigger" || key == "goalPattern";
+         key == "trigger" || key == "goalPattern" || key == "pattern";
 }
 
 std::string placeOf(const zigzag::ArenaManifold &arena,
@@ -118,8 +119,9 @@ std::string_view r1KindTag(const Expr &expr) {
   case ExprKind::None:
     return "lit.unit";
   case ExprKind::Identifier:
-  case ExprKind::LogicVariable:
     return "ident";
+  case ExprKind::LogicVariable:
+    return "variable";
   case ExprKind::Unary:
     return "unary";
   case ExprKind::Binary:
@@ -278,10 +280,22 @@ std::string_view r1KindTag(const DeclKind kind) {
   return {};
 }
 
+namespace {
+
+bool isPattern(const ExprKind kind) {
+  return kind == ExprKind::TuplePattern || kind == ExprKind::ListPattern ||
+         kind == ExprKind::RecordPattern || kind == ExprKind::CtorPattern;
+}
+
+/// A name that a pattern binds is an "ident" there, as the name's uses are. A
+/// variable of a term or a query is a "variable": a name in its place would be
+/// a value.
 std::expected<zigzag::CellRef, std::string>
-marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
-               const Expr &expr) {
-  const auto kindTag = r1KindTag(expr);
+marshalExpr(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+            const Expr &expr, const bool inPattern) {
+  const auto kindTag = inPattern && expr.kind == ExprKind::LogicVariable
+                           ? std::string_view{"ident"}
+                           : r1KindTag(expr);
   if (kindTag.empty())
     return std::unexpected(
         std::format("marshalAstToR1: unsupported ExprKind {}",
@@ -339,7 +353,13 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   std::optional<CellRef> prevChild;
   for (std::size_t i = 0; i < expr.children.size(); ++i) {
     if (!expr.children[i]) continue;
-    auto childRes = marshalAstToR1(arena, core, *expr.children[i]);
+    // The first child of an arm, and of a `let` that takes a value apart.
+    const bool first = i == 0 && (expr.kind == ExprKind::MatchArm ||
+                                  (expr.kind == ExprKind::Let &&
+                                   expr.children.size() == 2));
+    const bool rest = inPattern && expr.kind == ExprKind::Unary; // `...x`
+    auto childRes   = marshalExpr(arena, core, *expr.children[i],
+                                  first || rest || isPattern(expr.kind));
     if (!childRes) return std::unexpected(childRes.error());
     const CellRef child = *childRes;
     if (i == 0) {
@@ -352,6 +372,14 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   }
 
   return node;
+}
+
+} // namespace
+
+std::expected<zigzag::CellRef, std::string>
+marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+               const Expr &expr) {
+  return marshalExpr(arena, core, expr, false);
 }
 
 std::expected<ExprPtr, std::string>
@@ -373,6 +401,8 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::Unit;
   } else if (kindTag == "ident") {
     kind = ExprKind::Identifier;
+  } else if (kindTag == "variable") {
+    kind = ExprKind::LogicVariable;
   } else if (kindTag == "unary") {
     kind = ExprKind::Unary;
   } else if (kindTag == "binary") {
@@ -653,6 +683,10 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                                      arena.makeCell(param.name)));
     zigzag::expectWritten(arena.link(pCell, core.dims().values, Posward,
                                      arena.makeCell(typeName(param.type))));
+    if (param.key)
+      if (const auto r = varsRecord(arena, core, pCell, "key", true))
+        zigzag::expectWritten(
+            arena.link(*r, core.dims().values, Posward, arena.makeCell("1")));
     setPlace(arena, core, pCell, param.loc);
     attachChild(pCell);
   }
@@ -665,20 +699,17 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
 
   for (const auto &arm : decl.planArms) {
     const auto armCell = arena.makeCell("plan.arm");
-    if (arm.pattern) {
-      auto pRes = marshalAstToR1(arena, core, *arm.pattern);
-      if (pRes) {
-        zigzag::expectWritten(
-            arena.link(armCell, core.dims().name, Posward, *pRes));
-      }
-    }
-    if (arm.guard) {
-      auto gRes = marshalAstToR1(arena, core, *arm.guard);
-      if (gRes) {
-        zigzag::expectWritten(
-            arena.link(armCell, core.dims().values, Posward, *gRes));
-      }
-    }
+    setPlace(arena, core, armCell, arm.loc);
+    const auto put = [&](const std::string_view key, const ExprPtr &held,
+                         const bool inPattern) {
+      if (!held) return;
+      if (const auto r = varsRecord(arena, core, armCell, key, true))
+        if (const auto tree = marshalExpr(arena, core, *held, inPattern))
+          zigzag::expectWritten(
+              arena.link(*r, core.dims().values, Posward, *tree));
+    };
+    put("pattern", arm.pattern, true);
+    put("guard", arm.guard, false);
     if (arm.body) {
       auto bRes = marshalAstToR1(arena, core, *arm.body);
       if (bRes) {
@@ -714,6 +745,7 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
         arena.makeCell(clause.kind == GoalClause::Kind::Succeed ? "succeed"
                        : clause.kind == GoalClause::Kind::Drop  ? "drop"
                                                                 : "holds")));
+    setPlace(arena, core, gCell, clause.loc);
     if (clause.condition) {
       auto gRes = marshalAstToR1(arena, core, *clause.condition);
       if (!gRes) return gRes;
@@ -915,21 +947,26 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
           param.type =
               parseTypeString(arena.textOf(*pv)).value_or(Type{"()", {}});
         }
+        param.key = recordDim && std::ranges::any_of(
+                                     zigzag::rankAfter(arena, childCell,
+                                                       *recordDim),
+                                     [&](const CellRef record) {
+                                       return arena.textOf(record) == "key";
+                                     });
         decl.parameters.push_back(std::move(param));
       } else if (tag == "plan.arm") {
         PlanArm arm;
-        if (const auto pn =
-                arena.linked(childCell, core.dims().name, Posward)) {
-          if (auto p = unmarshalR1ToAst(arena, core, *pn)) {
-            arm.pattern = std::move(*p);
+        readPlace(arena, core, childCell, arm.loc);
+        if (recordDim)
+          for (const auto record :
+               zigzag::rankAfter(arena, childCell, *recordDim)) {
+            const auto held = arena.linked(record, core.dims().values, Posward);
+            auto tree       = held ? unmarshalR1ToAst(arena, core, *held)
+                                   : std::unexpected(std::string{});
+            if (!tree) continue;
+            (arena.textOf(record) == "pattern" ? arm.pattern : arm.guard) =
+                std::move(*tree);
           }
-        }
-        if (const auto gv =
-                arena.linked(childCell, core.dims().values, Posward)) {
-          if (auto g = unmarshalR1ToAst(arena, core, *gv)) {
-            arm.guard = std::move(*g);
-          }
-        }
         if (const auto bg =
                 arena.linked(childCell, core.dims().grab, Posward)) {
           if (auto b = unmarshalR1ToAst(arena, core, *bg)) {
@@ -953,6 +990,7 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
         decl.contracts.push_back(std::move(contract));
       } else if (tag == "goalclause") {
         GoalClause clause;
+        readPlace(arena, core, childCell, clause.loc);
         if (const auto gv =
                 arena.linked(childCell, core.dims().values, Posward)) {
           const auto t = arena.textOf(*gv);

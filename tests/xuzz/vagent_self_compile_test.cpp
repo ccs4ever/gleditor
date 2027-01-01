@@ -259,14 +259,35 @@ TEST_F(VAgentSelfCompileTest, StagesOneAndTwoMakeTheSameOfASample) {
   }
 }
 
-// The stages that only an agent's variables, handlers and actions need.
+// The stages that only an agent's variables, handlers, goals, beliefs and
+// actions need.
 TEST_F(VAgentSelfCompileTest, StagesOneAndTwoMakeTheSameAgent) {
   const std::string source = R"(module t:agent
 event Go
 event Pong { n: Int, s: Str }
+predicate seen(key n: Int, s: Str)
+question size(s: Str): Int
+goal Kept(a: Int) maintain { holds believes seen(?n, "x") & n > a }
+goal Done(a: Int, s: Str) achieve {
+  succeed when a > 3
+  drop when s == "no"
+}
 agent Sample {
   var k: Int := 3
   var b: Agent := none
+  believe seen(1, "x")
+  answer size(s: Str): Int { str_len(s) + k }
+  plan restore for Kept { revise seen(a + 1, "x") }
+  plan finish for Done {
+    case (1, ?w) where w != "" => {
+      k := ask self.size(w) within 3s else 0
+      await Pong as p [p.n > a & p.ordinal >= 0] within 2s else { k := 1 }
+    }
+    default => { achieve Kept(a) else { k := 2 } }
+  }
+  on +seen(?n, ?s) where n > 1 { tell parent seen(n, s ++ "!")
+    forget seen(1, "x") }
+  on Initialize { adopt Done(k, "a") }
   def told(n: Int): Int { emit Pong{n: n * 2, s: "told"}
     n + 1 }
   on Go as g where (k > 0) {
@@ -305,7 +326,11 @@ agent A {
       {"module m\nagent A { }\nagent A { }", "a second agent 'A'"},
       {"module m\nevent T\nagent A { on T { while 1 > 0 do emit T{} } }",
        "an action inside a 'while'"},
-      {"module m\ngoal G() perform\nagent A { }", "goal 'G'"},
+      {"module m\ncapacity C { def f(): Int }\nagent A { }", "capacity 'C'"},
+      {"module m\ngoal G() achieve { drop when 1 > 2 }\nagent A { }",
+       "an achieve goal requires succeed when"},
+      {"module m\npredicate p(a: Int)\nagent A { believe p(\"x\") }",
+       "p: expected Int, got Str"},
       {"module m\nagent A { def f(): Int { 1.5 } }", "f: "},
       {"module m\nagent A { def f(n: Int): Int { splice n } }",
        "'splice' operand 'n' is not a statically-known fragment"},

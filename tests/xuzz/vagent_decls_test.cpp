@@ -886,10 +886,10 @@ agent A {
 // What it has no lowering for it refuses by name, and never leaves out.
 TEST_F(VagentDeclsBothCompilersTest, RefusesOtherDeclarationsByName) {
   const std::pair<std::string_view, std::string_view> cases[] = {
-      {"module m\ngoal G() perform\nagent A { }",
-       "2:1: program.vagent has no lowering for goal 'G'"},
-      {"module m\npredicate p(n: Int)\nagent A { on +p(?n) { } }",
-       "2:1: program.vagent has no lowering for predicate 'p'"},
+      {"module m\ncapacity C { def f(n: Int): Int }\nagent A { }",
+       "2:1: program.vagent has no lowering for capacity 'C'"},
+      {"module m\nagent A { goal G() perform }\nagent B { goal G() perform }",
+       "2:11: duplicate symbol 'G'"},
       {"module m\nevent T { n: Int }\nagent A { on T{n: 1} { } }",
        "3:11: program.vagent has no lowering for a pattern for the event in "
        "'on T'"},

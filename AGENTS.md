@@ -85,16 +85,19 @@ and [docs/testing.md](docs/testing.md).
   time: edits to those two need no rebuild. They are defs that take and return values, and they
   compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
   when an edit uses something they cannot compile.
-- `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does, variables and
-  handlers among them; the `VagentDeclsBothCompilersTest` cases compare the two.
-  `compileInlangModule` runs all the stages and gives the same `LoweredImage`.
+- `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does, variables, handlers,
+  goals, plans and answers among them; the `VagentDeclsBothCompilersTest` cases compare the two.
+  `declare_program` also lists every body of code that is no def, each with a `place` that says what
+  it is, and `compileInlangProgram` runs the other stages over that list. `compileInlangModule` runs
+  all the stages and gives the same `LoweredImage`.
 - `stdlib/expand.vagent` puts spliced code, statically known `run`s and templates in place before the
   checker sees the program, and only runs for a program with a code literal or a splice. It copies
   trees and never changes one that it copies from. `VAgentInlangCodeTest` holds it to C++, but where
   C++ lets spliced code see a name of the place it lands in.
-- `stdlib/steps.vagent` cuts a body that emits, spawns, stops or consumes into the steps that the
-  executor takes, and only runs for a program with an action. `VagentAgentsBothCompilersTest` runs
-  the turns of an agent from each compiler and compares what it keeps and sends.
+- `stdlib/steps.vagent` cuts a body that acts (emits, spawns, adopts, believes, asks, awaits, …) into
+  the steps that the executor takes, and makes the terms of beliefs; it only runs for a program with
+  one of those. `VagentAgentsBothCompilersTest` runs the turns of an agent from each compiler and
+  compares what it keeps, believes and sends.
 - An alternative that fails takes back what it wrote: in a stage, end a def that writes along a chain
   with `if sib(n) then …`, never with a call that fails at the end and `| ()` around it.
 - `lexer`, `exprparse`, `expand`, `checker`, `expr_emitter`, `program` and `steps` are written in the

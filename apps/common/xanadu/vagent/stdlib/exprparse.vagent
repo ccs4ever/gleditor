@@ -797,7 +797,7 @@ agent ExprParser {
     } else if kind == "MicroVersion" then {
       (np, mk("lit.microversion", text))
     } else if kind == "LogicVariable" then {
-      (np, mk("ident", str_slice(text, 1, str_len(text))))
+      (np, mk("variable", str_slice(text, 1, str_len(text))))
     } else if kind == "String" then {
       (np, mk("lit.str", decode_string(text)))
     } else if kind == "OpenParen" then {
@@ -948,11 +948,11 @@ agent ExprParser {
     let text := text_of(p)
     if kind == "LogicVariable" then {
       (zz.follow(p, "d.step"),
-       placed(mk("ident", str_slice(text, 1, str_len(text))), p))
+       placed(mk("variable", str_slice(text, 1, str_len(text))), p))
     } else if kind == ("Scan" | "Question") then {
       let vp := skip_nl(zz.follow(p, "d.step"))
       if zz.text_of(vp) == "Identifier" then
-        (zz.follow(vp, "d.step"), placed(mk("ident", text_of(vp)), vp))
+        (zz.follow(vp, "d.step"), placed(mk("variable", text_of(vp)), vp))
       else bad(vp, "expected an identifier (reserved words are not names)")
     } else {
       parse_expr(p, 1, 0)
@@ -1775,7 +1775,9 @@ agent ExprParser {
     let akind := zz.text_of(ap)
     if akind == "Comma" then {
       let np := skip_nl(zz.follow(ap, "d.step"))
-      if zz.text_of(np) == close_kind then {
+      if zz.text_of(np) == close_kind & allow_kw == 2 then
+        bad(np, "predicate parameter list cannot end with a comma")
+      else if zz.text_of(np) == close_kind then {
         (zz.follow(np, "d.step"), pk)
       } else {
         parse_param_list(np, node, pk, close_kind, allow_kw)
@@ -1785,16 +1787,27 @@ agent ExprParser {
     } else {
       bad(ap, if close_kind == "CloseBrace" then
                 "expected '}' after record/event fields"
-              else "expected ')' after parameters")
+              else match zz.text_of(node) with {
+                "decl.goal" => "expected ')' after goal parameters"
+                "decl.predicate" =>
+                  "expected ')' after predicate/question parameters"
+                "decl.question" =>
+                  "expected ')' after predicate/question parameters"
+                _ => "expected ')' after parameters"
+              })
     }
   }
 
+  // With `allow_kw` 1 a keyword may be a name here, and with 2 the word `key`
+  // may stand before one, which notes it on the parameter's record "key".
   def parse_param_list(pos: Cell, node: Cell, last: Cell,
                        close_kind: Str, allow_kw: Int): (Cell, Cell) {
-    let p := skip_nl(pos)
+    let first := skip_nl(pos)
+    let keyed := if allow_kw == 2 & text_of(first) == "key" then 1 else 0
+    let p := if keyed == 1 then skip_nl(zz.follow(first, "d.step")) else first
     let kind := zz.text_of(p)
     let text := text_of(p)
-    if kind == close_kind then {
+    if kind == close_kind & keyed == 0 then {
       (zz.follow(p, "d.step"), last)
     } else {
       let is_name := if kind == "Identifier" then {
@@ -1818,6 +1831,10 @@ agent ExprParser {
           } else {
             let pcell := placed(mk("param", text), p)
             let pv := set_values_cell(pcell, tcell)
+            if keyed == 1 then {
+              link_var(pcell, "key", zz.make_cell("1"))
+              ()
+            }
             let pk := link_kid(node, last, pcell)
             parse_param_sep(tp, node, pk, close_kind, allow_kw)
           }
@@ -2005,68 +2022,267 @@ agent ExprParser {
     }
   }
 
-  // --- Declarations of the other kinds ---------------------------------------
-  //
-  // Of a goal, plan, predicate, question, belief, install or behavior use the
-  // node holds only the kind and the name, and the rest is passed over.
+  // --- Predicates, questions and goals ---------------------------------------
 
-  // The token after the bracket group that opens at `pos`, and after the end
-  // when nothing closes it. `depth` is how many groups are open there, none at
-  // first.
-  def past_group(pos: Cell, depth: Int): Cell {
-    let now := match zz.text_of(pos) with {
-      "OpenParen" => depth + 1
-      "OpenBracket" => depth + 1
-      "OpenBrace" => depth + 1
-      "CloseParen" => depth - 1
-      "CloseBracket" => depth - 1
-      "CloseBrace" => depth - 1
-      _ => depth
-    }
-    if zz.text_of(pos) == "EOF" then after_end(pos)
-    else if now == 0 then zz.follow(pos, "d.step")
-    else past_group(zz.follow(pos, "d.step"), now)
-  }
-
-  // The token after the first `{...}` from `pos` on, which nothing but whole
-  // groups and plain tokens may come before, and one after the end when there
-  // is none.
-  def past_body(pos: Cell): Cell {
-    let kind := zz.text_of(pos)
-    if kind == "OpenBrace" then {
-      past_group(pos, 0)
-    } else if kind == ("OpenParen" | "OpenBracket") then {
-      past_body(past_group(pos, 0))
-    } else if kind == ("CloseBrace" | "EOF") then {
-      after_end(pos)
-    } else {
-      past_body(zz.follow(pos, "d.step"))
+  // `predicate p(key a: T, b: T)` and `question q(a: T): T`.
+  def parse_asked(pos: Cell, tag: Str): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let op := skip_nl(zz.follow(p, "d.step"))
+    if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else if zz.text_of(op) != "OpenParen" then
+      bad(op, "expected '(' after a predicate/question name")
+    else {
+      let node := mk(tag, text_of(p))
+      let (pp, last) := parse_param_list(zz.follow(op, "d.step"), node, node,
+          "CloseParen", if tag == "decl.predicate" then 2 else 0)
+      if err_flag(last) == 1 then (pp, last)
+      else if tag == "decl.predicate" then (pp, node)
+      else {
+        let (tp, colon) := expect(skip_nl(pp), "Colon",
+                                  "expected ':' and a question result type")
+        let (np, tcell) := parse_type(tp, 0)
+        if err_flag(colon) == 1 then (tp, colon)
+        else if zz.text_of(tcell) == "" then bad_type(np, tcell)
+        else {
+          set_values_cell(node, tcell)
+          (np, node)
+        }
+      }
     }
   }
 
-  // The end of the line at `pos`, where a group on it may go on over more.
-  def past_line(pos: Cell): Cell {
-    let kind := zz.text_of(pos)
-    if kind == ("Newline" | "Semicolon" | "CloseBrace" | "EOF") then {
-      pos
-    } else if kind == ("OpenParen" | "OpenBracket" | "OpenBrace") then {
-      past_line(past_group(pos, 0))
-    } else {
-      past_line(zz.follow(pos, "d.step"))
+  // `goal G(a: T) achieve { succeed when e  drop when e }`.
+  def parse_goal(pos: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let op := skip_nl(zz.follow(p, "d.step"))
+    if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else if zz.text_of(op) != "OpenParen" then
+      bad(op, "expected '(' after a goal name")
+    else {
+      let node := mk("decl.goal", text_of(p))
+      let (pp, last) := parse_param_list(zz.follow(op, "d.step"), node, node,
+          "CloseParen", 0)
+      let kp := skip_nl(pp)
+      let np := zz.follow(kp, "d.step")
+      if err_flag(last) == 1 then (pp, last)
+      else if text_of(kp) == ("achieve" | "perform" | "maintain") then {
+        link_var(node, "goalKind", zz.make_cell(text_of(kp)))
+        if zz.text_of(skip_nl(np)) == "OpenBrace" then
+          parse_clauses(zz.follow(skip_nl(np), "d.step"), node, last)
+        else (np, node)
+      } else bad(kp, "expected goal kind 'achieve', 'perform' or 'maintain'")
     }
   }
 
-  def after_end(pos: Cell): Cell {
-    if zz.follow(pos, "d.step") then after_end(zz.follow(pos, "d.step"))
+  // Each clause is a child "goalclause", which says what it is on +d.values.
+  def parse_clauses(pos: Cell, node: Cell, last: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let np := skip_nl(zz.follow(p, "d.step"))
+    let word := text_of(p)
+    if zz.text_of(p) == "CloseBrace" then (zz.follow(p, "d.step"), node)
+    else if not (word == ("succeed" | "drop" | "holds")) then
+      bad(p, "expected 'succeed when', 'drop when' or 'holds' in a goal")
+    else if word != "holds" & text_of(np) != "when" then
+      bad(np, "expected 'when'")
+    else {
+      let (cp, test) := parse_expr(if word == "holds" then np
+                                   else zz.follow(np, "d.step"), 1, 2)
+      let clause := placed(set_values_cell(zz.make_cell("goalclause"),
+                                           zz.make_cell(word)), p)
+      link_kid(clause, clause, test)
+      if error_in(test) then (cp, error_in(test))
+      else parse_clauses(cp, node, link_kid(node, last, clause))
+    }
+  }
+
+  // --- Plans -----------------------------------------------------------------
+
+  // `plan p for G(?a, 1) where e { ... }`, or arms in the braces. The pattern
+  // for the goal is on record "goalPattern".
+  def parse_plan(pos: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let fp := skip_nl(zz.follow(p, "d.step"))
+    let gp := skip_nl(zz.follow(fp, "d.step"))
+    let np := zz.follow(gp, "d.step")
+    if zz.text_of(p) != "Identifier" then
+      bad(p, "expected an identifier (reserved words are not names)")
+    else if text_of(fp) != "for" then bad(fp, "expected 'for'")
+    else if zz.text_of(gp) != "Identifier" then
+      bad(gp, "expected an identifier (reserved words are not names)")
+    else {
+      let node := mk("decl.plan", text_of(p))
+      let pat := placed(mk("pattern.ctor", text_of(gp)), gp)
+      let rec := link_var(node, "goalPattern", pat)
+      let for_ := link_var(rec, "target", zz.make_cell(text_of(gp)))
+      if zz.text_of(skip_nl(np)) == "OpenParen" then {
+        let (ap, got) := parse_goal_args(zz.follow(skip_nl(np), "d.step"), pat,
+                                         pat)
+        if err_flag(got) == 1 then (ap, got)
+        else plan_rest(ap, node, if only_names(pat) == 1 then
+                                   note_bindings(pat, for_) else for_)
+      } else plan_rest(np, node, for_)
+    }
+  }
+
+  def parse_goal_args(pos: Cell, pat: Cell, last: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    if zz.text_of(p) == "CloseParen" then (zz.follow(p, "d.step"), pat)
+    else {
+      let (ap, arg) := goal_arg(p)
+      let sp := skip_nl(ap)
+      let after := skip_nl(zz.follow(sp, "d.step")) | sp
+      let k := link_kid(pat, last, arg)
+      if error_in(arg) then (ap, error_in(arg))
+      else if zz.text_of(sp) == "Comma" &
+              zz.text_of(after) == "CloseParen" then
+        bad(skip_nl(zz.follow(after, "d.step")),
+            "expected ')' after plan goal pattern")
+      else if zz.text_of(sp) == "Comma" then parse_goal_args(after, pat, k)
+      else if zz.text_of(sp) == "CloseParen" then
+        (zz.follow(sp, "d.step"), pat)
+      else bad(sp, "expected ')' after plan goal pattern")
+    }
+  }
+
+  // A bare word here is a constructor's, whatever letter it starts with.
+  def goal_arg(p: Cell): (Cell, Cell) {
+    let np := skip_nl(zz.follow(p, "d.step"))
+    if zz.text_of(p) == ("Identifier" | "Keyword") &
+       not (text_of(p) == ("_" | "none")) &
+       not (zz.text_of(np) == ("OpenParen" | "OpenBrace")) then
+      (zz.follow(p, "d.step"), placed(mk("pattern.ctor", text_of(p)), p))
+    else parse_pattern(p)
+  }
+
+  // 1 when each part of the pattern is a variable.
+  def only_names(pat: Cell): Int {
+    if zz.follow(pat, "d.grab") then names_from(zz.follow(pat, "d.grab"))
+    else 1
+  }
+
+  def names_from(c: Cell): Int {
+    if zz.text_of(c) != "ident" then 0
+    else if zz.follow(c, "d.step") then names_from(zz.follow(c, "d.step"))
+    else 1
+  }
+
+  def note_bindings(pat: Cell, tail: Cell): Cell {
+    let count := vx.cell(0)
+    let rec := link_var(tail, "planBindings", count)
+    if zz.follow(pat, "d.grab") then
+      note_binding(zz.follow(pat, "d.grab"), rec, 0, count)
+    else rec
+  }
+
+  def note_binding(c: Cell, tail: Cell, i: Int, count: Cell): Cell {
+    let rec := link_var(tail, "planBinding." ++ int_to_str(i),
+                        zz.make_cell(text_of(c)))
+    zz.set_value(count, i + 1)
+    if zz.follow(c, "d.step") then
+      note_binding(zz.follow(c, "d.step"), rec, i + 1, count)
+    else rec
+  }
+
+  // What follows the goal of the plan `node`, whose last record is `tail`.
+  def plan_rest(pos: Cell, node: Cell, tail: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let np := skip_nl(zz.follow(p, "d.step"))
+    if text_of(p) == "where" then {
+      let (gp, guard) := parse_expr(zz.follow(p, "d.step"), 1, 2)
+      link_var(tail, "guard", guard)
+      if error_in(guard) then (gp, error_in(guard))
+      else just_block(skip_nl(gp), node)
+    } else if zz.text_of(p) != "OpenBrace" then
+      bad(p, "expected '{' or 'where' after plan header")
+    else if text_of(np) == ("case" | "default" | "where") then
+      parse_arms(np, node, node)
+    else just_block(p, node)
+  }
+
+  // `case (?a, 1) where e => body`, `where e => body`, and at the end perhaps
+  // `default => body`. An arm is a child "plan.arm" with its pattern and its
+  // guard on the records "pattern" and "guard", and its body for a child.
+  def parse_arms(pos: Cell, node: Cell, last: Cell): (Cell, Cell) {
+    let p := skip_nl(pos)
+    let word := text_of(p)
+    let np := zz.follow(p, "d.step")
+    let arm := placed(zz.make_cell("plan.arm"), p)
+    if zz.text_of(p) == "CloseBrace" then (np, node)
+    else if zz.text_of(p) == "EOF" then (p, node)
+    else if word == "default" then
+      parse_arm_body(np, node, last, arm, "'default'")
+    else if word == "where" then arm_guard(np, node, last, arm, arm)
+    else if word != "case" then
+      bad(p, "expected 'case', 'where', or 'default' in plan arm")
+    else {
+      let (pp, pat) := parse_pattern(np)
+      let rec := link_var(arm, "pattern", pat)
+      if error_in(pat) then (pp, error_in(pat))
+      else if text_of(skip_nl(pp)) == "where" then
+        arm_guard(zz.follow(skip_nl(pp), "d.step"), node, last, arm, rec)
+      else parse_arm_body(pp, node, last, arm, "plan arm pattern")
+    }
+  }
+
+  // The guard goes after `tail`, the last record of `arm`.
+  def arm_guard(pos: Cell, node: Cell, last: Cell, arm: Cell,
+                tail: Cell): (Cell, Cell) {
+    let (gp, guard) := parse_expr(pos, 1, 0)
+    link_var(tail, "guard", guard)
+    if error_in(guard) then (gp, error_in(guard))
+    else parse_arm_body(gp, node, last, arm,
+                        if tail == arm then "plan arm guard"
+                        else "plan arm pattern")
+  }
+
+  def parse_arm_body(pos: Cell, node: Cell, last: Cell, arm: Cell,
+                     after: Str): (Cell, Cell) {
+    let p := skip_nl(pos)
+    if zz.text_of(p) != "FatArrow" then bad(p, "expected '=>' after " ++ after)
+    else {
+      let (bp, body) := parse_branch(skip_nl(zz.follow(p, "d.step")), 0)
+      let ep := past_commas(bp)
+      link_kid(arm, arm, body)
+      if error_in(body) then (bp, error_in(body))
+      else if after == "'default'" & zz.text_of(ep) != "CloseBrace" then
+        bad(ep, "'default' arm must be the terminal arm in a multi-arm plan")
+      else parse_arms(ep, node, link_kid(node, last, arm))
+    }
+  }
+
+  def past_commas(pos: Cell): Cell {
+    if zz.text_of(pos) == ("Newline" | "Comma") then
+      past_commas(zz.follow(pos, "d.step"))
     else pos
   }
 
-  // `node`, whose declaration ends at `pos`, or an error when that is after
-  // the end.
-  def passed(pos: Cell, node: Cell): (Cell, Cell) {
-    if zz.follow(pos, "d.step") then (pos, node)
-    else bad(pos, "a declaration without its end")
+  // --- What an agent starts with ---------------------------------------------
+
+  // `believe p(1)`, a fact on record "initializer".
+  def parse_belief(pos: Cell): (Cell, Cell) {
+    let (tp, term) := parse_term(pos, 0)
+    if error_in(term) then (tp, error_in(term))
+    else {
+      let node := mk("decl.belief", text_of(term))
+      link_var(node, "initializer", term)
+      (tp, node)
+    }
   }
+
+  // `install S(1)` and `behavior B(1)`, a call on record "initializer".
+  def parse_use(pos: Cell, tag: Str): (Cell, Cell) {
+    let (cp, call) := named_call(pos, 0, 0)
+    if error_in(call) then (cp, error_in(call))
+    else {
+      let node := mk(tag, text_of(zz.follow(call, "d.grab")))
+      link_var(node, "initializer", call)
+      (cp, node)
+    }
+  }
+
+  // --- Modules and what holds members ----------------------------------------
 
   // `a:b:c` into a node of the kind `tag`.
   def parse_path(pos: Cell, tag: Str, acc: Str): (Cell, Cell) {
@@ -2327,46 +2543,6 @@ agent ExprParser {
       zz.text_of(zz.follow(fp, "d.step")) == "Colon"
   }
 
-  // A declaration that is a word, a name and more, to be passed over.
-  def parse_outline(pos: Cell, tag: Str): (Cell, Cell) {
-    let p := skip_nl(pos)
-    if zz.text_of(p) == "Identifier" then {
-      let node := mk(tag, text_of(p))
-      let np := zz.follow(p, "d.step")
-      if tag == "decl.plan" then passed(past_body(np), node)
-      else if tag == "decl.goal" then past_goal(np, node)
-      else if tag == "decl.question" then past_question(np, node)
-      else passed(past_line(np), node)
-    } else {
-      bad(p, "expected a name")
-    }
-  }
-
-  // `(parameters) achieve`, and maybe `{ clauses }`.
-  def past_goal(pos: Cell, node: Cell): (Cell, Cell) {
-    let kp := skip_nl(past_group(skip_nl(pos), 0))
-    if text_of(kp) == ("achieve" | "perform" | "maintain") then {
-      let np := zz.follow(kp, "d.step")
-      let bp := skip_nl(np)
-      if zz.text_of(bp) == "OpenBrace" then
-        passed(past_group(bp, 0), node)
-      else (np, node)
-    } else {
-      bad(kp, "expected goal kind 'achieve', 'perform' or 'maintain'")
-    }
-  }
-
-  // `(parameters): Type`
-  def past_question(pos: Cell, node: Cell): (Cell, Cell) {
-    let cp := skip_nl(past_group(skip_nl(pos), 0))
-    let (tp, colon) := expect(cp, "Colon",
-                              "expected ':' and a question result type")
-    let (np, tcell) := parse_type(tp, 0)
-    if err_flag(colon) == 1 then (tp, colon)
-    else if zz.text_of(tcell) == "" then bad_type(np, tcell)
-    else (np, node)
-  }
-
   // --- Programs --------------------------------------------------------------
 
   // Stage entry: the first piece of a program that `tokens` go on with. That
@@ -2389,13 +2565,23 @@ agent ExprParser {
       parse_lifecycle(np)
     else if word == "on" then parse_handler(np)
     else if word == "uses" then parse_uses(np)
+    else if word == ("goal" | "plan") & inside == ("decl.skill" |
+                                                   "decl.capacity") then
+      bad(p, "goal/plan declaration is not valid here")
+    else if word == "goal" then parse_goal(np)
+    else if word == "plan" then parse_plan(np)
     else if word == "behavior" & inside == "decl.agent" then
-      parse_outline(np, "decl.behavioruse")
-    else if word == ("goal" | "plan" | "install" | "predicate" | "question")
-      then parse_outline(np, "decl." ++ word)
-    else if word == "believe" then parse_outline(np, "decl.belief")
+      parse_use(np, "decl.behavioruse")
+    else if word == "install" & inside != "decl.agent" then
+      bad(p, "install and behavior-use members belong to agents")
+    else if word == "install" then parse_use(np, "decl.install")
+    else if word == "believe" & inside != "decl.agent" then
+      bad(np, "initial beliefs belong to agents")
+    else if word == "believe" then parse_belief(np)
     else if inside != "" then bad(p, "unexpected member declaration")
     else if word == ("event" | "record") then parse_fields_decl(p)
+    else if word == ("predicate" | "question") then
+      parse_asked(np, "decl." ++ word)
     else if word == ("agent" | "behavior" | "skill" | "capacity") then
       parse_holder(np, word, 0)
     else if word == "native" then parse_native(np)

@@ -49,6 +49,11 @@ constexpr InlangStage kSteps{.module    = "std:compiler:steps",
                              .entry     = "split_body",
                              .kept      = {},
                              .maxCycles = 10'000'000};
+constexpr InlangStage kTerm{.module    = "std:compiler:steps",
+                            .file      = "steps",
+                            .entry     = "make_term",
+                            .kept      = {},
+                            .maxCycles = 1'000'000};
 
 constexpr InlangStage kExpander{.module    = "std:compiler:expand",
                                 .file      = "expand",
@@ -56,21 +61,49 @@ constexpr InlangStage kExpander{.module    = "std:compiler:expand",
                                 .kept      = {},
                                 .maxCycles = 100'000'000};
 
-/// A body to compile: a def's, or the test or the rest of a handler.
+/// The statements that are steps of a body (stdlib/steps.vagent), and what may
+/// hold one of them.
+constexpr std::initializer_list<std::string_view> kActions{
+    "emit",   "spawn",   "stop",   "consume", "adopt",
+    "drop",   "achieve", "ask",    "tell",    "untell",
+    "forget", "believe", "revise", "await.event", "await.term"};
+
+/// What only stdlib/program.vagent makes cells of.
+constexpr std::initializer_list<std::string_view> kDeclared{
+    "decl.event", "decl.field",     "decl.handler",  "decl.goal",  "decl.plan",
+    "decl.belief", "decl.predicate", "decl.question", "decl.answer"};
+
+/// The declarations outside an agent that other programs may import.
+constexpr std::initializer_list<std::string_view> kSharedDeclarations{
+    "decl.record", "decl.event", "decl.goal", "decl.predicate",
+    "decl.question"};
+
+/// A body to compile: a def's, or one of those stdlib/program.vagent lists.
 struct Body {
-  enum class Of : std::uint8_t { Def, Test, Handler };
-  Of of{Of::Def};
-  std::string name;  ///< the def's or the handler's
-  std::string label; ///< of its head, after the module's
-  std::string place; ///< where the declaration is
+  std::string kind{"def"}; ///< or what the list calls its "place"
+  std::string name;        ///< the def's, or the other declaration's
+  std::string label;       ///< of its head, after the module's
+  std::string place;       ///< where the declaration is
   std::optional<CellRef> tree;
   std::optional<CellRef> params; ///< the parameter rank the stages read
+  std::string gives;             ///< what an answer's must give
   CellRef head{};
   std::optional<CellRef> root{}; ///< of its steps, if it acts
   std::size_t def{0};            ///< which of the defs
   std::size_t agent{0};          ///< whose it is
   bool declared{true};           ///< the def names its result type
+  bool apart{false};             ///< it is outside of any agent
   bool refused{false};
+
+  [[nodiscard]] bool isDef() const { return kind == "def"; }
+  /// A belief that is written out, and becomes a term and not code.
+  [[nodiscard]] bool isTerm() const {
+    return kind == "fact" || kind == "pattern";
+  }
+  /// Whether its statements may be steps.
+  [[nodiscard]] bool mayAct() const {
+    return isDef() || kind == "handler" || kind == "plan";
+  }
 };
 
 std::string textAlong(const ArenaManifold &arena, const CellRef cell,
@@ -100,7 +133,7 @@ std::optional<CellRef> outsideName(ArenaManifold &arena, VortexCore &core,
 
 /// Whether a node under @p root is of one of @p kinds.
 bool holdsAny(ArenaManifold &arena, VortexCore &core, const CellRef root,
-              const std::initializer_list<std::string_view> kinds) {
+              const std::initializer_list<std::string_view> &kinds) {
   const auto keys = recordKeyDim(core);
   std::vector<CellRef> pending{root};
   while (!pending.empty()) {
@@ -179,8 +212,13 @@ std::optional<CellRef> recordTarget(ArenaManifold &arena, VortexCore &core,
   return value ? arena.handleTarget(*value) : std::nullopt;
 }
 
-/// The declaration table of @p program, as stdlib/program.vagent makes it.
-std::expected<CellRef, std::string>
+/// What stdlib/program.vagent makes of a program before its code.
+struct Declared {
+  CellRef table{};           ///< the declaration table
+  std::vector<CellRef> code; ///< the bodies of what is no def
+};
+
+std::expected<Declared, std::string>
 declareProgram(ArenaManifold &arena, VortexCore &core,
                zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
                const CellRef program) {
@@ -189,8 +227,10 @@ declareProgram(ArenaManifold &arena, VortexCore &core,
   std::ignore = declarationDim(core);
   std::ignore = recordKeyDim(core);
   std::ignore = StepMarks::resolve(core);
+  std::ignore = core.vlog();
   for (const auto *const name :
-       {"d.holder", "d.owner", "d.clause", "d.extends", "d.agents", "d.dirs"})
+       {"d.holder", "d.owner", "d.clause", "d.extends", "d.agents", "d.dirs",
+        "d.predicate-symbol"})
     std::ignore = core.findOrMintDimension(name);
   const auto said = runInlangStage(arena, core, vm, meta, kDeclare,
                                    {CellReference{program}});
@@ -201,7 +241,10 @@ declareProgram(ArenaManifold &arena, VortexCore &core,
   const auto named = arena.linked(*said, core.dims().grab, Posward);
   const auto table = named ? arena.handleTarget(*named) : std::nullopt;
   if (!table) return std::unexpected("program.vagent made no table");
-  return *table;
+  Declared out{.table = *table, .code = {}};
+  for (const auto cell : zigzag::rankAfter(arena, *said, core.dims().step))
+    out.code.push_back(cell);
+  return out;
 }
 
 /// The tree of `()`.
@@ -214,7 +257,7 @@ CellRef unitTree(ArenaManifold &arena, const VortexCore &core) {
   return unit;
 }
 
-/// Takes the declarations of @p program apart into the bodies to compile.
+/// The bodies to compile.
 struct Gathered {
   std::vector<CellRef> agents; ///< what declares each
   std::vector<std::size_t> agentOf; ///< for each def
@@ -222,8 +265,11 @@ struct Gathered {
   bool importsMeta{false};
 };
 
+/// Takes the declarations of @p program apart into its bodies: those of its
+/// defs, and those that @p code lists.
 Gathered gatherBodies(ArenaManifold &arena, VortexCore &core,
-                      const CellRef program, InlangProgram &made) {
+                      const CellRef program, const std::vector<CellRef> &code,
+                      InlangProgram &made) {
   const auto &dims = core.dims();
   Gathered out;
   const auto addDef = [&](const CellRef member) {
@@ -271,43 +317,6 @@ Gathered gatherBodies(ArenaManifold &arena, VortexCore &core,
     out.agentOf.push_back(body.agent);
     out.bodies.push_back(std::move(body));
   };
-  const auto addHandler = [&](const CellRef member) {
-    const auto clause = recordTarget(arena, core, member, "clause");
-    const auto test   = recordTarget(arena, core, member, "test");
-    const auto does   = recordTarget(arena, core, member, "does");
-    const auto label  = recordValue(arena, core, member, "label");
-    if (!clause || !test || !does || !label) return;
-    const InlangHandler handler{.event  = textAlong(arena, member, dims.name),
-                                .name   = std::string{arena.textOf(*label)},
-                                .clause = *clause,
-                                .test   = *test,
-                                .does   = *does};
-    made.handlers.push_back(handler);
-    const auto kids   = childrenOf(arena, core, member);
-    const auto params = recordValue(arena, core, member, "params");
-    // A handler without a test, or whose body acts, has code there all the
-    // same: it gives () at once.
-    const auto nothing = [&] { return unitTree(arena, core); };
-    const auto add = [&](const Body::Of of, const std::string_view part,
-                         const CellRef tree, const CellRef head) {
-      out.bodies.push_back({.of     = of,
-                            .name   = handler.name,
-                            .label  = std::format("{}:{}", handler.name, part),
-                            .place  = placeOf(arena, core, member),
-                            .tree   = tree,
-                            .params = params,
-                            .head   = head,
-                            .root   = of == Body::Of::Handler
-                                          ? std::optional{handler.clause}
-                                          : std::nullopt,
-                            .agent  = out.agents.size() - 1});
-    };
-    add(Body::Of::Test, "guard",
-        recordValue(arena, core, member, "guard").value_or(nothing()),
-        handler.test);
-    add(Body::Of::Handler, "body", kids.empty() ? nothing() : kids.back(),
-        handler.does);
-  };
   for (const auto top : childrenOf(arena, core, program)) {
     const auto kind = arena.textOf(top);
     if (kind == "import")
@@ -315,10 +324,30 @@ Gathered gatherBodies(ArenaManifold &arena, VortexCore &core,
     if (kind != "decl.agent") continue;
     out.agents.push_back(top);
     for (const auto member : childrenOf(arena, core, top))
-      if (const auto what = arena.textOf(member); what == "decl.fn")
-        addDef(member);
-      else if (what == "decl.handler")
-        addHandler(member);
+      if (arena.textOf(member) == "decl.fn") addDef(member);
+  }
+  for (const auto cell : code) {
+    const auto text = [&](const std::string_view key) {
+      const auto value = recordValue(arena, core, cell, key);
+      return value ? std::string{arena.textOf(*value)} : std::string{};
+    };
+    const auto head  = recordTarget(arena, core, cell, "head");
+    const auto owner = recordTarget(arena, core, cell, "agent");
+    const auto at    = std::ranges::find(out.agents, owner.value_or(program));
+    if (!head || at == out.agents.end()) continue;
+    Body body{.kind  = text("place"),
+              .name  = std::string{arena.textOf(cell)},
+              .label = textAlong(arena, cell, dims.name),
+              .place = placeOf(arena, core, cell),
+              .tree  = recordTarget(arena, core, cell, "tree"),
+              .params = recordTarget(arena, core, cell, "params"),
+              .gives  = text("gives"),
+              .head   = *head,
+              .root   = recordTarget(arena, core, cell, "root"),
+              .agent  = static_cast<std::size_t>(at - out.agents.begin()),
+              .apart  = !text("apart").empty()};
+    if (body.root) made.clauses.push_back(*body.root);
+    if (body.tree) out.bodies.push_back(std::move(body));
   }
   return out;
 }
@@ -329,6 +358,7 @@ struct Piece {
   std::string name;
   CellRef tree;
   CellRef head;
+  std::optional<CellRef> params; ///< its own, where not the body's
 };
 
 /// Takes @p body, which acts, apart with stdlib/steps.vagent. An error is why
@@ -357,15 +387,82 @@ splitBody(ArenaManifold &arena, VortexCore &core, zigzag::vortex::VortexVM &vm,
     const auto head = arena.linked(cell, dims.values, Posward);
     const auto root = tree ? arena.handleTarget(*tree) : std::nullopt;
     const auto made = head ? arena.handleTarget(*head) : std::nullopt;
+    const auto own  = arena.linked(cell, dims.name, Posward);
+    const auto params = own ? arena.handleTarget(*own) : std::nullopt;
     if (!root || !made)
       return std::unexpected(
           std::pair{std::string{}, std::string{"steps.vagent made no piece"}});
     pieces.push_back({.name = std::format("{}{}", arena.textOf(cell),
                                           pieces.size()),
-                      .tree = *root,
-                      .head = *made});
+                      .tree   = *root,
+                      .head   = *made,
+                      .params = params});
   }
   return pieces;
+}
+
+/// Has stdlib/steps.vagent make the cells of the belief that is the tree of
+/// @p body. An error is why it was refused.
+std::expected<void, std::pair<std::string, std::string>>
+makeTerm(ArenaManifold &arena, VortexCore &core, zigzag::vortex::VortexVM &vm,
+         MetaRuntime &meta, const Body &body) {
+  const auto said = runInlangStage(
+      arena, core, vm, meta, kTerm,
+      {CellReference{*body.tree}, CellReference{body.head},
+       std::int64_t{body.kind == "pattern" ? 1 : 0}});
+  if (!said) return std::unexpected(std::pair{std::string{}, said.error()});
+  if (const auto why = arena.textOf(*said); !why.empty())
+    return std::unexpected(
+        std::pair{placeOf(arena, core, *said), std::string{why}});
+  return {};
+}
+
+/// Has @p agent believe what its declaration @p top says from the start. Such a
+/// belief is news to the handlers written before it, and to no others, so each
+/// clause goes back on its rank when the walk over the members comes to it.
+std::expected<void, std::string>
+assertFacts(ArenaManifold &arena, VortexCore &core,
+            zigzag::vortex::VortexVM &vm, const CellRef top,
+            const CellRef agent) {
+  const auto &dims   = core.dims();
+  const auto members = childrenOf(arena, core, top);
+  if (!std::ranges::contains(members, "decl.belief", [&](const CellRef cell) {
+        return arena.textOf(cell);
+      }))
+    return {};
+  std::vector<std::pair<CellRef, CellRef>> waiting; ///< clause, its host
+  if (const auto table = recordValue(arena, core, agent, "beliefHandlers"))
+    for (const auto host : zigzag::rankAfter(arena, *table, dims.step)) {
+      CellRef before = host;
+      for (const auto clause : std::ranges::to<std::vector>(
+               zigzag::rankAfter(arena, host, dims.clause))) {
+        zigzag::expectWritten(arena.unlink(before, dims.clause, Posward));
+        waiting.emplace_back(clause, host);
+        before = clause;
+      }
+    }
+  MetaRuntime meta(core, vm, MetaBindSet{.agentCell = agent});
+  for (const auto member : members) {
+    if (const auto clause = recordTarget(arena, core, member, "clause"))
+      for (const auto &[waits, host] : waiting)
+        if (waits == *clause)
+          zigzag::expectWritten(
+              arena.link(zigzag::rankTail(arena, host, dims.clause),
+                         dims.clause, Posward, waits));
+    const auto fact = recordTarget(arena, core, member, "fact");
+    const auto term =
+        fact ? arena.linked(*fact, dims.values, Posward) : std::nullopt;
+    if (!term) continue;
+    const auto keys = recordValue(arena, core, member, "keys");
+    if (const auto held = meta.assertFact(
+            textAlong(arena, member, dims.name), *term, agent, 0,
+            static_cast<std::size_t>(
+                keys ? arena.asInt64(*keys).value_or(0) : 0),
+            false);
+        !held)
+      return std::unexpected(held.error());
+  }
+  return {};
 }
 
 } // namespace
@@ -385,16 +482,16 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
       !expanded)
     return stop(expanded.error());
   // Code may name the agent's variables and the events it hears, and act.
-  const bool anyActs = holdsAny(arena, core, program,
-                                {"emit", "spawn", "stop", "consume"});
-  if (anyActs || holdsAny(arena, core, program,
-                          {"decl.event", "decl.field", "decl.handler"})) {
-    const auto declared = declareProgram(arena, core, vm, meta, program);
+  const bool anyActs = holdsAny(arena, core, program, kActions);
+  std::vector<CellRef> code;
+  if (anyActs || holdsAny(arena, core, program, kDeclared)) {
+    auto declared = declareProgram(arena, core, vm, meta, program);
     if (!declared) return stop(declared.error());
-    made.declarations = *declared;
+    made.declarations = declared->table;
+    code              = std::move(declared->code);
   }
   auto [agents, agentOf, bodies, importsMeta] =
-      gatherBodies(arena, core, program, made);
+      gatherBodies(arena, core, program, code, made);
 
   // Each agent's bodies see its own defs and variables. The bodies are checked
   // against the records and imports around them too.
@@ -410,6 +507,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
     if (const auto around = recordValue(arena, core, agents[i], "around"))
       zigzag::expectWritten(arena.link(table, dims.spin, Posward, *around));
     setRecord(arena, core, agents[i], "defs", refCell(arena, core, table));
+    setRecord(arena, core, table, "agent", refCell(arena, core, agents[i]));
     for (const auto entry : zigzag::rankAfter(arena, table, dims.step))
       entries.push_back(entry);
   }
@@ -422,16 +520,18 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
   };
   const auto check = [&](Body &body) {
     const auto tree = *body.tree;
-    const bool def  = body.of == Body::Of::Def;
+    const bool def  = body.isDef();
     // The checker writes what it finds on the tree, so a tree it has been
     // through needs it no more.
     if (!varsRecord(arena, core, tree, "result_type", false)) {
       nameInlangDefs(arena, core, tree, made.tables[body.agent]);
       if (!def)
-        setRecord(arena, core, tree, "place",
-                  arena.makeCell(body.of == Body::Of::Test ? "condition"
-                                                           : "handler"));
-      else if (body.declared)
+        setRecord(arena, core, tree, "place", arena.makeCell(body.kind));
+      if (body.apart)
+        setRecord(arena, core, tree, "apart", arena.makeCell("1"));
+      if (!body.gives.empty())
+        setRecord(arena, core, tree, "declared", arena.makeCell(body.gives));
+      else if (def && body.declared)
         setRecord(arena, core, tree, "declared",
                   arena.makeCell(made.defs[body.def].result));
       const auto checked = runInlangChecker(arena, core, vm, meta, tree,
@@ -462,7 +562,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
   // Which defs act, and so which bodies are taken apart.
   if (anyActs) {
     for (const auto &body : bodies)
-      if (body.of == Body::Of::Def)
+      if (body.isDef())
         setRecord(arena, core, entries[body.def], "body",
                   refCell(arena, core, *body.tree));
     for (const auto table : made.tables)
@@ -475,20 +575,26 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
         made.acting.push_back(made.defs[i].name);
   }
   const auto emit = [&](Body &body, const std::string_view part,
-                        const CellRef tree, const CellRef head) {
+                        const CellRef tree, const CellRef head,
+                        const std::optional<CellRef> params) {
     nameInlangDefs(arena, core, tree, made.tables[body.agent]);
     const auto emitted =
         runInlangEmitter(arena, core, vm, meta,
-                         std::format("{}:{}", label, part), tree, body.params,
+                         std::format("{}:{}", label, part), tree, params,
                          head);
     if (!emitted.ok) refuse(body, emitted.place, emitted.error);
     std::ranges::copy(emitted.nested, std::back_inserter(made.nested));
   };
   for (auto &body : bodies) {
     if (body.refused) continue;
-    const bool def = body.of == Body::Of::Def;
+    const bool def = body.isDef();
+    if (body.isTerm()) {
+      if (const auto term = makeTerm(arena, core, vm, meta, body); !term)
+        refuse(body, term.error().first, term.error().second);
+      continue;
+    }
     if (!def) made.nested.push_back(body.head);
-    if (anyActs && body.of != Body::Of::Test &&
+    if (anyActs && body.mayAct() &&
         (!def || std::ranges::contains(made.acting, body.name))) {
       const auto pieces =
           splitBody(arena, core, vm, meta, body, made.tables[body.agent],
@@ -502,7 +608,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
       for (const auto &piece : *pieces) {
         made.nested.push_back(piece.head);
         emit(body, std::format("{}:{}", body.name, piece.name), piece.tree,
-             piece.head);
+             piece.head, piece.params ? piece.params : body.params);
       }
       // What a def that acts has is steps, and a handler's own head does
       // nothing beside them.
@@ -511,7 +617,7 @@ InlangProgram compileInlangProgram(ArenaManifold &arena, VortexCore &core,
         body.tree = unitTree(arena, core);
       }
     }
-    emit(body, body.label, *body.tree, body.head);
+    emit(body, body.label, *body.tree, body.head, body.params);
   }
   return made;
 }
@@ -533,7 +639,7 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
   if (!compiled.declarations) {
     const auto declared = declareProgram(arena, core, vm, meta, program);
     if (!declared) return std::unexpected(std::vector{declared.error()});
-    compiled.declarations = *declared;
+    compiled.declarations = declared->table;
   }
   const auto table = *compiled.declarations;
   const auto said =
@@ -547,6 +653,11 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
   if (image.agents.empty())
     return std::unexpected(
         std::vector<std::string>{"program.vagent made no agent"});
+  for (const auto top : childrenOf(arena, core, program))
+    if (arena.textOf(top) == "decl.agent")
+      if (const auto agent = recordTarget(arena, core, top, "cell"))
+        if (const auto held = assertFacts(arena, core, vm, top, *agent); !held)
+          return std::unexpected(std::vector{held.error()});
   // The heads belong to the module now, not to the tables they were compiled
   // with or to the agent that compiled them.
   for (const auto defs : compiled.tables)
@@ -565,9 +676,8 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
   for (const auto top : childrenOf(arena, core, program))
     if (arena.textOf(top) == "import") {
       image.imports.push_back(textAlong(arena, top, dims.name));
-    } else if (arena.textOf(top) == "decl.record" ||
-               arena.textOf(top) == "decl.event") {
-      // What a program that imports the record or event declares it by.
+    } else if (std::ranges::contains(kSharedDeclarations, arena.textOf(top))) {
+      // What a program that imports one declares it by.
       const auto record = unmarshalR1ToDecl(arena, core, top);
       if (!record) return std::unexpected(std::vector{record.error()});
       if (const auto shared = declarationCells(core, *record))
@@ -596,8 +706,7 @@ compileInlangModule(ArenaManifold &arena, VortexCore &core,
     image.signatures.emplace(
         def.name, publishedSignature(parameters, parseTypeString(def.result)));
   }
-  for (const auto &handler : compiled.handlers)
-    image.clauses.push_back(handler.clause);
+  image.clauses = compiled.clauses;
   for (const auto head : compiled.nested)
     if (const auto entry = arena.linked(head, entryDim, Posward))
       entries.push_back(*entry);

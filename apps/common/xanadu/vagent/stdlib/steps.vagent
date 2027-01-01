@@ -6,11 +6,12 @@ import std:opcode as vx
 
 // Bodies that act: what a def or a handler does besides working out values.
 //
-// An agent emits an event, spawns or stops another and consumes what it heard
-// through its host, between two pieces of code and never inside one. So a body
-// with an action in it is a rank of steps on +d.step of its root, which the
-// executor takes in turn: a piece of code is the head of a fragment, and an
-// action is a cell with a mark that says which, and records of what it takes.
+// An agent emits an event, spawns or stops another, adopts a goal, believes or
+// tells something and waits for what it asked through its host, between two
+// pieces of code and never inside one. So a body with an action in it is a rank
+// of steps on +d.step of its root, which the executor takes in turn: a piece of
+// code is the head of a fragment, and an action is a cell with a mark that says
+// which, and records of what it takes.
 // A def whose body acts is a rank of steps as well, and a call of it is an
 // action like the others.
 //
@@ -23,6 +24,9 @@ import std:opcode as vx
 // A statement inside an `if` or a `match` that acts is a step of its own too,
 // with a test on its record "guard", so the choice is made once, before it, and
 // kept in a cell. A cell named by several is named by a reference, not a link.
+//
+// `make_term` makes the cells of a belief that is written out: one that an
+// agent starts with, or the pattern of those that a handler or a goal is about.
 
 agent BodySplitter {
 
@@ -106,7 +110,10 @@ agent BodySplitter {
   // What n is when it is an action itself, for a mark.
   def action_in(n: Cell, table: Cell): Str {
     let k := zz.text_of(n)
-    if k == ("emit" | "spawn" | "stop" | "consume") then k
+    if k == ("emit" | "spawn" | "stop" | "consume" | "adopt" | "achieve" |
+             "drop" | "ask" | "tell" | "untell" | "believe" | "forget" |
+             "revise") then k
+    else if k == ("await.event" | "await.term") then "await"
     else {
       k == "call"
       let def_ := acting_def(table, name_of(kid(n)))
@@ -131,7 +138,9 @@ agent BodySplitter {
   //   +d.step    the root whose rank of steps grows
   //   +d.values  the last piece of code made
   // and has the cells that the pieces share on record "lets", the table of the
-  // defs on record "table", and the names of the parameters on record "params".
+  // defs on record "table", and the parameters on record "params", with what
+  // code calls them on the rank of record "names". Record "stepwise" says that
+  // the statements of the body fail one by one.
 
   def keep(st: Cell, dim: Str, c: Cell): () { zz.set_link(st, dim, vx.cell(c)) }
 
@@ -202,6 +211,8 @@ agent BodySplitter {
   // Makes the open block, if there is one, a piece of code and a step.
   def close_code(t: Str, st: Cell): () {
     if kept(st, "d.grab") then {
+      if record_of(st, "stepwise") then
+        add_record(kept(st, "d.grab"), "stepwise", zz.make_cell("1"))
       let head := piece("seg", kept(st, "d.grab"), t, kept(st, "d.name"), st)
       let_go(st, "d.grab")
       add_step(head, kept(st, "d.vars"), st)
@@ -458,12 +469,20 @@ agent BodySplitter {
       add_record(step, "slot", vx.cell(cell))
       bind(env, name, cell, 0)
     } else if found(env, name) |
-               zz.find(record_of(st, "params"), "d.step", name) then
+               zz.find(record_of(st, "names"), "d.step", name) |
+               is_variable(name, st) then
       cannot_keep(s, name, env, st)
     else {
       answer_to(step, name)
       env
     }
+  }
+
+  // Whether the agent has a variable `name`: it is among the names around its
+  // bodies, with a cell.
+  def is_variable(name: Str, st: Cell): Cell {
+    let table := vx.held(record_of(st, "table"))
+    zz.follow(zz.find(zz.follow(table, "d.spin"), "d.step", name), "d.vars")
   }
 
   // `x := action`, where x is a variable of the agent's or a `let`.
@@ -498,7 +517,8 @@ agent BodySplitter {
       "emit" => {
         let told := kid(n)
         if zz.text_of(told) == "record" then
-          add_record(step, "payload", payload(told, tests, env, st))
+          add_record(step, "payload",
+                     term(told, zz.make_cell("event"), tests, env, st))
         else
           add_record(step, "value", vx.cell(piece("emit", told, type_of(told),
                                                   env, st)))
@@ -519,8 +539,139 @@ agent BodySplitter {
         add_record(step, "payload", given)
         if sib(callee) then add_arguments(sib(callee), given, env, st)
       }
-      _ => ()
+      "consume" => ()
+      _ => fill_meant(step, what, n, tests, env, st)
     }
+  }
+
+  // The same for what is done about a goal or a belief.
+  def fill_meant(step: Cell, what: Str, n: Cell, tests: Cell, env: Cell,
+                 st: Cell): () {
+    match what with {
+      "adopt" => add_record(step, "goal", called(kid(n), tests, env, st))
+      "achieve" => {
+        add_record(step, "goal", called(kid(n), tests, env, st))
+        if record_of(n, "recipients") then
+          add_record(step, "peer", peer(record_of(n, "recipients")))
+        add_deadline(step, what, n, env, st)
+        add_recovery(step, n, env, st)
+      }
+      "drop" => add_record(step, "handle", zz.make_cell(name_of(kid(n))))
+      "ask" => {
+        add_record(step, "peer", peer(kid(kid(kid(n)))))
+        add_record(step, "payload", called(kid(n), tests, env, st))
+        add_deadline(step, what, n, env, st)
+        add_recovery(step, n, env, st)
+      }
+      "await" => {
+        if zz.text_of(n) == "await.event" then
+          add_record(step, "event", zz.make_cell(name_of(n)))
+        else
+          add_record(step, "event",
+                     term(kid(n), zz.make_cell("pattern"), tests, env, st))
+        if record_of(n, "binding") then
+          add_record(step, "binding",
+                     zz.make_cell(zz.text_of(record_of(n, "binding"))))
+        add_deadline(step, what, n, env, st)
+        if record_of(n, "guard") then
+          add_record(step, "guard", vx.cell(wake_test(n, env, st)))
+        add_recovery(step, n, env, st)
+      }
+      _ => if what == ("tell" | "untell") then {
+        add_record(step, "peer", peer(kid(n)))
+        add_record(step, "payload",
+                   term(sib(kid(n)), nowhere(), tests, env, st))
+      } else
+        add_record(step, "term", term(kid(n), nowhere(), tests, env, st))
+    }
+  }
+
+  // `G(x)` or `peer.q(x)` as a term.
+  def called(call: Cell, tests: Cell, env: Cell, st: Cell): Cell {
+    let callee := kid(call)
+    let n := node("term", name_of(callee), "()", call)
+    if sib(callee) then {
+      let first := sib(callee)
+      zz.set_link(zz.make_cell(""), "d.step", first)
+      zz.set_link(n, "d.grab", first)
+    }
+    term(n, nowhere(), tests, env, st)
+  }
+
+  // How long an action waits, in turns.
+  def add_deadline(step: Cell, what: Str, n: Cell, env: Cell, st: Cell): () {
+    if record_of(n, "deadline") then {
+      let until := record_of(n, "deadline")
+      let s := name_of(until)
+      let digits := (s ? many("0123456789")) - 1 | 0
+      if zz.text_of(until) == "lit.duration" then
+        add_record(step, "deadline",
+                   vx.cell(str_to_int(str_slice(s, 0, digits))))
+      else {
+        let same := refuse(until, "a deadline of '" ++ what ++ "' that is " ++
+                                  "not written out", env, st)
+        ()
+      }
+    }
+  }
+
+  // The code of an action's `else`, which the runtime tells why it is run.
+  def add_recovery(step: Cell, n: Cell, env: Cell, st: Cell): () {
+    if record_of(n, "recovery") then {
+      let other := record_of(n, "recovery")
+      let params := own_params(st)
+      add_param(params, "cause", "Str")
+      add_record(step, "else",
+                 vx.cell(piece_with("else", other, type_of(other), params, env,
+                                    st)))
+    }
+  }
+
+  // The test of an `await`, which has the event as well.
+  def wake_test(n: Cell, env: Cell, st: Cell): Cell {
+    let params := own_params(st)
+    if record_of(n, "binding") then
+      add_param(params, zz.text_of(record_of(n, "binding")), "Cell")
+    if record_of(n, "details") then add_param(params, "$details", "Cell")
+    piece_with("await:guard", record_of(n, "guard"), "()", params, env, st)
+  }
+
+  // A rank of copies of the body's parameters, on +d.grab of a cell: code that
+  // takes more than those has a rank of its own.
+  def own_params(st: Cell): Cell {
+    let params := zz.make_cell("")
+    if zz.follow(record_of(st, "params"), "d.values") then
+      copy_params(vx.held(zz.follow(record_of(st, "params"), "d.values")),
+                  params)
+    params
+  }
+
+  def copy_params(p: Cell, params: Cell): () {
+    add_param(params, zz.text_of(p), type_of(p))
+    let c := last_along(kid(params), "d.step")
+    if zz.follow(p, "d.name") then {
+      let first := zz.make_cell("")
+      let end := note_names(zz.follow(p, "d.name"), first)
+      zz.set_link(c, "d.name", sib(first))
+    }
+    if sib(p) then copy_params(sib(p), params)
+  }
+
+  def add_param(params: Cell, name: Str, t: Str): () {
+    let c := zz.make_cell(name)
+    zz.set_link(c, "d.values", zz.make_cell(t))
+    if kid(params) then
+      zz.set_link(last_along(kid(params), "d.step"), "d.step", c)
+    else zz.set_link(params, "d.grab", c)
+  }
+
+  // A piece of code with the parameters `params` instead of the body's.
+  def piece_with(name: Str, tree: Cell, t: Str, params: Cell, env: Cell,
+                 st: Cell): Cell {
+    let head := piece(name, tree, t, env, st)
+    if kid(params) then
+      zz.set_link(kept(st, "d.values"), "d.name", vx.cell(kid(params)))
+    head
   }
 
   def add_scope(step: Cell, n: Cell): () {
@@ -537,30 +688,89 @@ agent BodySplitter {
     c
   }
 
-  // The event that the record literal n is, which the runtime copies when it
-  // takes the step: its fields are values that are written out, and cells that
-  // code before the step puts the rest in.
-  def payload(n: Cell, tests: Cell, env: Cell, st: Cell): Cell {
+  // --- Terms -----------------------------------------------------------------
+
+  // What an event, a belief or a goal is for the runtime, which copies it when
+  // it takes the step: a cell with the name, and on its +d.grab rank what it is
+  // of. Those are values that are written out, and cells that code before the
+  // step puts the rest in. The fields of a record have their names on +d.name.
+  //
+  // A record in one is a term too, but in an event it is a value, which code
+  // makes and the handler reads.
+  //
+  // `names` has the text "event" for an event, and "pattern" for a pattern. The
+  // rank of that has the variables so far: each a cell that is on d.vars. Two
+  // of one name share a rank on d.clone. A record in a pattern is on d.open:
+  // what it matches may have other fields too.
+  def term(n: Cell, names: Cell, tests: Cell, env: Cell, st: Cell): Cell {
     let c := zz.make_cell(name_of(n))
     if kid(n) then {
-      let first := field(kid(n), n, 0, tests, env, st)
+      let first := part(kid(n), n, 0, names, tests, env, st)
       zz.set_link(c, "d.grab", first)
+    }
+    if zz.text_of(names) == "pattern" & zz.text_of(n) == "record" then
+      zz.set_link(c, "d.open", zz.make_cell(""))
+    c
+  }
+
+  // The i-th part of `whole`, whose value is n, and those after it.
+  def part(n: Cell, whole: Cell, i: Int, names: Cell, tests: Cell, env: Cell,
+           st: Cell): Cell {
+    let next := sib(n) | n
+    if next != n then zz.set_link(zz.make_cell(""), "d.step", next)
+    let c := if zz.text_of(n) == "variable" then a_variable(n, names, env, st)
+             else if zz.text_of(n) == "record" & zz.text_of(names) != "event"
+             then term(n, names, tests, env, st)
+             else written(n) | held_in(n, tests, env, st)
+    if zz.text_of(whole) == "record" then
+      zz.set_link(c, "d.name",
+                  zz.make_cell(zz.text_of(record_of(whole, "name." ++
+                                                           int_to_str(i)))))
+    if next != n then
+      zz.set_link(c, "d.step", part(next, whole, i + 1, names, tests, env, st))
+    c
+  }
+
+  def a_variable(n: Cell, names: Cell, env: Cell, st: Cell): Cell {
+    let c := zz.make_cell("")
+    let name := name_of(n)
+    zz.set_link(c, "d.vars", zz.make_cell(""))
+    if zz.text_of(names) != "pattern" then {
+      let same := refuse(n, "the variable '?" ++ name ++ "', which has no " ++
+                            "value here", env, st)
+      ()
+    } else if name != "_" then {
+      let seen := zz.find(names, "d.step", name) | names
+      zz.set_link(c, "d.var-name", zz.make_cell(name))
+      if seen == names then {
+        let e := zz.make_cell(name)
+        zz.set_link(e, "d.values", vx.cell(c))
+        zz.set_link(last_along(names, "d.step"), "d.step", e)
+      } else {
+        zz.set_link(c, "d.clone", vx.held(zz.follow(seen, "d.values")))
+        zz.set_link(seen, "d.values", vx.cell(c))
+      }
     }
     c
   }
 
-  // The i-th field of `whole`, whose value is n, and those after it.
-  def field(n: Cell, whole: Cell, i: Int, tests: Cell, env: Cell,
-            st: Cell): Cell {
-    let next := sib(n) | n
-    if next != n then zz.set_link(zz.make_cell(""), "d.step", next)
-    let c := written(n) | free_cell(n, env) | worked_out(n, tests, env, st)
-    zz.set_link(c, "d.name",
-                zz.make_cell(zz.text_of(record_of(whole, "name." ++
-                                                         int_to_str(i)))))
-    if next != n then
-      zz.set_link(c, "d.step", field(next, whole, i + 1, tests, env, st))
-    c
+  def not_written(n: Cell, env: Cell, st: Cell): Cell {
+    refuse(n, "an argument here must be a literal, not a computed value", env,
+           st)
+  }
+
+  // The cell for a value that is not written out. That of a `let` may be in
+  // several terms, so this gives one that is the same by its rank on d.clone.
+  def held_in(n: Cell, tests: Cell, env: Cell, st: Cell): Cell {
+    let c := zz.make_cell("")
+    if record_of(st, "written") then {
+      let same := not_written(n, env, st)
+      c
+    } else if zz.text_of(n) == "ident" & not kid(n) &
+              found(env, name_of(n)) then {
+      zz.set_link(last_along(found(env, name_of(n)), "d.clone"), "d.clone", c)
+      c
+    } else worked_out(n, tests, env, st)
   }
 
   // A cell of a value that is written out; fails for any other.
@@ -568,22 +778,18 @@ agent BodySplitter {
     let s := name_of(n)
     if zz.text_of(n) == "lit.str" then zz.make_cell(s)
     else if zz.text_of(n) == "lit.float" then vx.cell(vx.float_of(s))
+    else if zz.text_of(n) == "unary" then {
+      s == "-"
+      if zz.text_of(kid(n)) == "lit.float" then
+        vx.cell(vx.float_of("-" ++ name_of(kid(n))))
+      else vx.cell(0 - zz.int_of(written(kid(n))))
+    }
     else {
       zz.text_of(n) == "lit.int"
       str_len(s) < 18
       (s ? many("0123456789")) == str_len(s) + 1
       vx.cell(str_to_int(s))
     }
-  }
-
-  // The cell of the `let` that n names, if no event has that among its fields
-  // yet: a cell is in one of them at most.
-  def free_cell(n: Cell, env: Cell): Cell {
-    zz.text_of(n) == "ident"
-    not kid(n)
-    let cell := found(env, name_of(n))
-    not zz.follow(cell, "d.name")
-    cell
   }
 
   def worked_out(n: Cell, tests: Cell, env: Cell, st: Cell): Cell {
@@ -619,7 +825,8 @@ agent BodySplitter {
   // record "lets". `table` is the table of the defs, and `params` the first of
   // the parameters where `has_params` is 1. The answer has the pieces of code
   // on +d.step, each named by what it is for, with a reference to its tree on
-  // +d.grab and one to the cell of its head on +d.values, or is a cell whose
+  // +d.grab, one to the cell of its head on +d.values, and where it has others
+  // than the body one to its parameters on +d.name, or is a cell whose
   // text says why the body was refused. A body that does not act gets no steps.
   def split_body(body: Cell, root: Cell, table: Cell, params: Cell,
                  has_params: Int, t: Str): Cell {
@@ -631,7 +838,13 @@ agent BodySplitter {
     keep(st, "d.step", root)
     keep(st, "d.values", made)
     add_record(st, "params", zz.make_cell(""))
-    if has_params == 1 then note_params(params, record_of(st, "params"))
+    add_record(st, "names", zz.make_cell(""))
+    if has_params == 1 then {
+      zz.set_link(record_of(st, "params"), "d.values", vx.cell(params))
+      note_params(params, record_of(st, "names"))
+    }
+    if record_of(body, "stepwise") then
+      add_record(st, "stepwise", zz.make_cell("1"))
     let none_ := zz.make_cell("")
     let first := zz.make_cell("")
     let last := last_of(body)
@@ -656,10 +869,35 @@ agent BodySplitter {
     else body
   }
 
-  // The names of the parameters from p on, along +d.step of `last`.
+  // Puts the cells of the belief `tree`, where `is_pattern` is 1 one with
+  // variables, on +d.values of `holder`. The answer is `holder`, or a cell
+  // whose text says why it was refused.
+  def make_term(tree: Cell, holder: Cell, is_pattern: Int): Cell {
+    let st := zz.make_cell("")
+    add_record(st, "written", zz.make_cell("1"))
+    let made := term(tree, zz.make_cell(if is_pattern == 1 then "pattern"
+                                        else ""),
+                     nowhere(), nowhere(), st)
+    zz.set_link(holder, "d.values", made)
+    record_of(st, "refused") | holder
+  }
+
+  // The names that code has for the parameters from p on, along +d.step of
+  // `last`.
   def note_params(p: Cell, last: Cell): () {
-    let c := zz.make_cell(zz.text_of(zz.follow(p, "d.name") | p))
+    let end := if zz.follow(p, "d.name") then
+                 note_names(zz.follow(p, "d.name"), last)
+               else {
+                 let c := zz.make_cell(zz.text_of(p))
+                 zz.set_link(last, "d.step", c)
+                 c
+               }
+    if sib(p) then note_params(sib(p), end)
+  }
+
+  def note_names(n: Cell, last: Cell): Cell {
+    let c := zz.make_cell(zz.text_of(n))
     zz.set_link(last, "d.step", c)
-    if sib(p) then note_params(sib(p), c)
+    if sib(n) then note_names(sib(n), c) else c
   }
 }

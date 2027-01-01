@@ -1063,8 +1063,7 @@ TEST(VAgentInlangFrontendTest,
   }
 }
 
-// parse_piece reads one declaration after another, of every kind. What it only
-// outlines keeps its kind and name.
+// parse_piece reads one declaration after another, of every kind.
 TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
   StagedDriver driver;
   const auto read = [](const std::string_view name) {
@@ -1076,13 +1075,6 @@ TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
     ASSERT_TRUE(driver.addModule(read(name))) << name;
   auto &ctx           = driver.context();
   const auto &dims    = ctx.core.dims();
-  const auto outlined = [](const std::string &kind) {
-    return std::ranges::contains(
-        std::to_array<std::string_view>(
-            {"decl.goal", "decl.plan", "decl.predicate", "decl.question",
-             "decl.belief", "decl.install", "decl.behavioruse"}),
-        kind);
-  };
   const auto lines = [&](const zigzag::CellRef root) {
     std::vector<std::string> out;
     const auto walk = [&](this const auto &self, const zigzag::CellRef node,
@@ -1092,7 +1084,6 @@ TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
       out.push_back(std::format("{} {} {} {}", depth, kind,
                                 name ? ctx.arena.textOf(*name) : "",
                                 placeOf(ctx.arena, ctx.core, node)));
-      if (outlined(kind)) return;
       // The two parsers write a node's records in orders of their own.
       std::map<std::string, std::optional<zigzag::CellRef>> records;
       for (const auto rec :

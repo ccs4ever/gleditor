@@ -96,7 +96,7 @@ TEST(VagentSubsetTest, RefusesTheRestByNameAndPlace) {
        "zz.delete_cell(c) }\n}",
        "3:26: a call of 'zz.delete_cell'"},
       {"agent A {\n  def f(s: Str): Str { match s with { ?t => t } }\n}",
-       "the pattern of a 'match' arm, 'ident'"},
+       "the pattern of a 'match' arm, 'variable'"},
       {"agent A {\n  def f(n: Int): Int { match n with { 1 where n > 0 => 1\n "
        "_ "
        "=> 2 } }\n}",

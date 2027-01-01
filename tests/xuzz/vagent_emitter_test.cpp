@@ -1482,7 +1482,7 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
   binds->limits.maxRegisterOps = 4096;
   MetaRuntime meta{core, vm, *binds};
 
-  // 1. ast:kind_tag_id (86-arm match ending in `_ => -1`, well past 60 AST
+  // 1. ast:kind_tag_id (87-arm match ending in `_ => -1`, well past 60 AST
   //    nodes — verifies the wildcard arm emits `-1`, never `"__stack_nil__"`).
   {
     const auto def =

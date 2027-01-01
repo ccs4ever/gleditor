@@ -995,21 +995,39 @@ agent ExprEmitter {
   // is 1, which see its names.
   def lower_let(s: Cell, more: Int, cx: Cell, env: Cell, f: Cell, out: Cell,
                 k: Cell): Cell {
-    let name := name_of(s)
-    let value := if name != "" then kid(s) else sib(kid(s))
-    let constant := if name != "" & is_literal(value) == 1 &
-                       zz.text_of(cx) == "steady" & not shared_cell(s) then 1
-                    else 0
-    let own := if constant == 1 then bind(env, name, literal(value))
-               else if name != "" & is_none(value) == 1 then
-                 bind_maybe(env, name, shared_cell(s) | fresh())
-               else if name != "" then
-                 bind(env, name, shared_cell(s) | fresh())
-               else pattern_names(kid(s), env)
+    let own := let_names(s, cx, env)
     let rest := if more == 1 then lower_block(sib(s), cx, own, f, out, k)
                 else copy(cx, out, unit(cx), k)
-    if constant == 1 then rest
-    else if name != "" then
+    give_let(s, cx, env, own, f, rest)
+  }
+
+  def let_value(s: Cell): Cell {
+    if name_of(s) != "" then kid(s) else sib(kid(s))
+  }
+
+  // Whether the `let` s is one of a literal, which needs no code.
+  def is_constant(s: Cell, cx: Cell): Int {
+    if name_of(s) != "" & is_literal(kid(s)) == 1 & zz.text_of(cx) == "steady" &
+       not shared_cell(s) then 1
+    else 0
+  }
+
+  // The names of the `let` s in front of `env`.
+  def let_names(s: Cell, cx: Cell, env: Cell): Cell {
+    let name := name_of(s)
+    if is_constant(s, cx) == 1 then bind(env, name, literal(kid(s)))
+    else if name != "" & is_none(kid(s)) == 1 then
+      bind_maybe(env, name, shared_cell(s) | fresh())
+    else if name != "" then bind(env, name, shared_cell(s) | fresh())
+    else pattern_names(kid(s), env)
+  }
+
+  // Gives the names `own` of the `let` s their values, on to `rest`.
+  def give_let(s: Cell, cx: Cell, env: Cell, own: Cell, f: Cell,
+               rest: Cell): Cell {
+    let value := let_value(s)
+    if is_constant(s, cx) == 1 then rest
+    else if name_of(s) != "" then
       once(value, cx, env, f, zz.follow(own, "d.values"), rest)
     else {
       let at := place(value, cx, env)
@@ -1926,22 +1944,40 @@ agent ExprEmitter {
   // --- The whole body --------------------------------------------------------
 
   // What code calls the parameter p: its own name, or the one on +d.name. That
-  // has no text where code has no name for it.
+  // has no text where code has no name for it, and may have others on +d.step.
   def called(p: Cell): Str {
     zz.text_of(zz.follow(p, "d.name") | p)
   }
 
   // The parameters from p on in front of `env`, each with a cell of its own.
   def bind_params(p: Cell, env: Cell): Cell {
-    let own := if called(p) == "" then env else bind(env, called(p), fresh())
+    let own := if called(p) == "" then env
+               else bind_called(zz.follow(p, "d.name") | p, called(p), env)
     if sib(p) then bind_params(sib(p), own) else own
+  }
+
+  // Binds `name`, and the names after the cell `c` where that is no parameter.
+  def bind_called(c: Cell, name: Str, env: Cell): Cell {
+    let own := bind(env, name, fresh())
+    if zz.follow(c, "d.values") then own
+    else if sib(c) then bind_called(sib(c), zz.text_of(sib(c)), own)
+    else own
   }
 
   // Reads each argument, which the caller bound by the parameter's name.
   def resolve_params(p: Cell, env: Cell, k: Cell): Cell {
     let rest := if sib(p) then resolve_params(sib(p), env, k) else k
     if called(p) == "" then rest
-    else op1("Resolve", zz.make_cell(zz.text_of(p)), slot(env, called(p)), rest)
+    else resolve_called(zz.follow(p, "d.name") | p, zz.text_of(p), called(p),
+                        env, rest)
+  }
+
+  def resolve_called(c: Cell, name: Str, as_: Str, env: Cell, k: Cell): Cell {
+    let rest := if zz.follow(c, "d.values") then k
+                else if sib(c) then
+                  resolve_called(sib(c), name, zz.text_of(sib(c)), env, k)
+                else k
+    op1("Resolve", zz.make_cell(name), slot(env, as_), rest)
   }
 
   // Whether a name's cell may get another value, or none, after its first.
@@ -2009,7 +2045,28 @@ agent ExprEmitter {
     let depth := vx.cell(0)
     let without := write(cx, gave, zero(cx), vx.mint("Return"))
     let done := write(cx, gave, vx.cell(1), vx.mint("Return"))
-    let body := lower(root, cx, env, vx.mint("Fail"), out, cut(depth, done))
-    note_depth(depth, choice(without, body))
+    if record_of(root, "stepwise") & zz.text_of(root) == "block" & kid(root)
+    then attempts(kid(root), cx, env, without, out, done)
+    else {
+      let body := lower(root, cx, env, vx.mint("Fail"), out, cut(depth, done))
+      note_depth(depth, choice(without, body))
+    }
+  }
+
+  // The statements of a plan's body from s on. Each has an alternative of its
+  // own, so a failure takes back what its own statement did and no more.
+  def attempts(s: Cell, cx: Cell, env: Cell, without: Cell, out: Cell,
+               k: Cell): Cell {
+    let depth := vx.cell(0)
+    let f := vx.mint("Fail")
+    let own := if zz.text_of(s) == "let" then let_names(s, cx, env) else env
+    let rest := if sib(s) then attempts(sib(s), cx, own, without, out, k)
+                else if zz.text_of(s) == "let" then copy(cx, out, unit(cx), k)
+                else k
+    let code := if zz.text_of(s) == "let" then
+                  give_let(s, cx, env, own, f, cut(depth, rest))
+                else lower(s, cx, env, f, if sib(s) then nowhere(cx) else out,
+                           cut(depth, rest))
+    note_depth(depth, choice(without, code))
   }
 }

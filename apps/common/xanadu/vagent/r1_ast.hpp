@@ -107,6 +107,8 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "plan.arm",
     "contract",
     "goalclause",
+    // A variable of a term or a query, `?x`.
+    "variable",
 };
 
 /// Files the canonical R1 AST kind strings on `programRoot +d.ast.kinds`.

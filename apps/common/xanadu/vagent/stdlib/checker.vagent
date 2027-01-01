@@ -2,7 +2,7 @@ module std:compiler:checker
 
 import std:zigzag as zz
 import std:opcode as vx
-import std:goal (tab, upto, many, find)
+import std:goal (tab, upto, many, find, any)
 
 agent AstChecker {
   def is_reserved_param(name: Str) {
@@ -420,9 +420,10 @@ agent AstChecker {
            ("" | "param" | "event" | "field" | "maybe field" | "fixed"))
   }
 
-  // The parameters from cur on. One of a handler has on +d.name what code calls
-  // it, no text where code has no name for it, on +d.vars its type there, and
-  // on +d.spin how it is bound.
+  // The parameters from cur on. One of a handler or a plan has on +d.name what
+  // code calls it, no text where code has no name for it, on +d.step of that any
+  // other names of it, on +d.vars its type there, and on +d.spin how it is
+  // bound.
   def r1_bind_param_chain(cur: Cell, im: Int, st: Cell, env: Cell,
                           ar_cnt: Int): Cell {
     let pn := if zz.follow(cur, "d.name") then r1_tag(cur) else zz.text_of(cur)
@@ -440,9 +441,9 @@ agent AstChecker {
       let pt := r1_norm_type(zz.text_of(zz.follow(cur, "d.vars") |
                                         zz.follow(cur, "d.values"))) | "Cell"
       let env2 := if pn == "" then env
-                  else r1_env_push(env, pn, pt,
-                                   zz.text_of(zz.follow(cur, "d.spin")) |
-                                     "param")
+                  else r1_bind_names(zz.follow(cur, "d.name") | cur, pn, pt,
+                                     zz.text_of(zz.follow(cur, "d.spin")) |
+                                       "param", env)
       zz.set_value(zz.follow(st, "d.vars"), ar_cnt + 1)
       if zz.follow(cur, "d.step") then {
         r1_bind_param_chain(zz.follow(cur, "d.step"), im, st, env2, ar_cnt + 1)
@@ -450,14 +451,36 @@ agent AstChecker {
     }
   }
 
+  // Binds `name` and the names after the cell `named`, if that is no parameter.
+  def r1_bind_names(named: Cell, name: Str, t: Str, kind: Str,
+                    env: Cell): Cell {
+    let own := r1_env_push(env, name, t, kind)
+    if zz.follow(named, "d.values") then own
+    else if not zz.follow(named, "d.step") then own
+    else {
+      let next := zz.follow(named, "d.step")
+      r1_bind_names(next, zz.text_of(next), t, kind, own)
+    }
+  }
+
   // The names that stand around every body of the agent, from n on: its
-  // variables, each with its cell, and those that name an agent or a space.
-  def r1_bind_around(n: Cell, env: Cell): Cell {
+  // variables, each with its cell, and those that name an agent or a space. A
+  // body that is `apart` from the agent sees only the latter.
+  def r1_bind_around(n: Cell, apart: Int, env: Cell): Cell {
+    if apart == 1 & zz.follow(n, "d.vars") then
+      (if zz.follow(n, "d.step") then
+         r1_bind_around(zz.follow(n, "d.step"), apart, env)
+       else env)
+    else r1_bind_around_one(n, apart, env)
+  }
+
+  def r1_bind_around_one(n: Cell, apart: Int, env: Cell): Cell {
     let own := r1_env_push(env, zz.text_of(n), r1_norm_type(r1_node_type(n)),
                            r1_tag(n))
     if zz.follow(n, "d.vars") then
       r1_link(own, "d.vars", vx.cell(vx.held(zz.follow(n, "d.vars"))))
-    if zz.follow(n, "d.step") then r1_bind_around(zz.follow(n, "d.step"), own)
+    if zz.follow(n, "d.step") then
+      r1_bind_around(zz.follow(n, "d.step"), apart, own)
     else own
   }
 
@@ -736,13 +759,17 @@ agent AstChecker {
           r1_env_push(env, lname, ann, "maybe")
         }
       } else {
-        let tv := r1_infer(c0, env, st, im)
-        if tv == "" then {
+        let waits := r1_is_await(c0)
+        let after := if waits == 1 then r1_check_await(c0, env, st, im) else env
+        let tv := if waits == 1 then r1_acted_type(c0, st)
+                  else r1_infer(c0, env, st, im)
+        r1_check_recovery(c0, tv, st)
+        if tv == "" | r1_has_err(st) then {
           env
         } else if ann != "" then {
           if r1_compat_or_cell(tv, ann) then {
             r1_set_type(node, "()")
-            r1_env_push(env, lname, ann, r1_let_kind(c0, env))
+            r1_env_push(after, lname, ann, r1_let_kind(c0, env))
           } else {
             let e := r1_err(st, "let annotation mismatch: expected " ++ ann ++ ", got " ++ tv)
             env
@@ -752,7 +779,7 @@ agent AstChecker {
           env
         } else {
           r1_set_type(node, "()")
-          r1_env_push(env, lname, tv, r1_let_kind(c0, env))
+          r1_env_push(after, lname, tv, r1_let_kind(c0, env))
         }
       }
     }
@@ -843,6 +870,12 @@ agent AstChecker {
       else if zz.follow(cur, "d.step") then {
         r1_infer_block_seq(zz.follow(cur, "d.step"), env2, st, im)
       } else "()"
+    } else if r1_is_await(cur) == 1 then {
+      let after := r1_check_await(cur, env, st, im)
+      if r1_has_err(st) then ""
+      else if zz.follow(cur, "d.step") then
+        r1_infer_block_seq(zz.follow(cur, "d.step"), after, st, im)
+      else r1_node_type(cur)
     } else {
       let t := r1_infer(cur, env, st, im)
       if t == "" | r1_has_err(st) then ""
@@ -893,7 +926,8 @@ agent AstChecker {
     let k := zz.text_of(node)
     if k == "ident" then {
       r1_env_kind(env, r1_tag(node)) ==
-        ("param" | "let" | "maybe" | "event" | "field" | "maybe field")
+        ("param" | "let" | "maybe" | "event" | "awaited" | "field" |
+         "maybe field")
       node
     } else if k == "cells" then node
     else r1_open_among(zz.follow(node, "d.grab"), env)
@@ -919,7 +953,8 @@ agent AstChecker {
       let tr := if empties == 1 then
                   r1_set_type(zz.follow(lhs, "d.step"), "<none>")
                 else r1_infer(zz.follow(lhs, "d.step"), env, st, im)
-      if tr == "" then {
+      r1_check_recovery(zz.follow(lhs, "d.step"), tr, st)
+      if tr == "" | r1_has_err(st) then {
         ""
       } else if empties == 1 & not (lk == "ident" &
                 r1_env_kind(env, r1_tag(lhs)) ==
@@ -998,15 +1033,19 @@ agent AstChecker {
   def r1_read_detail(node: Cell, fname: Str, env: Cell, st: Cell): () {
     let base := zz.follow(node, "d.grab")
     let params := r1_find_var(st, "params") | r1_mk("")
-    if zz.text_of(base) == "ident" & r1_env_kind(env, r1_tag(base)) == "event"
-    then {
+    let kind := if zz.text_of(base) == "ident" then
+                  r1_env_kind(env, r1_tag(base)) else ""
+    if kind == ("event" | "awaited") then {
       if fname == ("space" | "time") then {
         let e := r1_err(st, "the '" ++ fname ++ "' of an event is not kept " ++
                             "yet; its 'source' and 'ordinal' are")
         ()
       } else {
+        if kind == "awaited" then
+          r1_link(zz.find(env, "d.step", r1_tag(base)), "d.grab", r1_mk("1"))
         zz.set_text(zz.follow(base, "d.name"), "$details")
-        if zz.text_of(r1_chain_end(params)) != "$details" then {
+        if kind == "event" & zz.text_of(r1_chain_end(params)) != "$details"
+        then {
           let p := r1_mk("$details")
           r1_link(p, "d.values", r1_mk("Cell"))
           r1_link(r1_chain_end(params), "d.step", p)
@@ -1067,7 +1106,7 @@ agent AstChecker {
   def r1_infer_action(node: Cell, kind: Str, env: Cell, st: Cell,
                       im: Int): Str {
     r1_set_impure(st)
-    if r1_find_var(st, "condition") then
+    if r1_place(st) == ("condition" | "answer") then
       r1_err(st, "action is not allowed in a pure condition or read-only " ++
                  "answer")
     else match kind with {
@@ -1096,8 +1135,315 @@ agent AstChecker {
           r1_wrong(node, st, "expected Agent, got " ++ t)
         r1_acted(node, "()", st)
       }
-      _ => r1_acted(node, "()", st)
+      "consume" => r1_acted(node, "()", st)
+      _ => r1_infer_meant(node, kind, env, st, im)
     }
+  }
+
+  // What is done about a goal or a belief, here or with another agent.
+  def r1_infer_meant(node: Cell, kind: Str, env: Cell, st: Cell,
+                     im: Int): Str {
+    let first := zz.follow(node, "d.grab")
+    match kind with {
+      "adopt" => {
+        r1_check_goal(first, env, st, im)
+        r1_acted(node, "Intention", st)
+      }
+      "drop" => {
+        r1_check_reached(first, "Intention", env, st)
+        r1_acted(node, "()", st)
+      }
+      "achieve" => {
+        r1_check_waits(node, kind, st)
+        let whom := r1_find_var(node, "recipients") | node
+        if whom != node then r1_check_reached(whom, "Agent", env, st)
+        if whom != node | r1_find_var(node, "deadline") then
+          r1_check_deadline(node, env, st, im)
+        r1_check_goal(first, env, st, im)
+        r1_infer_recovery(node, env, st, im)
+        r1_acted(node, "()", st)
+      }
+      "ask" => {
+        r1_check_waits(node, kind, st)
+        r1_check_deadline(node, env, st, im)
+        let t := r1_check_asked(node, first, env, st, im)
+        r1_infer_recovery(node, env, st, im)
+        r1_acted(node, t, st)
+      }
+      _ => if kind == ("tell" | "untell") then {
+        r1_check_reached(first, "Agent", env, st)
+        let same := r1_infer_term(zz.follow(first, "d.step"), 0, env, st, im)
+        r1_acted(node, "()", st)
+      } else {
+        let same := r1_infer_term(first, if kind == "forget" then 1 else 0, env,
+                                  st, im)
+        r1_acted(node, "()", st)
+      }
+    }
+  }
+
+  // What the body is that the code is of: "def", "condition", "answer",
+  // "handler", "plan", "fact" or "pattern".
+  def r1_place(st: Cell): Str { zz.text_of(r1_find_var(st, "place")) }
+
+  // Only a plan may wait for what it does.
+  def r1_check_waits(node: Cell, kind: Str, st: Cell): () {
+    if r1_place(st) != "plan" then
+      r1_wrong(node, st, kind ++ " is a plan suspension statement")
+  }
+
+  // That the name `node` is of a `want`, or of a list of those.
+  def r1_check_reached(node: Cell, want: Str, env: Cell, st: Cell): () {
+    let t := r1_infer_peer(node, env, st)
+    if t != "" & not (r1_compat_or_cell(t, want) |
+                      r1_compat_or_cell(t, "List<" ++ want ++ ">")) then
+      r1_wrong(node, st, "expected " ++ want ++ ", got " ++ t)
+  }
+
+  def r1_check_deadline(node: Cell, env: Cell, st: Cell, im: Int): () {
+    let until := r1_find_var(node, "deadline") | node
+    let t := if until == node then "" else r1_infer(until, env, st, im)
+    if until == node then
+      r1_wrong(node, st, "an external wait requires a deadline")
+    else if t != "" & not r1_compat_or_cell(t, "Duration") then
+      r1_wrong(until, st, "expected Duration, got " ++ t)
+    else if r1_is_positive(until) == 0 then
+      r1_wrong(until, st, "a literal deadline must be positive")
+  }
+
+  // 0 for a literal that is not above zero.
+  def r1_is_positive(node: Cell): Int {
+    let k := zz.text_of(node)
+    if k == "unary" & zz.text_of(zz.follow(node, "d.grab")) == "lit.duration"
+    then 0
+    else if k != "lit.duration" then 1
+    else if r1_tag(node) ? any("123456789") then 1
+    else 0
+  }
+
+  // The goal `name` that a body of this agent's can name: one of the agent's,
+  // or one outside of any.
+  def r1_goal_named(st: Cell, name: Str): Cell {
+    r1_decl_named(zz.follow(r1_find_var(st, "agent"), "d.grab"), "decl.goal",
+                  name) |
+      r1_decl_named(r1_first_decl(st), "decl.goal", name)
+  }
+
+  // `G(x)`: G is a goal, and takes what it is given.
+  def r1_check_goal(call: Cell, env: Cell, st: Cell, im: Int): () {
+    let callee := zz.follow(call, "d.grab")
+    let aim := r1_goal_named(st, r1_tag(callee)) | call
+    if aim == call then
+      r1_wrong(callee, st, "unknown action target '" ++ r1_tag(callee) ++ "'")
+    else r1_check_given(aim, call, env, st, im)
+  }
+
+  // That the arguments of `call`, after its first part, fit the parameters of
+  // the declaration `decl`.
+  def r1_check_given(decl: Cell, call: Cell, env: Cell, st: Cell,
+                     im: Int): () {
+    let first := zz.follow(zz.follow(call, "d.grab"), "d.step") | call
+    let count := if first == call then 0
+                 else r1_infer_args(first, env, st, im, 0)
+    let wants := r1_count_params(zz.follow(decl, "d.grab")) | 0
+    if count >= 0 & count != wants then
+      r1_wrong(call, st, "wrong number of call arguments")
+    else if count > 0 then
+      r1_check_types(zz.follow(decl, "d.grab"), first, st)
+  }
+
+  def r1_count_params(p: Cell): Int {
+    zz.text_of(p) == "param"
+    1 + (r1_count_params(zz.follow(p, "d.step")) | 0)
+  }
+
+  def r1_check_types(p: Cell, arg: Cell, st: Cell): () {
+    let want := r1_norm_type(r1_node_type(p))
+    if not r1_compat_or_cell(r1_node_type(arg), want) then
+      r1_wrong(arg, st, "expected " ++ want ++ ", got " ++ r1_node_type(arg))
+    else if zz.follow(arg, "d.step") then
+      r1_check_types(zz.follow(p, "d.step"), zz.follow(arg, "d.step"), st)
+  }
+
+  // The type of what `ask peer.q(x)` answers.
+  def r1_check_asked(node: Cell, call: Cell, env: Cell, st: Cell,
+                     im: Int): Str {
+    let callee := zz.follow(call, "d.grab") | node
+    let about := r1_decl_named(r1_first_decl(st), "decl.question",
+                               r1_tag(callee)) | node
+    if zz.text_of(call) != "call" | zz.text_of(callee) != "field" then {
+      r1_wrong(node, st, "ask requires a peer.question(args) call")
+      ""
+    } else {
+      r1_check_reached(zz.follow(callee, "d.grab"), "Agent", env, st)
+      if about == node then {
+        r1_wrong(callee, st, "unknown question '" ++ r1_tag(callee) ++ "'")
+        ""
+      } else {
+        r1_check_given(about, call, env, st, im)
+        r1_norm_type(zz.text_of(zz.follow(about, "d.values"))) | "()"
+      }
+    }
+  }
+
+  // The `else` of an action that may fail, which knows why as `cause`.
+  def r1_infer_recovery(node: Cell, env: Cell, st: Cell, im: Int): () {
+    let other := r1_find_var(node, "recovery") | node
+    if other != node & not r1_has_err(st) then {
+      let was := r1_place(st)
+      zz.set_text(r1_find_var(st, "place"), "condition")
+      let t := r1_infer(other, r1_env_push(env, "cause", "Str", "param"), st,
+                        im)
+      zz.set_text(r1_find_var(st, "place"), was)
+      ()
+    }
+  }
+
+  // Where the value of the action `node` is used, its `else` gives a t too.
+  def r1_check_recovery(node: Cell, t: Str, st: Cell): () {
+    let other := if zz.text_of(node) ==
+                      ("ask" | "achieve" | "await.event" | "await.term") then
+                   (r1_find_var(node, "recovery") | node) else node
+    if other != node & not r1_has_err(st) then
+      if not r1_compat_or_cell(r1_node_type(other), t) then
+        r1_wrong(other, st, "expected " ++ t ++ ", got " ++ r1_node_type(other))
+  }
+
+  def r1_is_await(node: Cell): Int {
+    if zz.text_of(node) == ("await.event" | "await.term") then 1 else 0
+  }
+
+  // What the action `node`, which has been checked, gives; "" after an error.
+  def r1_acted_type(node: Cell, st: Cell): Str {
+    if r1_has_err(st) then "" else r1_node_type(node)
+  }
+
+  // `await`: gives the names that the statements after it have, which are also
+  // those of its test. A name for the event is "awaited" in that: what it has
+  // of every event comes with it, as `$details`.
+  def r1_check_await(node: Cell, env: Cell, st: Cell, im: Int): Cell {
+    r1_set_impure(st)
+    if r1_place(st) == ("condition" | "answer") then
+      r1_wrong(node, st, "action is not allowed in a pure condition or " ++
+                         "read-only answer")
+    r1_check_waits(node, "await", st)
+    r1_check_deadline(node, env, st, im)
+    let name := zz.text_of(r1_find_var(node, "binding")) | ""
+    let about := r1_tag(node)
+    let of_event := if zz.text_of(node) == "await.event" then 1 else 0
+    if of_event == 1 & not r1_is_event(st, about) then
+      r1_wrong(node, st, "unknown awaited event '" ++ about ++ "'")
+    let inner := if r1_has_err(st) then env
+                 else if of_event == 0 then
+                   r1_infer_term(zz.follow(node, "d.grab"), 1, env, st, im)
+                 else if name == "" then env
+                 else r1_env_push(env, name, about, "awaited")
+    let test := r1_find_var(node, "guard") | node
+    if test != node & not r1_has_err(st) then {
+      let was := r1_place(st)
+      zz.set_text(r1_find_var(st, "place"), "condition")
+      let t := r1_infer(test, inner, st, im)
+      zz.set_text(r1_find_var(st, "place"), was)
+      if zz.text_of(inner) == name & zz.follow(inner, "d.grab") then
+        r1_add_var(node, "details", r1_mk("1"))
+    }
+    r1_infer_recovery(node, inner, st, im)
+    let done := r1_acted(node, if of_event == 1 then about else "()", st)
+    if of_event == 1 & name != "" then r1_env_push(env, name, about, "let")
+    else inner
+  }
+
+  // --- Terms -----------------------------------------------------------------
+
+  // The belief `term`: what it says of is a predicate, whose parameters it
+  // fits. Where `binds` is 1 a variable of it stands for any value, and the
+  // answer is `env` with a name for each; where it is 0 it may have none.
+  def r1_infer_term(term: Cell, binds: Int, env: Cell, st: Cell,
+                    im: Int): Cell {
+    let about := r1_decl_named(r1_first_decl(st), "decl.predicate",
+                               r1_tag(term)) | term
+    let first := zz.follow(term, "d.grab") | term
+    let wants := r1_count_params(zz.follow(about, "d.grab")) | 0
+    let has_ := if first == term then 0 else r1_count(first)
+    if about == term then {
+      r1_wrong(term, st, "unknown predicate '" ++ r1_tag(term) ++ "'")
+      env
+    } else if wants != has_ then {
+      r1_wrong(term, st, "wrong number of predicate arguments")
+      env
+    } else {
+      r1_set_type(term, "()")
+      if first == term then env
+      else r1_infer_parts(first, zz.follow(about, "d.grab"), binds, env, st, im)
+    }
+  }
+
+  def r1_count(c: Cell): Int { 1 + (r1_count(zz.follow(c, "d.step")) | 0) }
+
+  def r1_infer_parts(c: Cell, p: Cell, binds: Int, env: Cell, st: Cell,
+                     im: Int): Cell {
+    let own := r1_infer_part(c, r1_norm_type(r1_node_type(p)), binds, env, st,
+                             im)
+    if zz.follow(c, "d.step") & not r1_has_err(st) then
+      r1_infer_parts(zz.follow(c, "d.step"), zz.follow(p, "d.step"), binds, own,
+                     st, im)
+    else own
+  }
+
+  // The part c of a belief, where that has a t.
+  def r1_infer_part(c: Cell, t: Str, binds: Int, env: Cell, st: Cell,
+                    im: Int): Cell {
+    let k := zz.text_of(c)
+    let name := r1_tag(c)
+    if k == ("variable" | "ident") & name == "_" then {
+      r1_set_type(c, t)
+      if binds == 0 then
+        r1_wrong(c, st, "asserted facts cannot contain a wildcard")
+      env
+    } else if k == "variable" then {
+      let known := r1_env_find(env, name)
+      r1_set_type(c, t)
+      if known == "" & binds == 1 then r1_env_push(env, name, t, "let")
+      else {
+        if known == "" then
+          r1_wrong(c, st, "asserted facts must be ground; unbound '" ++ name ++
+                          "'")
+        else if not r1_compat_or_cell(known, t) then
+          r1_wrong(c, st, "expected " ++ t ++ ", got " ++ known)
+        env
+      }
+    } else if k == "record" &
+              r1_decl_named(r1_first_decl(st), "decl.record", name) then {
+      let decl := r1_decl_named(r1_first_decl(st), "decl.record", name)
+      let lacks := r1_field_missing(c, r1_fields_of(decl)) | ""
+      r1_set_type(c, name)
+      if lacks != "" then
+        r1_wrong(c, st, "missing record field '" ++ lacks ++ "'")
+      if lacks == "" & zz.follow(c, "d.grab") then
+        r1_infer_named(zz.follow(c, "d.grab"), c, 0, r1_fields_of(decl), binds,
+                       env, st, im)
+      else env
+    } else {
+      let own := r1_infer(c, env, st, im)
+      if own != "" & not r1_compat_or_cell(own, t) then
+        r1_wrong(c, st, "expected " ++ t ++ ", got " ++ own)
+      env
+    }
+  }
+
+  // The fields from c on, the i-th of `whole`, each against its declaration.
+  def r1_infer_named(c: Cell, whole: Cell, i: Int, fields: Cell, binds: Int,
+                     env: Cell, st: Cell, im: Int): Cell {
+    let name := r1_name_at(whole, i) | ""
+    let t := r1_field_type(fields, name) | ""
+    let own := if t == "" then {
+      r1_wrong(whole, st, "unknown record field '" ++ name ++ "'")
+      env
+    } else r1_infer_part(c, t, binds, env, st, im)
+    if zz.follow(c, "d.step") & not r1_has_err(st) then
+      r1_infer_named(zz.follow(c, "d.step"), whole, i + 1, fields, binds, own,
+                     st, im)
+    else own
   }
 
   def r1_acted(node: Cell, t: Str, st: Cell): Str {
@@ -2177,7 +2523,9 @@ agent AstChecker {
   }
 
   def r1_infer_return(node: Cell, env: Cell, st: Cell, im: Int): Str {
-    if zz.follow(node, "d.grab") then {
+    if r1_place(st) == ("handler" | "plan") then
+      r1_err(st, "return belongs to a bounded method/answer position")
+    else if zz.follow(node, "d.grab") then {
       let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
       if t == "" then "" else r1_set_type(node, "<bottom>")
     } else {
@@ -2243,7 +2591,13 @@ agent AstChecker {
         r1_set_type(node, r1_infer(zz.follow(node, "d.grab"), env, st, im))
       }
       "return" => r1_infer_return(node, env, st, im)
-      _ => if kind == ("emit" | "spawn" | "stop" | "consume") then
+      "variable" => r1_err(st, "this construct has no compiled form")
+      _ => if r1_is_await(node) == 1 then {
+             let after := r1_check_await(node, env, st, im)
+             r1_acted_type(node, st)
+           } else if kind == ("emit" | "spawn" | "stop" | "consume" | "adopt" |
+                              "achieve" | "drop" | "ask" | "tell" | "untell" |
+                              "believe" | "forget" | "revise") then
              r1_infer_action(node, kind, env, st, im)
            else r1_err(st, "unsupported R1 AST node kind '" ++ kind ++ "'")
     }
@@ -2317,21 +2671,25 @@ agent AstChecker {
     r1_link(st, "d.step", closed_c)
     r1_link(st, "d.spin", cap_c)
     r1_link(st, "d.vars", arity_c)
-    if zz.follow(r1_find_var(root, "defs"), "d.step") then
+    let apart := if r1_find_var(root, "apart") then 1 else 0
+    if apart == 0 & zz.follow(r1_find_var(root, "defs"), "d.step") then
       r1_link(st, "d.values", zz.follow(r1_find_var(root, "defs"), "d.step"))
     if zz.follow(r1_find_var(root, "defs"), "d.grab") then
       r1_add_var(st, "program",
                  vx.held(zz.follow(r1_find_var(root, "defs"), "d.grab")))
+    if apart == 0 & r1_find_var(r1_find_var(root, "defs"), "agent") then
+      r1_add_var(st, "agent",
+                 vx.held(r1_find_var(r1_find_var(root, "defs"), "agent")))
     let defs := r1_find_var(root, "defs") | r1_mk("")
     let nil_env := if zz.follow(defs, "d.spin") then
-                     r1_bind_around(zz.follow(defs, "d.spin"),
+                     r1_bind_around(zz.follow(defs, "d.spin"), apart,
                                     r1_mk("__env_nil__"))
                    else r1_mk("__env_nil__")
     if has_params == 1 then
       r1_add_var(st, "params", zz.follow(params_node, "d.grab") | params_node)
-    if zz.text_of(r1_find_var(root, "place")) == "condition" then
-      r1_add_var(st, "condition", r1_mk("1"))
-    if zz.text_of(r1_find_var(root, "place")) == "handler" then r1_unread(root)
+    let place := zz.text_of(r1_find_var(root, "place")) | "def"
+    r1_add_var(st, "place", r1_mk(place))
+    if place == ("handler" | "plan") then r1_unread(root)
     let env := if has_params == 1 then {
       r1_bind_param_chain(zz.follow(params_node, "d.grab") | params_node,
                           import_meta, st, nil_env, 0)
@@ -2339,7 +2697,12 @@ agent AstChecker {
       nil_env
     }
     let res_t := if r1_has_err(st) then ""
-                 else r1_infer(root, env, st, import_meta)
+                 else if place == ("fact" | "pattern") then {
+                   let all := r1_infer_term(root, if place == "fact" then 0
+                                                  else 1,
+                                            env, st, import_meta)
+                   if r1_has_err(st) then "" else "()"
+                 } else r1_infer(root, env, st, import_meta)
     let declared := r1_norm_type(zz.text_of(r1_find_var(root, "declared"))) | ""
     if declared != "" & res_t != "" then {
       if not r1_compat_or_cell(res_t, declared) then {

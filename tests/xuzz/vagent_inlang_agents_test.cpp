@@ -1,6 +1,7 @@
-// Agents that hear events and act, compiled by the compiler written in VAgent.
-// Each program goes through both compilers, its agent takes the same turns, and
-// what it keeps and sends after each must be the same.
+// Agents that hear events, have goals and beliefs and act, compiled by the
+// compiler written in VAgent. Each program goes through both compilers, its
+// agent takes the same turns, and what it keeps, believes and sends after each
+// must be the same.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -49,9 +50,9 @@ public:
   Told(WorkerContext &context, const LoweredImage &lowered)
       : ctx(context), image(lowered) {}
 
-  /// The table: each symbol with its bases and clauses, and the steps of each
-  /// body that acts. A piece of code is not among them, for the compilers cut
-  /// bodies at other places.
+  /// The table: each symbol with its bases, records and clauses, and the steps
+  /// of each body that acts. A piece of code is not among them, for the
+  /// compilers cut bodies at other places.
   std::string shape() {
     auto &arena       = ctx.arena;
     auto &core        = ctx.core;
@@ -80,20 +81,25 @@ public:
       for (const auto base : zigzag::rankAfter(
                arena, symbol, core.findOrMintDimension("d.extends")))
         out += std::format(" < {}", arena.textOf(base));
+      for (const auto *const key : {"keys", "goalKind"})
+        if (const auto value = valueOf(symbol, key))
+          out += std::format(" {} {}", key, show(*value));
+      for (const auto *const key : {"succeedTest", "dropTest", "holdsTest"})
+        if (valueOf(symbol, key)) out += std::format(" {}", key);
+      if (const auto facts = valueOf(symbol, "holdsBelief"))
+        for (const auto fact : zigzag::rankAfter(arena, *facts, dims.step))
+          out += std::format(" holds {}", show(fact));
       out += "\n";
       if (const auto root = arena.linked(symbol, dims.values, Posward))
         steps(*root);
-      for (const auto clause : zigzag::rankAfter(arena, symbol, dims.clause)) {
-        const auto name = arena.linked(clause, dims.name, Posward);
-        out += std::format("  {} of {}", name ? arena.textOf(*name) : "?",
-                           owner(clause));
-        for (const auto *const key : {"priority", "position"})
-          if (const auto value = valueOf(clause, key))
-            out += std::format(" {} {}", key, show(*value));
-        out += "\n";
-        steps(clause);
-      }
+      clauses(symbol, owner, steps, out);
     }
+    for (const auto agent : image.agents)
+      if (const auto table = valueOf(agent, "beliefHandlers"))
+        for (const auto key : zigzag::rankAfter(arena, *table, dims.step)) {
+          out += std::format("{}\n", arena.textOf(key));
+          clauses(key, owner, steps, out);
+        }
     for (const auto &[name, why] : image.needAgent)
       out += std::format("{}: {}\n", name, why);
     for (const auto &[name, cell] : image.shared)
@@ -101,7 +107,8 @@ public:
     return out;
   }
 
-  /// The first turn, one for `Go`, and one for each event that it sends.
+  /// The first turn, one for `Go`, one for each event that it sends, and
+  /// enough after them for what it waits for to come or not.
   std::string turns() {
     auto &arena       = ctx.arena;
     auto &core        = ctx.core;
@@ -111,9 +118,9 @@ public:
                                               arena.makeCell("Go")};
     std::set<CellRef> sent;
     std::string out = variables();
-    for (int i = 0; i < 12 && !coming.empty(); ++i) {
-      const auto event = coming.front();
-      coming.pop_front();
+    for (int i = 0; i < 12; ++i) {
+      const auto event = coming.empty() ? std::nullopt : coming.front();
+      if (!coming.empty()) coming.pop_front();
       out += std::format("{}: {}\n", event ? show(*event) : "wakes",
                          takeTurn(exec, event));
       out += variables();
@@ -133,6 +140,28 @@ public:
   }
 
 private:
+  /// The clauses of @p host, each with its pattern and its steps.
+  void clauses(const CellRef host, const auto &owner, const auto &steps,
+               std::string &out) {
+    auto &arena      = ctx.arena;
+    const auto &dims = ctx.core.dims();
+    auto vlog        = ctx.core.vlog();
+    for (const auto clause : zigzag::rankAfter(arena, host, dims.clause)) {
+      const auto name = arena.linked(clause, dims.name, Posward);
+      out += std::format("  {} of {}", name ? arena.textOf(*name) : "?",
+                         owner(clause));
+      for (const auto *const key : {"priority", "position", "pattern"})
+        if (const auto value = valueOf(clause, key)) {
+          out += std::format(" {} {}", key, show(*value));
+          if (const auto term = arena.handleTarget(*value))
+            for (const auto var : vlog.variablesOf(*term))
+              out += std::format(" ?{}", vlog.nameOfVar(var).value_or("_"));
+        }
+      out += "\n";
+      steps(clause);
+    }
+  }
+
   std::optional<CellRef> valueOf(const CellRef cell,
                                  const std::string_view key) {
     const auto record = varsRecord(ctx.arena, ctx.core, cell, key, false);
@@ -172,10 +201,20 @@ private:
     std::string out;
     for (const auto record :
          zigzag::rankAfter(ctx.arena, image.agentCell, recordKeyDim(ctx.core)))
-      if (const auto name = ctx.arena.textOf(record); !name.starts_with("$"))
+      if (const auto name = ctx.arena.textOf(record);
+          !name.starts_with("$") && !name.starts_with("meta.") &&
+          name != "beliefHandlers")
         if (const auto value =
                 ctx.arena.linked(record, ctx.core.dims().values, Posward))
           out += std::format("  {} = {}\n", name, show(*value));
+    MetaRuntime meta(ctx.core, ctx.vm,
+                     MetaBindSet{.agentCell = image.agentCell});
+    for (const auto symbol : zigzag::rankAfter(
+             ctx.arena, image.declarations, declarationDim(ctx.core)))
+      for (const auto belief : meta.beliefsOf(ctx.arena.textOf(symbol)))
+        if (const auto fact =
+                ctx.arena.linked(belief, ctx.core.dims().grab, Posward))
+          out += std::format("  believes {}\n", show(*fact));
     return out;
   }
 
@@ -507,6 +546,203 @@ agent A {
   def f() { emit Go{} }
 }
 )"},
+    {"Goals", R"(module t
+event Go
+goal G(x: Int, s: Str) achieve {
+  succeed when x > 3
+  drop when s == "no"
+}
+goal N(f: Float) perform
+plan outside for N where f > 2.0 { let half := f / 2.0
+  half }
+agent A {
+  var n: Int := 0
+  var t: Str := ""
+  goal H(a: Int) perform
+  plan first for G(?k, _) where k > 4 { n := k }
+  plan second for G { n := x + 100
+    t := s }
+  plan third for H(7) { n := 1 }
+  plan fourth for H(?b) { n := n + b }
+  plan fifth for N { t := t ++ "f" }
+  on Initialize { adopt G(5, "a")
+    adopt G(4, "no") }
+  on Go { adopt H(7)
+    adopt H(n)
+    adopt N(2.5)
+    adopt N(1.0) }
+}
+)"},
+    {"ArmsOfAPlan", R"(module t
+event Go
+goal G(x: Int, s: Str) perform
+agent A {
+  var n: Int := 0
+  var t: Str := ""
+  plan p for G {
+    case (1, _) => { n := 1 }
+    case (k, "b") where k > 2 => { n := k
+      t := s }
+    case (_, w) where x == 2 => { t := w }
+    default => { n := 99 }
+  }
+  on Initialize { adopt G(1, "x")
+    adopt G(7, "b") }
+  on Go { adopt G(2, "q")
+    adopt G(3, "z") }
+}
+)"},
+    {"AStatementThatFails", R"(module t
+event Go
+goal G(x: Int) perform
+agent A {
+  var n: Int := 0
+  var m: Int := 0
+  var t: Str := ""
+  plan p for G { let y := x * 2
+    n := y
+    if x > 1 then fail
+    m := 2 }
+  plan q for G { let (a, b) := (x, x + 1)
+    m := a * b
+    fail }
+  on PlanFailed as f { t := t ++ f.plan }
+  on GoalFailed as f { t := t ++ f.goal }
+  on Go { adopt G(5) }
+}
+)"},
+    {"MaintainedGoals", R"(module t
+event Go
+predicate ready(key id: Int, s: Str)
+goal M(a: Int) maintain { holds believes ready(?i, "x") & i > a }
+goal N(a: Int) maintain {
+  holds a > 3
+  drop when a == 4
+}
+goal O() maintain {
+  holds believes ready(1, ?s) from self & believes ready(?_, ?s)
+}
+agent A {
+  believe ready(1, "x")
+  believe ready(2, "y")
+  plan p for M { revise ready(a + 1, "x") }
+  plan q for N { () }
+  plan r for O { believe ready(3, "x") }
+  on Go { adopt M(1)
+    adopt N(2)
+    adopt O() }
+}
+)"},
+    {"Beliefs", R"(module t
+record R { a: Int, b: Str }
+predicate p(key a: Int, b: Str)
+predicate shape(x: R, f: Float)
+predicate nothing()
+event Go
+agent A {
+  var n: Int := 0
+  var s: Str := ""
+  believe p(1, "one")
+  believe shape(R{a: 4, b: "x"}, 2.5)
+  believe shape(R{b: "y", a: 3}, 2.0)
+  believe nothing()
+  on +p(?k, ?t) where k > 1 { n := k
+    s := t }
+  on +p(?k, "three") priority 2 { n := k + 1000 }
+  on -p(?k, ?_) { n := 0 - k }
+  on +shape(R{a: ?a, b: ?b}, ?f) { n := a
+    s := b
+    if f > 1.0 then believe p(a + 1, b) }
+  on Initialize { believe p(2, "two")
+    believe p(1 + 2, "three") }
+  on Go { let x := n * 2
+    revise p(2, "deux")
+    forget p(1, "one")
+    believe shape(R{a: x, b: s}, 1.5)
+    believe p(x, "a")
+    believe p(x, "b")
+    forget nothing() }
+}
+)"},
+    {"TellingAndAsking", R"(module t
+predicate p(a: Int)
+question q(n: Int, s: Str): Int
+question w(): Str
+event Go
+goal G(x: Int) perform
+agent A {
+  var b: Agent := none
+  var n: Int := 0
+  var t: Str := ""
+  var i: Intention := none
+  answer q(n: Int, s: Str): Int { n + 1 }
+  answer w(): Str { if 1 > 2 then "a" else "b" }
+  plan g for G { let y := 4
+    tell self p(y)
+    tell self p(y + 1)
+    untell self p(3)
+    n := ask self.q(x * 2, "z") within 5s else 7
+    t := ask self.w() within 3s else cause
+    achieve G(1) by parent within 2s else { () } }
+  on Initialize { i := adopt G(3)
+    b := spawn B() }
+  on Go { drop i
+    tell b p(5)
+    adopt G(6) }
+}
+agent B { on +p(?x) { tell parent p(x + 1) } }
+)"},
+    {"Waiting", R"(module t
+predicate p(a: Int, b: Str)
+event Go
+event E { n: Int }
+goal G(x: Int) perform
+goal H() perform
+agent A {
+  var n: Int := 0
+  plan g for G { let y := 4
+    await E as e [e.n > x & e.ordinal >= 0] within 5s
+    n := y
+    await p(x, "x") within 2s else { n := 7 }
+    n := n + 1
+    await Go as g within 1s else { n := n * 10 } }
+  plan h for H { await E as e within 2s
+    achieve G(3) else { n := 11 } }
+  on Initialize { adopt G(3)
+    adopt H() }
+  on Go { emit E{n: 2}
+    emit E{n: 9}
+    believe p(3, "x") }
+}
+)"},
+    // A handler hears of a belief that is written after it.
+    {"BeliefsAmongHandlers", R"(module t
+predicate p(a: Int)
+event Go
+agent A {
+  var n: Int := 0
+  believe p(1)
+  on +p(?k) { n := n + k }
+  believe p(3)
+  on +p(?k) { n := n + 100 }
+  on Go { believe p(5) }
+}
+)"},
+    {"CodeInBeliefsAndGoals", R"vagent(module t
+predicate p(a: Int, b: Str)
+question q(n: Int): Str
+event Go
+agent A {
+  var n: Int := 2
+  believe p(3, "a")
+  answer q(m: Int): Str { splice code"a: Int | int_to_str(a + m)"(1) }
+  on +p(?k, ?_) where splice code"a: Int | a > k"(7) {
+    n := splice code"a: Int | a + k"(1)
+  }
+  on Go { believe p(4, "a")
+    believe p(9, "b") }
+}
+)vagent"},
 };
 
 INSTANTIATE_TEST_SUITE_P(Samples, VagentAgentsBothCompilersTest,
@@ -573,6 +809,35 @@ agent A {
 }
 )",
        "j = 45\n"},
+      // A name of the plan's in an `else`, and code in its arms.
+      {R"vagent(event Go
+goal G(x: Int) perform
+goal H(x: Int) perform
+agent A {
+  var k: Int := 0
+  plan g for G { let y := x * 2
+    achieve H(y) else { k := y + 1 } }
+  plan h for H { case 8 => { k := splice code"m: Int | m * x"(5)
+      fail } }
+  on Go { adopt G(4) }
+}
+)vagent",
+       "k = 9\n"},
+      // What an agent forgets may be worked out.
+      {R"(predicate p(a: Int)
+event Go
+agent A {
+  var k: Int := 3
+  believe p(4)
+  believe p(5)
+  on -p(?a) { k := k * 10 + a }
+  on Go { let b := k + 1
+    forget p(b)
+    forget p(b * 2)
+    forget p(k + 2) }
+}
+)",
+       "k = 345\n"},
   };
   for (const auto &[source, keeps] : cases) {
     Compiled one{source, false};
@@ -651,7 +916,6 @@ TEST(VagentInlangAgentsTest, RefuseTheSame) {
       {"event Go\nagent A { var k: Int := 3\n"
        "on Go { while k > 0 do { emit Go{}\nk := k - 1 } } }",
        "no steps for an action inside a 'while'"},
-      {"event Go\nagent A { on Go { return 1 } }", "no lowering for 'return'"},
       {"event Go\nagent A { var c: Cell := none\non Go { c := self } }",
        "on:Go: 'self' is neither its own nor a def"},
       {"event Go\nagent A { var t: Time := none\non Go as g { t := g.time } }",
@@ -665,6 +929,82 @@ TEST(VagentInlangAgentsTest, RefuseTheSame) {
        "g: unknown method/function 'f'"},
       {"agent A { var k: Int := 1 }\nagent B { def g(): Int { k } }",
        "g: 'k' is neither its own nor a def"},
+      {"event Go\nagent A { on Go { return 1 } }",
+       "2:19: on:Go: return belongs to a bounded method/answer position"},
+      // Goals.
+      {"goal G() achieve { drop when 1 > 2 }\nagent A { }",
+       "1:1: an achieve goal requires succeed when"},
+      {"goal G() maintain { drop when 1 > 2 }\nagent A { }",
+       "1:1: a maintain goal requires holds"},
+      {"goal G() perform { succeed when 1 > 2 }\nagent A { }",
+       "1:20: succeed when belongs to an achieve goal"},
+      {"goal G() perform { holds 1 > 2 }\nagent A { }",
+       "1:20: holds belongs to a maintain goal"},
+      {"goal G() achieve { succeed when 1 > 2\nsucceed when 1 > 3 }\n"
+       "agent A { }",
+       "2:1: duplicate goal clause"},
+      {"goal G() achieve { succeed when k > 2 }\n"
+       "agent A { var k: Int := 1 }",
+       "G: 'k' is neither its own nor a def"},
+      {"predicate p(a: Int)\n"
+       "goal G(o: Agent) maintain { holds believes p(1) from o }\n"
+       "agent A { }",
+       "queries a remote bank the turn cannot evaluate"},
+      {"agent A { goal G() perform }\nagent B { goal G() perform }",
+       "1:11: duplicate symbol 'G'"},
+      {"agent A { plan p for G { () } }", "1:11: unknown goal for plan 'p'"},
+      {"goal G(x: Int) perform\nagent A { plan p for G(1, 2) { () } }",
+       "plan goal pattern has 2 arguments for 1 goal parameters"},
+      {"goal G() perform\nagent A { plan p for G { case 1 => { () } } }",
+       "Cannot match pattern on nullary goal; use where or default"},
+      {"goal G(x: Int) perform\nagent A { plan p for G() { let y := x } }",
+       "p: 'x' is neither its own nor a def"},
+      {"goal G(x: Int) perform\nagent A { def p() { }\nplan p for G { () } }",
+       "3:1: duplicate member 'p'"},
+      // Beliefs, questions and what is done with them.
+      {"agent A { believe p(1) }", "p: unknown predicate 'p'"},
+      {"predicate p(a: Int)\nagent A { believe p(1, 2) }",
+       "p: wrong number of predicate arguments"},
+      {"predicate p(a: Int)\nagent A { believe p(\"a\") }",
+       "p: expected Int, got Str"},
+      {"predicate p(a: Int)\nagent A { believe p(1 + 2) }",
+       "an argument here must be a literal, not a computed value"},
+      {"predicate p(a: Int)\nevent Go\nagent A { on Go { believe p(?x) } }",
+       "asserted facts must be ground; unbound 'x'"},
+      {"predicate p(a: Int)\nevent Go\nagent A { on Go { tell self p(_) } }",
+       "asserted facts cannot contain a wildcard"},
+      {"record R { a: Int }\npredicate p(a: R)\n"
+       "agent A { on +p(R{b: ?x}) { () } }",
+       "missing record field 'a'"},
+      {"question q(): Int\nagent A { answer q(): Str { \"a\" } }",
+       "2:11: answer result type differs from question"},
+      {"question q(): Int\nagent A { answer q(): Int { \"a\" } }",
+       "q: the body gives Str where Int is declared"},
+      {"agent A { answer q(): Int { 1 } }",
+       "1:11: answer has no declared question 'q'"},
+      {"event Go\nagent A { on Go { adopt G() } }",
+       "on:Go: unknown action target 'G'"},
+      {"event Go\ngoal G(x: Int) perform\nagent A { on Go { adopt G() } }",
+       "on:Go: wrong number of call arguments"},
+      {"event Go\ngoal G() perform\nagent A { on Go { achieve G() } }",
+       "on:Go: achieve is a plan suspension statement"},
+      {"event Go\ngoal G() perform\nagent A { var k: Int := 1\n"
+       "on Go { drop k } }",
+       "expected Intention, got Int"},
+      {"event Go\ngoal G() perform\nagent A { var i: Intention := none\n"
+       "on Go { let i := adopt G() } }",
+       "'i' cannot keep what this answers"},
+      {"goal G() perform\nagent A { plan p for G { await E as e within 1s } }",
+       "p: unknown awaited event 'E'"},
+      {"event E\ngoal G() perform\n"
+       "agent A { plan p for G { await E as e within 0s } }",
+       "p: a literal deadline must be positive"},
+      {"goal G() perform\n"
+       "agent A { plan p for G { ask self.q() within 1s } }",
+       "p: unknown question 'q'"},
+      {"question q(): Int\ngoal G() perform\nagent A { var k: Int := 1\n"
+       "plan p for G { k := ask self.q() within 1s else \"a\" } }",
+       "p: expected Int, got Str"},
   };
   // One context for all of them: nothing of a refused program is left that the
   // next one could meet.

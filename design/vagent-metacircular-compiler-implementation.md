@@ -2381,9 +2381,9 @@ its own `let` first.
     stage C++ compiled. The emitter compiled by itself compiles itself to the same code
     (`tests/xuzz/vagent_inlang_program_test.cpp`).
   - **Whole modules:** `stdlib/program.vagent` makes the declaration table, the agents and a symbol
-    for each record, event and def, and `compileInlangModule` (`inlang_program.hpp`) gives the
-    `LoweredImage` that `lowerProgram` gives for the same source. Agents hold defs, variables and
-    handlers; anything else is refused by name. The heads leave the ranks of the agent that compiled
+    for each global name and def, and `compileInlangModule` (`inlang_program.hpp`) gives the
+    `LoweredImage` that `lowerProgram` gives for the same source. Capacities, skills, behaviors and
+    contracts are refused by name. The heads leave the ranks of the agent that compiled
     them (`MetaRuntime::giveToModule`), since those links would join modules that have nothing to do
     with each other and put the registration order in their ids.
   - **Expressions:** the stages take what the C++ compiler takes in a def but for function values
@@ -2404,15 +2404,28 @@ its own `let` first.
   - **Variables, handlers and actions:** `declare_program` runs before the code is checked. It gives
     every variable its cell and every handler its parameters, and hangs the names around an agent's
     bodies on its table of defs; the checker has each name of a variable refer to the cell. A
-    starting value that code makes goes to the def `$start_fields`, as in C++. A body that emits,
-    spawns, stops or consumes, or calls a def that does, is a rank of steps on `+d.step`, which only
-    the executor takes. `stdlib/steps.vagent` cuts such a body: `find_acting` marks the defs, and
+    starting value that code makes goes to the def `$start_fields`, as in C++. A body that acts, or
+    calls a def that does, is a rank of steps on `+d.step`, which only the executor takes. `stdlib/steps.vagent` cuts such a body: `find_acting` marks the defs, and
     `split_body` makes the steps and hands the code between them back as trees with a head cell each,
     for the emitter. The pieces share each `let` through a cell. An `if` or a `match` that acts is
     decided once, before its branches, by a number in a cell that the guard of each step tests. The
     stage loads only for a program with an action. An action inside a `while` or `for` is refused,
     as in C++. The compiled bodies do the same but are cut at other places, so the number of pieces
-    differs from C++'s.
+    differs from C++'s. A plan takes one step a turn, so one whose `if` acts may end a turn or two
+    later.
+  - **Goals, plans, beliefs and questions:** `declare_program` lists each body of code that is no
+    def: the conditions of a goal, the test and the rest of a handler, a plan or an arm of one, an
+    answer, and the terms of what an agent believes. Each has a `place` record (`condition`,
+    `handler`, `plan`, `answer`, `fact`, `pattern`) that the checker goes by, such as for who may
+    wait. A parameter may have several names, those of the goal and of the plan's pattern, and a
+    literal in a pattern becomes a test before the plan's `where`. `make_term` of `steps.vagent`
+    makes the cells of a belief, with Vlog variables in a pattern; the same code makes what a step
+    believes, tells or asks. A plan's body without arms fails one statement at a time
+    (`stepwise`), as in C++. A body outside of any agent sees no variable, def or goal of one. The
+    host asserts what an agent believes from the start, and only the handlers written before such a
+    belief hear of it, as in C++. VAgent takes some programs that C++ refuses: one that forgets a
+    belief it worked out, one that reads a plan's `let` in an `else` or the test of an `await`, one
+    that reads a field of an event that holds a record, and code literals in plans and goals.
   - **Bootstrap subset:** the seven modules this route runs use only what `subset.hpp` lists, and the
     C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
     `vagent check --subset`).
@@ -2424,8 +2437,7 @@ its own `let` first.
     run.
   - **One parser, one route:** `parse_piece` of `stdlib/exprparse.vagent` reads declarations as well
     as expressions, and `StagedDriver::programCells` hangs what it gives under the declaration
-    around it. Goals, plans, predicates, questions, beliefs, installs and behavior uses keep only
-    their kind and name. The older route through text records is deleted: the stages
+    around it. The older route through text records is deleted: the stages
     `parser`, `resolve`, the first `expand`, `emitter`, `decls`, `fragment`, `stream_checker`,
     `compiler` and `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
     `ast_bridge` with the unbuilt `apps/vagent-runtime`. What this document says of them is history.

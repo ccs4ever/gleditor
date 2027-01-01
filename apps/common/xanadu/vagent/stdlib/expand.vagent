@@ -379,7 +379,8 @@ agent Expander {
     let c := zz.make_cell(rk)
     zz.set_link(last, "d.record-key", c)
     zz.set_link(c, "d.values",
-                if rk == ("guard" | "recovery" | "scope" | "recipients") then
+                if rk == ("guard" | "recovery" | "scope" | "recipients" |
+                          "deadline") then
                   made(value, env, depth, cx)
                 else if binds == 1 then
                   zz.make_cell(named_now(env, zz.text_of(value)))
@@ -713,29 +714,89 @@ agent Expander {
       zz.set_link(cx, "d.vars", vx.cell(kid(top)))
       mark_templates(kid(top), kid(top))
       expand_members(kid(top), cx)
-    }
+    } else if zz.text_of(top) == ("decl.goal" | "decl.plan") then
+      expand_member(top, cx)
     if sib(top) then expand_from(sib(top), cx)
   }
 
   def expand_members(m: Cell, cx: Cell): () {
-    if zz.text_of(m) == "decl.fn" & kid(m) & not template(cx, name_of(m)) then
-      expand_def(m, chain_end(kid(m)), param_names(kid(m), no_names()), cx)
-    else if zz.text_of(m) == "decl.handler" then {
-      if has_code(record_of(m, "guard"), cx) then
-        zz.set_link(zz.find(zz.follow(m, "d.record-key"), "d.record-key",
-                            "guard"), "d.values",
-                    made(record_of(m, "guard"), heard_names(m), 0, cx))
-      if kid(m) then
-        expand_def(m, chain_end(kid(m)), heard_names(m), cx)
-    }
+    expand_member(m, cx)
     if sib(m) then expand_members(sib(m), cx)
   }
 
-  // What the code of the handler m calls the event.
+  def expand_member(m: Cell, cx: Cell): () {
+    match zz.text_of(m) with {
+      "decl.fn" =>
+        if kid(m) & not template(cx, name_of(m)) then
+          expand_def(m, chain_end(kid(m)), param_names(kid(m), no_names()), cx)
+      "decl.answer" =>
+        expand_def(m, chain_end(kid(m)), param_names(kid(m), no_names()), cx)
+      "decl.handler" => expand_part(m, heard_names(m), cx)
+      "decl.goal" =>
+        if kid(m) then
+          expand_parts(kid(m), param_names(kid(m), no_names()), cx)
+      "decl.plan" => {
+        let names := plan_names(m, cx)
+        if zz.text_of(kid(m)) == "plan.arm" then
+          expand_parts(kid(m), names, cx)
+        else expand_part(m, names, cx)
+      }
+      _ => ()
+    }
+  }
+
+  // The conditions of a goal, or the arms of a plan, from p on.
+  def expand_parts(p: Cell, names: Cell, cx: Cell): () {
+    if zz.text_of(p) != "param" then
+      expand_part(p, if record_of(p, "pattern") then
+                       names_in(record_of(p, "pattern"), names)
+                     else names, cx)
+    if sib(p) then expand_parts(sib(p), names, cx)
+  }
+
+  // The test of m, where it has one, and what it does.
+  def expand_part(m: Cell, names: Cell, cx: Cell): () {
+    if has_code(record_of(m, "guard"), cx) then
+      zz.set_link(zz.find(zz.follow(m, "d.record-key"), "d.record-key",
+                          "guard"), "d.values",
+                  made(record_of(m, "guard"), names, 0, cx))
+    if kid(m) then expand_def(m, chain_end(kid(m)), names, cx)
+  }
+
+  // What the code of the handler m calls the event, or parts of a belief.
   def heard_names(m: Cell): Cell {
     let env := entry(no_names(), "occurrence", "occurrence")
     let own := zz.text_of(record_of(m, "binding")) | ""
-    if own != "" then entry(env, own, own) else env
+    if zz.text_of(record_of(m, "trigger")) == "term" then
+      names_in(record_of(m, "trigger"), no_names())
+    else if own != "" then entry(env, own, own) else env
+  }
+
+  // The names of the plan m: its goal's parameters, and those of its pattern.
+  def plan_names(m: Cell, cx: Cell): Cell {
+    let aim := zz.text_of(record_of(m, "target"))
+    let goal_ := goal_from(vx.held(zz.follow(cx, "d.vars")), aim) |
+                 goal_from(vx.held(zz.follow(cx, "d.at")), aim) | m
+    let env := if goal_ != m & kid(goal_) then
+                 param_names(kid(goal_), no_names()) else no_names()
+    names_in(record_of(m, "goalPattern"), env) | env
+  }
+
+  def goal_from(m: Cell, name: Str): Cell {
+    if zz.text_of(m) == "decl.goal" & name_of(m) == name then m
+    else goal_from(sib(m), name)
+  }
+
+  // The names in the pattern p, in front of `env`.
+  def names_in(p: Cell, env: Cell): Cell {
+    let own := if zz.text_of(p) == ("ident" | "variable") then
+                 entry(env, name_of(p), name_of(p)) else env
+    if kid(p) then names_among(kid(p), own) else own
+  }
+
+  def names_among(p: Cell, env: Cell): Cell {
+    let own := names_in(p, env)
+    if sib(p) then names_among(sib(p), own) else own
   }
 
   // `names` are those of the parameters.
@@ -753,9 +814,11 @@ agent Expander {
   }
 
   def param_names(p: Cell, env: Cell): Cell {
-    if zz.text_of(p) == "param" then
-      param_names(sib(p), entry(env, name_of(p), name_of(p)))
-    else env
+    if zz.text_of(p) != "param" then env
+    else {
+      let own := entry(env, name_of(p), name_of(p))
+      if sib(p) then param_names(sib(p), own) else own
+    }
   }
 
   // What is left of the templates makes no code.
@@ -786,6 +849,7 @@ agent Expander {
     zz.set_link(cx, "d.name", zz.make_cell(""))
     zz.set_link(cx, "d.spin", zz.make_cell(meta_import(kid(program)) | ""))
     if kid(program) then {
+      zz.set_link(cx, "d.at", vx.cell(kid(program)))
       expand_from(kid(program), cx)
       drop_from(kid(program))
     }
