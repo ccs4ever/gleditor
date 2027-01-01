@@ -181,13 +181,51 @@ TEST(VPrologE2ETest, SavedClausesReadBackAsTheyWere) {
             after.output.substr(after.output.find('\n')));
 }
 
+TEST(VPrologE2ETest, AnAnswerIsWrittenAsAProgramWouldWriteIt) {
+  const auto input = test_support::scratchRoot() / "vprolog_answers.txt";
+  std::ofstream{input}
+      << "?- X = 'two words', Y = \"a string\", Z = 'don''t', W = plain.\n"
+      << "?- member(X, ['1', 1, \"1\", 1.0]).\n"
+      << "?- X = (a :- b), Y = f(-1, a = b, [x | T]), Z = '+'.\n"
+      << "?- X = [1, 2 | end], Y = {a}, Z = d.x, W = 'd.x'.\n"
+      << "?- X = f(X).\n";
+  const auto res = runProcess(vprologBin() + " --headless < " + input.string());
+  fs::remove(input);
+  EXPECT_EQ(res.exitCode, 0);
+  for (const auto *const wanted :
+       {"X = 'two words', Y = \"a string\", Z = 'don''t', W = plain.",
+        "X = '1' ;\nX = 1 ;\nX = \"1\" ;\nX = 1.0.",
+        "X = (a :- b), Y = f(-1, a = b, [x | T]), T = T, Z = '+'.",
+        "X = [1, 2 | end], Y = {a}, Z = d.x, W = 'd.x'.", "X = <cyclic>."})
+    EXPECT_TRUE(res.output.contains(wanted)) << wanted << "\n" << res.output;
+}
+
+// The writer recurses on terms in terms, so one too deep for it is shown by its
+// plain text.
+TEST(VPrologE2ETest, ADeepAnswerIsShown) {
+  const auto source = test_support::scratchRoot() / "vprolog_deep.pl";
+  std::ofstream{source} << "nest(0, 'a b') :- !.\n"
+                        << "nest(N, s(T)) :- M is N - 1, nest(M, T).\n";
+  const auto shown = [&](const std::string &depth) {
+    return runProcess(vprologBin() + " --headless " + source.string() +
+                      " -e \"nest(" + depth + ", T).\"");
+  };
+  const auto written = shown("900");
+  const auto plain   = shown("1500");
+  fs::remove(source);
+  EXPECT_EQ(written.exitCode, 0);
+  EXPECT_TRUE(written.output.contains("s('a b')"));
+  EXPECT_EQ(plain.exitCode, 0);
+  EXPECT_TRUE(plain.output.contains("s(a b)"));
+}
+
 TEST(VPrologE2ETest, IntrospectVortexStdLibE2E) {
   std::string bin = vprologBin();
   auto res        = runProcess(bin + " --headless -e 'vortex_function(M, F).'");
   EXPECT_EQ(res.exitCode, 0);
-  EXPECT_NE(res.output.find("M = std:math, F = abs"), std::string::npos);
-  EXPECT_NE(res.output.find("M = std:string, F = trim"), std::string::npos);
-  EXPECT_NE(res.output.find("M = std:logic, F = unify"), std::string::npos);
+  EXPECT_NE(res.output.find("M = 'std:math', F = abs"), std::string::npos);
+  EXPECT_NE(res.output.find("M = 'std:string', F = trim"), std::string::npos);
+  EXPECT_NE(res.output.find("M = 'std:logic', F = unify"), std::string::npos);
 }
 
 TEST(VPrologE2ETest, IntrospectVortexHyperstructureE2E) {
@@ -197,15 +235,15 @@ TEST(VPrologE2ETest, IntrospectVortexHyperstructureE2E) {
   auto resInst = runProcess(
       bin + " --headless -e \"vortex_instruction('std:math', clamp, S, L).\"");
   EXPECT_EQ(resInst.exitCode, 0);
-  EXPECT_NE(resInst.output.find("S = 0, L = #CLAMP_MAX"), std::string::npos);
-  EXPECT_NE(resInst.output.find("S = 1, L = #CLAMP_MIN"), std::string::npos);
+  EXPECT_NE(resInst.output.find("S = 0, L = '#CLAMP_MAX'"), std::string::npos);
+  EXPECT_NE(resInst.output.find("S = 1, L = '#CLAMP_MIN'"), std::string::npos);
 
   // Contracts along +/-d.contract
   auto resCont =
       runProcess(bin + " --headless -e \"vortex_contract('std:math', div, T, "
                        "L), cell_value(T, N).\"");
   EXPECT_EQ(resCont.exitCode, 0);
-  EXPECT_NE(resCont.output.find("L = #REQUIRE_NON_ZERO, N = precondition"),
+  EXPECT_NE(resCont.output.find("L = '#REQUIRE_NON_ZERO', N = precondition"),
             std::string::npos);
 
   // Parameter wings
