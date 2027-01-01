@@ -5507,10 +5507,8 @@ Runtime *Runtime::enableExtension(std::string id) {
     installBuiltInTargets(shared_->targets);
     registerPayloadSchema(std::string{kTargetsExtension},
                           kTargetsPayloadVersion);
-    // extensions §5.2: "OAF-37 registers Target" — without this, a Target
-    // GrantSpec or a required Target CapabilityRequest is refused
-    // (ScopeNotEnforced/Unsupported) even though ext.targets is on.
-    shared_->enableScope(ScopeKind::Target);
+    // Target declarations are verified when modules are loaded. Registering
+    // the capability scope also requires checking live grants at entry.
   }
   if (capabilities) {
     // The one kind this runtime enforces today (extensions §5.1); a host
@@ -5541,7 +5539,6 @@ Runtime *Runtime::enableTarget(TargetInfo target) {
   // declaration, so the extension is on and its payload namespace has a schema.
   // The built-ins are not added: a host that names one target gets that one.
   shared_->extensions.enable(std::string{kTargetsExtension});
-  shared_->enableScope(ScopeKind::Target);
   return registerPayloadSchema(std::string{kTargetsExtension},
                                kTargetsPayloadVersion);
 }

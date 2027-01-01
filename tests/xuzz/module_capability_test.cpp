@@ -117,8 +117,8 @@ std::vector<CapabilityRequest> sixScopeRequests() {
 
 TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
   AbiFixture f;
-  auto builder              = oneRoutine(f, "lib:cap");
-  const auto requests       = sixScopeRequests();
+  auto builder        = oneRoutine(f, "lib:cap");
+  const auto requests = sixScopeRequests();
   declareOne(builder, f, requests);
   auto made = builder.finish(*f.context, {});
   ASSERT_TRUE(made) << made.error().message;
@@ -130,18 +130,17 @@ TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
     EXPECT_EQ(zigzag::vortex::abi::kindOf(info->capabilityRequests[i].scope),
               zigzag::vortex::abi::kindOf(requests[i].scope))
         << i;
-    EXPECT_EQ(info->capabilityRequests[i].required, requests[i].required)
-        << i;
+    EXPECT_EQ(info->capabilityRequests[i].required, requests[i].required) << i;
   }
   EXPECT_EQ(std::get<StoreScope>(info->capabilityRequests[0].scope).store,
-           "home");
+            "home");
   EXPECT_EQ(
       std::get<PublicationScope>(info->capabilityRequests[1].scope).publisher,
       std::string(64, 'a'));
   EXPECT_EQ(std::get<ServiceScope>(info->capabilityRequests[4].scope).service,
-           "a.service");
+            "a.service");
   EXPECT_EQ(std::get<TargetScope>(info->capabilityRequests[5].scope).target,
-           "vortex.vm");
+            "vortex.vm");
   auto done = f.context->publish(std::nullopt, std::array{*made}, {});
   ASSERT_TRUE(done) << done.error().message;
   const auto id = *info->id;
@@ -167,7 +166,7 @@ TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
 TEST(ModuleCapabilityRequestTest,
      APackagedAndImportedModuleKeepsAllSixRecords) {
   Engine engine;
-  auto builder = oneRoutine(engine, "lib:cap-pkg");
+  auto builder    = oneRoutine(engine, "lib:cap-pkg");
   const auto dims = ensureModuleDimensions(engine.core);
   ASSERT_TRUE(dims) << dims.error().message;
   const auto requests = sixScopeRequests();
@@ -336,6 +335,33 @@ TEST(ModuleCapabilityEnforcementTest,
   EXPECT_THAT(detail->id, HasSubstr("store"));
 }
 
+TEST(ModuleCapabilityEnforcementTest,
+     TargetDeclarationsLeaveTargetGrantsUnenforced) {
+  Capabilities f;
+  f.runtime->enableExtension("ext.targets");
+  const TargetScope target{.target = "vortex.vm"};
+  const InstanceOptions options{.grants = {{.scope = target}}};
+
+  auto required = oneRoutine(f, "lib:cap-target-required");
+  declareOne(required, f, {{.scope = target, .required = true}});
+  const Published requiredModule = publish(f, required);
+  const auto unsupported =
+      f.context->instantiate(requiredModule.set, requiredModule.id, options);
+  ASSERT_FALSE(unsupported);
+  EXPECT_EQ(unsupported.error().kind, FaultKind::Unsupported);
+  const auto *detail = extensionOf(unsupported.error());
+  ASSERT_NE(detail, nullptr);
+  EXPECT_EQ(detail->id, "ext.capabilities.scope.target");
+
+  auto optional = oneRoutine(f, "lib:cap-target-optional");
+  declareOne(optional, f, {{.scope = target, .required = false}});
+  const Published optionalModule = publish(f, optional);
+  const auto refused =
+      f.context->instantiate(optionalModule.set, optionalModule.id, options);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refusalOf(refused.error()), RefusalReason::ScopeNotEnforced);
+}
+
 TEST(ModuleCapabilityEnforcementTest, AnOptionalUnenforcedRequestIsIgnored) {
   Capabilities f;
   auto builder = oneRoutine(f, "lib:cap-store-opt");
@@ -436,8 +462,8 @@ Invocation invokeF(AbiFixture &f, const Published &m,
   EXPECT_TRUE(callee) << callee.error().message;
   auto scope = f.context->beginScope({});
   EXPECT_TRUE(scope);
-  return f.context->invoke(
-      *scope, {.callee = *callee, .positional = {}, .named = {}});
+  return f.context->invoke(*scope,
+                           {.callee = *callee, .positional = {}, .named = {}});
 }
 
 // §5.6's "Revocation" row, first half: revoking a parent grant refuses the
@@ -465,8 +491,8 @@ TEST(ModuleCapabilityRevocationTest,
   const std::uint64_t parentId = parentGrants.front().id;
 
   const InstanceOptions childOptions{
-      .grants = {{.scope    = ServiceScope{.service = std::string{kContract}},
-                 .parent   = parentId}}};
+      .grants = {{.scope  = ServiceScope{.service = std::string{kContract}},
+                  .parent = parentId}}};
   const auto childInstance =
       f.context->instantiate(published.set, published.id, childOptions);
   ASSERT_TRUE(childInstance) << childInstance.error().message;
@@ -483,7 +509,7 @@ TEST(ModuleCapabilityRevocationTest,
   // Revoking the parent marks every descendant revoked (§5.2): the next
   // call under the child, not the call already run, sees it.
   ASSERT_TRUE(f.context->revokeGrant(parentId));
-  const auto after = invokeF(f, published, *childInstance);
+  const auto after   = invokeF(f, published, *childInstance);
   const auto *failed = std::get_if<Failed>(&after.outcome);
   ASSERT_NE(failed, nullptr);
   EXPECT_EQ(refusalOf(failed->fault), RefusalReason::ServiceForbidden);
@@ -504,7 +530,7 @@ TEST(ModuleCapabilityRevocationTest, AnExpiredGrantRefusesTheNextCall) {
       std::chrono::system_clock::now() + std::chrono::milliseconds(20);
   const InstanceOptions options{
       .grants = {{.scope     = ServiceScope{.service = std::string{kContract}},
-                 .expiresAt = expiry}}};
+                  .expiresAt = expiry}}};
   const auto instance =
       f.context->instantiate(published.set, published.id, options);
   ASSERT_TRUE(instance) << instance.error().message;
@@ -519,8 +545,8 @@ TEST(ModuleCapabilityRevocationTest, AnExpiredGrantRefusesTheNextCall) {
   }
 
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto after    = invokeF(f, published, *instance);
-  const auto *failed  = std::get_if<Failed>(&after.outcome);
+  const auto after   = invokeF(f, published, *instance);
+  const auto *failed = std::get_if<Failed>(&after.outcome);
   ASSERT_NE(failed, nullptr);
   EXPECT_EQ(refusalOf(failed->fault), RefusalReason::ServiceForbidden);
 }
