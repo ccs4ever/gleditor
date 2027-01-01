@@ -1634,8 +1634,10 @@ is no part of a script or a module in any language.
 
 A VAgent module, and the agent that `vagent run --engine=lineage` or a mesh job runs, is compiled by
 the compiler written in VAgent (`SelfCompiler`, `vagent/self_compiler.hpp`). The sources of its
-stages are built into the programs, and C++ compiles them in the first process that needs them,
-which takes about 0.7 s and is not repeated for the next module. The compiler has a context of its
+stages are built into the programs, and C++ compiles them in each process that needs them, which
+takes about 0.7 s and is not repeated for the next module. `runLocally` makes them for each run. The
+stages are interpreted, so they are slower than C++ and the time grows with the source: `vortexc`
+takes about 9 s for a module of 50 small `def`s in 100 lines, where C++ took 0.7 s. The compiler has a context of its
 own, and what it makes is finished into the importer's like any other module. C++ still checks each
 source first, because `checker.vagent` lets some mistakes through that the C++ checker refuses, and
 it compiles a source that the stages refuse: one with skills, capacities, behaviors or contracts,

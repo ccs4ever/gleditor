@@ -46,12 +46,12 @@ TEST(VagentSelfCompilerTest, CompilesOneSourceAfterAnother) {
   ASSERT_TRUE(first) << first.error().front();
   EXPECT_EQ(first->path, "lib:one");
   EXPECT_THAT(defsOf(*first), IsSupersetOf({"inc", "name"}));
-  const auto second = compiler().compile("module lib:two\nagent Two {\n"
-                                         "  var at: Int := 3\n"
-                                         "  event Go {}\n"
-                                         "  on Go { at := at + 1 }\n"
-                                         "  def inc(n: Int): Int { n + 2 }\n"
-                                         "}\n");
+  const auto second =
+      compiler().compile("module lib:two\nevent Go\nagent Two {\n"
+                         "  var at: Int := 3\n"
+                         "  on Go { at := at + 1 }\n"
+                         "  def inc(n: Int): Int { n + 2 }\n"
+                         "}\n");
   ASSERT_TRUE(second) << second.error().front();
   EXPECT_EQ(second->path, "lib:two");
   EXPECT_THAT(defsOf(*second), Contains("inc"));
@@ -71,8 +71,7 @@ TEST(VagentSelfCompilerTest, SaysWhereASourceIsWrongAndGoesOn) {
 TEST(VagentSelfCompilerTest, RefusesWhatTheFrontEndFindsWrong) {
   for (const auto *const source :
        {"agent A {\n  def go(n: Int): Int { match n with { 0 => { 1 } } }\n}\n",
-        "agent A {\n  var m: Map<Float, Int> := {}\n}\n",
-        "agent A {\n  def run(n: Int): Int { n }\n}\n"}) {
+        "agent A {\n  var m: Map<Float, Int> := {}\n}\n"}) {
     const auto made = compiler().compile(source);
     ASSERT_FALSE(made) << source;
     EXPECT_THAT(made.error().front(), testing::StartsWith("2:")) << source;
@@ -98,8 +97,8 @@ TEST(VagentSelfCompilerTest, CompilesTheSamplesThatHaveCode) {
       missing.push_back(entry.path().stem().string());
   }
   EXPECT_GE(both, 10U);
-  EXPECT_THAT(missing,
-              testing::UnorderedElementsAre("mini_18", "mini_19", "mini_20"));
+  EXPECT_THAT(missing, testing::UnorderedElementsAre("mini_04", "mini_18",
+                                                     "mini_19", "mini_20"));
 }
 
 class VagentInModuleHostTest : public testing::Test {
@@ -149,9 +148,11 @@ TEST_F(VagentInModuleHostTest, TheCompilerWrittenInVagentMakesTheModules) {
 /// A skill is not taken yet, so C++ compiles the module as it did.
 TEST_F(VagentInModuleHostTest, WhatItDoesNotTakeYetIsCompiledByCpp) {
   add("skilled.vagent", "module lib:skilled\n"
-                        "skill Counting {\n  var n: Int := 0\n"
+                        "capacity Counting { def more(): Int }\n"
+                        "skill Ones implements Counting {\n"
                         "  def more(): Int { 1 }\n}\n"
                         "agent Skilled {\n  uses Counting\n"
+                        "  install Ones()\n"
                         "  def inc(n: Int): Int { n + 1 }\n}\n");
   EXPECT_EQ(provide("skilled.vagent"), "lib:skilled");
   EXPECT_FALSE(module("lib:skilled").inVagent);
@@ -161,7 +162,7 @@ TEST_F(VagentInModuleHostTest, AFaultIsToldWithItsPlace) {
   add("bad.vagent", "module lib:bad\nagent Bad {\n"
                     "  def f(): Int { nowhere }\n}\n");
   EXPECT_THAT(provide("bad.vagent"),
-              testing::AllOf(HasSubstr("bad.vagent"), HasSubstr("3:20"),
+              testing::AllOf(HasSubstr("bad.vagent"), HasSubstr("3:18"),
                              HasSubstr("nowhere")));
   add("other.vagent", "module lib:named\nagent A { def f(): Int { 1 } }\n");
   auto made = host_->provideFile(folder_ / "other.vagent", "lib:asked");

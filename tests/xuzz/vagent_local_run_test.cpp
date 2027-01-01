@@ -355,15 +355,12 @@ TEST(VagentLocalRunTest, AStepUnderAnIfRunsInALaterTurnToo) {
             5);
 }
 
-TEST(VagentLocalRunTest, AStepThatCannotRunIsRefusedWithItsPlace) {
-  // What `forget` is given is not computed yet.
-  const auto ran = run("predicate at(n: Int)\nagent A {\n"
-                       "  var got: Int := 3\n"
-                       "  on Initialize { forget at(got + 1) }\n}\n");
-  EXPECT_THAT(ran.errors, testing::Not(IsEmpty()));
-  EXPECT_THAT(ran.errors,
-              testing::Each(testing::AllOf(HasSubstr("4:"),
-                                           HasSubstr("cannot be run yet"))));
+TEST(VagentLocalRunTest, WhatForgetIsGivenMayBeComputed) {
+  expectGot("predicate at(n: Int)\nagent A {\n  var got: Int := 3\n"
+            "  believe at(4)\n  believe at(5)\n"
+            "  on -at(?n) { got := n * 10 }\n"
+            "  on Initialize { forget at(got + 1) }\n}\n",
+            40);
 }
 
 TEST(VagentLocalRunTest, AFieldOfAnEmittedEventIsWhatACapacitysDefGives) {
