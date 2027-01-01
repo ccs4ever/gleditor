@@ -493,7 +493,7 @@ std::span<const FoundFault> vqlFound() {
                  gives("true\nfalse")},
       FoundFault{"a keyword in braces takes all the memory",
                  "The parser never gets past `if`, and adds a rule for ever.",
-                 "##{ if\n", rejected()},
+                 "##{ if\n", rejected(), false},
       FoundFault{"> before the origin",
                  "`>` alone of the comparisons does not take `##` after it.",
                  "##/+d.i%\"a\";\n##/+d.i[. > ##/+d.i]\n", gives("(nothing)")},

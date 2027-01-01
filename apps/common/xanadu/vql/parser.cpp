@@ -451,6 +451,7 @@ DefDeclaration Parser::parseDefDeclaration() {
 }
 
 PathExpression Parser::parsePathExpression(bool allowCloneTail) {
+  const std::size_t start = current_.loc.offset;
   // A leading '/' has no anchor to read from: PartialPathFunctor (§4.12.3).
   const bool isFunctor = check(TokenKind::Slash);
   bool implicitContext = false;
@@ -552,6 +553,11 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
       break;
     }
   }
+
+  // `{` before a keyword, and `find` with no '(', begin a path and no part of
+  // one. A caller that reads paths until a bracket closes would wait for ever.
+  if (current_.loc.offset == start)
+    throw ParseError("Expected a path", current_.loc);
 
   std::optional<CloneTail> cloneTail;
   if (allowCloneTail && check(TokenKind::CloneJoin)) {

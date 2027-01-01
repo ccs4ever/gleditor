@@ -953,4 +953,13 @@ TEST(VQLParserTest, ProjectionContinuationIsRecordedAtItsPathPosition) {
   ASSERT_TRUE(clonePath.cloneTail);
 }
 
+TEST(VQLParserTest, APathOfNoTokensIsRefusedAndNotReadForEver) {
+  for (const auto *const source :
+       {"##{ if", "{ return 1 }", "find", "weave { find }",
+        "with perspective(\"a\") { { for }"}) {
+    SCOPED_TRACE(source);
+    EXPECT_THROW(Parser{source}.parseQuery(), ParseError);
+  }
+}
+
 } // namespace
