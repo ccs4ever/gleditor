@@ -58,6 +58,11 @@ TEST(VlaceLowerKernelTest, LetShadowsAndNests) {
   EXPECT_EQ(run("let x = 1 in (fn x => x + 1) 10"), "11");
   EXPECT_EQ(run("let x = 4 in (fn y => let x = y * 2 in x + y) 3"), "9");
   EXPECT_EQ(run("let a = 1 + 1 ; b = a * 10 in b + a"), "22");
+  // A `let` sees what is before it, never itself: that is `letrec` (§5.2).
+  EXPECT_EQ(run("let x = 1 in let x = x + 1 in x"), "2");
+  EXPECT_EQ(run("let x = 1 ; x = x + 1 ; x = x * 5 in x"), "10");
+  EXPECT_EQ(run("let f = fn x => x + 1 in let f = fn x => f (f x) in f 1"),
+            "3");
 }
 
 TEST(VlaceLowerKernelTest, LetBindingsAreSharedNotRecomputed) {
@@ -332,10 +337,11 @@ TEST(VlaceLowerKernelTest,
   // frame (design §8.7, "Closures"): the loop only stops because `n` reaches
   // `bound`, not because the capture was lost.
   EXPECT_EQ(
-      rig.show("let bound = 0 in "
-               "let step = fn n => if n == bound then n else step (n - 1) in "
-               "step " +
-               std::string(farBeyondFrameBudget)),
+      rig.show(
+          "let bound = 0 in "
+          "letrec step = fn n => if n == bound then n else step (n - 1) in "
+          "step " +
+          std::string(farBeyondFrameBudget)),
       "0");
 }
 

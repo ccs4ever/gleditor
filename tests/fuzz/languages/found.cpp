@@ -292,7 +292,7 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"let sees itself",
                  "Section 5.2 keeps that for letrec: the new x is 1 + 1. It is "
                  "a value that needs itself instead.",
-                 "let x = 1 in let x = x + 1 in x\n", gives("2")},
+                 "let x = 1 in let x = x + 1 in x\n", gives("2"), false},
       FoundFault{"a tail call takes a frame",
                  "Section 6.7 has a tail call reuse the frame, and gives this "
                  "loop; it stops at 512 calls.",

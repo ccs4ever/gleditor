@@ -1587,9 +1587,6 @@ namespace {
 Lowered<std::optional<Operand>> lowerLetCore(LowerContext &ctx, const ELet &e,
                                              bool tail) {
   const DepthGuard depth;
-  // The type checker and the evaluator this replaces both treat `let` as a
-  // recursive group, so every right-hand side sees every name; `recursive` is
-  // not consulted.
   for (const auto &b : e.bindings) {
     if (!std::holds_alternative<PVar>(b.pattern->node)) {
       return fail(CompileError::NonExhaustiveMatch,
@@ -1599,27 +1596,38 @@ Lowered<std::optional<Operand>> lowerLetCore(LowerContext &ctx, const ELet &e,
     }
   }
   const auto scope = ctx.pushScope(ScopeKind::Block);
-  std::vector<std::optional<Operand>> thunks;
-  thunks.reserve(e.bindings.size());
-  for (const auto &b : e.bindings) {
-    const auto &name = std::get<PVar>(b.pattern->node).name;
-    if (std::holds_alternative<ELiteral>(b.value->node)) {
-      // A literal cannot refer to any name, so it needs no thunk.
-      auto constant = lowerExpr(ctx, *b.value);
-      if (!constant) return std::unexpected(constant.error());
-      ctx.bind(name, *constant);
-      thunks.emplace_back(std::nullopt);
-      continue;
+  if (e.recursive) {
+    // Every right-hand side sees every name, so the cells they name are there
+    // before any code is.
+    std::vector<std::optional<Operand>> thunks;
+    thunks.reserve(e.bindings.size());
+    for (const auto &b : e.bindings) {
+      const auto &name = std::get<PVar>(b.pattern->node).name;
+      if (std::holds_alternative<ELiteral>(b.value->node)) {
+        // A literal cannot refer to any name, so it needs no thunk.
+        auto constant = lowerExpr(ctx, *b.value);
+        if (!constant) return std::unexpected(constant.error());
+        ctx.bind(name, *constant);
+        thunks.emplace_back(std::nullopt);
+        continue;
+      }
+      const auto cell = freshThunkCell(ctx);
+      ctx.bind(name, cell);
+      thunks.emplace_back(cell);
     }
-    const auto cell = freshThunkCell(ctx);
-    ctx.bind(name, cell);
-    thunks.emplace_back(cell);
-  }
-  for (std::size_t i = 0; i < e.bindings.size(); ++i) {
-    if (!thunks[i]) continue;
-    if (auto installed = installThunk(ctx, *thunks[i], *e.bindings[i].value);
-        !installed)
-      return std::unexpected(installed.error());
+    for (std::size_t i = 0; i < e.bindings.size(); ++i) {
+      if (!thunks[i]) continue;
+      if (auto installed = installThunk(ctx, *thunks[i], *e.bindings[i].value);
+          !installed)
+        return std::unexpected(installed.error());
+    }
+  } else {
+    // A right-hand side sees the names before it (§5.2), not its own.
+    for (const auto &b : e.bindings) {
+      auto value = lowerLazy(ctx, *b.value);
+      if (!value) return std::unexpected(value.error());
+      ctx.bind(std::get<PVar>(b.pattern->node).name, *value);
+    }
   }
   if (tail) return lowerExprTail(ctx, *e.body);
   auto body = lowerExpr(ctx, *e.body);

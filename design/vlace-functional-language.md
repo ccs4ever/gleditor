@@ -481,7 +481,9 @@ Vortex §4's associative scope used verbatim: a name on `d.vars`, its binding on
 their right-hand sides are built, so a right-hand side can reference them, and because the bindings
 are thunks (unforced), the forward reference is not yet a cycle to be computed, only a cell to be
 pointed at. A recursive `letrec fib = fn n => ...` is a thunk whose body mentions a `d.vars` cell
-that already exists.
+that already exists. A plain `let` sees the names before it and not its own, so
+`let x = 1 in let x = x + 1 in x` is 2; the bindings of one `let` are there one after the other, as
+`let x = 1 in let y = x in …` is for `let x = 1 ; y = x in …`.
 
 Because a binding is a thunk on `d.values` and not an assignment, there is no mutation and no order
 dependence beyond data dependence; `let` is sugar over the `std:fun/let` combinator (§7.2), which is

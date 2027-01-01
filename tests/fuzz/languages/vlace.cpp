@@ -1780,9 +1780,9 @@ const Language &vlace() {
       .found   = vlaceFound(),
       .missing = vlaceMissing(),
       .copied  = {},
-      .aside = {"record", "record pattern", "operator as function",
-                "composition", "compare structures", "order of texts",
-                "appended", "shadowing"},
+      .aside   = {"record", "record pattern", "operator as function",
+                  "composition", "compare structures", "order of texts",
+                  "appended"},
       .comment = "--",
   };
   return kVlace;
