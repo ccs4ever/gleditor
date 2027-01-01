@@ -329,7 +329,7 @@ std::expected<Program, ParseError> Parser::parseProgram() {
     auto e = parseExpr();
     if (!e) return std::unexpected(e.error());
     prog.result = std::move(*e);
-    match(TokenKind::Semicolon);
+    if (auto end = expectEnd(); !end) return std::unexpected(end.error());
     break;
   }
   if (!literals_.empty()) {
@@ -344,7 +344,18 @@ std::expected<Program, ParseError> Parser::parseProgram() {
 std::expected<Expr, ParseError> Parser::parseExpressionOnly() {
   auto e = parseExpr();
   if (!e) return std::unexpected(e.error());
+  if (auto end = expectEnd(); !end) return std::unexpected(end.error());
   return e;
+}
+
+std::expected<void, ParseError> Parser::expectEnd() {
+  match(TokenKind::Semicolon);
+  if (check(TokenKind::EndOfFile)) return {};
+  return err(check(TokenKind::Error) ? CompileError::LexicalError
+                                     : CompileError::UnexpectedToken,
+             "unexpected '" + std::string(cur_.text) +
+                 "' after the program's expression",
+             cur_.loc);
 }
 
 std::expected<Decl, ParseError> Parser::parseDecl() {

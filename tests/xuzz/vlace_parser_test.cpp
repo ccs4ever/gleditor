@@ -250,4 +250,19 @@ TEST(VlaceParserTest, DollarLowestPrecedence) {
   EXPECT_TRUE(std::holds_alternative<EBinOp>(top.rhs->node)); // x + 1
 }
 
+// Text that no expression can go on with is refused, not dropped.
+TEST(VlaceParserTest, NothingMayFollowTheProgramsExpression) {
+  for (const std::string_view source :
+       {"7 ) 3", "7 ; 3", "1 <+> 2", "f x = x ; f 1 ] 2", "1 ? 2"}) {
+    const auto program = Parser(source).parseProgram();
+    ASSERT_FALSE(program.has_value()) << source;
+    EXPECT_NE(program.error().detail.find("after the program's expression"),
+              std::string::npos)
+        << source << ": " << program.error().detail;
+    EXPECT_FALSE(Parser(source).parseExpressionOnly().has_value()) << source;
+  }
+  EXPECT_TRUE(Parser("f x = x ; f 1 ;").parseProgram().has_value());
+  EXPECT_TRUE(Parser("7 ; -- a comment").parseProgram().has_value());
+}
+
 } // namespace

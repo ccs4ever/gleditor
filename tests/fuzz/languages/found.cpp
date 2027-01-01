@@ -255,7 +255,7 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"what follows the program is ignored",
                  "Text that cannot follow an expression ends the program in "
                  "silence, and the first part answers.",
-                 "7 ) 3\n", rejected()},
+                 "7 ) 3\n", rejected(), false},
       FoundFault{"a backtick call is cut off",
                  "A function between backticks is an operator (section 5.1). "
                  "The backtick is no token, so all after it is dropped: 7.",

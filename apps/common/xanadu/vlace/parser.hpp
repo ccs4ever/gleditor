@@ -51,6 +51,8 @@ private:
   bool check(TokenKind k) const { return cur_.kind == k; }
   bool match(TokenKind k);
   std::expected<Token, ParseError> expect(TokenKind k, const char *what);
+  /// Nothing but one `;` may follow the expression that ends a program.
+  std::expected<void, ParseError> expectEnd();
 
   // Grammar productions.
   std::expected<Decl, ParseError> parseDecl();
